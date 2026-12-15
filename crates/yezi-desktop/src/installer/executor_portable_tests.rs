@@ -139,7 +139,10 @@ fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
         id,
         &app,
         DEFAULT_EXTRACT_LIMITS,
-        ShortcutPolicy::Never,
+        StagingPolicy {
+            os: yezi_assets::DetectedOs::Windows,
+            shortcuts: ShortcutPolicy::Never,
+        },
     )
     .unwrap();
     assert_eq!(entry, app.join(main));
@@ -166,6 +169,67 @@ fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
         .is_err());
         assert_eq!(std::fs::read(&entry).unwrap(), b"app");
     }
+}
+
+#[test]
+fn windows_staged_marker_never_replaces_the_existing_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("portable");
+    let archive = dir.path().join("update.zip");
+    let policy = StagingPolicy {
+        os: yezi_assets::DetectedOs::Windows,
+        shortcuts: ShortcutPolicy::Never,
+    };
+    let install = || {
+        install_portable_archive_entry(
+            &archive,
+            &super::super::AssetKind::PortableZip,
+            "Tool",
+            "owner/tool",
+            &app,
+            DEFAULT_EXTRACT_LIMITS,
+            policy,
+        )
+    };
+    write_zip(&archive, &[("tool.exe", b"v1")]);
+    assert_eq!(install().unwrap(), app.join("tool.exe"));
+    let manifest = std::fs::read(app.join(YEZI_MANIFEST_FILE)).unwrap();
+    std::fs::write(app.join("preferences.json"), b"user").unwrap();
+    for marker in ["tool", "tool.txt", "helper.exe", "setup.exe", "update.exe"] {
+        write_zip(&archive, &[(marker, b"not a program")]);
+        assert!(install().is_err(), "{marker}");
+        assert_eq!(std::fs::read(app.join("tool.exe")).unwrap(), b"v1");
+        assert_eq!(
+            std::fs::read(app.join(YEZI_MANIFEST_FILE)).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            std::fs::read(app.join("preferences.json")).unwrap(),
+            b"user"
+        );
+    }
+    write_zip(&archive, &[("tool.exe", b"")]);
+    assert!(install().is_err());
+    assert_eq!(std::fs::read(app.join("tool.exe")).unwrap(), b"v1");
+}
+
+#[cfg(unix)]
+#[test]
+fn executable_bits_only_authorize_plain_programs_on_unix_targets() {
+    use std::os::unix::fs::PermissionsExt;
+    use yezi_assets::DetectedOs::{Linux, MacOS, Windows};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool");
+    let probe = |os| {
+        super::super::managed::program_entry_for(dir.path(), "Tool", "owner/tool", os).unwrap()
+    };
+    std::fs::write(&path, b"tool").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(probe(Linux).is_none());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(probe(Linux).as_ref(), Some(&path));
+    assert_eq!(probe(MacOS).as_ref(), Some(&path));
+    assert!(probe(Windows).is_none());
 }
 
 #[test]
@@ -316,6 +380,8 @@ fn tar_install_extracts_entries_within_quota() {
     {
         let mut tb = tar::Builder::new(f);
         append_tar_file(&mut tb, "myapp/data.txt", b"hello", 0o644);
+        #[cfg(windows)]
+        append_tar_file(&mut tb, "myapp/bin/run.exe", b"program", 0o755);
         append_tar_file(&mut tb, "myapp/bin/run", b"#!/x", 0o755);
         tb.finish().unwrap();
     }
@@ -585,6 +651,8 @@ fn tar_multi_root_preserves_top_level_dirs_without_collision() {
     {
         let f = std::fs::File::create(&tar_path).unwrap();
         let mut tb = tar::Builder::new(f);
+        #[cfg(windows)]
+        append_tar_file(&mut tb, "bin/app.exe", b"program", 0o755);
         append_tar_file(&mut tb, "bin/app", b"binary", 0o755);
         append_tar_file(&mut tb, "bin/config", b"bin-cfg", 0o644);
         append_tar_file(&mut tb, "lib/foo.so", b"shared-lib", 0o644);
@@ -623,6 +691,8 @@ fn tar_top_level_file_alongside_dir_does_not_strip_dir() {
         let f = std::fs::File::create(&tar_path).unwrap();
         let mut tb = tar::Builder::new(f);
         append_tar_file(&mut tb, "README.md", b"readme", 0o644);
+        #[cfg(windows)]
+        append_tar_file(&mut tb, "bin/tool.exe", b"program", 0o755);
         append_tar_file(&mut tb, "bin/tool", b"tool-bin", 0o755);
         tb.finish().unwrap();
     }
@@ -839,14 +909,25 @@ fn install_portable_binary_into_copies_cleans_name_and_upgrades_atomically() {
     let base = tempfile::tempdir().unwrap();
     let app_dir = base.path().join("owner-herdr");
 
-    let v1_src = dir.path().join("herdr-linux-x86_64");
+    let (v1_name, v2_name, installed) = if cfg!(windows) {
+        ("herdr-win64.exe", "herdr-v2.0.0-win64.exe", "herdr.exe")
+    } else {
+        ("herdr-linux-x86_64", "herdr-v2.0.0-linux-x86_64", "herdr")
+    };
+    let v1_src = dir.path().join(v1_name);
     std::fs::write(&v1_src, b"binary-v1").unwrap();
     install_portable_binary_into(&v1_src, "herdr", &app_dir).unwrap();
-    assert_eq!(std::fs::read(app_dir.join("herdr")).unwrap(), b"binary-v1");
+    assert_eq!(
+        std::fs::read(app_dir.join(installed)).unwrap(),
+        b"binary-v1"
+    );
 
     // 覆盖升级（换名含版本号）应清理旧版并写入新二进制
-    let v2_src = dir.path().join("herdr-v2.0.0-linux-x86_64");
+    let v2_src = dir.path().join(v2_name);
     std::fs::write(&v2_src, b"binary-v2").unwrap();
     install_portable_binary_into(&v2_src, "herdr", &app_dir).unwrap();
-    assert_eq!(std::fs::read(app_dir.join("herdr")).unwrap(), b"binary-v2");
+    assert_eq!(
+        std::fs::read(app_dir.join(installed)).unwrap(),
+        b"binary-v2"
+    );
 }
