@@ -140,14 +140,12 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
       );
       setUpvoteCount(votes.upvotes);
       setUpvoted(votes.upvoted);
-      if (!d.is_stale) {
-        writeBack({
-          upvotes: votes.upvotes,
-          commentsCount: d.comments_total,
-          viewerHasUpvoted: votes.upvoted,
-          nodeId: d.id,
-        });
-      }
+      writeBack({
+        upvotes: votes.upvotes,
+        commentsCount: d.comments_total,
+        viewerHasUpvoted: votes.upvoted,
+        nodeId: d.id,
+      });
     },
     [writeBack],
   );
@@ -195,6 +193,9 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     const hadDetail = detailRef.current !== null;
     setLoadingMore(false);
     setRefreshing(true);
+    if (loggedIn && (ctxRef.current.entry.summary.forge ?? 'github') === 'github') {
+      void repositoryStar(appId, authKey).catch(() => {});
+    }
     if (!hadDetail) setError(null);
     try {
       const d = await tauriApi.getLaunchpadDiscussion(repo, number, undefined, true);
@@ -208,7 +209,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     } finally {
       if (fetchSeqRef.current === seq) setRefreshing(false);
     }
-  }, [loading, refreshing, sending, votingComments, reactingSubjects, actions, appId, repo, number, applyDetail, t]);
+  }, [loading, refreshing, sending, votingComments, reactingSubjects, actions, appId, authKey, loggedIn, repo, number, applyDetail, t]);
 
   const loadMore = useCallback(async () => {
     const cur = detailRef.current;

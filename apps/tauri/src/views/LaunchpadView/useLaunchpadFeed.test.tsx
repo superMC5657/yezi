@@ -99,6 +99,24 @@ beforeEach(() => {
 });
 
 describe('useLaunchpadFeed', () => {
+  it('迟到的详情只读请求不覆盖较新的写入回执', async () => {
+    const { repositoryStar } = await import('../../services/repositoryStar');
+    api.getLaunchpadFeed.mockResolvedValue(feedOf([entry('acme/a')]));
+    api.syncLaunchpadDiscussions.mockResolvedValue([]);
+    const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey: '1:me', onRequireLogin: vi.fn() }));
+    await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+    let read!: (s: unknown) => void;
+    api.repositoryStar.mockImplementationOnce(() => new Promise((resolve) => { read = resolve; }));
+    const old = repositoryStar('acme/a', '1:me');
+    api.repositoryStar.mockResolvedValueOnce({ starred: true, stars: 81 });
+    await act(async () => {
+      await result.current.toggleStar(result.current.allEntries[0]);
+      read({ starred: false, stars: 5 });
+      await old;
+    });
+    expect(result.current.allEntries[0]).toMatchObject({ viewer_has_starred: true, summary: { stars: 81 } });
+  });
+
   it('换号后丢弃旧 Star/顶帖回包，不能重新点亮新用户按钮', async () => {
     api.getLaunchpadFeed.mockResolvedValue(feedOf([entry('acme/a')]));
     api.syncLaunchpadDiscussions.mockResolvedValue([]);
