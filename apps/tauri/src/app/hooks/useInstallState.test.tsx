@@ -244,6 +244,7 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     const { rendered, deps } = renderInstall();
     act(() => rendered.result.current.setInstalledApps([makeInstalled('acme/atlas'), makeInstalled('beta/bravo')]));
     mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' });
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('beta/bravo')]);
 
     await act(async () => {
       await rendered.result.current.requestUninstallPreview('ACME/ATLAS');
@@ -263,6 +264,58 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'info');
   });
 
+  it('确认期间盘点替换同实例的对象，卸载完成后仍重新读取并去掉该行', async () => {
+    const { rendered, deps } = renderInstall();
+    const app = makeInstalled('acme/atlas');
+    const other = makeInstalled('beta/bravo');
+    act(() => rendered.result.current.setInstalledApps([app, other]));
+    await act(async () => rendered.result.current.requestUninstallPreview(app.app_id));
+    mocks.getInstalledApps.mockResolvedValueOnce([{ ...app }, other]);
+    await act(async () => rendered.result.current.loadInstalledApps(true));
+    expect(rendered.result.current.installedApps[0]).not.toBe(app);
+
+    mocks.getInstalledApps.mockResolvedValueOnce([other]);
+    await act(async () => rendered.result.current.confirmUninstall());
+    expect(mocks.getInstalledApps).toHaveBeenCalledTimes(2);
+    expect(rendered.result.current.installedApps).toEqual([other]);
+    expect(deps.onAppRemoved).toHaveBeenCalledWith(app.app_id);
+  });
+
+  it('卸载已生效但登记失败：刷新库存并保留警告，不发成功或失败提示', async () => {
+    const { rendered, deps } = renderInstall();
+    const app = makeInstalled('acme/atlas');
+    act(() => rendered.result.current.setInstalledApps([app]));
+    await act(async () => rendered.result.current.requestUninstallPreview(app.app_id));
+    mocks.uninstallApp.mockResolvedValueOnce({
+      kind: 'done', token: '', candidates: [], items: [], warning: 'Shortcut cleanup pending',
+    });
+    await act(async () => rendered.result.current.confirmUninstall());
+    expect(mocks.getInstalledApps).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.installedApps).toEqual([]);
+    expect(rendered.result.current.uninstallReview).toMatchObject({ outcome: { warning: 'Shortcut cleanup pending' } });
+    expect(deps.showToast).not.toHaveBeenCalled();
+  });
+
+  it('卸载效果待核对：刷新但不猜测结果，保留消息与独立刷新错误且不重发', async () => {
+    const { rendered, deps } = renderInstall();
+    const app = makeInstalled('acme/atlas');
+    act(() => rendered.result.current.setInstalledApps([app]));
+    await act(async () => rendered.result.current.requestUninstallPreview(app.app_id));
+    mocks.uninstallApp.mockResolvedValueOnce({
+      kind: 'needs_review', message: 'Package state changed',
+    });
+    mocks.getInstalledApps.mockRejectedValueOnce(new Error('inventory unavailable'));
+    await act(async () => rendered.result.current.confirmUninstall());
+    expect(rendered.result.current.uninstallReview).toMatchObject({
+      outcome: { kind: 'needs_review', message: 'Package state changed' }, inventoryRefreshFailed: true,
+    });
+    expect(rendered.result.current.installedApps).toEqual([app]);
+    expect(rendered.result.current.installLoadError).toContain('inventory unavailable');
+    await act(async () => rendered.result.current.confirmUninstall());
+    expect(mocks.uninstallApp).toHaveBeenCalledTimes(1);
+    expect(deps.showToast).not.toHaveBeenCalled();
+  });
+
   it('旧安装的迟到成功不删除重装的同名同版本记录', async () => {
     const { rendered, deps } = renderInstall();
     const app = makeInstalled('acme/atlas');
@@ -276,6 +329,7 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     act(() => { pending = rendered.result.current.confirmUninstall(); });
     const replacement = { ...app };
     act(() => rendered.result.current.setInstalledApps([replacement]));
+    mocks.getInstalledApps.mockResolvedValueOnce([replacement]);
     await act(async () => { done(); await pending; });
     expect(rendered.result.current.installedApps[0]).toBe(replacement);
     expect(deps.onAppRemoved).not.toHaveBeenCalled();

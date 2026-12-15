@@ -6,7 +6,7 @@ import { ModalHeader } from '../components/ModalHeader';
 import { tauriApi } from '../services/api';
 import type { CleanupReport } from '../services/api/installer';
 import { formatBytes } from '../utils/appHelper';
-import type { UninstallReview } from './hooks/useReviewQueue';
+import { reviewToken, type UninstallReview } from './hooks/useReviewQueue';
 
 interface Props {
   review: UninstallReview;
@@ -44,7 +44,7 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
   };
   const apply = () => run('apply', async () => {
     if (outcome.kind === 'confirm') return uninstall();
-    if (!claim(review)) return;
+    if (outcome.kind === 'needs_review' || !claim(review)) return;
     if (outcome.kind === 'action') {
       await tauriApi.applyAction(outcome.token);
       dismiss(true);
@@ -56,13 +56,19 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
     ? t(`uninstall_review.confirm_${outcome.action}`)
     : outcome.kind === 'confirm'
       ? t(outcome.package ? 'uninstall_review.remove' : 'installed.confirm_uninstall')
-      : outcome.candidates.some(item => item.can_clean) && t('uninstall_review.clean');
+      : outcome.kind === 'done' && outcome.candidates.some(item => item.can_clean) && t('uninstall_review.clean');
 
   return (
     <ModalShell layer="confirm" size="sm" onClose={close} ariaLabelledBy={titleId}>
       <ModalHeader titleId={titleId} title={name} onClose={close} closeDisabled={executing}
         closeLabel={t('install_confirm.close')} />
       <div className="modal-body" style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }} aria-busy={busy}>
+        {outcome.kind === 'done' && outcome.warning && (
+          <InlineNotice role="alert" tone="warning">{outcome.warning}</InlineNotice>
+        )}
+        {review.inventoryRefreshFailed && (
+          <InlineNotice role="alert" tone="warning">{t('uninstall_review.inventory_refresh_failed')}</InlineNotice>
+        )}
         {report ? (
           <>
             {report.failed.length > 0 && (
@@ -98,11 +104,15 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
             <p className="text-mono"><bdi>{outcome.target}</bdi></p>
             <p><bdi>{outcome.detail}</bdi></p>
           </>
+        ) : outcome.kind === 'needs_review' ? (
+          <section>
+            <InlineNotice role="alert" tone="warning">{t('uninstall_review.uninstall_needs_review')}</InlineNotice>
+            <p>{outcome.message}</p>
+          </section>
         ) : (
           <>
-            {outcome.warning && <InlineNotice role="alert" tone="warning">{outcome.warning}</InlineNotice>}
             {outcome.candidates.length > 0 && <p>{t('uninstall_review.files')}</p>}
-            {!outcome.candidates.length && !outcome.warning && <p>{t('uninstall_review.empty')}</p>}
+            {!outcome.candidates.length && !outcome.warning && !review.inventoryRefreshFailed && <p>{t('uninstall_review.empty')}</p>}
             {outcome.candidates.map(item => (
               <section key={item.id}>
                 <strong>{t(`uninstall_review.${item.kind}`)} · {t(`uninstall_review.${item.evidence}`)}</strong>
@@ -134,7 +144,7 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
         </button>
         {!report && !actionFailed && submit && (
           <button type="button" className="btn-fluent btn-primary"
-            disabled={busy || !outcome.token || (outcome.kind === 'done' && !selected.length)} onClick={apply}>
+            disabled={busy || !reviewToken(outcome) || (outcome.kind === 'done' && !selected.length)} onClick={apply}>
             {submit}
           </button>
         )}

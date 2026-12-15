@@ -25,7 +25,7 @@ import { tauriApi } from './services/api';
 import { isPlatformLoading } from './lib/platformFilter';
 import { normalizeId } from './services/normalizeId';
 
-import { ReviewContext } from './app/hooks/useReviewQueue';
+import { ReviewContext, reviewToken } from './app/hooks/useReviewQueue';
 import { UninstallReviewDialog } from './app/UninstallReviewDialog';
 import { InstallConfirmDialog } from './app/InstallConfirmDialog';
 import { useCatalogLists } from './app/hooks/useCatalogLists';
@@ -801,7 +801,7 @@ export const App: React.FC = () => {
 
       {myApps.uninstallReview && (
         <UninstallReviewDialog
-          key={myApps.uninstallReview.outcome.token || myApps.uninstallReview.id}
+          key={reviewToken(myApps.uninstallReview.outcome) || myApps.uninstallReview.id}
           review={myApps.uninstallReview}
           dismiss={myApps.dismissReview}
           uninstall={myApps.confirmUninstall}

@@ -158,6 +158,7 @@ describe('useMyAppsState：卸载与更新项同域', () => {
     await waitFor(() => expect(result.current.updates).toHaveLength(2));
     await waitFor(() => expect(result.current.installedApps).toHaveLength(2));
 
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('acme/mac')]);
     await act(async () => {
       await result.current.requestUninstallPreview('ACME/Win');
     });
@@ -361,8 +362,8 @@ describe('本地盘点优先', () => {
     let pending!: Promise<boolean>;
     act(() => { pending = result.current.loadInstalledApps(); });
     await act(async () => { await result.current.requestUninstallPreview('acme/win'); });
-    await act(async () => result.current.confirmUninstall());
     mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('acme/mac')]);
+    await act(async () => result.current.confirmUninstall());
     await act(async () => { finish([makeInstalled('acme/win')]); await pending; });
     expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
     mocks.getInstalledApps.mockResolvedValueOnce([]);
@@ -379,11 +380,12 @@ describe('本地盘点优先', () => {
     mocks.getInstalledApps.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     let pending!: Promise<void>;
     act(() => { pending = result.current.checkUpdatesAndRefresh(); });
+    // The post-operation read sees both removals while the earlier scan still waits.
+    mocks.getInstalledApps.mockResolvedValueOnce([]);
     await act(async () => { await result.current.requestUninstallPreview('acme/win'); });
     await act(async () => result.current.confirmUninstall());
-    expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
+    expect(result.current.installedApps).toEqual([]);
     expect(mocks.checkForUpdates).not.toHaveBeenCalled();
-    mocks.getInstalledApps.mockResolvedValueOnce([]);
     await act(async () => { finish([makeInstalled('acme/win')]); await pending; });
     expect(mocks.getInstalledApps).toHaveBeenCalledTimes(3);
     expect(result.current.installedApps).toEqual([]);

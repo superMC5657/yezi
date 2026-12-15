@@ -1040,6 +1040,8 @@
     "deleted": "Backup deleted",
     "delete_backup": "Delete backup",
     "refresh_failed": "Could not refresh history:",
+    "inventory_refresh_failed": "Could not refresh My Apps. Refresh the list in My Apps to check the current state.",
+    "uninstall_needs_review": "The uninstall result needs verification. Check Uninstall history before trying again.",
     "previous": "Previous",
     "next": "Next",
     "confirm_delete_backup": "Delete backup permanently",

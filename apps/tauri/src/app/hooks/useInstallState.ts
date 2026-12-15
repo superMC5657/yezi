@@ -8,7 +8,7 @@ import type {
   ViewType,
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
-import { useReviewQueue, revokeUnused } from './useReviewQueue';
+import { useReviewQueue, reviewToken, revokeUnused } from './useReviewQueue';
 import { installErrorMessage, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
@@ -82,8 +82,8 @@ export function useInstallState({
   const [installedApps, publishInstalled] = installedState ?? ownInstalledState;
   const inventorySeq = useRef(0);
   const inventoryWrites = useRef(0);
-  const inflightLoadRef = useRef<Promise<boolean> | null>(null);
-  const latestLoadRef = useRef<Promise<boolean> | null>(null);
+  const inflightLoadRef = useRef<Promise<InstalledApp[] | undefined> | null>(null);
+  const latestLoadRef = useRef<Promise<InstalledApp[] | undefined> | null>(null);
   // 单项回执使在途盘点重读，不丢掉同一轮对其他应用的核实。
   const setInstalledApps = useCallback<Dispatch<SetStateAction<InstalledApp[]>>>((action) => {
     inventoryWrites.current += 1;
@@ -444,31 +444,30 @@ export function useInstallState({
   };
 
   // 加载已装列表（进入「我的应用」触发，亦作错误重试与检查更新重读入口）；并发挂载单飞复用。
-  const loadInstalledApps = useCallback((fresh = false) => {
+  const readInstalledApps = useCallback((fresh = false) => {
     if (!fresh && inflightLoadRef.current) return inflightLoadRef.current;
     const seq = ++inventorySeq.current;
-    const promise = (async (): Promise<boolean> => {
+    const promise = (async (): Promise<InstalledApp[] | undefined> => {
       while (mounted.current) {
         const revision = inventoryWrites.current;
         try {
           const freshInstalled = await tauriApi.getInstalledApps();
-          if (!mounted.current) return false;
+          if (!mounted.current) return;
           // 新请求接手旧手动检查的后续联网步骤，不再发布旧列表。
-          if (seq !== inventorySeq.current) return latestLoadRef.current ?? false;
+          if (seq !== inventorySeq.current) return latestLoadRef.current ?? undefined;
           if (revision !== inventoryWrites.current) continue;
           publishInstalled(freshInstalled);
           setInstallLoadError(null);
           onInventoryReady?.();
-          return true;
+          return freshInstalled;
         } catch (err) {
-          if (!mounted.current) return false;
-          if (seq !== inventorySeq.current) return latestLoadRef.current ?? false;
+          if (!mounted.current) return;
+          if (seq !== inventorySeq.current) return latestLoadRef.current ?? undefined;
           if (revision !== inventoryWrites.current) continue;
           setInstallLoadError(String(err));
-          return false;
+          return;
         }
       }
-      return false;
     })();
     latestLoadRef.current = promise;
     inflightLoadRef.current = promise;
@@ -477,6 +476,9 @@ export function useInstallState({
     });
     return promise;
   }, [publishInstalled, onInventoryReady]);
+
+  const loadInstalledApps = useCallback(async (fresh = false) =>
+    (await readInstalledApps(fresh)) !== undefined, [readInstalledApps]);
 
   const previousView = useRef(currentView);
   useEffect(() => {
@@ -492,10 +494,9 @@ export function useInstallState({
     if (!key || pendingPreviews.current.has(key)
       || queue.current.some(item => normalizeId(item.id) === key)) return;
     pendingPreviews.current.add(key);
-    const app = installedApps.find(a => normalizeId(a.app_id) === key);
     try {
       const outcome = await tauriApi.previewUninstall(id);
-      enqueueReview({ id, name: outcome.name, outcome, app });
+      enqueueReview({ id, name: outcome.name, outcome });
     } catch (error) {
       if (mounted.current) showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
     } finally {
@@ -520,13 +521,13 @@ export function useInstallState({
 
   const confirmUninstall = async () => {
     if (!head || head.outcome.kind !== 'confirm' || !claim(head)) return;
-    const { id, name, app, outcome: plan } = head;
+    const { id, name, outcome: plan } = head;
     const key = normalizeId(id);
     setUninstallingAppIds(prev => new Set(prev).add(key));
     try {
       const outcome = await tauriApi.uninstallApp(id, plan.token, plan.purge);
       if (queue.current[0] !== head) {
-        if (outcome.kind !== 'cancelled') revokeUnused(outcome.token);
+        revokeUnused(reviewToken(outcome));
         return;
       }
       if (outcome.kind === 'confirm') {
@@ -538,18 +539,23 @@ export function useInstallState({
         showToast(t('toast.uninstall_cancelled'), 'info');
         return;
       }
-      // Never apply a delayed receipt to a replacement row, even with identical fields.
-      if (latestApps.current.find(a => normalizeId(a.app_id) === key) === app) {
-        setInstalledApps(prev => prev.filter(a => a !== app));
-        onAppRemoved?.(id);
+      // Read the post-operation inventory rather than guessing which installation
+      // a row represents. A delayed receipt must not erase a genuine reinstallation.
+      const inventory = await readInstalledApps(true);
+      if (queue.current[0] !== head) {
+        revokeUnused(reviewToken(outcome));
+        return;
       }
-      if (outcome.candidates.length || outcome.warning) {
-        replace(head, { id, name, outcome });
+      if (inventory && !inventory.some(row => normalizeId(row.app_id) === key)) onAppRemoved?.(id);
+      if (outcome.kind === 'needs_review' || outcome.candidates.length || outcome.warning || !inventory) {
+        replace(head, { id, name, outcome, inventoryRefreshFailed: !inventory });
       } else {
         revokeUnused(outcome.token);
         dismissReview(true);
       }
-      if (!outcome.warning) showToast(t('toast.uninstall_success', { name }), 'success');
+      if (outcome.kind === 'done' && !outcome.warning && inventory) {
+        showToast(t('toast.uninstall_success', { name }), 'success');
+      }
     } catch (error) {
       if (queue.current[0] === head) {
         revokeUnused(plan.token);

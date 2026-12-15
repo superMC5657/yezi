@@ -239,7 +239,24 @@ impl UninstallReview {
         match &self.plan {
             ReviewPlan::Removal(Confirm { token, .. } | Done { token, .. })
             | ReviewPlan::Action { token, .. } => token,
-            ReviewPlan::Removal(Cancelled) => "",
+            ReviewPlan::Removal(NeedsReview { .. } | Cancelled) => "",
+        }
+    }
+
+    pub fn presentation_key(&self) -> &str {
+        if self.token().is_empty() {
+            &self.id
+        } else {
+            self.token()
+        }
+    }
+
+    pub fn removal_notice(&self) -> Option<&str> {
+        use yezi_core::services::UninstallOutcome::*;
+        match &self.plan {
+            ReviewPlan::Removal(Done { warning, .. }) => warning.as_deref(),
+            ReviewPlan::Removal(NeedsReview { message }) => Some(message),
+            _ => None,
         }
     }
 }

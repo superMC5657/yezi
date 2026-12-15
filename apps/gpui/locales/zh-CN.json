@@ -1089,6 +1089,7 @@
     "next": "下一页",
     "pending": "待扫描",
     "uncertain": "待核对",
+    "uncertain_help": "系统操作结果尚未确认。请先检查已安装列表和卸载记录，不要直接重试。",
     "corrupt": "记录损坏，仅供查看",
     "completed": "已完成",
     "scan": "已扫描",

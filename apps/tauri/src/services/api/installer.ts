@@ -167,6 +167,7 @@ export interface UninstallCandidate {
 
 export type UninstallOutcome =
   | { kind: 'cancelled' }
+  | { kind: 'needs_review'; message: string }
   | { kind: 'confirm'; app_id: string; name: string; version: string; source: string; target: string;
       package: string | null; token: string; purge: boolean }
   | { kind: 'done'; token: string; items: string[]; candidates: UninstallCandidate[];
@@ -229,7 +230,7 @@ export interface CleanupReport {
 export async function previewUninstall(appId: string, purge = false): Promise<Extract<UninstallOutcome, { kind: 'confirm' }>> {
   const plan = await tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, purge });
   if (plan.kind !== 'confirm' || !plan.token || plan.purge !== purge || normalizeId(plan.app_id) !== normalizeId(appId)) {
-    if (plan.kind !== 'cancelled' && plan.token) await revokeReview(plan.token);
+    if ((plan.kind === 'confirm' || plan.kind === 'done') && plan.token) await revokeReview(plan.token);
     throw new Error('Invalid uninstall preview');
   }
   return plan;

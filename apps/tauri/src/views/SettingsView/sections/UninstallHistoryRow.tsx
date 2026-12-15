@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { tauriApi } from '../../../services/api';
 import type { UninstallHistory } from '../../../services/api/installer';
-import { ReviewContext, revokeUnused, type UninstallReview } from '../../../app/hooks/useReviewQueue';
+import { ReviewContext, reviewToken, revokeUnused, type UninstallReview } from '../../../app/hooks/useReviewQueue';
 import { InlineNotice } from '../../../components/InlineNotice';
 import { formatBytes } from '../../../utils/appHelper';
 
@@ -50,7 +50,7 @@ export function UninstallHistoryRow() {
       const outcome: UninstallReview['outcome'] = action === 'rescan'
         ? await tauriApi.rescanLeftovers(row.id)
         : { ...await tauriApi.previewAction(row.id, action), kind: 'action', action };
-      if (!live.current) return revokeUnused(outcome.token);
+      if (!live.current) return revokeUnused(reviewToken(outcome));
       enqueue({
         id: row.id, name: row.name, outcome,
         onFinish: applied => {

@@ -110,3 +110,31 @@ it('keeps partial cleanup results and recovery paths across unrelated re-renders
   expect(screen.getByText('backup1')).toBeTruthy();
   expect(screen.queryByText('uninstall_review.clean')).toBeNull();
 });
+
+it('shows verification and separate inventory refresh warnings without offering another submission', () => {
+  const review = {
+    id: 'x/app', name: 'App', inventoryRefreshFailed: true,
+    outcome: { kind: 'needs_review' as const, message: 'Package state changed' },
+  };
+  const view = render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={review} />);
+  expect(screen.getByText('Package state changed')).toBeTruthy();
+  expect(screen.getByText('uninstall_review.uninstall_needs_review')).toBeTruthy();
+  expect(screen.getByText('uninstall_review.inventory_refresh_failed')).toBeTruthy();
+  expect(screen.getAllByRole('alert').map(e => e.className).every(c => c.includes('is-warning'))).toBe(true);
+  expect(screen.getAllByRole('button')).toHaveLength(2); // Header and footer close controls
+  view.rerender(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{ ...review }} />);
+  expect(screen.getByText('Package state changed')).toBeTruthy();
+});
+
+it('keeps a partial uninstall warning even while showing the optional cleanup receipt', async () => {
+  clean.mockResolvedValueOnce({ cleaned: ['cache'], failed: [], backups: [] });
+  const review = { id: 'x/app', name: 'App', outcome: { kind: 'done' as const,
+    items: ['cache'], token: 'scan', candidates: [candidate('cache', 0)], warning: 'Shortcut cleanup pending' } };
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={review} />);
+  fireEvent.click(screen.getByLabelText('cache'));
+  fireEvent.click(screen.getByText('uninstall_review.clean'));
+  expect(await screen.findByText('uninstall_review.cleaned')).toBeTruthy();
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toBe('Shortcut cleanup pending');
+  expect(alert.className).toContain('is-warning');
+});

@@ -336,7 +336,7 @@ impl AppStore {
         self.library.pending_actions.clear();
         if let Some(global) = YeziGlobal::try_global(cx) {
             for row in &self.library.uninstall_reviews {
-                if !row.busy {
+                if !row.busy && !row.token().is_empty() {
                     global.core.installer().revoke_review(row.token().into());
                 }
             }
@@ -405,11 +405,17 @@ impl AppStore {
         }
         let token = review.token().to_owned();
         if !apply || review.report.is_some() {
-            if let Some(global) = YeziGlobal::try_global(cx) {
-                global.core.installer().revoke_review(token);
+            if !token.is_empty() {
+                if let Some(global) = YeziGlobal::try_global(cx) {
+                    global.core.installer().revoke_review(token);
+                }
             }
             self.library.uninstall_reviews.pop_front();
             cx.notify();
+            return;
+        }
+        if token.is_empty() {
+            // A receipt may need inspection, but it can't authorize retry.
             return;
         }
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
@@ -544,9 +550,8 @@ impl AppStore {
                     .await;
                 (key, app_name, res)
             },
-            move |this, (key, name, res), cx| {
+            move |this, (key, name, mut res), cx| {
                 if this.library.review_epoch != epoch {
-                    this.library.uninstalling_app_ids.remove(&key);
                     if let (
                         Ok(
                             UninstallOutcome::Confirm { token, .. }
@@ -558,8 +563,36 @@ impl AppStore {
                         g.core.installer().revoke_review(token.clone());
                     }
                     if submitted.is_some() {
-                        this.refresh_installed_apps(cx);
+                        match &mut res {
+                            Ok(UninstallOutcome::Done {
+                                token,
+                                candidates,
+                                warning: Some(_),
+                                ..
+                            }) => {
+                                // Keep the completed receipt across window
+                                // release, but not its revoked cleanup grant.
+                                token.clear();
+                                for candidate in candidates {
+                                    candidate.can_clean = false;
+                                }
+                            }
+                            Ok(UninstallOutcome::NeedsReview { .. }) => (),
+                            _ => {
+                                this.library.uninstalling_app_ids.remove(&key);
+                                this.library.history_revision =
+                                    this.library.history_revision.wrapping_add(1);
+                                this.refresh_installed_apps(cx);
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        this.finish_uninstall(key, name, res, cx);
+                        cx.notify();
+                        return;
                     }
+                    this.library.uninstalling_app_ids.remove(&key);
+                    cx.notify();
                     return;
                 }
                 if let Some(previous) = submitted {
@@ -593,7 +626,7 @@ impl AppStore {
         let locale = Locale::current(cx);
         if let Ok(outcome) = &res {
             let show = match outcome {
-                UninstallOutcome::Confirm { .. } => true,
+                UninstallOutcome::Confirm { .. } | UninstallOutcome::NeedsReview { .. } => true,
                 UninstallOutcome::Done {
                     items,
                     candidates,
@@ -641,6 +674,10 @@ impl AppStore {
                     NoticeTone::Success,
                     cx,
                 );
+            }
+            Ok(UninstallOutcome::NeedsReview { .. }) => {
+                self.library.history_revision = self.library.history_revision.wrapping_add(1);
+                self.refresh_installed_apps(cx);
             }
             Ok(UninstallOutcome::Cancelled) => {
                 self.push_toast_internal(
@@ -886,6 +923,54 @@ impl AppStore {
 #[cfg(test)]
 mod uninstall_tests {
     use super::*;
+    #[gpui::test]
+    fn uninstall_partial_and_uncertain_receipts_are_kept_and_refresh_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                let initial = s.library.history_revision;
+                let cases = [
+                    (
+                        "partial",
+                        UninstallOutcome::Done {
+                            token: String::new(),
+                            items: vec![],
+                            candidates: vec![],
+                            read_only: vec![],
+                            warning: Some("shortcut or history write failed".into()),
+                        },
+                        "shortcut or history write failed",
+                    ),
+                    (
+                        "unknown",
+                        UninstallOutcome::NeedsReview {
+                            message: "system outcome is uncertain".into(),
+                        },
+                        "system outcome is uncertain",
+                    ),
+                ];
+                for (id, result, reason) in cases {
+                    s.library.uninstalling_app_ids.insert(id.into());
+                    s.finish_uninstall(id.into(), id.into(), Ok(result), cx);
+                    let front = &s.library.uninstall_reviews[0];
+                    assert_eq!(front.id, id);
+                    assert_eq!(front.removal_notice(), Some(reason));
+                    s.respond_uninstall(true, cx);
+                    assert!(s.library.uninstalling_app_ids.is_empty());
+                    assert!(!s.library.uninstall_reviews[0].busy);
+                    s.respond_uninstall(false, cx);
+                    assert!(s.library.uninstall_reviews.is_empty());
+                }
+                assert_eq!(s.library.history_revision, initial.wrapping_add(2));
+            });
+        });
+    }
+
     #[gpui::test]
     fn outstanding_uninstalls_keep_their_own_review_and_failures_do_not_enqueue(
         cx: &mut gpui::TestAppContext,

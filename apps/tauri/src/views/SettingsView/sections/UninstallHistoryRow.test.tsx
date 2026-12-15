@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ReviewContext, useReviewQueue } from '../../../app/hooks/useReviewQueue';
+import { ReviewContext, reviewToken, useReviewQueue } from '../../../app/hooks/useReviewQueue';
 import { UninstallReviewDialog } from '../../../app/UninstallReviewDialog';
 import { UninstallHistoryRow } from './UninstallHistoryRow';
 
@@ -16,7 +16,7 @@ function Storage() {
   const { head, dismissReview, enqueueReview, claim } = useReviewQueue();
   return <ReviewContext.Provider value={enqueueReview}>
     <UninstallHistoryRow />
-    {head && <UninstallReviewDialog key={head.outcome.token} review={head} dismiss={dismissReview}
+    {head && <UninstallReviewDialog key={reviewToken(head.outcome) || head.id} review={head} dismiss={dismissReview}
       claim={claim} changePurge={vi.fn()} uninstall={vi.fn()} />}
   </ReviewContext.Provider>;
 }

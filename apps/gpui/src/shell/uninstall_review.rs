@@ -31,7 +31,7 @@ impl ReviewLayer {
                 .library
                 .uninstall_reviews
                 .front()
-                .map(|r| r.token().to_owned());
+                .map(|r| r.presentation_key().to_owned());
             if front.is_none() && this.current.is_none() {
                 return;
             }
@@ -70,7 +70,7 @@ impl ReviewLayer {
             if s.library
                 .uninstall_reviews
                 .front()
-                .is_some_and(|r| r.token() == token)
+                .is_some_and(|r| r.presentation_key() == token)
             {
                 s.respond_uninstall(apply, cx)
             }
@@ -90,6 +90,15 @@ impl Render for ReviewLayer {
             .min_h_0()
             .overflow_y_scroll()
             .gap_2();
+        if let Some(notice) = review.removal_notice() {
+            body = body.child(
+                div()
+                    .id("uninstall-warning")
+                    .debug_selector(|| "uninstall-warning".into())
+                    .text_color(palette.status_warning)
+                    .child(notice.to_owned()),
+            );
+        }
         let mut submit = None;
         let mut requires_selection = false;
         if let Some(report) = &review.report {
@@ -164,13 +173,17 @@ impl Render for ReviewLayer {
                     read_only,
                     ..
                 }) => {
-                    body = body
-                        .children(warning.clone())
-                        .child(t(locale, "uninstall_review.files"));
+                    if !candidates.is_empty()
+                        || !items.is_empty()
+                        || !read_only.is_empty()
+                        || warning.is_none()
+                    {
+                        body = body.child(t(locale, "uninstall_review.files"));
+                    }
                     if candidates.is_empty() {
                         if read_only.is_empty() && items.is_empty() && warning.is_none() {
                             body = body.child(t(locale, "uninstall_review.empty"));
-                        } else {
+                        } else if !items.is_empty() || !read_only.is_empty() {
                             body = body
                                 .child(t(locale, "uninstall_review.readonly"))
                                 .children(read_only.iter().chain(items.iter()).cloned());
@@ -274,15 +287,26 @@ impl Render for ReviewLayer {
                         }
                     }
                 }
+                ReviewPlan::Removal(UninstallOutcome::NeedsReview { .. }) => {
+                    body = body.child(t(locale, "uninstall_review.uncertain_help"));
+                }
                 ReviewPlan::Removal(UninstallOutcome::Cancelled) => (),
             }
         }
-        let cancel = review.token().to_owned();
+        let cancel = review.presentation_key().to_owned();
         let mut footer = h_flex().gap_2().justify_end().child(
             Button::new("review-cancel")
                 .label(t(
                     locale,
-                    if review.report.is_some() {
+                    if review.report.is_some()
+                        || matches!(
+                            review.plan,
+                            ReviewPlan::Removal(
+                                UninstallOutcome::Done { .. }
+                                    | UninstallOutcome::NeedsReview { .. }
+                            )
+                        )
+                    {
                         "titlebar.close"
                     } else {
                         "common.cancel"
@@ -292,7 +316,7 @@ impl Render for ReviewLayer {
                 .on_click(cx.listener(move |this, _, _, cx| this.respond(&cancel, false, cx))),
         );
         if let Some(label) = submit {
-            let accept = review.token().to_owned();
+            let accept = review.presentation_key().to_owned();
             footer = footer.child(
                 Button::new("review-confirm")
                     .debug_selector(|| "review-confirm".into())
@@ -302,7 +326,7 @@ impl Render for ReviewLayer {
                     .on_click(cx.listener(move |this, _, _, cx| this.respond(&accept, true, cx))),
             );
         }
-        let escape = review.token().to_owned();
+        let escape = review.presentation_key().to_owned();
         div()
             .id("uninstall-review")
             .debug_selector(|| "uninstall-review".into())
@@ -407,7 +431,7 @@ mod tests {
                         token: name.into(),
                         items: vec![],
                         read_only: vec![],
-                        warning: None,
+                        warning: (name == "a").then(|| "history write failed".into()),
                         candidates: vec![UninstallCandidate {
                             id: 7,
                             kind: CandidateKind::Directory,
@@ -423,9 +447,17 @@ mod tests {
                 item.error = Some("cannot open".into());
                 s.library.uninstall_reviews.push_back(item);
             }
+            s.library.uninstall_reviews.push_back(UninstallReview::new(
+                "uncertain".into(),
+                "Uncertain".into(),
+                ReviewPlan::Removal(UninstallOutcome::NeedsReview {
+                    message: "unknown system outcome".into(),
+                }),
+            ));
             cx.notify();
         });
         draw(&mut vcx);
+        assert!(vcx.debug_bounds("uninstall-warning").is_some());
         let trap = vcx.update(|window, cx| window.focused(cx).unwrap());
         vcx.update(|window, _| assert!(!previous.is_focused(window)));
         for key in ["tab", "shift-tab", "ctrl-k"] {
@@ -443,6 +475,12 @@ mod tests {
             assert_eq!(item.error.as_deref(), Some("cannot open"));
             assert!(item.selected.contains(&7));
         });
+        store.update(&mut vcx, |s, cx| {
+            s.library.uninstall_reviews[0].report = Some(Default::default());
+            cx.notify();
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("uninstall-warning").is_some());
         vcx.simulate_keystrokes("escape");
         draw(&mut vcx);
         store.read_with(&vcx, |s, _| {
@@ -451,6 +489,10 @@ mod tests {
             assert_eq!(next.id, "b");
             assert!(next.selected.is_empty());
         });
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("uninstall-warning").is_some());
+        assert!(vcx.debug_bounds("review-confirm").is_none());
         vcx.simulate_keystrokes("escape");
         draw(&mut vcx);
         vcx.update(|window, _| assert!(previous.is_focused(window)));

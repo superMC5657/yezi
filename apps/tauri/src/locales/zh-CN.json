@@ -1040,6 +1040,8 @@
     "deleted": "备份已删除",
     "delete_backup": "删除备份",
     "refresh_failed": "历史刷新失败：",
+    "inventory_refresh_failed": "未能刷新已安装列表。请在「我的应用」刷新后核对当前状态。",
+    "uninstall_needs_review": "卸载结果待核对。请先查看卸载记录，再决定是否重试。",
     "previous": "上一页",
     "next": "下一页",
     "confirm_delete_backup": "永久删除备份",
