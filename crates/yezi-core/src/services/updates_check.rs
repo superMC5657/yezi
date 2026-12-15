@@ -82,6 +82,15 @@ pub async fn check_for_updates(
     state: &AppState,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<UpdateItem>> {
+    super::installer_query::get_installed_apps(state).await?;
+    check_inventory_updates(state, force_refresh).await
+}
+
+/// 两端先发布本地盘点，再用同一份已提交视图查远端版本，不重复扫描文件系统。
+pub async fn check_inventory_updates(
+    state: &AppState,
+    force_refresh: bool,
+) -> crate::AppResult<Vec<UpdateItem>> {
     state
         .scope(check_for_updates_inner(state, force_refresh))
         .await
@@ -95,8 +104,11 @@ async fn check_for_updates_inner(
     // 仅显式手动刷新（force_refresh == true）回写 update_results，默认只读。
     let is_force = force_refresh;
     let check_start = std::time::Instant::now();
-    let installed = crate::installer::managed::load_installed_apps(state).await?;
-    let installed_ids: Vec<String> = installed.iter().map(|a| a.app_id.clone()).collect();
+    let installed = state.db()?.get_installed_apps()?;
+    let observed: HashMap<_, _> = installed
+        .iter()
+        .map(|a| (a.app_id.clone(), a.clone()))
+        .collect();
     let rules_map = load_rules_map(state)?;
 
     // 过滤掉已锁定版本的应用；隐藏应用照常检查，以便跳过其新版本
@@ -169,8 +181,14 @@ async fn check_for_updates_inner(
                                 icon_bg,
                             };
                             // 发现更新立即单项流式推送
-                            hub.emit(CoreEvent::UpdateItemFound(update_item.clone()));
-                            found_item = Some(update_item);
+                            let current = state_ref
+                                .db()
+                                .ok()
+                                .and_then(|db| db.get_installed_app(&app.app_id).ok().flatten());
+                            if current.as_ref() == Some(&app) {
+                                hub.emit(CoreEvent::UpdateItemFound(update_item.clone()));
+                                found_item = Some(update_item);
+                            }
                         }
                     }
                     Err(e) => {
@@ -209,19 +227,17 @@ async fn check_for_updates_inner(
         }
     }
 
-    // 手动刷新批量落库并清理已卸载项的旧判定行。
-    if is_force {
-        if let Ok(db) = state.db() {
-            let _ = db.save_update_checks_batch(&write_rows);
-            let _ = db.prune_update_results_not_in(&installed_ids);
-        }
-    }
+    // 网络等待期间可能已卸载或重新安装；提交与复核共用同一短锁。
+    let committed = state.db().map_err(crate::AppError::from).and_then(|db| {
+        reconcile_update_results(&db, &observed, &mut updates, &mut write_rows, is_force)
+    });
 
     // 发送检查完成事件
     hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
         total_checked: total,
-        total_found: updates.len(),
+        total_found: if committed.is_ok() { updates.len() } else { 0 },
     }));
+    committed?;
 
     let mut ev = crate::z_log::WideEvent::new("updater", "check done").with_started(check_start);
     ev.field("total", total)
@@ -231,6 +247,48 @@ async fn check_for_updates_inner(
     ev.info();
 
     Ok(updates)
+}
+
+fn reconcile_update_results(
+    db: &crate::db::Database,
+    observed: &HashMap<String, crate::models::InstalledApp>,
+    updates: &mut Vec<UpdateItem>,
+    rows: &mut Vec<crate::db::UpdateCheckRow>,
+    persist: bool,
+) -> crate::AppResult<()> {
+    let current = db.get_installed_apps()?;
+    let ids: Vec<_> = current.iter().map(|app| app.app_id.clone()).collect();
+    let unchanged: std::collections::HashSet<_> = current
+        .iter()
+        .filter(|app| observed.get(&app.app_id) == Some(*app))
+        .map(|app| &app.app_id)
+        .collect();
+    let rules: HashMap<_, _> = db
+        .get_all_rules()?
+        .into_iter()
+        .map(|r| (r.app_id.clone(), r))
+        .collect();
+    updates.retain(|item| {
+        unchanged.contains(&item.app_id)
+            && should_include_update(
+                &item.current_version,
+                &item.latest_version,
+                rules.get(&item.app_id),
+            )
+    });
+    if persist {
+        rows.retain(|row| unchanged.contains(&row.app_id));
+        for row in rows.iter_mut() {
+            row.has_update = should_include_update(
+                &row.installed_version,
+                &row.latest_version,
+                rules.get(&row.app_id),
+            );
+        }
+        db.save_update_checks_batch(rows)?;
+        db.prune_update_results_not_in(&ids)?;
+    }
+    Ok(())
 }
 
 /// 检查关注应用的新版本并推送更新提醒（独立于已安装列表，返回待处理提醒）。
@@ -500,5 +558,91 @@ mod watch_first_seen_tests {
             decide_first_seen(None, NOW, true),
             FirstSeenAction::Baseline
         );
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn offline_projection_hides_missing_packages_and_rejects_late_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
+        let path = dir.path().join("package.json");
+        let manifest = r#"{"name":"widget","version":"1.0.0"}"#;
+        std::fs::write(&path, manifest).unwrap();
+        let app = crate::models::InstalledApp {
+            app_id: "acme/widget".into(),
+            app_name: "Widget".into(),
+            version: "1.0.0".into(),
+            version_source: Default::default(),
+            installed_at: 1,
+            install_method: "npm".into(),
+            install_scope: None,
+            install_path: dir.path().to_string_lossy().into_owned(),
+            asset_name: "widget".into(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        };
+        let row = crate::db::UpdateCheckRow {
+            app_id: app.app_id.clone(),
+            app_name: app.app_name.clone(),
+            installed_version: app.version.clone(),
+            latest_version: "2.0.0".into(),
+            has_update: true,
+            changelog: String::new(),
+            icon: None,
+            icon_bg: None,
+            checked_at: 42,
+        };
+        rt.state.db().unwrap().save_installed_app(&app).unwrap();
+        rt.state.db().unwrap().save_update_check(&row).unwrap();
+        let observed = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(observed.len(), 1);
+        let mut late = rt.updates().get_cached_updates().unwrap();
+        assert_eq!(late.len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        let mut rows = vec![row];
+        let observed = HashMap::from([(app.app_id.clone(), observed[0].clone())]);
+        reconcile_update_results(
+            &rt.state.db().unwrap(),
+            &observed,
+            &mut late,
+            &mut rows,
+            true,
+        )
+        .unwrap();
+        assert!(late.is_empty() && rows.is_empty());
+        std::fs::write(&path, "{").unwrap();
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        std::fs::write(&path, manifest).unwrap();
+        // 仅联网阶段不得自行重复扫描；本地快照仍为空，故不产生网络请求。
+        assert!(rt
+            .updates()
+            .check_inventory_updates(true)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(rt.installer().get_installed_apps().await.unwrap().len(), 1);
+        assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
     }
 }

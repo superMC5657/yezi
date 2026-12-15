@@ -306,6 +306,7 @@ impl CoreRuntime {
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
+            inventory_scan: tokio::sync::Mutex::new(()),
             data_dir,
             cache_dir,
             channel,

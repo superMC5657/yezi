@@ -187,6 +187,10 @@ fn backfill_install_path(
         return;
     }
     if let Ok(db) = state.db() {
+        if !matches!(db.get_installed_app(&updated.app_id), Ok(Some(ref current)) if current == &updated)
+        {
+            return;
+        }
         updated.install_path = found.to_string();
         let _ = db.save_installed_app(&updated);
     }
@@ -194,34 +198,42 @@ fn backfill_install_path(
 
 /// 盘点自愈产物：刷新后的列表、需回写的行、版本被更正的应用与幽灵应用。
 struct InstalledRefresh {
-    apps: Vec<InstalledApp>,
     updated: Vec<InstalledApp>,
     /// 本地版本被更正的应用：(app_id, 新版本)，其判定行按新版本重算
     corrected_versions: Vec<(String, String)>,
     ghost_app_ids: Vec<String>,
+    uncertain: Vec<String>,
 }
 
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）：
 /// 短锁读库 → 阻塞线程池做注册表枚举与文件系统探测 → 有变更时再取短锁回写。
 pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<InstalledApp>> {
-    let mut apps = {
-        let db = state.db()?;
-        db.get_installed_apps().map_err(|e| e.to_string())?
-    };
-    fill_installed_icons(state, &mut apps);
+    loop {
+        let (revision, apps) = {
+            let db = state.db()?;
+            (db.inventory_revision(), db.get_managed_records()?)
+        };
+        let refresh = super::run_blocking(move || refresh_installed_apps(apps)).await?;
+        let mut visible = {
+            let db = state.db()?;
+            // 扫描期间有安装、卸载、导入或版本变更时重读，禁止旧自愈结果覆盖新记录。
+            if !commit_inventory(&db, revision, &refresh) {
+                continue;
+            }
+            db.get_installed_apps()?
+        };
+        fill_installed_icons(state, &mut visible);
+        return Ok(visible);
+    }
+}
 
-    let refresh = super::run_blocking(move || refresh_installed_apps(apps)).await?;
-    {
-        let db = state.db()?;
-        apply_refresh_writes(&db, &refresh);
+fn commit_inventory(db: &Database, revision: u64, refresh: &InstalledRefresh) -> bool {
+    if db.inventory_revision() != revision {
+        return false;
     }
-    // 只读扫描不删除数据库记录，幽灵应用仅在返回视图中隐藏。
-    if !refresh.ghost_app_ids.is_empty() {
-        let mut ev = yezi_net::z_log::WideEvent::new("installer", "ghosts hidden");
-        ev.field("count", refresh.ghost_app_ids.len());
-        ev.warn();
-    }
-    Ok(hide_ghost_apps(refresh.apps, &refresh.ghost_app_ids))
+    apply_refresh_writes(db, refresh);
+    db.publish_inventory(&refresh.ghost_app_ids, &refresh.uncertain);
+    true
 }
 
 /// 自愈结果回写：变更行落库，版本被更正的应用按新版本重算判定行。
@@ -232,13 +244,6 @@ fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) {
     for (app_id, version) in &refresh.corrected_versions {
         rebase_cached_update(db, app_id, version);
     }
-}
-
-/// 从返回视图中过滤幽灵应用，同时保留数据库记录。
-pub(crate) fn hide_ghost_apps(apps: Vec<InstalledApp>, ghost_ids: &[String]) -> Vec<InstalledApp> {
-    apps.into_iter()
-        .filter(|a| !ghost_ids.iter().any(|g| g == &a.app_id))
-        .collect()
 }
 
 /// 图标补全：收录项取目录官方图标，其余取 `app_details` 摘要（单次分片查询，不读 README 等大字段）。
@@ -324,6 +329,7 @@ pub(super) fn program_present(path: &Path, name: &str, id: &str) -> io::Result<b
     let bundle = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+    let manifest_exe = super::portable::single_manifest_exe(path)?;
     let mut dirs = vec![path.to_owned()];
     if bundle {
         dirs = vec![path.join("Contents/MacOS")];
@@ -363,7 +369,11 @@ pub(super) fn program_present(path: &Path, name: &str, id: &str) -> io::Result<b
                 })
             }) || file.eq_ignore_ascii_case(repo)
                 || file.eq_ignore_ascii_case(name);
-            if !(bundle || target) {
+            let tracked = dir == path
+                && manifest_exe
+                    .as_ref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&file));
+            if !(bundle || target || tracked) {
                 continue;
             }
             let p = entry.path();
@@ -386,6 +396,7 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
     let mut updated = Vec::new();
     let mut corrected_versions: Vec<(String, String)> = Vec::new();
     let mut ghost_app_ids = Vec::new();
+    let mut uncertain = Vec::new();
     let mut registry_entries: Option<Vec<yezi_scanner::ScannedRawApp>> = None;
 
     for app in &mut apps {
@@ -393,6 +404,7 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
 
         if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
             let Ok(evidence) = node_evidence(app) else {
+                uncertain.push(app.app_id.clone());
                 continue;
             };
             if let Some(meta) = evidence {
@@ -421,6 +433,7 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
         }
 
         let Ok(present) = installed_path_present(app) else {
+            uncertain.push(app.app_id.clone());
             continue;
         };
         if !present {
@@ -435,7 +448,10 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
                         ghost_app_ids.push(app.app_id.clone());
                         continue;
                     }
-                    Err(_) => continue,
+                    Err(_) => {
+                        uncertain.push(app.app_id.clone());
+                        continue;
+                    }
                 }
                 app.install_path = repaired_path.clone();
                 if app.uninstall_command.is_none() {
@@ -497,7 +513,7 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
     }
 
     InstalledRefresh {
-        apps,
+        uncertain,
         updated,
         corrected_versions,
         ghost_app_ids,

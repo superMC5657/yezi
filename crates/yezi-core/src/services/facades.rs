@@ -412,6 +412,10 @@ impl UpdatesFacade {
         super::updates_check::check_for_updates(&self.state, force_refresh).await
     }
 
+    pub async fn check_inventory_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
+        super::updates_check::check_inventory_updates(&self.state, force_refresh).await
+    }
+
     pub fn get_cached_updates(&self) -> AppResult<Vec<UpdateItem>> {
         super::updates_check::get_cached_updates(&self.state)
     }

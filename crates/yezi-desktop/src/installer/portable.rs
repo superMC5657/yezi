@@ -23,6 +23,27 @@ struct PortableManifest {
     files: Vec<String>,
 }
 
+/// 便携包主程序可能与仓库异名。仅认清单内唯一、非辅助的根目录 EXE；
+/// 清单路径不参与目录遍历，调用方还须核实文件存在。
+pub(super) fn single_manifest_exe(dir: &Path) -> io::Result<Option<String>> {
+    let path = dir.join(YEZI_MANIFEST_FILE);
+    if !path.try_exists()? || !path.symlink_metadata()?.is_file() {
+        return Ok(None);
+    }
+    let manifest: PortableManifest =
+        serde_json::from_reader(File::open(path)?.take(8 * 1024 * 1024))?;
+    if manifest.schema != 1 {
+        return Ok(None);
+    }
+    let mut names = manifest.files.into_iter().filter(|name| {
+        !name.contains(['/', '\\', ':'])
+            && name.to_ascii_lowercase().ends_with(".exe")
+            && !yezi_scanner::AppScanner::is_auxiliary_executable_name(name)
+    });
+    let first = names.next();
+    Ok(first.filter(|_| names.next().is_none()))
+}
+
 /// 在目标目录同级构造唯一临时目录路径（同卷保障原子 `rename`）。
 pub(crate) fn sibling_temp_dir(dest_dir: &Path, tag: &str) -> Result<PathBuf, String> {
     let parent = dest_dir

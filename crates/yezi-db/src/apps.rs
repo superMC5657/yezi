@@ -1,6 +1,21 @@
 use super::{clean, Database};
 use rusqlite::{params, Result};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use yezi_model::models::{InstallScope, InstalledApp, VersionSource};
+
+#[derive(Default)]
+pub(crate) struct Inventory {
+    revision: Cell<u64>,
+    missing: RefCell<HashSet<String>>,
+}
+
+impl Inventory {
+    fn changed(&self, id: &str) {
+        self.missing.borrow_mut().remove(id);
+        self.revision.set(self.revision.get().wrapping_add(1));
+    }
+}
 
 const INSTALLED_COLS: &str =
     "app_id, app_name, version, version_source, installed_at, install_method, \
@@ -27,7 +42,32 @@ fn row_to_installed(row: &rusqlite::Row<'_>) -> Result<InstalledApp> {
 }
 
 impl Database {
+    pub fn inventory_revision(&self) -> u64 {
+        self.inventory.revision.get()
+    }
+
+    /// 扫描只更新本连接视图。无法确认的项目保留前次结论。
+    pub fn publish_inventory(&self, missing: &[String], uncertain: &[String]) {
+        let mut hidden = self.inventory.missing.borrow_mut();
+        let mut next: HashSet<_> = missing.iter().cloned().collect();
+        next.extend(uncertain.iter().filter(|id| hidden.contains(*id)).cloned());
+        if *hidden != next {
+            *hidden = next;
+            self.inventory
+                .revision
+                .set(self.inventory_revision().wrapping_add(1));
+        }
+    }
+
     pub fn get_installed_apps(&self) -> Result<Vec<InstalledApp>> {
+        let mut apps = self.get_managed_records()?;
+        let hidden = self.inventory.missing.borrow();
+        apps.retain(|app| !hidden.contains(&app.app_id));
+        Ok(apps)
+    }
+
+    /// 包括外部卸载后隐藏的记录，仅用于重新盘点。
+    pub fn get_managed_records(&self) -> Result<Vec<InstalledApp>> {
         self.query_vec(
             &format!("SELECT {INSTALLED_COLS} FROM installed_apps ORDER BY installed_at DESC"),
             [],
@@ -38,7 +78,7 @@ impl Database {
     /// 主键点查单个已安装应用。
     pub fn get_installed_app(&self, app_id: &str) -> Result<Option<InstalledApp>> {
         let id = clean(app_id);
-        if id.is_empty() {
+        if id.is_empty() || self.inventory.missing.borrow().contains(id) {
             return Ok(None);
         }
         Ok(self
@@ -83,6 +123,7 @@ impl Database {
                 app.uninstall_command,
             ],
         )?;
+        self.inventory.changed(&app.app_id);
         Ok(())
     }
 
@@ -91,6 +132,9 @@ impl Database {
             "DELETE FROM installed_apps WHERE app_id = ?1",
             params![clean(app_id)],
         )?;
+        if rows > 0 {
+            self.inventory.changed(clean(app_id));
+        }
         Ok(rows > 0)
     }
 }

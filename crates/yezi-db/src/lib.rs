@@ -44,6 +44,8 @@ use std::path::Path;
 
 pub struct Database {
     pub(crate) conn: Connection,
+    // 仅当前连接的盘点视图；不改变磁盘管理记录、用户规则或备份格式。
+    inventory: apps::Inventory,
 }
 
 /// 连接级预编译语句 LRU 容量：覆盖各 DAO 的静态高频 SQL；动态 `IN (...)` 语句走 `*_uncached` 不入缓存。
@@ -102,7 +104,10 @@ pub fn now_secs() -> i64 {
 impl Database {
     /// 由已有 `rusqlite::Connection` 构造实例（供跨 Crate 测试夹具使用）。
     pub fn from_connection(conn: Connection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            inventory: Default::default(),
+        }
     }
 
     /// 只读访问底层 SQLite 连接（供跨 Crate 事务/集成测试直接执行语句）。
@@ -240,7 +245,7 @@ impl Database {
              PRAGMA busy_timeout = 5000;",
         );
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
-        let db = Self { conn };
+        let db = Self::from_connection(conn);
         db.init_schema()?;
         Ok(db)
     }
@@ -248,7 +253,7 @@ impl Database {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
-        let db = Self { conn };
+        let db = Self::from_connection(conn);
         db.init_schema()?;
         Ok(db)
     }

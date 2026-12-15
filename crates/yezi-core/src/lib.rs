@@ -34,6 +34,8 @@ pub struct AppState {
     pub github_token: Mutex<Option<String>>,
     /// 清单同步串行互斥锁：防止启动后台增量同步与设置页手动同步并发交叉写库。
     pub sync_lock: tokio::sync::Mutex<()>,
+    /// 盘点串行化，不在文件探测或网络检查期间持有数据库锁。
+    pub(crate) inventory_scan: tokio::sync::Mutex<()>,
     /// 启动后台静默同步是否已完成并产生更新（前端订阅就绪后一次性消费清零，防漏接事件）。
     pub startup_catalog_synced: std::sync::atomic::AtomicBool,
     /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
@@ -72,6 +74,7 @@ impl AppState {
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
+            inventory_scan: tokio::sync::Mutex::new(()),
             cache_dir: data_dir.join("cache"),
             data_dir,
             channel,
