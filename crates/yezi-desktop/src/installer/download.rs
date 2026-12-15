@@ -451,7 +451,20 @@ mod tests {
         use yezi_model::models::DownloadState;
         use yezi_net::events::CoreEvent;
 
-        let host = TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        use std::future::Future;
+        use std::task::{Context, Wake, Waker};
+
+        // Cancel synchronously on the first event, not on a later poll of
+        // a competing task that may lose the race with the cached hash.
+        struct CancelOnProgress(Arc<TestInstallerHost>);
+        impl Wake for CancelOnProgress {
+            fn wake(self: Arc<Self>) {
+                assert!(self.0.downloads.cancel_attempt("owner/app", Some(12)));
+            }
+        }
+        let host = Arc::new(TestInstallerHost::new(
+            yezi_db::Database::open_in_memory().unwrap(),
+        ));
         let dir = tempfile::tempdir().unwrap();
         let bytes = b"local cached file";
         let hash = hex::encode(Sha256::digest(bytes));
@@ -459,26 +472,29 @@ mod tests {
         std::fs::write(dir.path().join("ownerapp_app-win64.zip"), bytes).unwrap();
         let hub = super::EventHub::new(16);
         let mut events = hub.subscribe();
-        let attempt = crate::installer::with_download_attempt(
+        let mut first = std::pin::pin!(events.recv());
+        let waker = Waker::from(Arc::new(CancelOnProgress(Arc::clone(&host))));
+        assert!(first
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let result = crate::installer::with_download_attempt(
             Some(12),
             super::download_asset_with_fallback(
                 Some(&hub),
-                &host,
+                host.as_ref(),
                 "owner/app",
                 &asset,
                 Some(dir.path()),
                 true,
             ),
-        );
-        let cancel = async {
-            let CoreEvent::DownloadProgress(event) = events.recv().await.unwrap() else {
-                panic!("expected progress");
-            };
-            assert_eq!(event.state, DownloadState::Verifying);
-            assert_eq!(event.attempt_id, Some(12));
-            assert!(host.downloads.cancel_attempt("owner/app", Some(12)));
+        )
+        .await;
+        let CoreEvent::DownloadProgress(event) = first.await.unwrap() else {
+            panic!("expected progress");
         };
-        let (result, ()) = tokio::join!(attempt, cancel);
+        assert_eq!(event.state, DownloadState::Verifying);
+        assert_eq!(event.attempt_id, Some(12));
         assert!(super::into_app_error(result.unwrap_err()).is_cancelled());
         assert_eq!(host.downloads.snapshot()[0].state, DownloadState::Cancelled);
         assert!(host
