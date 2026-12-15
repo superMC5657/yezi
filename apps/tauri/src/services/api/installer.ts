@@ -42,6 +42,7 @@ export async function installApp(
   mode?: InstallMode,
   approval?: string,
   singleFileName?: string,
+  bindingToken?: string,
 ): Promise<InstalledApp> {
   try {
     return await withAttempt(appId, (attemptId) => tauriInvoke<InstalledApp>(CMD.installApp, {
@@ -50,6 +51,7 @@ export async function installApp(
       assetName: assetName || null,
       customInstallDir: customInstallDir || null,
       ...(singleFileName !== undefined ? { singleFileName } : {}),
+      ...(bindingToken ? { bindingToken } : {}),
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
       approval: approval ?? null,
@@ -169,7 +171,7 @@ export type UninstallOutcome =
   | { kind: 'cancelled' }
   | { kind: 'needs_review'; message: string }
   | { kind: 'confirm'; app_id: string; name: string; version: string; source: string; target: string;
-      package: string | null; token: string; purge: boolean }
+      package: string | null; token: string; purge: boolean; external_single_file?: boolean }
   | { kind: 'done'; token: string; items: string[]; candidates: UninstallCandidate[];
       read_only?: string[]; warning: string | null };
 
@@ -195,10 +197,25 @@ export async function uninstallHistory(offset: number, count: number): Promise<U
 
 export type LifecycleAction = 'restore' | 'delete_backup' | 'bind_file' | 'allow_removal'
   | 'revoke_removal' | 'path_add' | 'path_remove';
+export type ToolAction = Exclude<LifecycleAction, 'restore' | 'delete_backup'>;
+export interface ToolOptions {
+  terminal: boolean;
+  actions: ToolAction[];
+}
+export async function toolOptions(appId: string): Promise<ToolOptions> {
+  return tauriInvoke<ToolOptions>(CMD.toolOptions, { appId });
+}
+
 export interface ActionPreview {
   token: string;
   target: string;
   detail: string;
+}
+
+export async function previewFileConsent(
+  appId: string, action: 'bind_file' | 'allow_removal',
+): Promise<ActionPreview | null> {
+  return tauriInvoke<ActionPreview | null>(CMD.previewFileConsent, { appId, action });
 }
 
 export async function previewAction(id: string, action: LifecycleAction): Promise<ActionPreview> {
