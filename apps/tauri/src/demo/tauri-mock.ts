@@ -343,6 +343,12 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleUninstallApp(a)
         ? { kind: 'done', token: '', items: [], warning: null }
         : { kind: 'cancelled' };
+    case 'uninstall_history':
+      return [];
+    case 'restore_registry_backup':
+      throw new Error('No backup');
+    case 'rescan_leftovers':
+      return { kind: 'done', items: [], read_only: [], token: '', warning: null };
     case 'clean_leftovers':
       return { cleaned: [], failed: [], backups: [] };
     case 'unmanage_app':

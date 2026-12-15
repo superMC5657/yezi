@@ -9,13 +9,14 @@ import type { UninstallReview } from './hooks/useInstallState';
 interface Props {
   review: UninstallReview;
   dismiss: () => void;
-  uninstall: (id: string, token: string, purge: boolean) => Promise<void>;
+  uninstall?: (id: string, token: string, purge: boolean) => Promise<void>;
 }
 
 export function UninstallReviewDialog({ review: { id, name, outcome }, dismiss, uninstall }: Props) {
   const titleId = useId();
   const { t } = useTranslation();
   const [selected, setSelected] = useState<number[]>([]);
+  const [openError, setOpenError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<CleanupReport>();
   const deb = outcome.kind === 'confirm_deb';
@@ -23,6 +24,7 @@ export function UninstallReviewDialog({ review: { id, name, outcome }, dismiss, 
   const apply = async () => {
     if (busy) return;
     if (deb) {
+      if (!uninstall) return;
       dismiss();
       await uninstall(id, outcome.token, selected.includes(0));
       return;
@@ -43,6 +45,7 @@ export function UninstallReviewDialog({ review: { id, name, outcome }, dismiss, 
       <div className="modal-body" style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
         {report ? (
           <>
+            {report.failed.length > 0 && <p>{t('uninstall_review.retry')}</p>}
             {(['cleaned', 'failed', 'backups'] as const).map(key => report[key].length > 0 && (
               <section key={key}>
                 <strong>{t(`uninstall_review.${key}` as const)}</strong>
@@ -54,6 +57,15 @@ export function UninstallReviewDialog({ review: { id, name, outcome }, dismiss, 
           <>
             <p className="modal-lead">{deb ? t('uninstall_review.deb') : t('uninstall_review.files')}</p>
             {deb ? <p className="text-mono">{outcome.package}</p> : outcome.warning && <p>{outcome.warning}</p>}
+            {!deb && !outcome.items.length && !outcome.read_only?.length && !outcome.warning && <p>{t('uninstall_review.empty')}</p>}
+            {!deb && !!outcome.read_only?.length && <section>
+              <strong>{t('uninstall_review.readonly')}</strong>
+              {outcome.read_only.map(path => <p key={path}><bdi>{path}</bdi>
+                {!/^HK(CU|LM)\\/.test(path) && <button type="button" className="btn-fluent btn-compact"
+                  onClick={() => void tauriApi.openFolder(path).catch(error => setOpenError(String(error)))}>{t('uninstall_review.open')}</button>}
+              </p>)}
+              {openError && <p role="alert">{openError}</p>}
+            </section>}
             {(deb ? [t('uninstall_review.purge')] : outcome.items).map((item, index) => (
               <label key={item} style={{ display: 'flex', gap: 10, paddingBlock: 8 }}>
                 <input
@@ -71,7 +83,7 @@ export function UninstallReviewDialog({ review: { id, name, outcome }, dismiss, 
         <button type="button" className="btn-fluent btn-secondary" disabled={busy} onClick={close}>
           {report ? t('install_confirm.close') : t('install_confirm.cancel')}
         </button>
-        {!report && (
+        {!report && (deb || outcome.items.length > 0) && (
           <button type="button" className="btn-fluent btn-primary" disabled={busy || (!deb && !selected.length)} onClick={apply}>
             {deb ? t('uninstall_review.remove') : t('uninstall_review.clean')}
           </button>

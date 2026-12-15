@@ -303,6 +303,9 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.showFileInFolder('/tmp'));
     await swallow(installer.openFolder('/tmp'));
     await swallow(installer.uninstallApp('o/r', 'atlas', true));
+    await swallow(installer.uninstallHistory());
+    await swallow(installer.rescanLeftovers('record'));
+    await swallow(installer.restoreRegistryBackup('backup'));
     await swallow(installer.cleanLeftovers('token', [0]));
     await swallow(installer.unmanageApp('o/r'));
     await swallow(installer.launchApp('o/r'));
