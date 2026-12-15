@@ -68,6 +68,7 @@ impl AppStore {
         };
         let core = Arc::clone(&global.core);
 
+        let inventory_seq = self.library.begin_inventory();
         spawn_core(
             cx,
             async move {
@@ -76,7 +77,6 @@ impl AppStore {
                 let watched = core.social().get_watched_apps().unwrap_or_default();
                 let watch_notifications =
                     core.social().get_watch_notifications().unwrap_or_default();
-                let cached_updates = core.updates().get_cached_updates().unwrap_or_default();
                 let update_rules = core.updates().get_update_rules().unwrap_or_default();
                 let custom_entries = core.custom().list_custom_apps(true).unwrap_or_default();
                 let downloads = core.installer().downloads_snapshot();
@@ -91,6 +91,7 @@ impl AppStore {
                     social_facade.get_recently_viewed_apps(),
                     oauth_facade.get_oauth_user(),
                 );
+                let cached_updates = core.updates().get_cached_updates().unwrap_or_default();
                 let startup_catalog_synced = core.catalog().consume_startup_catalog_synced();
                 let host_quotas = core
                     .state
@@ -116,20 +117,22 @@ impl AppStore {
                     startup_catalog_synced,
                 }
             },
-            |this, snap, cx| {
+            move |this, snap, cx| {
                 this.apply_persisted_settings_map(&snap.settings, cx);
                 this.library.set_favorites_from_raw(&snap.favorites);
                 this.library.set_watched_from_entries(&snap.watched);
                 this.library
                     .merge_watch_notifications(snap.watch_notifications);
-                this.library.updates = snap.cached_updates;
                 this.library.update_rules = snap.update_rules;
                 this.library
                     .set_custom_app_entries(snap.custom_entries.clone());
                 this.catalog
                     .sync_local_library_from_entries(&snap.custom_entries);
                 this.catalog.set_full_catalog_apps(snap.catalog_apps);
-                this.library.set_installed_apps(snap.installed_apps);
+                if this.library.inventory_current(inventory_seq) {
+                    this.library.set_installed_apps(snap.installed_apps);
+                    this.library.replace_updates(snap.cached_updates);
+                }
                 if this.recent_views_revision == 0 {
                     this.catalog.set_recently_viewed(snap.recent_views);
                 }

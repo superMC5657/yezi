@@ -556,8 +556,13 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
     // 写入一条已装记录与 cached_updates 供 `UpdateCheckFinished` 整表替换验证
     {
         let db = core.state.db().unwrap();
-        db.save_installed_app(&make_installed("acme/final-update", "portable_zip"))
-            .unwrap();
+        for id in ["acme/final-update", "acme/found-live"] {
+            let mut app = make_installed(id, "portable_zip");
+            let file = dir.path().join(id.rsplit('/').next().unwrap());
+            std::fs::write(&file, b"fixture").unwrap();
+            app.install_path = file.to_string_lossy().into_owned();
+            db.save_installed_app(&app).unwrap();
+        }
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
             app_id: "acme/final-update".to_string(),
             app_name: "Final Update".to_string(),
@@ -1974,3 +1979,59 @@ fn installed_projection_tracks_details_and_matches_reference_selectors(cx: &mut 
 
 mod library_cards;
 mod runtime_scenarios;
+
+#[test]
+fn inventory_rejects_stale_lists_and_update_events_after_removal() {
+    let mut lib = LibraryStore::new();
+    lib.set_installed_apps(vec![make_installed("acme/app", "zip")]);
+    lib.upsert_update_item(make_update("acme/app"));
+    assert_eq!(lib.updates.len(), 1);
+    let stale = lib.begin_inventory();
+    lib.remove_installed_key("acme/app");
+    assert!(!lib.inventory_current(stale));
+    lib.upsert_update_item(make_update("acme/app"));
+    lib.replace_updates(vec![make_update("acme/app")]);
+    assert!(lib.updates.is_empty());
+    let mut new = make_installed("acme/app", "zip");
+    new.version = "v2.0.0".into();
+    lib.upsert_installed(new);
+    lib.upsert_update_item(make_update("acme/app"));
+    assert!(lib.updates.is_empty());
+}
+
+#[gpui::test]
+async fn inventory_entry_rechecks_local_files_without_network(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let mut app = make_installed("acme/widget", "npm");
+    let manifest = dir.path().join("package.json");
+    std::fs::write(&manifest, r#"{"name":"widget","version":"1.0.0"}"#).unwrap();
+    app.install_path = dir.path().to_string_lossy().into_owned();
+    app.asset_name = "widget".into();
+    core.state.db().unwrap().save_installed_app(&app).unwrap();
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+    std::fs::remove_file(&manifest).unwrap();
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            assert!(s.install_status("acme/widget").is_installed);
+            s.library.upsert_update_item(make_update("acme/widget"));
+            assert!(s.navigate(ViewType::Installed, cx));
+        })
+    });
+    cx.condition(&store, |s, _| !s.install_status("acme/widget").is_installed)
+        .await;
+    cx.read(|cx| {
+        let s = store.read(cx);
+        assert!(s.library.updates.is_empty());
+        assert!(s.library.installed_apps.is_empty());
+        assert!(!s.library.is_checking_updates);
+    });
+}
