@@ -401,3 +401,39 @@ fn portable_manifest_needs_the_actual_program_even_when_its_name_differs() {
     std::fs::remove_file(dir.path().join("app.exe")).unwrap();
     assert!(!installed_path_present(&app).unwrap());
 }
+
+#[test]
+fn inventory_rejects_a_sole_unrelated_helper_outside_temp_path_filters() {
+    // 相对路径使测试即使在 /tmp 检出也能覆盖通用扫描器会采纳的单一 EXE 回退。
+    let fixture = tempfile::Builder::new()
+        .prefix("inventory-")
+        .tempdir_in(".")
+        .unwrap();
+    let path = Path::new(fixture.path().file_name().unwrap());
+    let mut app = sample_app("owner/widget", "1");
+    app.app_name = "Widget".into();
+    app.install_path = path.to_string_lossy().into_owned();
+    std::fs::write(
+        path.join(".yezi-manifest.json"),
+        r#"{"schema":1,"files":["widget.exe"]}"#,
+    )
+    .unwrap();
+    std::fs::write(path.join("widget.exe"), b"").unwrap();
+    std::fs::write(path.join("helper.exe"), b"").unwrap();
+    assert_eq!(
+        program_entry(path, "Widget", &app.app_id).unwrap(),
+        Some(path.join("widget.exe"))
+    );
+    std::fs::remove_file(path.join("widget.exe")).unwrap();
+    assert!(yezi_scanner::AppScanner::find_exe_in_directory(
+        path,
+        &yezi_scanner::ScanConfig::from("widget")
+    )
+    .is_some());
+    assert!(!installed_path_present(&app).unwrap());
+    assert_eq!(
+        refresh_installed_apps(vec![app]).ghost_app_ids,
+        ["owner/widget"]
+    );
+    assert!(path.join("helper.exe").exists());
+}
