@@ -564,16 +564,8 @@ pub fn render_launchpad_card(
                                 .px(px(8.0))
                                 .rounded(theme.radii.sm)
                                 .border_1()
-                                .border_color(if entry.viewer_has_upvoted {
-                                    palette.border_nav_active
-                                } else {
-                                    palette.btn_secondary_border
-                                })
-                                .bg(if entry.viewer_has_upvoted {
-                                    palette.brand_subtle
-                                } else {
-                                    palette.btn_secondary_bg
-                                })
+                                .border_color(palette.btn_secondary_border)
+                                .bg(palette.btn_secondary_bg)
                                 .text_color(if entry.viewer_has_upvoted {
                                     palette.brand_primary
                                 } else {
@@ -603,7 +595,10 @@ pub fn render_launchpad_card(
                                     }
                                     on_upvote(&summary_id_upvote, cx);
                                 })
-                                .child(Icon::new(YeziIcon::ArrowBigUp).size(px(13.0)))
+                                .child(
+                                    Icon::new(YeziIcon::upvote(entry.viewer_has_upvoted))
+                                        .size(px(13.0)),
+                                )
                                 .child(entry.discussion_upvotes.to_string()),
                         )
                         .child(

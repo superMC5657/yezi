@@ -518,9 +518,7 @@ pub fn render_detail_header(
                                             is_moving_in,
                                             theme,
                                         )
-                                        .when(is_moved_in, |btn| {
-                                            btn.bg(palette.brand_subtle).cursor_default()
-                                        })
+                                        .when(is_moved_in, |btn| btn.cursor_default())
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(move_tip.clone()).build(window, cx)
                                         })
