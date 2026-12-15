@@ -126,7 +126,7 @@ impl AppState {
         notify_rate_limit_with(Some(&self.signals), host, headers);
     }
 
-    /// 获取当前生效的 GitHub API 访问令牌（OAuth 登录令牌优先，其次主机令牌）。
+    /// 为仓库与讨论请求捕获当前账号及缓存写入代际。
     pub(crate) fn social_request(
         &self,
         pulse: bool,
@@ -139,6 +139,7 @@ impl AppState {
         )
     }
 
+    /// 获取当前生效的 GitHub API 访问令牌（OAuth 登录令牌优先，其次主机令牌）。
     pub(crate) fn active_github_token(&self) -> Option<String> {
         // 内存命中不取库锁：调用方可能已持有 `db` 锁。
         if let Some(tok) = self
