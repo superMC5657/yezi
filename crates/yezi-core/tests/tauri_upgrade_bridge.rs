@@ -70,6 +70,19 @@ fn stage_fixture(data_dir: &Path) -> PathBuf {
         "installed_apps",
         "install_scope"
     ));
+    // Sanitized paths are ".". Stage actual entries for the inventory probe.
+    let conn = rusqlite::Connection::open(&target_db).unwrap();
+    for name in ["LocalSend", "RustDesk"] {
+        let exe = data_dir.join(format!("{name}.exe"));
+        std::fs::write(&exe, b"fixture").unwrap();
+        let rows = conn
+            .execute(
+                "UPDATE installed_apps SET install_path=?1 WHERE app_name=?2 AND install_path='.'",
+                rusqlite::params![exe.to_str().unwrap(), name],
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
     target_db
 }
 
@@ -83,6 +96,9 @@ fn bootstrap(data_dir: &Path) -> Arc<CoreRuntime> {
 }
 
 async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
+    assert!(table_exists(db, "installer_evidence"));
+    assert!(table_exists(db, "uninstall_history"));
+    assert!(rt.installer().uninstall_history().unwrap().is_empty());
     // 1. Installed apps
     let installed = rt
         .installer()
