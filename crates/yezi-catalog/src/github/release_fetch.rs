@@ -40,6 +40,13 @@ pub(crate) struct ShallowRelease {
     pub stale: Option<bool>,
 }
 
+impl ShallowRelease {
+    /// 只有本轮实取或经 304 确认的 ETag 载荷可用于更新判定；旧详情和目录版本仅供展示。
+    pub(crate) fn remote_confirmed(&self) -> bool {
+        self.source == ShallowSource::Fresh || (self.source == ShallowSource::Payload && self.touch)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShallowMiss {
     NotModifiedWithoutCache,
@@ -366,6 +373,7 @@ mod tests {
         assert_eq!(rel.body, "notes");
         assert_eq!(rel.assets.len(), 1);
         assert_eq!(rel.source, ShallowSource::Fresh);
+        assert!(rel.remote_confirmed());
         assert!(!rel.touch);
         assert!(rel.row_platforms.is_none());
         assert!(rel.stale.is_none());
@@ -411,6 +419,7 @@ mod tests {
         assert_eq!(rel.tag, "v1.5.0");
         assert_eq!(rel.body, "cached notes");
         assert_eq!(rel.source, ShallowSource::Payload);
+        assert!(rel.remote_confirmed());
         assert!(rel.touch);
         assert!(rel.cache_to_save.is_none());
         assert!(rel.stale.is_none());
@@ -433,6 +442,7 @@ mod tests {
         // 更新检查 tolerant 重试形状：去 payload 后沿行回退。
         let rel = decide_shallow_release(&outcome, None, Some(&row), Some("v9.9.9")).unwrap();
         assert_eq!(rel.source, ShallowSource::StaleRow);
+        assert!(!rel.remote_confirmed());
         assert!(rel.touch);
         assert_eq!(rel.tag, "v1.0.0");
     }
@@ -445,12 +455,14 @@ mod tests {
         // 行回退：回显已 deduce platforms 与旧行 stale（lite-304 现行语义）。
         let rel = decide_shallow_release(&outcome, None, Some(&row), Some("v9.9.9")).unwrap();
         assert_eq!(rel.source, ShallowSource::StaleRow);
+        assert!(!rel.remote_confirmed());
         assert!(rel.touch);
         assert_eq!(rel.row_platforms, Some(vec!["windows".to_string()]));
         assert_eq!(rel.stale, Some(true));
         // 收录库回退。
         let rel = decide_shallow_release(&outcome, None, None, Some("v9.9.9")).unwrap();
         assert_eq!(rel.source, ShallowSource::Catalog);
+        assert!(!rel.remote_confirmed());
         assert_eq!(rel.tag, "v9.9.9");
         assert_eq!(rel.body, "");
         assert!(rel.touch);
@@ -473,18 +485,21 @@ mod tests {
             let rel = decide_shallow_release(&outcome, Some(&payload), Some(&row), Some("v9.9.9"))
                 .unwrap();
             assert_eq!(rel.source, ShallowSource::Payload);
+            assert!(!rel.remote_confirmed());
             assert!(!rel.touch);
             assert!(rel.cache_to_save.is_none());
             assert!(rel.stale.is_none());
             // 行穿透：失败时 stale 恒 Some(true)，永不 touch。
             let rel = decide_shallow_release(&outcome, None, Some(&row), Some("v9.9.9")).unwrap();
             assert_eq!(rel.source, ShallowSource::StaleRow);
+            assert!(!rel.remote_confirmed());
             assert!(!rel.touch);
             assert_eq!(rel.stale, Some(true));
             assert_eq!(rel.row_platforms, Some(vec!["windows".to_string()]));
             // 收录库。
             let rel = decide_shallow_release(&outcome, None, None, Some("v9.9.9")).unwrap();
             assert_eq!(rel.source, ShallowSource::Catalog);
+            assert!(!rel.remote_confirmed());
             assert_eq!(rel.tag, "v9.9.9");
             // 全空。
             let err = decide_shallow_release(&outcome, None, None, None).unwrap_err();
@@ -499,6 +514,7 @@ mod tests {
         let row = sample_row();
         let rel = decide_shallow_release(&outcome, Some("corrupt"), Some(&row), None).unwrap();
         assert_eq!(rel.source, ShallowSource::StaleRow);
+        assert!(!rel.remote_confirmed());
         let err = decide_shallow_release(&outcome, Some("corrupt"), None, None).unwrap_err();
         assert_eq!(err, ShallowError::Miss(ShallowMiss::OfflineWithoutCache));
     }

@@ -19,23 +19,20 @@ pub const WATCH_RECENT_RELEASE_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// 轻量获取应用最新 Release（入参 id 归一后交由详情决议模块）。
 async fn latest_release(
     state: &AppState,
+    sources: DetailSources<'_>,
     app_id: &str,
     force_refresh: bool,
 ) -> Result<LightweightRelease, String> {
     let clean_id = crate::services::require_app_id(app_id)?;
-    detail_service::resolve_latest_release_lightweight(
-        state,
-        DetailSources::default(),
-        &clean_id,
-        force_refresh,
-    )
-    .await
+    detail_service::resolve_latest_release_lightweight(state, sources, &clean_id, force_refresh)
+        .await
 }
 
 /// 统一获取已安装应用的目标最新版本与更新日志：
 /// Node 全局包管理器纳管条目优先查询公开 npm registry，失败静默回退 GitHub Release。
 async fn latest_version_for_app(
     state: &AppState,
+    sources: DetailSources<'_>,
     app: &crate::models::InstalledApp,
     rule_opt: Option<&UpdateRule>,
     force_refresh: bool,
@@ -47,7 +44,7 @@ async fn latest_version_for_app(
         match crate::installer::node_pm::fetch_latest_npm_version(&app.asset_name).await {
             Ok(npm_ver) => {
                 let changelog = if should_include_update(&app.version, &npm_ver, rule_opt) {
-                    latest_release(state, &app.app_id, force_refresh)
+                    latest_release(state, sources, &app.app_id, force_refresh)
                         .await
                         .map(|r| r.body)
                         .unwrap_or_default()
@@ -64,9 +61,11 @@ async fn latest_version_for_app(
             }
         }
     }
-    latest_release(state, &app.app_id, force_refresh)
-        .await
-        .map(|rel| (rel.tag, rel.body))
+    let rel = latest_release(state, sources, &app.app_id, force_refresh).await?;
+    if force_refresh && (!rel.remote_confirmed || rel.tag.trim().is_empty()) {
+        return Err("本轮未能确认远端版本".into());
+    }
+    Ok((rel.tag, rel.body))
 }
 
 /// 读取全量更新规则并按 `app_id` 建表；读取失败必须中止，避免已冻结/已隐藏/已跳过应用误报或误发提醒。
@@ -93,13 +92,18 @@ pub async fn check_inventory_updates(
     force_refresh: bool,
 ) -> crate::AppResult<Vec<UpdateItem>> {
     state
-        .scope(check_for_updates_inner(state, force_refresh))
+        .scope(check_for_updates_inner(
+            state,
+            force_refresh,
+            DetailSources::default(),
+        ))
         .await
 }
 
 async fn check_for_updates_inner(
     state: &AppState,
     force_refresh: bool,
+    sources: DetailSources<'_>,
 ) -> crate::AppResult<Vec<UpdateItem>> {
     let hub = state.events.as_ref();
     // 仅显式手动刷新（force_refresh == true）回写 update_results，默认只读。
@@ -148,8 +152,14 @@ async fn check_for_updates_inner(
                 let mut found_item: Option<UpdateItem> = None;
                 let mut write_row: Option<crate::db::UpdateCheckRow> = None;
 
-                match latest_version_for_app(state_ref, &app, rule_opt.as_ref(), force_refresh)
-                    .await
+                match latest_version_for_app(
+                    state_ref,
+                    sources,
+                    &app,
+                    rule_opt.as_ref(),
+                    force_refresh,
+                )
+                .await
                 {
                     Ok((latest_version, changelog)) => {
                         let has_update =
@@ -441,13 +451,16 @@ async fn notify_watched_updates(
                 if skip_by_rule {
                     return;
                 }
-                let rel = match latest_release(state, &w.app_id, force_refresh).await {
-                    Ok(res) => res,
-                    Err(_) => {
-                        deferred_err.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                };
+                let rel =
+                    match latest_release(state, DetailSources::default(), &w.app_id, force_refresh)
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => {
+                            deferred_err.fetch_add(1, Ordering::Relaxed);
+                            return;
+                        }
+                    };
                 let latest = rel.tag.trim().to_string();
                 if latest.is_empty() {
                     return;
@@ -574,26 +587,29 @@ mod watch_first_seen_tests {
 mod inventory_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn offline_projection_hides_missing_packages_and_rejects_late_results() {
-        let dir = tempfile::tempdir().unwrap();
+    fn inventory_fixture(
+        dir: &std::path::Path,
+        install_path: &std::path::Path,
+        method: &str,
+    ) -> (
+        Arc<crate::runtime::CoreRuntime>,
+        crate::models::InstalledApp,
+        crate::db::UpdateCheckRow,
+    ) {
         let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
-        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.data_dir = Some(dir.to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
         let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
-        let path = dir.path().join("package.json");
-        let manifest = r#"{"name":"widget","version":"1.0.0"}"#;
-        std::fs::write(&path, manifest).unwrap();
         let app = crate::models::InstalledApp {
             app_id: "acme/widget".into(),
             app_name: "Widget".into(),
             version: "1.0.0".into(),
             version_source: Default::default(),
             installed_at: 1,
-            install_method: "npm".into(),
+            install_method: method.into(),
             install_scope: None,
-            install_path: dir.path().to_string_lossy().into_owned(),
+            install_path: install_path.to_string_lossy().into_owned(),
             asset_name: "widget".into(),
             asset_sha256: String::new(),
             uninstall_command: None,
@@ -606,13 +622,66 @@ mod inventory_tests {
             installed_version: app.version.clone(),
             latest_version: "2.0.0".into(),
             has_update: true,
-            changelog: String::new(),
+            changelog: "known".into(),
             icon: None,
             icon_bg: None,
             checked_at: 42,
         };
         rt.state.db().unwrap().save_installed_app(&app).unwrap();
         rt.state.db().unwrap().save_update_check(&row).unwrap();
+        (rt, app, row)
+    }
+
+    #[tokio::test]
+    async fn forced_check_preserves_known_update_when_remote_only_has_local_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("widget.exe");
+        std::fs::write(&exe, b"fixture").unwrap();
+        let (rt, app, _) = inventory_fixture(dir.path(), &exe, "portable_zip");
+        let state = &rt.state;
+        let mut item = state.catalog.get_catalog_items().pop().unwrap();
+        item.id = "acme/widget".into();
+        item.owner = "acme".into();
+        item.repo = "widget".into();
+        item.default_version = "1.0.0".into();
+        state.catalog.update_items(vec![item]);
+        // 合法仓库，使用不受支持的协议，令真实 HTTP 适配器返回 Failed 且不出网。
+        let sources = DetailSources {
+            github_api_base: Some("offline://fixture"),
+            forge: None,
+        };
+        for fallback in ["1.0.0", "1.5.0"] {
+            if fallback == "1.5.0" {
+                let endpoint = crate::github::github_latest_release_endpoint("acme", "widget");
+                state
+                    .db()
+                    .unwrap()
+                    .save_etag(&endpoint, "old", r#"{"tag_name":"1.5.0","assets":[]}"#, 1)
+                    .unwrap();
+            }
+            let display = latest_release(state, sources, &app.app_id, true)
+                .await
+                .unwrap();
+            assert_eq!(display.tag, fallback);
+            assert!(!display.remote_confirmed);
+            let err = check_for_updates_inner(state, true, sources)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("未能取得任何远端版本"));
+            let retained = rt.updates().get_cached_updates().unwrap();
+            assert_eq!(retained.len(), 1);
+            assert_eq!(retained[0].latest_version, "2.0.0");
+            assert_eq!(retained[0].changelog, "known");
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_projection_hides_missing_packages_and_rejects_late_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, app, row) = inventory_fixture(dir.path(), dir.path(), "npm");
+        let path = dir.path().join("package.json");
+        let manifest = r#"{"name":"widget","version":"1.0.0"}"#;
+        std::fs::write(&path, manifest).unwrap();
         let observed = rt.installer().get_installed_apps().await.unwrap();
         assert_eq!(observed.len(), 1);
         // 有效 npm 包的非强制检查只读本地版本，不进入 registry 查询。
