@@ -65,7 +65,8 @@ impl LaunchpadDiscussionModal {
         let picker_open = self.open_reaction_for.as_deref() == Some(subject_id);
         let busy = self.refreshing
             || self.reacting_subjects.contains(subject_id)
-            || (self.upvoting_topic && self.detail.as_ref().is_some_and(|d| d.id == subject_id));
+            || (self.detail.as_ref().is_some_and(|d| d.id == subject_id)
+                && (self.upvoting_topic || self.card_vote_pending(cx)));
         let sid_trigger = subject_id.to_string();
 
         h_flex()
@@ -663,7 +664,8 @@ impl Render for LaunchpadDiscussionModal {
             },
         );
         // 不支持原生顶帖的讨论仍可由 Core 以 👍 回应。两种入口共用同一忙态。
-        let vote_disabled = self.refreshing
+        let vote_disabled = self.card_vote_pending(cx)
+            || self.refreshing
             || self.upvoting_topic
             || self
                 .detail

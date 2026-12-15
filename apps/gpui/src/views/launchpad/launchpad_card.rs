@@ -40,6 +40,7 @@ pub struct LaunchpadCardProps<'a> {
     pub section: &'a str,
     pub focused: bool,
     pub star_busy: bool,
+    pub upvote_busy: bool,
     pub now_ms: f64,
     pub locale: Locale,
 }
@@ -128,6 +129,7 @@ pub fn render_launchpad_card(
         section,
         focused,
         star_busy,
+        upvote_busy,
         now_ms,
         locale,
     } = props;
@@ -556,6 +558,7 @@ pub fn render_launchpad_card(
                                 ))
                                 .when(!preview_disabled, |d| {
                                     d.card_focus(palette.brand_primary, upvote_tip.clone())
+                                        .tab_stop(!upvote_busy)
                                 })
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
@@ -581,7 +584,8 @@ pub fn render_launchpad_card(
                                         .border_color(palette.btn_secondary_hover_border)
                                         .text_color(palette.btn_secondary_hover_text)
                                 })
-                                .cursor_pointer()
+                                .when(upvote_busy, |button| button.opacity(0.6).cursor_default())
+                                .when(!upvote_busy, |button| button.cursor_pointer())
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
@@ -594,7 +598,7 @@ pub fn render_launchpad_card(
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
-                                    if preview_disabled {
+                                    if preview_disabled || upvote_busy {
                                         return;
                                     }
                                     on_upvote(&summary_id_upvote, cx);
@@ -901,7 +905,7 @@ mod tests {
         use crate::views::launchpad::{adaptive_card_grid, tests::make_entry};
         use gpui::size;
 
-        struct Grid(Entity<AppStore>);
+        struct Grid(Entity<AppStore>, Rc<std::cell::Cell<usize>>);
         impl Render for Grid {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let cards = (0..4)
@@ -914,20 +918,22 @@ mod tests {
                         entry.summary.core.stars = 1_234_567;
                         entry.discussion_comments_count = 12_345;
                         entry.discussion_upvotes = 34_567;
+                        let votes = self.1.clone();
                         render_launchpad_card(
                             LaunchpadCardProps {
                                 entry: &entry,
                                 section: "grid",
                                 focused: false,
                                 star_busy: false,
+                                upvote_busy: i == 0,
                                 now_ms: 0.,
                                 locale: Locale::EnUs,
                             },
                             &self.0,
                             &LaunchpadCardHandlers {
-                                on_toggle_upvote: Rc::new(|_, _| {}),
+                                on_toggle_upvote: Rc::new(move |_, _| votes.set(votes.get() + 1)),
                                 on_toggle_star: Rc::new(|_, _| {}),
-                                on_open_discussion: Rc::new(|_, _| {}),
+                                on_open_discussion: Rc::new(|_, _| panic!("vote bubbled to card")),
                                 preview_disabled: false,
                             },
                             cx,
@@ -938,13 +944,14 @@ mod tests {
             }
         }
 
+        let votes = Rc::new(std::cell::Cell::new(0));
         let handle = cx.update(|cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::EnUs);
             crate::theme::init(cx);
             let store = AppStore::init(cx);
             cx.open_window(Default::default(), |window, cx| {
-                let grid = cx.new(|_| Grid(store));
+                let grid = cx.new(|_| Grid(store, votes.clone()));
                 cx.new(|cx| Root::new(grid, window, cx))
             })
             .unwrap()
@@ -979,6 +986,23 @@ mod tests {
                     "{id}: {action:?} outside {card:?}"
                 );
             }
+            let before = votes.get();
+            let busy = vcx
+                .debug_bounds("lp-upvote-grid-org/tool0")
+                .unwrap()
+                .center();
+            let ready = vcx
+                .debug_bounds("lp-upvote-grid-org/tool1")
+                .unwrap()
+                .center();
+            vcx.simulate_click(busy, gpui::Modifiers::none());
+            assert_eq!(votes.get(), before, "pending vote was sent twice");
+            vcx.simulate_click(ready, gpui::Modifiers::none());
+            assert_eq!(
+                votes.get(),
+                before + 1,
+                "unrelated card must stay interactive"
+            );
         }
     }
 
@@ -1005,6 +1029,7 @@ mod tests {
                         },
                         focused: false,
                         star_busy: false,
+                        upvote_busy: false,
                         now_ms: 0.0,
                         locale: Locale::EnUs,
                     },

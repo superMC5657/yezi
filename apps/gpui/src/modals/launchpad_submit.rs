@@ -635,6 +635,7 @@ impl Render for LaunchpadSubmitModal {
                 entry: &preview_entry,
                 section: "wizard-preview",
                 star_busy: false,
+                upvote_busy: false,
                 focused: false,
                 now_ms: 0.0,
                 locale,
