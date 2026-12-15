@@ -459,6 +459,12 @@ pub fn render_detail_header(
                                         is_starring || (is_logged_in && star_unknown),
                                         theme,
                                     )
+                                    .debug_selector(|| {
+                                        format!(
+                                            "detail-star-{is_starring}-{is_starred}-{}",
+                                            snap.stars
+                                        )
+                                    })
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(star_tip.clone()).build(window, cx)
                                     })
