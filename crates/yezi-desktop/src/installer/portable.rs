@@ -497,12 +497,58 @@ fn checked_snapshot(root: &Path, authorized: &super::protected::Files) -> Result
     Ok(snapshot)
 }
 
+// The archive can have a single top-level folder. It, not the private
+// staging wrapper, may become the live directory. Protect the promoted root
+// and every nested destination before copying any unowned content.
+fn protect_migration_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{open, Mode, OFlags};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+        let directory = |p: &Path| {
+            open(p, flags, Mode::empty())
+                .map(File::from)
+                .map_err(|e| e.to_string())
+        };
+        let source = directory(src)?;
+        let target = directory(dst)?;
+        for f in [&source, &target] {
+            let m = f.metadata().map_err(|e| e.to_string())?;
+            if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o700 != 0o700 {
+                return Err("目录属主或权限无法确认，未迁移用户内容".into());
+            }
+        }
+        // On POSIX ACL filesystems the group class is the effective mask,
+        // including named users. Do not copy default ACLs from old content.
+        target
+            .set_permissions(std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(windows)]
+    for dir in [src, dst] {
+        super::leftovers::pin_private_command_dir(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn copy_unowned(
     root: &Path,
     promote: &Path,
     authorized: &super::protected::Files,
     snapshot: &Snapshot,
 ) -> Result<(), String> {
+    if snapshot
+        .keys()
+        .any(|rel| !authorized.entries.contains_key(rel))
+    {
+        // macOS extended ACLs may grant access independently of mode bits.
+        // Do not move private data until we can verify their effective grants.
+        if cfg!(target_os = "macos") {
+            return Err("无法核实 macOS 扩展 ACL，用户内容仍在原目录；请手动处理".into());
+        }
+        protect_migration_dir(root, promote)?;
+    }
     for (rel, file) in snapshot {
         if authorized.entries.contains_key(rel) {
             continue;
@@ -512,11 +558,16 @@ fn copy_unowned(
         if let Some(expected) = file {
             let src = root.join(rel);
             // Exclusive creation also catches aliased/case-insensitive collisions.
-            let mut out = File::options()
-                .write(true)
-                .create_new(true)
-                .open(&dest)
-                .map_err(conflict)?;
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut out = options.open(&dest).map_err(conflict)?;
+            #[cfg(windows)]
+            super::leftovers::private(&out).map_err(conflict)?;
             let input = open_ordinary_file(&src).map_err(conflict)?;
             let meta = input.metadata().map_err(conflict)?;
             // Apply the same file-size bound as the identity record; a concurrent
@@ -527,6 +578,14 @@ fn copy_unowned(
             if n != meta.len() || n > MAX_USER_FILE_BYTES {
                 return Err(format!("用户文件大小已变化，未替换：{}", rel.display()));
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = meta.permissions().mode() & 0o700;
+                out.set_permissions(std::fs::Permissions::from_mode(mode))
+                    .map_err(conflict)?;
+            }
+            #[cfg(windows)]
             out.set_permissions(meta.permissions()).map_err(conflict)?;
             out.sync_all().map_err(conflict)?;
             drop(out);
@@ -546,6 +605,7 @@ fn copy_unowned(
                         && dest.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
                 Err(e) => return Err(conflict(e)),
             }
+            protect_migration_dir(&root.join(rel), &dest)?;
         }
     }
     Ok(())
@@ -607,6 +667,21 @@ pub(super) fn move_directory_without_replacement(from: &Path, to: &Path) -> io::
     Ok(())
 }
 
+fn sync_rename_parents(from: &Path, to: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    for path in [from, to] {
+        use rustix::fs::{open, Mode, OFlags};
+        let parent = path.parent().ok_or("缺少发布父目录")?;
+        let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        open(parent, flags, Mode::empty())
+            .and_then(rustix::fs::fsync)
+            .map_err(|e| format!("已移动目录，父目录未确认同步，请核对恢复记录：{e}"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (from, to);
+    Ok(())
+}
+
 fn publish_directory(
     promote: &Path,
     target: &Path,
@@ -619,6 +694,7 @@ fn publish_directory(
     let DirectoryDestination::Upgrade(authorized) = destination else {
         rename(promote, target)
             .map_err(|e| format!("无法提交全新便携目录，未替换现有位置：{e}"))?;
+        sync_rename_parents(promote, target)?;
         return Ok(None);
     };
     if authorized.root != target {
@@ -634,12 +710,15 @@ fn publish_directory(
         .prefix(".yezi-portable-recovery-")
         .tempdir_in(target.parent().ok_or("没有便携父目录")?)
         .map_err(|e| format!("创建便携恢复目录失败：{e}"))?;
+    #[cfg(windows)]
+    super::leftovers::pin_private_command_dir(root.path()).map_err(|e| e.to_string())?;
     let backup = root.path().join("previous");
     journal.prepare(&backup)?;
     rename(target, &backup).map_err(|e| format!("无法保全原目录，未替换：{e}"))?;
     // Never recursively delete the old tree. It can still receive writes
     // through handles opened before the rename, including after DB commit.
     let _ = root.keep();
+    sync_rename_parents(target, &backup)?;
     let result = (|| {
         if checked_snapshot(&backup, &authorized)? != snapshot {
             return Err("原目录内容已变化，未替换".to_owned());
@@ -660,6 +739,7 @@ fn publish_directory(
             )),
         };
     }
+    sync_rename_parents(promote, target)?;
     Ok(Some(backup))
 }
 
@@ -801,9 +881,7 @@ where
     F: FnOnce(&Path) -> Result<(PathBuf, Option<PathBuf>), String>,
 {
     let parent = app_dir.parent().ok_or("便携目录需要父目录")?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
-    super::single_file::checked_dir(parent)?;
+    super::single_file::ensure_dir(parent)?;
     let staging_path = crate::installer::protected::private_builder()
         .prefix(".yezi-portable-stage-")
         .tempdir_in(parent)
@@ -1549,16 +1627,92 @@ mod destination_tests {
             destination: fixture_destination(&app).unwrap(),
             ..policy()
         };
-        let entry = commit_portable_staging(&app, "fixture", "test/fixture", upgrade, |dir| {
+        let result = commit_portable_staging(&app, "fixture", "test/fixture", upgrade, |dir| {
             stage(dir, true)
-        })
-        .unwrap();
+        });
+        if cfg!(target_os = "macos") {
+            assert!(result.unwrap_err().contains("ACL"));
+            assert_eq!(fs::read(app.join("user.bin")).unwrap(), b"user");
+            assert!(!app.join("config.yaml").exists());
+            return;
+        }
+        let entry = result.unwrap();
         assert_eq!(entry.main, app.join("fixture.exe"));
         assert_eq!(fs::read(app.join("user.bin")).unwrap(), b"user");
         assert!(app.join("empty").is_dir());
         let backup = entry.backup.unwrap();
         assert_eq!(fs::read(backup.join("user.bin")).unwrap(), b"user");
         assert!(!backup.join("config.yaml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_ancestor_cannot_create_missing_descendants() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let other = root.join("other");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, root.join("alias")).unwrap();
+        let target = root.join("alias/missing/fixture");
+        assert!(commit_portable_staging(
+            &target,
+            "fixture",
+            "test/fixture",
+            policy(),
+            |dir| stage(dir, false)
+        )
+        .is_err());
+        assert!(!other.join("missing").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn single_top_directory_does_not_broaden_user_content_access() {
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().unwrap();
+        let app = workspace.path().canonicalize().unwrap().join("fixture");
+        let id = "test/fixture";
+        commit_portable_staging(&app, "fixture", id, policy(), |dir| stage(dir, false)).unwrap();
+        let chmod = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        fs::create_dir(app.join("private")).unwrap();
+        for dir in [&app, &app.join("private")] {
+            chmod(dir, 0o700);
+            fs::write(dir.join("settings"), b"user settings").unwrap();
+            chmod(&dir.join("settings"), 0o644);
+        }
+        let upgrade = StagingPolicy {
+            destination: fixture_destination(&app).unwrap(),
+            ..policy()
+        };
+        let entry = commit_portable_staging(&app, "fixture", id, upgrade, |dir| {
+            let promote = dir.join("version");
+            fs::create_dir(&promote).unwrap();
+            fs::create_dir(promote.join("private")).unwrap();
+            chmod(&promote, 0o755);
+            chmod(&promote.join("private"), 0o755);
+            stage(&promote, false)
+        })
+        .unwrap();
+        for rel in ["", "private", "settings", "private/settings"] {
+            assert_eq!(
+                fs::metadata(app.join(rel)).unwrap().permissions().mode() & 0o077,
+                0,
+                "{rel}"
+            );
+        }
+        for rel in ["settings", "private/settings"] {
+            assert_eq!(fs::read(app.join(rel)).unwrap(), b"user settings");
+            assert_eq!(
+                fs::metadata(entry.backup.as_ref().unwrap().join(rel))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o644
+            );
+        }
     }
 
     #[test]

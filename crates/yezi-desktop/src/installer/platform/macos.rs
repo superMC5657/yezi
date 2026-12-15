@@ -21,7 +21,7 @@ pub fn choose_fresh_macos_apps_dir(sys_apps: &Path, user_apps: &Path) -> PathBuf
     if preflight_parent_writable(sys_apps).is_ok() {
         return sys_apps.to_path_buf();
     }
-    let _ = std::fs::create_dir_all(user_apps);
+    let _ = crate::installer::single_file::ensure_dir(user_apps);
     user_apps.to_path_buf()
 }
 
@@ -317,13 +317,7 @@ pub(in crate::installer) async fn try_install_app_archive_into(
         .ok_or_else(|| "无法获取 .app 目录名称".to_string())?
         .to_os_string();
 
-    std::fs::create_dir_all(target_parent_dir).map_err(|e| {
-        format!(
-            "创建 macOS 应用目录失败 ({}): {}",
-            target_parent_dir.display(),
-            e
-        )
-    })?;
+    crate::installer::single_file::ensure_dir(target_parent_dir)?;
     preflight_parent_writable(target_parent_dir)?;
 
     let (backup, proof) = stage_and_swap_app_bundle(
@@ -421,12 +415,12 @@ pub(in crate::installer) async fn install_dmg_into(
 
     let dest_parent = match target_parent_dir {
         Some(dir) => {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| format!("创建目标应用目录失败 ({}): {}", dir.display(), e))?;
+            crate::installer::single_file::ensure_dir(dir)?;
             dir.to_path_buf()
         }
         None => default_fresh_macos_apps_dir(),
     };
+    crate::installer::single_file::checked_dir(&dest_parent)?;
     preflight_parent_writable(&dest_parent)?;
 
     let app_name_for_err = app_name.to_string_lossy().to_string();

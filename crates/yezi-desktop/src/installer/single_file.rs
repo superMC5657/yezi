@@ -38,7 +38,7 @@ pub(super) fn safe_component(name: &str) -> bool {
             .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
 }
 
-pub(super) fn checked_dir(dir: &Path) -> Result<(), String> {
+fn trusted_location(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute()
         || dir.parent().is_none()
         || yezi_model::path_utils::is_windows_network_path(&dir.to_string_lossy())
@@ -53,6 +53,42 @@ pub(super) fn checked_dir(dir: &Path) -> Result<(), String> {
     {
         return Err("仅支持本地绝对目录，不能使用包管理器目录".into());
     }
+    Ok(())
+}
+
+// Validate the destination policy before the first mkdir. Walk without following
+// symlinks, retaining the parent handle until its child is open.
+pub(super) fn ensure_dir(dir: &Path) -> Result<(), String> {
+    trusted_location(dir)?;
+    #[cfg(unix)]
+    {
+        use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
+        let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+        let mut parent = openat(CWD, "/", flags, Mode::empty()).map_err(reason)?;
+        for component in dir.components() {
+            match component {
+                Component::RootDir => continue,
+                Component::Normal(name) => {
+                    parent = match openat(&parent, name, flags, Mode::empty()) {
+                        Ok(fd) => fd,
+                        Err(rustix::io::Errno::NOENT) => {
+                            mkdirat(&parent, name, Mode::from_raw_mode(0o700)).map_err(reason)?;
+                            openat(&parent, name, flags, Mode::empty()).map_err(reason)?
+                        }
+                        Err(err) => return Err(reason(err)),
+                    };
+                }
+                _ => return Err("安装目录路径无效".into()),
+            }
+        }
+    }
+    #[cfg(windows)]
+    let _pins = super::leftovers::pin_path(dir, true).map_err(reason)?;
+    checked_dir(dir)
+}
+
+pub(super) fn checked_dir(dir: &Path) -> Result<(), String> {
+    trusted_location(dir)?;
     for p in dir.ancestors() {
         let m = fs::symlink_metadata(p).map_err(reason)?;
         if !m.is_dir() {
@@ -499,8 +535,7 @@ fn private_stage(parent: &Path) -> Result<tempfile::TempDir, String> {
 impl Deployment {
     pub(super) fn deploy(mut self) -> Result<Option<InstalledApp>, String> {
         let material = self.data_dir.join("single-file");
-        fs::create_dir_all(&material).map_err(reason)?;
-        checked_dir(&material)?;
+        ensure_dir(&material)?;
         let stage = private_stage(&material)?;
         if !safe_component(&self.app.asset_name) {
             return Err("资产名不安全".into());
@@ -566,7 +601,7 @@ impl Deployment {
                 check_name(&name)?;
                 self.guard.lock_path(app_dir)?;
                 self.guard.invalidate()?;
-                fs::create_dir_all(app_dir).map_err(reason)?;
+                ensure_dir(app_dir)?;
                 app_dir.join(name)
             }
         };

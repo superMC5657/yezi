@@ -7,7 +7,9 @@ mod windows;
 #[cfg(windows)]
 pub(super) use windows::{attest, capture, reconcile, scan};
 #[cfg(windows)]
-pub(super) use windows::{file_proof, pin_private_command_dir, pin_program, quarantine_file};
+pub(super) use windows::{
+    file_proof, pin_path, pin_private_command_dir, pin_program, private, quarantine_file,
+};
 #[cfg(windows)]
 pub(super) fn is_local_path(path: &str) -> bool {
     windows::is_local_path(path)

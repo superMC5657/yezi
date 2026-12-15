@@ -133,7 +133,7 @@ pub(super) fn open(path: &Path, is_dir: bool, access: u32, share: u32) -> io::Re
     verify(&f, path, is_dir)?;
     Ok(f)
 }
-pub(super) fn pin_path(path: &Path, create: bool) -> io::Result<Vec<File>> {
+pub(in crate::installer) fn pin_path(path: &Path, create: bool) -> io::Result<Vec<File>> {
     validate(path)?;
     let mut pins = vec![];
     for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -303,7 +303,7 @@ pub(super) fn quarantine_dir(path: &Path, dest: &Path, expected: &[u8; 32]) -> i
 // Require explicit allow ACEs for only the current user, SYSTEM, and local
 // administrators. Unknown ACE layouts and inherited grants to other users
 // are not evidence of privacy. No ACL is changed to make a check pass.
-pub(super) fn private(file: &File) -> io::Result<()> {
+pub(in crate::installer) fn private(file: &File) -> io::Result<()> {
     use std::ptr::null_mut;
     use windows_sys::Win32::{
         Foundation::{CloseHandle, LocalFree},
