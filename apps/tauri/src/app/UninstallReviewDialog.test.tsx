@@ -3,8 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ModalShell } from '../components/ModalShell';
 import { UninstallReviewDialog } from './UninstallReviewDialog';
 
-const clean = vi.hoisted(() => vi.fn());
-vi.mock('../services/api', () => ({ tauriApi: { cleanLeftovers: clean } }));
+const { clean, open, openFolder } = vi.hoisted(() => ({
+  clean: vi.fn(),
+  open: vi.fn(),
+  openFolder: vi.fn(async () => true),
+}));
+vi.mock('../services/api', () => ({
+  tauriApi: { cleanLeftovers: clean, openLeftoverDirectory: open, openFolder },
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(cleanup);
 
@@ -47,6 +53,20 @@ it('does not turn unverified folders or machine keys into selectable entries', (
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.queryByText('uninstall_review.clean')).toBeNull();
   expect(screen.getAllByText('uninstall_review.open')).toHaveLength(1);
+});
+
+it('opens only a permitted candidate by scan token and id, even when a path is displayed', async () => {
+  open.mockRejectedValueOnce(new Error('expired scan'));
+  render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{
+    id: 'x/app', name: 'App', outcome: {
+      kind: 'done', items: [], token: 'scan-ticket', warning: null,
+      candidates: [candidate('blocked', 0, false), candidate('C:/visible/path', 7, false, true)],
+    },
+  }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'uninstall_review.open' }));
+  expect(open).toHaveBeenCalledExactlyOnceWith('scan-ticket', 7);
+  expect(openFolder).not.toHaveBeenCalled();
+  expect(await screen.findByText(/expired scan/)).toBeTruthy();
 });
 
 it('keeps a pending cleanup single-use and does not dismiss early', async () => {

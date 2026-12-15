@@ -27,6 +27,8 @@ it('demo keeps the file name on update and rejects revoked or replayed tokens', 
     const preview = await invoke<UninstallOutcome>('uninstall_app', { appId });
     expect(preview.kind).toBe('confirm');
     if (preview.kind !== 'confirm') throw new Error('preview required');
+    await expect(invoke('open_leftover_directory', { token: preview.token, id: 0 }))
+      .rejects.toThrow('No demo leftover scan');
     const confirmation = { appId, token: preview.token, purge: false };
     expect(await invoke('uninstall_app', confirmation)).toMatchObject({ kind: 'done', candidates: [] });
     await expect(invoke('uninstall_app', confirmation)).rejects.toBeTruthy();

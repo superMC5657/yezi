@@ -256,6 +256,9 @@ export function handleDemoLifecycle(cmd: string, a: InvokeArgs) {
       return;
     case 'revoke_review':
       return reviews.delete(argStr(a, 'token'));
+    case 'open_leftover_directory':
+      // Demo never issues a leftover scan ticket. Never open a local path here.
+      throw new Error('No demo leftover scan');
     default:
       throw new Error('No demo cleanup available');
   }

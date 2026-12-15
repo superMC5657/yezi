@@ -1017,6 +1017,7 @@
     "exported": "Exported, removal unconfirmed",
     "removed": "Removed",
     "open": "Open folder",
+    "open_failed": "Could not open this leftover folder.",
     "refresh": "Refresh",
     "impact": "Check the source and target. This may run an official uninstaller and may not be reversible. Single-file removal stops if recovery cannot be ensured.",
     "partial": "Partially cleaned",

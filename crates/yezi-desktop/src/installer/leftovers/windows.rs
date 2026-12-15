@@ -386,6 +386,7 @@ fn collect(mut plan: Plan) -> (Plan, Vec<Candidate>) {
                             candidate.evidence = EvidenceState::Verified;
                             candidate.reason = "已核实安装时的独占凭据，清理后保留恢复副本".into();
                             candidate.can_clean = true;
+                            candidate.can_open = matches!(&t, Target::Directory(_));
                             candidate.size_bytes = Some(size);
                             plan.entries.push((t, hash, size));
                             allowed.push(candidate);
@@ -602,6 +603,82 @@ fn clean_entry(
     })
 }
 
+fn verified_plan(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    plan: &Plan,
+) -> AppResult<String> {
+    if plan.created.elapsed().as_secs() >= TTL
+        || guard.app_revision(&plan.record.app_id)? != plan.scan.stamp
+    {
+        return Err(STALE.into());
+    }
+    let detail = serde_json::to_string(&plan.record)?;
+    let db = state.db()?;
+    unchanged(&db, &plan.record, &plan.scan)?;
+    if db.uninstall_detail(&plan.record.id, "scan")?.as_ref() != Some(&detail) {
+        return Err(STALE.into());
+    }
+    Ok(detail)
+}
+
+/// Path selection is derived only from the active, verified plan. This
+/// read-only action leaves the cleanup permit available for later review.
+pub(super) fn open_directory(
+    state: &dyn InstallerHost,
+    token: &str,
+    id: usize,
+    open: fn(&Path) -> AppResult<bool>,
+) -> AppResult<bool> {
+    let pending = &state.install_locks().leftovers.pending;
+    let plan = pending
+        .lock()
+        .map_err(|_| STALE)?
+        .get(token)
+        .cloned()
+        .ok_or(STALE)?;
+    let Some((Target::Directory(path), expected, size)) = plan.entries.get(id) else {
+        return Err("该候选没有已核实的可打开目录".into());
+    };
+    let exe = Path::new(plan.record.target.trim_matches('"'));
+    // A verified Directory always corresponds to the exact parent of the
+    // original program. Never open a caller-supplied path or a display label.
+    if Some(path.as_path()) != exe.parent()
+        || !plan
+            .scan
+            .evidence
+            .contains(&(path.to_string_lossy().into_owned(), hex::encode(expected)))
+    {
+        return Err(STALE.into());
+    }
+    let guard = state.install_locks().try_acquire(&plan.record.app_id)?;
+    guard.lock_path(path)?;
+    guard.lock_path(exe)?;
+    verified_plan(state, &guard, &plan)?;
+    absent(exe)?;
+    let _pins = files::pin_path(path, false)?;
+    if files::directory(path, None)? != (*expected, *size) {
+        return Err(STALE.into());
+    }
+    verified_plan(state, &guard, &plan)?;
+    absent(exe)?;
+    // Linearize authorization immediately before the callback. A revoked or
+    // replaced in-memory preview must not survive the blocking recheck.
+    if !pending
+        .lock()
+        .map_err(|_| STALE)?
+        .get(token)
+        .is_some_and(|current| {
+            current.record.id == plan.record.id
+                && current.scan.epoch == plan.scan.epoch
+                && current.created == plan.created
+        })
+    {
+        return Err(STALE.into());
+    }
+    open(path)
+}
+
 pub(super) async fn clean(
     state: &dyn InstallerHost,
     token: String,
@@ -636,17 +713,7 @@ pub(super) async fn clean(
         .map_err(|_| STALE)?
         .remove(&token)
         .ok_or(STALE)?;
-    let old = serde_json::to_string(&plan.record)?;
-    if guard.app_revision(&plan.record.app_id)? != plan.scan.stamp {
-        return Err(STALE.into());
-    }
-    {
-        let db = state.db()?;
-        unchanged(&db, &plan.record, &plan.scan)?;
-        if db.uninstall_detail(&plan.record.id, "scan")?.as_ref() != Some(&old) {
-            return Err(STALE.into());
-        }
-    }
+    let old = verified_plan(state, &guard, &plan)?;
     guard.invalidate()?;
     plan.scan.stamp = guard.app_revision(&plan.record.app_id)?;
     plan.scan.epoch = random_id()?;
@@ -943,6 +1010,120 @@ mod tests {
             assert!(!valid_name(bad));
         }
         assert!(locations("Atlas", Path::new(r"C:\Apps\AtlasTest.exe")).is_empty());
+    }
+
+    #[test]
+    fn opening_requires_an_unchanged_live_directory_candidate() {
+        fn fake_open(path: &Path) -> AppResult<bool> {
+            assert!(path.is_dir());
+            assert_eq!(fs::read(path.join("LICENSE"))?, b"fixture");
+            Ok(true)
+        }
+        fn unexpected(_: &Path) -> AppResult<bool> {
+            panic!("an invalid candidate reached the opener")
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("YeZiFixture");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("LICENSE"), b"fixture").unwrap();
+        let exe = dir.join("YeZiFixture.exe");
+        let state = TestInstallerHost::new(Database::open(temp.path().join("state.db")).unwrap());
+        let operation = History {
+            id: "test-removed".into(),
+            app_id: "test/open-directory".into(),
+            name: "YeZiFixture".into(),
+            target: exe.to_string_lossy().into_owned(),
+            created: 42,
+            backup: None,
+            status: "removed".into(),
+            digest: None,
+            installation_id: Some("test-instance".into()),
+            version: Some("1".into()),
+            size_bytes: None,
+            can_restore: false,
+            can_rescan: false,
+            can_delete: false,
+        };
+        {
+            let db = state.db().unwrap();
+            db.exec_write(
+                "INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES (?1,?2,?3,1,'uninstall','{}','removed')",
+                params![operation.id,operation.app_id,operation.installation_id],
+            ).unwrap();
+            db.save_uninstall_history(
+                &operation.id,
+                "operation",
+                &serde_json::to_string(&operation).unwrap(),
+            )
+            .unwrap();
+        }
+        let (hash, size) = files::directory(&dir, None).unwrap();
+        let guard = state
+            .install_locks()
+            .try_acquire(&operation.app_id)
+            .unwrap();
+        let record = start_scan(
+            &state,
+            &guard,
+            operation,
+            vec![(dir.to_string_lossy().into_owned(), hex::encode(hash))],
+        )
+        .unwrap();
+        drop(guard);
+        let scan = scan_info(&record).unwrap();
+        let mut plan = Plan {
+            record: record.clone(),
+            scan: scan.clone(),
+            created: Instant::now(),
+            entries: vec![
+                (Target::Directory(dir.clone()), hash, size),
+                (
+                    Target::Registry {
+                        machine: false,
+                        key: r"Software\YeZiFixture".into(),
+                    },
+                    hash,
+                    0,
+                ),
+            ],
+        };
+        let pending = &state.install_locks().leftovers.pending;
+        pending
+            .lock()
+            .unwrap()
+            .insert("review".into(), plan.clone());
+        assert!(open_directory(&state, "review", 0, fake_open).unwrap());
+        assert!(open_directory(&state, "review", 1, unexpected).is_err());
+        assert!(open_directory(&state, "review", 2, unexpected).is_err());
+        assert!(open_directory(&state, "unknown", 0, unexpected).is_err());
+
+        fs::write(&exe, b"new main executable").unwrap();
+        assert!(open_directory(&state, "review", 0, unexpected).is_err());
+        fs::remove_file(exe).unwrap();
+        {
+            let db = state.db().unwrap();
+            let mut updated = record.clone();
+            let mut scan = scan.clone();
+            scan.epoch = "other-preview".into();
+            updated.digest = Some(serde_json::to_string(&scan).unwrap());
+            db.durable(|| {
+                policy::advance(
+                    &db,
+                    &record.id,
+                    &serde_json::to_string(&record).unwrap(),
+                    &serde_json::to_string(&updated).unwrap(),
+                )
+            })
+            .unwrap();
+            plan.record = updated;
+            plan.scan = scan;
+        }
+        assert!(open_directory(&state, "review", 0, unexpected).is_err());
+        pending.lock().unwrap().insert("new-review".into(), plan);
+        assert!(open_directory(&state, "new-review", 0, fake_open).unwrap());
+        fs::write(dir.join("LICENSE"), b"replacement bytes").unwrap();
+        assert!(open_directory(&state, "new-review", 0, unexpected).is_err());
     }
 
     #[tokio::test]

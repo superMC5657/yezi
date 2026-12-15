@@ -130,6 +130,11 @@ describe('ipc args naming (camelCase)', () => {
     expect(captured).toHaveLength(1);
   });
 
+  it('opens a leftover by its scan ticket and candidate id without a path', async () => {
+    await installer.openLeftoverDirectory('scan-ticket', 7);
+    expect(captured).toEqual([{ cmd: 'open_leftover_directory', args: { token: 'scan-ticket', id: 7 } }]);
+  });
+
   it('sends the reviewed name for a shared file and never submits a target path to delete', async () => {
     await installer.installApp('acme/tool', 'tool.zip', '/bin', false, 'install', undefined, 'jg');
     expect(captured[0]).toMatchObject({ cmd: 'install_app', args: { singleFileName: 'jg', customInstallDir: '/bin' } });
@@ -325,6 +330,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.launchTerminal('o/r', '/tmp'));
     await swallow(installer.previewSingleFile('/tmp', 'foo'));
     await swallow(installer.cleanLeftovers('token', [0]));
+    await swallow(installer.openLeftoverDirectory('token', 0));
     await swallow(installer.unmanageApp('o/r'));
     await swallow(installer.launchApp('o/r'));
     await swallow(installer.probeAppVersion('o/r'));

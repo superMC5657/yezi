@@ -88,6 +88,7 @@ pub fn run() {
             commands::open_folder,
             commands::uninstall_app,
             commands::clean_leftovers,
+            commands::open_leftover_directory,
             commands::uninstall_history_page,
             commands::rescan_leftovers,
             commands::revoke_review,

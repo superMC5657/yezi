@@ -109,6 +109,23 @@ pub fn revoke(state: &dyn InstallerHost, token: &str) -> bool {
     sessions.reviews.revoke(token) || sessions.actions.revoke(token)
 }
 
+/// Deliberately takes no UI-supplied path. Windows rechecks the reviewed
+/// directory and keeps the verified handles alive through shell dispatch.
+pub fn open_directory(
+    state: &dyn InstallerHost,
+    token: &str,
+    id: usize,
+    open: fn(&std::path::Path) -> crate::AppResult<bool>,
+) -> crate::AppResult<bool> {
+    #[cfg(windows)]
+    return windows::open_directory(state, token, id, open);
+    #[cfg(not(windows))]
+    {
+        let _ = (state, token, id, open);
+        Err("当前系统无可打开的残留目录".into())
+    }
+}
+
 pub async fn clean(
     state: &dyn InstallerHost,
     token: String,
@@ -279,6 +296,15 @@ pub(super) async fn execute_backup(
 mod tests {
     use super::*;
     use crate::installer::TestInstallerHost;
+
+    #[test]
+    fn unknown_scan_never_dispatches_a_folder() {
+        let host = TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        assert!(open_directory(&host, "unknown", 0, |_| panic!(
+            "invalid request reached shell"
+        ))
+        .is_err());
+    }
 
     #[test]
     fn damaged_history_does_not_hide_other_backups() {

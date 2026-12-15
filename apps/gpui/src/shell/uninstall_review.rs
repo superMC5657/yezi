@@ -254,7 +254,6 @@ impl Render for ReviewLayer {
                         }
                         body = body.child(div().text_sm().child(candidate.reason.clone()));
                         if candidate.can_open {
-                            let path = std::path::PathBuf::from(&candidate.target);
                             let token = review.token().to_string();
                             body = body.child(
                                 Button::new(("open-review", id))
@@ -267,7 +266,7 @@ impl Render for ReviewLayer {
                                             let error = g
                                                 .core
                                                 .installer()
-                                                .open_folder(&path)
+                                                .open_leftover_directory(&token, id)
                                                 .err()
                                                 .map(|e| e.to_string());
                                             this.store.update(cx, |s, cx| {

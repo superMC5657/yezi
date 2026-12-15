@@ -432,6 +432,9 @@ impl InstallerFacade {
     pub fn uninstall_history(&self) -> AppResult<Vec<super::UninstallHistory>> {
         super::uninstall_history(&self.state)
     }
+    pub fn open_leftover_directory(&self, token: &str, id: usize) -> AppResult<bool> {
+        super::open_leftover_directory(&self.state, token.into(), id)
+    }
     pub async fn rescan_leftovers(&self, id: String) -> AppResult<super::UninstallOutcome> {
         super::rescan_leftovers(&self.state, id).await
     }

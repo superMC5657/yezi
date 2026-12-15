@@ -759,6 +759,12 @@ pub async fn preview_single_file(dir: String, file_name: String) -> AppResult<St
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn open_leftover_directory(rt: Rt<'_>, token: String, id: usize) -> AppResult<bool> {
+    let state = Arc::clone(&rt.state);
+    blocking(move || services::open_leftover_directory(&state, token, id)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn clean_leftovers(
     rt: Rt<'_>,
     token: String,

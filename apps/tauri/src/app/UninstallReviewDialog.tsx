@@ -52,6 +52,16 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
       setReport(await tauriApi.cleanLeftovers(outcome.token, selected));
     }
   });
+  const openDirectory = async (token: string, id: number) => {
+    setError('');
+    try {
+      if (!await tauriApi.openLeftoverDirectory(token, id)) {
+        setError(t('uninstall_review.open_failed'));
+      }
+    } catch (error) {
+      setError(String(error));
+    }
+  };
   const submit = outcome.kind === 'action'
     ? t(`uninstall_review.confirm_${outcome.action}`)
     : outcome.kind === 'confirm'
@@ -128,8 +138,8 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
                   ) : <bdi>{item.target}</bdi>}
                 </div>
                 <div>{item.reason}</div>
-                {item.can_open && <button type="button" disabled={busy} className="btn-fluent btn-compact"
-                  onClick={() => void tauriApi.openFolder(item.target).catch(e => setError(String(e)))}>
+                {item.can_open && <button type="button" disabled={busy || !outcome.token} className="btn-fluent btn-compact"
+                  onClick={() => void openDirectory(outcome.token, item.id)}>
                   {t('uninstall_review.open')}
                 </button>}
               </section>

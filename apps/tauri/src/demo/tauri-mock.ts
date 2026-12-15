@@ -350,6 +350,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'preview_single_file':
     case 'rescan_leftovers':
     case 'clean_leftovers':
+    case 'open_leftover_directory':
       return handleDemoLifecycle(cmd, a);
     case 'unmanage_app':
       return handleUnmanageApp(a);

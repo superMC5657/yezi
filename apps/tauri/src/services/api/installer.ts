@@ -240,6 +240,10 @@ export async function uninstallApp(appId: string, token: string, purge: boolean)
   return tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, token, purge });
 }
 
+export async function openLeftoverDirectory(token: string, id: number): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.openLeftoverDirectory, { token, id });
+}
+
 export async function cleanLeftovers(token: string, selected: number[]): Promise<CleanupReport> {
   return tauriInvoke<CleanupReport>(CMD.cleanLeftovers, { token, selected });
 }

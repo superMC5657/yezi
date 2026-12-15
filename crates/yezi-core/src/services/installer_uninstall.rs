@@ -21,6 +21,14 @@ pub fn uninstall_history_page(
 pub fn uninstall_history(state: &AppState) -> AppResult<Vec<UninstallHistory>> {
     crate::installer::leftovers::history(state)
 }
+pub fn open_leftover_directory(state: &AppState, token: String, id: usize) -> AppResult<bool> {
+    crate::installer::leftovers::open_directory(
+        state,
+        &token,
+        id,
+        super::installer_download::open_folder,
+    )
+}
 pub async fn rescan_leftovers(state: &AppState, id: String) -> AppResult<UninstallOutcome> {
     crate::installer::leftovers::rescan(state, id).await
 }
