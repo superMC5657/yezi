@@ -33,6 +33,9 @@ Single-context layout: one `CONTEXT.md` + `docs/adr/` at the repo root. See `doc
 
 ### Dual-Shell Architecture: Tauri + GPUI (ADR-0037)
 
+- **Core first:** before changing either shell, trace both entry points through the existing shared core. Keep rendering, interaction and view state in each UI; implement shared fetching, caching, reconciliation, lifecycle transitions and business rules once in the appropriate core layer. Both clients must use that path.
+- Use Tauri behavior as the default contract. Promote a better GPUI behavior to both clients only with evidence and regression coverage showing no loss. Test the shared contract and each shell boundary, including delayed results and failures.
+
 - All shared backend logic lives in the layered crates under `crates/`; never add `#[cfg(feature = "tauri")]` or `#[cfg(feature = "gpui")]` forks in backend crates.
 - `apps/tauri/src-tauri` (`yezi-tauri`, bin `yezi`, default `stable` channel) and `apps/gpui` (`yezi-gpui`, bin `yezi-gpui`, default `preview` channel) are thin UI shells only: they MUST call exclusively through `yezi-core` (never direct `rusqlite`, `reqwest`, or internal child crates). `apps/tauri/src-tauri/src/` is restricted to its thin bridge file allowlist.
 - Expose new backend capabilities via `yezi-core::services` / `facades` first, and wire both `apps/tauri/src-tauri/src/commands.rs` and `apps/gpui` when user-facing.
