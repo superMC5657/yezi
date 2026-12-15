@@ -4,7 +4,7 @@
 use super::InstallerHost;
 use crate::AppResult;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use yezi_db::Database;
 use yezi_model::models::{InstalledApp, UpdateRule, VersionSource};
 
@@ -303,29 +303,27 @@ fn node_evidence(app: &InstalledApp) -> io::Result<Option<super::node_pm::Instal
 }
 
 pub(super) fn program_present(path: &Path, name: &str, id: &str) -> io::Result<bool> {
+    program_entry(path, name, id).map(|entry| entry.is_some())
+}
+
+pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> io::Result<Option<PathBuf>> {
     use yezi_scanner::{AppScanner, ScanConfig};
     let meta = match path.metadata() {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
     if meta.is_file() {
         // 已记录的精确路径优先；Unix 上权限可暂时被撤回，不能据此认定卸载。
-        return Ok(true);
+        return Ok(Some(path.to_owned()));
     }
     if !meta.is_dir() {
-        return Ok(false);
+        return Ok(None);
     }
     let repo = id.rsplit('/').next().unwrap_or(id);
     let configs = [ScanConfig::from(repo), ScanConfig::from(name)];
-    if configs
-        .iter()
-        .any(|cfg| AppScanner::find_exe_in_directory(path, cfg).is_some())
-    {
-        return Ok(true);
-    }
-    // 扫描器的尽力查找会忽略 IO 错误和临时目录。对已知目录仅认明确主程序，
-    // 不把残留卸载器、配置、日志或任意辅助程序当作安装凭据。
+    // 此处不是全盘发现。通用扫描的“目录仅剩一个 EXE”可能指向用户文件或 helper，
+    // 必须有主程序身份、便携清单或应用包入口作证，且不能跟随子目录中的符号链接。
     let bundle = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("app"));
@@ -351,6 +349,8 @@ pub(super) fn program_present(path: &Path, name: &str, id: &str) -> io::Result<b
             }
         }
     }
+    let mut bundle_entry = None;
+    let mut bundle_ambiguous = false;
     for dir in dirs {
         if !dir.try_exists()? {
             continue;
@@ -373,22 +373,25 @@ pub(super) fn program_present(path: &Path, name: &str, id: &str) -> io::Result<b
                 && manifest_exe
                     .as_ref()
                     .is_some_and(|n| n.eq_ignore_ascii_case(&file));
-            if !(bundle || target || tracked) {
+            if !(bundle || target || tracked) || !entry.file_type()?.is_file() {
                 continue;
             }
             let p = entry.path();
-            if p.try_exists()? && p.metadata()?.is_file() {
+            if p.try_exists()? {
                 #[cfg(unix)]
                 if !AppScanner::has_exec_permission(&p)
                     && !file.to_ascii_lowercase().ends_with(".exe")
                 {
                     continue;
                 }
-                return Ok(true);
+                if target || tracked {
+                    return Ok(Some(p));
+                }
+                bundle_ambiguous |= bundle_entry.replace(p).is_some();
             }
         }
     }
-    Ok(false)
+    Ok(bundle_entry.filter(|_| !bundle_ambiguous))
 }
 
 /// 路径自愈、导入版本与安装时间更正（零 DB；注册表只在有导入应用时枚举一次）。
@@ -437,6 +440,13 @@ fn refresh_installed_apps(mut apps: Vec<InstalledApp>) -> InstalledRefresh {
             continue;
         };
         if !present {
+            // 便携包的安装位置是确定的，不能把残留目录中任意 EXE 或系统同名软件认作原安装。
+            if app.install_scope == Some(super::InstallScope::YeziPortable)
+                || app.install_method.starts_with("portable_")
+            {
+                ghost_app_ids.push(app.app_id.clone());
+                continue;
+            }
             if let Some(repaired_path) = yezi_scanner::AppScanner::resolve_installed_app_path(
                 &app.app_name,
                 &app.app_id,
