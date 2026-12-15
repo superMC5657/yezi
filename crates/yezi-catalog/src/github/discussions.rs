@@ -3,7 +3,7 @@
 use crate::db::Database;
 use crate::launchpad::{
     LaunchpadDiscussionAuthor, LaunchpadDiscussionComment, LaunchpadDiscussionDetail,
-    LaunchpadReactionGroup, LaunchpadUpvoteResult, LaunchpadVoteMode,
+    LaunchpadReactionGroup, LaunchpadReactionResult, LaunchpadUpvoteResult, LaunchpadVoteMode,
 };
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -38,6 +38,7 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
       author { login avatarUrl url }
       upvoteCount viewerCanUpvote viewerHasUpvoted
       reactionGroups { content viewerHasReacted reactors { totalCount } }
+      tally: comments(first: 100) { totalCount nodes { replies { totalCount } } }
       comments(first: 30, after: $cursor) {
         totalCount
         pageInfo { hasNextPage endCursor }
@@ -332,19 +333,6 @@ fn complete_comment_count(comments: &Value) -> Option<u64> {
     })
 }
 
-fn sum_reply_totals(comments: &Value) -> u64 {
-    comments
-        .get("nodes")
-        .and_then(|n| n.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|node| node.get("replies"))
-                .map(|r| u64_field(r, "totalCount"))
-                .sum()
-        })
-        .unwrap_or(0)
-}
-
 fn str_field(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(|x| x.as_str())
@@ -444,41 +432,31 @@ fn gql_comment(node: &Value) -> LaunchpadDiscussionComment {
     }
 }
 
-/// `reactionGroups` 中 👍 的 `(totalCount, viewerHasReacted)`。
-fn thumbs_up(subject: &Value) -> (u64, bool) {
-    subject
-        .get("reactionGroups")
-        .and_then(|g| g.as_array())
-        .and_then(|groups| {
-            groups
-                .iter()
-                .find(|g| g.get("content").and_then(|c| c.as_str()) == Some("THUMBS_UP"))
-        })
-        .map(|g| {
-            (
-                g.get("reactors")
-                    .map(|r| u64_field(r, "totalCount"))
-                    .unwrap_or(0),
-                bool_field(g, "viewerHasReacted"),
-            )
-        })
-        .unwrap_or((0, false))
+fn confirmed_reaction(subject: &Value, content: &str) -> Option<(u64, bool)> {
+    let group = subject
+        .get("reactionGroups")?
+        .as_array()?
+        .iter()
+        .find(|group| group["content"] == content)?;
+    let count = group.pointer("/reactors/totalCount")?.as_u64()?;
+    let mine = group.get("viewerHasReacted")?.as_bool()?;
+    (!mine || count > 0).then_some((count, mine))
+}
+
+fn native_vote(subject: &Value) -> Option<(u64, bool)> {
+    let count = subject.get("upvoteCount")?.as_u64()?;
+    let mine = subject.get("viewerHasUpvoted")?.as_bool()?;
+    (!mine || count > 0).then_some((count, mine))
 }
 
 /// A partial GraphQL response is not an authoritative zero or an unvote.
 fn topic_vote(d: &Value) -> Option<(u64, bool)> {
     if d.get("viewerCanUpvote")?.as_bool()? {
-        Some((
-            d.get("upvoteCount")?.as_u64()?,
-            d.get("viewerHasUpvoted")?.as_bool()?,
-        ))
+        native_vote(d)
     } else {
         let groups = d.get("reactionGroups")?.as_array()?;
-        if let Some(group) = groups.iter().find(|group| group["content"] == "THUMBS_UP") {
-            Some((
-                group.pointer("/reactors/totalCount")?.as_u64()?,
-                group.get("viewerHasReacted")?.as_bool()?,
-            ))
+        if groups.iter().any(|group| group["content"] == "THUMBS_UP") {
+            confirmed_reaction(d, "THUMBS_UP")
         } else {
             Some((0, false))
         }
@@ -497,7 +475,12 @@ pub fn parse_graphql_discussion(data: &Value) -> Result<LaunchpadDiscussionDetai
         topic_vote(d).ok_or_else(|| "讨论投票信息不完整".to_owned())?;
     let comments = d.get("comments").unwrap_or(&Value::Null);
     let page = comments.get("pageInfo").unwrap_or(&Value::Null);
-    let replies_total = sum_reply_totals(comments);
+    // The display page omits replies on other pages. The tally uses the same
+    // shape as pulse and create; a truncated tally is unknown, never a subtotal.
+    let comments_total = d
+        .get("tally")
+        .and_then(complete_comment_count)
+        .or_else(|| complete_comment_count(comments));
     let locked = bool_field(d, "locked");
     Ok(LaunchpadDiscussionDetail {
         id: str_field(d, "id"),
@@ -518,7 +501,7 @@ pub fn parse_graphql_discussion(data: &Value) -> Result<LaunchpadDiscussionDetai
         viewer_can_upvote: can_upvote,
         viewer_can_comment: !locked,
         auth_required_for_write: false,
-        comments_total: u64_field(comments, "totalCount").saturating_add(replies_total),
+        comments_total,
         has_next_page: bool_field(page, "hasNextPage"),
         end_cursor: page
             .get("endCursor")
@@ -556,6 +539,7 @@ pub fn parse_added_comment(data: &Value) -> Result<LaunchpadDiscussionComment, S
 /// 顶帖变更响应 → 结果。
 pub fn parse_vote_result(
     data: &Value,
+    subject_id: &str,
     mutation: &str,
     mode: LaunchpadVoteMode,
 ) -> Result<LaunchpadUpvoteResult, String> {
@@ -564,15 +548,16 @@ pub fn parse_vote_result(
         .and_then(|r| r.get("subject"))
         .filter(|s| s.is_object())
         .ok_or_else(|| "顶帖失败：响应缺少目标实体".to_string())?;
+    if subject_id.is_empty() || subject.get("id").and_then(Value::as_str) != Some(subject_id) {
+        return Err("顶帖结果与目标不符".to_string());
+    }
     let (count, has) = match mode {
-        LaunchpadVoteMode::Reaction => thumbs_up(subject),
-        LaunchpadVoteMode::Upvote => (
-            u64_field(subject, "upvoteCount"),
-            bool_field(subject, "viewerHasUpvoted"),
-        ),
-    };
+        LaunchpadVoteMode::Reaction => confirmed_reaction(subject, "THUMBS_UP"),
+        LaunchpadVoteMode::Upvote => native_vote(subject),
+    }
+    .ok_or_else(|| "顶帖结果不完整".to_owned())?;
     Ok(LaunchpadUpvoteResult {
-        subject_id: str_field(subject, "id"),
+        subject_id: subject_id.to_owned(),
         upvote_count: count,
         viewer_has_upvoted: has,
         mode,
@@ -665,7 +650,10 @@ pub fn parse_rest_discussion(
         }
     }
     let url = str_field(&d, "html_url");
-    let total = u64_field(&d, "comments").max(raw_count);
+    let total = d
+        .get("comments")
+        .and_then(Value::as_u64)
+        .filter(|&n| n >= raw_count);
     let explicit_upvotes = d.get("upvote_count").and_then(|n| n.as_u64());
     Ok((
         LaunchpadDiscussionDetail {
@@ -692,7 +680,7 @@ pub fn parse_rest_discussion(
             viewer_can_comment: false,
             auth_required_for_write: true,
             comments_total: total,
-            has_next_page: total > raw_count,
+            has_next_page: total.is_some_and(|n| n > raw_count),
             end_cursor: None,
             reaction_groups: rest_reaction_groups(&d),
             comments,
@@ -926,7 +914,7 @@ async fn vote_once(
         ),
     };
     let data = graphql_post(ctx, query, variables, "launchpad_vote").await?;
-    parse_vote_result(&data, mutation, mode).map_err(GqlError::Other)
+    parse_vote_result(&data, subject_id, mutation, mode).map_err(GqlError::Other)
 }
 
 /// 双模顶帖：优先原生 `addUpvote`/`removeUpvote`；预检 `viewerCanUpvote == false`
@@ -1008,7 +996,7 @@ pub async fn toggle_reaction(
     subject_id: &str,
     content: &str,
     currently_reacted: bool,
-) -> Result<(Vec<LaunchpadReactionGroup>, Option<(u64, bool)>), String> {
+) -> Result<LaunchpadReactionResult, String> {
     let id = validate_discussion_subject_id(subject_id)?;
     let content = validate_reaction_content(content)?;
     let (query, mutation) = if currently_reacted {
@@ -1030,16 +1018,25 @@ pub async fn toggle_reaction(
         .filter(|s| s.is_object())
         .ok_or_else(|| "表情回应失败：响应缺少目标实体".to_string())?;
     if subject.get("id").and_then(Value::as_str) != Some(id.as_str())
-        || !subject["reactionGroups"].is_array()
+        || confirmed_reaction(subject, &content).is_none()
     {
         return Err("表情回应结果与目标不符或不完整".to_string());
     }
-    let vote = if content == "THUMBS_UP" && subject["viewerCanUpvote"] == false {
-        topic_vote(subject)
-    } else {
-        None
-    };
-    Ok((gql_reaction_groups(subject), vote))
+    let topic_vote =
+        if id.starts_with("D_") && content == "THUMBS_UP" && subject["viewerCanUpvote"] == false {
+            Some(parse_vote_result(
+                &data,
+                &id,
+                mutation,
+                LaunchpadVoteMode::Reaction,
+            )?)
+        } else {
+            None
+        };
+    Ok(LaunchpadReactionResult {
+        reaction_groups: gql_reaction_groups(subject),
+        topic_vote,
+    })
 }
 
 /// 评论顶帖 / 取消顶帖：仅走原生 `addUpvote`/`removeUpvote`（评论计数只读原生 `upvoteCount`，
@@ -1297,7 +1294,7 @@ pub async fn fetch_pulse_anonymous(
                 node_id: (!detail.id.is_empty()).then_some(detail.id),
                 upvote_count: detail.upvote_count,
                 authoritative_upvotes,
-                comments_count: Some(detail.comments_total),
+                comments_count: detail.comments_total,
                 viewer_has_upvoted: None,
                 stars: None,
                 forks: None,

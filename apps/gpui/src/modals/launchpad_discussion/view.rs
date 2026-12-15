@@ -1014,6 +1014,9 @@ impl Render for LaunchpadDiscussionModal {
                 )
                 .into_any_element()
         } else if let Some(detail) = self.detail.as_ref() {
+            let comments_total = detail
+                .comments_total
+                .or_else(|| entry.map(|e| e.discussion_comments_count));
             let locked = detail.locked;
             let post_has_body = !detail.body.trim().is_empty();
             let post_time = format_relative_push_time(Some(&detail.created_at), locale, now_secs)
@@ -1138,7 +1141,10 @@ impl Render for LaunchpadDiscussionModal {
                         .child(
                             h_flex()
                                 .debug_selector(|| {
-                                    format!("lp-disc-comments-{}", detail.comments_total)
+                                    comments_total.map_or_else(
+                                        || "lp-disc-comments".to_string(),
+                                        |n| format!("lp-disc-comments-{n}"),
+                                    )
                                 })
                                 .w_full()
                                 .items_center()
@@ -1150,7 +1156,9 @@ impl Render for LaunchpadDiscussionModal {
                                         .text_color(palette.text_primary)
                                         .child(t(locale, "launchpad.comments_title")),
                                 )
-                                .child(CountBadge::new(detail.comments_total as usize)),
+                                .when_some(comments_total, |row, total| {
+                                    row.child(CountBadge::new(total as usize))
+                                }),
                         )
                         .child(if comments_ui.is_empty() {
                             v_flex()

@@ -58,6 +58,19 @@ pub(super) fn apply_comment_upvote(
     });
 }
 
+pub(super) fn apply_reaction_result(
+    detail: &mut LaunchpadDiscussionDetail,
+    subject_id: &str,
+    receipt: LaunchpadReactionResult,
+) -> Option<(bool, u64)> {
+    apply_reaction_groups(detail, subject_id, receipt.reaction_groups);
+    let vote = receipt.topic_vote.filter(|v| v.subject_id == detail.id)?;
+    detail.viewer_can_upvote = false;
+    detail.upvote_count = vote.upvote_count;
+    detail.viewer_has_upvoted = vote.viewer_has_upvoted;
+    Some((vote.viewer_has_upvoted, vote.upvote_count))
+}
+
 pub(super) fn apply_reaction_groups(
     detail: &mut LaunchpadDiscussionDetail,
     subject_id: &str,
@@ -82,11 +95,14 @@ pub(super) fn insert_created_comment(
 ) {
     detail.comments_total = created
         .comments_total
-        .unwrap_or_else(|| detail.comments_total.saturating_add(1));
+        .or_else(|| detail.comments_total.map(|n| n.saturating_add(1)));
     let parent = parent_id.and_then(|pid| detail.comments.iter_mut().find(|c| c.id == pid));
-    match parent {
-        Some(p) => p.replies.push(created),
-        None => detail.comments.push(created),
+    let list = match parent {
+        Some(p) => &mut p.replies,
+        None => &mut detail.comments,
+    };
+    if !list.iter().any(|c| c.id == created.id) {
+        list.push(created);
     }
 }
 

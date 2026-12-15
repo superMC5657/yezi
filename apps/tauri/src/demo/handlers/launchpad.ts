@@ -8,6 +8,7 @@ import type {
   LaunchpadPulseItem,
   LaunchpadReactionContent,
   LaunchpadReactionGroup,
+  LaunchpadReactionResult,
   LaunchpadUpvoteResult,
 } from '../../types';
 import { canonicalAppId } from '../../services/normalizeId';
@@ -425,7 +426,7 @@ function findCommentDeep(list: LaunchpadDiscussionComment[], id: string): Launch
   return undefined;
 }
 
-export function handleToggleLaunchpadReaction(a: InvokeArgs): LaunchpadReactionGroup[] {
+export function handleToggleLaunchpadReaction(a: InvokeArgs): LaunchpadReactionResult {
   warnUnknownArgs(
     ['discussionRepo', 'discussionNumber', 'subjectId', 'content', 'currentlyReacted'],
     a,
@@ -439,12 +440,12 @@ export function handleToggleLaunchpadReaction(a: InvokeArgs): LaunchpadReactionG
   if (subjectId === `D_demo_${seed.number}`) {
     const next = toggleReactionList(live().postReactions.get(seed.number), content, currentlyReacted);
     live().postReactions.set(seed.number, next);
-    return next;
+    return { reaction_groups: next, topic_vote: null };
   }
   const target = findCommentDeep(demoComments(seed), subjectId);
   if (!target) throw new Error('无效的讨论或评论 ID');
   target.reaction_groups = toggleReactionList(target.reaction_groups, content, currentlyReacted);
-  return target.reaction_groups;
+  return { reaction_groups: target.reaction_groups, topic_vote: null };
 }
 
 function parseDemoRepoCoord(raw: string): {

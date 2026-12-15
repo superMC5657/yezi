@@ -12,7 +12,7 @@ use yezi_core::github::CatalogItem;
 use yezi_core::installer::{DownloadAssetResult, InstallMode, InstallRequest};
 use yezi_core::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
-    LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadUpvoteResult,
+    LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionResult, LaunchpadUpvoteResult,
 };
 use yezi_core::models::{
     AppDetail, AppSummary, DeveloperProfile, DevicePollResult, FavoriteEntry, HydratedRepoCard,
@@ -812,7 +812,7 @@ pub async fn toggle_launchpad_reaction(
     subject_id: String,
     content: String,
     currently_reacted: bool,
-) -> AppResult<Vec<LaunchpadReactionGroup>> {
+) -> AppResult<LaunchpadReactionResult> {
     let reaction: ReactionContent = serde_json::from_value(serde_json::Value::String(
         content.trim().to_ascii_uppercase(),
     ))

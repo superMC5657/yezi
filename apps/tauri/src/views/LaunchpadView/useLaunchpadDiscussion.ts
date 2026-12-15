@@ -14,6 +14,7 @@ import type {
   LaunchpadEntry,
   LaunchpadReactionContent,
   LaunchpadReactionGroup,
+  LaunchpadReactionResult,
   LaunchpadUpvoteResult,
 } from '../../types';
 import type { DiscussionStatePatch, LaunchpadFeedActions } from './useLaunchpadFeed';
@@ -26,7 +27,11 @@ export function mergeComments(
   next: LaunchpadDiscussionComment[],
 ): LaunchpadDiscussionComment[] {
   const seen = new Set(prev.map((c) => c.id));
-  return [...prev, ...next.filter((c) => !seen.has(c.id))];
+  return [...prev, ...next.filter((c) => {
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  })];
 }
 
 /** 在评论树（含二级回复）中按 id 改写单条评论。 */
@@ -45,9 +50,10 @@ export function appendComment(
   threadId?: string,
 ): LaunchpadDiscussionDetail {
   const comments = threadId
-    ? detail.comments.map((c) => (c.id === threadId ? { ...c, replies: [...c.replies, created] } : c))
-    : [...detail.comments, created];
-  return { ...detail, comments, comments_total: created.comments_total ?? detail.comments_total + 1 };
+    ? detail.comments.map((c) => (c.id === threadId ? { ...c, replies: mergeComments(c.replies, [created]) } : c))
+    : mergeComments(detail.comments, [created]);
+  const total = detail.comments_total == null ? null : detail.comments_total + 1;
+  return { ...detail, comments, comments_total: created.comments_total ?? total };
 }
 
 /** 顶帖降级为 👍 Reaction 时，以返回计数改写主帖的 `THUMBS_UP` 表情组。 */
@@ -66,12 +72,22 @@ export function applyThumbsUpFallback(
 }
 
 /** 表情回应结果写回主帖或评论树。 */
-function applyReactionGroups(
+function applyReactionResult(
   detail: LaunchpadDiscussionDetail,
   subjectId: string,
-  groups: LaunchpadReactionGroup[],
+  { reaction_groups: groups, topic_vote: vote }: LaunchpadReactionResult,
 ): LaunchpadDiscussionDetail {
-  if (detail.id === subjectId) return { ...detail, reaction_groups: groups };
+  if (detail.id === subjectId) {
+    return {
+      ...detail,
+      reaction_groups: groups,
+      ...(vote ? {
+        viewer_can_upvote: false,
+        upvote_count: vote.upvote_count,
+        viewer_has_upvoted: vote.viewer_has_upvoted,
+      } : {}),
+    };
+  }
   return {
     ...detail,
     comments: patchComment(detail.comments, subjectId, (c) => ({ ...c, reaction_groups: groups })),
@@ -142,7 +158,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
       setUpvoted(votes.upvoted);
       writeBack({
         upvotes: votes.upvotes,
-        commentsCount: d.comments_total,
+        ...(d.comments_total == null ? {} : { commentsCount: d.comments_total }),
         viewerHasUpvoted: votes.upvoted,
         nodeId: d.id,
       });
@@ -256,7 +272,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
       const seq = fetchSeqRef.current;
       setReactingSubjects((s) => new Set(s).add(subjectId));
       try {
-        const groups = await tauriApi.toggleLaunchpadReaction({
+        const receipt = await tauriApi.toggleLaunchpadReaction({
           discussionRepo: repo,
           discussionNumber: number,
           subjectId,
@@ -264,17 +280,13 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           currentlyReacted,
         });
         if (fetchSeqRef.current !== seq) return;
-        const cur = detailRef.current;
-        // 主帖分类不支持原生顶帖时，👍 即顶帖口径。
-        if (cur && cur.id === subjectId && !cur.viewer_can_upvote && content === 'THUMBS_UP') {
-          const thumbs = groups.find((g) => g.content === 'THUMBS_UP');
-          const nextCount = thumbs?.count ?? 0;
-          const nextReacted = thumbs?.viewer_has_reacted ?? false;
-          setUpvoteCount(nextCount);
-          setUpvoted(nextReacted);
-          writeBack({ upvotes: nextCount, viewerHasUpvoted: nextReacted });
+        const vote = receipt.topic_vote;
+        if (vote) {
+          setUpvoteCount(vote.upvote_count);
+          setUpvoted(vote.viewer_has_upvoted);
+          writeBack({ upvotes: vote.upvote_count, viewerHasUpvoted: vote.viewer_has_upvoted });
         }
-        setDetail((prev) => (prev ? applyReactionGroups(prev, subjectId, groups) : prev));
+        setDetail((prev) => (prev ? applyReactionResult(prev, subjectId, receipt) : prev));
       } catch (e) {
         if (fetchSeqRef.current === seq) notifyToast(t('launchpad.reaction_failed', { error: String(e) }), 'error');
       } finally {

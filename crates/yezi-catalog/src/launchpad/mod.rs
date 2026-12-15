@@ -13,9 +13,9 @@ pub mod submission;
 pub use models::{
     LaunchpadDiscussionAuthor, LaunchpadDiscussionComment, LaunchpadDiscussionDetail,
     LaunchpadEntry, LaunchpadFeedResponse, LaunchpadMaker, LaunchpadPreflightResult,
-    LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadUpvoteResult, LaunchpadVoteMode,
-    PreflightCheckItem, PreflightCheckKey, PreflightCheckStatus, RawLaunchpadItem,
-    RawLaunchpadManifest, RawLaunchpadPin,
+    LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadReactionResult, LaunchpadUpvoteResult,
+    LaunchpadVoteMode, PreflightCheckItem, PreflightCheckKey, PreflightCheckStatus,
+    RawLaunchpadItem, RawLaunchpadManifest, RawLaunchpadPin,
 };
 
 use models::non_empty;

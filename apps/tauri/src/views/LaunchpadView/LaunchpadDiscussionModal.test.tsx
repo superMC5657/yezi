@@ -420,11 +420,14 @@ describe('LaunchpadDiscussionModal', () => {
     });
     api.getLaunchpadDiscussion.mockResolvedValue(d);
     api.toggleLaunchpadReaction
-      .mockResolvedValueOnce([
-        { content: 'THUMBS_UP', count: 1, viewer_has_reacted: false },
-        { content: 'LAUGH', count: 1, viewer_has_reacted: true },
-      ])
-      .mockResolvedValueOnce([]);
+      .mockResolvedValueOnce({
+        reaction_groups: [
+          { content: 'THUMBS_UP', count: 1, viewer_has_reacted: false },
+          { content: 'LAUGH', count: 1, viewer_has_reacted: true },
+        ],
+        topic_vote: null,
+      })
+      .mockResolvedValueOnce({ reaction_groups: [], topic_vote: null });
     const props = renderModal();
     await screen.findByTestId('launchpad-comment-DC_1');
 
