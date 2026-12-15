@@ -13,6 +13,7 @@ use yezi_core::services::UninstallOutcome;
 pub(super) struct ReviewLayer {
     store: Entity<AppStore>,
     visible: bool,
+    error: Option<String>,
 }
 
 impl ReviewLayer {
@@ -23,11 +24,13 @@ impl ReviewLayer {
                 cx.notify()
             }
             this.visible = visible;
+            this.error = None;
         })
         .detach();
         Self {
             store,
             visible: false,
+            error: None,
         }
     }
 }
@@ -47,6 +50,9 @@ impl Render for ReviewLayer {
             .gap_2();
         let deb = matches!(review.outcome, UninstallOutcome::ConfirmDeb { .. });
         if let Some(report) = &review.report {
+            if !report.failed.is_empty() {
+                body = body.child(t(locale, "uninstall_review.retry"))
+            }
             for (label, lines) in [
                 ("uninstall_review.cleaned", &report.cleaned),
                 ("uninstall_review.failed", &report.failed),
@@ -71,10 +77,45 @@ impl Render for ReviewLayer {
                         .child(package.clone());
                     vec![t(locale, "uninstall_review.purge").to_owned()]
                 }
-                UninstallOutcome::Done { items, warning, .. } => {
+                UninstallOutcome::Done {
+                    items,
+                    warning,
+                    read_only,
+                    ..
+                } => {
                     body = body
                         .child(t(locale, "uninstall_review.files"))
                         .children(warning.clone());
+                    if read_only.is_empty() && items.is_empty() && warning.is_none() {
+                        body = body.child(t(locale, "uninstall_review.empty"))
+                    }
+                    if !read_only.is_empty() {
+                        body = body.child(t(locale, "uninstall_review.readonly"));
+                        for (i, path) in read_only.iter().enumerate() {
+                            body = body.child(div().text_sm().child(path.clone()));
+                            let dir = std::path::PathBuf::from(path);
+                            if dir.is_absolute() {
+                                body = body.child(
+                                    Button::new(("open-review", i))
+                                        .label(t(locale, "uninstall_review.open"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(g) =
+                                                crate::app_runtime::YeziGlobal::try_global(cx)
+                                            {
+                                                this.error = g
+                                                    .core
+                                                    .installer()
+                                                    .open_folder(&dir)
+                                                    .err()
+                                                    .map(|e| e.to_string());
+                                                cx.notify()
+                                            }
+                                        })),
+                                );
+                            }
+                        }
+                        body = body.children(self.error.clone());
+                    }
                     items.clone()
                 }
                 _ => vec![],
@@ -126,7 +167,10 @@ impl Render for ReviewLayer {
                         .update(cx, |s, cx| s.respond_uninstall(false, cx))
                 })),
         );
-        if review.report.is_none() {
+        if review.report.is_none()
+            && (deb
+                || matches!(&review.outcome,UninstallOutcome::Done{items,..} if !items.is_empty()))
+        {
             footer = footer.child(
                 Button::new("review-confirm")
                     .primary()

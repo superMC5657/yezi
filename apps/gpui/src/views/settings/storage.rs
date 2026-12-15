@@ -40,13 +40,16 @@ pub fn matches_storage_search(query: &str, locale: Locale) -> bool {
         t(locale, "settings.custom_scan_dirs"),
         t(locale, "custom_scan_dirs.add"),
         "download portable storage scan dir path",
-        "存储 路径 下载 目录 便携 扫描 安装",
+        "存储 路径 下载 目录 便携 扫描 安装 卸载 残留 注册表 备份 uninstall registry backup",
     )
     .to_lowercase();
     hay.contains(&q)
 }
 
+#[path="uninstall_history.rs"]
+mod uninstall_history;
 pub struct StorageSection {
+    history:uninstall_history::Panel,
     app_store: Entity<AppStore>,
     download_dir_input: Entity<InputState>,
     portable_dir_input: Entity<InputState>,
@@ -132,6 +135,7 @@ impl StorageSection {
             ),
         ];
         let mut sec = Self {
+            history: Default::default(),
             app_store,
             download_dir_input,
             portable_dir_input,
@@ -316,6 +320,7 @@ impl Render for StorageSection {
         let dirs_count = self.scan_dirs.len();
         let card_body = v_flex()
             .w_full()
+            .when(cfg!(windows), |body| body.child(self.history_panel(cx)))
             .child(dir_row(
                 "dl-dir",
                 "settings.download_dir",

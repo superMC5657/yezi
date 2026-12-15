@@ -155,7 +155,26 @@ export async function openFolder(path: string): Promise<boolean> {
 export type UninstallOutcome =
   | { kind: 'cancelled' }
   | { kind: 'confirm_deb'; package: string; token: string }
-  | { kind: 'done'; token: string; items: string[]; warning: string | null };
+  | { kind: 'done'; token: string; items: string[]; read_only?: string[]; warning: string | null };
+
+export interface UninstallHistory {
+  id: string;
+  app_id: string;
+  name: string;
+  target: string;
+  created: number;
+  status: 'scan' | 'exported' | 'removed' | 'restored';
+  backup: string | null;
+}
+export async function uninstallHistory(): Promise<UninstallHistory[]> {
+  return tauriInvoke<UninstallHistory[]>(CMD.uninstallHistory);
+}
+export async function restoreRegistryBackup(id: string): Promise<void> {
+  return tauriInvoke<void>(CMD.restoreRegistryBackup, { id });
+}
+export async function rescanLeftovers(id: string): Promise<Extract<UninstallOutcome, { kind: 'done' }>> {
+  return tauriInvoke<Extract<UninstallOutcome, { kind: 'done' }>>(CMD.rescanLeftovers, { id });
+}
 
 export interface CleanupReport {
   cleaned: string[];

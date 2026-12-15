@@ -1,3 +1,4 @@
+import { UninstallHistoryRow } from './UninstallHistoryRow';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronUp, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
@@ -37,6 +38,7 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
 
   return (
     <>
+      {/Windows/i.test(navigator.userAgent) && <UninstallHistoryRow />}
       <div className="settings-row">
         <div className="settings-row-info">
           <span style={{ fontWeight: 510 }}>{t('settings.download_dir')}</span>

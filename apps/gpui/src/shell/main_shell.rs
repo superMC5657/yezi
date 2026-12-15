@@ -110,7 +110,8 @@ impl MainShellView {
     }
 
     pub fn has_open_modal(&self, cx: &App) -> bool {
-        self.app_store.read(cx).navigation.has_open_modal()
+        let store = self.app_store.read(cx);
+        store.navigation.has_open_modal() || !store.library.uninstall_reviews.is_empty()
     }
 
     /// 注册或替换视图路由构建器。

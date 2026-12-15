@@ -496,7 +496,7 @@ export function useInstallState({
         showToast(t('toast.uninstall_cancelled'), 'info');
         return;
       }
-      if (outcome.kind === 'confirm_deb' || outcome.items.length || outcome.warning) {
+      if (outcome.kind === 'confirm_deb' || outcome.items.length || outcome.read_only?.length || outcome.warning) {
         setReviews(queue => [...queue, { id, name: appName, outcome }]);
       }
       if (outcome.kind === 'confirm_deb') return;
