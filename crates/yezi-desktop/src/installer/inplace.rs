@@ -432,7 +432,7 @@ pub fn extract_single_binary_for_inplace(
         nonce
     ));
     let guard = StagingDirGuard::new(staging_root);
-    let (promote_dir, _) = unpack_archive_to_staging(archive_path, archive_kind, guard.path())?;
+    let promote_dir = unpack_archive_to_staging(archive_path, archive_kind, guard.path())?;
 
     let mut extracted_files = Vec::new();
     collect_staging_files_and_check_deps(&promote_dir, &mut extracted_files)?;
@@ -545,8 +545,7 @@ where
 
     let staging_root = sibling_temp_dir(target_dir, "stage")?;
     let staging_guard = StagingDirGuard::new(staging_root);
-    let (promote_dir, _) =
-        unpack_archive_to_staging(archive_path, archive_kind, staging_guard.path())?;
+    let promote_dir = unpack_archive_to_staging(archive_path, archive_kind, staging_guard.path())?;
 
     let backup_root = sibling_temp_dir(target_dir, "bak")?;
     std::fs::create_dir_all(&backup_root)

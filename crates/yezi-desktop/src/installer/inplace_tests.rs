@@ -344,8 +344,8 @@ fn zip_strips_single_top_level_dir_but_keeps_multi_root_and_app_bundle() {
     let multi_dir = dir.path().join("multi-out");
     install_portable_zip_into_with_policy(
         &multi_zip,
-        "Multi",
-        "owner/multi",
+        "Foo",
+        "owner/foo",
         &multi_dir,
         DEFAULT_EXTRACT_LIMITS,
         ShortcutPolicy::Never,
@@ -364,15 +364,13 @@ fn zip_strips_single_top_level_dir_but_keeps_multi_root_and_app_bundle() {
     let app_zip = dir.path().join("mac.app.zip");
     write_zip(&app_zip, &[("Cool.app/Contents/Info.plist", b"<plist/>")]);
     let app_out = dir.path().join("mac-out");
-    install_portable_zip_into_with_policy(
+    let promoted = crate::installer::portable::unpack_zip_to_staging(
         &app_zip,
-        "Cool",
-        "owner/cool",
         &app_out,
         DEFAULT_EXTRACT_LIMITS,
-        ShortcutPolicy::Never,
     )
     .unwrap();
+    assert_eq!(promoted, app_out);
     assert!(app_out
         .join("Cool.app")
         .join("Contents")
