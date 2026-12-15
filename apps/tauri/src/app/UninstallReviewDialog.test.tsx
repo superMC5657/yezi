@@ -28,3 +28,31 @@ it('keeps package config by default', () => {
   fireEvent.click(screen.getByText('uninstall_review.remove'));
   expect(uninstall).toHaveBeenCalledWith('x/app', 'ticket', false);
 });
+
+it('does not turn unverified folders or machine keys into selectable entries', () => {
+  render(<UninstallReviewDialog dismiss={vi.fn()} review={{
+    id: 'x/app', name: 'App', outcome: { kind: 'done', items: [], read_only: ['HKLM\\Software\\App', 'C:\\App'], token: 'view', warning: null },
+  }} />);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByText('uninstall_review.clean')).toBeNull();
+  expect(screen.getAllByText('uninstall_review.open')).toHaveLength(1);
+});
+
+it('keeps a pending cleanup single-use and does not dismiss early', async () => {
+  let reject!: (e: Error) => void;
+  clean.mockClear().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const dismiss = vi.fn();
+  render(<UninstallReviewDialog dismiss={dismiss} review={{
+    id: 'x/app', name: 'App', outcome: { kind: 'done', items: ['cache'], token: 'one', warning: null },
+  }} />);
+  fireEvent.click(screen.getByLabelText('cache'));
+  const submit = screen.getByText('uninstall_review.clean');
+  fireEvent.click(submit);
+  fireEvent.click(submit);
+  fireEvent.click(screen.getByText('install_confirm.cancel'));
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(clean).toHaveBeenCalledTimes(1);
+  reject(new Error('locked'));
+  expect(await screen.findByText('locked', {exact:false})).toBeTruthy();
+  expect(screen.getByText('uninstall_review.retry')).toBeTruthy();
+});
