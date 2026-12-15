@@ -867,17 +867,25 @@ fn recording_env(
 
 #[tokio::test]
 async fn e2e_successful_external_exit_without_an_installed_program_is_not_a_receipt() {
+    assert_no_external_receipt("e2eowner/e2enoopsetup", "E2eNoopSetup-1.0.0-Setup.exe").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn e2e_external_exit_cannot_claim_an_unchanged_path_collision() {
+    let id = "e2eowner/bash";
+    let system =
+        yezi_scanner::AppScanner::resolve_installed_app_path("bash", id, Some("bash")).unwrap();
+    assert!(Path::new(&system).is_file());
+    assert_no_external_receipt(id, "bash-1.0.0-Setup.exe").await;
+}
+
+async fn assert_no_external_receipt(id: &str, asset: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let (state, _, _) = setup_state(tmp.path());
-    let id = "e2eowner/e2enoopsetup";
     let srv = start_mock_github(MockReleaseSpec {
         tag_name: "1.0.0",
-        assets: vec![(
-            "E2eNoopSetup-1.0.0-Setup.exe",
-            5_000_000,
-            synthetic_pe(2, b"NullsoftInst"),
-            true,
-        )],
+        assets: vec![(asset, 5_000_000, synthetic_pe(2, b"NullsoftInst"), true)],
     })
     .await;
     let env = recording_env(win_host(), |_, _, _| Box::pin(async { Ok(()) }));
