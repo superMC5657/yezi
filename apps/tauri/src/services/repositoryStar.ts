@@ -36,20 +36,31 @@ function publish(id: string, authKey: string, state: Status, receipt?: Repositor
   subscribers.forEach((notify) => notify({ id, authKey, pending, unavailable, receipt }));
 }
 
-/** Only a verified viewer bit can unblock an unknown Star. Keep direct writes authoritative. */
-export function acceptRepositoryStarPulse(authKey: string, pulse: LaunchpadPulseItem): boolean {
-  const key = normalizeId(pulse.id);
-  if (viewer !== authKey || requests.has(key)) return false;
-  if (authKey === '0') return pulse.viewer_has_starred == null;
-  const previous = states.get(key)?.snapshot;
-  const starred = pulse.viewer_has_starred ?? previous?.starred;
-  if (starred !== undefined && (pulse.viewer_has_starred != null || pulse.stars != null)) {
-    publish(pulse.id, authKey, {
-      snapshot: { starred, stars: pulse.stars ?? previous?.stars ?? null },
-      pending: false, write: false, unavailable: false,
-    });
-  }
-  return true;
+/**
+ * Capture request identities at dispatch. Only a verified viewer observation can
+ * retire an earlier read. A write, or a read started later, keeps its own ticket.
+ */
+export function beginRepositoryStarPulse(authKey: string) {
+  const atDispatch = new Map(requests);
+  return (pulse: LaunchpadPulseItem): boolean => {
+    if (viewer !== authKey) return false;
+    if (authKey === '0') return pulse.viewer_has_starred == null;
+    const key = normalizeId(pulse.id);
+    const pending = requests.get(key);
+    if (pending) {
+      if (pending.write || pending !== atDispatch.get(key) || pulse.viewer_has_starred == null) return false;
+      requests.delete(key);
+    }
+    const previous = states.get(key)?.snapshot;
+    const starred = pulse.viewer_has_starred ?? previous?.starred;
+    if (starred !== undefined && (pulse.viewer_has_starred != null || pulse.stars != null)) {
+      publish(pulse.id, authKey, {
+        snapshot: { starred, stars: pulse.stars ?? previous?.stars ?? null },
+        pending: false, write: false, unavailable: false,
+      });
+    }
+    return true;
+  };
 }
 
 /** The window, not an individual detail, owns the Core request and last confirmed display state. */

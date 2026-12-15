@@ -89,6 +89,22 @@ impl<'a> SocialRequest<'a> {
         }
     }
 
+    /// Admit the whole row and fence older single-repository reads in one clock
+    /// operation. A partial or anonymous row cannot confirm the viewer's Star.
+    pub(super) fn accept_pulse(&self, repo: &str, thread: &str, viewer_star: Option<bool>) -> bool {
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        if clock.pulse != self.stamp.serial
+            || !clock.current(self.stamp, repo)
+            || !clock.current(self.stamp, thread)
+        {
+            return false;
+        }
+        if self.token.is_some() && viewer_star.is_some() {
+            clock.revisions.insert(repo.to_owned(), self.stamp.serial);
+        }
+        true
+    }
+
     pub fn current(&self, key: &str) -> bool {
         self.clock
             .lock()
@@ -111,6 +127,35 @@ impl<'a> SocialRequest<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confirmed_pulse_and_single_repo_reads_share_the_same_revision() {
+        let clock = Mutex::new(SocialClock::default());
+        let tokens = Mutex::new(Some("fixture".into()));
+        let start = |pulse| SocialRequest::begin(&tokens, &clock, Some("fixture".into()), pulse);
+        let repo = "o/app";
+        let thread = "o/discussions#1";
+        let old = start(false);
+        old.reserve_read(repo.into());
+        let partial = start(true);
+        assert!(partial.accept_pulse(repo, thread, None));
+        assert!(old.current(repo));
+        let pulse = start(true);
+        assert!(pulse.accept_pulse(repo, thread, Some(true)));
+        // The same check guards OAuth's DB write of both viewer and total.
+        assert!(!old.current(repo));
+        assert!(old.current("o/other"));
+        let stale = start(true);
+        let newer = start(false);
+        newer.reserve_read(repo.into());
+        assert!(!stale.accept_pulse(repo, thread, Some(false)));
+        assert!(newer.current(repo));
+        newer.publish(repo.into());
+        assert!(!stale.accept_pulse(repo, thread, Some(false)));
+        let prior_session = start(true);
+        clock.lock().unwrap().reset();
+        assert!(!prior_session.accept_pulse(repo, thread, Some(true)));
+    }
+
     #[test]
     fn late_pulse_or_old_session_cannot_overwrite_newer_writes() {
         let mut clock = SocialClock::default();

@@ -11,11 +11,16 @@ pub(crate) struct StarStatus {
     pub unavailable: bool,
 }
 
+struct Pending {
+    ticket: u64,
+    write: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Stars {
     next: u64,
     statuses: HashMap<String, StarStatus>,
-    requests: HashMap<String, u64>,
+    requests: HashMap<String, Pending>,
 }
 
 impl Stars {
@@ -24,18 +29,24 @@ impl Stars {
         self.requests.clear();
     }
 
-    fn begin(&mut self, key: &str) -> Option<u64> {
+    fn begin(&mut self, key: &str, write: bool) -> Option<u64> {
         if self.requests.contains_key(key) {
             return None;
         }
         self.next = self.next.wrapping_add(1);
-        self.requests.insert(key.to_owned(), self.next);
+        self.requests.insert(
+            key.to_owned(),
+            Pending {
+                ticket: self.next,
+                write,
+            },
+        );
         self.statuses.entry(key.to_owned()).or_default().pending = true;
         Some(self.next)
     }
 
     fn finish(&mut self, key: &str, ticket: u64, receipt: Option<&RepositoryStar>) -> bool {
-        if self.requests.get(key) != Some(&ticket) {
+        if self.requests.get(key).map(|r| r.ticket) != Some(ticket) {
             return false;
         }
         self.requests.remove(key);
@@ -59,23 +70,34 @@ impl AppStore {
             .unwrap_or_default()
     }
 
+    pub(crate) fn repository_star_watermark(&self) -> u64 {
+        self.repository_stars.next
+    }
+
     /// Core has checked the session and the feed has checked its generation and entry
     /// revision. Only an explicit viewer bit can restore a previously unknown action.
     pub(crate) fn accept_repository_star_pulse(
         &mut self,
         pulse: &yezi_core::launchpad::LaunchpadPulseItem,
+        watermark: u64,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = canonical_lookup_id(&pulse.id);
-        if self.repository_stars.requests.contains_key(&key) {
-            return false;
-        }
         if self.library.active_login().is_none() {
             return pulse.viewer_has_starred.is_none();
+        }
+        if let Some(request) = self.repository_stars.requests.get(&key) {
+            if request.write || request.ticket > watermark || pulse.viewer_has_starred.is_none() {
+                return false;
+            }
+            // The newer pulse resolves this read. Its eventual success or failure
+            // can no longer settle this or any subsequent ticket.
+            self.repository_stars.requests.remove(&key);
         }
         if pulse.viewer_has_starred.is_some() || pulse.stars.is_some() {
             let status = self.repository_stars.statuses.entry(key).or_default();
             if let Some(starred) = pulse.viewer_has_starred {
+                status.pending = false;
                 status.starred = Some(starred);
                 status.unavailable = false;
             }
@@ -99,7 +121,7 @@ impl AppStore {
             return false;
         };
         let key = canonical_lookup_id(id);
-        let Some(ticket) = self.repository_stars.begin(&key) else {
+        let Some(ticket) = self.repository_stars.begin(&key, desired.is_some()) else {
             return false;
         };
         let core = Arc::clone(&global.core);
@@ -154,8 +176,8 @@ mod tests {
     fn reopened_detail_joins_a_plaza_write_and_failed_reads_do_not_invent_state() {
         let mut stars = Stars::default();
         let key = "maker/tool";
-        let write = stars.begin(key).unwrap();
-        assert!(stars.begin(key).is_none());
+        let write = stars.begin(key, true).unwrap();
+        assert!(stars.begin(key, false).is_none());
         let snapshot = RepositoryStar {
             starred: true,
             stars: Some(41),
@@ -163,13 +185,13 @@ mod tests {
             warning: None,
         };
         assert!(stars.finish(key, write, Some(&snapshot)));
-        let read = stars.begin(key).unwrap();
+        let read = stars.begin(key, false).unwrap();
         assert!(stars.finish(key, read, None));
         assert_eq!(stars.statuses[key].starred, Some(true));
         assert_eq!(stars.statuses[key].stars, Some(41));
-        let old = stars.begin(key).unwrap();
+        let old = stars.begin(key, false).unwrap();
         stars.reset();
-        let new = stars.begin(key).unwrap();
+        let new = stars.begin(key, false).unwrap();
         assert!(!stars.finish(key, old, Some(&snapshot)));
         assert!(stars.statuses[key].pending);
         assert!(stars.finish(key, new, None));
@@ -213,7 +235,7 @@ mod tests {
                 has_org_scope: true,
                 is_expired: false,
             });
-            let ticket = s.repository_stars.begin(&key).unwrap();
+            let ticket = s.repository_stars.begin(&key, false).unwrap();
             assert!(s.repository_stars.finish(&key, ticket, None));
         });
         assert!(view.read_with(cx, |v, cx| v.star_busy(id, cx)));
@@ -232,7 +254,8 @@ mod tests {
         };
         let apply = |cx: &mut gpui::TestAppContext, gen, p| {
             view.update(cx, |v, cx| {
-                v.apply_discussion_pulse(gen, &[p], &HashMap::new(), cx)
+                let watermark = store.read(cx).repository_star_watermark();
+                v.apply_discussion_pulse(gen, &[p], &HashMap::new(), watermark, cx)
             });
         };
         apply(cx, 1, pulse(None, 9));
@@ -240,16 +263,32 @@ mod tests {
         apply(cx, 1, pulse(Some(false), 10));
         assert!(!view.read_with(cx, |v, cx| v.star_busy(id, cx)));
         view.update(cx, |v, cx| v.set_test_feed(feed, cx));
-        apply(cx, 2, pulse(Some(true), 11));
+        let stale = RepositoryStar {
+            starred: false,
+            stars: Some(10),
+            in_list: false,
+            warning: None,
+        };
+        for late in [Some(&stale), None] {
+            let ticket = store.update(cx, |s, _| s.repository_stars.begin(&key, false).unwrap());
+            apply(cx, 2, pulse(Some(true), 11));
+            assert!(!view.read_with(cx, |v, cx| v.star_busy(id, cx)));
+            store.update(cx, |s, _| {
+                assert!(!s.repository_stars.finish(&key, ticket, late));
+                let status = s.repository_star(id);
+                assert_eq!((status.starred, status.stars), (Some(true), Some(11)));
+                assert!(!status.pending && !status.unavailable);
+            });
+        }
         apply(cx, 1, pulse(Some(false), 6));
         store.update(cx, |s, _| {
-            let ticket = s.repository_stars.begin(&key).unwrap();
+            let ticket = s.repository_stars.begin(&key, false).unwrap();
             assert!(s.repository_stars.finish(&key, ticket, None));
             let status = s.repository_star(id);
             assert_eq!((status.starred, status.stars), (Some(true), Some(11)));
             assert!(!status.unavailable);
         });
-        let ticket = store.update(cx, |s, _| s.repository_stars.begin(&key).unwrap());
+        let ticket = store.update(cx, |s, _| s.repository_stars.begin(&key, true).unwrap());
         apply(cx, 2, pulse(Some(false), 5));
         view.read_with(cx, |v, cx| {
             let entry = v.discussion_entry(id).unwrap();
@@ -257,8 +296,40 @@ mod tests {
             assert_eq!(entry.summary.core.stars, 11);
             assert!(v.star_busy(id, cx));
         });
-        store.update(cx, |s, cx| {
+        store.update(cx, |s, _| {
             assert!(s.repository_stars.finish(&key, ticket, None));
+        });
+        let watermark = store.read_with(cx, |s, _| s.repository_star_watermark());
+        let newer = store.update(cx, |s, _| s.repository_stars.begin(&key, false).unwrap());
+        let late_pulse = |cx: &mut gpui::TestAppContext| {
+            view.update(cx, |v, cx| {
+                v.apply_discussion_pulse(
+                    2,
+                    &[pulse(Some(true), 20)],
+                    &HashMap::new(),
+                    watermark,
+                    cx,
+                );
+            });
+        };
+        late_pulse(cx);
+        store.update(cx, |s, cx| {
+            assert!(s.repository_stars.finish(&key, newer, Some(&stale)));
+            cx.emit(AppEvent::RepositoryStar {
+                app_id: key.clone(),
+                starred: false,
+                stars: Some(10),
+            });
+        });
+        cx.run_until_parked();
+        late_pulse(cx);
+        view.read_with(cx, |v, cx| {
+            let entry = v.discussion_entry(id).unwrap();
+            assert!(!entry.viewer_has_starred);
+            assert_eq!(entry.summary.core.stars, 10);
+            assert_eq!(store.read(cx).repository_star(id).starred, Some(false));
+        });
+        store.update(cx, |s, cx| {
             s.library.oauth_user.as_mut().unwrap().login = "other".into();
             s.trigger_app_event(AppEvent::OAuthChanged, cx);
         });
@@ -320,7 +391,7 @@ mod tests {
                 is_expired: false,
             });
             cx.notify();
-            s.repository_stars.begin(&key).unwrap()
+            s.repository_stars.begin(&key, true).unwrap()
         });
         open(&mut vcx);
         assert!(vcx.debug_bounds("detail-star-true-false-0").is_some());

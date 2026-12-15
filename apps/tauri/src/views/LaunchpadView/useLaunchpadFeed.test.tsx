@@ -139,6 +139,56 @@ describe('useLaunchpadFeed', () => {
     expect(api.repositoryStar).toHaveBeenLastCalledWith(id, false);
   });
 
+  it.each(['success', 'failure'])('强刷脉冲取代已关闭详情的旧 Star 读取（%s）', async (outcome) => {
+    const id = 'acme/pending';
+    const authKey = '1:pending-' + outcome;
+    api.getLaunchpadFeed.mockResolvedValue(feedOf([entry(id)]));
+    api.syncLaunchpadDiscussions.mockResolvedValue([]);
+    const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey, onRequireLogin: vi.fn() }));
+    await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+    let finish!: () => void;
+    api.repositoryStar.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ starred: false, stars: 10 }) : reject('offline');
+    }));
+    const detail = renderHook(() => useDetailStarVerify({
+      appId: id, owner: 'acme', repo: 'pending', oauthLogin: 'pending-' + outcome,
+    }));
+    expect(result.current.isStarring(id)).toBe(true);
+    detail.unmount();
+    api.syncLaunchpadDiscussions.mockResolvedValueOnce([
+      pulse(id, { viewer_has_starred: true, stars: 11 }),
+    ]);
+    await act(async () => result.current.load(true));
+    const assertFresh = () => {
+      expect(result.current.isStarring(id)).toBe(false);
+      expect(result.current.allEntries[0]).toMatchObject({ viewer_has_starred: true, summary: { stars: 11 } });
+      expect(repositoryStarStatus(id, authKey)).toMatchObject({
+        pending: false, unavailable: false, snapshot: { starred: true, stars: 11 },
+      });
+    };
+    assertFresh();
+    await act(async () => finish());
+    assertFresh();
+  });
+
+  it('旧广场脉冲不覆盖新详情读取的 Star 回执', async () => {
+    const id = 'acme/reverse';
+    const authKey = '1:reverse';
+    api.getLaunchpadFeed.mockResolvedValue(feedOf([entry(id)]));
+    let finish!: (rows: LaunchpadPulseItem[]) => void;
+    api.syncLaunchpadDiscussions.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey, onRequireLogin: vi.fn() }));
+    await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+    api.repositoryStar.mockResolvedValueOnce({ starred: false, stars: 10 });
+    const detail = renderHook(() => useDetailStarVerify({
+      appId: id, owner: 'acme', repo: 'reverse', oauthLogin: 'reverse',
+    }));
+    await waitFor(() => expect(detail.result.current.stars).toBe(10));
+    await act(async () => finish([pulse(id, { viewer_has_starred: true, stars: 11 })]));
+    expect(detail.result.current).toMatchObject({ isStarred: false, stars: 10, starDisabled: false });
+    expect(result.current.allEntries[0]).toMatchObject({ viewer_has_starred: false, summary: { stars: 10 } });
+  });
+
   it('新账号及在途 Star 写入不会接受旧脉冲', async () => {
     const id = 'acme/late';
     const authKey = '1:incoming';
