@@ -100,6 +100,7 @@ impl LaunchpadFeedState {
         gen: u64,
         pulses: &[LaunchpadPulseItem],
         captured_versions: &HashMap<String, u64>,
+        mut accept_star: impl FnMut(&LaunchpadPulseItem) -> bool,
     ) -> bool {
         if gen != self.feed_gen {
             return false;
@@ -139,17 +140,19 @@ impl LaunchpadFeedState {
                 if let Some(v) = pulse.viewer_has_upvoted {
                     entry.viewer_has_upvoted = v;
                 }
-                if let Some(v) = pulse.stars {
-                    entry.summary.core.stars = v;
+                if accept_star(pulse) {
+                    if let Some(v) = pulse.stars {
+                        entry.summary.core.stars = v;
+                    }
+                    if let Some(v) = pulse.viewer_has_starred {
+                        entry.viewer_has_starred = v;
+                    }
                 }
                 if let Some(forks) = pulse.forks {
                     entry.summary.core.forks = forks;
                 }
                 if let Some(ver) = &pulse.latest_version {
                     entry.summary.core.latest_version = ver.clone();
-                }
-                if let Some(v) = pulse.viewer_has_starred {
-                    entry.viewer_has_starred = v;
                 }
                 changed = true;
             }
@@ -533,7 +536,11 @@ mod tests {
             latest_version: None,
             viewer_has_starred: Some(false),
         }];
-        assert!(!state.apply_pulse_items(gen, &stale_pulse, &baseline));
+        assert!(
+            !state.apply_pulse_items(gen, &stale_pulse, &baseline, |_| panic!(
+                "stale pulse reached Star store"
+            ))
+        );
         let entry = &state.feed.as_ref().unwrap().items[0];
         assert!(!entry.viewer_has_starred);
         assert_eq!(entry.summary.core.stars, 10);

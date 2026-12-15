@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { discussionKey, useDiscussionWrites } from './useDiscussionWrites';
-import { repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
+import { acceptRepositoryStarPulse, repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
 import { tauriApi } from '../../services/api';
 import { notifyToast } from '../../useToasts';
 import { zlogWarn } from '../../lib/z-log';
@@ -103,6 +103,7 @@ function mergePulse(e: LaunchpadEntry, p: LaunchpadPulseItem, loggedIn: boolean)
 }
 
 function withId(set: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<string> {
+  if (set.has(id) === on) return set;
   const next = new Set(set);
   if (on) next.add(id);
   else next.delete(id);
@@ -184,13 +185,20 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
           .syncLaunchpadDiscussions(forceRefresh)
           .then((pulses) => {
             if (reqRef.current !== req || pulses.length === 0) return;
-            const byId = new Map(pulses.map((p) => [p.id.toLowerCase(), p]));
+            // Resolve eligibility once, outside React's replayable state updater. The same
+            // pulse updates both the card and the detail's session-scoped Star display.
+            const ids = new Set([...res.spotlight, ...res.items].map((e) => e.summary.id.toLowerCase()));
+            const byId = new Map<string, LaunchpadPulseItem>();
+            for (const p of pulses) {
+              const key = p.id.toLowerCase();
+              if (!ids.has(key) || mutationVerRef.current.get(key) !== snapVer.get(key)) continue;
+              byId.set(key, acceptRepositoryStarPulse(authKey, p)
+                ? p : { ...p, stars: null, viewer_has_starred: null });
+            }
             const merge = (list: LaunchpadEntry[]) =>
               list.map((e) => {
-                const key = e.summary.id.toLowerCase();
-                const p = byId.get(key);
-                const untouched = (mutationVerRef.current.get(key) ?? 0) === (snapVer.get(key) ?? 0);
-                return p && untouched ? mergePulse(e, p, loggedInRef.current) : e;
+                const p = byId.get(e.summary.id.toLowerCase());
+                return p ? mergePulse(e, p, loggedInRef.current) : e;
               });
             setFeed((prev) => (prev ? { ...prev, spotlight: merge(prev.spotlight), items: merge(prev.items) } : prev));
           })
@@ -205,7 +213,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
       .finally(() => {
         if (reqRef.current === req) setLoading(false);
       });
-  }, []);
+  }, [authKey]);
 
   useEffect(() => {
     account.current += 1;
@@ -217,14 +225,14 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
     starringRef.current = new Set();
     setStarring(new Set());
     mutationVerRef.current.clear();
-    const unsubscribe = subscribeRepositoryStar(authKey, ({ id, authKey: viewer, snapshot, pending, unavailable }) => {
+    const unsubscribe = subscribeRepositoryStar(authKey, ({ id, authKey: viewer, receipt, pending, unavailable }) => {
       if (viewer !== authKey) return;
       setStarring((ids) => withId(ids, id.toLowerCase(), loggedInRef.current && (pending || unavailable)));
-      if (pending || !snapshot) return;
+      if (!receipt) return;
       writeEntry(id, (e) => ({
         ...e,
-        viewer_has_starred: loggedInRef.current && snapshot.starred,
-        summary: { ...e.summary, stars: snapshot.stars ?? e.summary.stars },
+        viewer_has_starred: loggedInRef.current && receipt.starred,
+        summary: { ...e.summary, stars: receipt.stars ?? e.summary.stars },
       }));
     });
     load(false);

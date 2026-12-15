@@ -1,9 +1,14 @@
 import { tauriApi } from './api';
+import type { LaunchpadPulseItem } from '../types';
 import type { RepositoryStar } from './api/social';
 import { normalizeId } from './normalizeId';
 
-type Status = { snapshot?: RepositoryStar; pending: boolean; write: boolean; unavailable: boolean };
-type Change = Status & { id: string; authKey: string };
+type Status = { snapshot?: Pick<RepositoryStar, 'stars' | 'starred'>; pending: boolean; write: boolean; unavailable: boolean };
+type Change = Pick<Status, 'pending' | 'unavailable'> & {
+  id: string;
+  authKey: string;
+  receipt?: RepositoryStar;
+};
 const subscribers = new Set<(change: Change) => void>();
 const requests = new Map<string, { write: boolean; request: Promise<RepositoryStar> }>();
 const states = new Map<string, Status>();
@@ -24,6 +29,29 @@ export function subscribeRepositoryStar(authKey: string, listener: (change: Chan
   return () => { subscribers.delete(listener); };
 }
 
+function publish(id: string, authKey: string, state: Status, receipt?: RepositoryStar) {
+  states.set(normalizeId(id), state);
+  // A failure ends the spinner; its retained snapshot is not a new card receipt.
+  const { pending, unavailable } = state;
+  subscribers.forEach((notify) => notify({ id, authKey, pending, unavailable, receipt }));
+}
+
+/** Only a verified viewer bit can unblock an unknown Star. Keep direct writes authoritative. */
+export function acceptRepositoryStarPulse(authKey: string, pulse: LaunchpadPulseItem): boolean {
+  const key = normalizeId(pulse.id);
+  if (viewer !== authKey || requests.has(key)) return false;
+  if (authKey === '0') return pulse.viewer_has_starred == null;
+  const previous = states.get(key)?.snapshot;
+  const starred = pulse.viewer_has_starred ?? previous?.starred;
+  if (starred !== undefined && (pulse.viewer_has_starred != null || pulse.stars != null)) {
+    publish(pulse.id, authKey, {
+      snapshot: { starred, stars: pulse.stars ?? previous?.stars ?? null },
+      pending: false, write: false, unavailable: false,
+    });
+  }
+  return true;
+}
+
 /** The window, not an individual detail, owns the Core request and last confirmed display state. */
 export async function repositoryStar(id: string, authKey: string, desired?: boolean) {
   const key = normalizeId(id);
@@ -33,13 +61,9 @@ export async function repositoryStar(id: string, authKey: string, desired?: bool
   if (current?.write) return current.request;
   const write = desired !== undefined;
   const previous = states.get(key)?.snapshot;
-  const publish = (state: Status) => {
-    states.set(key, state);
-    subscribers.forEach((notify) => notify({ id, authKey, ...state }));
-  };
   const request = tauriApi.repositoryStar(id, desired);
   requests.set(key, { write, request });
-  publish({ pending: true, write, snapshot: previous, unavailable: false });
+  publish(id, authKey, { pending: true, write, snapshot: previous, unavailable: false });
   let confirmed: RepositoryStar | undefined;
   try {
     const result = await request;
@@ -51,7 +75,7 @@ export async function repositoryStar(id: string, authKey: string, desired?: bool
     if (requests.get(key)?.request === request) {
       requests.delete(key);
       const snapshot = confirmed ?? previous;
-      publish({ pending: false, write: false, snapshot, unavailable: !snapshot });
+      publish(id, authKey, { pending: false, write: false, snapshot, unavailable: !snapshot }, confirmed);
     }
   }
 }

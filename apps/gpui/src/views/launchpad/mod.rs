@@ -297,16 +297,29 @@ impl LaunchpadView {
             },
             move |this, res, cx| {
                 if let Ok(pulses) = res {
-                    if this
-                        .state
-                        .apply_pulse_items(gen, &pulses, &captured_versions)
-                    {
-                        cx.notify();
-                    }
+                    this.apply_discussion_pulse(gen, &pulses, &captured_versions, cx);
                 }
             },
         )
         .detach();
+    }
+
+    pub(crate) fn apply_discussion_pulse(
+        &mut self,
+        gen: u64,
+        pulses: &[yezi_core::launchpad::LaunchpadPulseItem],
+        versions: &HashMap<String, u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.app_store.update(cx, |store, cx| {
+            self.state
+                .apply_pulse_items(gen, pulses, versions, |pulse| {
+                    store.accept_repository_star_pulse(pulse, cx)
+                })
+        });
+        if changed {
+            cx.notify();
+        }
     }
 
     fn preheat_and_backfill(&self, cx: &mut Context<Self>) {
@@ -1431,7 +1444,9 @@ pub(crate) mod tests {
             latest_version: None,
             viewer_has_starred: None,
         };
-        assert!(state.apply_pulse_items(gen, &[pulse], &state.capture_mutation_versions()));
+        assert!(
+            state.apply_pulse_items(gen, &[pulse], &state.capture_mutation_versions(), |_| true)
+        );
         let entry = &state.feed.as_ref().unwrap().items[0];
         assert_eq!(entry.discussion_node_id.as_deref(), Some("D_node"));
         assert_eq!(entry.discussion_upvotes, 9);
