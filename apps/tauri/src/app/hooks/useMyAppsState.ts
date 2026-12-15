@@ -49,7 +49,7 @@ export function useMyAppsState({
   t,
 }: UseMyAppsStateParams) {
   const installedState = useState<InstalledApp[]>([]);
-  const [installedApps, setInstalledApps] = installedState;
+  const [installedApps] = installedState;
 
   const onAppUpdateRemovedRef = useRef<(id: string) => void>(() => {});
   const notifyUpdateRemoved = useCallback((id: string) => {
@@ -70,6 +70,7 @@ export function useMyAppsState({
     onAppRemoved: notifyUpdateRemoved,
     onAppInstalled: notifyUpdateRemoved,
     onVersionDetected: notifyVersionDetected,
+    onInventoryReady: notifyVersionDetected,
     installedState,
   });
   const installExecutor = useMemo(
@@ -81,7 +82,8 @@ export function useMyAppsState({
   );
   const updatesDomain = useUpdatesState({
     catalogLists,
-    setInstalledApps,
+    setInstalledApps: installDomain.setInstalledApps,
+    inventory: installedApps,
     searchQuery,
     currentView,
     showToast,
@@ -181,24 +183,33 @@ export function useMyAppsState({
     [countInputsRef],
   );
 
-  // 「我的应用」检查更新：联网检查的同时重读本地已装列表（零网络），页面只保留这一个刷新入口。
-  const { handleCheckUpdates, refreshUpdatesSnapshotFromDb } = updatesDomain;
+  // 先发布本地列表，再按本次盘点结果联网；旧扫描、失败或卸载打断时不发请求。
+  const { handleCheckUpdates } = updatesDomain;
+  const checkingRef = useRef(false);
+  const [checkingLocal, setCheckingLocal] = useState(false);
   const checkUpdatesAndRefresh = useCallback(async () => {
-    void loadInstalledApps();
-    await handleCheckUpdates(countVisibleUpdatable);
+    if (checkingRef.current) return;
+    checkingRef.current = true;
+    setCheckingLocal(true);
+    try {
+      if (await loadInstalledApps(true)) await handleCheckUpdates(countVisibleUpdatable, true);
+    } finally {
+      checkingRef.current = false;
+      setCheckingLocal(false);
+    }
   }, [loadInstalledApps, handleCheckUpdates, countVisibleUpdatable]);
 
   // 系统扫描导入成功：重读已装列表并后台复核更新（DB-only 合成读，不阻塞界面）。
   const refreshAfterImport = useCallback(async () => {
-    await loadInstalledApps();
-    refreshUpdatesSnapshotFromDb();
-  }, [loadInstalledApps, refreshUpdatesSnapshotFromDb]);
+    await loadInstalledApps(true);
+  }, [loadInstalledApps]);
 
   const installedIds = useMemo(() => buildInstalledIdSet(installedApps), [installedApps]);
 
   return {
     ...installDomain,
     ...updatesDomain,
+    isCheckingUpdates: checkingLocal || updatesDomain.isCheckingUpdates,
     installedApps,
     installedIds,
     /** 受管集与已装集同源；`managedLoaded` 前视为未知。 */

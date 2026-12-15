@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   getUpdateRules: vi.fn(async () => []),
   getCachedUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   installApp: vi.fn(),
-  uninstallApp: vi.fn(async () => {}),
+  uninstallApp: vi.fn(async (): Promise<boolean> => true),
+  checkForUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   listen: vi.fn(async () => () => {}),
   hydrateCardsByIds: vi.fn(async () => ({ byId: new Map() })),
 }));
@@ -28,6 +29,7 @@ vi.mock('../../services/api', async () => {
     getCachedUpdates: mocks.getCachedUpdates,
     installApp: mocks.installApp,
     uninstallApp: mocks.uninstallApp,
+    checkForUpdates: mocks.checkForUpdates,
     onUpdateItemFound: mocks.listen,
     onUpdateCheckProgress: mocks.listen,
     onUpdateCheckFinished: mocks.listen,
@@ -259,6 +261,9 @@ describe('批量更新逐项授权', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
       .mockRejectedValueOnce(gateError.replace(token, 'b'.repeat(64)))
       .mockResolvedValueOnce(makeInstalled('acme/c'));
+    mocks.getInstalledApps.mockResolvedValue(targets.map((item) => ({
+      ...makeInstalled(item.app_id), version: item.current_version,
+    })));
     mocks.getCachedUpdates.mockResolvedValue(targets);
     const { result } = renderMyApps();
     await waitFor(() => expect(result.current.updates).toHaveLength(3));
@@ -300,5 +305,62 @@ describe('批量更新逐项授权', () => {
     await pending;
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
     expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+});
+
+describe('本地盘点优先', () => {
+  const stale: UpdateItem = {
+    app_id: 'acme/win', app_name: 'win', current_version: '1.0.0', latest_version: '2.0.0', changelog: '',
+  };
+
+  it('联网尚未完成时已清除外部卸载的徽标和更新，迟到快照也不复活', async () => {
+    mocks.getCachedUpdates.mockResolvedValue([stale]);
+    const { result } = renderMyApps('installed');
+    await waitFor(() => expect(result.current.updatableInstalledCount).toBe(1));
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('acme/mac')]);
+    let finish!: (items: UpdateItem[]) => void;
+    mocks.checkForUpdates.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.checkUpdatesAndRefresh(); });
+    await waitFor(() => expect(mocks.checkForUpdates).toHaveBeenCalledWith(true, true));
+    expect(mocks.getInstalledApps).toHaveBeenCalledTimes(2);
+    expect(result.current.isCheckingUpdates).toBe(true);
+    expect(result.current.installedIds.has('acme/win')).toBe(false);
+    expect(result.current.updatableInstalledCount).toBe(0);
+    await act(async () => { finish([stale]); await pending; });
+    expect(result.current.updates).toEqual([]);
+    expect(result.current.allUpdatesById.size).toBe(0);
+  });
+
+  it('未完成的启动读取不覆盖进入页面后的离线盘点', async () => {
+    let finish!: (apps: InstalledApp[]) => void;
+    mocks.getInstalledApps.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result, rerender } = renderMyApps();
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled('acme/mac')]);
+    rerender({ view: 'installed', platforms: new Set<PlatformId>(PLATFORM_IDS) });
+    await waitFor(() => expect(result.current.installedApps).toHaveLength(1));
+    await act(async () => finish([makeInstalled('acme/win')]));
+    expect(result.current.installedApps[0].app_id).toBe('acme/mac');
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  it('卸载取消保留原状；成功后旧列表和离线更新失败都不能复活', async () => {
+    const { result } = renderMyApps('installed');
+    await waitFor(() => expect(result.current.installedApps).toHaveLength(2));
+    mocks.uninstallApp.mockResolvedValueOnce(false);
+    await act(async () => { await result.current.handleUninstallApp('acme/win'); });
+    expect(result.current.installedApps).toHaveLength(2);
+    let finish!: (apps: InstalledApp[]) => void;
+    mocks.getInstalledApps.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let pending!: Promise<boolean>;
+    act(() => { pending = result.current.loadInstalledApps(); });
+    await act(async () => { await result.current.handleUninstallApp('acme/win'); });
+    await act(async () => { finish([makeInstalled('acme/win')]); await pending; });
+    expect(result.current.installedApps.map((a) => a.app_id)).toEqual(['acme/mac']);
+    mocks.getInstalledApps.mockResolvedValueOnce([]);
+    mocks.checkForUpdates.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await result.current.checkUpdatesAndRefresh(); });
+    expect(result.current.installedApps).toEqual([]);
+    expect(result.current.isCheckingUpdates).toBe(false);
   });
 });

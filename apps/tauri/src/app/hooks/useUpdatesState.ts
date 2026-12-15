@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type {
   InstalledApp,
@@ -36,6 +36,7 @@ interface UseUpdatesStateParams {
   t: TFunction;
   /** 由 `useInstallState` 提供的受锁更新执行器（复用全局 installingRef 与无校验资产确认流）。 */
   installExecutor?: UpdateInstallExecutor;
+  inventory?: InstalledApp[];
 }
 
 /** 更新与规则状态管理：收口更新列表、规则、检查进度与相关事件订阅。 */
@@ -47,8 +48,17 @@ export function useUpdatesState({
   showToast,
   t,
   installExecutor,
+  inventory,
 }: UseUpdatesStateParams) {
-  const [updates, setUpdates] = useState<UpdateItem[]>([]);
+  const [rows, setUpdates] = useState<UpdateItem[]>([]);
+  // IPC 回包和流式事件可能晚于卸载；所有展示、计数和批量执行只用当前列表的版本。
+  const updates = useMemo(() => {
+    if (!inventory) return rows;
+    const versions = new Map(inventory.map((app) => [normalizeId(app.app_id), app.version.trim()]));
+    return rows.filter((item) => versions.get(normalizeId(item.app_id)) === item.current_version.trim());
+  }, [inventory, rows]);
+  const ownsInventory = inventory !== undefined;
+  const snapshotSeq = useRef(0);
   const [updateRules, setUpdateRules] = useState<UpdateRule[]>([]);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
@@ -62,6 +72,15 @@ export function useUpdatesState({
   const tRef = useLatestRef(t);
   const installExecutorRef = useLatestRef(installExecutor);
 
+  const refreshUpdatesSnapshotFromDb = useCallback(() => {
+    const seq = ++snapshotSeq.current;
+    void tauriApi.getCachedUpdates()
+      .then((cached) => {
+        if (mounted.current && seq === snapshotSeq.current && Array.isArray(cached)) setUpdates(cached);
+      })
+      .catch(() => undefined);
+  }, []);
+
   // 初始加载快照 + 流式更新事件 + OAuth 切换重读 DB 快照
   useEffect(() => {
     mounted.current = true;
@@ -72,12 +91,7 @@ export function useUpdatesState({
         if (ctx.mounted) setUpdateRules(rules);
       })
       .catch(() => {});
-    tauriApi
-      .getCachedUpdates()
-      .then((rows) => {
-        if (ctx.mounted && Array.isArray(rows)) setUpdates(rows);
-      })
-      .catch(() => {});
+    if (!ownsInventory) refreshUpdatesSnapshotFromDb();
 
     trackSubscription(
       ctx,
@@ -113,49 +127,24 @@ export function useUpdatesState({
       }),
     );
 
-    const handleOAuthChanged = () => {
-      tauriApi
-        .getCachedUpdates()
-        .then((rows) => {
-          if (ctx.mounted && Array.isArray(rows)) setUpdates(rows);
-        })
-        .catch(() => {});
-    };
-    listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);
+    listenWindowEvent(ctx, 'yezi:oauth-changed', refreshUpdatesSnapshotFromDb);
 
     return () => {
       mounted.current = false;
+      snapshotSeq.current += 1;
       releaseMountCtx(ctx);
     };
-  }, []);
+  }, [ownsInventory, refreshUpdatesSnapshotFromDb]);
 
-  // 进入「我的应用」时重读更新 DB 快照（零网络）
+  // 集成域通过 onInventoryReady 在盘点落定后读快照；独立使用时由视图触发。
   useEffect(() => {
-    if (currentView !== 'installed') return;
-    let active = true;
-    tauriApi
-      .getCachedUpdates()
-      .then((rows) => {
-        if (active && Array.isArray(rows)) setUpdates(rows);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [currentView]);
+    if (currentView === 'installed' && !ownsInventory) refreshUpdatesSnapshotFromDb();
+  }, [currentView, ownsInventory, refreshUpdatesSnapshotFromDb]);
 
   const handleInstalledAppRemoved = useCallback((id: string) => {
     const key = normalizeId(id);
+    snapshotSeq.current += 1;
     setUpdates((prev) => prev.filter((u) => normalizeId(u.app_id) !== key));
-  }, []);
-
-  const refreshUpdatesSnapshotFromDb = useCallback(() => {
-    tauriApi
-      .checkForUpdates(false)
-      .then((loadedUpdates) => {
-        if (Array.isArray(loadedUpdates)) setUpdates(loadedUpdates);
-      })
-      .catch(() => undefined);
   }, []);
 
   /**
@@ -327,11 +316,14 @@ export function useUpdatesState({
 
   const handleCheckUpdates = async (
     countVisibleUpdatable?: (updates: UpdateItem[], rules: UpdateRule[]) => number,
+    fromInventory = false,
   ) => {
     setIsCheckingUpdates(true);
     setUpdateCheckProgress({ checked: 0, total: 0, app_id: '', app_name: '' });
     try {
-      const freshUpdates = await tauriApi.checkForUpdates(true);
+      const freshUpdates = fromInventory
+        ? await tauriApi.checkForUpdates(true, true)
+        : await tauriApi.checkForUpdates(true);
       let displayed = freshUpdates;
       try {
         const cached = await tauriApi.getCachedUpdates();
@@ -339,6 +331,7 @@ export function useUpdatesState({
       } catch {
         // 快照缺席时回退网络回包
       }
+      snapshotSeq.current += 1;
       setUpdates(displayed);
       invalidateDetailMemoryCache([
         ...freshUpdates.map((u) => u.app_id),
