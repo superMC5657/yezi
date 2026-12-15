@@ -198,6 +198,12 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                     </span>
                   </>
                 )}
+                {downloadProgress.state === 'verifying' && (
+                  <>
+                    <RotateCcw size={12} className="icon-spin" />
+                    <span>{t(isCancellingDownload ? 'detail.install.cancelling_download' : 'installed.download_status_verifying')}</span>
+                  </>
+                )}
                 {downloadProgress.state === 'installing' && (
                   <>
                     <RotateCcw size={12} className="icon-spin" style={{ color: 'var(--brand-primary)' }} />
@@ -235,7 +241,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               <span>
                 {downloadProgress.state === 'error'
                   ? t('detail.install.aborted')
-                  : downloadProgress.state === 'installing' || downloadProgress.state === 'cancelled'
+                  : downloadProgress.state === 'installing' || downloadProgress.state === 'verifying' || downloadProgress.state === 'cancelled'
                     ? ''
                     : `${(downloadProgress.speed_bytes_per_sec / 1024 / 1024).toFixed(1)} MB/s`}
               </span>

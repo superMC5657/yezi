@@ -26,9 +26,9 @@ fn mode_label_key(mode: DownloadTaskMode) -> &'static str {
 pub fn is_verifying_phase(task: &DownloadTaskItem) -> bool {
     task.status == DownloadTaskStatus::Downloading
         && !task.is_cancelling
-        && task.total_bytes > 0
-        && task.downloaded_bytes >= task.total_bytes
-        && task.verified.is_none()
+        && (task.last_core_state == Some(yezi_core::models::DownloadState::Verifying)
+            || (task.attempt_id.is_none() && task.total_bytes > 0
+                && task.downloaded_bytes >= task.total_bytes && task.verified.is_none()))
 }
 
 pub fn render_download_task_row(
@@ -85,7 +85,12 @@ pub fn render_download_task_row(
     } else if is_installing {
         t(locale, "installed.download_status_installing").to_string()
     } else if is_completed {
-        t(locale, "installed.download_status_completed").to_string()
+        let key = if task.mode == DownloadTaskMode::DownloadOnly || task.attempt_id.is_none() {
+            "installed.download_status_completed"
+        } else {
+            "installed.install_status_completed"
+        };
+        t(locale, key).to_string()
     } else if is_cancelled {
         t(locale, "installed.download_status_cancelled").to_string()
     } else if is_tampered {
@@ -406,6 +411,7 @@ mod tests {
             started_at_ms: 0,
             finished_at_ms: None,
             command_finished: false,
+            attempt_id: None,
         }
     }
 

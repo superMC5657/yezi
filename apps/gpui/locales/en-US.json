@@ -526,6 +526,7 @@
     "download_mode_update": "Update",
     "download_mode_only": "Download",
     "download_status_preparing": "Connecting to download server...",
+    "install_status_completed": "Installation completed",
     "download_status_installing": "Installing...",
     "download_status_completed": "Download completed",
     "download_status_cancelled": "Download cancelled",

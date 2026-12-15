@@ -1431,6 +1431,7 @@ mod tests {
             );
             s.handle_core_event(
                 &CoreEvent::DownloadProgress(DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: "acme/tool".to_string(),
                     downloaded_bytes: 512,
                     total_bytes: 1024,

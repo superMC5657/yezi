@@ -455,6 +455,7 @@ mod tests {
             };
             s.downloads.apply_progress(
                 &DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: "acme/alpha".to_string(),
                     downloaded_bytes: 500,
                     total_bytes: 1000,

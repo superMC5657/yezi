@@ -114,11 +114,28 @@ describe('ipc args naming (camelCase)', () => {
     vi.restoreAllMocks();
   });
 
+  it('binds cancellation to the active transfer and does not cancel a finished command', async () => {
+    let finish!: () => void;
+    vi.spyOn(clientModule, 'tauriInvoke').mockImplementationOnce(() =>
+      new Promise<never>((resolve) => { finish = () => resolve(undefined as never); }),
+    );
+    const pending = installer.downloadAsset('Acme/App', 'file.zip');
+    const attemptId = vi.mocked(clientModule.tauriInvoke).mock.calls[0][1]?.attemptId;
+    expect(attemptId).toEqual(expect.any(Number));
+    await installer.cancelDownload('acme/app');
+    expect(captured).toEqual([{ cmd: 'cancel_download', args: { appId: 'acme/app', attemptId } }]);
+    finish();
+    await pending;
+    expect(await installer.cancelDownload('acme/app')).toBe(false);
+    expect(captured).toHaveLength(1);
+  });
+
   it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {
     const approval = 'a'.repeat(64);
     await installer.installApp('acme/a', undefined, '/target', false, 'update');
     await installer.installApp('acme/a', undefined, '/target', true, 'update', approval);
-    const args = { appId: 'acme/a', assetName: null, customInstallDir: '/target', mode: 'update' };
+    const args = { appId: 'acme/a', assetName: null, customInstallDir: '/target', mode: 'update', attemptId: expect.any(Number) };
+    expect(captured[0].args.attemptId).not.toBe(captured[1].args.attemptId);
     expect(captured).toEqual([
       { cmd: 'install_app', args: { ...args, allowUnverified: false, approval: null } },
       { cmd: 'install_app', args: { ...args, allowUnverified: true, approval } },

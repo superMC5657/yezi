@@ -537,6 +537,38 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.downloadTasks).toHaveLength(0);
   });
 
+  it('100% and verification are not install receipts; a failed automatic retry keeps the original selector', async () => {
+    const { rendered } = renderInstall();
+    let reject!: (reason: string) => void;
+    mocks.installApp.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    let pending!: Promise<void>;
+    act(() => { pending = rendered.result.current.handleInstallApp('Acme/Tool'); });
+    const frame: DownloadProgressPayload = {
+      task_id: 'acme/tool', file_name: 'auto.zip', downloaded_bytes: 100,
+      total_bytes: 100, speed_bytes_per_sec: 0, state: 'verifying',
+    };
+    act(() => { mocks.progressCb?.(frame); });
+    expect(rendered.result.current.downloadTasks[0].isVerifying).toBe(true);
+    act(() => { mocks.progressCb?.({ ...frame, state: 'verified' }); });
+    expect(rendered.result.current.installedApps).toEqual([]);
+    act(() => { mocks.progressCb?.({ ...frame, state: 'installing' }); });
+    expect(rendered.result.current.downloadTasks[0].status).toBe('installing');
+    await act(async () => {
+      reject('installer failed');
+      await expect(pending).rejects.toBe('installer failed');
+    });
+    act(() => { mocks.progressCb?.(frame); });
+    const failed = rendered.result.current.downloadTasks[0];
+    expect(failed.status).toBe('error');
+    expect(rendered.result.current.installedApps).toEqual([]);
+    mocks.installApp.mockResolvedValueOnce(makeInstalled('acme/tool'));
+    await act(async () => { rendered.result.current.handleRetryDownloadTask(failed); });
+    expect(mocks.installApp).toHaveBeenLastCalledWith('Acme/Tool', undefined, undefined, undefined, 'install');
+    act(() => { mocks.progressCb?.({ ...frame, state: 'installing' }); });
+    expect(rendered.result.current.downloadTasks).toEqual([]);
+    expect(rendered.result.current.installedApps).toHaveLength(1);
+  });
+
   it('download_only 完成后保留 completed 状态与文件路径', async () => {
     const { rendered } = renderInstall();
     const res: DownloadAssetResult = {
@@ -553,6 +585,8 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     });
 
     expect(rendered.result.current.downloadTasks).toHaveLength(1);
+    expect(rendered.result.current.installedApps).toEqual([]);
+    expect(mocks.installApp).not.toHaveBeenCalled();
     expect(rendered.result.current.downloadTasks[0].status).toBe('completed');
     expect(rendered.result.current.downloadTasks[0].filePath).toBe('C:\\Downloads\\app.apk');
     expect(rendered.result.current.installingAppIds.size).toBe(0);

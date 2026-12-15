@@ -536,6 +536,7 @@ mod tests {
 
     fn progress(id: &str, bytes: u64) -> CoreEvent {
         CoreEvent::DownloadProgress(DownloadProgressPayload {
+            attempt_id: None,
             task_id: id.to_owned(),
             downloaded_bytes: bytes,
             total_bytes: 512,
@@ -799,6 +800,7 @@ mod tests {
         core.state
             .downloads
             .record_progress(&DownloadProgressPayload {
+                attempt_id: None,
                 task_id: "acme/yezi-test".to_string(),
                 downloaded_bytes: 512,
                 total_bytes: 1024,

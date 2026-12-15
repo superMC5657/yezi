@@ -535,6 +535,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     };
 
     let progress = DownloadProgressPayload {
+        attempt_id: None,
         task_id: "acme/tool".to_string(),
         downloaded_bytes: 512,
         total_bytes: 1024,

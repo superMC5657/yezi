@@ -99,23 +99,25 @@ impl From<TargetHost> for EngineEnv {
 }
 
 /// 将安装阶段结果写回 [`crate::installer::DownloadRegistry`] 终态，避免快照永久停留在 `installing`。
-/// 成功按资产是否带 SHA-256 记为 `verified` / `completed_unverified`，失败记为 `error`。
-pub fn record_install_outcome<T, E: std::fmt::Display>(
+/// 成功按资产是否带 SHA-256 记为 `verified` / `completed_unverified`，取消记为 `cancelled`，失败记为 `error`。
+pub fn record_install_outcome<T>(
     state: &dyn InstallerHost,
     app_id: &str,
     file_name: &str,
     checksum_verified: bool,
-    outcome: &Result<T, E>,
+    outcome: &AppResult<T>,
 ) {
     let (state_val, message) = match outcome {
         Ok(_) if checksum_verified => (DownloadState::Verified, "安装完成".to_string()),
         Ok(_) => (DownloadState::CompletedUnverified, "安装完成".to_string()),
+        Err(e) if e.is_cancelled() => (DownloadState::Cancelled, "安装已取消".to_string()),
         Err(e) => (
             DownloadState::Error,
             yezi_net::log_support::short_reason(&e.to_string()),
         ),
     };
     state.downloads().record_progress(&DownloadProgressPayload {
+        attempt_id: super::downloader_http::attempt_id(),
         task_id: app_id.to_string(),
         downloaded_bytes: 0,
         total_bytes: 0,
@@ -384,6 +386,7 @@ impl InstallEngine {
             &req.app_id,
             &asset,
             custom_download_dir.as_deref(),
+            true,
         )
         .await
         .map_err(download::into_app_error)?;
@@ -491,6 +494,7 @@ impl InstallEngine {
         .map_err(|e| e.to_user_message())?;
 
         let installing_payload = DownloadProgressPayload {
+            attempt_id: super::downloader_http::attempt_id(),
             task_id: req.app_id.clone(),
             downloaded_bytes: 0,
             total_bytes: 0,
@@ -581,6 +585,15 @@ impl InstallEngine {
             icon_bg: Some(detail.core.icon_bg.clone()),
         };
 
+        // A zero exit code (or a leftover extraction directory) is not an
+        // installation receipt. Use the same evidence as My Apps before writing.
+        let installed_app = super::run_blocking(move || {
+            match managed::installed_path_present(&installed_app) {
+                Ok(true) => Ok(installed_app),
+                Ok(false) => Err("未找到已安装的应用程序，无法确认安装成功。请检查安装结果后重试。".to_string()),
+                Err(err) => Err(format!("暂时无法确认安装结果：{err}")),
+            }
+        }).await??;
         {
             let db = state.db()?;
             managed::record_installed(&db, &installed_app).map_err(|e| e.to_string())?;

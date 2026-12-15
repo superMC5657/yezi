@@ -49,7 +49,9 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
   const progressSummary = isDownloading
     ? task.isCancelling
       ? t('installed.download_status_cancelling')
-      : task.totalBytes > 0
+      : task.isVerifying
+        ? t('installed.download_status_verifying')
+        : task.totalBytes > 0
         ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)} · ${(task.speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`
         : task.downloadedBytes > 0
           ? `${formatBytes(task.downloadedBytes)} · ${(task.speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`

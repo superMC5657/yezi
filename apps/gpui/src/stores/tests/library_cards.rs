@@ -183,6 +183,7 @@ fn card_install_status_tracks_replacement_removal_and_reinstall(cx: &mut TestApp
             s.library.uninstalling_app_ids.insert("acme/tool".into());
             s.downloads.apply_progress(
                 &DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: "acme/tool".into(),
                     downloaded_bytes: 1,
                     total_bytes: 4,

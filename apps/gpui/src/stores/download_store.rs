@@ -88,6 +88,7 @@ pub struct DownloadTaskItem {
     pub finished_at_ms: Option<u64>,
     /// 命令回调与事件泵独立调度。收尾后只有 begin_task 能开启下一轮。
     pub(crate) command_finished: bool,
+    pub(crate) attempt_id: Option<u64>,
 }
 
 impl DownloadTaskItem {
@@ -146,6 +147,7 @@ fn now_millis() -> u64 {
 pub struct DownloadStore {
     tasks: Vec<DownloadTaskItem>,
     index_by_id: HashMap<String, usize>,
+    next_attempt: u64,
 }
 
 impl DownloadStore {
@@ -181,6 +183,23 @@ impl DownloadStore {
             self.tasks.insert(0, item);
             self.rebuild_index();
         }
+    }
+
+    /// Bind progress to a command, not to the app forever. Only untagged
+    /// legacy snapshots may create a task without a local invocation.
+    pub(crate) fn begin_command(
+        &mut self,
+        raw_id: &str,
+        mode: DownloadTaskMode,
+        asset_name: Option<&str>,
+        custom_install_dir: Option<PathBuf>,
+        meta: DownloadTaskMeta,
+    ) -> u64 {
+        self.begin_task(raw_id, mode, asset_name, custom_install_dir, meta);
+        self.next_attempt = self.next_attempt.wrapping_add(1);
+        let index = self.index_by_id[&canonical_lookup_id(raw_id)];
+        self.tasks[index].attempt_id = Some(self.next_attempt);
+        self.next_attempt
     }
 
     /// 发起新下载/安装任务。
@@ -226,6 +245,7 @@ impl DownloadStore {
             started_at_ms: now_millis(),
             finished_at_ms: None,
             command_finished: false,
+            attempt_id: None,
         };
         self.upsert(key, item);
     }
@@ -296,15 +316,15 @@ impl DownloadStore {
         item.command_finished = true;
     }
 
-    /// 失败收尾：用户已发起取消（`is_cancelling`）或核心已上报 `cancelled` 时记为 `Cancelled`，
-    /// 不被随后到达的失败结果覆写为 `Error`。
+    /// New commands use typed cancellation receipts. An attempted cancellation
+    /// alone cannot turn a genuine error into a cancellation.
     pub fn mark_error(&mut self, id: &str, message: impl Into<String>) -> TaskFailureOutcome {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
             return TaskFailureOutcome::Missing;
         };
         let item = &self.tasks[idx];
-        if item.status == DownloadTaskStatus::Cancelled || item.is_cancelling {
+        if item.status == DownloadTaskStatus::Cancelled || (item.attempt_id.is_none() && item.is_cancelling) {
             self.mark_cancelled(id);
             return TaskFailureOutcome::Cancelled;
         }
@@ -356,6 +376,9 @@ impl DownloadStore {
             return None;
         }
         let previous = self.index_by_id.get(&key);
+        if previous.and_then(|&idx| self.tasks[idx].attempt_id) != payload.attempt_id {
+            return None;
+        }
         let mut list_changed = previous.is_none();
         let idx = match previous {
             Some(&idx) => idx,
@@ -387,15 +410,27 @@ impl DownloadStore {
         }
         item.last_core_state = Some(payload.state);
 
+        // Direct transfer errors can be followed by a mirror attempt. Do
+        // not enable retry/dismiss before the owning command has settled.
+        if item.attempt_id.is_some() && payload.state.is_terminal() {
+            if payload.state.is_completed() {
+                item.verified = Some(payload.state == DownloadState::Verified);
+                item.downloaded_bytes = payload.downloaded_bytes;
+                item.total_bytes = payload.total_bytes;
+            }
+            item.speed_bytes_per_sec = 0;
+            return Some((key, list_changed));
+        }
         let user_cancelled = item.status == DownloadTaskStatus::Cancelled;
         match payload.state {
             // 用户取消后迟到的进度帧不得把任务复活为活跃态。
             DownloadState::Downloading
+            | DownloadState::Verifying
             | DownloadState::Installing
             | DownloadState::Error
             | DownloadState::Tampered
                 if user_cancelled => {}
-            DownloadState::Downloading => {
+            DownloadState::Downloading | DownloadState::Verifying => {
                 item.status = DownloadTaskStatus::Downloading;
                 item.downloaded_bytes = payload.downloaded_bytes;
                 item.total_bytes = payload.total_bytes;
@@ -406,6 +441,10 @@ impl DownloadStore {
             }
             DownloadState::Installing => {
                 item.status = DownloadTaskStatus::Installing;
+                if payload.total_bytes > 0 {
+                    item.downloaded_bytes = payload.downloaded_bytes;
+                    item.total_bytes = payload.total_bytes;
+                }
                 item.is_cancelling = false;
                 item.speed_bytes_per_sec = 0;
                 item.message = payload.message.clone();
@@ -453,6 +492,13 @@ impl DownloadStore {
             if key.is_empty() {
                 continue;
             }
+            if self.get(&key).and_then(|item| item.attempt_id) != task.attempt_id {
+                continue;
+            }
+            if task.attempt_id.is_some() {
+                self.apply_progress_with(task, false, |_| unreachable!());
+                continue;
+            }
             let existing = match self.index_by_id.get(&key) {
                 Some(&idx) if self.tasks[idx].command_finished => {
                     self.tasks[idx].merge_late_metadata(task);
@@ -474,7 +520,7 @@ impl DownloadStore {
                 .saturating_mul(1000)
                 .max(now);
             let (status, verified, finished_at_ms) = match task.state {
-                DownloadState::Downloading => (DownloadTaskStatus::Downloading, None, None),
+                DownloadState::Downloading | DownloadState::Verifying => (DownloadTaskStatus::Downloading, None, None),
                 DownloadState::Installing => (DownloadTaskStatus::Installing, None, None),
                 DownloadState::Verified => {
                     (DownloadTaskStatus::Completed, Some(true), Some(finished_at))
@@ -544,6 +590,7 @@ impl DownloadStore {
                     .unwrap_or((task.updated_at.max(0) as u64).saturating_mul(1000)),
                 finished_at_ms,
                 command_finished: false,
+                attempt_id: task.attempt_id,
             };
             self.upsert(key, item);
         }
@@ -556,6 +603,7 @@ mod lifecycle_tests {
 
     fn progress(id: &str, state: DownloadState) -> DownloadProgressPayload {
         DownloadProgressPayload {
+            attempt_id: None,
             task_id: id.to_string(),
             downloaded_bytes: 10,
             total_bytes: 100,
@@ -568,6 +616,41 @@ mod lifecycle_tests {
 
     fn begin(ds: &mut DownloadStore, id: &str, mode: DownloadTaskMode) {
         ds.begin_task(id, mode, Some("app.zip"), None, DownloadTaskMeta::default());
+    }
+
+    #[test]
+    fn command_receipt_owns_completion_across_verification_resync_and_retry() {
+        let mut ds = DownloadStore::new();
+        let id = "acme/tool";
+        let begin = |ds: &mut DownloadStore| ds.begin_command(
+            id, DownloadTaskMode::Install, None, None, DownloadTaskMeta::default()
+        );
+        let first = begin(&mut ds);
+        let mut p = progress(id, DownloadState::Verifying);
+        p.attempt_id = Some(first);
+        p.downloaded_bytes = p.total_bytes;
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert_eq!(ds.active_count(), 1);
+        p.state = DownloadState::Verified;
+        let snapshot = [DownloadTask::from_progress(p.clone(), 1)];
+        ds.apply_resync_snapshot(&snapshot, |_| unreachable!());
+        assert_eq!(ds.active_count(), 1);
+        p.state = DownloadState::Installing;
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Installing);
+        ds.mark_error(id, "setup failed");
+        assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Error);
+        let second = begin(&mut ds);
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        ds.apply_resync_snapshot(&snapshot, |_| unreachable!());
+        assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Downloading);
+        assert_eq!(ds.get(id).unwrap().verified, None);
+        assert_ne!(first, second);
+        ds.mark_cancelled(id);
+        ds.dismiss_task(id);
+        p.attempt_id = Some(second);
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert!(ds.get(id).is_none());
     }
 
     #[test]

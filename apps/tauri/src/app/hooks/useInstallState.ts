@@ -481,13 +481,13 @@ export function useInstallState({
   const handleRetryDownloadTask = useCallback(
     (task: DownloadTaskItem) => {
       if (task.mode === 'download_only') {
-        void handleDownloadAsset(task.rawAppId, task.assetName || undefined).catch(() => undefined);
+        void handleDownloadAsset(task.rawAppId, task.requestedAsset).catch(() => undefined);
       } else if (task.mode === 'update') {
         void handleUpdateApp(task.rawAppId);
       } else {
         void handleInstallApp(
           task.rawAppId,
-          task.assetName || undefined,
+          task.requestedAsset,
           task.customInstallDir,
         ).catch(() => undefined);
       }

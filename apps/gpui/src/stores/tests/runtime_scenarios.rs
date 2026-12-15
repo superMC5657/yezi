@@ -195,6 +195,7 @@ fn s2_background_progress(cx: &mut TestAppContext) {
     frame_trace::reset();
     for i in 1..=256 {
         tx.send(CoreEvent::DownloadProgress(DownloadProgressPayload {
+            attempt_id: None,
             task_id: format!("acme/app{}", i % 2),
             downloaded_bytes: i,
             total_bytes: 512,
@@ -624,6 +625,7 @@ fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppCon
 
 fn progress(id: &str, bytes: u64) -> CoreEvent {
     CoreEvent::DownloadProgress(DownloadProgressPayload {
+        attempt_id: None,
         task_id: id.to_owned(),
         downloaded_bytes: bytes,
         total_bytes: 100,

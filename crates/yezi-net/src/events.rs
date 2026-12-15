@@ -193,6 +193,7 @@ pub fn emit_download_state(
     file_name: Option<String>,
 ) {
     DownloadProgressPayload {
+        attempt_id: None,
         task_id: task_id.to_string(),
         downloaded_bytes: 0,
         total_bytes: 0,
@@ -316,6 +317,7 @@ mod tests {
                 },
             }),
             CoreEvent::DownloadProgress(DownloadProgressPayload {
+                attempt_id: None,
                 task_id: "acme/tool".to_string(),
                 downloaded_bytes: 512,
                 total_bytes: 1024,

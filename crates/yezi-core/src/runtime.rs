@@ -717,6 +717,7 @@ mod tests {
         rt.state
             .downloads
             .record_progress(&DownloadProgressPayload {
+                attempt_id: None,
                 task_id: "acme/live".to_string(),
                 downloaded_bytes: 400,
                 total_bytes: 1000,
@@ -730,6 +731,7 @@ mod tests {
         rt.state
             .downloads
             .record_progress(&DownloadProgressPayload {
+                attempt_id: None,
                 task_id: "acme/done".to_string(),
                 downloaded_bytes: 800,
                 total_bytes: 800,
@@ -968,13 +970,14 @@ mod tests {
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
 
         for (id, outcome, expected) in [
-            ("acme/ok", Ok::<(), String>(()), "verified"),
-            ("acme/bad", Err("installer exited 1".to_string()), "error"),
+            ("acme/ok", Ok::<(), crate::AppError>(()), "verified"),
+            ("acme/bad", Err(crate::AppError::new("installer exited 1")), "error"),
         ] {
             let (guard, _rx) = rt.state.downloads.register(id);
             rt.state
                 .downloads
                 .record_progress(&DownloadProgressPayload {
+                    attempt_id: None,
                     task_id: id.to_string(),
                     downloaded_bytes: 0,
                     total_bytes: 0,

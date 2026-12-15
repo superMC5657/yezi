@@ -45,7 +45,10 @@ impl AppStore {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             return;
         };
-        self.downloads.begin_task(
+        if !self.can_install(&canonical_lookup_id(app_id)) {
+            return;
+        }
+        let attempt_id = self.downloads.begin_command(
             app_id,
             crate::stores::DownloadTaskMode::DownloadOnly,
             asset_name.as_deref(),
@@ -58,10 +61,10 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let res = core
-                    .installer()
-                    .download_asset(&id_owned, asset_name.as_deref())
-                    .await;
+                let res = yezi_core::installer::with_download_attempt(
+                    Some(attempt_id),
+                    core.installer().download_asset(&id_owned, asset_name.as_deref()),
+                ).await;
                 (id_owned, res)
             },
             |this, (raw_id, res), cx| {
@@ -69,6 +72,7 @@ impl AppStore {
                     Ok(dl) => {
                         this.downloads.mark_completed(&raw_id, &dl);
                     }
+                    Err(err) if err.is_cancelled() => this.downloads.mark_cancelled(&raw_id),
                     Err(err) => {
                         this.downloads.mark_error(&raw_id, err.to_string());
                     }
@@ -204,15 +208,13 @@ impl AppStore {
     }
 
     pub fn cancel_download(&mut self, app_id: &str, cx: &mut Context<Self>) {
-        self.downloads.set_cancelling(app_id, true);
-        cx.notify();
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            if let Err(err) = global.core.installer().cancel_download(app_id) {
-                self.downloads.set_cancelling(app_id, false);
-                self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
-                cx.notify();
-            }
+        let Some(global) = YeziGlobal::try_global(cx) else { return; };
+        let attempt_id = self.downloads.get(app_id).and_then(|task| task.attempt_id);
+        match yezi_core::services::cancel_download_attempt(&global.core.state, app_id.to_owned(), attempt_id) {
+            Ok(accepted) => self.downloads.set_cancelling(app_id, accepted),
+            Err(err) => self.push_toast_internal(err.to_string(), NoticeTone::Error, cx),
         }
+        cx.notify();
     }
 
     pub fn dismiss_download_task(&mut self, app_id: &str, cx: &mut Context<Self>) {
@@ -236,7 +238,7 @@ impl AppStore {
         let raw_id = task.raw_app_id;
         match task.mode {
             crate::stores::DownloadTaskMode::DownloadOnly => {
-                let asset_name = (!task.asset_name.trim().is_empty()).then_some(task.asset_name);
+                let asset_name = task.requested_asset;
                 let meta = DownloadTaskMeta {
                     app_name: task.app_name,
                     icon: task.icon,

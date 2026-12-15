@@ -117,17 +117,17 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     downloadedFile ??
     (activeDownloadTask?.mode === 'download_only' &&
     activeDownloadTask.status === 'completed' &&
-    (!selectedAssetName || selectedAssetName === activeDownloadTask.assetName)
+    (!selectedAssetName || selectedAssetName === (activeDownloadTask.requestedAsset ?? activeDownloadTask.assetName))
       ? activeDownloadTask.downloadResult ?? null
       : null);
   const effectiveDownloadProgress: DownloadProgressPayload | null = useMemo(() => {
-    if (activeDownloadTask && (activeDownloadTask.status === 'downloading' || activeDownloadTask.status === 'installing')) {
+    if (activeDownloadTask && activeDownloadTask.status !== 'completed') {
       return {
         task_id: activeDownloadTask.rawAppId,
         downloaded_bytes: activeDownloadTask.downloadedBytes,
         total_bytes: activeDownloadTask.totalBytes,
         speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
-        state: activeDownloadTask.status,
+        state: activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
         message: activeDownloadTask.message,
         file_name: activeDownloadTask.assetName,
       };
@@ -381,6 +381,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsInstalling(false);
+        setDownloadProgress(null);
       }
     }
   };

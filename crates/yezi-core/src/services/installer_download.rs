@@ -25,8 +25,12 @@ pub async fn download_asset(
 
 /// 协同取消指定应用的在途下载；若任务已进入安装阶段或已结束，返回 `false`。
 pub fn cancel_download(state: &AppState, app_id: String) -> AppResult<bool> {
+    cancel_download_attempt(state, app_id, None)
+}
+
+pub fn cancel_download_attempt(state: &AppState, app_id: String, attempt_id: Option<u64>) -> AppResult<bool> {
     let app_id = super::require_app_id(&app_id)?;
-    Ok(state.downloads.cancel(&app_id))
+    Ok(state.downloads.cancel_attempt(&app_id, attempt_id))
 }
 
 /// 在系统文件管理器中选中已下载的文件（Windows 资源管理器 /select，macOS 访达 -R，Linux 打开父目录）。
