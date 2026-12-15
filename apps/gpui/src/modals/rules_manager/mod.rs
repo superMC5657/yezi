@@ -163,7 +163,7 @@ impl RulesManagerModal {
                         s.library.update_rules = rules;
                     }
                     if let Ok(cached) = core.updates().get_cached_updates() {
-                        s.library.updates = cached;
+                        s.library.replace_updates(cached);
                     }
                     cx.notify();
                 });
@@ -216,7 +216,7 @@ impl RulesManagerModal {
                         s.library.update_rules = rules;
                     }
                     if let Ok(cached) = core.updates().get_cached_updates() {
-                        s.library.updates = cached;
+                        s.library.replace_updates(cached);
                     }
                     cx.notify();
                 });
@@ -294,7 +294,7 @@ impl RulesManagerModal {
                     Ok((id, rules, updates, custom, catalog)) => {
                         this.app_store.update(cx, |s, cx| {
                             s.library.update_rules = rules;
-                            s.library.updates = updates;
+                            s.library.replace_updates(updates);
                             s.library.set_custom_app_entries(custom.clone());
                             s.catalog.sync_local_library_from_entries(&custom);
                             s.catalog.set_full_catalog_apps(catalog);

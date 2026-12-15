@@ -12,6 +12,9 @@ impl AppStore {
     pub fn navigate(&mut self, view: ViewType, cx: &mut Context<Self>) -> bool {
         let changed = self.navigation.navigate(view);
         if changed {
+            if view == ViewType::Installed {
+                self.refresh_installed_apps(cx);
+            }
             self.platform_filter.clear_view_counts_on_switch();
             cx.notify();
         }
@@ -25,11 +28,10 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) -> bool {
         self.navigation.view_focus = focus;
-        let changed = self.navigation.navigate(view);
-        if changed {
-            self.platform_filter.clear_view_counts_on_switch();
+        let changed = self.navigate(view, cx);
+        if !changed {
+            cx.notify();
         }
-        cx.notify();
         changed
     }
 
@@ -55,6 +57,9 @@ impl AppStore {
         let prev = self.navigation.current_view;
         let ok = self.navigation.navigate_str(raw);
         if ok && self.navigation.current_view != prev {
+            if self.navigation.current_view == ViewType::Installed {
+                self.refresh_installed_apps(cx);
+            }
             self.platform_filter.clear_view_counts_on_switch();
         }
         if ok {

@@ -155,7 +155,7 @@ impl AppStore {
                 self.library.update_check_progress = None;
                 if let Some(global) = YeziGlobal::try_global(cx) {
                     if let Ok(cached) = global.core.updates().get_cached_updates() {
-                        self.library.updates = cached;
+                        self.library.replace_updates(cached);
                     }
                 }
             }
@@ -172,7 +172,8 @@ impl AppStore {
             .apply_resync_snapshot(&snapshot.downloads, |key| {
                 resolve_download_meta_from(catalog_ref, library_ref, key, key)
             });
-        self.library.updates = snapshot.cached_updates.clone();
+        self.library
+            .replace_updates(snapshot.cached_updates.clone());
         self.library
             .replace_host_quotas(snapshot.host_quotas.clone());
         self.apply_oauth_user(snapshot.oauth_user.clone(), cx);

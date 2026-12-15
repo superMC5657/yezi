@@ -82,23 +82,51 @@ impl WatchCheck {
 
 impl AppStore {
     pub fn refresh_installed_apps(&mut self, cx: &mut Context<Self>) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+        self.refresh_inventory(false, cx);
+    }
+
+    pub(super) fn refresh_inventory(&mut self, check_remote: bool, cx: &mut Context<Self>) {
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             return;
         };
-        let core = Arc::clone(&global.core);
+        let seq = self.library.begin_inventory();
+        let reader = Arc::clone(&core);
         spawn_core(
             cx,
-            async move { core.installer().get_installed_apps().await },
-            |this, res, cx| {
-                match res {
-                    Ok(apps) => {
-                        this.library.set_installed_apps(apps);
-                        this.hydrate_missing_installed_platforms(cx);
+            async move { reader.installer().get_installed_apps().await },
+            move |this, res, cx| {
+                if this.library.inventory_current(seq) {
+                    match res {
+                        Ok(apps) => {
+                            this.library.set_installed_apps(apps);
+                            this.refresh_cached_updates(cx);
+                            this.hydrate_missing_installed_platforms(cx);
+                            cx.notify();
+                            if check_remote {
+                                this.check_inventory_updates(core, cx);
+                            }
+                            return;
+                        }
+                        Err(err) => {
+                            this.library.installed_loaded = true;
+                            this.library.install_load_error = Some(err.to_string());
+                            if check_remote {
+                                this.push_toast_internal(
+                                    t_args(
+                                        Locale::current(cx),
+                                        "toast.check_failed",
+                                        &[("error", err.to_string().as_str())],
+                                    ),
+                                    NoticeTone::Error,
+                                    cx,
+                                );
+                            }
+                        }
                     }
-                    Err(err) => {
-                        this.library.installed_loaded = true;
-                        this.library.install_load_error = Some(err.to_string());
-                    }
+                }
+                if check_remote {
+                    this.library.is_checking_updates = false;
+                    this.library.update_check_progress = None;
                 }
                 cx.notify();
             },
@@ -109,7 +137,7 @@ impl AppStore {
     pub fn refresh_cached_updates(&mut self, cx: &mut Context<Self>) {
         if let Some(global) = YeziGlobal::try_global(cx) {
             if let Ok(rows) = global.core.updates().get_cached_updates() {
-                self.library.updates = rows;
+                self.library.replace_updates(rows);
                 cx.notify();
             }
         }
@@ -457,7 +485,7 @@ impl AppStore {
                 match res {
                     Ok((id, rules, updates, custom, catalog)) => {
                         this.library.update_rules = rules;
-                        this.library.updates = updates;
+                        this.library.replace_updates(updates);
                         this.library.set_custom_app_entries(custom.clone());
                         this.catalog.sync_local_library_from_entries(&custom);
                         this.catalog.set_full_catalog_apps(catalog);

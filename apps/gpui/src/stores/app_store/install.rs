@@ -124,14 +124,14 @@ impl AppStore {
             .unwrap_or_else(|| app_id.to_string())
     }
 
-    /// 联网检查全部已装应用更新，并同步重读本地已装列表；完成 Toast 严格使用当前平台+非锁定+非隐藏口径。
+    /// 先发布零网络盘点，再用同一份本地视图检查更新。
     pub fn check_for_updates_and_refresh(&mut self, cx: &mut Context<Self>) {
         if self.library.is_checking_updates {
             return;
         }
-        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+        if YeziGlobal::try_global(cx).is_none() {
             return;
-        };
+        }
         self.library.is_checking_updates = true;
         self.library.update_check_progress = Some(yezi_core::events::UpdateCheckProgress {
             checked: 0,
@@ -141,33 +141,33 @@ impl AppStore {
         });
         cx.notify();
 
+        self.refresh_inventory(true, cx);
+    }
+
+    pub(super) fn check_inventory_updates(
+        &mut self,
+        core: Arc<CoreRuntime>,
+        cx: &mut Context<Self>,
+    ) {
         spawn_core(
             cx,
             async move {
-                let installer = core.installer();
                 let updates = core.updates();
-                let (installed_res, check_res) = tokio::join!(
-                    installer.get_installed_apps(),
-                    updates.check_for_updates(true),
-                );
+                let check_res = updates.check_inventory_updates(true).await;
                 let cached = updates.get_cached_updates().ok();
                 let rules = updates.get_update_rules().ok();
-                (installed_res, check_res, cached, rules)
+                (check_res, cached, rules)
             },
-            |this, (installed_res, check_res, cached_opt, rules_opt), cx| {
+            |this, (check_res, cached_opt, rules_opt), cx| {
                 this.library.is_checking_updates = false;
                 this.library.update_check_progress = None;
-                if let Ok(apps) = installed_res {
-                    this.library.set_installed_apps(apps);
-                    this.hydrate_missing_installed_platforms(cx);
-                }
                 if let Some(rules) = rules_opt {
                     this.library.update_rules = rules;
                 }
                 let locale = Locale::current(cx);
                 match check_res {
                     Ok(fresh) => {
-                        this.library.updates = cached_opt.unwrap_or(fresh);
+                        this.library.replace_updates(cached_opt.unwrap_or(fresh));
                         let visible_count = this.sidebar_updates_count();
                         if visible_count == 0 {
                             this.push_toast_internal(
@@ -275,29 +275,15 @@ impl AppStore {
             cx,
             async move {
                 let res = core.installer().uninstall_app(&id_owned).await;
-                let installed = if res.is_ok() {
-                    core.installer().get_installed_apps().await.ok()
-                } else {
-                    None
-                };
-                let cached = core.updates().get_cached_updates().ok();
-                (id_owned, key, app_name, res, installed, cached)
+                (key, app_name, res)
             },
-            |this, (raw_id, key, name, res, installed_opt, cached_opt), cx| {
+            |this, (key, name, res), cx| {
                 this.library.uninstalling_app_ids.remove(&key);
                 let locale = Locale::current(cx);
                 match res {
                     Ok(true) => {
-                        if let Some(apps) = installed_opt {
-                            this.library.set_installed_apps(apps);
-                        } else {
-                            this.library.remove_installed_key(&key);
-                        }
-                        if let Some(cached) = cached_opt {
-                            this.library.updates = cached;
-                        } else {
-                            this.library.remove_updates_for(&raw_id);
-                        }
+                        this.library.remove_installed_key(&key);
+                        this.library.remove_updates_for(&key);
                         this.push_toast_internal(
                             t_args(
                                 locale,
@@ -378,33 +364,17 @@ impl AppStore {
         };
         let app_name = self.installed_display_name(app_id);
         let id_owned = app_id.to_string();
-        let key = canonical_lookup_id(app_id);
         spawn_core(
             cx,
             async move {
                 let res = core.installer().probe_app_version(&id_owned).await;
-                let installed = if res.is_ok() {
-                    core.installer().get_installed_apps().await.ok()
-                } else {
-                    None
-                };
-                let updates = if res.is_ok() {
-                    core.updates().check_for_updates(false).await.ok()
-                } else {
-                    None
-                };
-                (key, app_name, res, installed, updates)
+                (app_name, res)
             },
-            |this, (_key, name, res, installed_opt, updates_opt), cx| {
+            |this, (name, res), cx| {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(ver) => {
-                        if let Some(apps) = installed_opt {
-                            this.library.set_installed_apps(apps);
-                        }
-                        if let Some(updates) = updates_opt {
-                            this.library.updates = updates;
-                        }
+                        this.refresh_installed_apps(cx);
                         this.push_toast_internal(
                             t_args(
                                 locale,
@@ -447,28 +417,13 @@ impl AppStore {
                     .installer()
                     .set_app_version(&id_owned, &ver_owned)
                     .await;
-                let installed = if res.is_ok() {
-                    core.installer().get_installed_apps().await.ok()
-                } else {
-                    None
-                };
-                let updates = if res.is_ok() {
-                    core.updates().check_for_updates(false).await.ok()
-                } else {
-                    None
-                };
-                (app_name, res, installed, updates)
+                (app_name, res)
             },
-            |this, (name, res, installed_opt, updates_opt), cx| {
+            |this, (name, res), cx| {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(saved) => {
-                        if let Some(apps) = installed_opt {
-                            this.library.set_installed_apps(apps);
-                        }
-                        if let Some(updates) = updates_opt {
-                            this.library.updates = updates;
-                        }
+                        this.refresh_installed_apps(cx);
                         let msg = if saved.trim().is_empty() {
                             t_args(
                                 locale,
@@ -519,7 +474,7 @@ impl AppStore {
                     self.library.update_rules = rules;
                 }
                 if let Ok(cached) = global.core.updates().get_cached_updates() {
-                    self.library.updates = cached;
+                    self.library.replace_updates(cached);
                 }
                 if !silent_toast {
                     let key = if is_frozen {
@@ -560,7 +515,7 @@ impl AppStore {
                     self.library.update_rules = rules;
                 }
                 if let Ok(cached) = global.core.updates().get_cached_updates() {
-                    self.library.updates = cached;
+                    self.library.replace_updates(cached);
                 }
                 if !silent_toast {
                     let msg = match version {

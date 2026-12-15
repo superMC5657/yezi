@@ -204,6 +204,7 @@ impl AppSettings {
 pub struct LibraryStore {
     pub installed_apps: Vec<InstalledApp>,
     pub(super) installed_revision: u64,
+    inventory_seq: u64,
     /// 原始 ID 与规范键共用首个匹配行，与按序查找一致。
     installed_by_id: HashMap<String, usize>,
     pub installed_loaded: bool,
@@ -251,10 +252,32 @@ impl LibraryStore {
             .filter(|login| !login.is_empty())
     }
 
+    pub(super) fn begin_inventory(&mut self) -> u64 {
+        self.inventory_seq = self.inventory_seq.wrapping_add(1);
+        self.inventory_seq
+    }
+
+    pub(super) fn inventory_current(&self, seq: u64) -> bool {
+        self.inventory_seq == seq
+    }
+
+    fn matches_installed(&self, item: &UpdateItem) -> bool {
+        !self.installed_loaded
+            || self
+                .installed_by_key(&canonical_lookup_id(&item.app_id))
+                .is_some_and(|app| app.version.trim() == item.current_version.trim())
+    }
+
+    /// 事件泵、规则对话框及旧请求均可能晚于本地列表。
+    pub(crate) fn replace_updates(&mut self, mut updates: Vec<UpdateItem>) {
+        updates.retain(|item| self.matches_installed(item));
+        self.updates = updates;
+    }
+
     pub fn set_installed_apps(&mut self, apps: Vec<InstalledApp>) {
         self.installed_apps = apps;
-        self.reindex_installed();
         self.installed_loaded = true;
+        self.reindex_installed();
         self.install_load_error = None;
     }
 
@@ -277,6 +300,7 @@ impl LibraryStore {
     }
 
     fn reindex_installed(&mut self) {
+        self.begin_inventory();
         self.installed_revision = self.installed_revision.wrapping_add(1);
         crate::frame_trace::count("build.installed");
         self.installed_by_id.clear();
@@ -289,6 +313,8 @@ impl LibraryStore {
                 self.installed_by_id.entry(key).or_insert(idx);
             }
         }
+        let previous = std::mem::take(&mut self.updates);
+        self.replace_updates(previous);
     }
 
     pub(crate) fn installed_by_key(&self, key: &str) -> Option<&InstalledApp> {
@@ -374,6 +400,9 @@ impl LibraryStore {
 
     /// 流式更新检查发现单项可更新应用：原地更新或追加，不破坏现有列表。
     pub fn upsert_update_item(&mut self, item: UpdateItem) {
+        if !self.matches_installed(&item) {
+            return;
+        }
         let key = canonical_lookup_id(&item.app_id);
         if let Some(slot) = self
             .updates
