@@ -37,6 +37,7 @@ pub(crate) fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetai
         }],
         comments: vec![LaunchpadDiscussionComment {
             id: "C_1".into(),
+            comments_total: None,
             body: "Nice release!".into(),
             created_at: "2026-01-02T00:00:00Z".into(),
             author_association: "OWNER".into(),

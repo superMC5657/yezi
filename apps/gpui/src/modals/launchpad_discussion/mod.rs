@@ -154,7 +154,21 @@ impl LaunchpadDiscussionModal {
         );
         let mut subs = vec![sub_input, sub_store, account];
         if let Some(view) = source.upgrade() {
-            subs.push(cx.observe(&view, |_, _, cx| cx.notify()));
+            subs.push(cx.observe(&view, |this, source, cx| {
+                if let Some(entry) = this
+                    .app_id
+                    .as_deref()
+                    .and_then(|id| source.read(cx).discussion_entry(id))
+                {
+                    if let Some(detail) = &mut this.detail {
+                        if !this.upvoting_topic && !detail.is_stale && !detail.id.is_empty() {
+                            detail.upvote_count = entry.discussion_upvotes;
+                            detail.viewer_has_upvoted = entry.viewer_has_upvoted;
+                        }
+                    }
+                }
+                cx.notify();
+            }));
         }
 
         let mut modal = Self {
@@ -250,6 +264,7 @@ impl LaunchpadDiscussionModal {
         let oauth = self.app_store.read(cx).library.oauth_user.as_ref();
         let logged_in = oauth.is_some_and(|u| !u.is_expired);
         logged_in
+            && !self.refreshing
             && self
                 .detail
                 .as_ref()
@@ -266,11 +281,49 @@ impl LaunchpadDiscussionModal {
     }
 
     pub fn load_discussion(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        if force_refresh
+            && (self.refreshing
+                || self.sending_comment
+                || self.upvoting_topic
+                || !self.voting_comments.is_empty()
+                || !self.reacting_subjects.is_empty())
+        {
+            return;
+        }
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
         let core = Arc::clone(&global.core);
         self.reset_pending_actions();
+        if let Some(id) = self
+            .app_id
+            .clone()
+            .filter(|_| self.app_store.read(cx).library.active_login().is_some())
+        {
+            let login = self
+                .app_store
+                .read(cx)
+                .library
+                .active_login()
+                .map(str::to_string);
+            let star_core = Arc::clone(&core);
+            let target = id.clone();
+            let _ = self.source.update(cx, |source, cx| {
+                if source.star_busy(&id) {
+                    return;
+                }
+                spawn_core(
+                    cx,
+                    async move { star_core.oauth().repository_star(&target, None).await },
+                    move |view, res, cx| {
+                        if let Ok(snapshot) = res {
+                            view.accept_star(&id, login.as_deref(), snapshot, cx);
+                        }
+                    },
+                )
+                .detach();
+            });
+        }
         self.req_seq += 1;
         let seq = self.req_seq;
         let repo = self.discussion_repo.clone();
@@ -365,8 +418,44 @@ impl LaunchpadDiscussionModal {
         }
     }
 
-    pub fn apply_detail(&mut self, detail: LaunchpadDiscussionDetail, cx: &mut Context<Self>) {
+    fn publish_summary(&self, cx: &mut Context<Self>) {
+        let Some(detail) = self
+            .detail
+            .as_ref()
+            .filter(|d| !d.id.is_empty() && !d.is_stale)
+        else {
+            return;
+        };
+        let _ = self.source.update(cx, |view, cx| {
+            view.update_discussion(
+                &self.discussion_repo,
+                self.discussion_number,
+                Some((detail.viewer_has_upvoted, detail.upvote_count)),
+                Some(detail.comments_total),
+                cx,
+            );
+        });
+    }
+
+    pub fn apply_detail(&mut self, mut detail: LaunchpadDiscussionDetail, cx: &mut Context<Self>) {
+        if detail.auth_required_for_write || detail.is_stale || detail.id.is_empty() {
+            if let Some(view) = self.source.upgrade() {
+                if let Some(entry) = self
+                    .app_id
+                    .as_deref()
+                    .and_then(|id| view.read(cx).discussion_entry(id))
+                {
+                    detail.upvote_count = detail.upvote_count.max(entry.discussion_upvotes);
+                    detail.viewer_has_upvoted = entry.viewer_has_upvoted
+                        && self.app_store.read(cx).library.active_login().is_some();
+                    if detail.is_stale || detail.id.is_empty() {
+                        detail.comments_total = entry.discussion_comments_count;
+                    }
+                }
+            }
+        }
         self.update_content(DiscussionUpdate::Replace(detail), cx);
+        self.publish_summary(cx);
         self.loading = false;
         self.refreshing = false;
         self.error = None;
@@ -437,7 +526,19 @@ impl LaunchpadDiscussionModal {
             self.nudge_login(cx);
             return;
         }
-        if self.upvoting_topic {
+        if self.source.upgrade().is_some_and(|source| {
+            self.app_id
+                .as_deref()
+                .is_some_and(|id| source.read(cx).upvote_busy(id))
+        }) {
+            return;
+        }
+        if self.upvoting_topic
+            || self
+                .detail
+                .as_ref()
+                .is_some_and(|d| self.reacting_subjects.contains(&d.id))
+        {
             return;
         }
         let Some(detail) = self.detail.as_ref() else {
@@ -472,7 +573,19 @@ impl LaunchpadDiscussionModal {
                         if let Some(d) = this.detail.as_mut() {
                             d.viewer_has_upvoted = up.viewer_has_upvoted;
                             d.upvote_count = up.upvote_count;
+                            if up.mode == yezi_core::launchpad::LaunchpadVoteMode::Reaction {
+                                d.viewer_can_upvote = false;
+                                d.reaction_groups.retain(|g| g.content != "THUMBS_UP");
+                                if up.upvote_count > 0 {
+                                    d.reaction_groups.push(LaunchpadReactionGroup {
+                                        content: "THUMBS_UP".into(),
+                                        count: up.upvote_count,
+                                        viewer_has_reacted: up.viewer_has_upvoted,
+                                    });
+                                }
+                            }
                         }
+                        this.publish_summary(cx);
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
                 }
@@ -556,7 +669,9 @@ impl LaunchpadDiscussionModal {
         let Some(content) = reaction_from_name(content_name) else {
             return;
         };
-        if self.reacting_subjects.contains(&subject_id) {
+        if self.reacting_subjects.contains(&subject_id)
+            || (self.upvoting_topic && self.detail.as_ref().is_some_and(|d| d.id == subject_id))
+        {
             return;
         }
         let Some(global) = YeziGlobal::try_global(cx) else {
@@ -586,7 +701,16 @@ impl LaunchpadDiscussionModal {
                 match res {
                     Ok(groups) => {
                         if let Some(d) = this.detail.as_mut() {
+                            if d.id == subject_id
+                                && !d.viewer_can_upvote
+                                && content == ReactionContent::ThumbsUp
+                            {
+                                let thumbs = groups.iter().find(|g| g.content == "THUMBS_UP");
+                                d.upvote_count = thumbs.map_or(0, |g| g.count);
+                                d.viewer_has_upvoted = thumbs.is_some_and(|g| g.viewer_has_reacted);
+                            }
                             apply_reaction_groups(d, &subject_id, groups);
+                            this.publish_summary(cx);
                         }
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
@@ -648,6 +772,7 @@ impl LaunchpadDiscussionModal {
                             DiscussionUpdate::Created(reply_target_clone, created),
                             cx,
                         );
+                        this.publish_summary(cx);
                         this.draft_text.clear();
                         this.reply_to = None;
                         let input = this.composer_input.clone();
@@ -668,25 +793,13 @@ impl LaunchpadDiscussionModal {
             .update(cx, |s, cx| s.emit_toast(msg, NoticeTone::Error, cx));
     }
 
-    /// 未登录（或匿名只读）时页面已常驻登录 `StatusBanner`，此时不再叠加全局 Toast。
-    fn shows_login_banner(&self, cx: &App) -> bool {
-        let logged_in = self
-            .app_store
-            .read(cx)
-            .library
-            .oauth_user
-            .as_ref()
-            .is_some_and(|u| !u.is_expired);
-        self.detail.is_some()
-            && (!logged_in
-                || self
-                    .detail
-                    .as_ref()
-                    .is_some_and(|d| d.auth_required_for_write))
-    }
-
     pub fn nudge_login(&mut self, cx: &mut Context<Self>) {
-        if self.shows_login_banner(cx) {
+        if self.app_store.read(cx).library.active_login().is_some()
+            && !self
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.auth_required_for_write)
+        {
             return;
         }
         let locale = Locale::current(cx);

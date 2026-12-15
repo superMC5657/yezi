@@ -44,6 +44,11 @@ pub enum AppEvent {
     DataImported,
     /// GitHub OAuth 登录态或会话变更。
     OAuthChanged,
+    RepositoryStar {
+        app_id: String,
+        starred: bool,
+        stars: Option<u64>,
+    },
     /// 指定应用详情内存缓存失效。
     DetailCacheInvalidate { app_id: String },
     /// 投递全局 Toast 提示。
@@ -78,6 +83,7 @@ impl AppEvent {
         match self {
             Self::CustomAppsChanged { .. } => "yezi:custom-apps-changed",
             Self::DataImported => "yezi:data-imported",
+            Self::RepositoryStar { .. } => "yezi:repository-star",
             Self::OAuthChanged => "yezi:oauth-changed",
             Self::DetailCacheInvalidate { .. } => "yezi:detail-cache-invalidate",
             Self::Toast(_) => "yezi:toast",

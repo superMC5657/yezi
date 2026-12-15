@@ -1,4 +1,4 @@
-//! 广场 Feed 状态机：按需加载、后台讨论脉冲合并、每条目 `mutation_ver` 乐观防抖与回滚（ADR-0029 绝不写入目录/亲和力）。
+//! 广场 Feed 状态机：按需加载、后台讨论脉冲合并、每条目 `mutation_ver` 防止迟到响应（ADR-0029 绝不写入目录/亲和力）。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -25,11 +25,14 @@ pub struct LaunchpadFeedState {
     pub mutation_ver: HashMap<String, u64>,
     /// 独立记录 Star 请求，避免同时顶帖使 Star 失败回滚失效。
     pending_stars: HashMap<String, u64>,
+    pending_votes: HashMap<String, u64>,
+    loading_versions: HashMap<String, u64>,
 }
 
 impl LaunchpadFeedState {
     /// 开始新一轮加载：已有缓存时仅显示 `refreshing`，首次无缓存时显示 `loading`。
     pub fn begin_load(&mut self, force_refresh: bool) -> u64 {
+        self.loading_versions = self.capture_mutation_versions();
         self.feed_gen = self.feed_gen.saturating_add(1);
         self.error = None;
         if force_refresh && self.feed.is_some() {
@@ -52,6 +55,25 @@ impl LaunchpadFeedState {
         self.loading = false;
         self.refreshing = false;
         self.error = None;
+        let mut response = response;
+        for next in response.spotlight.iter_mut().chain(&mut response.items) {
+            let key = normalize_id(&next.summary.core.id);
+            if self.loading_versions.get(&key) != self.mutation_ver.get(&key) {
+                if let Some(old) = self.entry(&key) {
+                    next.summary.core.stars = old.summary.core.stars;
+                    next.viewer_has_starred = old.viewer_has_starred;
+                    if next
+                        .discussion_repo
+                        .eq_ignore_ascii_case(&old.discussion_repo)
+                        && next.discussion_number == old.discussion_number
+                    {
+                        next.discussion_upvotes = old.discussion_upvotes;
+                        next.viewer_has_upvoted = old.viewer_has_upvoted;
+                        next.discussion_comments_count = old.discussion_comments_count;
+                    }
+                }
+            }
+        }
         self.feed = Some(response);
         true
     }
@@ -93,7 +115,10 @@ impl LaunchpadFeedState {
             let key = normalize_id(&entry.summary.core.id);
             let current_ver = self.mutation_ver.get(&key).copied().unwrap_or(0);
             let before_ver = captured_versions.get(&key).copied().unwrap_or(0);
-            if current_ver != before_ver || self.pending_stars.contains_key(&key) {
+            if current_ver != before_ver
+                || self.pending_stars.contains_key(&key)
+                || self.pending_votes.contains_key(&key)
+            {
                 continue;
             }
             if let Some(pulse) = by_id.get(&key) {
@@ -159,36 +184,21 @@ impl LaunchpadFeedState {
         changed
     }
 
-    /// 对指定 `app_id` 应用乐观 Star 翻转并返回 `(prev_starred, prev_stars, mutation_ver)` 供失败回滚。
-    pub fn optimistic_toggle_star(&mut self, app_id: &str) -> Option<(bool, u64, u64)> {
+    fn bump(&mut self, key: &str) -> u64 {
+        let version = self.mutation_ver.entry(key.to_owned()).or_default();
+        *version = version.saturating_add(1);
+        *version
+    }
+
+    pub fn begin_star(&mut self, app_id: &str) -> Option<(bool, u64)> {
         let key = normalize_id(app_id);
-        let feed = self.feed.as_mut()?;
-        if self.pending_stars.contains_key(&key) {
+        if self.star_pending(&key) {
             return None;
         }
-        let mut prev: Option<(bool, u64)> = None;
-        for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
-            if normalize_id(&entry.summary.core.id) == key {
-                if prev.is_none() {
-                    prev = Some((entry.viewer_has_starred, entry.summary.core.stars));
-                }
-                let next = !entry.viewer_has_starred;
-                entry.viewer_has_starred = next;
-                entry.summary.core.stars = if next {
-                    entry.summary.core.stars.saturating_add(1)
-                } else {
-                    entry.summary.core.stars.saturating_sub(1)
-                };
-            }
-        }
-        let (was_starred, old_stars) = prev?;
-        let ver = {
-            let slot = self.mutation_ver.entry(key.clone()).or_insert(0);
-            *slot = slot.saturating_add(1);
-            *slot
-        };
+        let was = self.entry(&key)?.viewer_has_starred;
+        let ver = self.bump(&key);
         self.pending_stars.insert(key, ver);
-        Some((was_starred, old_stars, ver))
+        Some((was, ver))
     }
 
     pub fn has_pending_stars(&self) -> bool {
@@ -208,8 +218,30 @@ impl LaunchpadFeedState {
         true
     }
 
+    pub fn apply_star(&mut self, app_id: &str, starred: bool, stars: Option<u64>) {
+        let key = normalize_id(app_id);
+        if self.entry(&key).is_none() {
+            return;
+        }
+        self.bump(&key);
+        if let Some(feed) = &mut self.feed {
+            for e in feed
+                .spotlight
+                .iter_mut()
+                .chain(&mut feed.items)
+                .filter(|e| normalize_id(&e.summary.core.id) == key)
+            {
+                e.viewer_has_starred = starred;
+                if let Some(count) = stars {
+                    e.summary.core.stars = count;
+                }
+            }
+        }
+    }
+
     pub fn reset_viewer(&mut self) {
         self.pending_stars.clear();
+        self.pending_votes.clear();
         self.mutation_ver
             .values_mut()
             .for_each(|v| *v = v.saturating_add(1));
@@ -221,103 +253,57 @@ impl LaunchpadFeedState {
         }
     }
 
-    pub fn rollback_star(
-        &mut self,
-        app_id: &str,
-        ver: u64,
-        prev_starred: bool,
-        prev_stars: u64,
-    ) -> bool {
+    pub fn upvote_pending(&self, app_id: &str) -> bool {
+        self.pending_votes.contains_key(&normalize_id(app_id))
+    }
+
+    pub fn begin_vote(&mut self, app_id: &str) -> Option<(bool, u64)> {
         let key = normalize_id(app_id);
-        if !self.finish_star(app_id, ver) {
+        if self.upvote_pending(&key) {
+            return None;
+        }
+        let was = self.entry(&key)?.viewer_has_upvoted;
+        let ver = self.bump(&key);
+        self.pending_votes.insert(key, ver);
+        Some((was, ver))
+    }
+
+    pub fn finish_vote(&mut self, app_id: &str, ver: u64) -> bool {
+        let key = normalize_id(app_id);
+        if self.pending_votes.get(&key) != Some(&ver) {
             return false;
         }
-        let Some(feed) = self.feed.as_mut() else {
-            return false;
-        };
-        for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
-            if normalize_id(&entry.summary.core.id) == key {
-                entry.viewer_has_starred = prev_starred;
-                entry.summary.core.stars = prev_stars;
-            }
-        }
+        self.pending_votes.remove(&key);
         true
     }
 
-    /// 对指定 `app_id` 应用乐观顶帖翻转并返回 `(prev_upvoted, prev_upvotes, mutation_ver)`。
-    pub fn optimistic_toggle_upvote(&mut self, app_id: &str) -> Option<(bool, u64, u64)> {
-        let key = normalize_id(app_id);
-        let feed = self.feed.as_mut()?;
-        let mut prev: Option<(bool, u64)> = None;
-        for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
-            if normalize_id(&entry.summary.core.id) == key {
-                if prev.is_none() {
-                    prev = Some((entry.viewer_has_upvoted, entry.discussion_upvotes));
-                }
-                let next = !entry.viewer_has_upvoted;
-                entry.viewer_has_upvoted = next;
-                entry.discussion_upvotes = if next {
-                    entry.discussion_upvotes.saturating_add(1)
-                } else {
-                    entry.discussion_upvotes.saturating_sub(1)
-                };
-            }
-        }
-        let (was_upvoted, old_count) = prev?;
-        let ver = {
-            let slot = self.mutation_ver.entry(key).or_insert(0);
-            *slot = slot.saturating_add(1);
-            *slot
-        };
-        Some((was_upvoted, old_count, ver))
-    }
-
-    /// 落定真实顶帖结果（仅当版本未过期时同步权威计数与状态）。
-    pub fn commit_upvote_result(
+    pub fn apply_discussion(
         &mut self,
-        app_id: &str,
-        ver: u64,
-        viewer_has_upvoted: bool,
-        upvote_count: u64,
-    ) -> bool {
-        let key = normalize_id(app_id);
-        if self.mutation_ver.get(&key).copied().unwrap_or(0) != ver {
-            return false;
-        }
+        repo: &str,
+        number: u64,
+        votes: Option<(bool, u64)>,
+        comments: Option<u64>,
+    ) {
         let Some(feed) = self.feed.as_mut() else {
-            return false;
+            return;
         };
-        for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
-            if normalize_id(&entry.summary.core.id) == key {
-                entry.viewer_has_upvoted = viewer_has_upvoted;
-                entry.discussion_upvotes = upvote_count;
+        for e in feed.spotlight.iter_mut().chain(&mut feed.items) {
+            if !e.discussion_repo.eq_ignore_ascii_case(repo) || e.discussion_number != number {
+                continue;
+            }
+            let ver = self
+                .mutation_ver
+                .entry(normalize_id(&e.summary.core.id))
+                .or_default();
+            *ver = ver.saturating_add(1);
+            if let Some((mine, count)) = votes {
+                e.viewer_has_upvoted = mine;
+                e.discussion_upvotes = count;
+            }
+            if let Some(total) = comments {
+                e.discussion_comments_count = total;
             }
         }
-        true
-    }
-
-    /// 若版本号仍匹配当前 `mutation_ver`，按快照回滚顶帖状态。
-    pub fn rollback_upvote(
-        &mut self,
-        app_id: &str,
-        ver: u64,
-        prev_upvoted: bool,
-        prev_upvotes: u64,
-    ) -> bool {
-        let key = normalize_id(app_id);
-        if self.mutation_ver.get(&key).copied().unwrap_or(0) != ver {
-            return false;
-        }
-        let Some(feed) = self.feed.as_mut() else {
-            return false;
-        };
-        for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
-            if normalize_id(&entry.summary.core.id) == key {
-                entry.viewer_has_upvoted = prev_upvoted;
-                entry.discussion_upvotes = prev_upvotes;
-            }
-        }
-        true
     }
 
     /// 从当前 Feed 收集去重 `spotlight ∪ items` 摘要用于侧栏平台分布计数。
@@ -465,19 +451,61 @@ mod tests {
     }
 
     #[test]
+    fn refresh_does_not_overwrite_distinct_star_vote_or_comment_receipts() {
+        let mut state = LaunchpadFeedState::default();
+        let gen = state.begin_load(false);
+        state.apply_feed_response(gen, sample_feed());
+        let next = state.begin_load(true);
+        let baseline = state.capture_mutation_versions();
+        state.apply_star("maker/app1", true, Some(71));
+        state.apply_discussion("yezi/discussions", 12, Some((true, 4)), Some(17));
+        state.apply_star("maker/app1", false, None);
+        state.apply_feed_response(next, sample_feed());
+        let entry = state.entry("maker/app1").unwrap();
+        assert_eq!(
+            (entry.summary.core.stars, entry.viewer_has_starred),
+            (71, false)
+        );
+        assert_eq!(
+            (
+                entry.discussion_upvotes,
+                entry.viewer_has_upvoted,
+                entry.discussion_comments_count
+            ),
+            (4, true, 17)
+        );
+        assert_ne!(baseline, state.capture_mutation_versions());
+        let (_, pending) = state.begin_vote("maker/app1").unwrap();
+        assert!(state.upvote_pending("maker/app1"));
+        assert!(state.begin_vote("maker/app1").is_none());
+        state.reset_viewer();
+        assert!(!state.finish_vote("maker/app1", pending));
+        let entry = state.entry("maker/app1").unwrap();
+        assert_eq!(
+            (
+                entry.summary.core.stars,
+                entry.viewer_has_starred,
+                entry.viewer_has_upvoted
+            ),
+            (71, false, false)
+        );
+    }
+
+    #[test]
     fn star_completion_and_account_changes_reject_late_results() {
         let mut state = LaunchpadFeedState::default();
         let gen = state.begin_load(false);
         state.apply_feed_response(gen, sample_feed());
         let id = "maker/app1";
-        let (_, _, ver) = state.optimistic_toggle_star(id).unwrap();
+        let (_, ver) = state.begin_star(id).unwrap();
         assert!(state.finish_star(id, ver));
         assert!(!state.has_pending_stars());
+        state.apply_star(id, true, Some(48));
         assert!(state.entry(id).unwrap().viewer_has_starred);
-        let (was_starred, stars, old_ver) = state.optimistic_toggle_star(id).unwrap();
+        let (_, old_ver) = state.begin_star(id).unwrap();
         state.reset_viewer();
-        let (_, _, new_ver) = state.optimistic_toggle_star(id).unwrap();
-        assert!(!state.rollback_star(id, old_ver, was_starred, stars));
+        let (_, new_ver) = state.begin_star(id).unwrap();
+        assert!(!state.finish_star(id, old_ver));
         assert!(state.finish_star(id, new_ver));
     }
 
@@ -488,11 +516,9 @@ mod tests {
         assert!(state.apply_feed_response(gen, sample_feed()));
 
         let baseline = state.capture_mutation_versions();
-        let (prev_starred, prev_stars, ver) = state
-            .optimistic_toggle_star("maker/app1")
-            .expect("entry exists");
+        let (prev_starred, ver) = state.begin_star("maker/app1").expect("entry exists");
         assert!(!prev_starred);
-        assert_eq!(prev_stars, 10);
+        assert_eq!(state.entry("maker/app1").unwrap().summary.core.stars, 10);
 
         let stale_pulse = vec![LaunchpadPulseItem {
             id: "maker/app1".to_string(),
@@ -509,13 +535,14 @@ mod tests {
         }];
         assert!(!state.apply_pulse_items(gen, &stale_pulse, &baseline));
         let entry = &state.feed.as_ref().unwrap().items[0];
-        assert!(entry.viewer_has_starred);
-        assert_eq!(entry.summary.core.stars, 11);
+        assert!(!entry.viewer_has_starred);
+        assert_eq!(entry.summary.core.stars, 10);
 
         assert!(state.star_pending("maker/app1"));
-        assert!(state.optimistic_toggle_star("maker/app1").is_none());
-        state.optimistic_toggle_upvote("maker/app1").unwrap();
-        assert!(state.rollback_star("maker/app1", ver, prev_starred, prev_stars));
+        assert!(state.begin_star("maker/app1").is_none());
+        let (_, vote_ver) = state.begin_vote("maker/app1").unwrap();
+        assert!(state.finish_star("maker/app1", ver));
+        assert!(state.finish_vote("maker/app1", vote_ver));
         assert!(!state.star_pending("maker/app1"));
         let entry = &state.feed.as_ref().unwrap().items[0];
         assert!(!entry.viewer_has_starred);
