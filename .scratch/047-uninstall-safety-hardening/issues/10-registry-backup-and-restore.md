@@ -1,6 +1,6 @@
 # Issue 10 · 注册表归属、事务、备份与恢复一致性
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 03, 09
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)

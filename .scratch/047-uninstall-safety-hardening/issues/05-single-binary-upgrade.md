@@ -1,6 +1,6 @@
 # Issue 05 · 原位升级单文件，保留命令名并在失败时回滚
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 04
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)

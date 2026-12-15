@@ -1,6 +1,6 @@
 # Issue 09 · Windows 残留分级、文件身份及可恢复清理
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 03
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)

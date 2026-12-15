@@ -1,6 +1,6 @@
 # Issue 04 · 识别裸二进制与压缩包，支持安全的单文件安装
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 03
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)

@@ -1,6 +1,6 @@
 # Issue 06 · 自管及显式授权的外部单文件卸载
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 05, 09
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
@@ -26,3 +26,6 @@ Blocked by: 05, 09
 - [ ] 「取消」「取消纳管」「移除程序文件」三种交互分别用两个壳覆盖。复用旧授权和旧确认均不能移除新实例。
 
 ## Comments
+
+- 新增 ADR-0039、Core 文件授权 / 撤销与独立卸载确认。Dot Linux：`cargo test --offline --locked -p yezi-desktop --lib installer::tools::` 最初 2 项因未实现而失败。接入后 2/2 通过，覆盖仅绑定、授权、撤销后旧确认、外部程序恢复、恢复目的地冲突、缺失、替换、硬链接与同目录 rg/fd/配置保留，模拟卸载器路径不可达。
+- 当前只允许同卷可核实隔离。Windows 句柄及断电、用户移动目录、两个原生壳的真实触发仍待验证。

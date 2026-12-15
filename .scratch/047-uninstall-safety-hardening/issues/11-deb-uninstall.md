@@ -1,6 +1,6 @@
 # Issue 11 · Ubuntu deb 归属、授权后复验和跨发行版分流
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 03
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
