@@ -134,8 +134,8 @@ impl LaunchpadFeedState {
                 if let Some(v) = pulse.discussion_upvotes {
                     entry.discussion_upvotes = v;
                 }
-                if let Some(v) = pulse.discussion_comments_count {
-                    entry.discussion_comments_count = v;
+                if pulse.comments_unavailable || pulse.discussion_comments_count.is_some() {
+                    entry.discussion_comments_count = pulse.discussion_comments_count;
                 }
                 if let Some(v) = pulse.viewer_has_upvoted {
                     entry.viewer_has_upvoted = v;
@@ -280,12 +280,13 @@ impl LaunchpadFeedState {
         true
     }
 
+    /// None leaves comments untouched (vote); Some(None) invalidates an untrusted count.
     pub fn apply_discussion(
         &mut self,
         repo: &str,
         number: u64,
         votes: Option<(bool, u64)>,
-        comments: Option<u64>,
+        comments: Option<Option<u64>>,
     ) {
         let Some(feed) = self.feed.as_mut() else {
             return;
@@ -436,7 +437,7 @@ mod tests {
                 discussion_number: 12,
                 discussion_node_id: None,
                 discussion_url: String::new(),
-                discussion_comments_count: 1,
+                discussion_comments_count: Some(1),
                 discussion_upvotes: 2,
                 is_pinned: false,
                 pin_until: None,
@@ -461,7 +462,7 @@ mod tests {
         let next = state.begin_load(true);
         let baseline = state.capture_mutation_versions();
         state.apply_star("maker/app1", true, Some(71));
-        state.apply_discussion("yezi/discussions", 12, Some((true, 4)), Some(17));
+        state.apply_discussion("yezi/discussions", 12, Some((true, 4)), Some(Some(17)));
         state.apply_star("maker/app1", false, None);
         state.apply_feed_response(next, sample_feed());
         let entry = state.entry("maker/app1").unwrap();
@@ -475,7 +476,7 @@ mod tests {
                 entry.viewer_has_upvoted,
                 entry.discussion_comments_count
             ),
-            (4, true, 17)
+            (4, true, Some(17))
         );
         assert_ne!(baseline, state.capture_mutation_versions());
         let (_, pending) = state.begin_vote("maker/app1").unwrap();
@@ -530,6 +531,7 @@ mod tests {
             discussion_node_id: None,
             discussion_upvotes: Some(99),
             discussion_comments_count: Some(5),
+            comments_unavailable: false,
             viewer_has_upvoted: Some(false),
             stars: Some(10),
             forks: None,

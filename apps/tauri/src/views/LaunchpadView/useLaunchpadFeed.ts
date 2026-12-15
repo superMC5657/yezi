@@ -16,12 +16,11 @@ import type {
   LaunchpadUpvoteResult,
 } from '../../types';
 
-/** 讨论状态补丁（`commentsDelta` 在当前评论数上累加）。 */
+/** 评论数未附带时保留原值；null 表示现有计数已不可信。 */
 export interface DiscussionStatePatch {
   nodeId?: string;
   upvotes?: number;
-  commentsCount?: number;
-  commentsDelta?: number;
+  commentsCount?: number | null;
   viewerHasUpvoted?: boolean;
 }
 
@@ -72,9 +71,7 @@ function patchFeedEntry(
 
 /** 讨论补丁应用到条目（未登录时本人顶帖态恒为 false）。 */
 export function applyDiscussionPatch(e: LaunchpadEntry, patch: DiscussionStatePatch, loggedIn: boolean): LaunchpadEntry {
-  const comments =
-    patch.commentsCount ??
-    (patch.commentsDelta ? Math.max(0, e.discussion_comments_count + patch.commentsDelta) : e.discussion_comments_count);
+  const comments = patch.commentsCount === undefined ? e.discussion_comments_count : patch.commentsCount;
   return {
     ...e,
     discussion_node_id: patch.nodeId || e.discussion_node_id,
@@ -90,7 +87,7 @@ function mergePulse(e: LaunchpadEntry, p: LaunchpadPulseItem, loggedIn: boolean)
     ...e,
     discussion_node_id: p.discussion_node_id ?? e.discussion_node_id,
     discussion_upvotes: p.discussion_upvotes ?? e.discussion_upvotes,
-    discussion_comments_count: p.discussion_comments_count ?? e.discussion_comments_count,
+    discussion_comments_count: p.comments_unavailable ? null : (p.discussion_comments_count ?? e.discussion_comments_count),
     viewer_has_upvoted: loggedIn ? (p.viewer_has_upvoted ?? e.viewer_has_upvoted) : false,
     viewer_has_starred: loggedIn && (p.viewer_has_starred ?? e.viewer_has_starred),
     summary: {

@@ -178,7 +178,7 @@ export function buildPreviewLaunchpadEntry(
     discussion_number: 0,
     discussion_node_id: null,
     discussion_url: '',
-    discussion_comments_count: 0,
+    discussion_comments_count: null,
     discussion_upvotes: 0,
     is_pinned: pinned,
     pin_until: null,

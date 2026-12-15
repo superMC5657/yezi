@@ -52,8 +52,7 @@ export function appendComment(
   const comments = threadId
     ? detail.comments.map((c) => (c.id === threadId ? { ...c, replies: mergeComments(c.replies, [created]) } : c))
     : mergeComments(detail.comments, [created]);
-  const total = detail.comments_total == null ? null : detail.comments_total + 1;
-  return { ...detail, comments, comments_total: created.comments_total ?? total };
+  return { ...detail, comments, comments_total: created.comments_total ?? null };
 }
 
 /** 顶帖降级为 👍 Reaction 时，以返回计数改写主帖的 `THUMBS_UP` 表情组。 */
@@ -158,7 +157,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
       setUpvoted(votes.upvoted);
       writeBack({
         upvotes: votes.upvotes,
-        ...(d.comments_total == null ? {} : { commentsCount: d.comments_total }),
+        commentsCount: d.comments_total,
         viewerHasUpvoted: votes.upvoted,
         nodeId: d.id,
       });
@@ -370,7 +369,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
           body,
           replyToId: threadId,
         });
-        const accepted = finish(created.comments_total == null ? { commentsDelta: 1 } : { commentsCount: created.comments_total });
+        const accepted = finish({ commentsCount: created.comments_total ?? null });
         if (!accepted || fetchSeqRef.current !== seq) return null;
         setDetail((prev) => (prev ? appendComment(prev, created, threadId) : prev));
         return created;

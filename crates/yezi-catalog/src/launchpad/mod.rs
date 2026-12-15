@@ -183,7 +183,7 @@ fn item_to_entry(item: &RawLaunchpadItem, id: &str) -> LaunchpadEntry {
         discussion_number: item.discussion_number,
         discussion_node_id: non_empty(&item.discussion_node_id),
         discussion_url,
-        discussion_comments_count: item.discussion_comments_count,
+        discussion_comments_count: item.snapshot_comments_count(),
         discussion_upvotes: item.discussion_upvotes,
         is_pinned: false,
         pin_until: None,

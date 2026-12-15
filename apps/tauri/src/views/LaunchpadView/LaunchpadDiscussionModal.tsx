@@ -78,7 +78,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
   const isStarring = actions.isStarring(app.id);
   const canWrite = loggedIn && detail !== null && !detail.auth_required_for_write;
   const webUrl = detail?.url || entry.discussion_url;
-  const commentsTotal = detail?.comments_total ?? (entry.discussion_comments_count || null);
+  const commentsTotal = detail?.comments_total ?? null;
   const isGithub = (app.forge || 'github') === 'github';
   const badgeVariant = resolveVerifiedBadgeVariant(app as { is_verified?: unknown; source?: unknown; status?: unknown });
   const note = makerNoteFor(entry, i18n.language);

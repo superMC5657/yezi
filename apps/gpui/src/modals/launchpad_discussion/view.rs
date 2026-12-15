@@ -1014,11 +1014,7 @@ impl Render for LaunchpadDiscussionModal {
                 )
                 .into_any_element()
         } else if let Some(detail) = self.detail.as_ref() {
-            let comments_total = detail.comments_total.or_else(|| {
-                entry
-                    .map(|e| e.discussion_comments_count)
-                    .filter(|&n| n > 0)
-            });
+            let comments_total = detail.comments_total;
             let locked = detail.locked;
             let post_has_body = !detail.body.trim().is_empty();
             let post_time = format_relative_push_time(Some(&detail.created_at), locale, now_secs)

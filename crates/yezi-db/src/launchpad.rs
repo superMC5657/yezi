@@ -18,7 +18,7 @@ pub struct LaunchpadDiscussionState {
     pub discussion_number: u64,
     pub node_id: String,
     pub upvote_count: u64,
-    pub comments_count: u64,
+    pub comments_count: Option<u64>,
     pub viewer_has_upvoted: Option<bool>,
     pub stars: Option<u64>,
     pub forks: Option<u64>,
@@ -51,7 +51,7 @@ pub struct LaunchpadDiscussionUpsert {
 struct ManifestDiscussionBaseline {
     node_id: String,
     upvotes: u64,
-    comments: u64,
+    comments: Option<u64>,
 }
 
 fn resolve_node_id(
@@ -108,7 +108,13 @@ fn row_to_discussion_state(row: &rusqlite::Row<'_>) -> Result<LaunchpadDiscussio
         discussion_number: number.max(0) as u64,
         node_id: row.get(2)?,
         upvote_count: upvotes.max(0) as u64,
-        comments_count: comments.max(0) as u64,
+        // Legacy NOT NULL default 0 also meant "not fetched". Reserve -1 for
+        // verified empty (legacy readers clamp it to 0); no schema migration.
+        comments_count: match comments {
+            -1 => Some(0),
+            n if n > 0 => Some(n as u64),
+            _ => None,
+        },
         viewer_has_upvoted: upvoted_raw.map(|v| v != 0),
         stars: stars_raw.map(|v| v.max(0) as u64),
         forks: forks_raw.map(|v| v.max(0) as u64),
@@ -261,13 +267,13 @@ impl Database {
                     && item.discussion_repo.trim().eq_ignore_ascii_case(repo_key)
                 {
                     return Some(ManifestDiscussionBaseline {
+                        comments: item.snapshot_comments_count(),
                         node_id: item
                             .discussion_node_id
                             .unwrap_or_default()
                             .trim()
                             .to_string(),
                         upvotes: item.discussion_upvotes,
-                        comments: item.discussion_comments_count,
                     });
                 }
             }
@@ -295,10 +301,19 @@ impl Database {
 
     /// 合并写入单条讨论与源仓脉冲状态。
     pub fn upsert_launchpad_discussion_state(&self, inc: &LaunchpadDiscussionUpsert) -> Result<()> {
+        self.merge_launchpad_discussion_state(inc, 0).map(|_| ())
+    }
+
+    /// 不完整的页只能否定小于下界的旧数，不能把下界当成总数。
+    pub fn merge_launchpad_discussion_state(
+        &self,
+        inc: &LaunchpadDiscussionUpsert,
+        minimum: u64,
+    ) -> Result<Option<u64>> {
         let Some((repo_key, num)) =
             norm_discussion_key(&inc.discussion_repo, inc.discussion_number)
         else {
-            return Ok(());
+            return Ok(None);
         };
         let (prev, baseline) = self.prev_and_baseline(
             &repo_key,
@@ -318,10 +333,11 @@ impl Database {
         };
         let comments_count = inc
             .comments_count
-            .or_else(|| prev_ref.map(|p| p.comments_count))
-            .or_else(|| base_ref.map(|b| b.comments))
-            .unwrap_or(0);
-        let has_disc_update = inc.authoritative_upvotes || inc.comments_count.is_some();
+            .or_else(|| prev_ref.and_then(|p| p.comments_count))
+            .or_else(|| base_ref.and_then(|b| b.comments))
+            .filter(|&count| count >= minimum);
+        let has_disc_update =
+            inc.authoritative_upvotes || inc.comments_count.is_some() || minimum > 0;
         let has_repo_stats =
             inc.stars.is_some() || inc.forks.is_some() || inc.latest_version.is_some();
         let synced_at = if has_disc_update {
@@ -350,7 +366,8 @@ impl Database {
             synced_at,
             repo_synced_at,
         };
-        self.write_discussion_state(&st)
+        self.write_discussion_state(&st)?;
+        Ok(comments_count)
     }
 
     /// 顶帖变更即时落盘（保留库内或静态清单已有的评论数与源仓统计）。
@@ -375,9 +392,8 @@ impl Database {
             node_id: resolve_node_id(Some(node_id), prev_ref, base_ref),
             upvote_count,
             comments_count: prev_ref
-                .map(|p| p.comments_count)
-                .or_else(|| base_ref.map(|b| b.comments))
-                .unwrap_or(0),
+                .and_then(|p| p.comments_count)
+                .or_else(|| base_ref.and_then(|b| b.comments)),
             viewer_has_upvoted: Some(viewer_has_upvoted),
             stars: prev_ref.and_then(|p| p.stars),
             forks: prev_ref.and_then(|p| p.forks),
@@ -388,7 +404,6 @@ impl Database {
         self.write_discussion_state(&st)
     }
 
-    /// 发表评论/回复成功后评论数 `+1` 即时落盘（保留库内或静态清单已有的顶帖态与计数）。
     pub fn record_launchpad_comment_added(
         &self,
         discussion_repo: &str,
@@ -396,8 +411,27 @@ impl Database {
         node_id: Option<&str>,
         now: i64,
     ) -> Result<()> {
+        self.record_launchpad_comment_with_minimum(
+            discussion_repo,
+            discussion_number,
+            node_id,
+            1,
+            now,
+        )
+        .map(|_| ())
+    }
+
+    /// 已确认的新增只对可信基数累加。初次读取缺失或与已见行数冲突时仍然未知。
+    pub fn record_launchpad_comment_with_minimum(
+        &self,
+        discussion_repo: &str,
+        discussion_number: u64,
+        node_id: Option<&str>,
+        minimum: u64,
+        now: i64,
+    ) -> Result<Option<u64>> {
         let Some((repo_key, num)) = norm_discussion_key(discussion_repo, discussion_number) else {
-            return Ok(());
+            return Ok(None);
         };
         let (prev, baseline) = self.prev_and_baseline(&repo_key, discussion_number, true)?;
         let prev_ref = prev.as_ref();
@@ -411,10 +445,9 @@ impl Database {
                 .or_else(|| base_ref.map(|b| b.upvotes))
                 .unwrap_or(0),
             comments_count: prev_ref
-                .map(|p| p.comments_count)
-                .or_else(|| base_ref.map(|b| b.comments))
-                .unwrap_or(0)
-                .saturating_add(1),
+                .and_then(|p| p.comments_count)
+                .and_then(|n| n.checked_add(1))
+                .filter(|&n| n >= minimum),
             viewer_has_upvoted: prev_ref.and_then(|p| p.viewer_has_upvoted),
             stars: prev_ref.and_then(|p| p.stars),
             forks: prev_ref.and_then(|p| p.forks),
@@ -422,7 +455,8 @@ impl Database {
             synced_at: now,
             repo_synced_at: prev_ref.map(|p| p.repo_synced_at).unwrap_or(0),
         };
-        self.write_discussion_state(&st)
+        self.write_discussion_state(&st)?;
+        Ok(st.comments_count)
     }
 
     /// Star / 取消 Star 时同步微调广场绑定讨论行的缓存星数，保证断网重启也不回退。
@@ -482,6 +516,7 @@ impl Database {
                 let prev_ref = prev.as_ref();
                 let base_stars = prev_ref.and_then(|p| p.stars).unwrap_or(item.stars);
                 let next_stars = update(base_stars);
+                let snapshot_comments = item.snapshot_comments_count();
                 let st = LaunchpadDiscussionState {
                     discussion_repo: repo_key,
                     discussion_number: num as u64,
@@ -494,7 +529,7 @@ impl Database {
                         .unwrap_or(item.discussion_upvotes),
                     comments_count: prev_ref
                         .map(|p| p.comments_count)
-                        .unwrap_or(item.discussion_comments_count),
+                        .unwrap_or(snapshot_comments),
                     viewer_has_upvoted: prev_ref.and_then(|p| p.viewer_has_upvoted),
                     stars: Some(next_stars),
                     forks: prev_ref.and_then(|p| p.forks).or(Some(item.forks)),
@@ -544,7 +579,11 @@ impl Database {
                 st.discussion_number as i64,
                 st.node_id,
                 st.upvote_count as i64,
-                st.comments_count as i64,
+                match st.comments_count {
+                    Some(0) => -1,
+                    Some(n) => i64::try_from(n).unwrap_or(0),
+                    None => 0,
+                },
                 st.viewer_has_upvoted.map(i64::from),
                 st.stars.map(|v| v as i64),
                 st.forks.map(|v| v as i64),
@@ -638,6 +677,53 @@ mod tests {
     }
 
     #[test]
+    fn legacy_unknown_zero_and_verified_empty_are_distinct_across_cache_reads() {
+        let db = Database::open_in_memory().unwrap();
+        db.conn.execute("INSERT INTO launchpad_discussion_cache (discussion_repo, discussion_number, synced_at) VALUES ('o/r', 7, 1)",[]).unwrap();
+        let read = || {
+            db.get_launchpad_discussion_state("o/r", 7)
+                .unwrap()
+                .unwrap()
+                .comments_count
+        };
+        assert_eq!(read(), None);
+        assert_eq!(
+            db.record_launchpad_comment_with_minimum("o/r", 7, None, 1, 2)
+                .unwrap(),
+            None
+        );
+        db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
+            discussion_repo: "o/r".into(),
+            discussion_number: 7,
+            node_id: None,
+            upvote_count: 0,
+            authoritative_upvotes: true,
+            comments_count: Some(0),
+            viewer_has_upvoted: None,
+            stars: None,
+            forks: None,
+            latest_version: None,
+            synced_at: 3,
+        })
+        .unwrap();
+        db.record_launchpad_upvote("o/r", 7, "D_1", 4, true, 4)
+            .unwrap();
+        assert_eq!(read(), Some(0));
+        assert_eq!(
+            db.record_launchpad_comment_with_minimum("o/r", 7, None, 1, 5)
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(read(), Some(1));
+        assert_eq!(
+            db.record_launchpad_comment_with_minimum("o/r", 7, None, 31, 6)
+                .unwrap(),
+            None
+        );
+        assert_eq!(read(), None);
+    }
+
+    #[test]
     fn discussion_state_persists_partial_mutations_and_clears_viewer_flag_on_logout() {
         let db = Database::open_in_memory().unwrap();
         db.save_launchpad_feed_cache(
@@ -657,7 +743,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (st.upvote_count, st.comments_count, st.viewer_has_upvoted),
-            (5, 2, Some(true))
+            (5, Some(2), Some(true))
         );
         assert_eq!(st.node_id, "D_3");
 
@@ -685,7 +771,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (st.upvote_count, st.comments_count, st.viewer_has_upvoted),
-            (5, 4, Some(true))
+            (5, Some(4), Some(true))
         );
         assert_eq!(st.repo_synced_at, 0);
 
@@ -708,7 +794,7 @@ mod tests {
             .get_launchpad_discussion_state("supermc5657/yezi-launchpad", 3)
             .unwrap()
             .unwrap();
-        assert_eq!((st.upvote_count, st.comments_count), (5, 4));
+        assert_eq!((st.upvote_count, st.comments_count), (5, Some(4)));
         assert_eq!(
             (st.stars, st.forks, st.latest_version.as_deref()),
             (Some(25), Some(3), Some("v0.5.0"))
@@ -725,7 +811,7 @@ mod tests {
             .unwrap();
         assert_eq!(st.stars, Some(26));
         assert_eq!(st.upvote_count, 5);
-        assert_eq!(st.comments_count, 4);
+        assert_eq!(st.comments_count, Some(4));
         assert_eq!(st.viewer_has_upvoted, None);
     }
 }

@@ -353,7 +353,10 @@ export function handleAddLaunchpadComment(a: InvokeArgs): LaunchpadDiscussionCom
   const parent = replyTo ? list.find((c) => c.id === replyTo) : undefined;
   if (parent) parent.replies = [...parent.replies, comment];
   else live().comments.set(seed.number, [...list, comment]);
-  return comment;
+  return {
+    ...comment,
+    comments_total: seed.comments + Math.max(0, countCommentsWithReplies(demoComments(seed)) - DEMO_SEED_COMMENTS),
+  };
 }
 
 export function handleToggleLaunchpadUpvote(a: InvokeArgs): LaunchpadUpvoteResult {

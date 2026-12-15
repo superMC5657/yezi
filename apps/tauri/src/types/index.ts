@@ -790,7 +790,7 @@ export interface LaunchpadEntry {
   discussion_number: number;
   discussion_node_id?: string | null;
   discussion_url: string;
-  discussion_comments_count: number;
+  discussion_comments_count: number | null;
   discussion_upvotes: number;
   is_pinned: boolean;
   pin_until?: string | null;
@@ -806,6 +806,7 @@ export interface LaunchpadPulseItem {
   discussion_node_id?: string | null;
   discussion_upvotes?: number | null;
   discussion_comments_count?: number | null;
+  comments_unavailable?: boolean;
   viewer_has_upvoted?: boolean | null;
   stars?: number | null;
   forks?: number | null;

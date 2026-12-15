@@ -646,7 +646,11 @@ pub fn render_launchpad_card(
                                     open_discussion(&summary_id_disc, cx);
                                 })
                                 .child(Icon::new(YeziIcon::MessageSquare).size(px(13.0)))
-                                .child(entry.discussion_comments_count.to_string()),
+                                .child(
+                                    entry
+                                        .discussion_comments_count
+                                        .map_or_else(|| "–".to_string(), |n| n.to_string()),
+                                ),
                         )
                         .when(is_github, |this| {
                             this.child(
@@ -916,7 +920,7 @@ mod tests {
                         entry.maker_note_en = Some("A note worth opening. ".repeat(5));
                         entry.summary.core.description = "A distinct description".into();
                         entry.summary.core.stars = 1_234_567;
-                        entry.discussion_comments_count = 12_345;
+                        entry.discussion_comments_count = Some(12_345);
                         entry.discussion_upvotes = 34_567;
                         let votes = self.1.clone();
                         render_launchpad_card(

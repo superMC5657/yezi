@@ -28,6 +28,7 @@ pub(crate) fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetai
         viewer_can_comment: !auth_required,
         auth_required_for_write: auth_required,
         comments_total: Some(1),
+        comments_minimum: 0,
         has_next_page: false,
         end_cursor: None,
         reaction_groups: vec![LaunchpadReactionGroup {
@@ -38,6 +39,7 @@ pub(crate) fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetai
         comments: vec![LaunchpadDiscussionComment {
             id: "C_1".into(),
             comments_total: None,
+            comments_minimum: 0,
             body: "Nice release!".into(),
             created_at: "2026-01-02T00:00:00Z".into(),
             author_association: "OWNER".into(),
@@ -192,6 +194,30 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
 }
 
 #[test]
+fn a_partial_post_receipt_cannot_invent_a_total_from_a_stale_zero() {
+    let mut d = sample_discussion(false);
+    let template = d.comments[0].clone();
+    d.comments_total = Some(0);
+    d.comments = (0..30)
+        .map(|i| LaunchpadDiscussionComment {
+            id: format!("C_{i}"),
+            ..template.clone()
+        })
+        .collect();
+    insert_created_comment(
+        &mut d,
+        None,
+        LaunchpadDiscussionComment {
+            id: "C_30".into(),
+            comments_total: None,
+            ..template
+        },
+    );
+    assert_eq!(d.comments.len(), 31);
+    assert_eq!(d.comments_total, None);
+}
+
+#[test]
 fn comment_helpers_apply_upvotes_reactions_and_replies_in_place() {
     let mut d = sample_discussion(false);
     let template = d.comments[0].clone();
@@ -200,6 +226,7 @@ fn comment_helpers_apply_upvotes_reactions_and_replies_in_place() {
         Some("C_1"),
         LaunchpadDiscussionComment {
             id: "R_1".into(),
+            comments_total: Some(2),
             ..template.clone()
         },
     );
@@ -347,13 +374,13 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
     data.comments_total = None;
     modal.update(&mut vcx, |m, cx| m.apply_detail(data.clone(), cx));
     draw(&mut vcx);
-    assert!(vcx.debug_bounds("lp-disc-comments-102").is_some());
+    assert!(vcx.debug_bounds("lp-disc-comments").is_some());
     assert_eq!(
         source.read_with(&vcx, |v, _| v
             .discussion_entry("acme/demo")
             .unwrap()
             .discussion_comments_count),
-        102
+        None
     );
     data.comments_total = Some(2);
     let reply = LaunchpadDiscussionComment {
@@ -437,7 +464,7 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
         .is_none()));
     original.upgrade().unwrap().update(&mut vcx, |m, cx| {
         m.sending_comment = false;
-        m.publish_summary(None, Some(3), cx);
+        m.publish_summary(None, Some(Some(3)), cx);
         m.sync_write_lifetime(cx);
     });
     source.read_with(&vcx, |v, _| {
@@ -445,7 +472,7 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
             v.discussion_entry("acme/demo")
                 .unwrap()
                 .discussion_comments_count,
-            3
+            Some(3)
         );
         assert!(v.upvote_busy("acme/demo"));
     });
@@ -478,7 +505,7 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
         assert!(entry.viewer_has_upvoted);
         assert_eq!(
             (entry.discussion_upvotes, entry.discussion_comments_count),
-            (8, 3)
+            (8, Some(3))
         );
     });
     assert!(vcx.debug_bounds("lp-disc-upvotes-8").is_some());

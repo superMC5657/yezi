@@ -338,7 +338,7 @@ describe('useLaunchpadFeed', () => {
     expect(api.repositoryStar).not.toHaveBeenCalled();
   });
 
-  it('patchDiscussionState 累加评论数、未登录恒不标记已顶', async () => {
+  it('patchDiscussionState 应用评论总数、未登录恒不标记已顶', async () => {
     api.getLaunchpadFeed.mockResolvedValue(feedOf([entry('acme/a')]));
     api.syncLaunchpadDiscussions.mockResolvedValue([]);
     const { result } = renderHook(() =>
@@ -346,7 +346,7 @@ describe('useLaunchpadFeed', () => {
     );
     await waitFor(() => expect(result.current.feed).not.toBeNull());
     act(() => {
-      result.current.patchDiscussionState('ACME/A', { commentsDelta: 1, upvotes: 8, viewerHasUpvoted: true });
+      result.current.patchDiscussionState('ACME/A', { commentsCount: 3, upvotes: 8, viewerHasUpvoted: true });
     });
     const a = find(result.current.feed, 'acme/a')!;
     expect(a.discussion_comments_count).toBe(3);

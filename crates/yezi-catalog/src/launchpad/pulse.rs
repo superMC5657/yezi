@@ -43,25 +43,29 @@ fn persist_pulse(
     let mut card_upserts: Vec<RepoCardUpsert> = Vec::new();
     let tx = db.with_immediate_transaction(|| {
         for f in fetched {
-            let has_state = f.comments_count.is_some()
+            let has_state = f.comments_minimum > 0
+                || f.comments_count.is_some()
                 || f.authoritative_upvotes
                 || f.stars.is_some()
                 || f.forks.is_some()
                 || f.latest_version.is_some();
             if f.target.discussion_number > 0 && !f.target.discussion_repo.is_empty() && has_state {
-                db.upsert_launchpad_discussion_state(&LaunchpadDiscussionUpsert {
-                    discussion_repo: f.target.discussion_repo.clone(),
-                    discussion_number: f.target.discussion_number,
-                    node_id: f.node_id.clone(),
-                    upvote_count: f.upvote_count,
-                    authoritative_upvotes: f.authoritative_upvotes,
-                    comments_count: f.comments_count,
-                    viewer_has_upvoted: f.viewer_has_upvoted,
-                    stars: f.stars,
-                    forks: f.forks,
-                    latest_version: f.latest_version.clone(),
-                    synced_at: now,
-                })?;
+                db.merge_launchpad_discussion_state(
+                    &LaunchpadDiscussionUpsert {
+                        discussion_repo: f.target.discussion_repo.clone(),
+                        discussion_number: f.target.discussion_number,
+                        node_id: f.node_id.clone(),
+                        upvote_count: f.upvote_count,
+                        authoritative_upvotes: f.authoritative_upvotes,
+                        comments_count: f.comments_count,
+                        viewer_has_upvoted: f.viewer_has_upvoted,
+                        stars: f.stars,
+                        forks: f.forks,
+                        latest_version: f.latest_version.clone(),
+                        synced_at: now,
+                    },
+                    f.comments_minimum,
+                )?;
             }
             if logged_in && f.target.is_github {
                 if let Some(starred) = f.viewer_has_starred {
@@ -127,6 +131,10 @@ fn project_pulse(
             } else {
                 Some(false)
             };
+            let comments = f
+                .comments_count
+                .or_else(|| stored.and_then(|s| s.comments_count))
+                .filter(|&n| n >= f.comments_minimum);
             LaunchpadPulseItem {
                 discussion_node_id: stored
                     .map(|s| s.node_id.clone())
@@ -135,11 +143,8 @@ fn project_pulse(
                 discussion_upvotes: stored
                     .map(|s| s.upvote_count)
                     .or_else(|| f.authoritative_upvotes.then_some(f.upvote_count)),
-                // A partial tally may leave a zero-valued snapshot in SQLite.
-                // Do not publish that placeholder as a new observation.
-                discussion_comments_count: f
-                    .comments_count
-                    .or_else(|| stored.map(|s| s.comments_count).filter(|&count| count > 0)),
+                discussion_comments_count: comments,
+                comments_unavailable: comments.is_none() && f.comments_minimum > 0,
                 viewer_has_upvoted,
                 viewer_has_starred: logged_in.then_some(f.viewer_has_starred).flatten(),
                 id: f.target.id,

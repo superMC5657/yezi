@@ -17,14 +17,14 @@ function launchpadHotScore(entry: LaunchpadEntry, nowMs: number): number {
   const numerator =
     10 +
     3 * Math.log1p(Math.max(0, entry.discussion_upvotes)) +
-    2.5 * Math.log1p(Math.max(0, entry.discussion_comments_count)) +
+    2.5 * Math.log1p(Math.max(0, entry.discussion_comments_count ?? 0)) +
     2 * Math.log1p(Math.max(0, entry.stars_7d_delta)) +
     0.5 * Math.log1p(Math.max(0, entry.summary.stars));
   return numerator / Math.pow(1 + ageDays / 7, 1.2);
 }
 
 function discussionHeat(entry: LaunchpadEntry): number {
-  return entry.discussion_comments_count * 2 + entry.discussion_upvotes;
+  return (entry.discussion_comments_count ?? 0) * 2 + entry.discussion_upvotes;
 }
 
 /** 三档确定性排序（不改变集合大小）。 */
