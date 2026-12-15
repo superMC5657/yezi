@@ -1715,7 +1715,11 @@ impl Render for LaunchpadDiscussionModal {
                 .child(
                     div()
                         .text_size(theme.typography.sm)
-                        .text_color(palette.text_tertiary)
+                        .text_color(if self.login_nudged && !is_locked {
+                            palette.brand_primary
+                        } else {
+                            palette.text_tertiary
+                        })
                         .child(if is_locked {
                             t(locale, "launchpad.locked_notice")
                         } else {

@@ -105,6 +105,8 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
         modal.update(cx, |m, cx| {
             m.apply_detail(sample_discussion(true), cx);
             assert!(!m.can_write(cx));
+            m.nudge_login(cx);
+            assert!(m.login_nudged);
         });
     });
 
@@ -166,6 +168,7 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
             m.voting_comments.insert("C_1".into());
             m.reacting_subjects.insert("D_1".into());
             m.open_reaction_for = Some("C_1".into());
+            m.sync_write_lifetime(cx);
         });
         store.update(cx, |s, cx| {
             s.library.oauth_user.as_mut().unwrap().login = "bob".into();
@@ -176,6 +179,11 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
     vcx.update(|_, cx| {
         let m = modal.read(cx);
         assert!(m.composer_input.read(cx).value().is_empty());
+        assert!(!m.login_nudged);
+        assert!(source
+            .read(cx)
+            .writing_discussion("superMC5657/yezi-launchpad", 12, Some("acme/demo"))
+            .is_none());
         assert!(m.draft_text.is_empty() && m.reply_to.is_none());
         assert!(!m.upvoting_topic && !m.sending_comment);
         assert!(m.voting_comments.is_empty() && m.reacting_subjects.is_empty());
@@ -397,6 +405,68 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
         assert_eq!(m.draft_text, "@maker **已有草稿**");
         assert_eq!(m.reply_to.as_ref().unwrap().target_login, "maker");
     });
+    // Simulate two in-flight Core writes, then close using the actual host binding.
+    modal.update(&mut vcx, |m, cx| {
+        m.sending_comment = true;
+        m.reacting_subjects.insert("D_1".into());
+        m.sync_write_lifetime(cx);
+    });
+    let original = modal.downgrade();
+    drop(modal);
+    vcx.simulate_keystrokes("escape");
+    draw(&mut vcx);
+    assert!(!host.read_with(&vcx, |h, _| h.is_open()));
+    assert!(source.read_with(&vcx, |v, _| v.upvote_busy("acme/demo")));
+    assert!(source.read_with(&vcx, |v, _| v
+        .writing_discussion("yezi/discussions", 6, Some("acme/demo"))
+        .is_none()));
+    original.upgrade().unwrap().update(&mut vcx, |m, cx| {
+        m.sending_comment = false;
+        m.publish_summary(None, Some(3), cx);
+        m.sync_write_lifetime(cx);
+    });
+    source.read_with(&vcx, |v, _| {
+        assert_eq!(
+            v.discussion_entry("acme/demo")
+                .unwrap()
+                .discussion_comments_count,
+            3
+        );
+        assert!(v.upvote_busy("acme/demo"));
+    });
+    store.update(&mut vcx, |s, cx| {
+        s.open_modal(
+            OpenModal::LaunchpadDiscussion {
+                source: source.downgrade(),
+                discussion_repo: "yezi/discussions".into(),
+                discussion_number: 5,
+                app_id: Some("acme/demo".into()),
+            },
+            cx,
+        );
+    });
+    draw(&mut vcx);
+    let modal = host.read_with(&vcx, |host, _| match &host.stack().top().unwrap().view {
+        ModalViewInstance::LaunchpadDiscussion(m) => m.clone(),
+        _ => panic!("discussion expected"),
+    });
+    assert_eq!(original.upgrade().unwrap(), modal);
+    modal.update(&mut vcx, |m, cx| {
+        assert!(m.reacting_subjects.remove("D_1"));
+        m.publish_summary(Some((true, 8)), None, cx);
+        m.sync_write_lifetime(cx);
+    });
+    draw(&mut vcx);
+    source.read_with(&vcx, |v, _| {
+        assert!(!v.upvote_busy("acme/demo"));
+        let entry = v.discussion_entry("acme/demo").unwrap();
+        assert!(entry.viewer_has_upvoted);
+        assert_eq!(
+            (entry.discussion_upvotes, entry.discussion_comments_count),
+            (8, 3)
+        );
+    });
+    assert!(vcx.debug_bounds("lp-disc-upvotes-8").is_some());
     data.locked = true;
     data.viewer_can_upvote = false;
     modal.update(&mut vcx, |m, cx| m.apply_detail(data, cx));

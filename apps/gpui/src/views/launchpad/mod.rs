@@ -5,6 +5,7 @@ pub mod launchpad_card;
 pub mod sort;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use crate::components::{
     SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
+use crate::modals::LaunchpadDiscussionModal;
 use crate::stores::app_store::AppStore;
 use crate::stores::navigation::{OpenModal, ViewFocus, ViewType};
 use crate::stores::platform_filter::PlatformCounts;
@@ -126,6 +128,9 @@ fn adaptive_card_grid(
 pub struct LaunchpadView {
     app_store: Entity<AppStore>,
     state: LaunchpadFeedState,
+    // ModalHost drops closed views. Hold only the controllers with outstanding writes;
+    // their source is weak, so a close cannot cancel the receipt or create a cycle.
+    writing: HashMap<(String, u64, Option<String>), Entity<LaunchpadDiscussionModal>>,
     initial_load_started: bool,
     highlighted_id: Option<String>,
     focus_clear_seq: u64,
@@ -166,15 +171,20 @@ impl LaunchpadView {
                 this.state.apply_star(app_id, *starred, *stars);
                 cx.notify();
             }
-            if matches!(event, AppEvent::OAuthChanged) && this.initial_load_started {
+            if matches!(event, AppEvent::OAuthChanged) {
+                this.writing.clear();
                 this.state.reset_viewer();
-                this.load_feed(true, cx);
+                if this.initial_load_started {
+                    this.load_feed(true, cx);
+                }
+                cx.notify();
             }
         });
         let was_active = app_store.read(cx).current_view() == ViewType::Launchpad;
         Self {
             app_store,
             state: LaunchpadFeedState::default(),
+            writing: HashMap::new(),
             initial_load_started: false,
             highlighted_id: None,
             focus_clear_seq: 0,
@@ -406,8 +416,48 @@ impl LaunchpadView {
         cx.notify();
     }
 
-    pub(crate) fn upvote_busy(&self, app_id: &str) -> bool {
+    pub(crate) fn writing_discussion(
+        &self,
+        repo: &str,
+        number: u64,
+        app_id: Option<&str>,
+    ) -> Option<Entity<LaunchpadDiscussionModal>> {
+        self.writing
+            .get(&(repo.to_ascii_lowercase(), number, app_id.map(normalize_id)))
+            .cloned()
+    }
+
+    pub(crate) fn track_discussion_write(
+        &mut self,
+        repo: &str,
+        number: u64,
+        app_id: Option<&str>,
+        pending: Option<Entity<LaunchpadDiscussionModal>>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (repo.to_ascii_lowercase(), number, app_id.map(normalize_id));
+        if let Some(entity) = pending {
+            self.writing.insert(key, entity);
+        } else {
+            self.writing.remove(&key);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn card_vote_pending(&self, app_id: &str) -> bool {
         self.state.upvote_pending(app_id)
+    }
+
+    pub(crate) fn upvote_busy(&self, app_id: &str) -> bool {
+        self.card_vote_pending(app_id)
+            || self.state.entry(app_id).is_some_and(|entry| {
+                self.writing_discussion(
+                    &entry.discussion_repo,
+                    entry.discussion_number,
+                    Some(app_id),
+                )
+                .is_some()
+            })
     }
 
     pub(crate) fn star_busy(&self, app_id: &str, cx: &App) -> bool {
@@ -453,7 +503,7 @@ impl LaunchpadView {
     }
 
     fn handle_toggle_upvote(&mut self, app_id: &str, cx: &mut Context<Self>) {
-        if !self.require_login_or_proceed(cx) {
+        if !self.require_login_or_proceed(cx) || self.upvote_busy(app_id) {
             return;
         }
         let Some(entry) = self.state.entry(app_id) else {
