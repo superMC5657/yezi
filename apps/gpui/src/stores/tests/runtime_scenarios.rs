@@ -1628,7 +1628,19 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                     });
                     draw(&mut window);
                     assert_eq!(frame_trace::value("derive.manage"), 0);
+                    let dir = tempfile::tempdir().unwrap();
+                    let (tokio, core) = make_test_core(dir.path());
+                    window.update(|_, cx| YeziGlobal::init(cx, core.clone(), tokio));
+
+                    // A displayed frame can outlive its cancellable transfer.
                     click(&mut window, "cancel-acme/app500");
+                    store.read_with(&window, |s, _| {
+                        assert!(!s.downloads.get("acme/app500").unwrap().is_cancelling);
+                    });
+
+                    let (_guard, cancellation) = core.state.downloads.register("acme/app500");
+                    click(&mut window, "cancel-acme/app500");
+                    assert!(*cancellation.borrow());
                     store.read_with(&window, |s, _| {
                         assert!(s.downloads.get("acme/app500").unwrap().is_cancelling);
                         assert!(!s.downloads.get("acme/app501").unwrap().is_cancelling);
