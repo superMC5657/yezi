@@ -508,18 +508,21 @@ async fn toggle_reaction_validates_subject_and_content_and_parses_groups() {
         token: "tok",
     };
 
-    let added = toggle_reaction(ctx, "DC_2", "thumbs_up", false)
+    let (added, topic_vote) = toggle_reaction(ctx, "DC_2", "thumbs_up", false)
         .await
         .unwrap();
     assert_eq!(
-        added,
-        vec![LaunchpadReactionGroup {
-            content: "THUMBS_UP".to_string(),
-            count: 1,
-            viewer_has_reacted: true,
-        }]
+        (added, topic_vote),
+        (
+            vec![LaunchpadReactionGroup {
+                content: "THUMBS_UP".to_string(),
+                count: 1,
+                viewer_has_reacted: true,
+            }],
+            None
+        )
     );
-    let removed = toggle_reaction(ctx, "D_1", "LAUGH", true).await.unwrap();
+    let (removed, _) = toggle_reaction(ctx, "D_1", "LAUGH", true).await.unwrap();
     assert_eq!(
         removed,
         vec![LaunchpadReactionGroup {

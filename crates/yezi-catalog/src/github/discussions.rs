@@ -98,14 +98,14 @@ mutation($subjectId: ID!) {
 const ADD_REACTION_MUTATION: &str = r#"
 mutation($subjectId: ID!, $content: ReactionContent!) {
   addReaction(input: { subjectId: $subjectId, content: $content }) {
-    subject { id reactionGroups { content viewerHasReacted reactors { totalCount } } }
+    subject { id ... on Discussion { viewerCanUpvote } reactionGroups { content viewerHasReacted reactors { totalCount } } }
   }
 }"#;
 
 const REMOVE_REACTION_MUTATION: &str = r#"
 mutation($subjectId: ID!, $content: ReactionContent!) {
   removeReaction(input: { subjectId: $subjectId, content: $content }) {
-    subject { id reactionGroups { content viewerHasReacted reactors { totalCount } } }
+    subject { id ... on Discussion { viewerCanUpvote } reactionGroups { content viewerHasReacted reactors { totalCount } } }
   }
 }"#;
 
@@ -465,6 +465,26 @@ fn thumbs_up(subject: &Value) -> (u64, bool) {
         .unwrap_or((0, false))
 }
 
+/// A partial GraphQL response is not an authoritative zero or an unvote.
+fn topic_vote(d: &Value) -> Option<(u64, bool)> {
+    if d.get("viewerCanUpvote")?.as_bool()? {
+        Some((
+            d.get("upvoteCount")?.as_u64()?,
+            d.get("viewerHasUpvoted")?.as_bool()?,
+        ))
+    } else {
+        let groups = d.get("reactionGroups")?.as_array()?;
+        if let Some(group) = groups.iter().find(|group| group["content"] == "THUMBS_UP") {
+            Some((
+                group.pointer("/reactors/totalCount")?.as_u64()?,
+                group.get("viewerHasReacted")?.as_bool()?,
+            ))
+        } else {
+            Some((0, false))
+        }
+    }
+}
+
 /// GraphQL `data` → 讨论详情（已登录口径）。
 pub fn parse_graphql_discussion(data: &Value) -> Result<LaunchpadDiscussionDetail, String> {
     let d = data
@@ -473,14 +493,8 @@ pub fn parse_graphql_discussion(data: &Value) -> Result<LaunchpadDiscussionDetai
         .filter(|d| d.is_object())
         .ok_or_else(|| "讨论不存在或无权访问".to_string())?;
     let can_upvote = bool_field(d, "viewerCanUpvote");
-    let (upvote_count, viewer_has_upvoted) = if can_upvote {
-        (
-            u64_field(d, "upvoteCount"),
-            bool_field(d, "viewerHasUpvoted"),
-        )
-    } else {
-        thumbs_up(d)
-    };
+    let (upvote_count, viewer_has_upvoted) =
+        topic_vote(d).ok_or_else(|| "讨论投票信息不完整".to_owned())?;
     let comments = d.get("comments").unwrap_or(&Value::Null);
     let page = comments.get("pageInfo").unwrap_or(&Value::Null);
     let replies_total = sum_reply_totals(comments);
@@ -994,7 +1008,7 @@ pub async fn toggle_reaction(
     subject_id: &str,
     content: &str,
     currently_reacted: bool,
-) -> Result<Vec<LaunchpadReactionGroup>, String> {
+) -> Result<(Vec<LaunchpadReactionGroup>, Option<(u64, bool)>), String> {
     let id = validate_discussion_subject_id(subject_id)?;
     let content = validate_reaction_content(content)?;
     let (query, mutation) = if currently_reacted {
@@ -1015,7 +1029,17 @@ pub async fn toggle_reaction(
         .and_then(|r| r.get("subject"))
         .filter(|s| s.is_object())
         .ok_or_else(|| "表情回应失败：响应缺少目标实体".to_string())?;
-    Ok(gql_reaction_groups(subject))
+    if subject.get("id").and_then(Value::as_str) != Some(id.as_str())
+        || !subject["reactionGroups"].is_array()
+    {
+        return Err("表情回应结果与目标不符或不完整".to_string());
+    }
+    let vote = if content == "THUMBS_UP" && subject["viewerCanUpvote"] == false {
+        topic_vote(subject)
+    } else {
+        None
+    };
+    Ok((gql_reaction_groups(subject), vote))
 }
 
 /// 评论顶帖 / 取消顶帖：仅走原生 `addUpvote`/`removeUpvote`（评论计数只读原生 `upvoteCount`，
@@ -1170,19 +1194,16 @@ pub async fn fetch_pulse_batch_authed(
             }
             let (node_id, upvote_count, comments_count, viewer_has_upvoted) = match disc_val {
                 Some(d) => {
-                    let can_upvote = bool_field(d, "viewerCanUpvote");
-                    let (up, mine) = if can_upvote {
-                        (
-                            u64_field(d, "upvoteCount"),
-                            bool_field(d, "viewerHasUpvoted"),
-                        )
-                    } else {
-                        thumbs_up(d)
-                    };
+                    let vote = topic_vote(d);
                     let comments = d.get("comments").unwrap_or(&Value::Null);
                     let total = complete_comment_count(comments);
                     let id = str_field(d, "id");
-                    ((!id.is_empty()).then_some(id), up, total, Some(mine))
+                    (
+                        (!id.is_empty()).then_some(id),
+                        vote.map_or(0, |v| v.0),
+                        total,
+                        vote.map(|v| v.1),
+                    )
                 }
                 None => (None, 0, None, None),
             };
@@ -1205,7 +1226,7 @@ pub async fn fetch_pulse_batch_authed(
                 target: t.clone(),
                 node_id,
                 upvote_count,
-                authoritative_upvotes: disc_val.is_some(),
+                authoritative_upvotes: viewer_has_upvoted.is_some(),
                 comments_count,
                 viewer_has_upvoted,
                 stars,

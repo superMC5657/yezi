@@ -82,6 +82,9 @@ async fn oauth_device_poll_inner(
                 {
                     let _ = db.clear_github_account_signals();
                 }
+                if user.is_none() {
+                    let _ = db.remove_setting(crate::oauth::SETTING_OAUTH_USER);
+                }
                 crate::oauth::save_oauth_session(&db, &clean_token, user.as_ref());
                 if let Ok(mut t) = state.github_token.lock() {
                     *t = Some(clean_token.clone());
@@ -147,10 +150,12 @@ pub async fn get_oauth_user(state: &AppState) -> crate::AppResult<Option<crate::
         .scope(async move {
             // 有令牌但缺用户快照或快照未标记权限范围时实时补拉一次
             if is_oauth {
-                if let Some(t) = resolve_active_github_token(state) {
-                    match crate::oauth::fetch_oauth_user(&t).await {
+                let session = state.social_request(false);
+                if let Some(t) = session.token.as_deref() {
+                    match crate::oauth::fetch_oauth_user(t).await {
                         Ok(user) => {
                             if let Ok(db) = state.db() {
+                                session.check(&db)?;
                                 crate::oauth::save_oauth_user_snapshot(&db, &user);
                             }
                             return Ok(Some(user));

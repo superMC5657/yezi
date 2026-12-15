@@ -262,8 +262,20 @@ impl LaunchpadDiscussions<'_> {
     ) -> Result<Vec<LaunchpadReactionGroup>, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再添加表情回应")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
-        let groups = gd::toggle_reaction(ctx, subject_id, content, currently_reacted).await?;
-        self.publish(target, true, |_| {})?;
+        let (groups, topic_vote) =
+            gd::toggle_reaction(ctx, subject_id, content, currently_reacted).await?;
+        self.publish(target, true, |db| {
+            if let Some((count, mine)) = topic_vote {
+                let _ = db.record_launchpad_upvote(
+                    &target.coord(),
+                    target.number,
+                    subject_id,
+                    count,
+                    mine,
+                    crate::now_secs(),
+                );
+            }
+        })?;
         self.invalidate(target, AnonCacheScope::All);
         Ok(groups)
     }

@@ -361,9 +361,9 @@ async fn sync_launchpad_discussions_fetches_live_graphql_and_persists_for_offlin
         &gql_server.base,
         source_url,
         super::social::SocialRequest::begin(
-            &std::sync::Mutex::new(Some("gho_test").map(str::to_string)),
+            &std::sync::Mutex::new(Some("gho_test".to_string())),
             &Default::default(),
-            Some("gho_test").map(str::to_string),
+            Some("gho_test".to_string()),
             true,
         ),
         false,
@@ -417,9 +417,9 @@ async fn sync_launchpad_discussions_fetches_live_graphql_and_persists_for_offlin
         &rest_server.base,
         source_url,
         super::social::SocialRequest::begin(
-            &std::sync::Mutex::new(None.map(str::to_string)),
+            &std::sync::Mutex::new(None),
             &Default::default(),
-            None.map(str::to_string),
+            None,
             true,
         ),
         true,
@@ -491,9 +491,9 @@ async fn partial_graphql_response_and_newer_manifest_do_not_corrupt_counts_or_re
         &partial_gql.base,
         source_url,
         super::social::SocialRequest::begin(
-            &std::sync::Mutex::new(Some("gho_test").map(str::to_string)),
+            &std::sync::Mutex::new(Some("gho_test".to_string())),
             &Default::default(),
-            Some("gho_test").map(str::to_string),
+            Some("gho_test".to_string()),
             true,
         ),
         false,
@@ -778,6 +778,38 @@ async fn late_vote_from_previous_viewer_cannot_repopulate_the_cache() {
         .get_launchpad_discussion_state("o/r", 7)
         .unwrap()
         .is_none());
+}
+
+#[tokio::test]
+async fn fallback_topic_reaction_persists_its_actual_vote_not_a_star() {
+    let server = serve(|_| Reply::ok(r#"{"data":{"addReaction":{"subject":{"id":"D_1","viewerCanUpvote":false,"reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":true,"reactors":{"totalCount":19}}]}}}}"#)).await;
+    let db = mem_db();
+    let clock = Default::default();
+    let tokens = std::sync::Mutex::new(Some("first".to_owned()));
+    let lp = super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: super::social::SocialRequest::begin(
+            &tokens,
+            &clock,
+            Some("first".to_owned()),
+            false,
+        ),
+    };
+    lp.toggle_reaction("o/r", 7, "D_1", "THUMBS_UP", false)
+        .await
+        .unwrap();
+    let row = db
+        .lock()
+        .unwrap()
+        .get_launchpad_discussion_state("o/r", 7)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.upvote_count, row.viewer_has_upvoted, row.stars),
+        (19, Some(true), None)
+    );
 }
 
 #[tokio::test]
