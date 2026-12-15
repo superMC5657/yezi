@@ -1,189 +1,207 @@
-//! Only restore a locally recorded snapshot into an absent key. Never execute a .reg file.
-use super::super::History;
-use super::{check_node, pin_path, random_id, root};
+//! The only writable namespace is a direct HKCU\Software product key.
+//! Both views must agree. Application restore writes raw typed values in a
+//! transaction; the companion .reg is never run.
+use super::{
+    files,
+    policy::{Budget, Node, LIMIT},
+    root, History,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
-    io::{self, Write},
+    fs::{self, File},
+    io::{self, Read, Seek, Write},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
+    ptr::null_mut,
 };
 use winreg::{enums::*, transaction::Transaction, RegKey, RegValue};
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-struct Node {
-    values: Vec<(String, u32, Vec<u8>)>,
-    children: Vec<(String, Node)>,
-}
+const VIEW: &str = "HKCU-software-shared-32-64";
+const JSON_LIMIT: usize = LIMIT * 5;
+const EXPORT_LIMIT: usize = LIMIT * 10;
+const REG: &str = "001.reg";
+const MANIFEST: &str = "manifest.json";
+
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
+    schema: u32,
+    view: String,
+    scan_id: String,
+    original_path: String,
     record: History,
     sha256: String,
     tree: Node,
 }
 
-fn safe(s: &str) -> io::Result<()> {
-    if s.contains(['\0', '\n', '\r', ']', '[']) {
-        return Err(io::Error::other("无法安全导出注册表名称"));
-    }
-    Ok(())
+fn invalid() -> io::Error {
+    io::Error::other("注册表或备份不完整、已改变或身份不符")
 }
-fn read(
-    key: &RegKey,
-    tx: &Transaction,
-    depth: usize,
-    budget: &mut usize,
-    bytes: &mut usize,
-) -> io::Result<Node> {
-    check_node(depth, budget)?;
-    let mut node = Node {
-        values: vec![],
-        children: vec![],
-    };
-    for v in key.enum_values() {
-        let (name, value) = v?;
-        safe(&name)?;
-        check_node(depth, budget)?;
-        *bytes = bytes
-            .checked_sub(value.bytes.len() + name.len())
-            .ok_or_else(|| io::Error::other("注册表项过大"))?;
-        if value.vtype == REG_LINK {
-            return Err(io::Error::other("注册表链接"));
-        }
-        node.values
-            .push((name, value.vtype as u32, value.bytes.into_owned()));
-    }
-    for n in key.enum_keys() {
-        let name = n?;
-        safe(&name)?;
-        let child = key.open_subkey_transacted_with_options_flags(
-            &name,
-            tx,
-            REG_OPTION_OPEN_LINK,
-            KEY_READ,
-        )?;
-        node.children
-            .push((name, read(&child, tx, depth + 1, budget, bytes)?));
-    }
-    node.children.sort_by(|a, b| a.0.cmp(&b.0));
-    node.values.sort();
-    Ok(node)
+fn sha(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
-
-fn snapshot(key: &str, tx: &Transaction) -> io::Result<Node> {
-    let k = root(false).open_subkey_transacted_with_options_flags(
-        key,
-        tx,
-        REG_OPTION_OPEN_LINK,
-        KEY_READ,
-    )?;
-    read(&k, tx, 0, &mut 5000, &mut (4 * 1024 * 1024))
-}
-
 fn hash(tree: &Node) -> io::Result<[u8; 32]> {
     Ok(Sha256::digest(serde_json::to_vec(tree)?).into())
 }
 
-pub(super) fn fingerprint(key: &str) -> io::Result<[u8; 32]> {
-    hash(&snapshot(key, &Transaction::new()?)?)
-}
-
-fn render(tree: &Node, path: &str, out: &mut String) {
-    out.push_str(&format!("[HKEY_CURRENT_USER\\{path}]\r\n"));
-    for (name, kind, data) in &tree.values {
-        let label = if name.is_empty() {
-            "@".into()
-        } else {
-            format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+// Use bounded wide buffers instead of fixed-size iterators which can
+// truncate names. MORE_DATA, malformed UTF-16 and unknown types fail closed.
+fn read(
+    k: &RegKey,
+    tx: &Transaction,
+    view: u32,
+    depth: usize,
+    budget: &mut Budget,
+) -> io::Result<Node> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_NO_MORE_ITEMS,
+        System::Registry::{RegEnumKeyExW, RegEnumValueW},
+    };
+    let mut values = vec![];
+    let mut children = vec![];
+    let mut wide = vec![0u16; 16384];
+    let mut data = vec![0u8; LIMIT / 4];
+    for index in 0.. {
+        let mut n = wide.len() as u32;
+        let mut size = data.len() as u32;
+        let mut kind = 0;
+        // SAFETY: key lives through the call and both output buffer capacities
+        // are supplied in their respective API units.
+        let status = unsafe {
+            RegEnumValueW(
+                k.raw_handle() as _,
+                index,
+                wide.as_mut_ptr(),
+                &mut n,
+                null_mut(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut size,
+            )
         };
-        out.push_str(&format!("{label}=hex({kind:x}):"));
-        for (i, b) in data.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-                if i % 24 == 0 {
-                    out.push_str("\\\r\n  ")
-                }
-            }
-            out.push_str(&format!("{b:02x}"));
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
         }
-        out.push_str("\r\n")
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let label = String::from_utf16(&wide[..n as usize]).map_err(|_| invalid())?;
+        budget.debit(&label, size as usize, depth)?;
+        if kind == REG_LINK as u32 {
+            return Err(invalid());
+        }
+        values.push((label, kind, data[..size as usize].to_vec()));
     }
-    out.push_str("\r\n");
-    for (n, child) in &tree.children {
-        render(child, &format!("{path}\\{n}"), out)
+    drop(data);
+    for index in 0.. {
+        let mut n = 256;
+        // SAFETY: wide has space for a complete subkey name and terminator.
+        let status = unsafe {
+            RegEnumKeyExW(
+                k.raw_handle() as _,
+                index,
+                wide.as_mut_ptr(),
+                &mut n,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let name = String::from_utf16(&wide[..n as usize]).map_err(|_| invalid())?;
+        budget.debit(&name, 0, depth + 1)?;
+        if name.contains('\\') || name.is_empty() {
+            return Err(invalid());
+        }
+        let child = k.open_subkey_transacted_with_options_flags(
+            &name,
+            tx,
+            REG_OPTION_OPEN_LINK,
+            KEY_READ | view,
+        )?;
+        children.push((name, read(&child, tx, view, depth + 1, budget)?));
     }
+    values.sort();
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Node { values, children })
+}
+fn snapshot(key: &str, tx: &Transaction) -> io::Result<Node> {
+    if !key
+        .strip_prefix(r"Software\")
+        .is_some_and(super::valid_name)
+    {
+        return Err(invalid());
+    }
+    let get = |view| -> io::Result<Node> {
+        let k = root(false).open_subkey_transacted_with_options_flags(
+            key,
+            tx,
+            REG_OPTION_OPEN_LINK,
+            KEY_READ | view,
+        )?;
+        let mut budget = Budget::default();
+        budget.debit("", 0, 0)?;
+        read(&k, tx, view, 0, &mut budget)
+    };
+    let tree = get(KEY_WOW64_64KEY)?;
+    if tree != get(KEY_WOW64_32KEY)? {
+        return Err(invalid());
+    }
+    tree.validate()?;
+    Ok(tree)
+}
+pub(super) fn product(key: &str, exe: &Path) -> io::Result<([u8; 32], u64)> {
+    let tree = snapshot(key, &Transaction::new()?)?;
+    tree.product(exe.to_str().ok_or_else(invalid)?)?;
+    let json = serde_json::to_vec(&tree)?;
+    if json.len() > JSON_LIMIT {
+        return Err(invalid());
+    }
+    Ok((hash(&tree)?, json.len() as u64))
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = fs::File::create_new(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    if fs::read(path)? != bytes {
-        return Err(io::Error::other("备份校验失败"));
+fn require_absent(key: &str) -> io::Result<()> {
+    for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+        match root(false).open_subkey_with_options_flags(key, REG_OPTION_OPEN_LINK, KEY_READ | view)
+        {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(io::Error::other("原键已存在或不可核实，禁止覆盖")),
+        }
     }
     Ok(())
 }
 
 fn remove_tree(key: &str, tree: &Node, tx: &Transaction) -> io::Result<()> {
-    for (n, sub) in &tree.children {
-        remove_tree(&format!("{key}\\{n}"), sub, tx)?
+    let k = root(false).open_subkey_transacted_with_options_flags(
+        key,
+        tx,
+        REG_OPTION_OPEN_LINK,
+        KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+    )?;
+    for (name, sub) in &tree.children {
+        remove_tree(&format!(r"{key}\{name}"), sub, tx)?;
     }
+    for (name, _, _) in &tree.values {
+        k.delete_value(name)?;
+    }
+    let empty = read(&k, tx, KEY_WOW64_64KEY, 0, &mut Budget::default())?;
+    if !empty.values.is_empty() || !empty.children.is_empty() {
+        return Err(invalid());
+    }
+    drop(k);
     root(false).delete_subkey_transacted(key, tx)
 }
-
-pub(super) fn clean(
-    base: &Path,
-    mut record: History,
-    key: &str,
-    expected: &[u8; 32],
-    mut save: impl FnMut(&History) -> io::Result<()>,
-) -> io::Result<()> {
-    let tx = Transaction::new()?;
-    let tree = snapshot(key, &tx)?;
-    if hash(&tree)? != *expected {
-        return Err(io::Error::other("注册表已变化"));
-    }
-    let _base = pin_path(base, true)?;
-    let id = format!(
-        "{}-{}-{}",
-        record.created,
-        hex::encode(&Sha256::digest(&record.app_id)[..6]),
-        random_id()?
-    );
-    let dir = base.join(&id);
-    fs::create_dir(&dir)?;
-    let _pins = pin_path(&dir, false)?;
-    let mut text = String::from("\u{feff}Windows Registry Editor Version 5.00\r\n\r\n");
-    render(&tree, key, &mut text);
-    let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let path = dir.join("001.reg");
-    write_new(&path, &bytes)?;
-    record.id = id;
-    record.target = format!("HKCU\\{key}");
-    record.backup = Some(path.to_string_lossy().into_owned());
-    record.status = "exported".into();
-    let manifest = Manifest {
-        record: record.clone(),
-        tree,
-        sha256: hex::encode(Sha256::digest(&bytes)),
-    };
-    let json = serde_json::to_vec(&manifest)?;
-    write_new(&dir.join("manifest.json"), &json)?;
-    record.digest = Some(hex::encode(Sha256::digest(&json)));
-    save(&record)?;
-    if snapshot(key, &tx)? != manifest.tree {
-        return Err(io::Error::other("备份期间注册表已变化"));
-    }
-    remove_tree(key, &manifest.tree, &tx)?;
-    tx.commit()?;
-    record.status = "removed".into();
-    save(&record)
-}
-
 fn write_tree(key: &str, node: &Node, tx: &Transaction) -> io::Result<()> {
     let (k, disposition) = root(false).create_subkey_transacted(key, tx)?;
     if disposition != REG_CREATED_NEW_KEY {
-        return Err(io::Error::other("注册表项已存在，拒绝覆盖"));
+        return Err(io::Error::other("已有注册表键，拒绝覆盖"));
     }
     for (name, kind, bytes) in &node.values {
         let vtype = [
@@ -194,14 +212,11 @@ fn write_tree(key: &str, node: &Node, tx: &Transaction) -> io::Result<()> {
             REG_DWORD,
             REG_DWORD_BIG_ENDIAN,
             REG_MULTI_SZ,
-            REG_RESOURCE_LIST,
-            REG_FULL_RESOURCE_DESCRIPTOR,
-            REG_RESOURCE_REQUIREMENTS_LIST,
             REG_QWORD,
         ]
         .into_iter()
         .find(|t| t.clone() as u32 == *kind)
-        .ok_or_else(|| io::Error::other("不支持的注册表类型"))?;
+        .ok_or_else(invalid)?;
         k.set_raw_value(
             name,
             &RegValue {
@@ -210,50 +225,233 @@ fn write_tree(key: &str, node: &Node, tx: &Transaction) -> io::Result<()> {
             },
         )?;
     }
-    for (n, child) in &node.children {
-        write_tree(&format!("{key}\\{n}"), child, tx)?
+    for (name, sub) in &node.children {
+        write_tree(&format!(r"{key}\{name}"), sub, tx)?;
     }
     Ok(())
 }
 
-pub(super) fn restore(base: &Path, record: &History) -> io::Result<()> {
-    let bad = || io::Error::other("备份已改变或目标无效");
-    if !record
-        .id
-        .bytes()
-        .all(|b| b.is_ascii_hexdigit() || b == b'-')
-    {
-        return Err(bad());
+struct Bundle {
+    _parents: Vec<File>,
+    _dir: File,
+    reg: File,
+    manifest: File,
+}
+fn read_limited(mut f: &File, limit: usize) -> io::Result<Vec<u8>> {
+    let len = f.metadata()?.len();
+    if len == 0 || len > limit as u64 {
+        return Err(invalid());
     }
-    let name = record
-        .target
-        .strip_prefix("HKCU\\Software\\")
-        .filter(|s| super::valid_name(s))
-        .ok_or_else(bad)?;
-    let dir = base.join(&record.id);
-    let _pins = pin_path(&dir, false)?;
-    for file in ["001.reg", "manifest.json"] {
-        let meta = fs::symlink_metadata(dir.join(file))?;
-        if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
-            return Err(bad());
+    let mut bytes = Vec::with_capacity(len as usize);
+    f.rewind()?;
+    f.take(len + 1).read_to_end(&mut bytes)?;
+    if bytes.len() != len as usize {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+impl Bundle {
+    fn open(base: &Path, r: &History, create: bool, delete: bool) -> io::Result<Self> {
+        if r.id.len() != 32 || !r.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid());
         }
+        let dir = base.join(&r.id);
+        if dir.join(REG).to_str() != r.backup.as_deref() {
+            return Err(invalid());
+        }
+        let parents = files::private_dir(base, create)?;
+        if create {
+            fs::create_dir(&dir)?;
+        }
+        let directory = files::open(&dir, true, 0, 3)?;
+        files::private(&directory)?;
+        let open = |name: &str| -> io::Result<File> {
+            let path = dir.join(name);
+            let f = if create {
+                File::options()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .share_mode(0)
+                    .custom_flags(files::FLAGS)
+                    .open(&path)?
+            } else {
+                files::open(&path, false, if delete { files::REMOVE } else { 0 }, 0)?
+            };
+            files::verify(&f, &path, false)?;
+            files::private(&f)?;
+            Ok(f)
+        };
+        Ok(Self {
+            _parents: parents,
+            _dir: directory,
+            reg: open(REG)?,
+            manifest: open(MANIFEST)?,
+        })
     }
-    let bytes = fs::read(dir.join("manifest.json"))?;
-    if Some(hex::encode(Sha256::digest(&bytes))) != record.digest {
-        return Err(bad());
+    fn digest(&self, json: &[u8]) -> io::Result<String> {
+        let ids = (
+            files::identity(&self.manifest)?,
+            files::identity(&self.reg)?,
+        );
+        let mut hasher = Sha256::new();
+        hasher.update(serde_json::to_vec(&ids)?);
+        hasher.update(json);
+        Ok(hex::encode(hasher.finalize()))
     }
-    let m: Manifest = serde_json::from_slice(&bytes)?;
-    if m.record.id != record.id
-        || m.record.target != record.target
-        || m.sha256 != hex::encode(Sha256::digest(fs::read(dir.join("001.reg"))?))
-    {
-        return Err(bad());
+    fn validate(&self, r: &History, scan_id: &str, exe: &Path) -> io::Result<Manifest> {
+        let json = read_limited(&self.manifest, JSON_LIMIT)?;
+        let reg = read_limited(&self.reg, EXPORT_LIMIT)?;
+        if r.digest.as_deref() != Some(self.digest(&json)?.as_str())
+            || r.size_bytes != Some((json.len() + reg.len()) as u64)
+        {
+            return Err(invalid());
+        }
+        let m: Manifest = serde_json::from_slice(&json)?;
+        let key = r.target.strip_prefix("HKCU\\").ok_or_else(invalid)?;
+        let path = exe.to_str().ok_or_else(invalid)?;
+        if m.schema != 2
+            || m.view != VIEW
+            || m.scan_id != scan_id
+            || m.original_path != path
+            || m.record.id != r.id
+            || m.record.version != r.version
+            || m.record.installation_id != r.installation_id
+            || m.record.app_id != r.app_id
+            || m.record.name != r.name
+            || m.record.created != r.created
+            || m.record.target != r.target
+            || m.record.backup != r.backup
+            || m.sha256 != sha(&reg)
+            || !super::valid_name(&r.name)
+            || key != format!(r"Software\{}", r.name)
+            || m.tree.export(key)? != reg
+        {
+            return Err(invalid());
+        }
+        m.tree.product(path)?;
+        Ok(m)
     }
-    let key = format!("Software\\{name}");
+    fn dispose(&self) -> io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+        };
+        for f in [&self.reg, &self.manifest] {
+            let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+            // SAFETY: only the two exclusively opened, checked files may be
+            // disposed, never a pathname or the enclosing directory.
+            if unsafe {
+                SetFileInformationByHandle(
+                    f.as_raw_handle(),
+                    FileDispositionInfo,
+                    std::ptr::addr_of!(info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn clean(
+    base: &Path,
+    r: &mut History,
+    key: &str,
+    exe: &Path,
+    expected: &[u8; 32],
+    scan_id: &str,
+    save: impl FnOnce(&History) -> io::Result<()>,
+) -> io::Result<()> {
     let tx = Transaction::new()?;
-    write_tree(&key, &m.tree, &tx)?;
-    if snapshot(&key, &tx)? != m.tree {
-        return Err(bad());
+    let tree = snapshot(key, &tx)?;
+    if hash(&tree)? != *expected {
+        return Err(invalid());
+    }
+    tree.product(exe.to_str().ok_or_else(invalid)?)?;
+    let bytes = tree.export(key)?;
+    r.status = "exported".into();
+    r.backup = Some(
+        base.join(&r.id)
+            .join(REG)
+            .to_str()
+            .ok_or_else(invalid)?
+            .to_owned(),
+    );
+    let manifest = Manifest {
+        schema: 2,
+        view: VIEW.into(),
+        scan_id: scan_id.into(),
+        original_path: exe.to_str().ok_or_else(invalid)?.into(),
+        record: r.clone(),
+        sha256: sha(&bytes),
+        tree,
+    };
+    let json = serde_json::to_vec(&manifest)?;
+    if json.len() > JSON_LIMIT || bytes.len() > EXPORT_LIMIT {
+        return Err(invalid());
+    }
+    let mut bundle = Bundle::open(base, r, true, false)?;
+    bundle.reg.write_all(&bytes)?;
+    bundle.reg.sync_all()?;
+    bundle.manifest.write_all(&json)?;
+    bundle.manifest.sync_all()?;
+    r.digest = Some(bundle.digest(&json)?);
+    r.size_bytes = Some((json.len() + bytes.len()) as u64);
+    bundle.validate(r, scan_id, exe)?;
+    save(r)?;
+    if snapshot(key, &tx)? != manifest.tree || snapshot(key, &Transaction::new()?)? != manifest.tree
+    {
+        return Err(invalid());
+    }
+    super::absent(exe)?;
+    remove_tree(key, &manifest.tree, &tx)?;
+    bundle.validate(r, scan_id, exe)?;
+    tx.commit()
+}
+
+fn checked(
+    base: &Path,
+    r: &History,
+    row: &History,
+    delete: bool,
+) -> io::Result<(Bundle, Manifest)> {
+    let exe = Path::new(row.target.trim_matches('"'));
+    let bundle = Bundle::open(base, r, false, delete)?;
+    let m = bundle.validate(r, &row.id, exe)?;
+    if !delete {
+        let key = r.target.strip_prefix("HKCU\\").ok_or_else(invalid)?;
+        let scan = super::scan_info(row).map_err(io::Error::other)?;
+        if !scan
+            .evidence
+            .contains(&(r.target.clone(), hex::encode(hash(&m.tree)?)))
+        {
+            return Err(invalid());
+        }
+        require_absent(key)?;
+    }
+    Ok((bundle, m))
+}
+
+pub(super) fn check(base: &Path, r: &History, row: &History, delete: bool) -> io::Result<()> {
+    checked(base, r, row, delete).map(drop)
+}
+
+pub(super) fn apply(base: &Path, r: &History, row: &History, delete: bool) -> io::Result<()> {
+    let (bundle, manifest) = checked(base, r, row, delete)?;
+    if delete {
+        return bundle.dispose();
+    }
+    let key = r.target.strip_prefix("HKCU\\").ok_or_else(invalid)?;
+    let tx = Transaction::new()?;
+    let exe = Path::new(row.target.trim_matches('"'));
+    super::absent(exe)?;
+    write_tree(key, &manifest.tree, &tx)?;
+    if snapshot(key, &tx)? != manifest.tree {
+        return Err(invalid());
     }
     tx.commit()
 }

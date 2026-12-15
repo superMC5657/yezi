@@ -1,10 +1,40 @@
 use super::InstallerHost;
 use serde::Serialize;
+#[cfg(any(windows, test))]
+mod policy;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub(super) use windows::{attest, capture, scan};
+#[cfg(windows)]
+pub(super) use windows::{file_proof, quarantine_file};
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateKind {
+    File,
+    Directory,
+    Registry,
+}
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceState {
+    Verified,
+    Possible,
+    Conflict,
+    Blocked,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    pub id: usize,
+    pub kind: CandidateKind,
+    pub target: String,
+    pub evidence: EvidenceState,
+    pub reason: String,
+    pub size_bytes: Option<u64>,
+    pub can_clean: bool,
+    pub can_open: bool,
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
@@ -22,6 +52,7 @@ pub enum Outcome {
     Done {
         token: String,
         items: Vec<String>,
+        candidates: Vec<Candidate>,
         read_only: Vec<String>,
         warning: Option<String>,
     },
@@ -31,6 +62,7 @@ impl Outcome {
         Self::Done {
             token: String::new(),
             items: vec![],
+            candidates: vec![],
             read_only: vec![],
             warning: None,
         }
@@ -39,6 +71,7 @@ impl Outcome {
 
 #[derive(Default)]
 pub(super) struct Sessions {
+    pub(super) actions: super::actions::ActionTickets,
     pub(super) reviews: super::review::Reviews,
     #[cfg(windows)]
     pending: std::sync::Mutex<std::collections::HashMap<String, windows::Plan>>,
@@ -63,7 +96,7 @@ pub fn revoke(state: &dyn InstallerHost, token: &str) -> bool {
     {
         return true;
     }
-    sessions.reviews.revoke(token)
+    sessions.reviews.revoke(token) || sessions.actions.revoke(token)
 }
 
 pub async fn clean(
@@ -97,6 +130,12 @@ pub struct History {
     pub version: Option<String>,
     #[serde(default)]
     pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub can_restore: bool,
+    #[serde(default)]
+    pub can_delete: bool,
+    #[serde(default)]
+    pub can_rescan: bool,
 }
 
 pub fn history(state: &dyn InstallerHost) -> crate::AppResult<Vec<History>> {
@@ -112,9 +151,15 @@ pub fn history_page(
         .db()?
         .installation_history_page(offset, count)?
         .into_iter()
-        .map(|(id, json)| {
+        .map(|(id, json,kind)| {
             if let Ok(mut row) = serde_json::from_str::<History>(&json) {
                 if row.id == id {
+                    let bound=row.installation_id.as_ref().is_some_and(|s|!s.is_empty());
+                    row.can_restore=bound && row.backup.is_some() && (
+                        (kind=="operation" && row.status=="removed" && row.digest.is_some()) ||
+                        (cfg!(windows) && kind=="backup" && matches!(row.status.as_str(),"removed"|"exported"|"quarantined"|"quarantine_pending")));
+                    row.can_delete=bound && cfg!(windows) && kind=="backup" && row.backup.is_some() && row.target.to_ascii_lowercase().starts_with("hkcu\\software\\") && matches!(row.status.as_str(),"removed"|"restored");
+                    row.can_rescan=bound && cfg!(windows) && row.backup.is_none() && ((kind=="operation" && row.status=="removed") || (kind=="scan" && row.status=="scan"));
                     row.digest = None;
                     return row;
                 }
@@ -130,7 +175,7 @@ pub fn history_page(
                 digest: None,
                 installation_id: None,
                 version: None,
-                size_bytes: None,
+                size_bytes: None, can_restore:false,can_rescan:false,can_delete:false,
             }
         })
         .collect())
@@ -145,13 +190,35 @@ pub async fn rescan(state: &dyn InstallerHost, id: String) -> crate::AppResult<O
         Err("仅 Windows 支持残留扫描".into())
     }
 }
-pub async fn restore(state: &dyn InstallerHost, id: String) -> crate::AppResult<()> {
+pub(super) fn check_backup(
+    state: &dyn InstallerHost,
+    row: &History,
+    delete: bool,
+) -> crate::AppResult<()> {
     #[cfg(windows)]
-    return windows::restore(state, id).await;
+    return windows::check_backup(state, row, delete);
     #[cfg(not(windows))]
     {
-        let _ = (state, id);
-        Err("仅 Windows 支持注册表恢复".into())
+        let _ = (state, row, delete);
+        Err("当前系统不支持此备份类型".into())
+    }
+}
+
+pub(super) async fn execute_backup(
+    state: &dyn InstallerHost,
+    id: String,
+    delete: bool,
+) -> crate::AppResult<()> {
+    #[cfg(windows)]
+    return if delete {
+        windows::delete_backup(state, id).await
+    } else {
+        windows::restore(state, id).await
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = (state, id, delete);
+        Err("当前系统不支持此备份类型".into())
     }
 }
 
