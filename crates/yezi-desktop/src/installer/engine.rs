@@ -569,7 +569,19 @@ impl InstallEngine {
             None
         };
         #[cfg(windows)]
-        let before = super::leftovers::capture(&detail.core.name);
+        let (before, previous) = {
+            let name = detail.core.name.clone();
+            let previous = if let Some(app) = existing {
+                let db = state.db()?;
+                managed::receipt(&db, app)?
+            } else {
+                None
+            };
+            (
+                super::run_blocking(move || super::leftovers::capture(&name)).await?,
+                previous,
+            )
+        };
         let exec_res = Self::execute_plan(
             state,
             env,
@@ -633,16 +645,25 @@ impl InstallEngine {
             )
             .await??;
         #[cfg(windows)]
-        let before = super::leftovers::attest(&before, &installed_app);
+        let receipt = {
+            let app = installed_app.clone();
+            super::run_blocking(move || {
+                super::leftovers::attest(&before, &app, previous.as_deref())
+            })
+            .await?
+        };
         {
             let db = state.db()?;
-            managed::record_installed(&db, &installed_app).map_err(|e| e.to_string())?;
-            #[cfg(windows)]
-            super::managed::save_receipt(&db, &installed_app, &before)?;
-            #[cfg(target_os = "linux")]
-            if let Some(receipt) = receipt {
-                super::managed::save_receipt(&db, &installed_app, &receipt)?;
-            }
+            db.with_immediate_transaction(|| {
+                managed::record_installed(&db, &installed_app)?;
+                #[cfg(windows)]
+                managed::save_receipt(&db, &installed_app, &receipt)?;
+                #[cfg(target_os = "linux")]
+                if let Some(receipt) = receipt {
+                    managed::save_receipt(&db, &installed_app, &receipt)?;
+                }
+                Ok(())
+            })?;
         }
 
         Ok(installed_app)

@@ -60,6 +60,10 @@ fn realign_update_result(db: &Database, app_id: &str) {
 /// 记录安装或纳管导入：新版本即当前，旧判定行过期删除（下次检查重建）。
 pub fn record_installed(db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
     db.exec_write(
+        "DELETE FROM uninstall_history WHERE kind='scan' AND id=?1",
+        [format!("scan-{}", app.app_id)],
+    )?;
+    db.exec_write(
         "DELETE FROM installer_evidence WHERE app_id=?1",
         [&app.app_id],
     )?;

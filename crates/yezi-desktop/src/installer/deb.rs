@@ -149,9 +149,9 @@ pub(super) async fn review(
     use super::{leftovers::Outcome, uninstall::Request};
     use std::os::unix::fs::MetadataExt;
     let purge = matches!(&request, Request::Confirm { purge: true, .. });
-    let (receipt, revision) = {
+    let receipt = {
         let db = state.db()?;
-        (super::managed::receipt(&db, app)?, db.inventory_revision())
+        super::managed::receipt(&db, app)?
     };
     let path = app.install_path.trim_matches('"').to_owned();
     let name = app.app_name.clone();
@@ -186,10 +186,9 @@ pub(super) async fn review(
         ))
     })
     .await??;
-    let snapshot =
-        serde_json::to_string(&(app, revision, &pkg, identity)).map_err(|e| e.to_string())?;
+    let snapshot = serde_json::to_string(&(app, &pkg, identity)).map_err(|e| e.to_string())?;
     let tickets = &state.install_locks().leftovers.deb;
-    if state.db()?.inventory_revision() != revision {
+    if state.db()?.get_installed_app(&app.app_id)?.as_ref() != Some(app) {
         return Err("应用列表已改变，请重新确认".into());
     }
     match request {
