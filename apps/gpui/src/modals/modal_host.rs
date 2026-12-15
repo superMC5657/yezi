@@ -534,10 +534,21 @@ impl Render for ModalHost {
         let palette = &theme.palette;
         let last_idx = self.stack.len().saturating_sub(1);
 
+        // 从广场讨论进入详情时，详情接替讨论成为可见首层。原讨论仅保留
+        // 布局和焦点树，返回时无需重新请求数据或重建输入框、滚动位置。
+        let entries = self.stack.entries();
+        let visible_root = if entries[0].kind == ModalKind::LaunchpadDiscussion {
+            entries
+                .iter()
+                .position(|e| e.kind == ModalKind::AppDetail)
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let mut layers: Vec<AnyElement> = Vec::with_capacity(self.stack.len());
         for (ix, entry) in self.stack.entries().iter().enumerate() {
             let is_top = ix == last_idx;
-            let backdrop_bg = if ix == 0 {
+            let backdrop_bg = if ix == visible_root {
                 palette.overlay_bg
             } else {
                 palette.overlay_bg.alpha(0.32)
@@ -601,7 +612,7 @@ impl Render for ModalHost {
                 div()
                     .id(("yezi-modal-layer", ix))
                     // 仅显示首层和当前层；历史层保留布局以恢复控件焦点与滚动位置。
-                    .when(ix != 0, |layer| layer.invisible())
+                    .when(ix != visible_root, |layer| layer.invisible())
                     .absolute()
                     .inset_0()
                     .flex()
