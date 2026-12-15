@@ -236,6 +236,16 @@ fn system_library(os: DetectedOs, name: &str) -> bool {
 
 /// Check the executable itself; extensions and a CLI subsystem alone aren't evidence.
 pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<String, String> {
+    inspect_binary(path, host, false)
+}
+
+/// A full directory may carry private dependencies. The entry itself must
+/// still be a valid executable for this host, not a library or an installer.
+pub(super) fn validate_bundled_binary(path: &Path, host: TargetHost) -> Result<(), String> {
+    inspect_binary(path, host, true).map(|_| ())
+}
+
+fn inspect_binary(path: &Path, host: TargetHost, bundled: bool) -> Result<String, String> {
     use object::{
         Architecture as A, BinaryFormat as F, Object, ObjectKind, ObjectSection, ObjectSegment,
         SectionKind,
@@ -283,8 +293,15 @@ pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<String, S
         return Err("无法确认 Linux 程序的运行环境".into());
     }
     if host.os == DetectedOs::Windows {
-        let check = pe_sniff::inspect_exe_file(path);
-        if check.has_installer_signature()
+        let check = if bundled {
+            // Inspect the very bytes parsed as the program, including its
+            // overlay. Installers can carry signatures beyond the PE headers.
+            pe_sniff::inspect_exe_bytes(&bytes)
+        } else {
+            pe_sniff::inspect_exe_file(path)
+        };
+        if !check.is_pe
+            || check.has_installer_signature()
             || !matches!(
                 check.subsystem,
                 pe_sniff::PeSubsystem::Cui | pe_sniff::PeSubsystem::Gui
@@ -292,11 +309,22 @@ pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<String, S
             || !path
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
-            || path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
-                yezi_assets::single::has_explicit_installer_keyword(&s.to_ascii_lowercase())
-            })
+            || (!bundled
+                && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+                    yezi_assets::single::has_explicit_installer_keyword(&s.to_ascii_lowercase())
+                }))
         {
-            return Err("安装器或非应用程序不能作为独立程序".into());
+            return Err("安装器或非应用程序不能作为程序入口".into());
+        }
+        if bundled {
+            let headers_valid = match &obj {
+                object::File::Pe32(pe) => valid_portable_pe(pe, bytes.len(), false),
+                object::File::Pe64(pe) => valid_portable_pe(pe, bytes.len(), true),
+                _ => false,
+            };
+            if !headers_valid {
+                return Err("PE 程序头或入口布局无效".into());
+            }
         }
     }
     let pie = host.os == DetectedOs::Linux
@@ -331,11 +359,67 @@ pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<String, S
     }
     for import in obj.import_libraries().map_err(reason)? {
         let name = std::str::from_utf8(import.map_err(reason)?.name()).map_err(reason)?;
-        if !system_library(host.os, name) {
+        if !bundled && !system_library(host.os, name) {
             return Err("检测到非系统运行依赖，请改用完整目录安装".into());
         }
     }
     Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
+fn valid_portable_pe<Pe: object::read::pe::ImageNtHeaders>(
+    pe: &object::read::pe::PeFile<'_, Pe>,
+    byte_count: usize,
+    wide: bool,
+) -> bool {
+    use object::{
+        endian::LittleEndian as LE,
+        pe::{IMAGE_FILE_EXECUTABLE_IMAGE, IMAGE_FILE_MACHINE_I386},
+        read::pe::ImageOptionalHeader,
+    };
+    let nt = pe.nt_headers();
+    let opt = nt.optional_header();
+    let coff = nt.file_header();
+    let file_align = opt.file_alignment();
+    let section_align = opt.section_alignment();
+    let headers = opt.size_of_headers();
+    let image = opt.size_of_image();
+    let entry = opt.address_of_entry_point();
+    if !coff
+        .characteristics
+        .get(LE)
+        .contains(IMAGE_FILE_EXECUTABLE_IMAGE)
+        || wide == (coff.machine.get(LE) == IMAGE_FILE_MACHINE_I386)
+        || !file_align.is_power_of_two()
+        || !section_align.is_power_of_two()
+        || section_align < file_align
+        || (section_align < 4096 && section_align != file_align)
+        || (section_align >= 4096 && !(512..=65536).contains(&file_align))
+        || headers == 0
+        || headers as usize > byte_count
+        || !headers.is_multiple_of(file_align)
+        || image < headers
+        || !image.is_multiple_of(section_align)
+        || opt.image_base() == 0
+        || !opt.image_base().is_multiple_of(65536)
+        || entry < headers
+        || entry >= image
+    {
+        return false;
+    }
+    pe.section_table().iter().all(|section| {
+        let offset = section.pointer_to_raw_data.get(LE);
+        let len = section.size_of_raw_data.get(LE);
+        let addr = section.virtual_address.get(LE);
+        let used = len.max(section.virtual_size.get(LE));
+        addr.is_multiple_of(section_align)
+            && addr.checked_add(used).is_some_and(|end| end <= image)
+            && (len == 0
+                || (offset >= headers
+                    && offset.is_multiple_of(file_align)
+                    && offset
+                        .checked_add(len)
+                        .is_some_and(|end| end as usize <= byte_count)))
+    })
 }
 
 pub(super) fn archive_entry(
@@ -664,8 +748,12 @@ mod tests {
     #[test]
     fn preview_rejects_aliases_reserved_names_and_conflicts_without_writes() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().to_str().unwrap();
-        let target = root.path().join("jg.exe");
+        #[cfg(unix)]
+        let canonical = root.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let canonical = root.path().to_owned();
+        let dir = canonical.to_str().unwrap();
+        let target = canonical.join("jg.exe");
         assert_eq!(preview(dir, "jg.exe").unwrap(), target.to_str().unwrap());
         for name in [
             "",
@@ -692,12 +780,13 @@ mod tests {
     #[test]
     fn proof_rejects_hardlinks_and_symlinked_ancestors() {
         let root = tempfile::tempdir().unwrap();
-        let bin = root.path().join("bin");
+        let canonical = root.path().canonicalize().unwrap();
+        let bin = canonical.join("bin");
         fs::create_dir(&bin).unwrap();
         let target = bin.join("tool");
         fs::write(&target, b"static").unwrap();
         let original = proof(&target).unwrap();
-        let alias = root.path().join("alias");
+        let alias = canonical.join("alias");
         std::os::unix::fs::symlink(&bin, &alias).unwrap();
         assert!(proof(&alias.join("tool")).is_err());
         let copy = bin.join("copy");

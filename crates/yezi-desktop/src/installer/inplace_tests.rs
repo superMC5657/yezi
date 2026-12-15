@@ -1,7 +1,6 @@
 use super::*;
 use crate::installer::portable::{
-    install_portable_zip_into_with_policy, ShortcutPolicy, DEFAULT_EXTRACT_LIMITS,
-    YEZI_MANIFEST_FILE,
+    install_portable_zip_fixture, ShortcutPolicy, DEFAULT_EXTRACT_LIMITS, YEZI_MANIFEST_FILE,
 };
 use std::io::Write;
 
@@ -279,7 +278,7 @@ fn yezi_portable_manifest_preserves_user_data_and_drops_obsolete_tracked_files()
     );
 
     let app_dir = dir.path().join("yezi-apps").join("owner-foo");
-    install_portable_zip_into_with_policy(
+    install_portable_zip_fixture(
         &v1_zip,
         "Foo",
         "owner/foo",
@@ -304,7 +303,7 @@ fn yezi_portable_manifest_preserves_user_data_and_drops_obsolete_tracked_files()
             ("foo-2.0/new-plugin.dll", b"new-dll"),
         ],
     );
-    install_portable_zip_into_with_policy(
+    install_portable_zip_fixture(
         &v2_zip,
         "Foo",
         "owner/foo",
@@ -342,7 +341,7 @@ fn zip_strips_single_top_level_dir_but_keeps_multi_root_and_app_bundle() {
         &[("bin/foo.exe", b"foo"), ("lib/a.dll", b"dll")],
     );
     let multi_dir = dir.path().join("multi-out");
-    install_portable_zip_into_with_policy(
+    install_portable_zip_fixture(
         &multi_zip,
         "Foo",
         "owner/foo",

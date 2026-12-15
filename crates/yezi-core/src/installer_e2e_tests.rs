@@ -27,6 +27,17 @@ struct SourcesHost<'a> {
 }
 
 impl InstallerHost for SourcesHost<'_> {
+    fn uninstaller_source(&self) -> crate::installer::UninstallerSource {
+        // This simulated installation reports its own uninstaller. Never scan
+        // the machine or fall back to an unrelated product.
+        |_, id, _, command| {
+            if id == "e2eowner/e2eexttool" {
+                command.map(str::to_owned)
+            } else {
+                None
+            }
+        }
+    }
     fn history_db(&self) -> Option<Arc<std::sync::Mutex<Database>>> {
         self.state.history_db()
     }
@@ -104,8 +115,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn synthetic_pe(subsystem: u16, extra: &[u8]) -> Vec<u8> {
     let e_lfanew = 0x80usize;
     let opt_offset = e_lfanew + 24;
-    let header_end = opt_offset + 240 + 40;
-    let mut buf = vec![0u8; header_end.max(256) + extra.len()];
+    let header_end = 0x200usize;
+    let raw_size = extra.len().max(1).next_multiple_of(0x200);
+    let mut buf = vec![0u8; header_end + raw_size];
     buf[0..2].copy_from_slice(b"MZ");
     buf[0x3c..0x40].copy_from_slice(&(e_lfanew as u32).to_le_bytes());
     buf[e_lfanew..e_lfanew + 4].copy_from_slice(b"PE\0\0");
@@ -114,12 +126,16 @@ fn synthetic_pe(subsystem: u16, extra: &[u8]) -> Vec<u8> {
     buf[e_lfanew + 20..e_lfanew + 22].copy_from_slice(&240u16.to_le_bytes());
     buf[e_lfanew + 22..e_lfanew + 24].copy_from_slice(&0x22u16.to_le_bytes());
     buf[opt_offset + 16..opt_offset + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+    buf[opt_offset + 24..opt_offset + 32].copy_from_slice(&0x140000000u64.to_le_bytes());
+    for (offset, value) in [(32, 0x1000u32), (36, 0x200), (56, 0x2000), (60, 0x200)] {
+        buf[opt_offset + offset..opt_offset + offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
     let section = opt_offset + 240;
     buf[section..section + 5].copy_from_slice(b".text");
     for (offset, value) in [
         (8, extra.len() as u32),
         (12, 0x1000),
-        (16, extra.len() as u32),
+        (16, raw_size as u32),
         (20, header_end as u32),
         (36, 0x60000020),
     ] {
@@ -128,7 +144,7 @@ fn synthetic_pe(subsystem: u16, extra: &[u8]) -> Vec<u8> {
     buf[opt_offset..opt_offset + 2].copy_from_slice(&0x20Bu16.to_le_bytes());
     buf[opt_offset + 68..opt_offset + 70].copy_from_slice(&subsystem.to_le_bytes());
     if !extra.is_empty() {
-        let start = header_end.max(256);
+        let start = header_end;
         buf[start..start + extra.len()].copy_from_slice(extra);
     }
     buf
@@ -763,8 +779,57 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         b"user-db-payload"
     );
     let history = crate::installer::leftovers::history(&state).unwrap();
-    let backup = Path::new(history[0].backup.as_ref().unwrap());
-    assert_eq!(std::fs::read(backup.join("app.exe")).unwrap(), v2_exe);
+    let backup = |status| {
+        Path::new(
+            history
+                .iter()
+                .find(|row| row.status == status)
+                .unwrap()
+                .backup
+                .as_ref()
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        std::fs::read(backup("removed").join("app.exe")).unwrap(),
+        v2_exe
+    );
+    assert_eq!(
+        std::fs::read(backup("available").join("app.exe")).unwrap(),
+        v1_exe
+    );
+    // Explicit fresh parent is the only safe reinstall when the old directory survives.
+    let alternate = tmp.path().join("alternate");
+    let reinstalled = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv_v2.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: app_id.into(),
+            asset_name: None,
+            custom_install_dir: Some(alternate.to_string_lossy().into_owned()),
+            single_file_name: None,
+            allow_unverified: false,
+            mode: InstallMode::Install,
+        },
+        win_host(),
+    )
+    .await
+    .unwrap();
+    let fresh = state.db().unwrap().installation(app_id).unwrap();
+    assert!(history
+        .iter()
+        .all(|r| r.installation_id.as_ref() != Some(&fresh.installation_id)));
+    assert!(Path::new(&reinstalled.install_path).starts_with(&alternate));
+    assert_eq!(std::fs::read(reinstalled.install_path).unwrap(), v2_exe);
+    assert_eq!(
+        std::fs::read(app_dir.join("config.json")).unwrap(),
+        br#"{"port":8080}"#
+    );
+    assert!(!app_dir.join("app.exe").exists());
 }
 
 #[tokio::test]

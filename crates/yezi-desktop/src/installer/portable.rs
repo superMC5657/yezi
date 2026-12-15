@@ -1,6 +1,6 @@
 use super::platform::InstallOutcome;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -121,15 +121,11 @@ where
     Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
 }
 
-/// 同卷目录/文件重命名（Windows 下短暂文件索引占用时有界重试）。
-pub(crate) fn rename_dir_with_retry(from: &Path, to: &Path) -> io::Result<()> {
-    rename_with_retry_using(from, to, |f, t| std::fs::rename(f, t))
-}
-
 /// 原子替换目录：
 /// - 首次安装直接 `rename(source -> dest)`；
 /// - 覆盖升级先 `rename(dest -> .bak)`，再 `rename(source -> dest)`，任一步失败立即恢复 `.bak`，
 ///   确保升级中断绝不破坏既有可用版本。
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn atomic_swap_dir_with<F>(
     source_dir: &Path,
     dest_dir: &Path,
@@ -177,10 +173,6 @@ where
 
     let _ = std::fs::remove_dir_all(&backup_dir);
     Ok(())
-}
-
-pub(crate) fn atomic_swap_dir(source_dir: &Path, dest_dir: &Path) -> Result<(), String> {
-    atomic_swap_dir_with(source_dir, dest_dir, rename_dir_with_retry)
 }
 
 /// 若暂存目录仅含唯一顶层真实目录（非软链、非 macOS `.app` 包、且无并列顶层文件/目录），
@@ -402,127 +394,268 @@ fn abort_message(reason: &str) -> String {
     format!("解压中止：{}，已回滚本次解压内容", reason)
 }
 
-fn normalize_manifest_rel(rel: &Path) -> String {
-    rel.components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn manifest_key(rel_slash: &str) -> String {
-    if cfg!(target_os = "windows") {
-        rel_slash.to_ascii_lowercase()
-    } else {
-        rel_slash.to_string()
-    }
-}
-
-fn collect_relative_files_inner(
-    root: &Path,
-    cur: &Path,
-    out: &mut Vec<(String, PathBuf)>,
-) -> Result<(), String> {
-    let entries =
-        std::fs::read_dir(cur).map_err(|e| format!("读取目录失败 ({}): {}", cur.display(), e))?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let fname = entry.file_name().to_string_lossy().into_owned();
-        if fname == YEZI_MANIFEST_FILE || fname.starts_with(".yezi-") {
-            continue;
+fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, bool>, String> {
+    use std::fs;
+    fn visit(
+        root: &Path,
+        rel: &Path,
+        entries: &mut BTreeMap<PathBuf, bool>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 128 {
+            return Err("便携目录层级过深".into());
         }
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            collect_relative_files_inner(root, &p, out)?;
-        } else if meta.is_file() {
-            if let Ok(rel) = p.strip_prefix(root) {
-                let slash = normalize_manifest_rel(rel);
-                if !slash.is_empty() {
-                    out.push((slash, rel.to_path_buf()));
+        let current = root.join(rel);
+        let err = |e: io::Error| format!("无法完整检查目录 {}: {e}", current.display());
+        for entry in fs::read_dir(&current).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            let path = rel.join(entry.file_name());
+            let meta = fs::symlink_metadata(entry.path()).map_err(err)?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err(format!("发现重解析点，未替换：{}", path.display()));
                 }
+            }
+            if !meta.is_dir() && !meta.is_file() {
+                return Err(format!("发现不支持的目录内容，未替换：{}", path.display()));
+            }
+            if entries.len() >= DEFAULT_EXTRACT_LIMITS.max_entries {
+                return Err("便携目录条目过多，未替换".into());
+            }
+            entries.insert(path.clone(), meta.is_dir());
+            if meta.is_dir() {
+                visit(root, &path, entries, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+    let meta = std::fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("目录是重解析点，未替换".into());
+        }
+    }
+    if !meta.is_dir() {
+        return Err("不是独立目录，未替换".into());
+    }
+    let mut entries = BTreeMap::new();
+    visit(root, Path::new(""), &mut entries, 0)?;
+    Ok(entries)
+}
+
+fn collect_relative_files(root: &Path) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    for (path, is_dir) in inventory(root)? {
+        let mut parts = Vec::new();
+        for part in path.components() {
+            let Component::Normal(part) = part else {
+                return Err("归档路径无效".into());
+            };
+            let part = part
+                .to_str()
+                .filter(|p| {
+                    super::single_file::safe_component(p)
+                        && !p.to_ascii_lowercase().starts_with(".yezi-")
+                })
+                .ok_or("归档含不支持或保留的文件名")?;
+            parts.push(part);
+        }
+        if !is_dir {
+            files.push(parts.join("/"));
+        }
+    }
+    Ok(files)
+}
+
+type Snapshot = BTreeMap<PathBuf, Option<String>>;
+
+fn checked_snapshot(root: &Path, authorized: &super::protected::Files) -> Result<Snapshot, String> {
+    let mut snapshot = Snapshot::new();
+    for (rel, is_dir) in inventory(root)? {
+        let proof = if is_dir {
+            None
+        } else {
+            Some(super::single_file::proof(&root.join(&rel))?)
+        };
+        if let Some(expected) = authorized.entries.get(&rel) {
+            if proof.as_ref() != Some(expected) {
+                return Err(format!("原安装文件已变化：{}", rel.display()));
+            }
+        }
+        snapshot.insert(rel, proof);
+    }
+    if !authorized.entries.keys().all(|p| snapshot.contains_key(p)) {
+        return Err("原安装文件缺失，未替换".into());
+    }
+    Ok(snapshot)
+}
+
+fn copy_unowned(
+    root: &Path,
+    promote: &Path,
+    authorized: &super::protected::Files,
+    snapshot: &Snapshot,
+) -> Result<(), String> {
+    for (rel, file) in snapshot {
+        if authorized.entries.contains_key(rel) {
+            continue;
+        }
+        let dest = promote.join(rel);
+        let conflict = |e: io::Error| format!("无法保留用户内容 {}，未替换：{e}", rel.display());
+        if let Some(expected) = file {
+            let src = root.join(rel);
+            // Exclusive creation also catches aliased/case-insensitive collisions.
+            let mut out = File::options()
+                .write(true)
+                .create_new(true)
+                .open(&dest)
+                .map_err(conflict)?;
+            let input = open_ordinary_file(&src).map_err(conflict)?;
+            let meta = input.metadata().map_err(conflict)?;
+            // Apply the same file-size bound as the identity record; a concurrent
+            // write cannot turn this copy into an unbounded stream.
+            const MAX_USER_FILE_BYTES: u64 = 256 * 1024 * 1024;
+            let n =
+                io::copy(&mut input.take(MAX_USER_FILE_BYTES + 1), &mut out).map_err(conflict)?;
+            if n != meta.len() || n > MAX_USER_FILE_BYTES {
+                return Err(format!("用户文件大小已变化，未替换：{}", rel.display()));
+            }
+            out.set_permissions(meta.permissions()).map_err(conflict)?;
+            out.sync_all().map_err(conflict)?;
+            drop(out);
+            let content = |proof: &str| -> Result<String, String> {
+                serde_json::from_str::<(serde_json::Value, String)>(proof)
+                    .map(|(_, digest)| digest)
+                    .map_err(|e| e.to_string())
+            };
+            if content(&super::single_file::proof(&dest)?)? != content(expected)? {
+                return Err(format!("用户文件内容已变化，未替换：{}", rel.display()));
+            }
+        } else {
+            match std::fs::create_dir(&dest) {
+                Ok(()) => (),
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        && dest.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                Err(e) => return Err(conflict(e)),
             }
         }
     }
     Ok(())
 }
 
-pub(crate) fn collect_relative_files(root: &Path) -> Result<Vec<String>, String> {
-    let mut pairs = Vec::new();
-    collect_relative_files_inner(root, root, &mut pairs)?;
-    let mut names: Vec<String> = pairs.into_iter().map(|(s, _)| s).collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
+fn open_ordinary_file(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(io::Error::other("文件是重解析点"));
+        }
+    }
+    if !meta.is_file() {
+        return Err(io::Error::other("不是普通文件"));
+    }
+    Ok(file)
 }
 
-fn is_legacy_user_data_entry(rel_slash: &str) -> bool {
-    let lower = rel_slash.to_ascii_lowercase();
-    let first_seg = lower.split('/').next().unwrap_or("");
-    if matches!(
-        first_seg,
-        "config" | "data" | "profiles" | "userdata" | "plugins"
-    ) {
-        return true;
+fn move_directory_without_replacement(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?;
     }
-    let fname = lower.rsplit('/').next().unwrap_or("");
-    if fname.starts_with("license") || fname.starts_with("readme") {
-        return false;
-    }
-    const USER_EXTS: &[&str] = &[
-        ".json", ".yaml", ".yml", ".toml", ".ini", ".conf", ".db", ".sqlite", ".sqlite3", ".env",
-        ".txt",
-    ];
-    USER_EXTS.iter().any(|ext| fname.ends_with(ext))
-}
-
-fn preserve_user_data_before_swap(existing_dir: &Path, promote_dir: &Path) -> Result<(), String> {
-    let manifest_path = existing_dir.join(YEZI_MANIFEST_FILE);
-    let tracked: Option<HashSet<String>> = if manifest_path.is_file() {
-        std::fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<PortableManifest>(&raw).ok())
-            .map(|m| m.files.into_iter().map(|f| manifest_key(&f)).collect())
-    } else {
-        None
-    };
-
-    let mut existing_files = Vec::new();
-    collect_relative_files_inner(existing_dir, existing_dir, &mut existing_files)?;
-
-    for (slash, rel_path) in existing_files {
-        let should_keep = match &tracked {
-            Some(set) => !set.contains(&manifest_key(&slash)),
-            None => is_legacy_user_data_entry(&slash),
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |path: &Path| {
+            path.as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>()
         };
-        if !should_keep {
-            continue;
+        let from = wide(from);
+        let to = wide(to);
+        // SAFETY: both paths are NUL-terminated; no replace and no copy flags.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        let dest = promote_dir.join(&rel_path);
-        if dest.exists() {
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("迁移用户数据父目录失败 ({}): {}", parent.display(), e))?;
-        }
-        let src = existing_dir.join(&rel_path);
-        std::fs::copy(&src, &dest).map_err(|e| {
-            format!(
-                "迁移用户数据文件失败 ({} -> {}): {}",
-                src.display(),
-                dest.display(),
-                e
-            )
-        })?;
     }
     Ok(())
+}
+
+fn publish_directory(
+    promote: &Path,
+    target: &Path,
+    destination: DirectoryDestination,
+) -> Result<Option<PathBuf>, String> {
+    let rename = |src: &Path, dst: &Path| {
+        rename_with_retry_using(src, dst, move_directory_without_replacement)
+    };
+    let DirectoryDestination::Upgrade(authorized) = destination else {
+        rename(promote, target)
+            .map_err(|e| format!("无法提交全新便携目录，未替换现有位置：{e}"))?;
+        return Ok(None);
+    };
+    if authorized.root != target {
+        return Err("原安装目录不符，未替换".into());
+    }
+    let snapshot = checked_snapshot(target, &authorized)?;
+    copy_unowned(target, promote, &authorized, &snapshot)?;
+    // Recheck before the first live write, then after parking the original.
+    if checked_snapshot(target, &authorized)? != snapshot {
+        return Err("原目录内容已变化，未替换".into());
+    }
+    let root = tempfile::Builder::new()
+        .prefix(".yezi-portable-recovery-")
+        .tempdir_in(target.parent().ok_or("没有便携父目录")?)
+        .map_err(|e| format!("创建便携恢复目录失败：{e}"))?;
+    let backup = root.path().join("previous");
+    rename(target, &backup).map_err(|e| format!("无法保全原目录，未替换：{e}"))?;
+    // Never recursively delete the old tree. It can still receive writes
+    // through handles opened before the rename, including after DB commit.
+    let _ = root.keep();
+    let result = (|| {
+        if checked_snapshot(&backup, &authorized)? != snapshot {
+            return Err("原目录内容已变化，未替换".to_owned());
+        }
+        rename(promote, target).map_err(|e| format!("无法提交便携升级：{e}"))
+    })();
+    if let Err(e) = result {
+        return match rename(&backup, target) {
+            Ok(()) => {
+                if let Some(parent) = backup.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+                Err(e)
+            }
+            Err(rollback) => Err(format!(
+                "{e}；恢复失败：{rollback}；原目录保留在 {}",
+                backup.display()
+            )),
+        };
+    }
+    Ok(Some(backup))
 }
 
 fn write_portable_manifest(promote_dir: &Path, fresh_files: Vec<String>) -> Result<(), String> {
@@ -543,7 +676,8 @@ pub fn install_portable_zip(
     app_id: &str,
     custom_portable_dir: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    install_portable_zip_with_name(installer_path, app_id, None, custom_portable_dir)
+    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    install_portable_zip_into(installer_path, app_id, &app_dir, DEFAULT_EXTRACT_LIMITS)
 }
 
 /// 便携 ZIP 解压安装体（带展示名，供桌面快捷方式统一命名）。
@@ -569,19 +703,81 @@ pub fn install_portable_zip_with_name(
     )
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct StagingPolicy {
-    pub os: yezi_assets::DetectedOs,
-    pub shortcuts: ShortcutPolicy,
+#[derive(Clone)]
+pub(super) enum DirectoryDestination {
+    Fresh,
+    Upgrade(super::protected::Files),
 }
 
-impl From<ShortcutPolicy> for StagingPolicy {
-    fn from(shortcuts: ShortcutPolicy) -> Self {
-        Self {
-            os: yezi_assets::TargetHost::current().os,
-            shortcuts,
-        }
+#[derive(Clone)]
+pub(super) struct StagingPolicy {
+    pub host: yezi_assets::TargetHost,
+    pub shortcuts: ShortcutPolicy,
+    pub destination: DirectoryDestination,
+    pub validate: fn(&Path, yezi_assets::TargetHost) -> Result<(), String>,
+}
+
+#[derive(Debug)]
+pub(super) struct PortableEntry {
+    pub main: PathBuf,
+    pub backup: Option<PathBuf>,
+}
+
+pub(super) fn validate_staged_program(
+    path: &Path,
+    host: yezi_assets::TargetHost,
+) -> Result<(), String> {
+    super::single_file::validate_bundled_binary(path, host)
+}
+
+fn standalone_policy(shortcuts: ShortcutPolicy) -> StagingPolicy {
+    StagingPolicy {
+        host: yezi_assets::TargetHost::current(),
+        shortcuts,
+        // Production upgrades need the installation's DB-bound file receipt.
+        destination: DirectoryDestination::Fresh,
+        validate: validate_staged_program,
     }
+}
+
+#[cfg(test)]
+fn fixture_validate(_: &Path, _: yezi_assets::TargetHost) -> Result<(), String> {
+    // Archive plumbing fixtures intentionally contain short, inert bytes.
+    Ok(())
+}
+
+#[cfg(test)]
+fn fixture_policy(app_dir: &Path, shortcuts: ShortcutPolicy) -> StagingPolicy {
+    StagingPolicy {
+        destination: fixture_destination(app_dir).unwrap_or(DirectoryDestination::Fresh),
+        validate: fixture_validate,
+        ..standalone_policy(shortcuts)
+    }
+}
+
+#[cfg(test)]
+fn fixture_destination(target: &Path) -> Result<DirectoryDestination, String> {
+    use std::fs;
+    match target.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DirectoryDestination::Fresh),
+        Err(e) => return Err(e.to_string()),
+        Ok(_) => (),
+    }
+    let file = target.join(YEZI_MANIFEST_FILE);
+    let manifest: PortableManifest =
+        serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let mut files = super::protected::Files {
+        root: target.to_owned(),
+        entries: BTreeMap::new(),
+    };
+    for rel in std::iter::once(YEZI_MANIFEST_FILE.to_string()).chain(manifest.files) {
+        let rel = PathBuf::from(rel);
+        files
+            .entries
+            .insert(rel.clone(), super::single_file::proof(&target.join(rel))?);
+    }
+    Ok(DirectoryDestination::Upgrade(files))
 }
 
 /// 仅单文件复制可直接指定入口。归档必须通过新清单和暂存目录独立确认主程序。
@@ -591,33 +787,36 @@ fn commit_portable_staging<F>(
     app_id: &str,
     policy: StagingPolicy,
     populate: F,
-) -> Result<PathBuf, String>
+) -> Result<PortableEntry, String>
 where
     F: FnOnce(&Path) -> Result<(PathBuf, Option<PathBuf>), String>,
 {
-    if let Some(parent) = app_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
-    }
-    let staging_path = sibling_temp_dir(app_dir, "stage")?;
-    // Never validate or clean up a staging tree left by another process.
-    std::fs::create_dir(&staging_path)
-        .map_err(|err| format!("创建便携暂存目录失败 ({}): {err}", staging_path.display()))?;
+    let parent = app_dir.parent().ok_or("便携目录需要父目录")?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
+    super::single_file::checked_dir(parent)?;
+    let staging_path = tempfile::Builder::new()
+        .prefix(".yezi-portable-stage-")
+        .tempdir_in(parent)
+        .map_err(|e| format!("创建便携暂存目录失败：{e}"))?
+        .keep();
     let mut staging_guard = StagingDirGuard::new(staging_path);
     let staging_dir = staging_guard.path().to_path_buf();
 
     let (promote_dir, copied_binary) = populate(&staging_dir)?;
     let fresh_files = collect_relative_files(&promote_dir)?;
-    write_portable_manifest(&promote_dir, fresh_files)?;
+    write_portable_manifest(&promote_dir, fresh_files.clone())?;
 
     // Do not consult PATH, other installations or files carried over from
     // the old tree. A bad archive must fail while the old tree is still live.
     let staged_entry = match copied_binary {
-        Some(file) if super::managed::executable_entry(&file, policy.os) => file,
+        Some(file) if super::managed::executable_entry(&file, policy.host.os) => file,
         Some(_) => return Err("便携程序入口不适用于目标平台".to_string()),
-        None => super::managed::program_entry_for(&promote_dir, shortcut_label, app_id, policy.os)
-            .map_err(|err| format!("无法检查便携包主程序：{err}"))?
-            .ok_or("便携包中未找到可确认的主程序，未安装或替换现有应用")?,
+        None => {
+            super::managed::program_entry_for(&promote_dir, shortcut_label, app_id, policy.host.os)
+                .map_err(|err| format!("无法检查便携包主程序：{err}"))?
+                .ok_or("便携包中未找到可确认的主程序，未安装或替换现有应用")?
+        }
     };
     if staged_entry
         .metadata()
@@ -627,15 +826,21 @@ where
     {
         return Err("便携包主程序为空，未安装或替换现有应用".to_string());
     }
+    (policy.validate)(&staged_entry, policy.host)?;
     let relative = staged_entry
         .strip_prefix(&promote_dir)
         .map_err(|_| "便携程序入口不在暂存目录内")?;
     let main_exe = app_dir.join(relative);
 
-    if app_dir.exists() {
-        preserve_user_data_before_swap(app_dir, &promote_dir)?;
+    // Refuse new members that could not produce a file receipt after publication.
+    for entry in fresh_files
+        .iter()
+        .map(String::as_str)
+        .chain([YEZI_MANIFEST_FILE])
+    {
+        super::single_file::proof(&promote_dir.join(entry))?;
     }
-    atomic_swap_dir(&promote_dir, app_dir)?;
+    let backup = publish_directory(&promote_dir, app_dir, policy.destination)?;
     if promote_dir == staging_dir {
         staging_guard.disarm();
     }
@@ -643,7 +848,10 @@ where
     // Only the engine can bind a new shortcut to a committed installation.
     let _ = policy.shortcuts;
 
-    Ok(main_exe)
+    Ok(PortableEntry {
+        main: main_exe,
+        backup,
+    })
 }
 
 pub(super) fn install_portable_archive_entry(
@@ -654,7 +862,7 @@ pub(super) fn install_portable_archive_entry(
     app_dir: &Path,
     limits: ExtractLimits,
     policy: StagingPolicy,
-) -> Result<PathBuf, String> {
+) -> Result<PortableEntry, String> {
     commit_portable_staging(app_dir, shortcut_label, app_id, policy, |stage| {
         let dir = unpack_archive_with_limits(archive, kind, stage, limits)?;
         Ok((dir, None))
@@ -668,7 +876,7 @@ pub(crate) fn install_portable_zip_into(
     app_dir: &Path,
     limits: ExtractLimits,
 ) -> Result<InstallOutcome, String> {
-    install_portable_zip_into_with_policy(
+    install_portable_zip_fixture(
         installer_path,
         shortcut_label,
         shortcut_label,
@@ -693,7 +901,30 @@ pub fn install_portable_zip_into_with_policy(
         app_id,
         app_dir,
         limits,
-        shortcut_policy.into(),
+        standalone_policy(shortcut_policy),
+    )?;
+    Ok(InstallOutcome::Installed(format!(
+        "已解压至便携目录: {app_dir:?}"
+    )))
+}
+
+#[cfg(test)]
+pub(crate) fn install_portable_zip_fixture(
+    installer_path: &Path,
+    shortcut_label: &str,
+    app_id: &str,
+    app_dir: &Path,
+    limits: ExtractLimits,
+    shortcut_policy: ShortcutPolicy,
+) -> Result<InstallOutcome, String> {
+    install_portable_archive_entry(
+        installer_path,
+        &super::AssetKind::PortableZip,
+        shortcut_label,
+        app_id,
+        app_dir,
+        limits,
+        fixture_policy(app_dir, shortcut_policy),
     )?;
     Ok(InstallOutcome::Installed(format!(
         "已解压至便携目录: {app_dir:?}"
@@ -941,7 +1172,8 @@ pub fn install_portable_tarball(
     app_id: &str,
     custom_portable_dir: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    install_portable_tarball_with_name(installer_path, app_id, None, custom_portable_dir)
+    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    install_portable_tarball_into(installer_path, app_id, &app_dir, DEFAULT_EXTRACT_LIMITS)
 }
 
 pub fn install_portable_tarball_with_name(
@@ -973,7 +1205,7 @@ pub(crate) fn install_portable_tarball_into(
     app_dir: &Path,
     limits: ExtractLimits,
 ) -> Result<InstallOutcome, String> {
-    install_portable_tarball_into_with_policy(
+    install_portable_tarball_fixture(
         installer_path,
         shortcut_label,
         shortcut_label,
@@ -1056,7 +1288,30 @@ pub fn install_portable_tarball_into_with_policy(
         app_id,
         app_dir,
         limits,
-        shortcut_policy.into(),
+        standalone_policy(shortcut_policy),
+    )?;
+    Ok(InstallOutcome::Installed(format!(
+        "已解压至便携目录: {app_dir:?}"
+    )))
+}
+
+#[cfg(test)]
+pub(crate) fn install_portable_tarball_fixture(
+    installer_path: &Path,
+    shortcut_label: &str,
+    app_id: &str,
+    app_dir: &Path,
+    limits: ExtractLimits,
+    shortcut_policy: ShortcutPolicy,
+) -> Result<InstallOutcome, String> {
+    install_portable_archive_entry(
+        installer_path,
+        &super::AssetKind::PortableTarball,
+        shortcut_label,
+        app_id,
+        app_dir,
+        limits,
+        fixture_policy(app_dir, shortcut_policy),
     )?;
     Ok(InstallOutcome::Installed(format!(
         "已解压至便携目录: {app_dir:?}"
@@ -1087,13 +1342,16 @@ pub(crate) fn install_portable_binary_into(
     shortcut_label: &str,
     app_dir: &Path,
 ) -> Result<InstallOutcome, String> {
-    install_portable_binary_into_with_policy(
+    install_portable_binary_entry(
         installer_path,
         shortcut_label,
         shortcut_label,
         app_dir,
-        ShortcutPolicy::Never,
-    )
+        fixture_policy(app_dir, ShortcutPolicy::Never),
+    )?;
+    Ok(InstallOutcome::Installed(format!(
+        "已安装单文件便携程序至: {app_dir:?}"
+    )))
 }
 
 pub fn install_portable_binary_into_with_policy(
@@ -1108,7 +1366,7 @@ pub fn install_portable_binary_into_with_policy(
         shortcut_label,
         app_id,
         app_dir,
-        shortcut_policy.into(),
+        standalone_policy(shortcut_policy),
     )?;
     Ok(InstallOutcome::Installed(format!(
         "已安装单文件便携程序至: {app_dir:?}"
@@ -1121,7 +1379,7 @@ pub(super) fn install_portable_binary_entry(
     app_id: &str,
     app_dir: &Path,
     shortcut_policy: StagingPolicy,
-) -> Result<PathBuf, String> {
+) -> Result<PortableEntry, String> {
     if !installer_path.is_file() {
         return Err(format!(
             "便携二进制文件不存在: {}",
@@ -1163,3 +1421,141 @@ pub(super) fn install_portable_binary_entry(
 #[cfg(test)]
 #[path = "executor_portable_tests.rs"]
 mod extract_guard_tests;
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+    use std::fs;
+
+    fn stage(stage: &Path, config: bool) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let entry = stage.join("fixture.exe");
+        fs::write(&entry, b"new program").unwrap();
+        if config {
+            fs::write(stage.join("config.yaml"), b"packaged default").unwrap();
+        }
+        Ok((stage.to_owned(), Some(entry)))
+    }
+
+    fn policy() -> StagingPolicy {
+        StagingPolicy {
+            host: yezi_assets::TargetHost::new(
+                yezi_assets::DetectedOs::Windows,
+                yezi_assets::DetectedArch::X86_64,
+            ),
+            shortcuts: ShortcutPolicy::Never,
+            destination: DirectoryDestination::Fresh,
+            validate: fixture_validate,
+        }
+    }
+
+    #[test]
+    fn late_fresh_target_is_not_promoted_to_an_upgrade() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = workspace.path().join("fixture");
+        let result = commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
+            fs::create_dir(&app).unwrap();
+            fs::write(app.join("user.bin"), b"independent data").unwrap();
+            stage(dir, false)
+        });
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(fs::read(app.join("user.bin")).unwrap(), b"independent data");
+        assert!(!app.join("fixture.exe").exists());
+        assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn new_payload_may_not_replace_unowned_config() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = workspace.path().join("fixture");
+        commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
+            stage(dir, false)
+        })
+        .unwrap();
+        fs::write(app.join("config.yaml"), b"user data").unwrap();
+        let upgrade = StagingPolicy {
+            destination: fixture_destination(&app).unwrap(),
+            ..policy()
+        };
+        let result = commit_portable_staging(&app, "fixture", "test/fixture", upgrade, |dir| {
+            stage(dir, true)
+        });
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(fs::read(app.join("config.yaml")).unwrap(), b"user data");
+        assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn upgrade_carries_nonconflicting_content_and_keeps_original_backup() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = workspace.path().join("fixture");
+        commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
+            stage(dir, false)
+        })
+        .unwrap();
+        fs::write(app.join("user.bin"), b"user").unwrap();
+        fs::create_dir(app.join("empty")).unwrap();
+        let upgrade = StagingPolicy {
+            destination: fixture_destination(&app).unwrap(),
+            ..policy()
+        };
+        let entry = commit_portable_staging(&app, "fixture", "test/fixture", upgrade, |dir| {
+            stage(dir, true)
+        })
+        .unwrap();
+        assert_eq!(entry.main, app.join("fixture.exe"));
+        assert_eq!(fs::read(app.join("user.bin")).unwrap(), b"user");
+        assert!(app.join("empty").is_dir());
+        let backup = entry.backup.unwrap();
+        assert_eq!(fs::read(backup.join("user.bin")).unwrap(), b"user");
+        assert!(!backup.join("config.yaml").exists());
+    }
+
+    #[test]
+    fn no_clobber_primitive_cannot_replace_even_an_empty_destination() {
+        let workspace = tempfile::tempdir().unwrap();
+        let src = workspace.path().join("stage");
+        let occupied = workspace.path().join("target");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&occupied).unwrap();
+        fs::write(src.join("new.bin"), b"new").unwrap();
+        assert!(move_directory_without_replacement(&src, &occupied).is_err());
+        assert!(src.join("new.bin").exists());
+        assert_eq!(fs::read_dir(&occupied).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn two_matching_programs_are_not_claimed_as_one_entry() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = workspace.path().join("fixture");
+        let result = commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
+            stage(dir, false)?;
+            fs::create_dir(dir.join("bin")).unwrap();
+            fs::write(dir.join("bin/fixture.exe"), b"another program").unwrap();
+            Ok((dir.to_owned(), None))
+        });
+        assert!(result.is_err(), "{result:?}");
+        assert!(!app.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_symbolic_link_blocks_upgrade_without_dropping_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = workspace.path().join("fixture");
+        commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
+            stage(dir, false)
+        })
+        .unwrap();
+        let link = app.join("unknown.link");
+        std::os::unix::fs::symlink("absent", &link).unwrap();
+        let upgrade = StagingPolicy {
+            destination: fixture_destination(&app).unwrap(),
+            ..policy()
+        };
+        let result = commit_portable_staging(&app, "fixture", "test/fixture", upgrade, |dir| {
+            stage(dir, false)
+        });
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("absent"));
+    }
+}

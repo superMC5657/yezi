@@ -140,12 +140,17 @@ fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
         &app,
         DEFAULT_EXTRACT_LIMITS,
         StagingPolicy {
-            os: yezi_assets::DetectedOs::Windows,
+            host: yezi_assets::TargetHost::new(
+                yezi_assets::DetectedOs::Windows,
+                yezi_assets::DetectedArch::X86_64,
+            ),
+            validate: fixture_validate,
             shortcuts: ShortcutPolicy::Never,
+            destination: DirectoryDestination::Fresh,
         },
     )
     .unwrap();
-    assert_eq!(entry, app.join(main));
+    assert_eq!(entry.main, app.join(main));
     assert_eq!(
         single_manifest_exe(&app, name, id).unwrap().as_deref(),
         Some(main)
@@ -158,7 +163,7 @@ fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
         "BCUninstaller-setup.exe",
     ] {
         write_zip(&archive, &[(auxiliary, b"not the app")]);
-        assert!(install_portable_zip_into_with_policy(
+        assert!(install_portable_zip_fixture(
             &archive,
             name,
             id,
@@ -167,7 +172,7 @@ fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
             ShortcutPolicy::Never
         )
         .is_err());
-        assert_eq!(std::fs::read(&entry).unwrap(), b"app");
+        assert_eq!(std::fs::read(&entry.main).unwrap(), b"app");
     }
 }
 
@@ -177,8 +182,13 @@ fn windows_staged_marker_never_replaces_the_existing_program() {
     let app = dir.path().join("portable");
     let archive = dir.path().join("update.zip");
     let policy = StagingPolicy {
-        os: yezi_assets::DetectedOs::Windows,
+        host: yezi_assets::TargetHost::new(
+            yezi_assets::DetectedOs::Windows,
+            yezi_assets::DetectedArch::X86_64,
+        ),
+        validate: fixture_validate,
         shortcuts: ShortcutPolicy::Never,
+        destination: DirectoryDestination::Fresh,
     };
     let install = || {
         install_portable_archive_entry(
@@ -188,11 +198,14 @@ fn windows_staged_marker_never_replaces_the_existing_program() {
             "owner/tool",
             &app,
             DEFAULT_EXTRACT_LIMITS,
-            policy,
+            StagingPolicy {
+                destination: fixture_destination(&app).unwrap(),
+                ..policy.clone()
+            },
         )
     };
     write_zip(&archive, &[("tool.exe", b"v1")]);
-    assert_eq!(install().unwrap(), app.join("tool.exe"));
+    assert_eq!(install().unwrap().main, app.join("tool.exe"));
     let manifest = std::fs::read(app.join(YEZI_MANIFEST_FILE)).unwrap();
     std::fs::write(app.join("preferences.json"), b"user").unwrap();
     for marker in ["tool", "tool.txt", "helper.exe", "setup.exe", "update.exe"] {
@@ -807,7 +820,16 @@ fn portable_tar_mid_upgrade_failure_preserves_existing_v1_and_valid_upgrade_repl
         .flatten()
         .map(|e| e.file_name())
         .collect();
-    assert_eq!(siblings, vec![std::ffi::OsString::from("owner-repo")]);
+    assert_eq!(siblings.len(), 2);
+    assert!(siblings.iter().any(|s| s == "owner-repo"));
+    let recovery = siblings
+        .iter()
+        .find(|s| s.to_string_lossy().starts_with(".yezi-portable-recovery-"))
+        .unwrap();
+    assert_eq!(
+        std::fs::read(base.path().join(recovery).join("previous/old.txt")).unwrap(),
+        b"v1-only"
+    );
 }
 
 #[test]
@@ -929,5 +951,115 @@ fn install_portable_binary_into_copies_cleans_name_and_upgrades_atomically() {
     assert_eq!(
         std::fs::read(app_dir.join(installed)).unwrap(),
         b"binary-v2"
+    );
+}
+
+// Inert, structurally valid AMD64 PE32+ with an optional private import.
+fn media_tool_pe(private_import: bool) -> Vec<u8> {
+    let mut image = vec![0; 0x400];
+    image[..2].copy_from_slice(b"MZ");
+    image[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    image[0x80..0x84].copy_from_slice(b"PE\0\0");
+    for (offset, value) in [
+        (0x84, 0x8664u16),
+        (0x86, 1),
+        (0x94, 240),
+        (0x96, 0x22),
+        (0x98, 0x20b),
+        (0x98 + 68, 3),
+    ] {
+        image[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    image[0x98 + 24..0x98 + 32].copy_from_slice(&0x1_4000_0000u64.to_le_bytes());
+    let section = 0x98 + 240;
+    image[section..section + 5].copy_from_slice(b".text");
+    for (offset, value) in [
+        (0x98 + 16, 0x1000u32),
+        (0x98 + 32, 0x1000),
+        (0x98 + 36, 0x200),
+        (0x98 + 56, 0x2000),
+        (0x98 + 60, 0x200),
+        (0x98 + 108, 16),
+        (section + 8, 0x200),
+        (section + 12, 0x1000),
+        (section + 16, 0x200),
+        (section + 20, 0x200),
+        (section + 36, 0x60000020),
+    ] {
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    if private_import {
+        for (offset, value) in [
+            (0x98 + 120, 0x1080u32),
+            (0x98 + 124, 40),
+            (0x280, 0x10d0),
+            (0x28c, 0x10b0),
+            (0x290, 0x10d0),
+        ] {
+            image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        image[0x2b0..0x2bc].copy_from_slice(b"private.dll\0");
+    }
+    image
+}
+
+#[test]
+fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
+    use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("media");
+    let archive = dir.path().join("fixture.zip");
+    let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let plain = media_tool_pe(true);
+    let mut installer = plain.clone();
+    installer.extend_from_slice(b"NullsoftInst");
+    let mut incorrect_machine = plain.clone();
+    incorrect_machine[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+    let mut broken_layout = plain.clone();
+    broken_layout[0x98 + 36..0x98 + 40].fill(0);
+    let mut dll = plain.clone();
+    dll[0x96..0x98].copy_from_slice(&0x2022u16.to_le_bytes());
+
+    let install = || {
+        install_portable_archive_entry(
+            &archive,
+            &super::super::AssetKind::PortableZip,
+            "Media",
+            "fixture/media",
+            &target,
+            DEFAULT_EXTRACT_LIMITS,
+            StagingPolicy {
+                host: windows,
+                destination: DirectoryDestination::Fresh,
+                validate: validate_staged_program,
+                shortcuts: ShortcutPolicy::Never,
+            },
+        )
+    };
+    for invalid in [
+        b"MZ".as_slice(),
+        installer.as_slice(),
+        incorrect_machine.as_slice(),
+        broken_layout.as_slice(),
+        dll.as_slice(),
+    ] {
+        write_zip(
+            &archive,
+            &[("Media.exe", invalid), ("private.dll", b"inert")],
+        );
+        assert!(install().is_err());
+        assert!(!target.exists());
+    }
+    write_zip(
+        &archive,
+        &[("Media.exe", &plain), ("private.dll", b"inert")],
+    );
+    let entry = install().unwrap();
+    assert_eq!(std::fs::read(&entry.main).unwrap(), plain);
+    assert_eq!(std::fs::read(target.join("private.dll")).unwrap(), b"inert");
+    assert!(
+        super::super::single_file::validate_binary(&entry.main, windows)
+            .unwrap_err()
+            .contains("非系统")
     );
 }

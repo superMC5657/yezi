@@ -1,5 +1,6 @@
 #![cfg(any(target_os = "linux", test))]
 
+#[cfg(target_os = "linux")]
 use super::InstallOutcome;
 use std::path::Path;
 
@@ -214,29 +215,175 @@ pub fn appimage_launch_argv(path: &Path) -> Vec<String> {
     vec![path.to_string_lossy().to_string()]
 }
 
-/// Linux AppImage 托管安装与原地原子替换（绝不在安装/更新过程中阻塞运行 AppImage）。
-pub fn install_appimage_into(
-    downloaded_path: &Path,
-    target_file: &Path,
-    is_upgrade: bool,
-) -> Result<InstallOutcome, String> {
-    if !downloaded_path.is_file() {
-        return Err(format!(
-            "AppImage 文件不存在: {}",
-            downloaded_path.display()
-        ));
+/// Place a downloaded AppImage without touching any unbound target. Keep the
+/// previous object until the caller has durably recorded the result.
+#[cfg(target_os = "linux")]
+pub(in crate::installer) fn place_appimage(
+    src: &Path,
+    dst: &Path,
+    expected: Option<&str>,
+    sha256: &str,
+) -> Result<(String, Option<std::path::PathBuf>), String> {
+    use crate::installer::{protected::relocate, single_file};
+    use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs::{self, File},
+        io::{self, Read, Seek, Write},
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+        path::Component,
+    };
+
+    let failure = |e: io::Error| e.to_string();
+    if sha256.len() != 64
+        || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || !dst.is_absolute()
+        || dst
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("appimage"))
+        || !dst
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(single_file::safe_component)
+    {
+        return Err("AppImage 目标或校验值无效".into());
     }
-    if !is_upgrade {
-        if let Some(parent) = target_file.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建 AppImage 安装目录失败 ({}): {}", parent.display(), e))?;
+    let parent = dst.parent().ok_or("缺少 AppImage 目标目录")?;
+    let check_target = || match expected {
+        Some(proof) if single_file::proof(dst).as_deref() == Ok(proof) => Ok(()),
+        Some(_) => Err("原 AppImage 文件不匹配或已变化".to_owned()),
+        None if dst
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        None => Err("AppImage 目标已存在或无法核实，未替换".into()),
+    };
+    check_target()?;
+    let mut input = File::options()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(src)
+        .map_err(failure)?;
+    let meta = input.metadata().map_err(failure)?;
+    if !meta.is_file() {
+        return Err("AppImage 下载不是普通文件".into());
+    }
+    let mut header = [0u8; 64];
+    input.read_exact(&mut header).map_err(failure)?;
+    let kind = match header[5] {
+        1 => u16::from_le_bytes([header[16], header[17]]),
+        2 => u16::from_be_bytes([header[16], header[17]]),
+        _ => 0,
+    };
+    if &header[..4] != b"\x7fELF"
+        || !matches!(header[4], 1 | 2)
+        || header[6] != 1
+        || &header[8..10] != b"AI"
+        || !matches!(header[10], 1 | 2)
+        || !matches!(kind, 2 | 3)
+    {
+        return Err("下载文件缺少有效的 AppImage 可执行文件头".into());
+    }
+    input.rewind().map_err(failure)?;
+
+    // Check the path using Linux directory handles. Never create directories
+    // through links or under a target that cannot be proved safe.
+    let ancestor = parent
+        .ancestors()
+        .find(|p| p.symlink_metadata().is_ok())
+        .ok_or("没有可用目录")?;
+    if parent.parent().is_none()
+        || yezi_scanner::scan_dirs::is_protected_system_scan_dir(&parent.to_string_lossy())
+        || crate::installer::plan::detect_external_pm(parent, None).is_some()
+        || ["/usr", "/proc", "/dev", "/sys", "/run"]
+            .iter()
+            .any(|p| parent.starts_with(p))
+        || (ancestor != Path::new("/") && single_file::checked_dir(ancestor).is_err())
+    {
+        return Err("AppImage 目录不可信".into());
+    }
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+    let mut fd = openat(CWD, "/", flags, Mode::empty()).map_err(|e| e.to_string())?;
+    for component in parent.components() {
+        match component {
+            Component::RootDir => (),
+            Component::Normal(name) => {
+                fd = match openat(&fd, name, flags, Mode::empty()) {
+                    Ok(dir) => dir,
+                    Err(e) if e == rustix::io::Errno::NOENT && expected.is_none() => {
+                        mkdirat(&fd, name, Mode::from_raw_mode(0o700))
+                            .map_err(|e| e.to_string())?;
+                        openat(&fd, name, flags, Mode::empty()).map_err(|e| e.to_string())?
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+            }
+            _ => return Err("AppImage 目录包含不安全路径组件".into()),
         }
     }
-    let final_path = crate::installer::inplace::atomic_swap_file(downloaded_path, target_file)?;
-    Ok(InstallOutcome::Installed(format!(
-        "AppImage 已落盘至: {}",
-        final_path.display()
-    )))
+    single_file::checked_dir(parent)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".yezi-appimage-stage-")
+        .tempdir_in(parent)
+        .map_err(failure)?;
+    let staged = stage.path().join("image.AppImage");
+    let mut output = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)
+        .map_err(failure)?;
+    let mut hash = Sha256::new();
+    let mut data = [0; 65536];
+    let mut input = input.take(meta.len().saturating_add(1));
+    loop {
+        let n = input.read(&mut data).map_err(failure)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&data[..n]);
+        output.write_all(&data[..n]).map_err(failure)?;
+    }
+    if !hex::encode(hash.finalize()).eq_ignore_ascii_case(sha256) {
+        return Err("AppImage 下载内容与校验值不符，未替换".into());
+    }
+    output
+        .set_permissions(fs::Permissions::from_mode(0o700))
+        .map_err(failure)?;
+    output.sync_all().map_err(failure)?;
+    drop(output);
+
+    let proof = single_file::proof(&staged)?;
+    check_target()?;
+    let backup = if let Some(prior) = expected {
+        let root = tempfile::Builder::new()
+            .prefix(".yezi-appimage-recovery-")
+            .tempdir_in(parent)
+            .map_err(failure)?;
+        let backup = root.path().join("previous.AppImage");
+        // Keep recovery storage even if relocation reports an uncertain result
+        // after its filesystem write.
+        let _ = root.keep();
+        relocate(dst, &backup, prior)
+            .map_err(|e| format!("无法保全原 AppImage：{e}；恢复位置 {}", backup.display()))?;
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(err) = relocate(&staged, dst, &proof) {
+        if let (Some(backup), Some(prior)) = (&backup, expected) {
+            if let Err(restore) = relocate(backup, dst, prior) {
+                return Err(format!(
+                    "AppImage 提交失败：{err}；恢复失败：{restore}；原件保留在 {}",
+                    backup.display()
+                ));
+            }
+        }
+        return Err(format!("AppImage 提交失败：{err}"));
+    }
+    Ok((proof, backup))
 }
 
 #[cfg(target_os = "linux")]
@@ -303,37 +450,62 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    fn image(path: &Path, payload: u8) -> String {
+        use sha2::{Digest, Sha256};
+        let mut bytes = [0u8; 65];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        bytes[8..11].copy_from_slice(b"AI\x02");
+        bytes[16] = 3;
+        bytes[64] = payload;
+        std::fs::write(path, bytes).unwrap();
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
-    fn install_appimage_into_places_managed_and_updates_exact_path_without_spawning() {
+    fn fresh_appimage_may_not_replace_an_occupied_target() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("source.AppImage");
+        let dst = temp.path().join("destination.AppImage");
+        let sha = image(&src, 1);
+        std::fs::write(&dst, b"not our file").unwrap();
+        assert!(place_appimage(&src, &dst, None, &sha).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"not our file");
+        std::fs::remove_file(&dst).unwrap();
+        symlink("absent", &dst).unwrap();
+        assert!(place_appimage(&src, &dst, None, &sha).is_err());
+        assert_eq!(std::fs::read_link(&dst).unwrap(), Path::new("absent"));
+        std::fs::remove_file(&dst).unwrap();
+        assert!(place_appimage(&src, &dst, None, &"f".repeat(64)).is_err());
+        assert!(!dst.exists());
+        let not_image = [0u8; 64];
+        std::fs::write(&src, not_image).unwrap();
+        use sha2::{Digest, Sha256};
+        let invalid_sha = hex::encode(Sha256::digest(not_image));
+        assert!(place_appimage(&src, &dst, None, &invalid_sha).is_err());
+        assert!(!dst.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn place_appimage_binds_old_object_and_preserves_the_backup() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let src_dl = dir.path().join("Downloads").join("Obsidian-1.7.0.AppImage");
-        std::fs::create_dir_all(src_dl.parent().unwrap()).unwrap();
-        std::fs::write(&src_dl, b"appimage-v1-not-an-elf").unwrap();
-
-        let managed = dir
-            .path()
-            .join("yezi-apps")
-            .join("obsidian-obsidian")
-            .join("Obsidian.AppImage");
-        let res = install_appimage_into(&src_dl, &managed, false).unwrap();
-        assert!(matches!(res, InstallOutcome::Installed(_)));
-        assert_eq!(std::fs::read(&managed).unwrap(), b"appimage-v1-not-an-elf");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&managed).unwrap().permissions().mode();
-            assert_ne!(mode & 0o111, 0);
-        }
-
-        // 原地更新用户自定义的 ~/Applications/Obsidian-1.7.0.AppImage：保留精确路径与文件名
-        let custom = dir.path().join("UserApps").join("Obsidian-1.7.0.AppImage");
-        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
-        std::fs::write(&custom, b"old-appimage").unwrap();
-
-        let v2_dl = dir.path().join("Downloads").join("Obsidian-1.8.0.AppImage");
-        std::fs::write(&v2_dl, b"new-appimage-v2").unwrap();
-        install_appimage_into(&v2_dl, &custom, true).unwrap();
-        assert_eq!(std::fs::read(&custom).unwrap(), b"new-appimage-v2");
+        let src = dir.path().join("Obsidian-1.7.AppImage");
+        let dst = dir.path().join("installed/Obsidian.AppImage");
+        let sha = image(&src, 1);
+        let (proof, backup) = place_appimage(&src, &dst, None, &sha).unwrap();
+        assert!(backup.is_none());
+        let mode = dst.metadata().unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0);
+        let sha2 = image(&src, 2);
+        assert!(place_appimage(&src, &dst, Some("wrong"), &sha2).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap()[64], 1);
+        let (proof2, backup) = place_appimage(&src, &dst, Some(&proof), &sha2).unwrap();
+        assert_ne!(proof2, proof);
+        assert_eq!(std::fs::read(&dst).unwrap()[64], 2);
+        assert_eq!(std::fs::read(backup.unwrap()).unwrap()[64], 1);
     }
 }
