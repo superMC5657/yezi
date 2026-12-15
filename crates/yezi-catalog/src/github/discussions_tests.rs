@@ -367,6 +367,7 @@ async fn add_comment_on_locked_discussion_is_refused() {
         None,
         "hi",
         None,
+        || true,
     )
     .await
     .unwrap_err();
@@ -593,4 +594,71 @@ async fn direct_thumbs_up_on_native_topic_is_not_a_vote() {
     .unwrap();
     assert_eq!(result.reaction_groups[0].count, 19);
     assert_eq!(result.topic_vote, None);
+}
+
+#[tokio::test]
+async fn paginated_tally_rejects_overlap_size_drift_and_stale_or_over_budget_work() {
+    let nodes = (1..=100)
+        .map(|i| json!({"id":format!("DC_{i}"),"replies":{"totalCount":0}}))
+        .collect::<Vec<_>>();
+    let first = json!({"totalCount":101,"nodes":nodes,"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}});
+    let http = client();
+    for (id, count) in [("DC_1", 101), ("DC_101", 102)] {
+        let server = serve(move |_| Reply::ok(json!({"data":{"node":{"id":"D_1","comments":{
+            "totalCount":count,"nodes":[{"id":id,"replies":{"totalCount":91}}],"pageInfo":{"hasNextPage":false}
+        }}}}).to_string())).await;
+        let ctx = DiscussionClient {
+            client: &http,
+            api_base: &server.base,
+            token: "tok",
+        };
+        let mut budget = 1;
+        assert_eq!(
+            finish_comment_count(ctx, "D_1", &first, &mut budget, || false).await,
+            None
+        );
+        assert_eq!(server.hits(), 0);
+        assert_eq!(
+            finish_comment_count(ctx, "D_1", &first, &mut budget, || true).await,
+            None
+        );
+        assert_eq!(
+            finish_comment_count(ctx, "D_1", &first, &mut budget, || true).await,
+            None
+        );
+        assert_eq!(server.hits(), 1);
+    }
+}
+
+#[tokio::test]
+async fn low_quota_skips_optional_tally_and_preserves_the_detail() {
+    let mut data = sample_graphql(true, false);
+    let nodes = (1..=100)
+        .map(|i| json!({"id":format!("DC_{i}"),"replies":{"totalCount":0}}))
+        .collect::<Vec<_>>();
+    data["repository"]["discussion"]["tally"] = json!({"totalCount":101,"nodes":nodes,"pageInfo":{"hasNextPage":true,"endCursor":"cursor"}});
+    let server = serve(move |_| {
+        Reply::ok(json!({"data":data}).to_string()).header("X-RateLimit-Remaining", "0")
+    })
+    .await;
+    let http = client();
+    let detail = fetch_discussion_authed(
+        DiscussionClient {
+            client: &http,
+            api_base: &server.base,
+            token: "tok",
+        },
+        DiscussionRef {
+            owner: "o",
+            repo: "r",
+            number: 7,
+        },
+        None,
+        || true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail.comments_total, None);
+    assert_eq!(detail.comments.len(), 2);
+    assert_eq!(server.hits(), 1);
 }

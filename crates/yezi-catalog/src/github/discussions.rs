@@ -30,7 +30,7 @@ pub const COMMENT_MAX_CHARS: usize = 10_000;
 pub const COMMENTS_PAGE_SIZE: u32 = 30;
 
 const DISCUSSION_QUERY: &str = r#"
-query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+query($owner: String!, $repo: String!, $number: Int!, $cursor: String, $includeTally: Boolean!) {
   repository(owner: $owner, name: $repo) {
     discussion(number: $number) {
       id number title body url createdAt locked closed
@@ -38,7 +38,9 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
       author { login avatarUrl url }
       upvoteCount viewerCanUpvote viewerHasUpvoted
       reactionGroups { content viewerHasReacted reactors { totalCount } }
-      tally: comments(first: 100) { totalCount nodes { replies { totalCount } } }
+      tally: comments(first: 100) @include(if: $includeTally) {
+        totalCount pageInfo { hasNextPage endCursor } nodes { id replies { totalCount } }
+      }
       comments(first: 30, after: $cursor) {
         totalCount
         pageInfo { hasNextPage endCursor }
@@ -62,6 +64,22 @@ query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   }
 }"#;
 
+// Follow the compact tally connection, never the 30-comment display cursor.
+// A feed refresh shares its extra-request budget across all batches.
+const DETAIL_EXTRA_PAGES: usize = 4;
+const FEED_EXTRA_PAGES: usize = 2;
+const TALLY_QUERY: &str = r#"
+query LaunchpadTally($id: ID!, $after: String!) {
+  node(id: $id) {
+    ... on Discussion {
+      id
+      comments(first: 100, after: $after) {
+        totalCount pageInfo { hasNextPage endCursor } nodes { id replies { totalCount } }
+      }
+    }
+  }
+}"#;
+
 const DISCUSSION_ID_QUERY: &str = r#"
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
@@ -73,7 +91,9 @@ const ADD_COMMENT_MUTATION: &str = r#"
 mutation($discussionId: ID!, $body: String!, $replyToId: ID) {
   addDiscussionComment(input: { discussionId: $discussionId, body: $body, replyToId: $replyToId }) {
     comment {
-      discussion { comments(first: 100) { totalCount nodes { replies { totalCount } } } }
+      discussion { id comments(first: 100) {
+        totalCount pageInfo { hasNextPage endCursor } nodes { id replies { totalCount } }
+      } }
       id body createdAt authorAssociation
       author { login avatarUrl url }
       upvoteCount viewerHasUpvoted
@@ -277,7 +297,7 @@ async fn graphql_post_raw(
     query: &str,
     variables: Value,
     op: &str,
-) -> Result<Value, GqlError> {
+) -> Result<(Value, bool), GqlError> {
     let headers = crate::forge::http::api_headers(
         crate::forge::http::GITHUB_ACCEPT_VALUE,
         Some(ctx.token),
@@ -307,9 +327,17 @@ async fn graphql_post_raw(
             "GitHub 讨论接口返回 HTTP 状态码: {status}"
         )));
     }
-    resp.json()
+    // Leave the final few points for explicit user actions.
+    let can_page = resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok()?.parse::<u32>().ok())
+        .is_none_or(|remaining| remaining > 5);
+    let payload = resp
+        .json()
         .await
-        .map_err(|e| GqlError::Other(format!("解析 GitHub 讨论响应失败: {}", e)))
+        .map_err(|e| GqlError::Other(format!("解析 GitHub 讨论响应失败: {}", e)))?;
+    Ok((payload, can_page))
 }
 
 async fn graphql_post(
@@ -318,19 +346,95 @@ async fn graphql_post(
     variables: Value,
     op: &str,
 ) -> Result<Value, GqlError> {
-    let body = graphql_post_raw(ctx, query, variables, op).await?;
+    let (body, _) = graphql_post_raw(ctx, query, variables, op).await?;
     map_graphql_response(&body).cloned()
 }
 
 fn complete_comment_count(comments: &Value) -> Option<u64> {
     let count = comments.get("totalCount")?.as_u64()?;
     let nodes = comments.get("nodes")?.as_array()?;
-    if nodes.len() as u64 != count {
+    if nodes.len() as u64 != count
+        || comments
+            .pointer("/pageInfo/hasNextPage")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
         return None;
     }
     nodes.iter().try_fold(count, |total, node| {
         total.checked_add(node.pointer("/replies/totalCount")?.as_u64()?)
     })
+}
+
+/// Only complete, non-overlapping pages of the same discussion and stable
+/// top-level size may replace an existing total. Paging is optional: a failed
+/// continuation must not turn a successful comment mutation into a retry.
+async fn finish_comment_count(
+    ctx: DiscussionClient<'_>,
+    id: &str,
+    first: &Value,
+    budget: &mut usize,
+    current: impl Fn() -> bool,
+) -> Option<u64> {
+    use std::collections::HashSet;
+    let expected = first.get("totalCount")?.as_u64()?;
+    if id.is_empty() || expected <= 100 || expected > 100 * (1 + *budget as u64) {
+        return None;
+    }
+    let mut total = expected;
+    let mut seen = HashSet::new();
+    let mut cursors = HashSet::new();
+    let mut page = first.clone();
+    loop {
+        if page.get("totalCount")?.as_u64()? != expected {
+            return None;
+        }
+        let nodes = page.get("nodes")?.as_array()?;
+        if nodes.is_empty() || nodes.len() > 100 {
+            return None;
+        }
+        for node in nodes {
+            let comment_id = node.get("id")?.as_str()?;
+            if comment_id.is_empty() || !seen.insert(comment_id.to_owned()) {
+                return None;
+            }
+            total = total.checked_add(node.pointer("/replies/totalCount")?.as_u64()?)?;
+        }
+        if !page.pointer("/pageInfo/hasNextPage")?.as_bool()? {
+            return (seen.len() as u64 == expected).then_some(total);
+        }
+        if *budget == 0 || seen.len() as u64 >= expected || !current() {
+            return None;
+        }
+        let cursor = page.pointer("/pageInfo/endCursor")?.as_str()?;
+        if cursor.is_empty() || !cursors.insert(cursor.to_owned()) {
+            return None;
+        }
+        *budget -= 1;
+        let response = graphql_post_raw(
+            ctx,
+            TALLY_QUERY,
+            json!({"id":id, "after":cursor}),
+            "launchpad_tally",
+        )
+        .await;
+        let Ok((body, can_page)) = response else {
+            *budget = 0;
+            return None;
+        };
+        if !can_page {
+            *budget = 0;
+        }
+        let Ok(data) = map_graphql_response(&body) else {
+            *budget = 0;
+            return None;
+        };
+        let node = data.get("node")?;
+        if node.get("id")?.as_str()? != id {
+            return None;
+        }
+        page = node.get("comments")?.clone();
+    }
 }
 
 fn str_field(v: &Value, key: &str) -> String {
@@ -690,25 +794,36 @@ pub fn parse_rest_discussion(
     ))
 }
 
-/// 已登录读取：单次 GraphQL 取回主帖、顶帖态与一页评论（含二级回复）。
+/// 已登录读取主帖、顶帖态与一页评论；仅首页按需续查汇总。
 pub async fn fetch_discussion_authed(
     ctx: DiscussionClient<'_>,
     target: DiscussionRef<'_>,
     cursor: Option<&str>,
+    current: impl Fn() -> bool,
 ) -> Result<LaunchpadDiscussionDetail, GqlError> {
-    let data = graphql_post(
+    let (body, can_page) = graphql_post_raw(
         ctx,
         DISCUSSION_QUERY,
         json!({
             "owner": target.owner,
             "repo": target.repo,
             "number": target.number,
-            "cursor": cursor
+            "cursor": cursor,
+            "includeTally": cursor.is_none()
         }),
         "launchpad_discussion",
     )
     .await?;
-    parse_graphql_discussion(&data).map_err(GqlError::Other)
+    let data = map_graphql_response(&body)?;
+    let mut detail = parse_graphql_discussion(data).map_err(GqlError::Other)?;
+    if cursor.is_none() && can_page && detail.comments_total.is_none() {
+        if let Some(first) = data.pointer("/repository/discussion/tally") {
+            let mut budget = DETAIL_EXTRA_PAGES;
+            detail.comments_total =
+                finish_comment_count(ctx, &detail.id, first, &mut budget, current).await;
+        }
+    }
+    Ok(detail)
 }
 
 enum RestLoad {
@@ -856,6 +971,7 @@ pub async fn add_comment(
     discussion_id: Option<&str>,
     body: &str,
     reply_to_id: Option<&str>,
+    current: impl Fn() -> bool,
 ) -> Result<LaunchpadDiscussionComment, String> {
     let body = validate_comment_body(body)?;
     let discussion_id = match non_empty_id(discussion_id) {
@@ -870,7 +986,7 @@ pub async fn add_comment(
             id
         }
     };
-    let data = graphql_post(
+    let (payload, can_page) = graphql_post_raw(
         ctx,
         ADD_COMMENT_MUTATION,
         json!({
@@ -882,7 +998,25 @@ pub async fn add_comment(
     )
     .await
     .map_err(GqlError::into_message)?;
-    parse_added_comment(&data)
+    let data = map_graphql_response(&payload).map_err(GqlError::into_message)?;
+    let mut created = parse_added_comment(data)?;
+    if can_page && created.comments_total.is_none() {
+        if let Some(discussion) = data
+            .pointer("/addDiscussionComment/comment/discussion")
+            .filter(|d| d["id"] == discussion_id)
+        {
+            let mut budget = DETAIL_EXTRA_PAGES;
+            created.comments_total = finish_comment_count(
+                ctx,
+                &discussion_id,
+                &discussion["comments"],
+                &mut budget,
+                current,
+            )
+            .await;
+        }
+    }
+    Ok(created)
 }
 
 async fn vote_once(
@@ -1092,8 +1226,8 @@ async fn graphql_post_allow_partial(
     query: &str,
     variables: Value,
     op: &str,
-) -> Result<Value, GqlError> {
-    let body = graphql_post_raw(ctx, query, variables, op).await?;
+) -> Result<(Value, bool), GqlError> {
+    let (body, can_page) = graphql_post_raw(ctx, query, variables, op).await?;
     if let Some(errors) = body.get("errors").and_then(|e| e.as_array()) {
         if errors
             .iter()
@@ -1103,18 +1237,27 @@ async fn graphql_post_allow_partial(
         }
     }
     if let Some(data) = body.get("data").filter(|d| d.is_object()) {
-        return Ok(data.clone());
+        return Ok((data.clone(), can_page));
     }
-    map_graphql_response(&body).cloned()
+    map_graphql_response(&body).map(|data| (data.clone(), can_page))
 }
 
-/// 已登录批量刷新：每批至多 25 个条目经单次参数化别名 GraphQL 取回讨论最新顶帖数、
+/// 已登录批量刷新：每批至多 25 个条目经参数化别名 GraphQL 取回讨论最新顶帖数、
 /// 本人顶帖态、含二级回复的评论总数，以及 GitHub 源仓星数/版本/标星态。
 pub async fn fetch_pulse_batch_authed(
     ctx: DiscussionClient<'_>,
     targets: &[PulseTarget],
 ) -> Result<Vec<PulseFetched>, GqlError> {
+    fetch_pulse_while_current(ctx, targets, |_| true).await
+}
+
+pub(crate) async fn fetch_pulse_while_current(
+    ctx: DiscussionClient<'_>,
+    targets: &[PulseTarget],
+    current: impl Fn(&PulseTarget) -> bool,
+) -> Result<Vec<PulseFetched>, GqlError> {
     let mut out = Vec::new();
+    let mut budget = FEED_EXTRA_PAGES;
     for chunk in targets.chunks(PULSE_GRAPHQL_BATCH) {
         let mut defs: Vec<String> = Vec::new();
         let mut fields: Vec<String> = Vec::new();
@@ -1150,7 +1293,7 @@ pub async fn fetch_pulse_batch_authed(
                         discussion(number: $d{i}n) {{ \
                             id upvoteCount viewerCanUpvote viewerHasUpvoted \
                             reactionGroups {{ content viewerHasReacted reactors {{ totalCount }} }} \
-                            comments(first: 100) {{ totalCount nodes {{ replies {{ totalCount }} }} }} \
+                            comments(first: 100) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ id replies {{ totalCount }} }} }} \
                         }} \
                     }}"
                 ));
@@ -1173,10 +1316,13 @@ pub async fn fetch_pulse_batch_authed(
             continue;
         }
         let query = format!("query({}) {{ {} }}", defs.join(", "), fields.join(" "));
-        let data =
+        let (data, can_page) =
             graphql_post_allow_partial(ctx, &query, Value::Object(vars), "launchpad_pulse_batch")
                 .await?;
 
+        if !can_page {
+            budget = 0;
+        }
         for (i, t, has_disc, has_repo) in active {
             let disc_val = has_disc
                 .then(|| data.get(format!("d{i}")).and_then(|r| r.get("discussion")))
@@ -1193,8 +1339,14 @@ pub async fn fetch_pulse_batch_authed(
                 Some(d) => {
                     let vote = topic_vote(d);
                     let comments = d.get("comments").unwrap_or(&Value::Null);
-                    let total = complete_comment_count(comments);
                     let id = str_field(d, "id");
+                    let total = match complete_comment_count(comments) {
+                        Some(n) => Some(n),
+                        None => {
+                            finish_comment_count(ctx, &id, comments, &mut budget, || current(t))
+                                .await
+                        }
+                    };
                     (
                         (!id.is_empty()).then_some(id),
                         vote.map_or(0, |v| v.0),

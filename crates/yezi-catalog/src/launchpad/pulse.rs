@@ -135,7 +135,11 @@ fn project_pulse(
                 discussion_upvotes: stored
                     .map(|s| s.upvote_count)
                     .or_else(|| f.authoritative_upvotes.then_some(f.upvote_count)),
-                discussion_comments_count: stored.map(|s| s.comments_count).or(f.comments_count),
+                // A partial tally may leave a zero-valued snapshot in SQLite.
+                // Do not publish that placeholder as a new observation.
+                discussion_comments_count: f
+                    .comments_count
+                    .or_else(|| stored.map(|s| s.comments_count).filter(|&count| count > 0)),
                 viewer_has_upvoted,
                 viewer_has_starred: logged_in.then_some(f.viewer_has_starred).flatten(),
                 id: f.target.id,
@@ -188,13 +192,21 @@ pub async fn sync_discussions(
 
     let now = crate::now_secs();
     let fetched = match token {
-        Some(tok) => gd::fetch_pulse_batch_authed(
+        Some(tok) => gd::fetch_pulse_while_current(
             gd::DiscussionClient {
                 client,
                 api_base,
                 token: tok,
             },
             &targets,
+            |target| {
+                request.current_pulse()
+                    && request.current(&super::social::thread_key(
+                        &target.discussion_repo,
+                        target.discussion_number,
+                    ))
+                    && db.lock().is_ok_and(|db| request.check(&db).is_ok())
+            },
         )
         .await
         .map_err(gd::GqlError::into_message)?,

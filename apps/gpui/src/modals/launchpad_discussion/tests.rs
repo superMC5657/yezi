@@ -340,6 +340,21 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
     });
     let mut data = sample_discussion(false);
     data.number = 5;
+    data.comments_total = Some(102);
+    modal.update(&mut vcx, |m, cx| m.apply_detail(data.clone(), cx));
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-comments-102").is_some());
+    data.comments_total = None;
+    modal.update(&mut vcx, |m, cx| m.apply_detail(data.clone(), cx));
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-comments-102").is_some());
+    assert_eq!(
+        source.read_with(&vcx, |v, _| v
+            .discussion_entry("acme/demo")
+            .unwrap()
+            .discussion_comments_count),
+        102
+    );
     data.comments_total = Some(2);
     let reply = LaunchpadDiscussionComment {
         id: "R_1".into(),
