@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
+import { repositoryStar, repositoryStarStatus, subscribeRepositoryStar } from '../../services/repositoryStar';
 import { normalizeId } from '../../services/normalizeId';
 import { notifyToast } from '../../useToasts';
 
@@ -10,43 +10,50 @@ export function useDetailStarVerify(opts: {
   owner: string;
   repo: string;
   oauthLogin?: string | null;
-  onRefresh?: (id: string) => void | Promise<unknown>;
+  isRefreshing?: boolean;
   isLoading?: boolean;
 }) {
   const { appId, owner, repo, oauthLogin, isLoading } = opts;
   const { t } = useTranslation();
 
-  const [isStarred, setIsStarred] = useState(false);
-  const [stars, setStars] = useState<number | null>(null);
-  const [isStarring, setIsStarring] = useState(false);
+  const [, rerender] = useState(0);
   const generation = useRef(0);
   const isTargetReady = !isLoading && Boolean(owner && repo);
   const authKey = oauthLogin ? `1:${oauthLogin}` : '0';
 
+  const status = repositoryStarStatus(appId, authKey);
+  const isStarred = status?.snapshot?.starred ?? false;
+  const unknown = Boolean(oauthLogin && !status?.snapshot);
+  const isStarring = Boolean(status?.pending);
+
   useEffect(() => {
-    const seq = ++generation.current;
-    setIsStarred(false);
-    setStars(null);
-    setIsStarring(isTargetReady);
-    if (!isTargetReady) return;
-    const unsubscribe = subscribeRepositoryStar(({ id, authKey: viewer, snapshot }) => {
-      if (viewer !== authKey || normalizeId(id) !== normalizeId(appId)) return;
-      setIsStarred(snapshot.starred);
-      if (snapshot.stars != null) setStars(snapshot.stars);
+    generation.current += 1;
+    const unsubscribe = subscribeRepositoryStar(authKey, ({ id, authKey: viewer }) => {
+      if (viewer === authKey && normalizeId(id) === normalizeId(appId)) rerender((n) => n + 1);
     });
-    void repositoryStar(appId, authKey)
-      .catch(() => { /* Keep the last public count when GitHub is unavailable. */ })
-      .finally(() => { if (seq === generation.current) setIsStarring(false); });
+    if (isTargetReady) void repositoryStar(appId, authKey).catch(() => {});
     return () => {
       generation.current += 1;
       unsubscribe();
     };
   }, [appId, owner, repo, isTargetReady, authKey]);
 
+  // A background/manual refresh keeps the header mounted; isLoading does not change.
+  const wasRefreshing = useRef(Boolean(opts.isRefreshing));
+  useEffect(() => {
+    if (opts.isRefreshing && !wasRefreshing.current && isTargetReady) {
+      void repositoryStar(appId, authKey).catch(() => {});
+    }
+    wasRefreshing.current = Boolean(opts.isRefreshing);
+  }, [appId, authKey, opts.isRefreshing, isTargetReady]);
+
   const handleToggleStar = async () => {
-    if (!isTargetReady || isStarring) return;
+    if (!isTargetReady || isStarring || unknown) return;
+    if (!oauthLogin) {
+      notifyToast(t('detail.star.login_required'), 'info');
+      return;
+    }
     const seq = generation.current;
-    setIsStarring(true);
     try {
       const res = await repositoryStar(appId, authKey, !isStarred);
       if (generation.current === seq && res?.warning) notifyToast(res.warning, 'warning');
@@ -58,13 +65,12 @@ export function useDetailStarVerify(opts: {
       } else {
         notifyToast(t('detail.star.failed', { error: errStr }), 'error');
       }
-    } finally {
-      if (generation.current === seq) setIsStarring(false);
     }
   };
 
   return {
-    stars,
+    stars: status?.snapshot?.stars,
+    starDisabled: !isTargetReady || unknown || isStarring,
     isStarred,
     isStarring,
     handleToggleStar,

@@ -9,6 +9,7 @@ mod library;
 mod navigation;
 mod platform;
 mod queries;
+mod repository_star;
 mod settings;
 mod startup;
 
@@ -127,6 +128,7 @@ pub struct AppStore {
     pub search: SearchStore,
     pub enrich_cache: RepoEnrichCache,
     pub starred_session: StarredSessionStore,
+    repository_stars: repository_star::Stars,
     toast_store: Option<Entity<ToastStore>>,
     icon_store: Option<Entity<IconStore>>,
     core_subs: Vec<CoreEventSubscription>,
@@ -187,6 +189,7 @@ impl AppStore {
             search: SearchStore::new(),
             enrich_cache: RepoEnrichCache::new(),
             starred_session: StarredSessionStore::new(),
+            repository_stars: Default::default(),
             toast_store,
             icon_store,
             core_subs: Vec::new(),

@@ -10,6 +10,7 @@ const APP_ID = 'testowner/testrepo';
 
 const hooks = vi.hoisted(() => ({
   fetchStarredStatus: vi.fn(async (_id: string) => false),
+  total: null as number | null,
   starApp: vi.fn(async (_id: string) => ({ starred: true, in_list: true })),
   onRefresh: vi.fn(async (_id: string) => {}),
 }));
@@ -20,7 +21,7 @@ vi.mock('../services/api', () => {
     {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
-        if (prop === 'repositoryStar') return async (id: string, desired?: boolean) => desired === undefined ? { starred: await hooks.fetchStarredStatus(id), stars: null } : hooks.starApp(id);
+        if (prop === 'repositoryStar') return async (id: string, desired?: boolean) => desired === undefined ? { starred: await hooks.fetchStarredStatus(id), stars: hooks.total } : hooks.starApp(id);
         if (prop === 'starApp') return (id: string) => hooks.starApp(id);
         if (prop === 'openUrl') return async () => undefined;
         if (prop.startsWith('on')) return async () => () => {};
@@ -38,6 +39,7 @@ import { AppDetailModal } from './AppDetailModal';
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  hooks.total = null;
 });
 
 function fixtureApp(): AppDetailViewModel {
@@ -207,4 +209,56 @@ describe('star characterization (real AppDetailModal path)', () => {
     // App B must NOT inherit App A's starred state
     expect(screen.getByRole('button', { name: 'GitHub 标星 (Star)' })).toBeTruthy();
   });
+});
+
+
+it('refreshes viewer and total while mounted, retains the last confirmed state on failure', async () => {
+  const app = { ...fixtureApp(), id: 'testowner/manual', repo: 'manual' };
+  const renderDetail = (isRefreshing: boolean) => <AppDetailModal app={{ ...app, isRefreshing }}
+    isInstalled={false} platformLoading={false} oauthUser={fixtureUser()}
+    onClose={() => {}} onInstall={async () => {}} onLaunch={() => {}} />;
+  hooks.total = 41;
+  hooks.fetchStarredStatus.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockRejectedValueOnce('offline');
+  const { rerender } = render(renderDetail(false));
+  await screen.findByText('41');
+  hooks.total = 63;
+  rerender(renderDetail(true));
+  await screen.findByText('63');
+  rerender(renderDetail(false));
+  rerender(renderDetail(true));
+  await waitFor(() => expect(hooks.fetchStarredStatus).toHaveBeenCalledTimes(3));
+  expect(screen.getByRole('button', { name: '取消 GitHub 标星' })).toBeTruthy();
+  expect(screen.getByText('63')).toBeTruthy();
+});
+
+it('does not offer a guessed operation after a failed first lookup', async () => {
+  hooks.fetchStarredStatus.mockRejectedValueOnce('offline');
+  render(<AppDetailModal app={{ ...fixtureApp(), id: 'testowner/unknown', repo: 'unknown' }}
+    isInstalled={false} platformLoading={false} oauthUser={fixtureUser()}
+    onClose={() => {}} onInstall={async () => {}} onLaunch={() => {}} />);
+  await act(async () => {});
+  const button = screen.getByRole('button', { name: 'GitHub 标星 (Star)' }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(hooks.starApp).not.toHaveBeenCalled();
+});
+
+it('keeps a pending Star across close and reopen without a competing stale read', async () => {
+  const app = { ...fixtureApp(), id: 'testowner/late', repo: 'late' };
+  const detail = <AppDetailModal app={app} isInstalled={false} platformLoading={false}
+    oauthUser={fixtureUser()} onClose={() => {}} onInstall={async () => {}} onLaunch={() => {}} />;
+  let finish!: () => void;
+  hooks.starApp.mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve({ starred: true, in_list: true });
+  }));
+  const first = render(detail);
+  const button = () => screen.getByRole('button', { name: 'GitHub 标星 (Star)' }) as HTMLButtonElement;
+  await waitFor(() => expect(button().disabled).toBe(false));
+  fireEvent.click(button());
+  first.unmount();
+  render(detail);
+  expect(button().disabled).toBe(true);
+  expect(hooks.fetchStarredStatus).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  expect(screen.getByRole('button', { name: '取消 GitHub 标星' })).toBeTruthy();
 });

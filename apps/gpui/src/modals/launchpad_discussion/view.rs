@@ -554,7 +554,7 @@ impl Render for LaunchpadDiscussionModal {
         let star_count = entry.map(|e| format_stars(e.summary.core.stars));
         let star_busy = view
             .zip(entry)
-            .is_none_or(|(v, e)| v.star_busy(&e.summary.core.id));
+            .is_none_or(|(v, e)| v.star_busy(&e.summary.core.id, cx));
         let display_name = entry
             .map(|e| e.summary.core.name.clone())
             .filter(|s| !s.trim().is_empty())

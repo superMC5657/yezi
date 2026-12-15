@@ -96,6 +96,7 @@ impl AppStore {
                 changes.structural = true;
                 self.library.oauth_user = None;
                 self.starred_session.note_login(None);
+                self.repository_stars.reset();
                 self.clear_private_search_cache(cx);
                 let locale = Locale::current(cx);
                 let msg = t(locale, "toast.github_auth_expired").to_string();
@@ -194,6 +195,7 @@ impl AppStore {
                 self.reload_after_data_import(cx);
             }
             AppEvent::OAuthChanged => {
+                self.repository_stars.reset();
                 if self.library.oauth_user.is_none() {
                     self.clear_private_search_cache(cx);
                 }

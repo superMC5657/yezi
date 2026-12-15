@@ -1,30 +1,57 @@
 import { tauriApi } from './api';
 import type { RepositoryStar } from './api/social';
+import { normalizeId } from './normalizeId';
 
-type Receipt = { id: string; authKey: string; snapshot: RepositoryStar };
-const subscribers = new Set<(receipt: Receipt) => void>();
-const pending = new Map<string, { write: boolean; request: Promise<RepositoryStar> }>();
+type Status = { snapshot?: RepositoryStar; pending: boolean; write: boolean; unavailable: boolean };
+type Change = Status & { id: string; authKey: string };
+const subscribers = new Set<(change: Change) => void>();
+const requests = new Map<string, { write: boolean; request: Promise<RepositoryStar> }>();
+const states = new Map<string, Status>();
+let viewer: string | undefined;
 
-export function subscribeRepositoryStar(listener: (receipt: Receipt) => void) {
+export function repositoryStarStatus(id: string, authKey: string) {
+  return viewer === authKey ? states.get(normalizeId(id)) : undefined;
+}
+
+export function subscribeRepositoryStar(authKey: string, listener: (change: Change) => void) {
+  if (viewer !== authKey) {
+    // Clearing the requests also invalidates A → B → A completions.
+    viewer = authKey;
+    requests.clear();
+    states.clear();
+  }
   subscribers.add(listener);
   return () => { subscribers.delete(listener); };
 }
 
-/** Fan out the same Core receipt even if its originating detail has already closed. */
+/** The window, not an individual detail, owns the Core request and last confirmed display state. */
 export async function repositoryStar(id: string, authKey: string, desired?: boolean) {
-  const key = JSON.stringify([authKey, id.toLowerCase()]);
-  const current = pending.get(key);
-  // A detail opened during a write must not issue a competing, pre-write read.
+  const key = normalizeId(id);
+  if (viewer === undefined) viewer = authKey;
+  if (viewer !== authKey) return;
+  const current = requests.get(key);
   if (current?.write) return current.request;
+  const write = desired !== undefined;
+  const previous = states.get(key)?.snapshot;
+  const publish = (state: Status) => {
+    states.set(key, state);
+    subscribers.forEach((notify) => notify({ id, authKey, ...state }));
+  };
   const request = tauriApi.repositoryStar(id, desired);
-  pending.set(key, { write: desired !== undefined, request });
+  requests.set(key, { write, request });
+  publish({ pending: true, write, snapshot: previous, unavailable: false });
+  let confirmed: RepositoryStar | undefined;
   try {
-    const snapshot = await request;
-    if (snapshot && pending.get(key)?.request === request) {
-      subscribers.forEach((notify) => notify({ id, authKey, snapshot }));
+    const result = await request;
+    if (result && typeof result.starred === 'boolean') {
+      confirmed = { ...result, stars: result.stars ?? previous?.stars ?? null };
     }
-    return snapshot;
+    return result;
   } finally {
-    if (pending.get(key)?.request === request) pending.delete(key);
+    if (requests.get(key)?.request === request) {
+      requests.delete(key);
+      const snapshot = confirmed ?? previous;
+      publish({ pending: false, write: false, snapshot, unavailable: !snapshot });
+    }
   }
 }

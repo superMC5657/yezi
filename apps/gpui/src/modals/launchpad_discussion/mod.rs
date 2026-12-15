@@ -296,33 +296,9 @@ impl LaunchpadDiscussionModal {
         };
         let core = Arc::clone(&global.core);
         self.reset_pending_actions();
-        if let Some(id) = self
-            .app_id
-            .clone()
-            .filter(|_| self.app_store.read(cx).library.active_login().is_some())
-        {
-            let login = self
-                .app_store
-                .read(cx)
-                .library
-                .active_login()
-                .map(str::to_string);
-            let star_core = Arc::clone(&core);
-            let target = id.clone();
-            let _ = self.source.update(cx, |source, cx| {
-                if source.star_busy(&id) {
-                    return;
-                }
-                spawn_core(
-                    cx,
-                    async move { star_core.oauth().repository_star(&target, None).await },
-                    move |view, res, cx| {
-                        if let Ok(snapshot) = res {
-                            view.accept_star(&id, login.as_deref(), snapshot, cx);
-                        }
-                    },
-                )
-                .detach();
+        if let Some(id) = self.app_id.as_deref() {
+            self.app_store.update(cx, |store, cx| {
+                store.request_repository_star(id, None, cx, |_| {});
             });
         }
         self.req_seq += 1;
