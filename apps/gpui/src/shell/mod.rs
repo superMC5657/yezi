@@ -3,6 +3,7 @@
 pub mod main_shell;
 pub mod sidebar;
 pub mod titlebar;
+mod uninstall_review;
 
 pub use main_shell::MainShellView;
 pub use sidebar::{Sidebar, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_EXPANDED_WIDTH};

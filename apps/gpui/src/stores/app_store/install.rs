@@ -1,6 +1,8 @@
 //! 安装与下载编排：安装/更新/仅下载/重试、批量更新、卸载、纳管与版本锁定。
 
 use super::*;
+use crate::stores::library_store::UninstallReview;
+use yezi_core::services::{CleanupReport, UninstallOutcome};
 
 /// 根据前端更新语义映射核心层强类型 [`yezi_core::models::InstallMode`]。
 pub(crate) fn install_mode_for_update_flag(is_update: bool) -> yezi_core::models::InstallMode {
@@ -266,6 +268,69 @@ impl AppStore {
     }
 
     pub fn uninstall_app(&mut self, app_id: &str, cx: &mut Context<Self>) {
+        self.run_uninstall(app_id, None, false, cx);
+    }
+
+    pub fn respond_uninstall(&mut self, apply: bool, cx: &mut Context<Self>) {
+        let Some(review) = self.library.uninstall_reviews.front_mut() else {
+            return;
+        };
+        if review.busy {
+            return;
+        }
+        if !apply || review.report.is_some() {
+            self.library.uninstall_reviews.pop_front();
+            cx.notify();
+            return;
+        }
+        match &review.outcome {
+            UninstallOutcome::ConfirmDeb { package } => {
+                let args = (
+                    review.id.clone(),
+                    package.clone(),
+                    review.selected.contains(&0),
+                );
+                self.library.uninstall_reviews.pop_front();
+                self.run_uninstall(&args.0, Some(args.1), args.2, cx);
+            }
+            UninstallOutcome::Done { token, .. } if !review.selected.is_empty() => {
+                let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+                    return;
+                };
+                let token = token.clone();
+                let selected = review.selected.iter().copied().collect();
+                review.busy = true;
+                spawn_core(
+                    cx,
+                    async move {
+                        let result = core.installer().clean_leftovers(token.clone(), selected).await;
+                        (token, result)
+                    },
+                    |this, (token, result), cx| {
+                        let Some(review) = this.library.uninstall_reviews.front_mut() else {return};
+                        if matches!(&review.outcome, UninstallOutcome::Done { token: current, .. } if *current == token) {
+                            review.busy = false;
+                            review.report = Some(result.unwrap_or_else(|error| CleanupReport {
+                                failed: vec![error.to_string()],
+                                ..Default::default()
+                            }));
+                            cx.notify();
+                        }
+                    },
+                ).detach();
+            }
+            _ => (),
+        }
+        cx.notify()
+    }
+
+    fn run_uninstall(
+        &mut self,
+        app_id: &str,
+        package: Option<String>,
+        purge: bool,
+        cx: &mut Context<Self>,
+    ) {
         let key = canonical_lookup_id(app_id);
         if key.is_empty() || self.library.uninstalling_app_ids.contains(&key) {
             return;
@@ -280,49 +345,82 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let res = core.installer().uninstall_app(&id_owned).await;
+                let res = core
+                    .installer()
+                    .uninstall_reviewed(&id_owned, package, purge)
+                    .await;
                 (key, app_name, res)
             },
             |this, (key, name, res), cx| {
-                this.library.uninstalling_app_ids.remove(&key);
-                let locale = Locale::current(cx);
-                match res {
-                    Ok(true) => {
-                        this.library.remove_installed_key(&key);
-                        this.library.remove_updates_for(&key);
-                        this.push_toast_internal(
-                            t_args(
-                                locale,
-                                "toast.uninstall_success",
-                                &[("name", name.as_str())],
-                            ),
-                            NoticeTone::Success,
-                            cx,
-                        );
-                    }
-                    Ok(false) => {
-                        this.push_toast_internal(
-                            t(locale, "toast.uninstall_cancelled"),
-                            NoticeTone::Info,
-                            cx,
-                        );
-                    }
-                    Err(err) => {
-                        this.push_toast_internal(
-                            t_args(
-                                locale,
-                                "toast.uninstall_failed",
-                                &[("error", err.to_string().as_str())],
-                            ),
-                            NoticeTone::Error,
-                            cx,
-                        );
-                    }
-                }
+                this.finish_uninstall(key, name, res, cx);
                 cx.notify();
             },
         )
         .detach();
+    }
+
+    fn finish_uninstall(
+        &mut self,
+        key: String,
+        name: String,
+        res: yezi_core::AppResult<UninstallOutcome>,
+        cx: &mut Context<Self>,
+    ) {
+        self.library.uninstalling_app_ids.remove(&key);
+        let locale = Locale::current(cx);
+        if let Ok(outcome) = &res {
+            let show = match outcome {
+                UninstallOutcome::ConfirmDeb { .. } => true,
+                UninstallOutcome::Done { items, warning, .. } => {
+                    !items.is_empty() || warning.is_some()
+                }
+                UninstallOutcome::Cancelled => false,
+            };
+            if show {
+                self.library.uninstall_reviews.push_back(UninstallReview {
+                    id: key.clone(),
+                    name: name.clone(),
+                    outcome: outcome.clone(),
+                    selected: Default::default(),
+                    busy: false,
+                    report: None,
+                });
+            }
+        }
+        match res {
+            Ok(UninstallOutcome::ConfirmDeb { .. }) => (),
+            Ok(UninstallOutcome::Done { .. }) => {
+                self.library.remove_installed_key(&key);
+                self.library.remove_updates_for(&key);
+                self.push_toast_internal(
+                    t_args(
+                        locale,
+                        "toast.uninstall_success",
+                        &[("name", name.as_str())],
+                    ),
+                    NoticeTone::Success,
+                    cx,
+                );
+            }
+            Ok(UninstallOutcome::Cancelled) => {
+                self.push_toast_internal(
+                    t(locale, "toast.uninstall_cancelled"),
+                    NoticeTone::Info,
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.push_toast_internal(
+                    t_args(
+                        locale,
+                        "toast.uninstall_failed",
+                        &[("error", err.to_string().as_str())],
+                    ),
+                    NoticeTone::Error,
+                    cx,
+                );
+            }
+        }
     }
 
     pub fn unmanage_app(&mut self, app_id: &str, cx: &mut Context<Self>) {
@@ -542,5 +640,54 @@ impl AppStore {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod uninstall_tests {
+    use super::*;
+    #[gpui::test]
+    fn outstanding_uninstalls_keep_their_own_review_and_failures_do_not_enqueue(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                for id in ["a", "b", "c"] {
+                    s.library.uninstalling_app_ids.insert(id.into());
+                }
+                s.finish_uninstall(
+                    "b".into(),
+                    "B".into(),
+                    Ok(UninstallOutcome::ConfirmDeb {
+                        package: "foo".into(),
+                    }),
+                    cx,
+                );
+                assert!(s.library.uninstalling_app_ids.contains("a"));
+                s.finish_uninstall("c".into(), "C".into(), Err("denied".into()), cx);
+                s.finish_uninstall(
+                    "a".into(),
+                    "A".into(),
+                    Ok(UninstallOutcome::Done {
+                        token: "t".into(),
+                        items: vec!["data".into()],
+                        warning: None,
+                    }),
+                    cx,
+                );
+                assert!(s.library.uninstalling_app_ids.is_empty());
+                assert_eq!(s.library.uninstall_reviews.len(), 2);
+                assert_eq!(s.library.uninstall_reviews[0].id, "b");
+                s.respond_uninstall(false, cx);
+                assert_eq!(s.library.uninstall_reviews[0].id, "a");
+                assert!(s.library.uninstall_reviews[0].selected.is_empty());
+                s.respond_uninstall(true, cx);
+                assert!(!s.library.uninstall_reviews[0].busy);
+            });
+        });
     }
 }

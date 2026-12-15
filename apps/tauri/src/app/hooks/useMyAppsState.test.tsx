@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   getUpdateRules: vi.fn(async () => []),
   getCachedUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   installApp: vi.fn(),
-  uninstallApp: vi.fn(async (): Promise<boolean> => true),
+  uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, items: [], warning: null, token: '' })),
   checkForUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   listen: vi.fn(async () => () => {}),
   hydrateCardsByIds: vi.fn(async () => ({ byId: new Map() })),
@@ -347,7 +347,7 @@ describe('本地盘点优先', () => {
   it('卸载取消保留原状；成功后旧列表和离线更新失败都不能复活', async () => {
     const { result } = renderMyApps('installed');
     await waitFor(() => expect(result.current.installedApps).toHaveLength(2));
-    mocks.uninstallApp.mockResolvedValueOnce(false);
+    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'cancelled' });
     await act(async () => { await result.current.handleUninstallApp('acme/win'); });
     expect(result.current.installedApps).toHaveLength(2);
     let finish!: (apps: InstalledApp[]) => void;

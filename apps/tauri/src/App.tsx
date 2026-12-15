@@ -25,6 +25,7 @@ import { tauriApi } from './services/api';
 import { isPlatformLoading } from './lib/platformFilter';
 import { normalizeId } from './services/normalizeId';
 
+import { UninstallReviewDialog } from './app/UninstallReviewDialog';
 import { InstallConfirmDialog } from './app/InstallConfirmDialog';
 import { useCatalogLists } from './app/hooks/useCatalogLists';
 import { usePlatformFilter, useSidebarPlatformCounts } from './app/hooks/usePlatformFilter';
@@ -796,6 +797,14 @@ export const App: React.FC = () => {
         </React.Suspense>
       )}
 
+      {myApps.uninstallReview && (
+        <UninstallReviewDialog
+          key={myApps.uninstallReview.outcome.kind === 'done' ? myApps.uninstallReview.outcome.token : myApps.uninstallReview.id}
+          review={myApps.uninstallReview}
+          dismiss={myApps.dismissReview}
+          uninstall={myApps.handleUninstallApp}
+        />
+      )}
       {/* 应用内通知 Toast */}
       <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
     </div>

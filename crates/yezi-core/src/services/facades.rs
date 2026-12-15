@@ -408,6 +408,23 @@ impl InstallerFacade {
         super::installer_download::open_folder(path)
     }
 
+    pub async fn uninstall_reviewed(
+        &self,
+        app_id: &str,
+        package: Option<String>,
+        purge: bool,
+    ) -> AppResult<super::UninstallOutcome> {
+        super::uninstall_reviewed(&self.state, app_id.to_string(), package, purge).await
+    }
+
+    pub async fn clean_leftovers(
+        &self,
+        token: String,
+        selected: Vec<usize>,
+    ) -> AppResult<super::CleanupReport> {
+        super::clean_leftovers(&self.state, token, selected).await
+    }
+
     pub async fn uninstall_app(&self, app_id: &str) -> AppResult<bool> {
         super::installer_uninstall::uninstall_app(&self.state, app_id.to_string()).await
     }

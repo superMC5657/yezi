@@ -87,6 +87,7 @@ pub fn run() {
             commands::show_file_in_folder,
             commands::open_folder,
             commands::uninstall_app,
+            commands::clean_leftovers,
             commands::unmanage_app,
             commands::check_for_updates,
             commands::get_cached_updates,

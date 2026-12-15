@@ -700,8 +700,22 @@ pub async fn launch_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn uninstall_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
-    services::uninstall_app(&rt.state, app_id).await
+pub async fn uninstall_app(
+    rt: Rt<'_>,
+    app_id: String,
+    package: Option<String>,
+    purge: Option<bool>,
+) -> AppResult<services::UninstallOutcome> {
+    services::uninstall_reviewed(&rt.state, app_id, package, purge.unwrap_or(false)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn clean_leftovers(
+    rt: Rt<'_>,
+    token: String,
+    selected: Vec<usize>,
+) -> AppResult<services::CleanupReport> {
+    services::clean_leftovers(&rt.state, token, selected).await
 }
 
 #[tauri::command(rename_all = "camelCase")]

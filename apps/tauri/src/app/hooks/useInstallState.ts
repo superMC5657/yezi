@@ -8,7 +8,7 @@ import type {
   ViewType,
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
-import { installErrorMessage, readInstallApproval } from '../../services/api/installer';
+import { type UninstallOutcome, installErrorMessage, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -25,6 +25,12 @@ interface UnverifiedInstallPrompt {
 export type BatchInstallOutcome = 'installed' | 'cancelled' | 'skipped';
 
 export { isCancelledDownloadError };
+
+export type UninstallReview = {
+  id: string;
+  name: string;
+  outcome: Exclude<UninstallOutcome, { kind: 'cancelled' }>;
+};
 
 interface UseInstallStateParams {
   currentView: ViewType;
@@ -87,6 +93,8 @@ export function useInstallState({
     publishInstalled(action);
   }, [publishInstalled]);
   const [installingAppIds, setInstallingAppIds] = useState<Set<string>>(new Set());
+  const [reviews, setReviews] = useState<UninstallReview[]>([]);
+  const dismissReview = () => setReviews(queue => queue.slice(1));
   const [uninstallingAppIds, setUninstallingAppIds] = useState<Set<string>>(new Set());
   // 已装列表初始加载错误（null = 无错误/未加载）：与空列表区分呈现，供 InstalledView 出重试
   const [installLoadError, setInstallLoadError] = useState<string | null>(null);
@@ -475,7 +483,7 @@ export function useInstallState({
   }, [currentView, loadInstalledApps]);
 
   // 卸载应用（触发官方卸载器 -> 等待完成 -> 校验移除 -> 从列表删除）
-  const handleUninstallApp = async (id: string) => {
+  const handleUninstallApp = async (id: string, packageName?: string, purge = false) => {
     const key = normalizeId(id);
     if (!key || uninstallingAppIds.has(key)) return;
     const app = installedApps.find((a) => normalizeId(a.app_id) === key);
@@ -483,10 +491,15 @@ export function useInstallState({
 
     setUninstallingAppIds((prev) => new Set(prev).add(key));
     try {
-      if ((await tauriApi.uninstallApp(id)) === false) {
+      const outcome = await tauriApi.uninstallApp(id, packageName, purge);
+      if (outcome.kind === 'cancelled') {
         showToast(t('toast.uninstall_cancelled'), 'info');
         return;
       }
+      if (outcome.kind === 'confirm_deb' || outcome.items.length || outcome.warning) {
+        setReviews(queue => [...queue, { id, name: appName, outcome }]);
+      }
+      if (outcome.kind === 'confirm_deb') return;
       // 精准增量从本地管理列表中移除
       setInstalledApps((prev) => prev.filter((a) => normalizeId(a.app_id) !== key));
       onAppRemoved?.(id);
@@ -552,6 +565,8 @@ export function useInstallState({
     handleSetVersion,
     handleUnmanageApp,
     handleUninstallApp,
+    uninstallReview: reviews[0],
+    dismissReview,
     unverifiedInstallPrompt,
     dismissUnverifiedInstall,
     confirmUnverifiedInstall,

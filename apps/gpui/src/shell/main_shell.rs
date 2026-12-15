@@ -26,6 +26,7 @@ pub struct MainShellView {
     view_shell: Entity<ViewShell>,
     view_router: Rc<RefCell<ViewRouter>>,
     modal_host: Entity<ModalHost>,
+    review: Entity<super::uninstall_review::ReviewLayer>,
     focus_handle: FocusHandle,
     toast_layer: Option<Entity<ToastLayer>>,
     _appearance: [gpui::Subscription; 2],
@@ -59,6 +60,7 @@ impl MainShellView {
         });
         let modal_host = cx.new(|cx| ModalHost::new(app_store.clone(), window, cx));
 
+        let review = cx.new(|cx| super::uninstall_review::ReviewLayer::new(app_store.clone(), cx));
         let toast_layer = app_store
             .read(cx)
             .toast_store()
@@ -80,6 +82,7 @@ impl MainShellView {
             view_shell,
             view_router,
             modal_host,
+            review,
             focus_handle,
             toast_layer,
             _appearance: appearance,
@@ -199,6 +202,7 @@ impl Render for MainShellView {
             )
             // 弹窗托管层位于主内容上方、`ToastLayer` 下方（GPUI 后子元素绘制在最前）
             .when_some(modal_overlay, |this, modal| this.child(modal))
+            .child(self.review.clone())
             .children(self.toast_layer.clone())
     }
 }
