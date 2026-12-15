@@ -38,7 +38,7 @@ pub(super) fn safe_component(name: &str) -> bool {
             .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
 }
 
-fn checked_dir(dir: &Path) -> Result<(), String> {
+pub(super) fn checked_dir(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute()
         || dir.parent().is_none()
         || yezi_model::path_utils::is_windows_network_path(&dir.to_string_lossy())
@@ -270,18 +270,17 @@ pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<String, S
     ) {
         return Err("程序系统或架构不匹配".into());
     }
-    if host.os == DetectedOs::Linux {
-        if !matches!(bytes.get(7), Some(0 | 3))
+    if host.os == DetectedOs::Linux
+        && (!matches!(bytes.get(7), Some(0 | 3))
             || obj.section_by_name(".interp").is_some_and(|section| {
                 let Ok(data) = section.data() else {
                     return true;
                 };
                 !data.starts_with(b"/lib") || data.windows(3).any(|w| w == b"/..")
             })
-            || bytes.get(8..11) == Some(b"AI\x02")
-        {
-            return Err("无法确认 Linux 程序的运行环境".into());
-        }
+            || bytes.get(8..11) == Some(b"AI\x02"))
+    {
+        return Err("无法确认 Linux 程序的运行环境".into());
     }
     if host.os == DetectedOs::Windows {
         let check = pe_sniff::inspect_exe_file(path);

@@ -48,3 +48,20 @@ CREATE TRIGGER IF NOT EXISTS installation_ended AFTER DELETE ON installed_apps B
     INSERT INTO installation_revisions VALUES(OLD.app_id,1)
     ON CONFLICT(app_id) DO UPDATE SET revision=revision+1;
 END;
+
+CREATE TABLE IF NOT EXISTS lifecycle_previews (
+    resource TEXT PRIMARY KEY, epoch INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cli_paths (
+    installation_id TEXT PRIMARY KEY, entry TEXT NOT NULL UNIQUE, target TEXT NOT NULL,
+    proof TEXT NOT NULL
+);
+
+-- Desktop links are tracked by the installation that created them, never by display name.
+CREATE TABLE IF NOT EXISTS desktop_shortcuts (
+    installation_id TEXT PRIMARY KEY REFERENCES installation_instances(installation_id) ON DELETE CASCADE,
+    path TEXT NOT NULL, target TEXT NOT NULL, proof TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS desktop_shortcut_ended AFTER DELETE ON installation_instances BEGIN
+    DELETE FROM desktop_shortcuts WHERE installation_id=OLD.installation_id;
+END;

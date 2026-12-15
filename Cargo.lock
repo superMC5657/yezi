@@ -11159,7 +11159,6 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hex",
- "libc",
  "log",
  "minisign",
  "minisign-verify 0.2.5",

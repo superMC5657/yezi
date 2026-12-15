@@ -76,9 +76,9 @@ impl Database {
         &self,
         offset: u32,
         count: u32,
-    ) -> Result<Vec<(String, String)>> {
-        self.query_vec("SELECT id,detail FROM uninstall_history ORDER BY created DESC,id DESC LIMIT ?1 OFFSET ?2",
-            params![count.clamp(1,100), offset], |row| Ok((row.get(0)?,row.get(1)?)))
+    ) -> Result<Vec<(String, String, String)>> {
+        self.query_vec("SELECT id,detail,kind FROM uninstall_history ORDER BY created DESC,id DESC LIMIT ?1 OFFSET ?2",
+            params![count.clamp(1,100), offset], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))
     }
 
     pub fn in_write_scope<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -87,5 +87,17 @@ impl Database {
         } else {
             f()
         }
+    }
+}
+
+impl Database {
+    pub fn next_action_epoch(&self, resource: &str) -> Result<i64> {
+        self.conn.query_row("INSERT INTO lifecycle_previews VALUES(?1,1) ON CONFLICT(resource) DO UPDATE SET epoch=epoch+1 RETURNING epoch",[resource],|r|r.get(0))
+    }
+    pub fn claim_action_epoch(&self, resource: &str, epoch: i64) -> Result<bool> {
+        Ok(self.exec_write(
+            "UPDATE lifecycle_previews SET epoch=epoch+1 WHERE resource=?1 AND epoch=?2",
+            params![resource, epoch],
+        )? == 1)
     }
 }

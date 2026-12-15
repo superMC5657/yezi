@@ -183,7 +183,11 @@ impl yezi_catalog::CatalogHost for AppState {
 }
 
 impl yezi_desktop::installer::InstallerHost for AppState {
-    #[cfg(not(test))]
+    #[cfg(all(windows,not(any(test,feature="test-isolated-config"))))]
+    fn desktop_dir(&self)->Option<PathBuf>{ Some(crate::installer::paths::user_desktop_dir()) }
+    #[cfg(not(any(test,feature="test-isolated-config")))]
+    fn package_probe(&self) -> fn(&str) -> Option<Option<crate::installer::AssetKind>> { crate::installer::paths::probe_system_package_ownership }
+    #[cfg(not(any(test,feature="test-isolated-config")))]
     fn uninstaller_source(&self) -> yezi_desktop::installer::UninstallerSource {
         yezi_desktop::installer::resolve_uninstaller_command
     }

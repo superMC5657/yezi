@@ -1,8 +1,8 @@
 use super::leftovers::Outcome;
-use super::paths::{is_owned_portable_dir, resolve_owned_portable_dirs};
+#[cfg(any(test, target_os = "macos"))]
+use super::paths::is_owned_portable_dir;
+use super::paths::resolve_owned_portable_dirs;
 use super::plan;
-#[cfg(target_os = "windows")]
-use super::platform::windows::shell_execute_open_wait;
 
 use super::InstallScope;
 use super::InstallerHost;
@@ -114,230 +114,6 @@ pub fn parse_uninstaller_command(cmd: &str) -> (String, Vec<String>) {
     (trimmed.to_string(), Vec::new())
 }
 
-#[cfg(target_os = "windows")]
-fn is_nsis_uninstaller(exe_str: &str) -> bool {
-    let path = std::path::Path::new(exe_str);
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    if name.starts_with("unins000") || name.starts_with("unins001") {
-        return false;
-    }
-    if name.starts_with("uninstall") || name == "uninst.exe" || name.starts_with("unins_") {
-        return true;
-    }
-
-    if let Ok(mut file) = std::fs::File::open(path) {
-        use std::io::Read;
-        let mut buf = [0u8; 262144];
-        if let Ok(n) = file.read(&mut buf) {
-            if buf[..n].windows(12).any(|w| w == b"NullsoftInst") {
-                return true;
-            }
-        }
-    }
-
-    false
-}
-
-#[cfg(target_os = "windows")]
-fn is_file_locked(path: &std::path::Path) -> bool {
-    match std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-    {
-        Ok(_) => false,
-        Err(e) => e.raw_os_error() == Some(32) || e.kind() == std::io::ErrorKind::PermissionDenied,
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn find_running_nsis_temp_exe() -> Option<std::path::PathBuf> {
-    let temp_dir = std::env::temp_dir();
-    if let Ok(entries) = std::fs::read_dir(&temp_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                if name.starts_with("~nsu") {
-                    if let Ok(sub_entries) = std::fs::read_dir(&p) {
-                        for sub in sub_entries.flatten() {
-                            let sub_p = sub.path();
-                            if sub_p.is_file() {
-                                if let Some(ext) = sub_p.extension() {
-                                    if ext.eq_ignore_ascii_case("exe") && is_file_locked(&sub_p) {
-                                        return Some(sub_p);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn validate_lnk_for_launch(exe: &str) -> Result<(), String> {
-    const FORBIDDEN: &[char] = &['"', '&', '|', '^', '<', '>', '%', '!', '\n', '\r'];
-    if !exe.to_lowercase().ends_with(".lnk") {
-        return Err(format!("卸载目标不是 .lnk 快捷方式: {}", exe));
-    }
-    if !std::path::Path::new(exe).is_file() {
-        return Err(format!("卸载快捷方式不存在或不可访问: {}", exe));
-    }
-    if let Some(c) = exe.chars().find(|c| FORBIDDEN.contains(c)) {
-        return Err(format!(
-            "卸载快捷方式路径含 shell 元字符 {:?}，已拒绝执行；请在系统设置中手动卸载该应用",
-            c
-        ));
-    }
-    Ok(())
-}
-
-/// 执行官方卸载向导并等待用户操作完成，随后核验卸载状态。
-pub async fn execute_uninstallation(
-    uninstaller_cmd: &str,
-    main_install_path: &str,
-    app_name: &str,
-) -> Result<(), String> {
-    execute_uninstallation_inner(uninstaller_cmd, main_install_path, app_name)
-        .await
-        .and_then(|done| {
-            if done {
-                Ok(())
-            } else {
-                Err("用户取消卸载".into())
-            }
-        })
-}
-
-async fn execute_uninstallation_inner(
-    uninstaller_cmd: &str,
-    main_install_path: &str,
-    app_name: &str,
-) -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::time::Duration;
-
-        let (exe, args) = parse_uninstaller_command(uninstaller_cmd);
-        let is_lnk = exe.to_lowercase().ends_with(".lnk");
-
-        let status = if is_lnk {
-            validate_lnk_for_launch(&exe)?;
-            shell_execute_open_wait(&exe, "卸载快捷方式").await?
-        } else {
-            let is_nsis = is_nsis_uninstaller(&exe);
-            let mut std_cmd = std::process::Command::new(&exe);
-            std_cmd.args(&args);
-
-            let mut cmd = tokio::process::Command::from(std_cmd);
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| format!("无法调起 {} 的官方卸载程序 ({}): {}", app_name, exe, e))?;
-            let exit_status = child
-                .wait()
-                .await
-                .map_err(|e| format!("卸载向导运行异常: {}", e))?;
-
-            if is_nsis {
-                let mut temp_uninstaller = None;
-                for _ in 0..20 {
-                    if let Some(temp_exe) = find_running_nsis_temp_exe() {
-                        temp_uninstaller = Some(temp_exe);
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-
-                if let Some(temp_exe) = temp_uninstaller {
-                    const NSIS_LOCK_WAIT_TIMEOUT_MS: u64 = 60_000;
-                    let mut waited_ms: u64 = 0;
-                    while is_file_locked(&temp_exe) && temp_exe.exists() {
-                        if waited_ms >= NSIS_LOCK_WAIT_TIMEOUT_MS {
-                            return Err(format!(
-                                "NSIS 临时卸载器仍被占用（已等待 {} 秒）: {}。请关闭相关进程或完成系统卸载向导后重试",
-                                NSIS_LOCK_WAIT_TIMEOUT_MS / 1000,
-                                temp_exe.display()
-                            ));
-                        }
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        waited_ms += 500;
-                    }
-                }
-            }
-
-            exit_status
-        };
-
-        if matches!(status.code(), Some(1602 | 1223)) {
-            return Ok(false);
-        }
-        tokio::time::sleep(Duration::from_millis(800)).await;
-
-        let exe_path = std::path::Path::new(main_install_path.trim_matches('"'));
-        let has_target_path = !main_install_path.is_empty();
-        let still_present = || {
-            super::managed::program_present(exe_path, app_name, app_name)
-                .map_err(|e| format!("无法核实卸载结果: {e}"))
-        };
-
-        if has_target_path && still_present()? {
-            let mut still_exists = true;
-            for _ in 0..3 {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if !still_present()? {
-                    still_exists = false;
-                    break;
-                }
-            }
-
-            if still_exists {
-                let code = status.code().unwrap_or(-1);
-                return Err(format!(
-                    "应用主程序仍完好存在（退出代码: {}），卸载向导已被用户取消或尚未完成",
-                    code
-                ));
-            }
-        }
-        if !status.success() {
-            let code = status.code().unwrap_or(-1);
-            return Err(format!("卸载向导异常退出 (退出代码: {})", code));
-        }
-
-        Ok(true)
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (main_install_path, app_name);
-        let (exe, args) = parse_uninstaller_command(uninstaller_cmd);
-        if exe.trim().is_empty() {
-            return Err("卸载命令为空，已拒绝执行".to_string());
-        }
-        let mut child = tokio::process::Command::new(&exe)
-            .args(&args)
-            .spawn()
-            .map_err(|e| format!("执行卸载脚本失败: {}", e))?;
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| format!("卸载进程异常: {}", e))?;
-        if status.success() {
-            Ok(true)
-        } else {
-            Err(format!("卸载未能成功完成 (退出代码: {:?})", status.code()))
-        }
-    }
-}
-
 pub(crate) fn is_safe_owned_dir_for_removal(owned_dir: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(owned_dir) else {
         return false;
@@ -366,6 +142,7 @@ pub(crate) fn is_safe_owned_dir_for_removal(owned_dir: &std::path::Path) -> bool
 }
 
 /// 清理自有便携目录（仅命中 `owned_dirs` 时整目录删除，否则不动外部文件）。
+#[cfg(test)]
 pub(crate) fn cleanup_portable_path_in(
     install_path: &std::path::Path,
     owned_dirs: &[std::path::PathBuf],
@@ -399,101 +176,249 @@ pub(crate) fn cleanup_portable_path_in(
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-fn deletable_desktop_lnk(desktop: &std::path::Path, app_name: &str) -> Option<std::path::PathBuf> {
-    if app_name.trim().is_empty() {
-        return None;
-    }
-    let name = super::sanitize_shortcut_name(app_name);
-    let lnk = desktop.join(format!("{}.lnk", name));
-    if !lnk.is_file() {
-        return None;
-    }
-    let canon_lnk = lnk.canonicalize().ok()?;
-    let canon_desktop = desktop.canonicalize().ok()?;
-    (canon_lnk.starts_with(&canon_desktop) && canon_lnk.parent() == Some(canon_desktop.as_path()))
-        .then_some(lnk)
+#[cfg(windows)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct Official {
+    executable: String,
+    arguments: Vec<String>,
+    exe_proof: String,
+    main_proof: String,
 }
 
-#[cfg(target_os = "windows")]
-fn cleanup_desktop_shortcuts_in(
-    desktop: &std::path::Path,
-    app_name: &str,
-    app_id: &str,
-    owns: impl Fn(&std::path::Path) -> bool,
-) {
-    let mut seen: Vec<String> = Vec::new();
-    for raw in [app_name, app_id] {
-        if raw.trim().is_empty() {
-            continue;
+#[cfg(windows)]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Link {
+    path: std::path::PathBuf,
+    proof: String,
+}
+
+#[cfg(windows)]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WindowsBinding {
+    official: Option<Official>,
+    link: Option<Link>,
+}
+
+#[cfg(windows)]
+fn identify_official(
+    resolve: super::UninstallerSource,
+    app: &InstalledApp,
+) -> Result<Official, String> {
+    let cmd = resolve(
+        &app.app_name,
+        &app.app_id,
+        &app.install_path,
+        app.uninstall_command.as_deref(),
+    )
+    .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
+    if cmd.chars().any(char::is_control)
+        || cmd.matches('"').count() % 2 != 0
+        || app
+            .uninstall_command
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|cached| !cached.is_empty() && cached != cmd.trim())
+    {
+        return Err("官方卸载命令与原记录不一致".into());
+    }
+    let uninstaller_cmd = cmd.as_str();
+    let (mut executable, arguments) = parse_uninstaller_command(uninstaller_cmd);
+    if matches!(
+        executable.to_ascii_lowercase().as_str(),
+        "msiexec" | "msiexec.exe"
+    ) {
+        super::platform::windows::msi_product(&arguments).ok_or("无法核实 MSI 产品代码")?;
+        executable = super::platform::windows::system_dir()?
+            .join("msiexec.exe")
+            .to_str()
+            .ok_or("无效系统路径")?
+            .into();
+    } else if !Path::new(&executable).is_absolute()
+        || !executable.to_ascii_lowercase().ends_with(".exe")
+        || Path::new(&executable)
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("msiexec.exe"))
+    {
+        return Err("官方卸载程序必须是唯一的本地应用程序".into());
+    }
+    let main_proof = super::single_file::proof(Path::new(&app.install_path))?;
+    let exe_proof =
+        super::leftovers::file_proof(Path::new(&executable)).map_err(|e| e.to_string())?;
+    Ok(Official {
+        executable,
+        arguments,
+        exe_proof,
+        main_proof,
+    })
+}
+
+#[cfg(windows)]
+fn verified_link(
+    path: std::path::PathBuf,
+    target: &str,
+    proof: String,
+    desktop: &Path,
+) -> Option<Link> {
+    if path.parent() != Some(desktop)
+        || !path.extension()?.eq_ignore_ascii_case("lnk")
+        || super::single_file::proof(&path).ok()? != proof
+        || yezi_scanner::AppScanner::resolve_lnk_target(&path)?
+            .canonicalize()
+            .ok()?
+            != Path::new(target).canonicalize().ok()?
+        || super::single_file::proof(&path).ok()? != proof
+    {
+        return None;
+    }
+    Some(Link { path, proof })
+}
+
+#[cfg(windows)]
+async fn windows_binding(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+    instance: &yezi_db::lifecycle::Installation,
+    scope: InstallScope,
+) -> AppResult<String> {
+    use rusqlite::OptionalExtension;
+    let guard = super::coordination::current_guard().ok_or("缺少卸载锁")?;
+    let official = if instance.layout != "single_file"
+        && matches!(
+            scope,
+            InstallScope::SystemInstaller | InstallScope::ExternalInplace
+        ) {
+        let resolve = state.uninstaller_source();
+        let row = app.clone();
+        let plan = super::run_blocking(move || identify_official(resolve, &row)).await??;
+        if let Some(product) = super::platform::windows::msi_product(&plan.arguments) {
+            guard.lock_package(product)?;
         }
-        let key = super::sanitize_shortcut_name(raw).to_lowercase();
-        if seen.contains(&key) {
-            continue;
+        guard.lock_path(Path::new(&plan.executable))?;
+        Some(plan)
+    } else {
+        None
+    };
+    let saved: Option<(String, String)> = state
+        .db()?
+        .conn()
+        .query_row(
+            "SELECT path,proof FROM desktop_shortcuts WHERE installation_id=?1 AND target=?2",
+            rusqlite::params![instance.installation_id, app.install_path],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let link = match (saved, state.desktop_dir()) {
+        (Some((path, proof)), Some(desktop)) => {
+            let target = app.install_path.clone();
+            super::run_blocking(move || verified_link(path.into(), &target, proof, &desktop))
+                .await?
         }
-        seen.push(key);
-        if let Some(lnk) = deletable_desktop_lnk(desktop, raw).filter(|p| owns(p)) {
-            if let Err(e) = std::fs::remove_file(&lnk) {
-                let mut ev =
-                    yezi_net::z_log::WideEvent::new("installer", "shortcut cleanup failed");
-                ev.field(
-                    "reason",
-                    yezi_net::log_support::short_reason(&e.to_string()),
-                )
-                .dev(
-                    "file",
-                    yezi_net::log_support::file_base(&lnk.to_string_lossy()),
-                );
-                ev.warn();
+        _ => None,
+    };
+    if let Some(link) = &link {
+        guard.lock_path(&link.path)?;
+    }
+    serde_json::to_string(&WindowsBinding { official, link }).map_err(Into::into)
+}
+
+#[cfg(windows)]
+async fn cleanup_desktop_shortcuts(
+    state: &dyn InstallerHost,
+    binding: &str,
+    operation: &str,
+) -> AppResult<()> {
+    if binding.is_empty() {
+        return Ok(());
+    }
+    let Some(link) = serde_json::from_str::<WindowsBinding>(binding)?.link else {
+        return Ok(());
+    };
+    let data = state.installer_data_dir().ok_or("无恢复目录")?;
+    let directory = super::protected::private_root(&data, &format!("shortcut-{operation}"))?;
+    let dest = directory.join("shortcut.lnk");
+    let snapshot = serde_json::to_string(&(&link, &dest))?;
+    let id = super::review::random_id()?;
+    {
+        let db = state.db()?;
+        db.durable(||{
+            if db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status)
+                SELECT ?1,app_id,installation_id,generation,'shortcut',?2,'pending' FROM lifecycle_operations
+                WHERE id=?3 AND kind='uninstall' AND status='pending'",rusqlite::params![id,snapshot,operation])?!=1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows)
             }
-        }
+            Ok(())
+        })?;
     }
+    // Resolve the target before uninstall; afterward only the exact original
+    // link (including its bytes and file identity) can be moved.
+    let result =
+        super::run_blocking(move || super::protected::relocate(&link.path, &dest, &link.proof))
+            .await?;
+    let status = if result.is_ok() {
+        "removed"
+    } else {
+        "needs_review"
+    };
+    let db = state.db()?;
+    db.durable(|| {
+        db.exec_write(
+            "UPDATE lifecycle_operations SET status=?1 WHERE id=?2",
+            [status, &id],
+        )
+    })?;
+    result
 }
 
-#[cfg(target_os = "windows")]
-fn cleanup_desktop_shortcuts(app_name: &str, app_id: &str, path: &str) {
-    let desktop = super::paths::user_desktop_dir();
-    cleanup_desktop_shortcuts_in(&desktop, app_name, app_id, |p| {
-        yezi_scanner::AppScanner::resolve_lnk_target(p)
-            .is_some_and(|target| target == std::path::Path::new(path.trim_matches('"')))
-    });
+#[cfg(windows)]
+fn execute_uninstallation_inner(
+    resolve: super::UninstallerSource,
+    row: InstalledApp,
+    plan: Official,
+) -> Result<bool, String> {
+    if identify_official(resolve, &row)? != plan {
+        return Err("卸载程序或安装对象已变化".into());
+    }
+    let main = Path::new(&row.install_path);
+    let mut pins =
+        super::leftovers::pin_program(main, &plan.main_proof).map_err(|e| e.to_string())?;
+    pins.extend(
+        super::leftovers::pin_program(Path::new(&plan.executable), &plan.exe_proof)
+            .map_err(|e| e.to_string())?,
+    );
+    super::platform::windows::uninstall(&plan.executable, &plan.arguments, main, pins)
 }
 
 async fn run_official_uninstaller(
     state: &dyn InstallerHost,
     app: &InstalledApp,
+    binding: &str,
 ) -> Result<bool, String> {
-    let resolve_uninstaller_command = state.uninstaller_source();
-    let resolved_uninst = {
-        let (name, id, path, cmd) = (
-            app.app_name.clone(),
-            app.app_id.clone(),
-            app.install_path.clone(),
-            app.uninstall_command.clone(),
-        );
-        super::run_blocking(move || resolve_uninstaller_command(&name, &id, &path, cmd.as_deref()))
-            .await
+    #[cfg(windows)]
+    {
+        let plan = serde_json::from_str::<WindowsBinding>(binding)
             .map_err(|e| e.to_string())?
-    };
-
-    if let Some(cmd_str) = resolved_uninst {
-        if !execute_uninstallation_inner(&cmd_str, &app.install_path, &app.app_name).await? {
-            return Ok(false);
-        }
-        let record = app.clone();
-        let present = super::run_blocking(move || super::managed::installed_path_present(&record))
+            .official
+            .ok_or("缺少官方卸载入口凭据")?;
+        let resolve = state.uninstaller_source();
+        let row = app.clone();
+        // A timed-out waiter cannot release the install lock. run_blocking
+        // retains the guard until this exact job and its children have exited.
+        let task = super::run_blocking(move || -> Result<bool, String> {
+            execute_uninstallation_inner(resolve, row, plan)
+        });
+        let success = tokio::time::timeout(std::time::Duration::from_secs(600), task)
             .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("无法核实卸载结果: {e}"))?;
-        if present {
-            return Err("应用主程序仍存在，卸载尚未完成或已取消".into());
+            .map_err(|_| "卸载仍在后台进行，请等待进程结束再核对")?
+            .map_err(|e| e.to_string())??;
+        if success && super::managed::installed_path_present(app).map_err(|e| e.to_string())? {
+            return Err("卸载结果待核对：应用主程序仍存在".into());
         }
-        Ok(true)
-    } else {
-        Err(format!(
-            "未在系统中检测到 {} 的官方卸载程序。如需从 YeZi 中移除管理记录，请在卡片更多操作中选择「从列表移除」",
-            app.app_name
-        ))
+        Ok(success)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, app, binding);
+        Err("未找到可靠的官方卸载程序，请使用原系统包管理器处理，或选择「从列表移除」".into())
     }
 }
 
@@ -543,9 +468,11 @@ pub(super) async fn uninstall_app_by_scope(
         let app = db
             .get_installed_app(app_id)?
             .ok_or("应用已不在已安装列表，请刷新后重试")?;
+        let instance=db.installation(app_id)?;
+        super::tools::require_path_detached(&db,&instance)?;
         (
             app,
-            db.installation(app_id)?,
+            instance,
             db.get_setting("portable_dir")?,
         )
     };
@@ -555,14 +482,40 @@ pub(super) async fn uninstall_app_by_scope(
         .install_scope
         .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
 
-    #[cfg(not(target_os = "linux"))]
+    let guard = super::coordination::current_guard().ok_or("缺少安装操作锁")?;
+    let single = if matches!(instance.layout.as_str(), "single_file" | "appimage") {
+        Some(super::tools::removal_files(state, &app, &instance)?)
+    } else {
+        None
+    };
+    let directory = if instance.layout == "directory" {
+        let files = super::protected::Files::checked(&app, instance.file_proof.as_deref())?;
+        guard.lock_path(&files.root)?;
+        super::protected::owned(state, &app.app_id, &files.root)?;
+        Some(files)
+    } else {
+        None
+    };
+    guard.lock_installed(&app)?;
+    #[cfg(not(any(windows, target_os = "linux")))]
     let (package, binding): (Option<String>, String) = (None, String::new());
+    #[cfg(windows)]
+    let (package, binding): (Option<String>, String) = (
+        None,
+        if single.is_some() || scope == InstallScope::NodePm {
+            String::new()
+        } else {
+            windows_binding(state, &app, &instance, scope).await?
+        },
+    );
     #[cfg(target_os = "linux")]
-    let deb = matches!(
-        scope,
-        InstallScope::ExternalInplace | InstallScope::SystemInstaller
-    ) && (app.install_method.eq_ignore_ascii_case("deb")
-        || app.install_method.eq_ignore_ascii_case("system_import"));
+    let deb = single.is_none()
+        && matches!(
+            scope,
+            InstallScope::ExternalInplace | InstallScope::SystemInstaller
+        )
+        && (app.install_method.eq_ignore_ascii_case("deb")
+            || app.install_method.eq_ignore_ascii_case("system_import"));
     #[cfg(target_os = "linux")]
     let (package, binding) = if deb {
         let (label, proof) = super::deb::preview(state, &app, purge).await?;
@@ -573,12 +526,13 @@ pub(super) async fn uninstall_app_by_scope(
     if package.is_none() && purge {
         return Err("此来源不支持清除包配置".into());
     }
-    if matches!(scope, InstallScope::ExternalInplace) && app.install_method.starts_with("portable_")
+    if single.is_none()
+        && matches!(scope, InstallScope::ExternalInplace)
+        && app.install_method.starts_with("portable_")
     {
         return Err("没有该文件的移除授权，请选择「从列表移除」".into());
     }
-    let guard = super::coordination::current_guard().ok_or("缺少安装操作锁")?;
-    guard.lock_installed(&app)?;
+
     if let Some(label) = &package {
         guard.lock_package(label)?;
     }
@@ -591,22 +545,18 @@ pub(super) async fn uninstall_app_by_scope(
     let mut operation = reviews.claim(state, &token, &app, &instance, purge, &proof)?;
     guard.invalidate()?;
     let result: AppResult<bool> = async {
+        if let Some(files) = single {
+            operation.isolate(state, files).await?;
+            return Ok(true);
+        }
         match scope {
             InstallScope::NodePm => {
                 super::node_pm::uninstall_managed(&app).await?;
                 return Ok(true);
             }
             InstallScope::YeziPortable => {
-                let path = std::path::PathBuf::from(&app.install_path);
-                let owned = owned_portable_dirs.clone();
-                super::run_blocking(move || {
-                    cleanup_portable_path_in(&path, &owned)?;
-                    if path.try_exists().unwrap_or(true) {
-                        return Err("无法确认便携程序已移除，请核对安装路径".to_string());
-                    }
-                    Ok::<_, String>(())
-                })
-                .await??;
+                let files = directory.ok_or("没有独占安装凭据，请手动移除或选择「从列表移除」")?;
+                operation.isolate(state, files).await?;
             }
             InstallScope::MacosApp => {
                 #[cfg(target_os = "macos")]
@@ -632,7 +582,7 @@ pub(super) async fn uninstall_app_by_scope(
                 if deb {
                     return super::deb::execute(state, &app, purge, &binding).await;
                 }
-                return Ok(run_official_uninstaller(state, &app).await?);
+                return Ok(run_official_uninstaller(state, &app, &binding).await?);
             }
         }
         Ok(true)
@@ -649,18 +599,24 @@ pub(super) async fn uninstall_app_by_scope(
         }
         Ok(true) => {}
     }
-    #[cfg(target_os = "windows")]
-    if matches!(
-        scope,
-        InstallScope::YeziPortable | InstallScope::SystemInstaller
-    ) {
-        cleanup_desktop_shortcuts(&app.app_name, &app.app_id, &app.install_path);
-    }
+    #[cfg(windows)]
+    let link_result = if binding.is_empty() {
+        Ok(())
+    } else {
+        cleanup_desktop_shortcuts(state, &binding, &operation.record.id).await
+    };
 
     if let Err(error) = operation.finish(state, "removed", true) {
         return Err(format!("程序已移除，记录待核对：{error}").into());
     }
+    #[cfg(windows)]
+    if let Err(e) = link_result {
+        return Err(format!("程序已移除，快捷方式待核对：{e}").into());
+    }
     let method = app.install_method.clone();
+    if operation.record.backup.is_some() {
+        return Ok((Outcome::done(), method));
+    }
     #[cfg(windows)]
     let outcome = super::leftovers::scan(state, app, operation.record, operation.receipt).await;
     #[cfg(not(windows))]
@@ -703,10 +659,11 @@ mod tests {
             .success());
         let exe = dir.join("YeZiFixture.exe");
         fs::write(&exe, b"disposable test program").unwrap();
-        let mut state =
-            crate::installer::TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        let mut state = crate::installer::TestInstallerHost::new(
+            yezi_db::Database::open(temp.path().join("fixture.db")).unwrap(),
+        );
         state.uninstaller_source = |_, _, _, cmd| cmd.map(str::to_owned);
-        for code in [1602, 1603, 0] {
+        for code in [1223, 1602, 1603, 0] {
             let mut app: InstalledApp = serde_json::from_value(serde_json::json!({
                 "app_id":"test/fixture","app_name":"YeZiFixture","install_path":exe,
                 "version":"1","installed_at":100,"install_method":"system_import",
@@ -723,8 +680,19 @@ mod tests {
                 false,
             )
             .await;
+            let Outcome::Confirm { token, .. } = result.unwrap() else {
+                panic!("preview required")
+            };
+            assert!(exe.exists());
+            let result = crate::installer::InstallEngine::uninstall_reviewed(
+                &state,
+                &app.app_id,
+                Some(token),
+                false,
+            )
+            .await;
             match code {
-                1602 => assert!(matches!(result, Ok(Outcome::Cancelled))),
+                1602 | 1223 => assert!(matches!(result, Ok(Outcome::Cancelled))),
                 1603 => assert!(result.unwrap_err().to_string().contains("1603")),
                 _ => assert!(matches!(result, Ok(Outcome::Done { .. }))),
             }
@@ -863,28 +831,33 @@ mod tests {
     fn desktop_shortcut_cleanup_and_traversal_guards() {
         let base = tempfile::tempdir().unwrap();
         let desktop = base.path().join("Desktop");
-        let outside = base.path().join("Outside");
-        fs::create_dir_all(&desktop).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-
-        let name_lnk = desktop.join("PicGo.lnk");
-        let id_lnk = desktop.join("molunerfinnpicgo.lnk");
-        let outside_lnk = outside.join("....evil.lnk");
-        fs::write(&name_lnk, b"lnk").unwrap();
-        fs::write(&id_lnk, b"lnk").unwrap();
-        fs::write(&outside_lnk, b"lnk").unwrap();
-
-        cleanup_desktop_shortcuts_in(&desktop, "PicGo", "molunerfinn/picgo", |_| false);
-        assert!(name_lnk.exists() && id_lnk.exists());
-        cleanup_desktop_shortcuts_in(&desktop, "PicGo", "molunerfinn/picgo", |_| true);
-        assert!(!name_lnk.exists());
-        assert!(!id_lnk.exists());
-        assert!(outside_lnk.exists());
-
-        assert!(validate_lnk_for_launch(r#"foo.lnk" & calc & ""#).is_err());
-        let ok_lnk = desktop.join("Uninstall App.lnk");
-        fs::write(&ok_lnk, b"lnk").unwrap();
-        assert!(validate_lnk_for_launch(&ok_lnk.to_string_lossy()).is_ok());
+        fs::create_dir(&desktop).unwrap();
+        let exe = base.path().join("fixture.exe");
+        fs::write(&exe, b"temporary application").unwrap();
+        let (path, proof) =
+            crate::installer::paths::create_desktop_shortcut(&desktop, "Fixture", &exe).unwrap();
+        let receipt =
+            verified_link(path.clone(), exe.to_str().unwrap(), proof.clone(), &desktop).unwrap();
+        assert!(verified_link(
+            path.clone(),
+            exe.to_str().unwrap(),
+            proof.clone(),
+            base.path()
+        )
+        .is_none());
+        assert!(
+            crate::installer::paths::create_desktop_shortcut(&desktop, "Fixture", &exe).is_none()
+        );
+        let original = desktop.join("original.lnk");
+        fs::rename(&path, &original).unwrap();
+        fs::copy(&original, &path).unwrap();
+        assert!(verified_link(path.clone(), exe.to_str().unwrap(), proof, &desktop).is_none());
+        fs::remove_file(&exe).unwrap();
+        let dest = base.path().join("backup.lnk");
+        assert!(crate::installer::protected::relocate(&path, &dest, &receipt.proof).is_err());
+        assert!(path.exists());
+        crate::installer::protected::relocate(&original, &dest, &receipt.proof).unwrap();
+        assert!(dest.exists() && path.exists());
     }
 
     #[cfg(all(test, target_os = "windows"))]

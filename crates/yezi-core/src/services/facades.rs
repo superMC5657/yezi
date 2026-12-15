@@ -435,10 +435,22 @@ impl InstallerFacade {
     pub async fn rescan_leftovers(&self, id: String) -> AppResult<super::UninstallOutcome> {
         super::rescan_leftovers(&self.state, id).await
     }
-    pub async fn restore_registry_backup(&self, id: String) -> AppResult<()> {
-        super::restore_registry_backup(&self.state, id).await
+    pub fn preview_single_file(&self, dir: String, file_name: String) -> AppResult<String> {
+        super::preview_single_file(dir, file_name)
     }
-
+    pub async fn preview_action(
+        &self,
+        id: String,
+        action: super::LifecycleAction,
+    ) -> AppResult<super::ActionPreview> {
+        super::preview_action(&self.state, id, action).await
+    }
+    pub async fn apply_action(&self, token: String) -> AppResult<()> {
+        super::apply_action(&self.state, token).await
+    }
+    pub async fn launch_terminal(&self, app_id: &str, work_dir: Option<String>) -> AppResult<()> {
+        super::launch_terminal(&self.state, app_id.into(), work_dir).await
+    }
     pub async fn clean_leftovers(
         &self,
         token: String,

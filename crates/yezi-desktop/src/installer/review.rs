@@ -122,7 +122,10 @@ impl Reviews {
             digest: None,
             installation_id: Some(instance.installation_id.clone()),
             version: Some(app.version.clone()),
-            size_bytes: None,can_restore:false,can_rescan:false,can_delete:false,
+            size_bytes: None,
+            can_restore: false,
+            can_rescan: false,
+            can_delete: false,
         };
         let detail = serde_json::to_string(&record).map_err(|e| e.to_string())?;
         db.durable(||{
@@ -154,6 +157,9 @@ impl Operation {
     ) -> AppResult<()> {
         let root = state.installer_data_dir().ok_or("没有可用的恢复目录")?;
         let dest = super::protected::private_root(&root, &self.record.id)?;
+        self.record.size_bytes = files.entries.keys().try_fold(0u64, |total, rel| {
+            total.checked_add(files.root.join(rel).metadata().ok()?.len())
+        });
         self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
         self.record.digest = Some(serde_json::to_string(&files).map_err(|e| e.to_string())?);
         let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
