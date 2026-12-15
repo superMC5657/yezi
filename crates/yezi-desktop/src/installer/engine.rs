@@ -587,13 +587,18 @@ impl InstallEngine {
 
         // A zero exit code (or a leftover extraction directory) is not an
         // installation receipt. Use the same evidence as My Apps before writing.
-        let installed_app = super::run_blocking(move || {
-            match managed::installed_path_present(&installed_app) {
-                Ok(true) => Ok(installed_app),
-                Ok(false) => Err("未找到已安装的应用程序，无法确认安装成功。请检查安装结果后重试。".to_string()),
-                Err(err) => Err(format!("暂时无法确认安装结果：{err}")),
-            }
-        }).await??;
+        let installed_app =
+            super::run_blocking(
+                move || match managed::installed_path_present(&installed_app) {
+                    Ok(true) => Ok(installed_app),
+                    Ok(false) => Err(
+                        "未找到已安装的应用程序，无法确认安装成功。请检查安装结果后重试。"
+                            .to_string(),
+                    ),
+                    Err(err) => Err(format!("暂时无法确认安装结果：{err}")),
+                },
+            )
+            .await??;
         {
             let db = state.db()?;
             managed::record_installed(&db, &installed_app).map_err(|e| e.to_string())?;

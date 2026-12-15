@@ -977,7 +977,11 @@ mod tests {
 
         for (id, outcome, expected) in [
             ("acme/ok", Ok::<(), crate::AppError>(()), "verified"),
-            ("acme/bad", Err(crate::AppError::new("installer exited 1")), "error"),
+            (
+                "acme/bad",
+                Err(crate::AppError::new("installer exited 1")),
+                "error",
+            ),
         ] {
             let (guard, _rx) = rt.state.downloads.register(id);
             rt.state

@@ -164,7 +164,11 @@ pub(super) async fn download_asset_with_fallback(
     // Close the cancel window before checking its final value. This also
     // covers a cache hit or cancellation during the final flush/rename.
     drop(guard);
-    if *cancel_rx.borrow() {
+    if *cancel_rx.borrow()
+        && !res
+            .as_ref()
+            .is_err_and(|e| e.starts_with(super::DOWNLOAD_CANCELLED_MARKER))
+    {
         let payload = DownloadProgressPayload {
             attempt_id: super::downloader_http::attempt_id(),
             task_id: app_id.to_string(),
@@ -270,9 +274,16 @@ pub(crate) async fn prepare_and_download_asset(
         select_download_asset_typed(state, app_id, asset_name, missing_asset_err).await?;
     let custom_download_dir = resolve_download_dir(state);
 
-    let (dest_path, actual_sha256) =
-        download_asset_with_fallback(hub, state, app_id, &asset, custom_download_dir.as_deref(), false)
-            .await.map_err(into_app_error)?;
+    let (dest_path, actual_sha256) = download_asset_with_fallback(
+        hub,
+        state,
+        app_id,
+        &asset,
+        custom_download_dir.as_deref(),
+        false,
+    )
+    .await
+    .map_err(into_app_error)?;
 
     Ok(PreparedDownload {
         asset,
@@ -389,6 +400,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_verdict_ends_only_a_download_not_an_install() {
+        use crate::installer::TestInstallerHost;
+        use sha2::{Digest, Sha256};
+        use yezi_model::models::DownloadState::{Installing, Verified, Verifying};
+        use yezi_net::events::CoreEvent;
+
+        let host = TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"verified cached file";
+        let hash = hex::encode(Sha256::digest(bytes));
+        let asset = mk_asset("https://example.invalid/tools.zip", Some(&hash));
+        std::fs::write(dir.path().join("ownerapp_app-win64.zip"), bytes).unwrap();
+        for install in [false, true] {
+            let hub = super::EventHub::new(16);
+            let mut events = hub.subscribe();
+            super::download_asset_with_fallback(
+                Some(&hub),
+                &host,
+                "owner/app",
+                &asset,
+                Some(dir.path()),
+                install,
+            )
+            .await
+            .unwrap();
+            let mut states = vec![];
+            while let Ok(CoreEvent::DownloadProgress(event)) = events.try_recv() {
+                states.push(event.state);
+            }
+            if install {
+                assert_eq!(states, [Verifying, Verified, Installing]);
+            } else {
+                assert_eq!(states, [Verifying, Verified]);
+            }
+            assert_eq!(host.downloads.snapshot()[0].is_terminal(), !install);
+            assert!(host
+                .db
+                .lock()
+                .unwrap()
+                .get_installed_app("owner/app")
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn cached_verification_cancellation_blocks_install_handoff() {
         use crate::installer::TestInstallerHost;
         use sha2::{Digest, Sha256};
@@ -406,7 +463,12 @@ mod tests {
         let attempt = crate::installer::with_download_attempt(
             Some(12),
             super::download_asset_with_fallback(
-                Some(&hub), &host, "owner/app", &asset, Some(dir.path()), true,
+                Some(&hub),
+                &host,
+                "owner/app",
+                &asset,
+                Some(dir.path()),
+                true,
             ),
         );
         let cancel = async {
@@ -420,7 +482,13 @@ mod tests {
         let (result, ()) = tokio::join!(attempt, cancel);
         assert!(super::into_app_error(result.unwrap_err()).is_cancelled());
         assert_eq!(host.downloads.snapshot()[0].state, DownloadState::Cancelled);
-        assert!(host.db.lock().unwrap().get_installed_app("owner/app").unwrap().is_none());
+        assert!(host
+            .db
+            .lock()
+            .unwrap()
+            .get_installed_app("owner/app")
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

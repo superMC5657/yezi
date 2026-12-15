@@ -273,8 +273,10 @@ impl AppStore {
             async move {
                 yezi_core::installer::with_download_attempt(
                     Some(attempt_id),
-                    core.installer().install_app_with_approval(request, approval),
-                ).await
+                    core.installer()
+                        .install_app_with_approval(request, approval),
+                )
+                .await
             },
             move |store, result, cx| store.receive_install(job, result, cx),
         )

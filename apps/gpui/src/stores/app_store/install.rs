@@ -63,8 +63,10 @@ impl AppStore {
             async move {
                 let res = yezi_core::installer::with_download_attempt(
                     Some(attempt_id),
-                    core.installer().download_asset(&id_owned, asset_name.as_deref()),
-                ).await;
+                    core.installer()
+                        .download_asset(&id_owned, asset_name.as_deref()),
+                )
+                .await;
                 (id_owned, res)
             },
             |this, (raw_id, res), cx| {
@@ -208,9 +210,15 @@ impl AppStore {
     }
 
     pub fn cancel_download(&mut self, app_id: &str, cx: &mut Context<Self>) {
-        let Some(global) = YeziGlobal::try_global(cx) else { return; };
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
         let attempt_id = self.downloads.get(app_id).and_then(|task| task.attempt_id);
-        match yezi_core::services::cancel_download_attempt(&global.core.state, app_id.to_owned(), attempt_id) {
+        match yezi_core::services::cancel_download_attempt(
+            &global.core.state,
+            app_id.to_owned(),
+            attempt_id,
+        ) {
             Ok(accepted) => self.downloads.set_cancelling(app_id, accepted),
             Err(err) => self.push_toast_internal(err.to_string(), NoticeTone::Error, cx),
         }

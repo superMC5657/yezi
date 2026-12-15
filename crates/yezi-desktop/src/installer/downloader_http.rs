@@ -21,7 +21,10 @@ tokio::task_local! {
 
 /// Correlate progress and cancellation with this command, including mirror retries.
 /// Legacy callers without an ID keep the original wire format.
-pub async fn with_download_attempt<F: std::future::Future>(id: Option<u64>, command: F) -> F::Output {
+pub async fn with_download_attempt<F: std::future::Future>(
+    id: Option<u64>,
+    command: F,
+) -> F::Output {
     ATTEMPT_ID.scope(id, command).await
 }
 
@@ -158,7 +161,10 @@ impl DownloadRegistry {
         if expected.is_some() && guard.snapshots.get(&key).and_then(|t| t.attempt_id) != expected {
             return false;
         }
-        guard.tasks.get(&key).is_some_and(|(_, tx)| tx.send(true).is_ok())
+        guard
+            .tasks
+            .get(&key)
+            .is_some_and(|(_, tx)| tx.send(true).is_ok())
     }
 }
 
@@ -308,15 +314,15 @@ async fn download_with_event_hub(
         req,
         cancel_rx.as_mut(),
         |downloaded, total, speed, status, msg| {
-            // A verified archive is a terminal download, never a terminal installation.
-            let (status, msg) = if install_after_download && status.is_completed() {
-                (yezi_model::models::DownloadState::Installing, None)
-            } else if status == yezi_model::models::DownloadState::Downloading && total > 0 && downloaded >= total {
+            let (status, msg) = if status == yezi_model::models::DownloadState::Downloading
+                && total > 0
+                && downloaded >= total
+            {
                 (yezi_model::models::DownloadState::Verifying, None)
             } else {
                 (status, msg)
             };
-            let payload = DownloadProgressPayload {
+            let mut payload = DownloadProgressPayload {
                 attempt_id: attempt_id(),
                 task_id: task_id.to_string(),
                 downloaded_bytes: downloaded,
@@ -326,6 +332,16 @@ async fn download_with_event_hub(
                 message: msg,
                 file_name: Some(asset_name.to_string()),
             };
+            // Preserve the file verdict on the event stream (ADR-0004).
+            // The registry must never present that verdict as a completed
+            // install while the engine still has to plan, execute and persist.
+            if install_after_download && status.is_completed() {
+                if let Some(hub) = hub {
+                    payload.emit(hub);
+                }
+                payload.state = yezi_model::models::DownloadState::Installing;
+                payload.message = None;
+            }
             if let Some(reg) = registry {
                 reg.record_progress(&payload);
             }
@@ -476,10 +492,18 @@ async fn download_with_progress_inner(
                 .map(|m| m.len())
                 .unwrap_or(0);
             if local_len > 0 {
-                emit(local_len, local_len, 0, yezi_model::models::DownloadState::Verifying, None);
+                emit(
+                    local_len,
+                    local_len,
+                    0,
+                    yezi_model::models::DownloadState::Verifying,
+                    None,
+                );
                 if let Ok((_, actual)) = sha256_of_file(&final_path).await {
                     if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-                        return Err(cancelled_download_err(trace_meta, local_len, local_len, &mut emit));
+                        return Err(cancelled_download_err(
+                            trace_meta, local_len, local_len, &mut emit,
+                        ));
                     }
                     if should_skip_download(local_len, &actual, expected) {
                         return SkipDone {
@@ -1012,7 +1036,8 @@ mod tests {
             drop(guard);
             assert!(*rx.borrow());
             assert!(!reg.cancel_attempt("x/tool", Some(42)));
-        }).await;
+        })
+        .await;
     }
 
     #[test]

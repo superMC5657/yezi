@@ -9,7 +9,9 @@ use tauri::State;
 use yezi_core::db::{CustomAppEntry, FeedbackScope};
 use yezi_core::deeplink::DeepLinkAction;
 use yezi_core::github::CatalogItem;
-use yezi_core::installer::{with_download_attempt, DownloadAssetResult, InstallMode, InstallRequest};
+use yezi_core::installer::{
+    with_download_attempt, DownloadAssetResult, InstallMode, InstallRequest,
+};
 use yezi_core::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
     LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionGroup, LaunchpadUpvoteResult,
@@ -625,7 +627,11 @@ pub async fn download_asset(
     asset_name: Option<String>,
     attempt_id: Option<u64>,
 ) -> AppResult<DownloadAssetResult> {
-    with_download_attempt(attempt_id, services::download_asset(&rt.state, app_id, asset_name)).await
+    with_download_attempt(
+        attempt_id,
+        services::download_asset(&rt.state, app_id, asset_name),
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -662,21 +668,24 @@ pub async fn install_app(
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };
-    with_download_attempt(attempt_id, services::install_app_with_approval(&rt.state, req, approval))
-        .await
-        .map_err(|failure| {
-            if let (AppError::UnverifiedChecksum { asset_name, .. }, Some(token)) =
-                (&failure.error, failure.approval)
-            {
-                // 机器字段不从文案反推；旧版仍能识别末行批准标识。
-                let asset = serde_json::json!(asset_name);
-                return AppError::new(format!(
-                    "{}\ninstall-asset:{asset}\ninstall-approval:{token}",
-                    failure.error
-                ));
-            }
-            failure.error
-        })
+    with_download_attempt(
+        attempt_id,
+        services::install_app_with_approval(&rt.state, req, approval),
+    )
+    .await
+    .map_err(|failure| {
+        if let (AppError::UnverifiedChecksum { asset_name, .. }, Some(token)) =
+            (&failure.error, failure.approval)
+        {
+            // 机器字段不从文案反推；旧版仍能识别末行批准标识。
+            let asset = serde_json::json!(asset_name);
+            return AppError::new(format!(
+                "{}\ninstall-asset:{asset}\ninstall-approval:{token}",
+                failure.error
+            ));
+        }
+        failure.error
+    })
 }
 
 #[tauri::command]

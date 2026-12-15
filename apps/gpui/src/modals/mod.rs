@@ -483,12 +483,12 @@ mod tests {
             assert_eq!(m.selected_asset_name(), Some("alpha-linux-x64.AppImage"));
         });
 
-        // Cancel download removes active downloading flag cleanly
+        // A synthetic frame with no Core transfer must not hang in “cancelling”.
         store.update(&mut vcx, |s, cx| {
             s.cancel_download("acme/alpha", cx);
         });
         store.read_with(&vcx, |s, _| {
-            assert!(s.downloads.get("acme/alpha").unwrap().is_cancelling);
+            assert!(!s.downloads.get("acme/alpha").unwrap().is_cancelling);
         });
 
         // Switch app in-place (like clicking a Similar App card) -> stale response for initial_seq is dropped

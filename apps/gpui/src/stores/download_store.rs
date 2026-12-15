@@ -324,7 +324,9 @@ impl DownloadStore {
             return TaskFailureOutcome::Missing;
         };
         let item = &self.tasks[idx];
-        if item.status == DownloadTaskStatus::Cancelled || (item.attempt_id.is_none() && item.is_cancelling) {
+        if item.status == DownloadTaskStatus::Cancelled
+            || (item.attempt_id.is_none() && item.is_cancelling)
+        {
             self.mark_cancelled(id);
             return TaskFailureOutcome::Cancelled;
         }
@@ -520,7 +522,9 @@ impl DownloadStore {
                 .saturating_mul(1000)
                 .max(now);
             let (status, verified, finished_at_ms) = match task.state {
-                DownloadState::Downloading | DownloadState::Verifying => (DownloadTaskStatus::Downloading, None, None),
+                DownloadState::Downloading | DownloadState::Verifying => {
+                    (DownloadTaskStatus::Downloading, None, None)
+                }
                 DownloadState::Installing => (DownloadTaskStatus::Installing, None, None),
                 DownloadState::Verified => {
                     (DownloadTaskStatus::Completed, Some(true), Some(finished_at))
@@ -622,9 +626,15 @@ mod lifecycle_tests {
     fn command_receipt_owns_completion_across_verification_resync_and_retry() {
         let mut ds = DownloadStore::new();
         let id = "acme/tool";
-        let begin = |ds: &mut DownloadStore| ds.begin_command(
-            id, DownloadTaskMode::Install, None, None, DownloadTaskMeta::default()
-        );
+        let begin = |ds: &mut DownloadStore| {
+            ds.begin_command(
+                id,
+                DownloadTaskMode::Install,
+                None,
+                None,
+                DownloadTaskMeta::default(),
+            )
+        };
         let first = begin(&mut ds);
         let mut p = progress(id, DownloadState::Verifying);
         p.attempt_id = Some(first);
