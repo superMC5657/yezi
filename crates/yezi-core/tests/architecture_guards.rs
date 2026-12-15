@@ -708,6 +708,8 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
 const SHARED_RESOURCES: &[&str] = &[
     "assets/brand/app-icon.svg",
     "assets/brand/app-icon-small.svg",
+    "assets/brand/preview/app-icon.svg",
+    "assets/brand/preview/app-icon-small.svg",
     "assets/data/catalog.json",
     "config/yezi.toml",
     "crates/yezi-model/data/builtin-alternatives.json",

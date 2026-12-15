@@ -6,7 +6,7 @@ use crate::bundle::{
     render_linux_desktop, render_macos_info_plist, verify_binary_channel, write_app_tar_gz,
     GPUI_CHANNEL_MARKER_PREFIX,
 };
-use crate::icons::{bake_icons, DESKTOP_PNG_SPECS, ICO_SPECS};
+use crate::icons::{bake_icons, icon_dir, source_dir, DESKTOP_PNG_SPECS, ICO_SPECS};
 use crate::latest_json::{
     build_manifest, manifest_filenames, normalize_tag_version, AssetInput, DownloadInput,
 };
@@ -19,6 +19,80 @@ use flate2::read::GzDecoder;
 use std::io::Read;
 use std::path::Path;
 use tempfile::TempDir;
+
+#[test]
+fn icon_directories_keep_preview_separate_from_stable() {
+    let root = Path::new("repo");
+    for (channel, source, output) in [
+        (ReleaseChannel::Stable, "assets/brand", "assets/brand/icons"),
+        (
+            ReleaseChannel::Preview,
+            "assets/brand/preview",
+            "assets/brand/icons/preview",
+        ),
+    ] {
+        assert_eq!(source_dir(root, channel), root.join(source));
+        assert_eq!(icon_dir(root, channel), root.join(output));
+    }
+}
+
+#[test]
+fn preview_sprout_preserves_stamp_geometry_and_ink_fade_in_both_cuts() {
+    let root = repo_root().unwrap();
+    let check_cut = |name: &str| {
+        let read =
+            |channel| std::fs::read_to_string(source_dir(&root, channel).join(name)).unwrap();
+        let stable = read(ReleaseChannel::Stable);
+        let preview = read(ReleaseChannel::Preview);
+        let stable = usvg::roxmltree::Document::parse(&stable).unwrap();
+        let preview = usvg::roxmltree::Document::parse(&preview).unwrap();
+        let circles = |node: &usvg::roxmltree::Node<'_, '_>| node.has_tag_name("circle");
+        let green: Vec<_> = stable.descendants().filter(circles).collect();
+        let gray: Vec<_> = preview.descendants().filter(circles).collect();
+        assert_eq!(green.len(), gray.len(), "{name} stamp count");
+
+        let mut shades = std::collections::BTreeSet::new();
+        let mut max_radius = 0.0_f32;
+        for (i, (a, b)) in green.iter().zip(&gray).enumerate() {
+            for attr in ["cx", "cy", "r"] {
+                assert_eq!(
+                    a.attribute(attr).unwrap(),
+                    b.attribute(attr).unwrap(),
+                    "{name} stamp {i} {attr}"
+                );
+            }
+            max_radius = max_radius.max(b.attribute("r").unwrap().parse().unwrap());
+            let rgb = |node: &usvg::roxmltree::Node<'_, '_>| {
+                let fill = node.attribute("fill").unwrap().strip_prefix('#').unwrap();
+                <[u8; 3] as hex::FromHex>::from_hex(fill).unwrap()
+            };
+            let [red, green, blue] = rgb(a);
+            let [r, g, b] = rgb(b);
+            assert!(green > red && green > blue, "{name} stable stamp {i}");
+            assert!(r == g && g == b, "{name} preview stamp {i}");
+            shades.insert(r);
+            // Both palettes interpolate the same fade, rounded to 8-bit channels.
+            let stable_fade = (f32::from(red) - 20.0) / (150.0 - 20.0);
+            let preview_fade = (f32::from(r) - 12.0) / (188.0 - 12.0);
+            assert!(
+                (stable_fade - preview_fade).abs() < 0.01,
+                "{name} ink fade at stamp {i}"
+            );
+        }
+        assert!(shades.len() > 32, "{name} needs a gradual ink fade");
+        (max_radius, *shades.last().unwrap())
+    };
+    let (master_radius, master_lightest) = check_cut("app-icon.svg");
+    let (small_radius, small_lightest) = check_cut("app-icon-small.svg");
+    assert!(
+        small_radius > master_radius,
+        "small strokes must be heavier"
+    );
+    assert!(
+        small_lightest < master_lightest,
+        "small strokes must stay darker"
+    );
+}
 
 #[test]
 fn icons_bake_matches_baseline_png_dimensions_and_ico_entry_order() {
@@ -196,7 +270,10 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(preview_appdir
         .join("usr/share/applications/YeZi-Preview.desktop")
         .is_file());
-    assert!(preview_appdir.join("yezi-preview.png").is_file());
+    assert_eq!(
+        std::fs::read(preview_appdir.join("yezi-preview.png")).unwrap(),
+        std::fs::read(root.join("assets/brand/icons/preview/128x128@2x.png")).unwrap()
+    );
     assert!(preview_appdir.join("usr/bin/yezi-gpui-preview").is_file());
     assert!(!preview_appdir.join("usr/bin/yezi-gpui").exists());
     let preview_apprun =
