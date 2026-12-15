@@ -325,6 +325,9 @@ impl CoreRuntime {
             signals: signals.clone(),
         });
 
+        if let Err(error) = crate::installer::startup::reconcile(state.as_ref()) {
+            log::warn!("未完成的安装或恢复记录需要人工核对：{error}");
+        }
         z_log::log_startup_banner(&z_log::StartupBanner {
             config_source,
             proxy: &proxy_summary,

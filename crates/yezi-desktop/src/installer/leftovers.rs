@@ -7,7 +7,11 @@ mod windows;
 #[cfg(windows)]
 pub(super) use windows::{attest, capture, scan};
 #[cfg(windows)]
-pub(super) use windows::{file_proof, quarantine_file};
+pub(super) use windows::{file_proof, pin_private_command_dir, pin_program, quarantine_file};
+#[cfg(windows)]
+pub(super) fn is_local_path(path: &str) -> bool {
+    windows::is_local_path(path)
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,15 +155,55 @@ pub fn history_page(
         .db()?
         .installation_history_page(offset, count)?
         .into_iter()
-        .map(|(id, json,kind)| {
+        .map(|(id, json, kind)| {
             if let Ok(mut row) = serde_json::from_str::<History>(&json) {
-                if row.id == id {
-                    let bound=row.installation_id.as_ref().is_some_and(|s|!s.is_empty());
-                    row.can_restore=bound && row.backup.is_some() && (
-                        (kind=="operation" && row.status=="removed" && row.digest.is_some()) ||
-                        (cfg!(windows) && kind=="backup" && matches!(row.status.as_str(),"removed"|"exported"|"quarantined"|"quarantine_pending")));
-                    row.can_delete=bound && cfg!(windows) && kind=="backup" && row.backup.is_some() && row.target.to_ascii_lowercase().starts_with("hkcu\\software\\") && matches!(row.status.as_str(),"removed"|"restored");
-                    row.can_rescan=bound && cfg!(windows) && row.backup.is_none() && ((kind=="operation" && row.status=="removed") || (kind=="scan" && row.status=="scan"));
+                if row.id == id
+                    && !row.app_id.is_empty()
+                    && matches!(
+                        row.status.as_str(),
+                        "available"
+                            | "cancelled"
+                            | "removed"
+                            | "restored"
+                            | "scan"
+                            | "pending"
+                            | "restoring"
+                            | "deleting"
+                            | "deleted"
+                            | "needs_review"
+                            | "exported"
+                            | "quarantine_pending"
+                            | "quarantined"
+                            | "completed"
+                            | "failed"
+                    )
+                {
+                    let bound = row.installation_id.as_ref().is_some_and(|s| !s.is_empty());
+                    row.can_restore = bound
+                        && row.backup.is_some()
+                        && ((kind == "operation"
+                            && row.status == "removed"
+                            && row.digest.is_some())
+                            || (cfg!(windows)
+                                && kind == "backup"
+                                && matches!(
+                                    row.status.as_str(),
+                                    "removed" | "exported" | "quarantined" | "quarantine_pending"
+                                )));
+                    row.can_delete = bound
+                        && cfg!(windows)
+                        && kind == "backup"
+                        && row.backup.is_some()
+                        && row
+                            .target
+                            .to_ascii_lowercase()
+                            .starts_with("hkcu\\software\\")
+                        && matches!(row.status.as_str(), "removed" | "restored");
+                    row.can_rescan = bound
+                        && cfg!(windows)
+                        && row.backup.is_none()
+                        && ((kind == "operation" && row.status == "removed")
+                            || (kind == "scan" && row.status == "scan"));
                     row.digest = None;
                     return row;
                 }
@@ -175,7 +219,10 @@ pub fn history_page(
                 digest: None,
                 installation_id: None,
                 version: None,
-                size_bytes: None, can_restore:false,can_rescan:false,can_delete:false,
+                size_bytes: None,
+                can_restore: false,
+                can_rescan: false,
+                can_delete: false,
             }
         })
         .collect())
@@ -233,8 +280,13 @@ mod tests {
         let db = host.db().unwrap();
         db.save_uninstall_history("good", "backup", r#"{"id":"good","app_id":"demo/tool","name":"Tool","created":1,"target":"key","backup":"001.reg","status":"available","digest":"private"}"#).unwrap();
         db.save_uninstall_history("bad", "backup", "{").unwrap();
+        db.save_uninstall_history("unknown","backup",r#"{"id":"unknown","app_id":"demo/tool","name":"Tool","created":1,"target":"key","backup":"001.reg","status":"invented"}"#).unwrap();
         drop(db);
         let rows = history(&host).unwrap();
+        assert!(rows.iter().any(|r| r.id == "unknown"
+            && r.status == "corrupt"
+            && !r.can_restore
+            && !r.can_delete));
         assert!(rows
             .iter()
             .any(|r| r.id == "good" && r.backup.is_some() && r.digest.is_none()));

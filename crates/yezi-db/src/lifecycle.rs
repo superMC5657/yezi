@@ -101,3 +101,27 @@ impl Database {
         )? == 1)
     }
 }
+
+pub struct Interrupted {
+    pub id: String,
+    pub app_id: String,
+    pub installation_id: String,
+    pub generation: i64,
+    pub kind: String,
+    pub status: String,
+    pub snapshot: String,
+    pub created: i64,
+    pub detail: Option<String>,
+}
+
+impl Database {
+    pub fn interrupted_operations(&self) -> Result<Vec<Interrupted>> {
+        self.query_vec("SELECT o.id,o.app_id,o.installation_id,o.generation,o.kind,o.status,o.snapshot,o.created,h.detail
+            FROM lifecycle_operations o LEFT JOIN uninstall_history h ON o.id=h.id AND h.kind='operation'
+            WHERE o.status IN ('pending','restoring') OR (o.status='needs_review' AND o.kind IN ('single_install','single_upgrade') AND h.id IS NULL)
+            ORDER BY o.created,o.id",[],|r|Ok(Interrupted{
+                id:r.get(0)?,app_id:r.get(1)?,installation_id:r.get(2)?,generation:r.get(3)?,
+                kind:r.get(4)?,status:r.get(5)?,snapshot:r.get(6)?,created:r.get(7)?,detail:r.get(8)?
+            }))
+    }
+}

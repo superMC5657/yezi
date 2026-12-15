@@ -123,7 +123,9 @@ impl Node {
                 return Err(invalid());
             }
             let raw: Vec<_> = bytes[..bytes.len() - 2]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| u16::from_le_bytes([p[0], p[1]]))
                 .collect();
             let s = String::from_utf16(&raw).map_err(|_| invalid())?;
@@ -327,7 +329,9 @@ mod registry_tests {
         assert!(bytes.starts_with(&[0xff, 0xfe]));
         let s = String::from_utf16(
             &bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| u16::from_le_bytes([p[0], p[1]]))
                 .collect::<Vec<_>>(),
         )

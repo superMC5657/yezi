@@ -377,4 +377,37 @@ mod tests {
         assert!(actions::preview(&host, ID.into(), AllowRemoval).is_err());
         assert!(target.exists() && host.db().unwrap().get_installed_app(ID).unwrap().is_some());
     }
+
+    #[tokio::test]
+    async fn interrupted_restore_reconciles_without_replaying_file_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        let target = dir.path().join("bin/jbgit");
+        choose(&host, AllowRemoval).await;
+        let Outcome::Confirm { token, .. } = remove(&host, None).await.unwrap() else {
+            panic!()
+        };
+        remove(&host, Some(token)).await.unwrap();
+        let id = leftovers::history(&host).unwrap().remove(0).id;
+        let db = host.db().unwrap();
+        let raw = db.uninstall_detail(&id, "operation").unwrap().unwrap();
+        let mut row: leftovers::History = serde_json::from_str(&raw).unwrap();
+        row.status = "restoring".into();
+        db.save_uninstall_history(&id, "operation", &serde_json::to_string(&row).unwrap())
+            .unwrap();
+        db.exec_write(
+            "UPDATE lifecycle_operations SET status='restoring' WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+        drop(db);
+        let backup = std::path::PathBuf::from(row.backup.unwrap()).join("jbgit");
+        let busy = host.install_locks().try_acquire(ID).unwrap();
+        crate::installer::startup::reconcile(&host).unwrap();
+        assert_eq!(leftovers::history(&host).unwrap()[0].status, "restoring");
+        drop(busy);
+        crate::installer::startup::reconcile(&host).unwrap();
+        assert_eq!(leftovers::history(&host).unwrap()[0].status, "needs_review");
+        assert!(!target.exists() && backup.is_file());
+    }
 }
