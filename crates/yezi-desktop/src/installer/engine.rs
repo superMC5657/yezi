@@ -467,6 +467,10 @@ impl InstallEngine {
         )
         .await?;
 
+        #[cfg(target_os = "linux")]
+        if AssetKind::from_str_opt(&asset.kind) == Some(AssetKind::Deb) {
+            return Err(super::deb::INSTALL_UNAVAILABLE.into());
+        }
         let custom_download_dir = download::resolve_download_dir(state);
         attempt.check(
             &state.install_locks().approvals,

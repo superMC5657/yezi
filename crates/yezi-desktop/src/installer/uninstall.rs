@@ -428,6 +428,7 @@ fn execute_uninstallation_inner(
     resolve: super::UninstallerSource,
     row: InstalledApp,
     plan: Official,
+    started: &mut bool,
 ) -> Result<bool, String> {
     if identify_official(resolve, plan.registration.is_some(), &row)? != plan {
         return Err("卸载程序或安装对象已变化".into());
@@ -439,8 +440,13 @@ fn execute_uninstallation_inner(
         super::leftovers::pin_program(Path::new(&plan.executable), &plan.exe_proof)
             .map_err(|e| e.to_string())?,
     );
-    let success =
-        super::platform::windows::uninstall(&plan.executable, &plan.arguments, main, pins)?;
+    let success = super::platform::windows::uninstall(
+        &plan.executable,
+        &plan.arguments,
+        main,
+        pins,
+        started,
+    )?;
     if success {
         if let Some(registration) = plan.registration {
             registration.confirm_absent()?;
@@ -449,10 +455,39 @@ fn execute_uninstallation_inner(
     Ok(success)
 }
 
+#[cfg(any(windows, test))]
+fn official_completion(
+    started_or_unknown: bool,
+    result: Result<bool, String>,
+    review: &mut Option<String>,
+) -> Result<bool, String> {
+    match result {
+        Err(e) if started_or_unknown => {
+            *review = Some(format!("卸载可能已部分执行，已保留安装记录；请等待进程结束并在系统中核对，不要直接重试。{e}"));
+            Ok(false)
+        }
+        result => result,
+    }
+}
+
+#[test]
+fn ambiguous_official_completion_requests_refresh_instead_of_replay() {
+    let mut review = None;
+    assert!(official_completion(false, Err("启动被拒绝".into()), &mut review).is_err());
+    assert!(!official_completion(true, Ok(false), &mut review).unwrap());
+    assert!(review.is_none());
+    for msg in ["超时", "1603", "主程序仍存在", "注册项未移除"] {
+        let mut review = None;
+        assert!(!official_completion(true, Err(msg.into()), &mut review).unwrap());
+        assert!(review.unwrap().contains(msg));
+    }
+}
+
 async fn run_official_uninstaller(
     state: &dyn InstallerHost,
     app: &InstalledApp,
     binding: &str,
+    review: &mut Option<String>,
 ) -> Result<bool, String> {
     #[cfg(windows)]
     {
@@ -464,21 +499,28 @@ async fn run_official_uninstaller(
         let row = app.clone();
         // A timed-out waiter cannot release the install lock. run_blocking
         // retains the guard until this exact job and its children have exited.
-        let task = super::run_blocking(move || -> Result<bool, String> {
-            execute_uninstallation_inner(resolve, row, plan)
+        let task = super::run_blocking(move || {
+            let mut started = false;
+            let result = execute_uninstallation_inner(resolve, row, plan, &mut started);
+            (started, result)
         });
-        let success = tokio::time::timeout(std::time::Duration::from_secs(600), task)
-            .await
-            .map_err(|_| "卸载仍在后台进行，请等待进程结束再核对")?
-            .map_err(|e| e.to_string())??;
-        if success && super::managed::installed_path_present(app).map_err(|e| e.to_string())? {
-            return Err("卸载结果待核对：应用主程序仍存在".into());
-        }
-        Ok(success)
+        let (started_or_unknown, result) =
+            match tokio::time::timeout(std::time::Duration::from_secs(600), task).await {
+                Err(_) => (true, Err("等待卸载超时".into())),
+                Ok(Err(e)) => (true, Err(e.to_string())),
+                Ok(Ok(pair)) => pair,
+            };
+        let result = result.and_then(|success| {
+            if success && super::managed::installed_path_present(app).map_err(|e| e.to_string())? {
+                return Err("应用主程序仍存在".into());
+            }
+            Ok(success)
+        });
+        official_completion(started_or_unknown, result, review)
     }
     #[cfg(not(windows))]
     {
-        let _ = (state, app, binding);
+        let _ = (state, app, binding, review);
         Err("未找到可靠的官方卸载程序，请使用原系统包管理器处理，或选择「从列表移除」".into())
     }
 }
@@ -575,8 +617,7 @@ pub(super) async fn uninstall_app_by_scope(
     };
     let mut operation = reviews.claim(state, &token, &app, &instance, purge, &proof)?;
     guard.invalidate()?;
-    #[cfg(target_os = "linux")]
-    let mut uncertain = false;
+    let mut uncertain = None;
     let result: AppResult<bool> = async {
         if let Some(files) = single {
             operation.isolate(state, files).await?;
@@ -611,21 +652,20 @@ pub(super) async fn uninstall_app_by_scope(
                     return match super::deb::execute(state, &app, purge, &binding).await? {
                         Some(result) => Ok(result),
                         None => {
-                            uncertain = true;
+                            uncertain = Some("软件包可能已部分移除，尚未确认完成；已保留安装记录，请先在系统包管理器中核对，不要直接重试。".into());
                             Ok(false)
                         }
                     };
                 }
-                return Ok(run_official_uninstaller(state, &app, &binding).await?);
+                return Ok(run_official_uninstaller(state, &app, &binding, &mut uncertain).await?);
             }
         }
         Ok(true)
     }
     .await;
-    #[cfg(target_os = "linux")]
-    if uncertain {
+    if let Some(message) = uncertain {
         let _ = operation.finish(state, "needs_review", false);
-        return Ok((Outcome::NeedsReview{message:"软件包可能已部分移除，尚未确认完成；已保留安装记录，请先在系统包管理器中核对，不要直接重试。".into()},app.install_method));
+        return Ok((Outcome::NeedsReview { message }, app.install_method));
     }
     match result {
         Ok(false) => {

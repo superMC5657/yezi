@@ -280,7 +280,7 @@ fn uninstall_result(code: Result<u32, u32>, finished: bool, present: bool) -> Re
         Err(1223) => Ok(false),
         Err(error) => Err(format!("无法启动官方卸载程序（Windows 错误 {error}）")),
         Ok(_) if !finished => Err("卸载子进程仍在运行，结果待核对".into()),
-        Ok(1602 | 1223) => Ok(false),
+        Ok(1602 | 1223) if present => Ok(false),
         Ok(0) if present => Err("应用主程序仍存在，卸载尚未完成".into()),
         Ok(0) => Ok(true),
         Ok(status) => Err(format!("卸载程序异常退出（退出代码 {status}）")),
@@ -309,6 +309,7 @@ pub(in crate::installer) fn uninstall(
     args: &[String],
     main: &Path,
     pins: Vec<std::fs::File>,
+    started: &mut bool,
 ) -> Result<bool, String> {
     use std::{
         io,
@@ -402,6 +403,7 @@ pub(in crate::installer) fn uninstall(
     if let Err(error) = launched {
         return uninstall_result(Err(error), true, true);
     }
+    *started = true;
     let parent = OwnedProcessHandle(process.hProcess);
     drop(OwnedProcessHandle(process.hThread));
     let mut status = 0;
@@ -476,6 +478,7 @@ mod uninstall_tests {
         assert_eq!(uninstall_result(Err(1223), true, true), Ok(false));
         for status in [1602, 1223] {
             assert_eq!(uninstall_result(Ok(status), true, true), Ok(false));
+            assert!(uninstall_result(Ok(status), true, false).is_err());
         }
         assert!(uninstall_result(Err(5), true, false).is_err());
         assert!(uninstall_result(Ok(1603), true, false)

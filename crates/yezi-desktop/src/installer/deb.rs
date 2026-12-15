@@ -431,11 +431,13 @@ fn inspect_ownership(path: &str, mgr: Manager) -> Option<Ownership> {
     .then_some(owned)
 }
 
+pub(super) const INSTALL_UNAVAILABLE: &str =
+    "暂不支持自动安装或更新 deb。请先选择「仅下载」，再使用系统包管理器安装。";
+
 pub(super) fn install_status(_argv: &[String]) -> Result<std::process::ExitStatus, String> {
     // A user-owned path cannot prove that dpkg will reopen the SHA-verified
-    // archive after elevation. Keep the verified asset but require installation
-    // through the system package manager until a protected handoff is available.
-    Err("无法在授权后锁定已核验的 deb 文件，请使用系统包管理器安装".into())
+    // archive after elevation. Install-mode temporary downloads do not survive.
+    Err(INSTALL_UNAVAILABLE.into())
 }
 
 #[cfg(test)]
