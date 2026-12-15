@@ -52,7 +52,7 @@ pub(super) fn rebase_cached_update(db: &Database, app_id: &str, version: &str) {
 
 /// 规则变更后按已安装版本对齐判定行（未安装即删行）。
 fn realign_update_result(db: &Database, app_id: &str) {
-    let installed = db.get_installed_app(app_id).ok().flatten();
+    let installed = db.get_managed_record(app_id).ok().flatten();
     let version = installed.map(|a| a.version).unwrap_or_default();
     rebase_cached_update(db, app_id, &version);
 }

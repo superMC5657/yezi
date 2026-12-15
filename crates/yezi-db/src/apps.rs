@@ -66,7 +66,7 @@ impl Database {
         Ok(apps)
     }
 
-    /// 包括外部卸载后隐藏的记录，仅用于重新盘点。
+    /// 包括外部卸载后隐藏的记录，供重新盘点与管理记录的缓存维护使用。
     pub fn get_managed_records(&self) -> Result<Vec<InstalledApp>> {
         self.query_vec(
             &format!("SELECT {INSTALLED_COLS} FROM installed_apps ORDER BY installed_at DESC"),
@@ -78,7 +78,16 @@ impl Database {
     /// 主键点查单个已安装应用。
     pub fn get_installed_app(&self, app_id: &str) -> Result<Option<InstalledApp>> {
         let id = clean(app_id);
-        if id.is_empty() || self.inventory.missing.borrow().contains(id) {
+        if self.inventory.missing.borrow().contains(id) {
+            return Ok(None);
+        }
+        self.get_managed_record(id)
+    }
+
+    /// 原始管理记录不代表软件仍存在，不能用于启动、升级或卸载。
+    pub fn get_managed_record(&self, app_id: &str) -> Result<Option<InstalledApp>> {
+        let id = clean(app_id);
+        if id.is_empty() {
             return Ok(None);
         }
         Ok(self

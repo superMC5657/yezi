@@ -509,45 +509,17 @@ pub async fn uninstall_app_by_scope(
     state: &dyn InstallerHost,
     app_id: &str,
 ) -> AppResult<(bool, String)> {
-    let (installed_app, custom_portable_dir) = {
+    let (app, custom_portable_dir) = {
         let db = state.db()?;
-        let installed = db.get_installed_app(app_id).map_err(|e| e.to_string())?;
+        // 旧窗口发来的卸载只能操作本次盘点仍可见的记录，不能再按同名目录猜测卸载器。
+        let installed = db
+            .get_installed_app(app_id)?
+            .ok_or_else(|| "应用已不在已安装列表，请刷新后重试".to_string())?;
         let portable_dir = db.get_setting("portable_dir").ok().flatten().and_then(|s| {
             let t = s.trim().to_string();
             (!t.is_empty()).then_some(t)
         });
         (installed, portable_dir)
-    };
-
-    let app = match installed_app {
-        Some(a) => a,
-        None => {
-            let cat = state
-                .get_catalog_item(app_id)
-                .ok_or_else(|| format!("未找到 ID 为 {} 的应用安装记录", app_id))?;
-            let resolved_path = {
-                let (name, id, repo) = (cat.name.clone(), cat.id.clone(), cat.repo.clone());
-                super::run_blocking(move || {
-                    yezi_scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo))
-                })
-                .await?
-            };
-            InstalledApp {
-                app_id: cat.id.clone(),
-                app_name: cat.name.clone(),
-                version: cat.default_version.clone(),
-                version_source: yezi_model::models::VersionSource::Auto,
-                installed_at: 0,
-                install_method: "system_import".to_string(),
-                install_scope: None,
-                install_path: resolved_path.unwrap_or_default(),
-                asset_name: "system_detected".to_string(),
-                asset_sha256: "system_verified".to_string(),
-                uninstall_command: None,
-                icon: Some(cat.icon),
-                icon_bg: Some(cat.icon_bg),
-            }
-        }
     };
 
     let owned_portable_dirs =
