@@ -25,6 +25,7 @@ import { tauriApi } from './services/api';
 import { isPlatformLoading } from './lib/platformFilter';
 import { normalizeId } from './services/normalizeId';
 
+import { ReviewContext } from './app/hooks/useReviewQueue';
 import { UninstallReviewDialog } from './app/UninstallReviewDialog';
 import { InstallConfirmDialog } from './app/InstallConfirmDialog';
 import { useCatalogLists } from './app/hooks/useCatalogLists';
@@ -308,7 +309,7 @@ export const App: React.FC = () => {
     handleBatchInstallApp,
     handleQuickInstall,
     handleLaunchApp,
-    handleUninstallApp,
+    requestUninstallPreview,
     updateRules,
     handleSkipVersion,
     handleClearRuleSkip,
@@ -448,6 +449,7 @@ export const App: React.FC = () => {
   );
 
   return (
+    <ReviewContext.Provider value={myApps.enqueueReview}>
     <div className="app-window">
       {/* Frameless all-edge resize zones (Tauri-only, no-op in browser demo) */}
       <React.Suspense fallback={null}>
@@ -727,7 +729,7 @@ export const App: React.FC = () => {
             }}
             onInstall={handleInstallApp}
             onLaunch={handleLaunchApp}
-            onUninstall={handleUninstallApp}
+            onPreviewUninstall={requestUninstallPreview}
             onToggleFavorite={handleToggleFavorite}
             onToggleWatch={handleToggleWatch}
             onOpenDeveloperProfile={(owner) => setSelectedDeveloper(owner)}
@@ -802,11 +804,14 @@ export const App: React.FC = () => {
           key={myApps.uninstallReview.outcome.token || myApps.uninstallReview.id}
           review={myApps.uninstallReview}
           dismiss={myApps.dismissReview}
-          uninstall={myApps.handleUninstallApp}
+          uninstall={myApps.confirmUninstall}
+          changePurge={myApps.changePurge}
+          claim={myApps.claimReview}
         />
       )}
       {/* 应用内通知 Toast */}
       <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
     </div>
+    </ReviewContext.Provider>
   );
 };

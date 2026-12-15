@@ -7,6 +7,7 @@ pub mod header;
 pub mod install_actions;
 pub mod readme_section;
 pub mod similar_apps;
+mod single_install;
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::i18n::{t_args, Locale};
@@ -157,6 +158,7 @@ pub struct AppDetailModal {
     selected_asset_name: Option<String>,
     show_all_assets: bool,
     portable_dir: Option<PathBuf>,
+    single: Option<single_install::Destination>,
     icon_cycle: Option<IconCycleResult>,
     is_cycling_icon: bool,
     readme: crate::components::markdown_view::MarkdownDocument,
@@ -225,6 +227,7 @@ impl AppDetailModal {
             selected_asset_name: None,
             show_all_assets: false,
             portable_dir: None,
+            single: None,
             icon_cycle: None,
             is_cycling_icon: false,
             readme: Default::default(),
@@ -343,6 +346,7 @@ impl AppDetailModal {
         self.selected_asset_name = None;
         self.show_all_assets = false;
         self.portable_dir = None;
+        self.single = None;
         self.icon_cycle = None;
         self.is_cycling_icon = false;
         self.readme_variants.clear();
@@ -487,6 +491,7 @@ impl AppDetailModal {
     }
 
     pub fn select_asset(&mut self, name: String, cx: &mut Context<Self>) {
+        self.single = None;
         self.selected_asset_name = Some(name);
         cx.notify();
     }
@@ -910,6 +915,14 @@ impl Render for AppDetailModal {
             cx,
         );
 
+        let single = sorted_assets
+            .primary
+            .as_ref()
+            .filter(|_| {
+                !is_busy_for_assets && !self.app_store.read(cx).library.is_installed(&snap.id)
+            })
+            .map(|asset| self.single_destination(asset.name.clone(), cx));
+
         let readme_section = render_readme_section(
             &snap,
             ReadmeSectionProps {
@@ -956,6 +969,7 @@ impl Render for AppDetailModal {
                             .w_full()
                             .gap(px(16.0 * zoom))
                             .child(install_bar)
+                            .children(single)
                             .when(show_asset_drawer, |col| col.child(asset_section))
                             .child(readme_section)
                             .when(!self.similar_items.is_empty(), |col| {

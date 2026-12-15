@@ -3,7 +3,7 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{skeleton_box, CountBadge, InlineConfirmButton, InlineConfirmVariant};
+use crate::components::{skeleton_box, CountBadge};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::{
@@ -259,17 +259,13 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                 .rounded(px(2.0))
                 .bg(palette.border_subtle)
                 .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(fill_ratio))
-                        .rounded(px(2.0))
-                        .bg(if is_error_like {
-                            palette.status_danger
-                        } else {
-                            palette.brand_primary
-                        }),
-                ),
+                .child(div().h_full().w(relative(fill_ratio)).rounded(px(2.0)).bg(
+                    if is_error_like {
+                        palette.status_danger
+                    } else {
+                        palette.brand_primary
+                    },
+                )),
         )
         .into_any_element()
 }
@@ -518,25 +514,22 @@ pub fn render_install_actions(
                     let app_cancel = app_id_cancel.clone();
                     let st_cancel = store_cancel.clone();
                     row.child(
-                        InlineConfirmButton::new(
-                            "detail-uninstall-btn",
-                            if is_uninstalling {
-                                t(locale, "detail.install.uninstalling")
-                            } else {
-                                t(locale, "detail.install.uninstall_btn")
-                            },
-                            t(locale, "detail.install.confirm_uninstall"),
-                            move |_, _, cx| {
-                                store_uninstall.update(cx, |s, cx| {
-                                    s.uninstall_app(&app_id_uninstall, cx);
-                                });
-                            },
-                        )
-                        .variant(InlineConfirmVariant::Danger)
-                        .outline(true)
-                        .confirm_variant(InlineConfirmVariant::Danger)
-                        .disabled(is_uninstalling)
-                        .compact(),
+                        Button::new("detail-uninstall-btn")
+                            .danger()
+                            .small()
+                            .label(t(
+                                locale,
+                                if is_uninstalling {
+                                    "detail.install.uninstalling"
+                                } else {
+                                    "detail.install.uninstall_btn"
+                                },
+                            ))
+                            .disabled(is_uninstalling)
+                            .on_click(move |_, _, cx| {
+                                store_uninstall
+                                    .update(cx, |s, cx| s.uninstall_app(&app_id_uninstall, cx))
+                            }),
                     )
                     // 卸载与主操作「启动」之间留 6px 竖向分隔，避免误触相邻危险按钮
                     .child(
@@ -626,37 +619,38 @@ pub fn render_install_actions(
                         primary_btn = primary_btn.primary();
                     }
 
-                    primary_btn = primary_btn.on_click(cx.listener(move |this, _, _, cx| {
-                        match action_kind {
-                            AssetActionKind::DownloadOnly => {
-                                store_install.update(cx, |s, cx| {
-                                    s.download_asset_only(
-                                        &app_id_install,
+                    primary_btn =
+                        primary_btn.on_click(cx.listener(
+                            move |this, _, _, cx| match action_kind {
+                                AssetActionKind::DownloadOnly => {
+                                    store_install.update(cx, |s, cx| {
+                                        s.download_asset_only(
+                                            &app_id_install,
+                                            selected_for_install.clone(),
+                                            cx,
+                                        );
+                                    });
+                                }
+                                AssetActionKind::Portable => {
+                                    this.install_portable_with_picker(
+                                        app_id_install.clone(),
                                         selected_for_install.clone(),
                                         cx,
                                     );
-                                });
-                            }
-                            AssetActionKind::Portable => {
-                                this.install_portable_with_picker(
-                                    app_id_install.clone(),
-                                    selected_for_install.clone(),
-                                    cx,
-                                );
-                            }
-                            AssetActionKind::Install => {
-                                store_install.update(cx, |s, cx| {
-                                    s.install_app_with_options(
-                                        &app_id_install,
-                                        selected_for_install.clone(),
-                                        None,
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }
-                    }));
+                                }
+                                AssetActionKind::Install => {
+                                    store_install.update(cx, |s, cx| {
+                                        s.install_app_with_options(
+                                            &app_id_install,
+                                            selected_for_install.clone(),
+                                            None,
+                                            false,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        ));
 
                     row.when(is_task_downloading, |r| {
                         r.child(render_cancel_download_button(

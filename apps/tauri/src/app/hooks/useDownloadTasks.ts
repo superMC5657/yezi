@@ -76,6 +76,7 @@ export function useDownloadTasks({
       mode: DownloadTaskMode,
       assetName?: string,
       customInstallDir?: string,
+      singleFileName?: string,
     ) => {
       const meta = resolveTaskMeta(rawId, key);
       const item: DownloadTaskItem = {
@@ -92,6 +93,7 @@ export function useDownloadTasks({
         speedBytesPerSec: 0,
         isCancelling: false,
         customInstallDir,
+        singleFileName,
         startedAt: Date.now(),
       };
       upsertTask(key, () => item);

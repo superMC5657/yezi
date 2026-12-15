@@ -650,6 +650,7 @@ pub async fn install_app(
     app_id: String,
     asset_name: Option<String>,
     custom_install_dir: Option<String>,
+    single_file_name: Option<String>,
     allow_unverified: Option<bool>,
     mode: Option<String>,
     approval: Option<String>,
@@ -659,6 +660,7 @@ pub async fn install_app(
         app_id,
         asset_name,
         custom_install_dir,
+        single_file_name,
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };
@@ -710,8 +712,12 @@ pub async fn uninstall_app(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn uninstall_history(rt: Rt<'_>) -> AppResult<Vec<services::UninstallHistory>> {
-    services::uninstall_history(&rt.state)
+pub async fn uninstall_history_page(
+    rt: Rt<'_>,
+    offset: u32,
+    count: u32,
+) -> AppResult<Vec<services::UninstallHistory>> {
+    services::uninstall_history_page(&rt.state, offset, count)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -720,8 +726,36 @@ pub async fn rescan_leftovers(rt: Rt<'_>, id: String) -> AppResult<services::Uni
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn restore_registry_backup(rt: Rt<'_>, id: String) -> AppResult<()> {
-    services::restore_registry_backup(&rt.state, id).await
+pub fn revoke_review(rt: Rt<'_>, token: String) -> bool {
+    services::revoke_review(&rt.state, token)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn preview_action(
+    rt: Rt<'_>,
+    id: String,
+    action: services::LifecycleAction,
+) -> AppResult<services::ActionPreview> {
+    services::preview_action(&rt.state, id, action).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn apply_action(rt: Rt<'_>, token: String) -> AppResult<()> {
+    services::apply_action(&rt.state, token).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn launch_terminal(
+    rt: Rt<'_>,
+    app_id: String,
+    work_dir: Option<String>,
+) -> AppResult<()> {
+    services::launch_terminal(&rt.state, app_id, work_dir).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn preview_single_file(dir: String, file_name: String) -> AppResult<String> {
+    services::preview_single_file(dir, file_name)
 }
 
 #[tauri::command(rename_all = "camelCase")]

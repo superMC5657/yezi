@@ -16,15 +16,17 @@ import {
   RotateCcw,
   Search,
   SkipForward,
+  Terminal,
   Trash2,
   Unlock,
 } from 'lucide-react';
 import { isInstalledVersionEditable, type InstalledApp, type UpdateItem } from '../../types';
+import { ToolOptions } from '../../components/ToolOptions';
 import { FlyoutMenu } from '../../components/FlyoutMenu';
 import { ManageMenuItem } from '../manage/ManageMenuItem';
 
 /** 行内需要二次确认的动作类型。 */
-export type ConfirmActionKind = 'uninstall' | 'unmanage';
+export type ConfirmActionKind = 'unmanage';
 
 interface InstalledItemActionsProps {
   app: InstalledApp;
@@ -67,13 +69,8 @@ export interface RowUpdateActions {
   onSkip?: () => Promise<boolean | void>;
 }
 
-/** 卸载 / 取消管理二次确认的按钮变体与文案键。 */
+/** 取消管理二次确认的按钮变体与文案键。 */
 const CONFIRM_VARIANTS = {
-  uninstall: {
-    className: 'btn-danger btn-tinted',
-    label: 'installed.confirm_uninstall',
-    tooltip: 'installed.confirm_uninstall_tooltip',
-  },
   unmanage: {
     className: 'btn-warning btn-tinted',
     label: 'installed.confirm_unmanage',
@@ -81,7 +78,7 @@ const CONFIRM_VARIANTS = {
   },
 } as const;
 
-/** 已装行固定宽度的动作簇，支持就地展开卸载/取消管理的二次确认。 */
+/** 已装行固定宽度的动作簇，支持就地展开取消管理的二次确认。 */
 export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   app,
   isFrozen,
@@ -106,6 +103,8 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   updateActions,
 }) => {
   const { t } = useTranslation();
+  const [tools, setTools] = React.useState(false);
+  const menuTrigger = React.useRef<HTMLButtonElement>(null);
 
   if (isUninstallingLoading) {
     return (
@@ -125,7 +124,6 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   }
 
   const confirmHandlers: Record<ConfirmActionKind, ((id: string) => void) | undefined> = {
-    uninstall: onTriggerUninstall,
     unmanage: onTriggerUnmanage,
   };
   const activeConfirmHandler = confirmingKind ? confirmHandlers[confirmingKind] : undefined;
@@ -212,6 +210,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
         <button
           type="button"
           className="btn-fluent btn-compact btn-ghost btn-icon-only"
+          ref={menuTrigger}
           aria-expanded={isMenuOpen}
           onClick={(e) => onToggleMenu(app.app_id, e)}
           title={t('installed.more_options_tooltip')}
@@ -232,6 +231,16 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
               }}
             />
           )}
+
+          <ManageMenuItem
+            icon={<Terminal size={13} strokeWidth={1.5} />}
+            label={t('uninstall_review.tools')}
+            onClick={() => {
+              menuTrigger.current?.focus();
+              onCloseMenu();
+              setTools(true);
+            }}
+          />
 
           {onOpenDetail && (
             <ManageMenuItem
@@ -336,6 +345,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             title={t('installed.uninstall_tooltip')}
             onClick={() => {
               onCloseMenu();
+              menuTrigger.current?.focus();
               onTriggerUninstall(app.app_id);
             }}
           />
@@ -351,6 +361,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             }}
           />
         </FlyoutMenu>
+        {tools && <ToolOptions id={app.app_id} name={app.app_name} close={() => setTools(false)} />}
       </div>
     </div>
   );

@@ -1,22 +1,85 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ReviewContext, useReviewQueue } from '../../../app/hooks/useReviewQueue';
+import { UninstallReviewDialog } from '../../../app/UninstallReviewDialog';
 import { UninstallHistoryRow } from './UninstallHistoryRow';
 
-const api = vi.hoisted(() => ({ uninstallHistory: vi.fn(), restoreRegistryBackup: vi.fn(), rescanLeftovers: vi.fn() }));
+const api = vi.hoisted(() => ({
+  uninstallHistory: vi.fn(), previewAction: vi.fn(), applyAction: vi.fn(), rescanLeftovers: vi.fn(),
+  revokeReview: vi.fn(async () => true),
+}));
 vi.mock('../../../services/api', () => ({ tauriApi: api }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-it('requires a second confirmation and only sends the backup id', async () => {
-  const row = { id: 'safe-id', name: 'App', backup: 'C:\\backup.reg', target: 'HKCU\\Software\\App', created: 1000 };
-  api.uninstallHistory.mockResolvedValueOnce([{ ...row, status: 'removed' }]).mockResolvedValueOnce([{ ...row, status: 'restored' }]);
-  api.restoreRegistryBackup.mockResolvedValueOnce(undefined);
-  render(<UninstallHistoryRow />);
+function Storage() {
+  const { head, dismissReview, enqueueReview, claim } = useReviewQueue();
+  return <ReviewContext.Provider value={enqueueReview}>
+    <UninstallHistoryRow />
+    {head && <UninstallReviewDialog key={head.outcome.token} review={head} dismiss={dismissReview}
+      claim={claim} changePurge={vi.fn()} uninstall={vi.fn()} />}
+  </ReviewContext.Provider>;
+}
+
+const row = {
+  id: 'safe-id', name: 'App', installation_id: 'instance', version: '1.0', status: 'removed',
+  backup: 'C:\\backup.reg', target: 'HKCU\\Software\\App', created: 1000, size_bytes: 200,
+  can_restore: true, can_delete: true,
+};
+const preview = { token: 'permit', target: 'original key', detail: 'original backup' };
+
+it('requires a second confirmation, previews by backup id and applies only the issued token', async () => {
+  api.uninstallHistory.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, status: 'restored', can_restore: false }]);
+  api.previewAction.mockResolvedValueOnce(preview);
+  render(<Storage />);
   fireEvent.click(screen.getByText('uninstall_review.history'));
   fireEvent.click(await screen.findByText('uninstall_review.restore'));
-  expect(api.restoreRegistryBackup).not.toHaveBeenCalled();
+  expect(api.previewAction).toHaveBeenCalledWith('safe-id', 'restore');
+  expect(await screen.findByText('original key')).toBeTruthy();
+  expect(screen.getByText('original backup')).toBeTruthy();
+  expect(api.applyAction).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('uninstall_review.confirm_restore'));
-  await waitFor(() => expect(api.restoreRegistryBackup).toHaveBeenCalledWith('safe-id'));
+  await waitFor(() => expect(api.applyAction).toHaveBeenCalledWith('permit'));
   expect(await screen.findByText(/uninstall_review.restored/)).toBeTruthy();
   expect(screen.queryByText('uninstall_review.restore')).toBeNull();
+});
+
+it('keeps successful restore distinct from refresh failure and prevents replay', async () => {
+  api.uninstallHistory.mockResolvedValueOnce([row]).mockRejectedValueOnce(new Error('history offline'));
+  api.previewAction.mockResolvedValueOnce(preview);
+  render(<Storage />);
+  fireEvent.click(screen.getByText('uninstall_review.history'));
+  fireEvent.click(await screen.findByText('uninstall_review.restore'));
+  fireEvent.click(await screen.findByText('uninstall_review.confirm_restore'));
+  expect((await screen.findByRole('alert')).textContent).toContain('history offline');
+  expect(screen.queryByText('uninstall_review.restore')).toBeNull();
+  expect(screen.getByText(/uninstall_review.restored/)).toBeTruthy();
+});
+
+it('keeps a successful rescan visible despite a refresh failure; Esc revokes its ticket', async () => {
+  api.uninstallHistory.mockResolvedValueOnce([{ ...row, backup: null, can_rescan: true }])
+    .mockRejectedValueOnce(new Error('refresh failed'));
+  api.rescanLeftovers.mockResolvedValueOnce({ kind: 'done', token: 'scan', candidates: [], warning: 'scan result' });
+  render(<Storage />);
+  fireEvent.click(screen.getByText('uninstall_review.history'));
+  fireEvent.click(await screen.findByText('uninstall_review.rescan'));
+  expect(await screen.findByText(/refresh failed/)).toBeTruthy();
+  expect(screen.getByText('scan result')).toBeTruthy();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(api.revokeReview).toHaveBeenCalledWith('scan');
+});
+
+it('paginates, isolates corrupt rows and leaves legacy backups read-only', async () => {
+  const entries = Array.from({ length: 21 }, (_, i) => ({ ...row, id: String(i), name: 'App ' + i }));
+  api.uninstallHistory.mockResolvedValueOnce(entries).mockResolvedValueOnce([
+    { ...entries[20], installation_id: null }, { id: 'invalid', status: 'corrupt' },
+  ]);
+  render(<Storage />);
+  fireEvent.click(screen.getByText('uninstall_review.history'));
+  fireEvent.click(await screen.findByText('uninstall_review.next'));
+  expect(await screen.findByText(/App 20/)).toBeTruthy();
+  expect(api.uninstallHistory).toHaveBeenLastCalledWith(20, 21);
+  expect(screen.getByText(/uninstall_review.corrupt/)).toBeTruthy();
+  expect(screen.queryByText('uninstall_review.restore')).toBeNull();
+  expect(screen.queryByText('uninstall_review.delete_backup')).toBeNull();
 });

@@ -399,3 +399,34 @@ fn favorite_all_skips_concurrent_add_after_stale_snapshot(cx: &mut TestAppContex
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
 }
+
+#[gpui::test]
+fn uninstall_review_single_file_keeps_exact_target_across_approval(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.install_with_destination(
+                "acme/tool",
+                Some("tool.zip".into()),
+                Some("shared".into()),
+                Some("renamed".into()),
+                false,
+                cx,
+            );
+            let first = Recorder::take(cx, "acme/tool", InstallMode::Install, None);
+            let gate = deny(s, first, "ok", cx);
+            s.confirm_install_from_gate(&gate, cx);
+            let retry = Recorder::take(cx, "acme/tool", InstallMode::Install, Some("ok"));
+            assert_eq!(retry.request.single_file_name.as_deref(), Some("renamed"));
+            assert_eq!(retry.request.custom_install_dir.as_deref(), Some("shared"));
+            assert_eq!(
+                s.downloads
+                    .get("acme/tool")
+                    .unwrap()
+                    .single_file_name
+                    .as_deref(),
+                Some("renamed")
+            );
+        })
+    });
+}

@@ -8,7 +8,8 @@ import type {
   ViewType,
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
-import { type UninstallOutcome, installErrorMessage, readInstallApproval } from '../../services/api/installer';
+import { useReviewQueue, revokeUnused } from './useReviewQueue';
+import { installErrorMessage, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -19,18 +20,13 @@ interface UnverifiedInstallPrompt {
   assetFileName: string;
   assetName?: string;
   customInstallDir?: string;
+  singleFileName?: string;
   mode?: 'update';
 }
 
 export type BatchInstallOutcome = 'installed' | 'cancelled' | 'skipped';
 
 export { isCancelledDownloadError };
-
-export type UninstallReview = {
-  id: string;
-  name: string;
-  outcome: Exclude<UninstallOutcome, { kind: 'cancelled' }>;
-};
 
 interface UseInstallStateParams {
   currentView: ViewType;
@@ -54,6 +50,7 @@ interface InstallRunOptions {
   mode: 'install' | 'update';
   assetName?: string;
   customInstallDir?: string;
+  singleFileName?: string;
   approval?: string;
   batch?: boolean;
   onSuccessToast?: (installed: InstalledApp) => void;
@@ -93,8 +90,10 @@ export function useInstallState({
     publishInstalled(action);
   }, [publishInstalled]);
   const [installingAppIds, setInstallingAppIds] = useState<Set<string>>(new Set());
-  const [reviews, setReviews] = useState<UninstallReview[]>([]);
-  const dismissReview = () => setReviews(queue => queue.slice(1));
+  const { head, queue, claim, replace, dismissReview, enqueueReview } = useReviewQueue();
+  const pendingPreviews = useRef(new Set<string>());
+  const latestApps = useRef(installedApps);
+  latestApps.current = installedApps;
   const [uninstallingAppIds, setUninstallingAppIds] = useState<Set<string>>(new Set());
   // 已装列表初始加载错误（null = 无错误/未加载）：与空列表区分呈现，供 InstalledView 出重试
   const [installLoadError, setInstallLoadError] = useState<string | null>(null);
@@ -170,11 +169,14 @@ export function useInstallState({
         return { status: 'skipped' };
       }
       addInstallingId(key);
-      beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir);
+      beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName);
       try {
-        const installed = opts.approval
-          ? await tauriApi.installApp(id, opts.assetName, opts.customInstallDir, true, opts.mode, opts.approval)
-          : await tauriApi.installApp(id, opts.assetName, opts.customInstallDir, opts.batch ? false : undefined, opts.mode);
+        const args: Parameters<typeof tauriApi.installApp> = [
+          id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
+        ];
+        if (opts.approval || opts.singleFileName != null) args.push(opts.approval);
+        if (opts.singleFileName != null) args.push(opts.singleFileName);
+        const installed = await tauriApi.installApp(...args);
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
         invalidateDetailMemoryCache([id, installed.app_id]);
         onAppInstalled?.(id, installed);
@@ -246,7 +248,7 @@ export function useInstallState({
       if (res.status !== 'unverified') return;
       const prompt: UnverifiedInstallPrompt = opts.mode === 'update'
         ? { id, mode: 'update', assetFileName: res.assetFileName }
-        : { id, assetFileName: res.assetFileName, assetName: opts.assetName, customInstallDir: opts.customInstallDir };
+        : { id, assetFileName: res.assetFileName, assetName: opts.assetName, customInstallDir: opts.customInstallDir, singleFileName: opts.singleFileName };
       void waitForUnverifiedConfirm(prompt).then((confirmed) => {
         if (confirmed) {
           void executeInstallOrUpdate(id, { ...opts, approval: res.approval, rethrowOnFailure: false });
@@ -257,11 +259,12 @@ export function useInstallState({
   );
 
   const handleInstallApp = useCallback(
-    (id: string, assetName?: string, customInstallDir?: string) =>
+    (id: string, assetName?: string, customInstallDir?: string, singleFileName?: string) =>
       runSingle(id, {
         mode: 'install',
         assetName,
         customInstallDir,
+        singleFileName,
         onSuccessToast: (installed) => showToast(t('toast.install_success', { name: installed.app_name }), 'success'),
         onCancelled: (errStr) => showToast(t('toast.install_cancelled', { error: errStr }), 'info'),
         onError: (errStr) => showToast(t('toast.install_failed', { error: errStr }), 'error'),
@@ -431,7 +434,8 @@ export function useInstallState({
     const appName = app?.app_name || id;
     try {
       await tauriApi.unmanageApp(id);
-      setInstalledApps((prev) => prev.filter((a) => normalizeId(a.app_id) !== key));
+      if (latestApps.current.find(a => normalizeId(a.app_id) === key) !== app) return;
+      setInstalledApps(prev => prev.filter(a => a !== app));
       onAppRemoved?.(id);
       showToast(t('toast.unmanage_success', { name: appName }), 'info');
     } catch (err) {
@@ -482,33 +486,78 @@ export function useInstallState({
     previousView.current = currentView;
   }, [currentView, loadInstalledApps]);
 
-  // 卸载应用（触发官方卸载器 -> 等待完成 -> 校验移除 -> 从列表删除）
-  const handleUninstallApp = async (id: string, token?: string, purge = false) => {
+  // List and detail entry points may only request a read-only plan.
+  const requestUninstallPreview = async (id: string) => {
     const key = normalizeId(id);
-    if (!key || uninstallingAppIds.has(key)) return;
-    const app = installedApps.find((a) => normalizeId(a.app_id) === key);
-    const appName = app?.app_name || apps.find((a) => normalizeId(a.id) === key)?.name || id;
-
-    setUninstallingAppIds((prev) => new Set(prev).add(key));
+    if (!key || pendingPreviews.current.has(key)
+      || queue.current.some(item => normalizeId(item.id) === key)) return;
+    pendingPreviews.current.add(key);
+    const app = installedApps.find(a => normalizeId(a.app_id) === key);
     try {
-      const outcome = await tauriApi.uninstallApp(id, token, purge);
+      const outcome = await tauriApi.previewUninstall(id);
+      enqueueReview({ id, name: outcome.name, outcome, app });
+    } catch (error) {
+      if (mounted.current) showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
+    } finally {
+      pendingPreviews.current.delete(key);
+    }
+  };
+
+  const changePurge = async (purge: boolean) => {
+    if (!head || head.outcome.kind !== 'confirm' || !head.outcome.package || !claim(head)) return;
+    try {
+      await tauriApi.revokeReview(head.outcome.token);
+      const outcome = await tauriApi.previewUninstall(head.id, purge);
+      replace(head, { ...head, name: outcome.name, outcome });
+    } catch (error) {
+      if (queue.current[0] === head) {
+        revokeUnused(head.outcome.token);
+        dismissReview();
+        showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
+      }
+    }
+  };
+
+  const confirmUninstall = async () => {
+    if (!head || head.outcome.kind !== 'confirm' || !claim(head)) return;
+    const { id, name, app, outcome: plan } = head;
+    const key = normalizeId(id);
+    setUninstallingAppIds(prev => new Set(prev).add(key));
+    try {
+      const outcome = await tauriApi.uninstallApp(id, plan.token, plan.purge);
+      if (queue.current[0] !== head) {
+        if (outcome.kind !== 'cancelled') revokeUnused(outcome.token);
+        return;
+      }
+      if (outcome.kind === 'confirm') {
+        replace(head, { ...head, name: outcome.name, outcome });
+        return;
+      }
       if (outcome.kind === 'cancelled') {
+        dismissReview();
         showToast(t('toast.uninstall_cancelled'), 'info');
         return;
       }
-      if (outcome.kind === 'confirm_deb' || outcome.items.length || outcome.read_only?.length || outcome.warning) {
-        setReviews(queue => [...queue, { id, name: appName, outcome }]);
+      // Never apply a delayed receipt to a replacement row, even with identical fields.
+      if (latestApps.current.find(a => normalizeId(a.app_id) === key) === app) {
+        setInstalledApps(prev => prev.filter(a => a !== app));
+        onAppRemoved?.(id);
       }
-      if (outcome.kind === 'confirm_deb') return;
-      // 精准增量从本地管理列表中移除
-      setInstalledApps((prev) => prev.filter((a) => normalizeId(a.app_id) !== key));
-      onAppRemoved?.(id);
-      showToast(t('toast.uninstall_success', { name: appName }), 'success');
-    } catch (err) {
-      const errStr = String(err);
-      showToast(t('toast.uninstall_failed', { error: errStr }), 'error');
+      if (outcome.candidates.length || outcome.warning) {
+        replace(head, { id, name, outcome });
+      } else {
+        revokeUnused(outcome.token);
+        dismissReview(true);
+      }
+      if (!outcome.warning) showToast(t('toast.uninstall_success', { name }), 'success');
+    } catch (error) {
+      if (queue.current[0] === head) {
+        revokeUnused(plan.token);
+        dismissReview();
+        showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
+      }
     } finally {
-      setUninstallingAppIds((prev) => {
+      setUninstallingAppIds(prev => {
         const next = new Set(prev);
         next.delete(key);
         return next;
@@ -527,6 +576,7 @@ export function useInstallState({
           task.rawAppId,
           task.requestedAsset,
           task.customInstallDir,
+          task.singleFileName,
         ).catch(() => undefined);
       }
     },
@@ -560,8 +610,12 @@ export function useInstallState({
     handleProbeVersion,
     handleSetVersion,
     handleUnmanageApp,
-    handleUninstallApp,
-    uninstallReview: reviews[0],
+    requestUninstallPreview,
+    uninstallReview: head,
+    confirmUninstall,
+    changePurge,
+    enqueueReview,
+    claimReview: claim,
     dismissReview,
     unverifiedInstallPrompt,
     dismissUnverifiedInstall,

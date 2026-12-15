@@ -79,6 +79,7 @@ pub struct DownloadTaskItem {
     pub message: Option<String>,
     pub is_cancelling: bool,
     pub custom_install_dir: Option<PathBuf>,
+    pub single_file_name: Option<String>,
     pub file_path: Option<PathBuf>,
     pub sha256: Option<String>,
     pub verified: Option<bool>,
@@ -193,12 +194,14 @@ impl DownloadStore {
         mode: DownloadTaskMode,
         asset_name: Option<&str>,
         custom_install_dir: Option<PathBuf>,
+        single_file_name: Option<String>,
         meta: DownloadTaskMeta,
     ) -> u64 {
         self.begin_task(raw_id, mode, asset_name, custom_install_dir, meta);
         self.next_attempt = self.next_attempt.wrapping_add(1);
         let index = self.index_by_id[&canonical_lookup_id(raw_id)];
         self.tasks[index].attempt_id = Some(self.next_attempt);
+        self.tasks[index].single_file_name = single_file_name;
         self.next_attempt
     }
 
@@ -238,6 +241,7 @@ impl DownloadStore {
             message: None,
             is_cancelling: false,
             custom_install_dir,
+            single_file_name: None,
             file_path: None,
             sha256: None,
             verified: None,
@@ -596,6 +600,7 @@ impl DownloadStore {
                     .clone()
                     .or_else(|| existing.as_ref().and_then(|e| e.message.clone())),
                 is_cancelling: false,
+                single_file_name: existing.as_ref().and_then(|e| e.single_file_name.clone()),
                 custom_install_dir: existing.as_ref().and_then(|e| e.custom_install_dir.clone()),
                 file_path: existing.as_ref().and_then(|e| e.file_path.clone()),
                 sha256: existing.as_ref().and_then(|e| e.sha256.clone()),
@@ -645,6 +650,7 @@ mod lifecycle_tests {
                 DownloadTaskMode::Install,
                 None,
                 None,
+                None,
                 DownloadTaskMeta::default(),
             )
         };
@@ -681,7 +687,7 @@ mod lifecycle_tests {
         let id = "acme/tool";
         let mut ds = DownloadStore::new();
         for mode in [DownloadTaskMode::Install, DownloadTaskMode::DownloadOnly] {
-            let attempt = ds.begin_command(id, mode, None, None, DownloadTaskMeta::default());
+            let attempt = ds.begin_command(id, mode, None, None, None, DownloadTaskMeta::default());
             ds.set_cancelling(id, true);
             let mut p = progress(id, DownloadState::Tampered);
             p.attempt_id = Some(attempt);

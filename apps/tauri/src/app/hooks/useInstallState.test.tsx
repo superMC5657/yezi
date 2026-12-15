@@ -20,7 +20,12 @@ const mocks = vi.hoisted(() => ({
   }),
   progressCb: undefined as ((p: DownloadProgressPayload) => void) | undefined,
   launchApp: vi.fn(async () => {}),
-  uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, items: [], warning: null, token: '' })),
+  uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' })),
+  revokeReview: vi.fn(async () => true),
+  previewUninstall: vi.fn(async (id: string, purge = false) => ({
+    kind: 'confirm' as const, app_id: id, name: 'Atlas', source: 'deb', version: '1',
+    target: '/opt/atlas', package: 'atlas:amd64', purge, token: purge ? 'purge' : id,
+  })),
   unmanageApp: vi.fn(async () => {}),
   getInstalledApps: vi.fn(async (): Promise<InstalledApp[]> => []),
   probeAppVersion: vi.fn(async (): Promise<string> => '1.2.3'),
@@ -38,6 +43,8 @@ vi.mock('../../services/api', async () => {
         if (prop === 'cancelDownload') return mocks.cancelDownload;
         if (prop === 'onDownloadProgress') return mocks.onDownloadProgress;
         if (prop === 'launchApp') return mocks.launchApp;
+        if (prop === 'previewUninstall') return mocks.previewUninstall;
+        if (prop === 'revokeReview') return mocks.revokeReview;
         if (prop === 'uninstallApp') return mocks.uninstallApp;
         if (prop === 'unmanageApp') return mocks.unmanageApp;
         if (prop === 'getInstalledApps') return mocks.getInstalledApps;
@@ -92,6 +99,16 @@ beforeEach(() => {
 });
 
 describe('useInstallState：安装流', () => {
+  it('共享目录重试校验确认时保留原目标文件名', async () => {
+    const { rendered } = renderInstall();
+    mocks.installApp.mockRejectedValueOnce(new Error(gateError)).mockResolvedValueOnce(makeInstalled('acme/tool'));
+    await act(async () => rendered.result.current.handleInstallApp('acme/tool', 'tool.zip', '/bin', 'jg'));
+    act(() => rendered.result.current.confirmUnverifiedInstall());
+    await waitFor(() => expect(mocks.installApp).toHaveBeenLastCalledWith(
+      'acme/tool', 'tool.zip', '/bin', true, 'install', token, 'jg',
+    ));
+  });
+
   it('成功：列表大小写不敏感去重替换 + success toast', async () => {
     const { rendered, deps } = renderInstall();
     rendered.result.current.setInstalledApps([makeInstalled('ACME/Atlas', { app_name: 'Old Atlas' })]);
@@ -176,44 +193,62 @@ describe('useInstallState：安装流', () => {
 });
 
 describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
+  it('同一应用只预览一次，取消即撤销；关闭时回收全部未提交预览', async () => {
+    const { rendered } = renderInstall();
+    await act(async () => {
+      await Promise.all(['acme/a', 'ACME/A', 'acme/b'].map(id => rendered.result.current.requestUninstallPreview(id)));
+    });
+    expect(mocks.previewUninstall).toHaveBeenCalledTimes(2);
+    expect(mocks.uninstallApp).not.toHaveBeenCalled();
+    expect(rendered.result.current.uninstallReview?.outcome).toMatchObject({ token: 'acme/a' });
+    act(() => rendered.result.current.dismissReview());
+    expect(mocks.revokeReview).toHaveBeenCalledWith('acme/a');
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(mocks.revokeReview).toHaveBeenCalledWith('acme/b');
+  });
+
   it('deb 预览不移除应用，确认后仍等待实际卸载结果', async () => {
     const { rendered, deps } = renderInstall();
     act(() => rendered.result.current.setInstalledApps([makeInstalled('acme/atlas')]));
-    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'confirm_deb', token: 'ticket', package: 'atlas:amd64' });
-    await act(async () => rendered.result.current.handleUninstallApp('acme/atlas'));
-    expect(rendered.result.current.uninstallReview.outcome).toMatchObject({ package: 'atlas:amd64' });
+    await act(async () => rendered.result.current.requestUninstallPreview('acme/atlas'));
+    expect(rendered.result.current.uninstallReview?.outcome).toMatchObject({ package: 'atlas:amd64' });
     expect(deps.onAppRemoved).not.toHaveBeenCalled();
-    act(() => rendered.result.current.dismissReview());
+    await act(async () => rendered.result.current.changePurge(true));
+    expect(mocks.revokeReview).toHaveBeenCalledWith('acme/atlas');
+    expect(mocks.previewUninstall).toHaveBeenLastCalledWith('acme/atlas', true);
+    expect(mocks.uninstallApp).not.toHaveBeenCalled();
     mocks.uninstallApp.mockRejectedValueOnce(new Error('dpkg failed'));
-    await act(async () => rendered.result.current.handleUninstallApp('acme/atlas', 'ticket', true));
-    expect(mocks.uninstallApp).toHaveBeenLastCalledWith('acme/atlas', 'ticket', true);
+    await act(async () => rendered.result.current.confirmUninstall());
+    expect(mocks.uninstallApp).toHaveBeenLastCalledWith('acme/atlas', 'purge', true);
     expect(rendered.result.current.installedApps).toHaveLength(1);
     expect(rendered.result.current.uninstallReview).toBeUndefined();
   });
 
-  it('延迟的残留预览按返回顺序排队，保留各自应用和令牌', async () => {
+  it('延迟的卸载预览按返回顺序排队，保留各自应用和令牌', async () => {
     const { rendered } = renderInstall();
     let release!: () => void;
-    const done = { kind: 'done' as const, items: ['cache'], warning: null, token: 'a' };
-    mocks.uninstallApp.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(done); }));
-    mocks.uninstallApp.mockResolvedValueOnce({ ...done, token: 'b' });
+    const createPlan = mocks.previewUninstall.getMockImplementation()!;
+    mocks.previewUninstall.mockImplementationOnce(id => new Promise(resolve => {
+      release = () => resolve(createPlan(id));
+    }));
     let slow!: Promise<void>;
-    act(() => { slow = rendered.result.current.handleUninstallApp('acme/a'); });
-    await act(async () => rendered.result.current.handleUninstallApp('acme/b'));
+    act(() => { slow = rendered.result.current.requestUninstallPreview('acme/a'); });
+    await act(async () => rendered.result.current.requestUninstallPreview('acme/b'));
     await act(async () => { release(); await slow; });
-    expect(rendered.result.current.uninstallReview).toMatchObject({ id: 'acme/b', outcome: { token: 'b' } });
+    expect(rendered.result.current.uninstallReview).toMatchObject({ id: 'acme/b', outcome: { token: 'acme/b' } });
     act(() => rendered.result.current.dismissReview());
-    expect(rendered.result.current.uninstallReview).toMatchObject({ id: 'acme/a', outcome: { token: 'a' } });
+    expect(rendered.result.current.uninstallReview).toMatchObject({ id: 'acme/a', outcome: { token: 'acme/a' } });
   });
 
   it('卸载成功：列表精准移除 + success；明确取消 → info', async () => {
     const { rendered, deps } = renderInstall();
-    rendered.result.current.setInstalledApps([makeInstalled('acme/atlas'), makeInstalled('beta/bravo')]);
-    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done' as const, items: [], warning: null, token: '' });
+    act(() => rendered.result.current.setInstalledApps([makeInstalled('acme/atlas'), makeInstalled('beta/bravo')]));
+    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' });
 
     await act(async () => {
-      await rendered.result.current.handleUninstallApp('ACME/ATLAS');
+      await rendered.result.current.requestUninstallPreview('ACME/ATLAS');
     });
+    await act(async () => rendered.result.current.confirmUninstall());
     expect(
       rendered.result.current.installedApps.map((a) => a.app_id),
     ).toEqual(['beta/bravo']);
@@ -222,9 +257,28 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     deps.showToast.mockClear();
     mocks.uninstallApp.mockResolvedValueOnce({kind:'cancelled'});
     await act(async () => {
-      await rendered.result.current.handleUninstallApp('beta/bravo');
+      await rendered.result.current.requestUninstallPreview('beta/bravo');
     });
+    await act(async () => rendered.result.current.confirmUninstall());
     expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'info');
+  });
+
+  it('旧安装的迟到成功不删除重装的同名同版本记录', async () => {
+    const { rendered, deps } = renderInstall();
+    const app = makeInstalled('acme/atlas');
+    act(() => rendered.result.current.setInstalledApps([app]));
+    await act(async () => rendered.result.current.requestUninstallPreview(app.app_id));
+    let done!: () => void;
+    mocks.uninstallApp.mockImplementationOnce(() => new Promise(resolve => {
+      done = () => resolve({ kind: 'done', token: '', warning: null, candidates: [], items: [] });
+    }));
+    let pending!: Promise<void>;
+    act(() => { pending = rendered.result.current.confirmUninstall(); });
+    const replacement = { ...app };
+    act(() => rendered.result.current.setInstalledApps([replacement]));
+    await act(async () => { done(); await pending; });
+    expect(rendered.result.current.installedApps[0]).toBe(replacement);
+    expect(deps.onAppRemoved).not.toHaveBeenCalled();
   });
 
   it('启动成功不弹 Toast，失败弹 error', async () => {
@@ -331,9 +385,23 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(showToast).toHaveBeenLastCalledWith(expect.stringContaining('toast.set_version_failed'), 'error');
   });
 
+  it('取消管理迟到的回执不清除重新纳管的同一应用', async () => {
+    const { rendered, deps } = renderInstall();
+    act(() => rendered.result.current.setInstalledApps([makeInstalled('acme/atlas')]));
+    let finish!: () => void;
+    mocks.unmanageApp.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let pending!: Promise<void>;
+    act(() => { pending = rendered.result.current.handleUnmanageApp('acme/atlas'); });
+    const replacement = makeInstalled('acme/atlas');
+    act(() => rendered.result.current.setInstalledApps([replacement]));
+    await act(async () => { finish(); await pending; });
+    expect(rendered.result.current.installedApps[0]).toBe(replacement);
+    expect(deps.onAppRemoved).not.toHaveBeenCalled();
+  });
+
   it('取消管理：移出列表 + info，本地文件不动', async () => {
     const { rendered, deps } = renderInstall();
-    rendered.result.current.setInstalledApps([makeInstalled('acme/atlas')]);
+    act(() => rendered.result.current.setInstalledApps([makeInstalled('acme/atlas')]));
     mocks.unmanageApp.mockResolvedValueOnce(undefined);
     await act(async () => {
       await rendered.result.current.handleUnmanageApp('acme/atlas');
@@ -390,14 +458,16 @@ describe('useInstallState：移除后清理与大小写归一', () => {
     });
     mocks.uninstallApp.mockRejectedValueOnce('用户取消');
     await act(async () => {
-      await rendered.result.current.handleUninstallApp('acme/atlas');
+      await rendered.result.current.requestUninstallPreview('acme/atlas');
     });
+    await act(async () => rendered.result.current.confirmUninstall());
     expect(deps.onAppRemoved).not.toHaveBeenCalled();
 
-    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done' as const, items: [], warning: null, token: '' });
+    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' });
     await act(async () => {
-      await rendered.result.current.handleUninstallApp('acme/atlas');
+      await rendered.result.current.requestUninstallPreview('acme/atlas');
     });
+    await act(async () => rendered.result.current.confirmUninstall());
     expect(deps.onAppRemoved).toHaveBeenCalledWith('acme/atlas');
   });
 });

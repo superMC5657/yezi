@@ -101,7 +101,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         <InstalledView
           installedApps={[]}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
           onOpenRules={() => {}}
           onScanSystemApps={() => {}}
         />,
@@ -122,7 +122,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         <InstalledView
           installedApps={[]}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
           onOpenRules={() => {}}
           onScanSystemApps={() => {}}
         />,
@@ -143,7 +143,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         <InstalledView
           installedApps={[MOCK_INSTALLED]}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 
@@ -158,7 +158,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         <InstalledView
           installedApps={[MOCK_INSTALLED]}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 
@@ -173,7 +173,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         <InstalledView
           installedApps={[MOCK_INSTALLED]}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 
@@ -336,7 +336,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
           onApplyUpdate={async () => {}}
           onBatchUpdateAll={async () => {}}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 
@@ -355,7 +355,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
           onApplyUpdate={async () => {}}
           onBatchUpdateAll={async () => {}}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 
@@ -371,7 +371,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
           updateRulesCount={2}
           onOpenRules={() => {}}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 
@@ -463,7 +463,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
           installedApps={[installed]}
           apps={[BILINGUAL_APP]}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 
@@ -477,7 +477,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
           installedApps={[installed]}
           apps={[BILINGUAL_APP]}
           onLaunch={() => {}}
-          onUninstall={() => {}}
+          onPreviewUninstall={() => {}}
         />,
       );
 

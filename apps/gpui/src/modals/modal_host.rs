@@ -28,6 +28,25 @@ actions!(yezi_modal, [ModalEscape, ModalFocusNext, ModalFocusPrev]);
 /// 焦点陷阱单次循环的最大跳数（防止弹窗内无可聚焦元素时无限遍历窗口 tab 序列）。
 const MAX_TAB_HOPS: usize = 128;
 
+pub(crate) fn cycle_modal_focus(
+    root: &FocusHandle,
+    forward: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for _ in 0..MAX_TAB_HOPS {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if root.contains_focused(window, cx) && !root.is_focused(window) {
+            return;
+        }
+    }
+    window.focus(root, cx);
+}
+
 #[derive(Default)]
 struct ModalKeybindingsInitialized;
 impl Global for ModalKeybindingsInitialized {}
@@ -500,17 +519,7 @@ impl ModalHost {
         let Some(root) = self.stack.top().map(|top| top.focus_handle(cx)) else {
             return;
         };
-        for _ in 0..MAX_TAB_HOPS {
-            if forward {
-                window.focus_next(cx);
-            } else {
-                window.focus_prev(cx);
-            }
-            if root.contains_focused(window, cx) && !root.is_focused(window) {
-                return;
-            }
-        }
-        window.focus(&root, cx);
+        cycle_modal_focus(&root, forward, window, cx);
     }
 
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {

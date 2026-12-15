@@ -38,7 +38,7 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
 
   return (
     <>
-      {/Windows/i.test(navigator.userAgent) && <UninstallHistoryRow />}
+      <UninstallHistoryRow />
       <div className="settings-row">
         <div className="settings-row-info">
           <span style={{ fontWeight: 510 }}>{t('settings.download_dir')}</span>

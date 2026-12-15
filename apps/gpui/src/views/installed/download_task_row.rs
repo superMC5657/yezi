@@ -406,6 +406,7 @@ mod tests {
             message: None,
             is_cancelling: false,
             custom_install_dir: None,
+            single_file_name: None,
             file_path: None,
             sha256: None,
             verified,

@@ -1,13 +1,14 @@
 import React from 'react';
+import { ToolOptions } from '../ToolOptions';
 import { CountBadge } from '../CountBadge';
 import {
+  Terminal,
   RotateCcw,
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, ReleaseAsset } from '../../types';
-import { InlineConfirmButton } from '../InlineConfirmButton';
 import { InlineNotice } from '../InlineNotice';
 import { PLATFORM_META, PlatformId } from '../../lib/platformFilter';
 
@@ -43,11 +44,12 @@ interface InstallActionsProps {
   isCancellingDownload?: boolean;
   onCancelDownload?: () => void;
   onLaunch: (id: string) => void;
-  onUninstall?: (id: string) => Promise<void> | void;
+  onPreviewUninstall?: (id: string) => Promise<void> | void;
   onOpenAccountSettings?: () => void;
   onClose: () => void;
   onRevealDownload: () => void;
   onDownloadPrimary: () => void;
+  onLocation?: () => void;
   onAction: () => void;
 }
 
@@ -80,14 +82,16 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   isCancellingDownload = false,
   onCancelDownload,
   onLaunch,
-  onUninstall,
+  onPreviewUninstall,
   onOpenAccountSettings,
   onClose,
   onRevealDownload,
   onDownloadPrimary,
+  onLocation,
   onAction,
 }) => {
   const { t } = useTranslation();
+  const [toolsFor, setToolsFor] = React.useState<string>();
   // 已纳管绿已安装；未纳管走获取安装。
   // 三态：isManaged===null（未知）+ 已安装 = 未知，中性占位。
   const isUnknown = isInstalled && isManaged === null;
@@ -141,24 +145,21 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
     </button>
   ) : null;
 
-  const uninstallBtn = onUninstall ? (
-    <InlineConfirmButton
-      variant="danger"
-      confirmVariant="danger"
-      size="compact"
-      confirmText={t('detail.install.confirm_uninstall')}
-      cancelTitle={t('detail.install.cancel_action')}
-      onConfirm={() => onUninstall(app.id)}
+  const uninstallBtn = onPreviewUninstall ? (
+    <button
+      type="button"
+      className="btn-fluent btn-compact btn-danger btn-tinted"
+      aria-haspopup="dialog"
+      onClick={() => onPreviewUninstall(app.id)}
       disabled={isUninstallingGlobal}
       title={t('detail.install.uninstall_title')}
-      timeoutMs={4000}
     >
       {isUninstallingGlobal ? (
         t('detail.install.uninstalling')
       ) : (
         t('detail.install.uninstall_btn')
       )}
-    </InlineConfirmButton>
+    </button>
   ) : null;
 
   return (
@@ -317,8 +318,17 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               uninstallBtn
             )}
 
+            {!isUnknown && <button type="button"
+              className="btn-fluent btn-compact btn-icon-only btn-ghost"
+              disabled={isUninstallingGlobal} aria-haspopup="dialog"
+              title={t('uninstall_review.tools')} aria-label={t('uninstall_review.tools')}
+              onClick={() => setToolsFor(app.id)}>
+              <Terminal size={14} aria-hidden="true" />
+            </button>}
+            {toolsFor === app.id && <ToolOptions id={app.id} name={app.name} close={() => setToolsFor(undefined)} />}
+
             {/* 卸载与主操作「启动」之间留分隔，避免误点相邻的危险按钮 */}
-            {!isUnknown && onUninstall && (
+            {!isUnknown && onPreviewUninstall && (
               <span className="install-action-divider" aria-hidden="true" />
             )}
 
@@ -389,6 +399,8 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
         ) : (
           <>
             {cancelDownloadBtn}
+            {onLocation && <button type="button" className="btn-fluent btn-secondary btn-compact"
+              disabled={effectiveIsBusy} onClick={onLocation}>{t('uninstall_review.options')}</button>}
             <button
               type="button"
               className="btn-fluent btn-compact btn-primary"

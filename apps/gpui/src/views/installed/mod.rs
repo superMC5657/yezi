@@ -257,6 +257,12 @@ impl InstalledView {
     }
 
     fn trigger_confirm(&mut self, kind: ConfirmActionKind, app_id: &str, cx: &mut Context<Self>) {
+        if kind == ConfirmActionKind::Uninstall {
+            self.cancel_confirm(cx);
+            self.app_store
+                .update(cx, |store, cx| store.uninstall_app(app_id, cx));
+            return;
+        }
         self.pending_confirm = Some((kind, app_id.to_string()));
         self.confirm_timer = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {

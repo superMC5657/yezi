@@ -1,4 +1,5 @@
 // 只引类型：services/custom 的运行时依赖 services/api，提前求值会抢在 mock 安装前判定 isTauri。
+import type { UninstallHistory } from '../services/api/installer';
 import type { DraftEntryWire } from '../services/custom';
 import type {
   AppSummary,
@@ -107,6 +108,9 @@ interface DemoStoreState {
   recentIds: string[];
   recentViewTimes: Record<string, number>;
   installed: InstalledApp[];
+  reviews: Map<string, { app: InstalledApp; action: string; resource: string }>;
+  history: UninstallHistory[];
+  backups: Map<string, InstalledApp>;
   settings: Record<string, string>;
   updateRules: UpdateRule[];
   watchNotifications: SeedWatchNotifications;
@@ -129,6 +133,9 @@ function emptyState(): DemoStoreState {
     recentIds: [],
     recentViewTimes: {},
     installed: [],
+    reviews: new Map(),
+    history: [],
+    backups: new Map(),
     settings: {},
     updateRules: [],
     watchNotifications: { pending: [], dismissed: [] },
