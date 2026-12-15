@@ -61,12 +61,10 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let res = yezi_core::installer::with_download_attempt(
-                    Some(attempt_id),
-                    core.installer()
-                        .download_asset(&id_owned, asset_name.as_deref()),
-                )
-                .await;
+                let res = core
+                    .installer()
+                    .download_asset_attempt(&id_owned, asset_name.as_deref(), Some(attempt_id))
+                    .await;
                 (id_owned, res)
             },
             |this, (raw_id, res), cx| {
@@ -214,11 +212,11 @@ impl AppStore {
             return;
         };
         let attempt_id = self.downloads.get(app_id).and_then(|task| task.attempt_id);
-        match yezi_core::services::cancel_download_attempt(
-            &global.core.state,
-            app_id.to_owned(),
-            attempt_id,
-        ) {
+        match global
+            .core
+            .installer()
+            .cancel_download_attempt(app_id, attempt_id)
+        {
             Ok(accepted) => self.downloads.set_cancelling(app_id, accepted),
             Err(err) => self.push_toast_internal(err.to_string(), NoticeTone::Error, cx),
         }

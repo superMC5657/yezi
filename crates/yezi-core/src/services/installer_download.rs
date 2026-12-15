@@ -23,6 +23,17 @@ pub async fn download_asset(
         .await
 }
 
+/// 将进度、取消与本次调用绑定；旧入口仍可不携带任务编号。
+pub async fn download_asset_attempt(
+    state: &AppState,
+    app_id: String,
+    asset_name: Option<String>,
+    attempt_id: Option<u64>,
+) -> AppResult<DownloadAssetResult> {
+    crate::installer::with_download_attempt(attempt_id, download_asset(state, app_id, asset_name))
+        .await
+}
+
 /// 协同取消指定应用的在途下载；若任务已进入安装阶段或已结束，返回 `false`。
 pub fn cancel_download(state: &AppState, app_id: String) -> AppResult<bool> {
     cancel_download_attempt(state, app_id, None)

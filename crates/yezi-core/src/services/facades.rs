@@ -360,6 +360,42 @@ impl InstallerFacade {
         .await
     }
 
+    pub async fn install_app_attempt(
+        &self,
+        req: crate::installer::InstallRequest,
+        approval: Option<String>,
+        attempt_id: Option<u64>,
+    ) -> Result<InstalledApp, crate::installer::InstallFailure> {
+        super::installer_install::install_app_attempt(&self.state, req, approval, attempt_id).await
+    }
+
+    pub async fn download_asset_attempt(
+        &self,
+        app_id: &str,
+        asset_name: Option<&str>,
+        attempt_id: Option<u64>,
+    ) -> AppResult<DownloadAssetResult> {
+        super::installer_download::download_asset_attempt(
+            &self.state,
+            app_id.to_string(),
+            asset_name.map(str::to_string),
+            attempt_id,
+        )
+        .await
+    }
+
+    pub fn cancel_download_attempt(
+        &self,
+        app_id: &str,
+        attempt_id: Option<u64>,
+    ) -> AppResult<bool> {
+        super::installer_download::cancel_download_attempt(
+            &self.state,
+            app_id.to_string(),
+            attempt_id,
+        )
+    }
+
     pub fn cancel_download(&self, app_id: &str) -> AppResult<bool> {
         super::installer_download::cancel_download(&self.state, app_id.to_string())
     }
