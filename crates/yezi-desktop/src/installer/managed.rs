@@ -232,6 +232,20 @@ struct InstalledRefresh {
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）：
 /// 短锁读库 → 阻塞线程池做注册表枚举与文件系统探测 → 有变更时再取短锁回写。
 pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<InstalledApp>> {
+    // A transient lease conflict or a concurrent commit can invalidate a
+    // projection. Retry with a new snapshot, never while holding a DB/OS lock.
+    // Inconclusive file evidence alone is not a reason to rescan.
+    for delay in [2, 8, 20] {
+        let (visible, retry) = inventory_attempt(state).await?;
+        if !retry {
+            return Ok(visible);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    Ok(inventory_attempt(state).await?.0)
+}
+
+async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<InstalledApp>, bool)> {
     let (revision, apps, expected, hidden) = {
         let db = state.db()?;
         db.in_write_scope(|| {
@@ -249,7 +263,7 @@ pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<Ins
         })?
     };
     let locks = state.install_locks().coordinator.clone();
-    let (refresh, _guards) = super::run_blocking(move || {
+    let (refresh, _guards, skipped) = super::run_blocking(move || {
         let mut snapshots = BTreeMap::new();
         let mut skipped = HashSet::new();
         for app in apps {
@@ -293,18 +307,19 @@ pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<Ins
             .corrected_versions
             .retain(|(id, _)| !skipped.contains(id));
         refresh.ghost_app_ids.retain(|id| !skipped.contains(id));
+        let retry = !skipped.is_empty();
         refresh.uncertain.extend(skipped);
-        (refresh, guards)
+        (refresh, guards, retry)
     })
     .await?;
-    let mut visible = {
+    let (mut visible, published) = {
         let db = state.db()?;
-        commit_inventory(&db, revision, &expected, &refresh)?;
-        db.get_installed_apps()?
+        let published = commit_inventory(&db, revision, &expected, &refresh)?;
+        (db.get_installed_apps()?, published)
     };
     drop(_guards);
     fill_installed_icons(state, &mut visible);
-    Ok(visible)
+    Ok((visible, skipped || !published))
 }
 
 fn inventory_lease(
