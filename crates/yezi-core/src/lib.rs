@@ -183,6 +183,10 @@ impl yezi_catalog::CatalogHost for AppState {
 }
 
 impl yezi_desktop::installer::InstallerHost for AppState {
+    #[cfg(not(test))]
+    fn uninstaller_source(&self) -> yezi_desktop::installer::UninstallerSource {
+        yezi_desktop::installer::resolve_uninstaller_command
+    }
     fn history_db(&self) -> Option<Arc<Mutex<Database>>> {
         Some(self.db.clone())
     }

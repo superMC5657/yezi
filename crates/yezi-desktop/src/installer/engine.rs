@@ -606,10 +606,8 @@ impl InstallEngine {
                 exec_res.install_path.clone(),
                 existing.and_then(|e| e.uninstall_command.clone()),
             );
-            super::run_blocking(move || {
-                paths::resolve_uninstaller_command(&name, &id, &path, prev_cmd.as_deref())
-            })
-            .await?
+            let resolve = state.uninstaller_source();
+            super::run_blocking(move || resolve(&name, &id, &path, prev_cmd.as_deref())).await?
         };
 
         let installed_app = InstalledApp {

@@ -1,6 +1,6 @@
 # Issue 01 · 固定审查复现样例和隔离测试边界
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [规格](../spec.md) · [执行计划与追踪表](../execution-plan.md)
@@ -26,3 +26,6 @@ Blocked by: none
 - [ ] 工单 01 可在公共夹具与初始复现完成后结束。反例与对应修复一起落地，不提交永久忽略、期望错误行为成功或削弱既有断言的测试。
 
 ## Comments
+
+- 复用 TestInstallerHost、临时 SQLite / 安装目录、本地 Release 和合成 PE。官方入口改为由运行宿主明确提供；测试桩默认没有系统发现源，Windows 测试只能使用临时 helper。后续专项反例随修复提交。
+- Dot Linux：`cargo test --locked -p yezi-desktop external_inplace_never_deletes_external_files_even_with_portable_method` 1/1，兄弟文件保留。P2-13 的 `damaged_history_does_not_hide_other_backups` 在原实现复现 EOF 导致整页失败，归入 02。未执行 Windows 原生用例。

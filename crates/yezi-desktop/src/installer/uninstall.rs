@@ -1,7 +1,5 @@
 use super::leftovers::Outcome;
-use super::paths::{
-    is_owned_portable_dir, resolve_owned_portable_dirs, resolve_uninstaller_command,
-};
+use super::paths::{is_owned_portable_dir, resolve_owned_portable_dirs};
 use super::plan;
 #[cfg(target_os = "windows")]
 use super::platform::windows::shell_execute_open_wait;
@@ -461,7 +459,11 @@ fn cleanup_desktop_shortcuts(app_name: &str, app_id: &str, path: &str) {
     });
 }
 
-async fn run_official_uninstaller(app: &InstalledApp) -> Result<bool, String> {
+async fn run_official_uninstaller(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+) -> Result<bool, String> {
+    let resolve_uninstaller_command = state.uninstaller_source();
     let resolved_uninst = {
         let (name, id, path, cmd) = (
             app.app_name.clone(),
@@ -630,11 +632,11 @@ pub async fn uninstall_app_by_scope(
                 if let Some(result) = super::deb::review(state, &app, request).await? {
                     return Ok((result, app.install_method));
                 }
-            } else if !run_official_uninstaller(&app).await? {
+            } else if !run_official_uninstaller(state, &app).await? {
                 return Ok((Outcome::Cancelled, app.install_method));
             }
             #[cfg(not(target_os = "linux"))]
-            if !run_official_uninstaller(&app).await? {
+            if !run_official_uninstaller(state, &app).await? {
                 return Ok((Outcome::Cancelled, app.install_method));
             }
         }
@@ -692,8 +694,9 @@ mod tests {
             .success());
         let exe = dir.join("YeZiFixture.exe");
         fs::write(&exe, b"disposable test program").unwrap();
-        let state =
+        let mut state =
             crate::installer::TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        state.uninstaller_source = |_, _, _, cmd| cmd.map(str::to_owned);
         for code in [1602, 1603, 0] {
             let mut app: InstalledApp = serde_json::from_value(serde_json::json!({
                 "app_id":"test/fixture","app_name":"YeZiFixture","install_path":exe,

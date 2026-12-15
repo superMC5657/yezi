@@ -32,10 +32,16 @@ pub use paths::{
     expand_env_path, resolve_uninstaller_command, sanitize_dir_name, sanitize_shortcut_name,
 };
 pub use uninstall::parse_uninstaller_command;
+pub type UninstallerSource = fn(&str, &str, &str, Option<&str>) -> Option<String>;
 pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    /// Only the desktop runtime opts into native discovery. Fixtures never fall
+    /// back to a matching product on the host.
+    fn uninstaller_source(&self) -> UninstallerSource {
+        |_, _, _, _| None
+    }
     fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
         None
     }
@@ -63,6 +69,7 @@ pub trait InstallerHost: Sync {
 
 #[cfg(test)]
 pub(crate) struct TestInstallerHost {
+    pub uninstaller_source: UninstallerSource,
     pub data_dir: Option<std::path::PathBuf>,
     pub db: std::sync::Arc<std::sync::Mutex<yezi_db::Database>>,
     pub mirror: std::sync::Mutex<yezi_net::mirror::MirrorManager>,
@@ -75,6 +82,7 @@ pub(crate) struct TestInstallerHost {
 impl TestInstallerHost {
     pub(crate) fn new(db: yezi_db::Database) -> Self {
         Self {
+            uninstaller_source: |_, _, _, _| None,
             data_dir: None,
             db: std::sync::Arc::new(std::sync::Mutex::new(db)),
             mirror: std::sync::Mutex::new(yezi_net::mirror::MirrorManager::new()),
@@ -87,6 +95,9 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    fn uninstaller_source(&self) -> UninstallerSource {
+        self.uninstaller_source
+    }
     fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
         Some(self.db.clone())
     }
