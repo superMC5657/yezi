@@ -1,6 +1,7 @@
 //! A single-file install owns a specific object, not its containing directory.
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -199,6 +200,21 @@ use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
 use yezi_db::Database;
 use yezi_model::models::InstalledApp;
 
+// VC++ v14 release DLLs can be installed centrally or shipped beside an EXE.
+const VC_REDIST: &[&str] = &[
+    "concrt140.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "msvcp140_atomic_wait.dll",
+    "msvcp140_codecvt_ids.dll",
+    "vccorlib140.dll",
+    "vcomp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "vcruntime140_threads.dll",
+];
+
 fn system_library(os: DetectedOs, name: &str) -> bool {
     match os {
         DetectedOs::Windows => {
@@ -275,8 +291,35 @@ fn system_library(os: DetectedOs, name: &str) -> bool {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct BinaryInspection {
+    sha256: String,
+    vc_imports: BTreeSet<&'static str>,
+}
+
+impl BinaryInspection {
+    pub(super) fn reject_local_runtime(&self, target: &Path) -> Result<(), String> {
+        if self.vc_imports.is_empty() {
+            return Ok(());
+        }
+        // Only the imported names matter in a shared bin. Do not follow sidecar links.
+        let dir = target.parent().ok_or("目标缺少目录")?;
+        for entry in fs::read_dir(dir).map_err(reason)? {
+            let name = entry.map_err(reason)?.file_name();
+            if let Some(dll) = self
+                .vc_imports
+                .iter()
+                .find(|dll| name.eq_ignore_ascii_case(dll))
+            {
+                return Err(format!("程序目录包含配套运行库 {dll}，请按完整目录管理"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Check the executable itself; extensions and a CLI subsystem alone aren't evidence.
-pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<String, String> {
+pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<BinaryInspection, String> {
     inspect_binary(path, host, false)
 }
 
@@ -286,7 +329,11 @@ pub(super) fn validate_bundled_binary(path: &Path, host: TargetHost) -> Result<(
     inspect_binary(path, host, true).map(|_| ())
 }
 
-fn inspect_binary(path: &Path, host: TargetHost, bundled: bool) -> Result<String, String> {
+fn inspect_binary(
+    path: &Path,
+    host: TargetHost,
+    bundled: bool,
+) -> Result<BinaryInspection, String> {
     use object::{
         Architecture as A, BinaryFormat as F, Object, ObjectKind, ObjectSection, ObjectSegment,
         SectionKind,
@@ -398,13 +445,24 @@ fn inspect_binary(path: &Path, host: TargetHost, bundled: bool) -> Result<String
     {
         return Err("无法确认有效可执行入口".into());
     }
+    let mut vc_imports = BTreeSet::new();
     for import in obj.import_libraries().map_err(reason)? {
         let name = std::str::from_utf8(import.map_err(reason)?.name()).map_err(reason)?;
-        if !bundled && !system_library(host.os, name) {
-            return Err("检测到非系统运行依赖，请改用完整目录安装".into());
+        if bundled || system_library(host.os, name) {
+            continue;
         }
+        if host.os == DetectedOs::Windows {
+            if let Some(&dll) = VC_REDIST.iter().find(|dll| name.eq_ignore_ascii_case(dll)) {
+                vc_imports.insert(dll);
+                continue;
+            }
+        }
+        return Err("检测到非系统运行依赖，请改用完整目录安装".into());
     }
-    Ok(hex::encode(Sha256::digest(&bytes)))
+    Ok(BinaryInspection {
+        sha256: hex::encode(Sha256::digest(&bytes)),
+        vc_imports,
+    })
 }
 
 fn valid_portable_pe<Pe: object::read::pe::ImageNtHeaders>(
@@ -565,7 +623,7 @@ impl Deployment {
                 }
             }
         };
-        let sha = validate_binary(&image, self.host)?;
+        let mut inspection = validate_binary(&image, self.host)?;
         if !image.file_name().is_some_and(|n| n.is_ascii())
             && matches!(self.destination, Destination::Fresh { selected: None, .. })
         {
@@ -583,6 +641,12 @@ impl Deployment {
                     return Err("原程序身份已变化，请重新核对".into());
                 }
                 self.app.install_scope = Some(if instance.ownership == "external" {
+                    if self.host.os == DetectedOs::Windows {
+                        // A runtime beside the target may belong to either version.
+                        let original = validate_binary(target, self.host)?;
+                        inspection.vc_imports.extend(original.vc_imports);
+                        inspection.reject_local_runtime(target)?;
+                    }
                     super::InstallScope::ExternalInplace
                 } else {
                     super::InstallScope::YeziPortable
@@ -660,7 +724,7 @@ impl Deployment {
         }
         staged.sync_all().map_err(reason)?;
         drop(staged);
-        if digest(File::open(&new).map_err(reason)?)? != sha {
+        if digest(File::open(&new).map_err(reason)?)? != inspection.sha256 {
             return Err("暂存程序校验失败".into());
         }
         let expected = proof(&new)?;
@@ -721,6 +785,9 @@ impl Deployment {
         let change = || -> Result<(), String> {
             checked_dir(parent)?;
             if let Some(old) = original {
+                if owner == "external" {
+                    inspection.reject_local_runtime(&target)?;
+                }
                 move_new(&target, &backup, old).map_err(reason)?;
             }
             move_new(&new, &target, &expected).map_err(reason)?;
