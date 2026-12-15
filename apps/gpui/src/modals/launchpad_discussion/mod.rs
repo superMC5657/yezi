@@ -68,6 +68,8 @@ pub struct LaunchpadDiscussionModal {
     app_id: Option<String>,
     source: gpui::WeakEntity<LaunchpadView>,
     req_seq: u64,
+    waiting_for_vote: bool,
+    login_nudged: bool,
     loading: bool,
     refreshing: bool,
     loading_more: bool,
@@ -135,6 +137,8 @@ impl LaunchpadDiscussionModal {
             |this, _, event: &crate::stores::AppEvent, window, cx| {
                 if matches!(event, crate::stores::AppEvent::OAuthChanged) {
                     this.req_seq += 1;
+                    this.waiting_for_vote = false;
+                    this.login_nudged = false;
                     this.detail = None;
                     this.documents.clear();
                     this.reset_pending_actions();
@@ -156,10 +160,15 @@ impl LaunchpadDiscussionModal {
         let mut subs = vec![sub_input, sub_store, account];
         if let Some(view) = source.upgrade() {
             subs.push(cx.observe(&view, |this, source, cx| {
+                if this.waiting_for_vote && !this.card_vote_pending(cx) {
+                    this.waiting_for_vote = false;
+                    this.load_discussion(true, cx);
+                }
                 if let Some(entry) = this
                     .app_id
                     .as_deref()
                     .and_then(|id| source.read(cx).discussion_entry(id))
+                    .filter(|entry| this.same_discussion(entry))
                 {
                     if let Some(detail) = &mut this.detail {
                         if !this.upvoting_topic && !detail.is_stale && !detail.id.is_empty() {
@@ -179,6 +188,8 @@ impl LaunchpadDiscussionModal {
             app_id,
             source,
             req_seq: 0,
+            waiting_for_vote: false,
+            login_nudged: false,
             loading: false,
             refreshing: false,
             loading_more: false,
@@ -272,6 +283,30 @@ impl LaunchpadDiscussionModal {
                 .is_some_and(|d| !d.auth_required_for_write && !d.locked)
     }
 
+    fn same_discussion(&self, entry: &yezi_core::launchpad::LaunchpadEntry) -> bool {
+        self.discussion_number == entry.discussion_number
+            && self
+                .discussion_repo
+                .eq_ignore_ascii_case(&entry.discussion_repo)
+    }
+
+    fn sync_write_lifetime(&self, cx: &mut Context<Self>) {
+        let pending = self.upvoting_topic
+            || self.sending_comment
+            || !self.voting_comments.is_empty()
+            || !self.reacting_subjects.is_empty();
+        let held = pending.then(|| cx.entity());
+        let _ = self.source.update(cx, |source, cx| {
+            source.track_discussion_write(
+                &self.discussion_repo,
+                self.discussion_number,
+                self.app_id.as_deref(),
+                held,
+                cx,
+            );
+        });
+    }
+
     fn reset_pending_actions(&mut self) {
         self.loading_more = false;
         self.open_reaction_for = None;
@@ -289,6 +324,12 @@ impl LaunchpadDiscussionModal {
                 || !self.voting_comments.is_empty()
                 || !self.reacting_subjects.is_empty())
         {
+            return;
+        }
+        if self.card_vote_pending(cx) {
+            self.waiting_for_vote = true;
+            self.loading = true;
+            cx.notify();
             return;
         }
         let Some(global) = YeziGlobal::try_global(cx) else {
@@ -385,6 +426,12 @@ impl LaunchpadDiscussionModal {
                 let known = self.source.upgrade().and_then(|view| {
                     view.read(cx)
                         .discussion_entry(self.app_id.as_deref()?)
+                        .filter(|entry| {
+                            entry.discussion_number == self.discussion_number
+                                && entry
+                                    .discussion_repo
+                                    .eq_ignore_ascii_case(&self.discussion_repo)
+                        })
                         .map(|entry| entry.discussion_comments_count)
                 });
                 let Some(cur) = self.detail.as_mut() else {
@@ -428,6 +475,7 @@ impl LaunchpadDiscussionModal {
                     .app_id
                     .as_deref()
                     .and_then(|id| view.read(cx).discussion_entry(id))
+                    .filter(|entry| self.same_discussion(entry))
                 {
                     detail.upvote_count = detail.upvote_count.max(entry.discussion_upvotes);
                     detail.viewer_has_upvoted = entry.viewer_has_upvoted
@@ -515,7 +563,7 @@ impl LaunchpadDiscussionModal {
         self.source
             .upgrade()
             .zip(self.app_id.as_deref())
-            .is_some_and(|(source, id)| source.read(cx).upvote_busy(id))
+            .is_some_and(|(source, id)| source.read(cx).card_vote_pending(id))
     }
 
     pub fn toggle_topic_upvote(&mut self, cx: &mut Context<Self>) {
@@ -547,6 +595,7 @@ impl LaunchpadDiscussionModal {
         let prev_upvoted = detail.viewer_has_upvoted;
         let seq = self.req_seq;
         self.upvoting_topic = true;
+        self.sync_write_lifetime(cx);
         cx.notify();
 
         spawn_core(
@@ -586,6 +635,7 @@ impl LaunchpadDiscussionModal {
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
                 }
+                this.sync_write_lifetime(cx);
                 cx.notify();
             },
         )
@@ -619,6 +669,7 @@ impl LaunchpadDiscussionModal {
         let cid = comment_id.clone();
         let seq = self.req_seq;
         self.voting_comments.insert(comment_id.clone());
+        self.sync_write_lifetime(cx);
         cx.notify();
 
         spawn_core(
@@ -646,6 +697,7 @@ impl LaunchpadDiscussionModal {
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
                 }
+                this.sync_write_lifetime(cx);
                 cx.notify();
             },
         )
@@ -682,6 +734,7 @@ impl LaunchpadDiscussionModal {
         let seq = self.req_seq;
         self.open_reaction_for = None;
         self.reacting_subjects.insert(subject_id.clone());
+        self.sync_write_lifetime(cx);
         cx.notify();
 
         spawn_core(
@@ -706,6 +759,7 @@ impl LaunchpadDiscussionModal {
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
                 }
+                this.sync_write_lifetime(cx);
                 cx.notify();
             },
         )
@@ -736,6 +790,7 @@ impl LaunchpadDiscussionModal {
         let reply_target_clone = reply_to_id.clone();
         let seq = self.req_seq;
         self.sending_comment = true;
+        self.sync_write_lifetime(cx);
         cx.notify();
 
         let wh = window.window_handle();
@@ -775,6 +830,7 @@ impl LaunchpadDiscussionModal {
                     }
                     Err(err) => this.toast_error(err.to_string(), cx),
                 }
+                this.sync_write_lifetime(cx);
                 cx.notify();
             },
         )
@@ -795,10 +851,8 @@ impl LaunchpadDiscussionModal {
         {
             return;
         }
-        let locale = Locale::current(cx);
-        let msg = t(locale, "launchpad.login_required").to_string();
-        self.app_store
-            .update(cx, |s, cx| s.emit_toast(msg, NoticeTone::Info, cx));
+        self.login_nudged = true;
+        cx.notify();
     }
 
     pub fn open_account_settings(&mut self, cx: &mut Context<Self>) {

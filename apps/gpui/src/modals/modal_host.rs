@@ -336,8 +336,13 @@ fn build_modal_entry(
             let repo = discussion_repo.clone();
             let num = *discussion_number;
             let aid = app_id.clone();
-            let entity = cx.new(|cx| {
-                LaunchpadDiscussionModal::new(store, source.clone(), repo, num, aid, window, cx)
+            let pending = source
+                .upgrade()
+                .and_then(|view| view.read(cx).writing_discussion(&repo, num, aid.as_deref()));
+            let entity = pending.unwrap_or_else(|| {
+                cx.new(|cx| {
+                    LaunchpadDiscussionModal::new(store, source.clone(), repo, num, aid, window, cx)
+                })
             });
             ModalViewInstance::LaunchpadDiscussion(entity)
         }
