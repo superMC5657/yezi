@@ -396,6 +396,15 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     expect(screen.getByText('启动')).toBeTruthy();
     unmount3();
 
+    const busy = render(<InstallActions {...baseInstallProps} isInstalled isManaged effectiveIsBusy effectiveIsInstalling />);
+    for (const name of ['卸载', '终端与工具选项']) {
+      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    expect(baseInstallProps.onPreviewUninstall).toHaveBeenCalledTimes(1);
+    busy.unmount();
+
     // 4. en-US: installed & managed state
     await i18n.changeLanguage('en-US');
     const { unmount: unmount4 } = render(

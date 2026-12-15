@@ -1998,6 +1998,9 @@ mod tests {
                 let launch = vcx
                     .debug_bounds("detail-play-glyph")
                     .expect("installed launch icon");
+                let tools = vcx.debug_bounds("detail-tools-btn").expect("tool options");
+                assert!(body_bounds.contains(&tools.center()));
+                assert!(tools.right() <= launch.left());
                 let close = vcx.debug_bounds("detail-action-close").unwrap();
                 assert!((f32::from(launch.size.width) - 18. * scale.factor()).abs() <= 1.);
                 assert!(body_bounds.contains(&launch.center()));

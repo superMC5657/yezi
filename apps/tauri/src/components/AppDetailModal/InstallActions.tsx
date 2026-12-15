@@ -151,7 +151,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       className="btn-fluent btn-compact btn-danger btn-tinted"
       aria-haspopup="dialog"
       onClick={() => onPreviewUninstall(app.id)}
-      disabled={isUninstallingGlobal}
+      disabled={isUninstallingGlobal || effectiveIsBusy}
       title={t('detail.install.uninstall_title')}
     >
       {isUninstallingGlobal ? (
@@ -320,7 +320,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
 
             {!isUnknown && <button type="button"
               className="btn-fluent btn-compact btn-icon-only btn-ghost"
-              disabled={isUninstallingGlobal} aria-haspopup="dialog"
+              disabled={isUninstallingGlobal || effectiveIsBusy} aria-haspopup="dialog"
               title={t('uninstall_review.tools')} aria-label={t('uninstall_review.tools')}
               onClick={() => setToolsFor(app.id)}>
               <Terminal size={14} aria-hidden="true" />

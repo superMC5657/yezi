@@ -893,6 +893,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       isHidden={false}
                       isMenuOpen={isMenuOpen}
                       isUninstallingLoading={uninstallingAppIds?.has(appKey)}
+                      busy={effectiveInstallingIds?.has(appKey) || localUpdatingId === appKey}
                       confirmingKind={pendingConfirm?.id === app.app_id ? pendingConfirm.kind : null}
                       isProbingVersion={isProbing}
                       isEditingVersion={isEditingVersion}

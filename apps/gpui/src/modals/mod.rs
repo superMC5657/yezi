@@ -1,4 +1,4 @@
-//! YeZi 全局弹窗基础设施（`ModalHost` / `ModalShell`）与 9 + 1 模态弹窗实现。
+//! YeZi 全局弹窗基础设施（`ModalHost` / `ModalShell`）与业务弹窗实现。
 
 pub mod app_detail;
 pub mod app_import;
@@ -12,6 +12,7 @@ pub mod modal_host;
 pub mod modal_shell;
 pub mod rules_manager;
 pub mod share_badge;
+pub mod tool_options;
 
 pub use app_detail::AppDetailModal;
 pub use app_import::AppImportModal;

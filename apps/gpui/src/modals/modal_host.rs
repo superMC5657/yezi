@@ -12,6 +12,7 @@ use crate::modals::launchpad_submit::LaunchpadSubmitModal;
 use crate::modals::modal_shell::ModalLayer;
 use crate::modals::rules_manager::RulesManagerModal;
 use crate::modals::share_badge::ShareBadgeModal;
+use crate::modals::tool_options::ToolOptionsDialog;
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::YeziTheme;
 use gpui::prelude::FluentBuilder as _;
@@ -64,12 +65,13 @@ pub fn init_keybindings(cx: &mut App) {
     ]);
 }
 
-/// 弹窗种类标识（9 个业务弹窗 + 1 个阻塞型安全门禁弹窗）。
+/// 弹窗种类标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModalKind {
     AppDetail,
     DeveloperProfile,
     AppImport,
+    ToolOptions,
     RulesManager,
     LaunchpadDiscussion,
     LaunchpadSubmit,
@@ -84,6 +86,7 @@ impl ModalKind {
         match modal {
             OpenModal::AppDetail { .. } => Self::AppDetail,
             OpenModal::DeveloperProfile { .. } => Self::DeveloperProfile,
+            OpenModal::ToolOptions { .. } => Self::ToolOptions,
             OpenModal::AppImport => Self::AppImport,
             OpenModal::RulesManager => Self::RulesManager,
             OpenModal::LaunchpadDiscussion { .. } => Self::LaunchpadDiscussion,
@@ -98,7 +101,7 @@ impl ModalKind {
     pub const fn default_layer(self) -> ModalLayer {
         match self {
             Self::LaunchpadDiscussion => ModalLayer::Sub,
-            Self::InstallConfirm => ModalLayer::Confirm,
+            Self::InstallConfirm | Self::ToolOptions => ModalLayer::Confirm,
             Self::AppImport | Self::RulesManager => ModalLayer::Top,
             _ => ModalLayer::Base,
         }
@@ -113,6 +116,7 @@ impl ModalKind {
 pub enum ModalViewInstance {
     AppDetail(Entity<AppDetailModal>),
     AppImport(Entity<AppImportModal>),
+    ToolOptions(Entity<ToolOptionsDialog>),
     CollectionPreview(Entity<CollectionPreviewModal>),
     CollectionShare(Entity<CollectionShareModal>),
     DeveloperProfile(Entity<DeveloperProfileModal>),
@@ -128,6 +132,7 @@ impl ModalViewInstance {
         match self {
             Self::AppDetail(entity) => entity.read(cx).focus_handle(cx),
             Self::AppImport(entity) => entity.read(cx).focus_handle(cx),
+            Self::ToolOptions(entity) => entity.read(cx).focus_handle(cx),
             Self::CollectionPreview(entity) => entity.read(cx).focus_handle(cx),
             Self::CollectionShare(entity) => entity.read(cx).focus_handle(cx),
             Self::DeveloperProfile(entity) => entity.read(cx).focus_handle(cx),
@@ -148,6 +153,7 @@ impl ModalViewInstance {
         match self {
             Self::AppDetail(entity) => entity.clone().into_any_element(),
             Self::AppImport(entity) => entity.clone().into_any_element(),
+            Self::ToolOptions(entity) => entity.clone().into_any_element(),
             Self::CollectionPreview(entity) => entity.clone().into_any_element(),
             Self::CollectionShare(entity) => entity.clone().into_any_element(),
             Self::DeveloperProfile(entity) => entity.clone().into_any_element(),
@@ -329,6 +335,9 @@ fn build_modal_entry(
             let entity = cx.new(|cx| AppDetailModal::new(store, id, force, cx));
             ModalViewInstance::AppDetail(entity)
         }
+        OpenModal::ToolOptions { app_id, name } => ModalViewInstance::ToolOptions(cx.new(|cx| {
+            ToolOptionsDialog::new(app_store.clone(), app_id.clone(), name.clone(), window, cx)
+        })),
         OpenModal::AppImport => {
             let store = app_store.clone();
             let entity = cx.new(|cx| AppImportModal::new(store, cx));
@@ -493,6 +502,7 @@ impl ModalHost {
             return false;
         };
         match &top.view {
+            ModalViewInstance::ToolOptions(e) => e.read(cx).busy,
             ModalViewInstance::AppImport(e) => e.read(cx).is_importing(),
             ModalViewInstance::CollectionPreview(e) => e.read(cx).is_batch_installing(),
             _ => false,

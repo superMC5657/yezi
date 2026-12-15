@@ -506,7 +506,15 @@ fn render_row_actions(
         );
     }
 
-    let menu_items = build_row_menu_items(props, callbacks, &app_store, state, locale);
+    let menu_items = build_row_menu_items(
+        props.app,
+        props.update,
+        props.is_updating_row,
+        callbacks,
+        &app_store,
+        state,
+        locale,
+    );
     let mut row = h_flex()
         .flex_shrink_0()
         .items_center()
@@ -592,7 +600,9 @@ fn render_pending_confirm_actions(
 }
 
 fn build_row_menu_items(
-    props: &InstalledRowProps<'_>,
+    app: &InstalledApp,
+    update: Option<&UpdateItem>,
+    busy: bool,
     callbacks: &InstalledRowCallbacks,
     app_store: &Entity<AppStore>,
     state: RowActionFlags,
@@ -603,9 +613,8 @@ fn build_row_menu_items(
         is_hidden,
         can_edit_version,
     } = state;
-    let app = props.app;
     let mut menu_items: Vec<FlyoutMenuItem> = Vec::new();
-    if props.update.is_some() {
+    if update.is_some() {
         let id = app.app_id.clone();
         let store = app_store.clone();
         menu_items.push(
@@ -615,6 +624,26 @@ fn build_row_menu_items(
                 });
             })
             .icon(YeziIcon::Play),
+        );
+    }
+    {
+        let app_id = app.app_id.clone();
+        let name = app.app_name.clone();
+        let store = app_store.clone();
+        menu_items.push(
+            FlyoutMenuItem::action(t(locale, "uninstall_review.tools"), move |_, _, cx| {
+                store.update(cx, |s, cx| {
+                    s.open_modal(
+                        OpenModal::ToolOptions {
+                            app_id: app_id.clone(),
+                            name: name.clone(),
+                        },
+                        cx,
+                    )
+                });
+            })
+            .disabled(busy)
+            .icon(YeziIcon::Terminal),
         );
     }
     {
@@ -634,16 +663,6 @@ fn build_row_menu_items(
             })
             .icon(YeziIcon::ExternalLink),
         );
-    }
-    for (key, choose) in [
-        ("uninstall_review.terminal", false),
-        ("uninstall_review.terminal_dir", true),
-    ] {
-        let id = app.app_id.clone();
-        let store = app_store.clone();
-        menu_items.push(FlyoutMenuItem::action(t(locale, key), move |_, _, cx| {
-            store.update(cx, |s, cx| s.launch_terminal(id.clone(), choose, cx))
-        }));
     }
     if !app.install_path.trim().is_empty() {
         let id = app.app_id.clone();
@@ -692,7 +711,7 @@ fn build_row_menu_items(
 
     menu_items.push(FlyoutMenuItem::separator());
 
-    if let Some(upd) = props.update {
+    if let Some(upd) = update {
         let id = app.app_id.clone();
         let ver = upd.latest_version.clone();
         let store = app_store.clone();
@@ -758,24 +777,6 @@ fn build_row_menu_items(
         menu_items.push(item);
     }
 
-    use yezi_core::services::LifecycleAction;
-    menu_items.push(FlyoutMenuItem::separator());
-    for (key, action) in [
-        ("uninstall_review.bind", LifecycleAction::BindFile),
-        ("uninstall_review.allow", LifecycleAction::AllowRemoval),
-        ("uninstall_review.revoke", LifecycleAction::RevokeRemoval),
-        ("uninstall_review.path_add", LifecycleAction::PathAdd),
-        ("uninstall_review.path_remove", LifecycleAction::PathRemove),
-    ] {
-        let id = app.app_id.clone();
-        let store = app_store.clone();
-        let title = t(locale, key);
-        menu_items.push(FlyoutMenuItem::action(title, move |_, _, cx| {
-            store.update(cx, |s, cx| {
-                s.preview_lifecycle(id.clone(), action, title.to_string(), cx)
-            })
-        }));
-    }
     menu_items.push(FlyoutMenuItem::separator());
     {
         let id = app.app_id.clone();
@@ -784,6 +785,7 @@ fn build_row_menu_items(
             FlyoutMenuItem::action(t(locale, "installed.uninstall"), move |_, _, cx| {
                 on_confirm(ConfirmActionKind::Uninstall, &id, cx);
             })
+            .disabled(busy)
             .icon(YeziIcon::Trash2)
             .danger(),
         );
@@ -795,6 +797,7 @@ fn build_row_menu_items(
             FlyoutMenuItem::action(t(locale, "installed.unmanage"), move |_, _, cx| {
                 on_confirm(ConfirmActionKind::Unmanage, &id, cx);
             })
+            .disabled(busy)
             .icon(YeziIcon::MinusCircle)
             .danger(),
         );
@@ -918,4 +921,85 @@ fn render_more_menu_button(
     .min_width(px(210.0))
     .items(menu_items)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn more_menu_has_one_tool_entry_and_only_moves_launch_for_updates(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        let app = super::super::tests::sample_installed("org/tool", "Tool");
+        let update = UpdateItem {
+            app_id: app.app_id.clone(),
+            app_name: app.app_name.clone(),
+            current_version: app.version.clone(),
+            latest_version: "2".into(),
+            changelog: String::new(),
+            icon: None,
+            icon_bg: None,
+        };
+        let callbacks = InstalledRowCallbacks {
+            on_start_edit_version: Rc::new(|_, _, _, _| {}),
+            on_copy_path: Rc::new(|_, _, _| {}),
+            on_toggle_changelog: Rc::new(|_, _| {}),
+            on_trigger_confirm: Rc::new(|_, _, _| {}),
+            on_cancel_confirm: Rc::new(|_| {}),
+        };
+        for available in [None, Some(&update)] {
+            let items = build_row_menu_items(
+                &app,
+                available,
+                true,
+                &callbacks,
+                &store,
+                RowActionFlags {
+                    is_frozen: false,
+                    is_hidden: false,
+                    can_edit_version: false,
+                },
+                Locale::ZhCn,
+            );
+            for key in [
+                "uninstall_review.tools",
+                "installed.uninstall",
+                "installed.unmanage",
+            ] {
+                let expected = t(Locale::ZhCn, key);
+                assert!(items.iter().any(|item| matches!(item, FlyoutMenuItem::Action { label, disabled: true, .. } if label.as_ref() == expected)));
+            }
+            let labels: Vec<&str> = items
+                .iter()
+                .map(|item| match item {
+                    FlyoutMenuItem::Action { label, .. } => label.as_ref(),
+                    FlyoutMenuItem::Separator => "|",
+                    FlyoutMenuItem::Label(_) => panic!("unexpected heading"),
+                })
+                .collect();
+            let mut expected = vec![
+                "终端与工具选项",
+                "查看应用详情",
+                "复制安装路径",
+                "|",
+                "锁定版本",
+                "隐藏应用",
+                "|",
+                "卸载",
+                "取消管理",
+            ];
+            if available.is_some() {
+                expected.insert(4, "跳过此版本");
+                expected.insert(0, "启动");
+            }
+            assert_eq!(labels, expected);
+        }
+    }
 }

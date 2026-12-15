@@ -128,6 +128,10 @@ pub enum OpenModal {
         login: String,
     },
     AppImport,
+    ToolOptions {
+        app_id: String,
+        name: String,
+    },
     RulesManager,
     LaunchpadDiscussion {
         source: gpui::WeakEntity<crate::views::launchpad::LaunchpadView>,
