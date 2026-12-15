@@ -219,7 +219,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
     mutationVerRef.current.clear();
     const unsubscribe = subscribeRepositoryStar(authKey, ({ id, authKey: viewer, snapshot, pending, unavailable }) => {
       if (viewer !== authKey) return;
-      setStarring((ids) => withId(ids, id.toLowerCase(), pending || unavailable));
+      setStarring((ids) => withId(ids, id.toLowerCase(), loggedInRef.current && (pending || unavailable)));
       if (pending || !snapshot) return;
       writeEntry(id, (e) => ({
         ...e,

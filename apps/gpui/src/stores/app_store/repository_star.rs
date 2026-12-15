@@ -150,4 +150,77 @@ mod tests {
         assert!(stars.statuses[key].unavailable);
         assert_eq!(stars.statuses[key].starred, None);
     }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn detail_header_tracks_the_same_pending_receipt_after_escape_and_reopen(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::modals::ModalHost;
+        use gpui::{px, size, VisualTestContext};
+        use gpui_component::Root;
+        use yezi_core::oauth::OAuthUser;
+        let (store, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+                    cx.new(|cx| Root::new(host, window, cx))
+                })
+                .unwrap();
+            (store, handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1200.), px(850.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let key = canonical_lookup_id("acme/demo");
+        let open = |vcx: &mut VisualTestContext| {
+            store.update(vcx, |s, cx| {
+                s.open_modal(
+                    OpenModal::AppDetail {
+                        app_id: "Acme/Demo".into(),
+                        force_refresh: false,
+                    },
+                    cx,
+                );
+            });
+            draw(vcx);
+        };
+        let ticket = store.update(&mut vcx, |s, cx| {
+            s.library.oauth_user = Some(OAuthUser {
+                login: "tester".into(),
+                avatar_url: String::new(),
+                has_list_scope: false,
+                has_org_scope: true,
+                is_expired: false,
+            });
+            cx.notify();
+            s.repository_stars.begin(&key).unwrap()
+        });
+        open(&mut vcx);
+        assert!(vcx.debug_bounds("detail-star-true-false-0").is_some());
+        vcx.simulate_keystrokes("escape");
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("detail-star-true-false-0").is_none());
+        open(&mut vcx);
+        assert!(vcx.debug_bounds("detail-star-true-false-0").is_some());
+        store.update(&mut vcx, |s, cx| {
+            let receipt = RepositoryStar {
+                starred: true,
+                stars: Some(41),
+                in_list: false,
+                warning: None,
+            };
+            assert!(s.repository_stars.finish(&key, ticket, Some(&receipt)));
+            cx.notify();
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("detail-star-false-true-41").is_some());
+    }
 }

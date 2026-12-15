@@ -215,15 +215,16 @@ describe('star characterization (real AppDetailModal path)', () => {
 it('refreshes viewer and total while mounted, retains the last confirmed state on failure', async () => {
   const app = { ...fixtureApp(), id: 'testowner/manual', repo: 'manual' };
   const renderDetail = (isRefreshing: boolean) => <AppDetailModal app={{ ...app, isRefreshing }}
-    isInstalled={false} platformLoading={false} oauthUser={fixtureUser()}
+    isInstalled={false} platformLoading={false} oauthUser={fixtureUser()} onRefresh={hooks.onRefresh}
     onClose={() => {}} onInstall={async () => {}} onLaunch={() => {}} />;
   hooks.total = 41;
   hooks.fetchStarredStatus.mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockRejectedValueOnce('offline');
   const { rerender } = render(renderDetail(false));
   await screen.findByText('41');
   hooks.total = 63;
-  rerender(renderDetail(true));
+  fireEvent.click(screen.getByRole('button', { name: '强制从远端刷新应用信息与最新发布' }));
   await screen.findByText('63');
+  expect(hooks.onRefresh).toHaveBeenCalledWith(app.id);
   rerender(renderDetail(false));
   rerender(renderDetail(true));
   await waitFor(() => expect(hooks.fetchStarredStatus).toHaveBeenCalledTimes(3));
