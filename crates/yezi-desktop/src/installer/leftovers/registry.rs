@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, Write},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::fs::OpenOptionsExt,
     path::Path,
     ptr::null_mut,
 };
@@ -252,7 +252,7 @@ fn read_limited(mut f: &File, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 impl Bundle {
-    fn open(base: &Path, r: &History, create: bool, delete: bool) -> io::Result<Self> {
+    fn open(base: &Path, r: &History, create: bool) -> io::Result<Self> {
         if r.id.len() != 32 || !r.id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid());
         }
@@ -277,7 +277,7 @@ impl Bundle {
                     .custom_flags(files::FLAGS)
                     .open(&path)?
             } else {
-                files::open(&path, false, if delete { files::REMOVE } else { 0 }, 0)?
+                files::open(&path, false, 0, 0)?
             };
             files::verify(&f, &path, false)?;
             files::private(&f)?;
@@ -333,28 +333,6 @@ impl Bundle {
         m.tree.product(path)?;
         Ok(m)
     }
-    fn dispose(&self) -> io::Result<()> {
-        use windows_sys::Win32::Storage::FileSystem::{
-            FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
-        };
-        for f in [&self.reg, &self.manifest] {
-            let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-            // SAFETY: only the two exclusively opened, checked files may be
-            // disposed, never a pathname or the enclosing directory.
-            if unsafe {
-                SetFileInformationByHandle(
-                    f.as_raw_handle(),
-                    FileDispositionInfo,
-                    std::ptr::addr_of!(info).cast(),
-                    std::mem::size_of_val(&info) as u32,
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
-    }
 }
 
 pub(super) fn clean(
@@ -394,7 +372,7 @@ pub(super) fn clean(
     if json.len() > JSON_LIMIT || bytes.len() > EXPORT_LIMIT {
         return Err(invalid());
     }
-    let mut bundle = Bundle::open(base, r, true, false)?;
+    let mut bundle = Bundle::open(base, r, true)?;
     bundle.reg.write_all(&bytes)?;
     bundle.reg.sync_all()?;
     bundle.manifest.write_all(&json)?;
@@ -413,27 +391,60 @@ pub(super) fn clean(
     tx.commit()
 }
 
+fn verify_material(base: &Path, r: &History, row: &History) -> io::Result<(Bundle, Manifest)> {
+    let exe = Path::new(row.target.trim_matches('"'));
+    let bundle = Bundle::open(base, r, false)?;
+    let manifest = bundle.validate(r, &row.id, exe)?;
+    let scan = super::scan_info(row).map_err(io::Error::other)?;
+    if !scan.recovery_matches(&r.target, &hex::encode(hash(&manifest.tree)?)) {
+        return Err(invalid());
+    }
+    Ok((bundle, manifest))
+}
+
 fn checked(
     base: &Path,
     r: &History,
     row: &History,
     delete: bool,
 ) -> io::Result<(Bundle, Manifest)> {
-    let exe = Path::new(row.target.trim_matches('"'));
-    let bundle = Bundle::open(base, r, false, delete)?;
-    let m = bundle.validate(r, &row.id, exe)?;
-    if !delete {
-        let key = r.target.strip_prefix("HKCU\\").ok_or_else(invalid)?;
-        let scan = super::scan_info(row).map_err(io::Error::other)?;
-        if !scan
-            .evidence
-            .contains(&(r.target.clone(), hex::encode(hash(&m.tree)?)))
-        {
-            return Err(invalid());
-        }
-        require_absent(key)?;
+    if delete && r.status != "restored" {
+        return Err(io::Error::other("原始注册表未核实恢复，必须保留备份"));
     }
+    let (bundle, m) = verify_material(base, r, row)?;
+    let key = r.target.strip_prefix("HKCU\\").ok_or_else(invalid)?;
+    if delete {
+        if snapshot(key, &Transaction::new()?)? != m.tree {
+            return Err(io::Error::other("恢复后的注册表树已变化，必须保留备份"));
+        }
+        // The two files jointly constitute a backup. Ordinary handle-based
+        // disposition, sequential renames or a shell operation can discard
+        // only one member. No verified atomic pair-delete is available.
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "无法原子删除成对备份文件，已保留完整备份",
+        ));
+    }
+    require_absent(key)?;
     Ok((bundle, m))
+}
+
+/// Resolve journal status from the verified complete tree, never by
+/// replaying a write. Unknown or conflicting states stay pending.
+pub(super) fn reconciled_status(
+    base: &Path,
+    r: &History,
+    row: &History,
+) -> io::Result<Option<&'static str>> {
+    let (_bundle, manifest) = verify_material(base, r, row)?;
+    let key = r.target.strip_prefix("HKCU\\").ok_or_else(invalid)?;
+    match r.status.as_str() {
+        "exported" => Ok(require_absent(key).is_ok().then_some("removed")),
+        "restoring" => Ok(snapshot(key, &Transaction::new()?)
+            .is_ok_and(|tree| tree == manifest.tree)
+            .then_some("restored")),
+        _ => Ok(None),
+    }
 }
 
 pub(super) fn check(base: &Path, r: &History, row: &History, delete: bool) -> io::Result<()> {
@@ -441,10 +452,7 @@ pub(super) fn check(base: &Path, r: &History, row: &History, delete: bool) -> io
 }
 
 pub(super) fn apply(base: &Path, r: &History, row: &History, delete: bool) -> io::Result<()> {
-    let (bundle, manifest) = checked(base, r, row, delete)?;
-    if delete {
-        return bundle.dispose();
-    }
+    let (_bundle, manifest) = checked(base, r, row, delete)?;
     let key = r.target.strip_prefix("HKCU\\").ok_or_else(invalid)?;
     let tx = Transaction::new()?;
     let exe = Path::new(row.target.trim_matches('"'));

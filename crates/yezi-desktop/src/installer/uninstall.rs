@@ -1,5 +1,5 @@
 use super::leftovers::Outcome;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 use super::paths::is_owned_portable_dir;
 use super::paths::resolve_owned_portable_dirs;
 use super::plan;
@@ -262,6 +262,25 @@ fn identify_official(
 }
 
 #[cfg(windows)]
+fn official_binding_digest(plan: &Official) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(plan).map_err(|e| e.to_string())?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+/// Record a native registration and both file identities when installation
+/// succeeds. Neither cached commands nor the first uninstall preview mint
+/// ownership for a legacy application.
+#[cfg(windows)]
+pub(super) fn official_proof(state: &dyn InstallerHost, app: &InstalledApp) -> Option<String> {
+    if !state.windows_discovery() {
+        return None;
+    }
+    let plan = identify_official(state.uninstaller_source(), true, app).ok()?;
+    official_binding_digest(&plan).ok()
+}
+
+#[cfg(windows)]
 fn verified_link(
     path: std::path::PathBuf,
     target: &str,
@@ -299,7 +318,32 @@ async fn windows_binding(
         let resolve = state.uninstaller_source();
         let row = app.clone();
         let native = state.windows_discovery();
-        let plan = super::run_blocking(move || identify_official(resolve, native, &row)).await??;
+        let proof = if native {
+            Some(
+                instance
+                    .file_proof
+                    .clone()
+                    .filter(|_| instance.layout == "official")
+                    .ok_or("缺少来自原始安装的卸载身份，请手动卸载或选择「从列表移除」")?,
+            )
+        } else {
+            None
+        };
+        let plan = super::run_blocking(move || -> Result<Official, String> {
+            let plan = identify_official(resolve, native, &row)?;
+            if let Some(expected) = proof {
+                if official_binding_digest(&plan)? != expected {
+                    return Err(
+                        "原始安装或官方卸载程序已变化，请手动卸载或选择「从列表移除」".into(),
+                    );
+                }
+            }
+            Ok(plan)
+        })
+        .await??;
+        if let Some(registration) = &plan.registration {
+            guard.lock_registry(&registration.resource())?;
+        }
         if let Some(product) = super::platform::windows::msi_product(&plan.arguments) {
             guard.lock_package(product)?;
         }
@@ -439,41 +483,6 @@ async fn run_official_uninstaller(
     }
 }
 
-#[cfg(target_os = "macos")]
-fn cleanup_yezi_macos_app_bundle(install_path: &str, app_name: &str) -> Result<(), String> {
-    let p = Path::new(install_path.trim().trim_matches('"'));
-    let is_real_app = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-        && std::fs::symlink_metadata(p)
-            .map(|m| m.file_type().is_dir())
-            .unwrap_or(false);
-    if !is_real_app {
-        return Err(format!(
-            "未找到可安全移除的 {} 应用包。如需仅移除列表记录，请选择「从列表移除」",
-            app_name
-        ));
-    }
-    let mut allowed_roots = vec![std::path::PathBuf::from("/Applications")];
-    if let Some(home) = super::paths::user_home_dir() {
-        allowed_roots.push(home.join("Applications"));
-    }
-    let in_allowed_apps = p.parent().is_some_and(|parent| {
-        allowed_roots
-            .iter()
-            .any(|root| root.exists() && is_owned_portable_dir(parent, root))
-    });
-    if !in_allowed_apps || plan::detect_external_pm(p, None).is_some() {
-        return Err(format!(
-            "应用包 {} 不在 YeZi 可控的应用目录内，请手动删除后使用「从列表移除」",
-            p.display()
-        ));
-    }
-    std::fs::remove_dir_all(p)
-        .map_err(|e| format!("移除 macOS 应用包失败 ({}): {}", p.display(), e))
-}
-
 pub(super) async fn uninstall_app_by_scope(
     state: &dyn InstallerHost,
     app_id: &str,
@@ -510,6 +519,15 @@ pub(super) async fn uninstall_app_by_scope(
         None
     };
     guard.lock_installed(&app)?;
+    #[cfg(target_os = "macos")]
+    if scope == InstallScope::MacosApp {
+        if instance.layout != "bundle"
+            || instance.ownership != "yezi"
+            || instance.file_proof.as_ref() != Some(&super::bundle::prove(&app)?)
+        {
+            return Err("应用包缺少原安装凭据或已变化，请手动核对".into());
+        }
+    }
     #[cfg(not(any(windows, target_os = "linux")))]
     let (package, binding): (Option<String>, String) = (None, String::new());
     #[cfg(windows)]
@@ -557,6 +575,8 @@ pub(super) async fn uninstall_app_by_scope(
     };
     let mut operation = reviews.claim(state, &token, &app, &instance, purge, &proof)?;
     guard.invalidate()?;
+    #[cfg(target_os = "linux")]
+    let mut uncertain = false;
     let result: AppResult<bool> = async {
         if let Some(files) = single {
             operation.isolate(state, files).await?;
@@ -574,12 +594,7 @@ pub(super) async fn uninstall_app_by_scope(
             InstallScope::MacosApp => {
                 #[cfg(target_os = "macos")]
                 {
-                    let install_path = app.install_path.clone();
-                    let app_name = app.app_name.clone();
-                    super::run_blocking(move || {
-                        cleanup_yezi_macos_app_bundle(&install_path, &app_name)
-                    })
-                    .await??;
+                    operation.isolate_bundle(state, &app).await?;
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -593,7 +608,13 @@ pub(super) async fn uninstall_app_by_scope(
             InstallScope::ExternalInplace | InstallScope::SystemInstaller => {
                 #[cfg(target_os = "linux")]
                 if deb {
-                    return super::deb::execute(state, &app, purge, &binding).await;
+                    return match super::deb::execute(state, &app, purge, &binding).await? {
+                        Some(result) => Ok(result),
+                        None => {
+                            uncertain = true;
+                            Ok(false)
+                        }
+                    };
                 }
                 return Ok(run_official_uninstaller(state, &app, &binding).await?);
             }
@@ -601,6 +622,11 @@ pub(super) async fn uninstall_app_by_scope(
         Ok(true)
     }
     .await;
+    #[cfg(target_os = "linux")]
+    if uncertain {
+        let _ = operation.finish(state, "needs_review", false);
+        return Ok((Outcome::NeedsReview{message:"软件包可能已部分移除，尚未确认完成；已保留安装记录，请先在系统包管理器中核对，不要直接重试。".into()},app.install_method));
+    }
     match result {
         Ok(false) => {
             operation.finish(state, "cancelled", false)?;
@@ -620,11 +646,21 @@ pub(super) async fn uninstall_app_by_scope(
     };
 
     if let Err(error) = operation.finish(state, "removed", true) {
-        return Err(format!("程序已移除，记录待核对：{error}").into());
+        return Ok((
+            Outcome::completed(Some(format!(
+                "程序已移除，记录待核对：{error}；请先核对历史和原位置，不要重新卸载。"
+            ))),
+            app.install_method,
+        ));
     }
     #[cfg(windows)]
     if let Err(e) = link_result {
-        return Err(format!("程序已移除，快捷方式待核对：{e}").into());
+        return Ok((
+            Outcome::completed(Some(format!(
+                "程序已移除，快捷方式待核对：{e}；请先核对历史和原位置，不要重新卸载。"
+            ))),
+            app.install_method,
+        ));
     }
     let method = app.install_method.clone();
     if operation.record.backup.is_some() {

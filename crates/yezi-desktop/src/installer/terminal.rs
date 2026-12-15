@@ -102,8 +102,22 @@ fn terminal_command(_target: &Path, _cwd: &Path) -> AppResult<Command> {
     Err("当前系统暂不支持终端启动".into())
 }
 
-#[cfg(unix)]
 use super::InstallerHost;
+
+// Restart/retry classification may change metadata only. Never create, move,
+// delete, or adopt an unproven command entry as part of reconciliation.
+pub(super) fn reconcile(_state: &dyn InstallerHost) -> AppResult<()> {
+    #[cfg(unix)]
+    {
+        let Some(home) = std::env::home_dir() else {
+            return Ok(());
+        };
+        commands::Environment { home, dirs: vec![] }.reconcile(_state, None)?;
+    }
+    #[cfg(windows)]
+    super::windows_path::reconcile(_state)?;
+    Ok(())
+}
 #[cfg(unix)]
 use yezi_db::lifecycle::Installation;
 
@@ -116,6 +130,7 @@ pub(super) fn preview(
 ) -> AppResult<(String, String, String)> {
     let env = commands::Environment::current()?;
     let guard = commands::lock(state)?;
+    env.reconcile_locked(state, Some(&instance.installation_id))?;
     let plan = env.plan(state, instance, path, remove)?;
     let proof = plan.proof(&env, instance, remove, &guard)?;
     let action = if remove {
@@ -156,6 +171,7 @@ mod commands {
     use crate::installer::coordination::InstallLockGuard;
     use rusqlite::params;
     use rustix::fs::{self as at, AtFlags, Mode, OFlags};
+    use serde::{Deserialize, Serialize};
     use sha2::{Digest, Sha256};
     use std::fs::{self, File};
     use std::os::unix::fs::MetadataExt;
@@ -177,6 +193,20 @@ mod commands {
         pub(super) registered: Option<String>,
         target: PathBuf,
         dir: File,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Pending {
+        previous: Option<String>,
+        device: u64,
+        inode: u64,
+    }
+
+    fn review_message(entry: &Path) -> String {
+        format!(
+            "命令入口待核对：{}。YeZi 不会接管或删除无法验证的入口。请检查确切路径；若不再需要此入口，请自行移走它（保留程序文件），再重新预览撤销 PATH 或重开 YeZi。仍可按完整路径启动。",
+            entry.display()
+        )
     }
 
     fn uid() -> u32 {
@@ -216,6 +246,138 @@ mod commands {
                 home,
                 dirs: std::env::split_paths(&raw).collect(),
             })
+        }
+
+        pub(super) fn reconcile(
+            &self,
+            state: &dyn InstallerHost,
+            installation_id: Option<&str>,
+        ) -> AppResult<()> {
+            let _guard = lock(state)?;
+            self.reconcile_locked(state, installation_id)
+        }
+
+        pub(super) fn reconcile_locked(
+            &self,
+            state: &dyn InstallerHost,
+            installation_id: Option<&str>,
+        ) -> AppResult<()> {
+            let mut warnings = Vec::new();
+            let db = state.db()?;
+            let rows = {
+                let mut query = db.conn().prepare(
+                    "SELECT installation_id,entry,target,proof FROM cli_paths
+                     WHERE (proof LIKE 'pending:%' AND (?1 IS NULL OR installation_id=?1))
+                        OR NOT EXISTS (SELECT 1 FROM installation_instances i
+                                       WHERE i.installation_id=cli_paths.installation_id)",
+                )?;
+                let rows = query.query_map([installation_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for (id, entry, target, intent) in rows {
+                let pending = intent.starts_with("pending:");
+                let observation = self.observe(Path::new(&entry), Path::new(&target), &intent);
+                if !pending && !matches!(observation, Ok(None)) {
+                    // A forgotten app may still have a confirmed and visible
+                    // command. Keep its proof until the user moves the entry.
+                    continue;
+                }
+                match observation {
+                    Ok(update) => db.durable(|| {
+                        let changed = match update {
+                            Some(ref proof) => db.exec_write(
+                                "UPDATE cli_paths SET proof=?5 WHERE installation_id=?1
+                                 AND entry=?2 AND target=?3 AND proof=?4",
+                                params![id, entry, target, intent, proof],
+                            )?,
+                            None => db.exec_write(
+                                "DELETE FROM cli_paths WHERE installation_id=?1
+                                 AND entry=?2 AND target=?3 AND proof=?4 AND
+                                 (?5 OR NOT EXISTS (SELECT 1 FROM installation_instances i
+                                                   WHERE i.installation_id=cli_paths.installation_id))",
+                                params![id, entry, target, intent, pending],
+                            )?,
+                        };
+                        if changed == 1 { Ok(()) } else { Err(rusqlite::Error::QueryReturnedNoRows) }
+                    })?,
+                    Err(e) if installation_id.is_none_or(|selected| selected == id) => {
+                        warnings.push(e.to_string());
+                    }
+                    Err(_) => (),
+                }
+            }
+            if warnings.is_empty() {
+                Ok(())
+            } else {
+                Err(warnings.join("\n").into())
+            }
+        }
+
+        // An exact pre-effect identity permits retaining the old registration
+        // after an interrupted withdrawal. A missing entry permits clearing the
+        // registration. A matching link target alone never proves ownership.
+        fn observe(&self, entry: &Path, target: &Path, raw: &str) -> AppResult<Option<String>> {
+            let manual = || review_message(entry);
+            let parent = entry.parent().ok_or_else(manual)?;
+            let valid_name = entry.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                crate::installer::single_file::safe_component(n) && !n.starts_with(['.', '-', ' '])
+            });
+            if !valid_name
+                || !target.is_absolute()
+                || target.file_name() != entry.file_name()
+                || ![self.home.join(".local/bin"), self.home.join("bin")]
+                    .contains(&parent.to_owned())
+            {
+                return Err(manual().into());
+            }
+            let dir = directory(&self.home, parent)
+                .map_err(|_| format!("{} 请先恢复可安全访问的原命令目录。", manual()))?;
+            let metadata = dir.metadata()?;
+            let intent = raw
+                .strip_prefix("pending:")
+                .and_then(|text| serde_json::from_str::<Pending>(text).ok());
+            match at::statat(
+                &dir,
+                entry.file_name().ok_or_else(manual)?,
+                AtFlags::SYMLINK_NOFOLLOW,
+            ) {
+                Err(rustix::io::Errno::NOENT) => {
+                    // Do not mistake a concurrently replaced directory for the
+                    // one whose command namespace we just inspected.
+                    let now = parent.symlink_metadata()?;
+                    if now.is_dir() && now.dev() == metadata.dev() && now.ino() == metadata.ino() {
+                        Ok(None)
+                    } else {
+                        Err(manual().into())
+                    }
+                }
+                Ok(_) => {
+                    let saved = intent
+                        .filter(|i| i.device == metadata.dev() && i.inode == metadata.ino())
+                        .and_then(|i| i.previous)
+                        .ok_or_else(manual)?;
+                    let plan = Plan {
+                        entry: entry.to_owned(),
+                        target: target.to_owned(),
+                        priority: 0,
+                        dir,
+                        registered: None,
+                    };
+                    if plan.link_stamp().ok().as_ref() == Some(&saved) {
+                        Ok(Some(saved))
+                    } else {
+                        Err(manual().into())
+                    }
+                }
+                Err(_) => Err(manual().into()),
+            }
         }
 
         pub(super) fn plan(
@@ -347,7 +509,15 @@ mod commands {
             let id = &instance.installation_id;
             let entry = plan.entry.to_str().ok_or("命令路径无效")?;
             let target = path.to_str().ok_or("程序路径无效")?;
-            let intent = format!("pending:{expected}");
+            let metadata = plan.dir.metadata()?;
+            let intent = format!(
+                "pending:{}",
+                serde_json::to_string(&Pending {
+                    previous: plan.registered.clone(),
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                })?
+            );
             {
                 let db = state.db()?;
                 db.durable(|| {
@@ -373,22 +543,9 @@ mod commands {
                     .map_err(|e| std::io::Error::from(e).into())
             };
             if let Err(e) = effect {
-                let db = state.db()?;
-                db.durable(|| {
-                    if remove {
-                        db.exec_write(
-                            "UPDATE cli_paths SET proof=?1 WHERE installation_id=?2 AND proof=?3",
-                            params![plan.registered, id, intent],
-                        )?;
-                    } else {
-                        db.exec_write(
-                            "DELETE FROM cli_paths WHERE installation_id=?1 AND proof=?2",
-                            params![id, intent],
-                        )?;
-                    }
-                    Ok(())
-                })?;
-                return Err(e);
+                // A withdrawal may have staged the link before failing. Retry
+                // by inspecting the visible entry, not by guessing rollback.
+                return Err(format!("{e}。{}", review_message(&plan.entry)).into());
             }
             let finish = || -> AppResult<()> {
                 plan.dir.sync_all()?;
@@ -528,6 +685,90 @@ mod tests {
         assert!(linux_terminal(&target, &repo, |_| false).is_err());
         assert!(working_dir(Some(repo), Some("missing".into())).is_err());
     }
+    #[test]
+    fn interrupted_links_are_reconciled_without_touching_the_filesystem() {
+        use crate::installer::TestInstallerHost;
+        use rusqlite::params;
+        use std::{fs, os::unix::fs::MetadataExt};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let bin = home.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let target = home.join("app");
+        fs::write(&target, b"program").unwrap();
+        let entry = bin.join("app");
+        let env = commands::Environment {
+            home: home.clone(),
+            dirs: vec![bin.clone()],
+        };
+        let host = TestInstallerHost::new(yezi_db::Database::open(home.join("db")).unwrap());
+        let previous = || {
+            let m = entry.symlink_metadata().unwrap();
+            format!("{}:{}:{}:{}", m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+        };
+        let put = |proof: &str| {
+            host.db().unwrap().exec_write(
+            "INSERT OR REPLACE INTO cli_paths(installation_id,entry,target,proof) VALUES('orphan',?1,?2,?3)",
+            params![entry.to_str().unwrap(), target.to_str().unwrap(), proof],
+        ).unwrap()
+        };
+        let proof = || -> Option<String> {
+            host.db()
+                .unwrap()
+                .query_scalar_opt(
+                    "SELECT proof FROM cli_paths WHERE installation_id='orphan'",
+                    [],
+                )
+                .unwrap()
+        };
+        let dir = bin.metadata().unwrap();
+        let intent = |prior: Option<String>| {
+            format!(
+                "pending:{}",
+                serde_json::json!({
+                    "previous": prior, "device": dir.dev(), "inode": dir.ino(),
+                })
+            )
+        };
+
+        // Legacy and current interrupted additions with no observed effect.
+        for pending in ["pending:legacy".to_owned(), intent(None)] {
+            put(&pending);
+            env.reconcile(&host, None).unwrap();
+            assert!(proof().is_none());
+            assert!(entry.symlink_metadata().is_err());
+        }
+        // An unproven link with the expected target still isn't ours.
+        std::os::unix::fs::symlink(&target, &entry).unwrap();
+        put(&intent(None));
+        assert!(env.reconcile(&host, None).is_err());
+        assert_eq!(entry.read_link().unwrap(), target);
+        assert_eq!(proof(), Some(intent(None)));
+        fs::rename(&entry, bin.join("manually-saved")).unwrap();
+        env.reconcile(&host, Some("orphan")).unwrap();
+        assert!(proof().is_none());
+
+        // A withdrawal interrupted before the first mutation restores the
+        // authenticated registration; completion only retires the metadata.
+        std::os::unix::fs::symlink(&target, &entry).unwrap();
+        let stamp = previous();
+        put(&intent(Some(stamp.clone())));
+        env.reconcile(&host, None).unwrap();
+        assert_eq!(proof(), Some(stamp.clone()));
+        assert_eq!(entry.read_link().unwrap(), target);
+        env.reconcile(&host, None).unwrap();
+        assert_eq!(proof(), Some(stamp.clone()));
+        // An active orphan is retired only after the user removes the entry.
+        fs::remove_file(&entry).unwrap();
+        env.reconcile(&host, None).unwrap();
+        assert!(proof().is_none());
+        put(&intent(Some(stamp)));
+        env.reconcile(&host, None).unwrap();
+        assert!(proof().is_none());
+        assert_eq!(fs::read(&target).unwrap(), b"program");
+        assert_eq!(bin.join("manually-saved").read_link().unwrap(), target);
+    }
+
     #[test]
     fn two_commands_keep_user_files_and_reject_changed_path_or_link() {
         use crate::installer::TestInstallerHost;

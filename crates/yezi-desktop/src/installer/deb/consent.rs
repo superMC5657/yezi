@@ -392,7 +392,11 @@ async fn cancellation_and_uncertain_results_retain_the_record_and_write_history(
             assert!(matches!(result, Ok(Outcome::Cancelled)));
             "cancelled"
         } else {
-            assert!(result.is_err(), "{fault}");
+            if matches!(fault, "denied" | "busy" | "failed") {
+                assert!(result.is_err(), "{fault}");
+            } else {
+                assert!(matches!(result, Ok(Outcome::NeedsReview { .. })), "{fault}");
+            }
             "needs_review"
         };
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);

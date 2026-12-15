@@ -9,6 +9,15 @@ use yezi_db::lifecycle::Interrupted;
 use yezi_model::models::InstalledApp;
 
 pub fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
+    if let Err(error) = super::terminal::reconcile(state) {
+        log::warn!("命令入口待核对：{error}");
+    }
+    #[cfg(windows)]
+    if state.windows_discovery() {
+        if let Err(error) = super::leftovers::reconcile(state) {
+            log::warn!("恢复材料待核对：{error}");
+        }
+    }
     let rows = state.db()?.interrupted_operations()?;
     for op in rows {
         if let Err(e) = check(state, &op) {
@@ -20,7 +29,50 @@ pub fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
 
 fn check(state: &dyn InstallerHost, op: &Interrupted) -> AppResult<()> {
     let guard = state.install_locks().try_acquire(&op.app_id)?;
-    let mut row: History = if op.kind == "uninstall" {
+    let mut link_proof = None;
+    let mut row: History = if op.kind == "shortcut" {
+        #[derive(serde::Deserialize)]
+        struct Link {
+            path: String,
+            proof: String,
+        }
+        let (link, backup): (Link, String) = serde_json::from_str(&op.snapshot)?;
+        let root = state
+            .installer_data_dir()
+            .ok_or("缺少恢复目录")?
+            .join("quarantine");
+        let dest = Path::new(&backup);
+        if dest.parent().and_then(Path::parent) != Some(root.as_path())
+            || dest.file_name() != Some("shortcut.lnk".as_ref())
+            || !dest
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("shortcut-"))
+            || !Path::new(&link.path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+        {
+            return Err("快捷方式隔离路径无效".into());
+        }
+        link_proof = Some(link.proof);
+        History {
+            id: op.id.clone(),
+            installation_id: Some(op.installation_id.clone()),
+            app_id: op.app_id.clone(),
+            target: link.path,
+            name: op.app_id.clone(),
+            version: None,
+            created: op.created,
+            status: op.status.clone(),
+            backup: Some(backup),
+            digest: None,
+            size_bytes: None,
+            can_restore: false,
+            can_delete: false,
+            can_rescan: false,
+        }
+    } else if op.kind == "uninstall" {
         serde_json::from_str(op.detail.as_deref().ok_or("缺少原操作记录")?)?
     } else {
         #[derive(serde::Deserialize)]
@@ -107,6 +159,14 @@ fn check(state: &dyn InstallerHost, op: &Interrupted) -> AppResult<()> {
             row.status = "removed".into();
         }
     } else if let Some(backup) = row.backup.as_ref() {
+        if let Some(expected) = link_proof {
+            guard.lock_path(Path::new(backup))?;
+            if matches!(fs::symlink_metadata(target),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+                && proof(Path::new(backup)).ok() == Some(expected)
+            {
+                row.status = "completed".into();
+            }
+        }
         // Missing backup is not proof of a completed rollback.
         row.size_bytes = fs::symlink_metadata(backup)
             .ok()

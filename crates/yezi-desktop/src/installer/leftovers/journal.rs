@@ -5,6 +5,7 @@ use super::advance;
 use crate::AppResult;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io;
 use yezi_db::Database;
 pub(in crate::installer::leftovers) const STALE: &str = "安装或扫描记录已变化，请重新扫描";
@@ -17,6 +18,55 @@ pub(in crate::installer::leftovers) struct Scan {
     pub revision: i64,
     pub stamp: String,
     pub evidence: Evidence,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_only: Evidence,
+}
+
+impl Scan {
+    pub(in crate::installer::leftovers) fn recovery_matches(
+        &self,
+        label: &str,
+        proof: &str,
+    ) -> bool {
+        self.evidence
+            .iter()
+            .chain(&self.recovery_only)
+            .any(|(candidate, expected)| candidate.eq_ignore_ascii_case(label) && expected == proof)
+    }
+
+    pub(in crate::installer::leftovers) fn clear_stale(&mut self, stamp: &str) {
+        if self.stamp != stamp {
+            self.evidence.clear();
+            self.recovery_only.clear();
+        }
+    }
+}
+
+pub(in crate::installer::leftovers) fn backup_stamp(
+    db: &Database,
+    r: &History,
+    row: &History,
+    app_stamp: &str,
+) -> AppResult<String> {
+    let backup = db.uninstall_detail(&r.id, "backup")?.ok_or(STALE)?;
+    let scan = db.uninstall_detail(&row.id, "scan")?.ok_or(STALE)?;
+    let generation = db.installation_revision(&r.app_id)?;
+    let manifest = scan_info(row)?;
+    if backup != serde_json::to_string(r)?
+        || scan != serde_json::to_string(row)?
+        || manifest.revision != generation
+        || manifest.stamp != app_stamp
+    {
+        return Err(STALE.into());
+    }
+    let fingerprint = Sha256::digest(serde_json::to_vec(&(
+        &backup,
+        &scan,
+        &manifest.epoch,
+        generation,
+        app_stamp,
+    ))?);
+    Ok(hex::encode(fingerprint))
 }
 
 pub(in crate::installer::leftovers) fn random_id() -> io::Result<String> {
@@ -68,8 +118,16 @@ pub(in crate::installer::leftovers) fn transition(
     let mut update = None;
     if let Some((row, stamp)) = revoke {
         let mut scan = scan_info(row)?;
-        scan.evidence
-            .retain(|(label, _)| !label.eq_ignore_ascii_case(&r.target));
+        let mut eligible = std::mem::take(&mut scan.evidence);
+        for proof in eligible.drain(..) {
+            if proof.0.eq_ignore_ascii_case(&r.target) {
+                if !scan.recovery_only.contains(&proof) {
+                    scan.recovery_only.push(proof);
+                }
+            } else {
+                scan.evidence.push(proof);
+            }
+        }
         scan.epoch = random_id()?;
         scan.stamp = stamp;
         let mut copy = row.clone();
@@ -144,6 +202,7 @@ mod tests {
                 (r.target.clone(), "tree".into()),
                 ("second".into(), "other".into()),
             ],
+            recovery_only: vec![],
         };
         let row = History {
             id: "scan-one".into(),
@@ -171,6 +230,9 @@ mod tests {
         assert_ne!(current.epoch, scan.epoch);
         assert_eq!(current.stamp, "after");
         assert_eq!(current.evidence, vec![("second".into(), "other".into())]);
+        assert!(current.recovery_matches(&r.target, "tree"));
+        assert!(!current.recovery_matches(&r.target, "wrong"));
+
         assert_eq!(
             load(&reopened, &r.id, "backup").unwrap().status,
             "restoring"
@@ -178,5 +240,83 @@ mod tests {
         assert!(reopened
             .durable(|| advance(&reopened, &row.id, &before, "claimed"))
             .is_err());
+    }
+    #[test]
+    fn retry_keeps_recovery_tombstones_and_rejects_prior_permits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal.db");
+        let db = Database::open(&path).unwrap();
+        let other = Database::open(&path).unwrap();
+        let mut r = backup();
+        let mut scan = Scan {
+            operation: "op".into(),
+            epoch: "start".into(),
+            revision: 0,
+            stamp: "resource".into(),
+            evidence: vec![(r.target.clone(), "tree".into())],
+            recovery_only: vec![],
+        };
+        let mut row = History {
+            id: "scan".into(),
+            status: "scan".into(),
+            digest: Some(serde_json::to_string(&scan).unwrap()),
+            ..r.clone()
+        };
+        let old = serde_json::to_string(&row).unwrap();
+        db.save_uninstall_history(&row.id, "scan", &old).unwrap();
+        register(&db, &row.id, &r).unwrap();
+        let first = backup_stamp(&db, &r, &row, "resource").unwrap();
+        scan.epoch = "another-runtime-rescanned".into();
+        row.digest = Some(serde_json::to_string(&scan).unwrap());
+        other
+            .durable(|| advance(&other, &row.id, &old, &serde_json::to_string(&row).unwrap()))
+            .unwrap();
+        let after_rescan = backup_stamp(&db, &r, &row, "resource").unwrap();
+        assert_ne!(first, after_rescan);
+        transition(
+            &db,
+            &r,
+            "restoring",
+            Some((&row, "restoring-resource".into())),
+        )
+        .unwrap();
+        r.status = "restoring".into();
+        let restoring = load(&db, &row.id, "scan").unwrap();
+        assert!(backup_stamp(&db, &r, &restoring, "resource").is_err());
+        let retry = backup_stamp(&db, &r, &restoring, "restoring-resource").unwrap();
+        transition(
+            &other,
+            &r,
+            "restoring",
+            Some((&restoring, "retry-resource".into())),
+        )
+        .unwrap();
+        let current = load(&db, &row.id, "scan").unwrap();
+        assert_ne!(
+            retry,
+            backup_stamp(&db, &r, &current, "retry-resource").unwrap()
+        );
+        let mut scan = scan_info(&current).unwrap();
+        assert!(scan.evidence.is_empty());
+        assert_eq!(scan.recovery_only.len(), 1);
+        assert!(scan.recovery_matches(&r.target, "tree"));
+        scan.clear_stale("different-install");
+        assert!(!scan.recovery_matches(&r.target, "tree"));
+        db.exec_write(
+            "INSERT INTO installation_revisions VALUES(?1,1)",
+            [r.app_id.as_str()],
+        )
+        .unwrap();
+        assert!(backup_stamp(&db, &r, &current, "retry-resource").is_err());
+    }
+
+    #[test]
+    fn old_scan_json_defaults_to_no_recovery_authority() {
+        let legacy: Scan = serde_json::from_str(
+            r#"{"operation":"old","epoch":"e","revision":0,"stamp":"s","evidence":[]}"#,
+        )
+        .unwrap();
+        assert!(legacy.recovery_only.is_empty());
+        assert!(!legacy.recovery_matches("anywhere", "anyproof"));
     }
 }

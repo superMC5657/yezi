@@ -308,6 +308,11 @@ fn detect_external_pm_single(path: &Path) -> Option<(ExternalPmKind, Option<Stri
     }
     let lower = norm.to_ascii_lowercase();
 
+    // Scoop shims are independent-looking executables but point at a
+    // manager-owned installation. Never grant them standalone permissions.
+    if lower.contains("/scoop/shims/") || lower.ends_with("/scoop/shims") {
+        return Some((ExternalPmKind::Scoop, None));
+    }
     // Scoop: */scoop/apps/<pkg>/*
     if let Some(pos) = lower.find("/scoop/apps/") {
         let rest = &norm[pos + "/scoop/apps/".len()..];

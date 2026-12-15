@@ -5,7 +5,7 @@ mod policy;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::{attest, capture, scan};
+pub(super) use windows::{attest, capture, reconcile, scan};
 #[cfg(windows)]
 pub(super) use windows::{file_proof, pin_private_command_dir, pin_program, quarantine_file};
 #[cfg(windows)]
@@ -42,6 +42,9 @@ pub struct Candidate {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
+    NeedsReview {
+        message: String,
+    },
     Cancelled,
     Confirm {
         app_id: String,
@@ -63,12 +66,15 @@ pub enum Outcome {
 }
 impl Outcome {
     pub(super) fn done() -> Self {
+        Self::completed(None)
+    }
+    pub(super) fn completed(warning: Option<String>) -> Self {
         Self::Done {
             token: String::new(),
             items: vec![],
             candidates: vec![],
             read_only: vec![],
-            warning: None,
+            warning,
         }
     }
 }
@@ -151,9 +157,8 @@ pub fn history_page(
     offset: u32,
     count: u32,
 ) -> crate::AppResult<Vec<History>> {
-    Ok(state
-        .db()?
-        .installation_history_page(offset, count)?
+    let rows = state.db()?.installation_history_page(offset, count)?;
+    Ok(rows
         .into_iter()
         .map(|(id, json, kind)| {
             if let Ok(mut row) = serde_json::from_str::<History>(&json) {
@@ -188,17 +193,21 @@ pub fn history_page(
                                 && kind == "backup"
                                 && matches!(
                                     row.status.as_str(),
-                                    "removed" | "exported" | "quarantined" | "quarantine_pending"
+                                    "removed"
+                                        | "exported"
+                                        | "quarantined"
+                                        | "quarantine_pending"
+                                        | "restoring"
                                 )));
-                    row.can_delete = bound
-                        && cfg!(windows)
-                        && kind == "backup"
-                        && row.backup.is_some()
-                        && row
-                            .target
-                            .to_ascii_lowercase()
-                            .starts_with("hkcu\\software\\")
-                        && matches!(row.status.as_str(), "removed" | "restored");
+                    // Pair deletion cannot be atomic; never offer to discard the only recovery copy.
+                    row.can_delete = false;
+                    if row.can_restore {
+                        row.can_restore = if kind == "operation" {
+                            super::recovery::preview(state, &row.id).is_ok()
+                        } else {
+                            check_backup(state, &row, false).is_ok()
+                        };
+                    }
                     row.can_rescan = bound
                         && cfg!(windows)
                         && row.backup.is_none()
@@ -241,9 +250,9 @@ pub(super) fn check_backup(
     state: &dyn InstallerHost,
     row: &History,
     delete: bool,
-) -> crate::AppResult<()> {
+) -> crate::AppResult<String> {
     #[cfg(windows)]
-    return windows::check_backup(state, row, delete);
+    return windows::permit(state, row, delete);
     #[cfg(not(windows))]
     {
         let _ = (state, row, delete);
@@ -255,16 +264,13 @@ pub(super) async fn execute_backup(
     state: &dyn InstallerHost,
     id: String,
     delete: bool,
+    expected: String,
 ) -> crate::AppResult<()> {
     #[cfg(windows)]
-    return if delete {
-        windows::delete_backup(state, id).await
-    } else {
-        windows::restore(state, id).await
-    };
+    return windows::execute_backup(state, id, delete, expected).await;
     #[cfg(not(windows))]
     {
-        let _ = (state, id, delete);
+        let _ = (state, id, delete, expected);
         Err("当前系统不支持此备份类型".into())
     }
 }

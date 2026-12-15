@@ -114,11 +114,20 @@ fn inspect(state: &dyn InstallerHost, id: &str) -> AppResult<Restore> {
     })
 }
 
+fn binding(state: &dyn InstallerHost, plan: &Restore) -> AppResult<String> {
+    Ok(serde_json::to_string(&(
+        &plan.raw,
+        state.db()?.installation_revision(&plan.row.app_id)?,
+        plan.guard.revision()?,
+    ))?)
+}
+
 pub(super) fn preview(
     state: &dyn InstallerHost,
     id: &str,
 ) -> AppResult<(String, String, String, String)> {
     let p = inspect(state, id)?;
+    let snapshot = binding(state, &p)?;
     Ok((
         format!("backup:{id}"),
         p.row.target,
@@ -127,13 +136,13 @@ pub(super) fn preview(
             p.backup.root.display(),
             p.original.entries.len()
         ),
-        p.raw,
+        snapshot,
     ))
 }
 
 pub(super) fn apply(state: &dyn InstallerHost, id: &str, expected: &str) -> AppResult<()> {
     let mut plan = inspect(state, id)?;
-    if expected != plan.raw {
+    if expected != binding(state, &plan)? {
         return Err(INVALID.into());
     }
     plan.guard.invalidate()?;

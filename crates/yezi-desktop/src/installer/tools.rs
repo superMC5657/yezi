@@ -38,13 +38,26 @@ fn current(
     Ok((guard, app, instance))
 }
 
+pub(super) fn reject_package_entry(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<()> {
+    let path = Path::new(&app.install_path);
+    if plan::detect_external_pm(path, None).is_some()
+        || (path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            && !matches!(std::fs::symlink_metadata(path.with_extension("shim")),Err(e) if e.kind()==std::io::ErrorKind::NotFound))
+        || (state.package_probe())(&app.install_path).is_some()
+    {
+        return Err("文件存在包管理器归属或无法核实，请使用原安装器".into());
+    }
+    Ok(())
+}
 fn exact(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
+    reject_package_entry(state, app)?;
     let path = Path::new(&app.install_path);
     if app
         .uninstall_command
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty())
-        || plan::detect_external_pm(path, None).is_some()
         || ["deb", "rpm", "msi", "pkg", "setup_exe"].contains(&app.install_method.as_str())
         || path
             .file_name()
@@ -82,9 +95,6 @@ fn exact(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
         }
     }
     protected::owned(state, &app.app_id, path)?;
-    if (state.package_probe())(&app.install_path).is_some() {
-        return Err("文件有系统安装记录，请使用原安装器".into());
-    }
     single_file::validate_binary(path, yezi_assets::TargetHost::current())?;
     if single_file::proof(path)? != proof {
         return Err("文件已变化".into());
@@ -361,6 +371,7 @@ mod tests {
         assert!(row.can_restore && !row.can_delete);
         let plan = actions::preview(&host, row.id.clone(), Restore).unwrap();
         fs::write(&target, b"user").unwrap();
+        assert!(!leftovers::history(&host).unwrap()[0].can_restore);
         assert!(actions::apply(&host, plan.token).await.is_err());
         assert_eq!(fs::read(&target).unwrap(), b"user");
         fs::remove_file(&target).unwrap();
@@ -423,5 +434,168 @@ mod tests {
         crate::installer::startup::reconcile(&host).unwrap();
         assert_eq!(leftovers::history(&host).unwrap()[0].status, "needs_review");
         assert!(!target.exists() && backup.is_file());
+    }
+
+    #[test]
+    fn scoop_shims_never_receive_standalone_removal_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        let shims = dir.path().join("scoop/shims");
+        fs::create_dir_all(&shims).unwrap();
+        let target = shims.join("jbgit");
+        fs::rename(dir.path().join("bin/jbgit"), &target).unwrap();
+        let mut app = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        app.install_path = target.to_str().unwrap().into();
+        host.db().unwrap().save_installed_app(&app).unwrap();
+        assert!(actions::preview(&host, ID.into(), AllowRemoval).is_err());
+        assert_eq!(
+            fs::read(target).unwrap(),
+            fs::read("/usr/bin/true").unwrap()
+        );
+        assert!(host
+            .db()
+            .unwrap()
+            .installation(ID)
+            .unwrap()
+            .removal_grant
+            .is_none());
+    }
+
+    #[test]
+    fn committed_upgrade_reports_leftover_previous_without_mutating_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        let backup = dir.path().join("previous");
+        fs::write(&backup, b"original program").unwrap();
+        let db = host.db().unwrap();
+        let app = db.get_installed_app(ID).unwrap().unwrap();
+        let snapshot=serde_json::json!({"app":app,"backup":backup,"old_proof":single_file::proof(&backup).unwrap(),"new_proof":single_file::proof(Path::new(&app.install_path)).unwrap()}).to_string();
+        db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES('upgrade',?1,?2,1,'single_upgrade',?3,'committed')",
+            params![ID,db.installation(ID).unwrap().installation_id,snapshot]).unwrap();
+        drop(db);
+        crate::installer::startup::reconcile(&host).unwrap();
+        crate::installer::startup::reconcile(&host).unwrap();
+        let history = leftovers::history(&host).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].status, "needs_review");
+        assert_eq!(history[0].backup.as_deref(), backup.to_str());
+        assert_eq!(history[0].size_bytes, Some(16));
+        assert_eq!(fs::read(backup).unwrap(), b"original program");
+        assert_eq!(
+            fs::read(app.install_path).unwrap(),
+            fs::read("/usr/bin/true").unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn second_runtime_reinstall_invalidates_old_restore_even_if_unmanaged_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        choose(&host, AllowRemoval).await;
+        let app = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        let Outcome::Confirm { token, .. } = remove(&host, None).await.unwrap() else {
+            panic!()
+        };
+        remove(&host, Some(token)).await.unwrap();
+        let row = leftovers::history(&host).unwrap().remove(0);
+        let restore = actions::preview(&host, row.id, Restore).unwrap();
+        let other = yezi_db::Database::open(dir.path().join("db")).unwrap();
+        other.save_installed_app(&app).unwrap();
+        other.remove_installed_app(ID).unwrap();
+        assert!(actions::apply(&host, restore.token).await.is_err());
+        assert!(!Path::new(&app.install_path).exists());
+        assert!(Path::new(&row.backup.unwrap()).join("jbgit").is_file());
+    }
+
+    #[test]
+    fn sidecar_vetoes_both_initial_binding_and_managed_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        let mut app = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        app.install_path.push_str(".exe");
+        assert!(super::reject_package_entry(&host, &app).is_ok());
+        fs::write(
+            Path::new(&app.install_path).with_extension("shim"),
+            "managed",
+        )
+        .unwrap();
+        assert!(super::reject_package_entry(&host, &app).is_err());
+        assert!(super::exact(&host, &app).is_err());
+    }
+    #[test]
+    fn interrupted_shortcut_is_checked_as_a_link_not_a_program_install() {
+        for changed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let host = fixture(dir.path());
+            let src = dir.path().join("tool.lnk");
+            let dest = dir.path().join("quarantine/shortcut-op/shortcut.lnk");
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::write(&src, b"shortcut").unwrap();
+            let snapshot =
+                serde_json::json!([{"path":src,"proof":single_file::proof(&src).unwrap()},dest])
+                    .to_string();
+            fs::rename(&src, &dest).unwrap();
+            if changed {
+                fs::write(&src, b"user shortcut").unwrap();
+            }
+            let db = host.db().unwrap();
+            db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES('shortcut',?1,?2,1,'shortcut',?3,'pending')",
+                params![ID,db.installation(ID).unwrap().installation_id,snapshot]).unwrap();
+            drop(db);
+            crate::installer::startup::reconcile(&host).unwrap();
+            let row = leftovers::history(&host).unwrap().remove(0);
+            assert_eq!(
+                row.status,
+                if changed { "needs_review" } else { "completed" }
+            );
+            assert!(!row.can_restore && !row.can_delete);
+            assert_eq!(fs::read(&dest).unwrap(), b"shortcut");
+            assert_eq!(src.exists(), changed);
+            assert!(host.db().unwrap().get_installed_app(ID).unwrap().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn scan_after_crash_uses_original_receipt_and_rejects_later_installation() {
+        use crate::installer::review::removed_evidence;
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        choose(&host, AllowRemoval).await;
+        let app = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        let Outcome::Confirm { token, .. } = remove(&host, None).await.unwrap() else {
+            panic!()
+        };
+        remove(&host, Some(token)).await.unwrap();
+        let row = leftovers::history(&host).unwrap().remove(0);
+        let guard = host.install_locks().try_acquire(ID).unwrap();
+        let stamp = guard.app_revision(ID).unwrap();
+        assert!(removed_evidence(&host, &row, &stamp).unwrap().is_empty());
+        assert!(removed_evidence(&host, &row, "different").is_err());
+        let other = yezi_db::Database::open(dir.path().join("db")).unwrap();
+        other.save_installed_app(&app).unwrap();
+        other.remove_installed_app(ID).unwrap();
+        assert!(removed_evidence(&host, &row, &stamp).is_err());
+    }
+
+    #[test]
+    fn reimport_cannot_orphan_an_active_cli_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        let db = host.db().unwrap();
+        let instance = db.installation(ID).unwrap();
+        let app = db.get_installed_app(ID).unwrap().unwrap();
+        db.exec_write(
+            "INSERT INTO cli_paths VALUES(?1,'owned',?2,'stamp')",
+            params![instance.installation_id, app.install_path],
+        )
+        .unwrap();
+        assert!(crate::installer::managed::record_installed(&db, &app).is_err());
+        assert_eq!(db.installation(ID).unwrap(), instance);
+        assert!(db
+            .record_exists(
+                "SELECT 1 FROM cli_paths WHERE installation_id=?1",
+                [&instance.installation_id]
+            )
+            .unwrap());
     }
 }

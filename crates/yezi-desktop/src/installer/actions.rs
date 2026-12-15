@@ -62,8 +62,11 @@ fn backup(state: &dyn InstallerHost, id: &str, delete: bool) -> AppResult<(Histo
     {
         return Err("无原始安装凭据，备份只读".into());
     }
-    super::leftovers::check_backup(state, &row, delete)?;
-    Ok((row, raw))
+    if delete {
+        return Err("暂不支持删除恢复材料，请保留完整备份".into());
+    }
+    let proof = super::leftovers::check_backup(state, &row, delete)?;
+    Ok((row, proof))
 }
 
 pub fn preview(
@@ -137,7 +140,7 @@ pub async fn apply(state: &dyn InstallerHost, token: String) -> AppResult<()> {
             if p.proof != current {
                 return Err("备份已发生变化".into());
             }
-            super::leftovers::execute_backup(state, p.id, delete).await
+            super::leftovers::execute_backup(state, p.id, delete, p.proof).await
         }
         _ => super::tools::apply(state, &p.id, p.action, &p.proof),
     }

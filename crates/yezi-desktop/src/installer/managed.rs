@@ -61,6 +61,9 @@ fn realign_update_result(db: &Database, app_id: &str) {
 /// 记录安装或纳管导入：新版本即当前，旧判定行过期删除（下次检查重建）。
 pub fn record_installed(db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
     db.in_write_scope(|| {
+        if db.record_exists("SELECT 1 FROM installation_instances JOIN cli_paths USING(installation_id) WHERE app_id=?1",[&app.app_id])? {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
         db.remove_installed_app(&app.app_id)?;
         db.save_installed_app(app)?;
         db.remove_update_result(&app.app_id)?;
@@ -517,6 +520,7 @@ pub(super) fn program_entry_for(
             }
         }
     }
+    let mut primary_entry = None;
     let mut bundle_entry = None;
     let mut bundle_ambiguous = false;
     for dir in dirs {
@@ -544,13 +548,19 @@ pub(super) fn program_entry_for(
                     continue;
                 }
                 if target || tracked {
-                    return Ok(Some(p));
+                    if primary_entry.replace(p).is_some() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "有多个符合应用身份的主程序，无法唯一确认入口",
+                        ));
+                    }
+                } else {
+                    bundle_ambiguous |= bundle_entry.replace(p).is_some();
                 }
-                bundle_ambiguous |= bundle_entry.replace(p).is_some();
             }
         }
     }
-    Ok(bundle_entry.filter(|_| !bundle_ambiguous))
+    Ok(primary_entry.or(bundle_entry.filter(|_| !bundle_ambiguous)))
 }
 
 fn matches_program_identity(

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS receipt_bindings (
 CREATE TABLE IF NOT EXISTS lifecycle_operations (
     id TEXT PRIMARY KEY, app_id TEXT NOT NULL, installation_id TEXT NOT NULL,
     generation INTEGER NOT NULL, kind TEXT NOT NULL, snapshot TEXT NOT NULL,
+    removed_revision INTEGER, resource_stamp TEXT,
     status TEXT NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE TABLE IF NOT EXISTS installation_revisions (

@@ -12,7 +12,9 @@ use crate::{
 pub(in crate::installer) use files::{file_proof, pin_program, quarantine_file};
 #[path = "registry.rs"]
 mod registry;
-use policy::journal::{load, random_id, register, scan_info, transition, Evidence, Scan, STALE};
+use policy::journal::{
+    backup_stamp, load, random_id, register, scan_info, transition, Evidence, Scan, STALE,
+};
 use rusqlite::params;
 use std::{
     fs, io,
@@ -285,6 +287,7 @@ fn start_scan(
         revision: db.installation_revision(&op.app_id)?,
         stamp: guard.app_revision(&op.app_id)?,
         evidence,
+        recovery_only: vec![],
     })?);
     let old = serde_json::to_string(&op)?;
     op.digest = Some(row.id.clone());
@@ -417,9 +420,7 @@ async fn preview(
     let mut scan = scan_info(&record)?;
     let old = serde_json::to_string(&record)?;
     scan.epoch = random_id()?;
-    if scan.stamp != guard.app_revision(&record.app_id)? {
-        scan.evidence.clear();
-    }
+    scan.clear_stale(&guard.app_revision(&record.app_id)?);
     record.digest = Some(serde_json::to_string(&scan)?);
     let new = serde_json::to_string(&record)?;
     {
@@ -512,7 +513,9 @@ pub(super) async fn rescan(state: &dyn InstallerHost, id: String) -> AppResult<O
             let db = state.db()?;
             load(&db, id, "scan")?
         } else {
-            start_scan(state, &guard, row, vec![])?
+            let stamp = guard.app_revision(&row.app_id)?;
+            let proof = super::super::review::removed_evidence(state, &row, &stamp)?;
+            start_scan(state, &guard, row, proof)?
         }
     } else {
         row
@@ -677,7 +680,7 @@ pub(super) async fn clean(
     Ok(report)
 }
 
-fn backup_scan(state: &dyn InstallerHost, r: &History, delete: bool) -> AppResult<History> {
+fn backup_scan(state: &dyn InstallerHost, r: &History) -> AppResult<History> {
     if r.id.len() != 32
         || !r.id.bytes().all(|b| b.is_ascii_hexdigit())
         || r.backup.is_none()
@@ -686,7 +689,10 @@ fn backup_scan(state: &dyn InstallerHost, r: &History, delete: bool) -> AppResul
         return Err("旧版备份缺少身份绑定".into());
     }
     let db = state.db()?;
-    let scan_id:String=db.query_scalar_opt("SELECT scan_id FROM backup_bindings WHERE backup_id=?1 AND installation_id=?2 AND size_bytes=?3 AND status=?4",params![r.id,r.installation_id,r.size_bytes,r.status])?.ok_or(STALE)?;
+    let scan_id:String=db.query_scalar_opt(
+        "SELECT scan_id FROM backup_bindings WHERE backup_id=?1 AND installation_id=?2 AND size_bytes=?3 AND status=?4",
+        params![r.id,r.installation_id,r.size_bytes,r.status]
+    )?.ok_or(STALE)?;
     let row = load(&db, &scan_id, "scan")?;
     let scan = scan_info(&row)?;
     if row.app_id != r.app_id
@@ -696,127 +702,215 @@ fn backup_scan(state: &dyn InstallerHost, r: &History, delete: bool) -> AppResul
     {
         return Err(STALE.into());
     }
-    if !delete {
-        unchanged(&db, &row, &scan)?;
-        if !scan.evidence.iter().any(|(label, _)| label == &r.target) {
-            return Err(STALE.into());
-        }
-    }
+    unchanged(&db, &row, &scan)?;
     Ok(row)
 }
 
-fn directory_paths(
-    state: &dyn InstallerHost,
-    r: &History,
-    row: &History,
-) -> AppResult<(PathBuf, PathBuf, [u8; 32])> {
+struct Quarantine {
+    from: PathBuf,
+    to: PathBuf,
+    expected: [u8; 32],
+}
+
+fn directory_paths(state: &dyn InstallerHost, r: &History, row: &History) -> AppResult<Quarantine> {
     let from = base(state)?.join("quarantine").join(&r.id);
     let to = PathBuf::from(&r.target);
     let exe = Path::new(row.target.trim_matches('"'));
     if from.to_str() != r.backup.as_deref() || !Target::Directory(to.clone()).installed(exe) {
         return Err(STALE.into());
     }
-    let expected: [u8; 32] = hex::decode(r.digest.as_deref().ok_or(STALE)?)
+    let digest = r.digest.as_deref().ok_or(STALE)?;
+    if !scan_info(row)?.recovery_matches(&r.target, digest) {
+        return Err(STALE.into());
+    }
+    let expected: [u8; 32] = hex::decode(digest)
         .map_err(|_| STALE)?
         .try_into()
         .map_err(|_| STALE)?;
-    if !scan_info(row)?
-        .evidence
-        .contains(&(r.target.clone(), hex::encode(expected)))
-    {
-        return Err(STALE.into());
-    }
-    Ok((from, to, expected))
+    Ok(Quarantine { from, to, expected })
 }
 
-pub(super) fn check_backup(state: &dyn InstallerHost, r: &History, delete: bool) -> AppResult<()> {
-    let row = backup_scan(state, r, delete)?;
-    if !delete {
-        absent(Path::new(row.target.trim_matches('"')))?;
-    }
-    match (delete, r.status.as_str()) {
-        (false, "quarantined" | "quarantine_pending") => {
-            let (from, to, expected) = directory_paths(state, r, &row)?;
-            absent(&to)?;
-            let _pins = files::private_dir(from.parent().ok_or(STALE)?, false)?;
-            if files::directory(&from, None)?.0 != expected {
-                return Err("隔离副本已变化".into());
-            }
+fn lock_backup(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    r: &History,
+    row: &History,
+) -> AppResult<Option<Quarantine>> {
+    let dir = if r.target.starts_with(r"HKCU\Software\") {
+        if !matches!(r.status.as_str(), "removed" | "exported" | "restoring") {
+            return Err(STALE.into());
         }
-        (false, "removed" | "exported") | (true, "removed" | "restored") => {
-            registry::check(&base(state)?.join("registry"), r, &row, delete)?;
+        guard.lock_registry(&r.target)?;
+        None
+    } else {
+        if !matches!(
+            r.status.as_str(),
+            "quarantined" | "quarantine_pending" | "restoring"
+        ) {
+            return Err(STALE.into());
         }
-        _ => return Err("当前备份状态不允许该操作".into()),
-    }
-    Ok(())
+        let dir = directory_paths(state, r, row)?;
+        guard.lock_path(&dir.from)?;
+        guard.lock_path(&dir.to)?;
+        Some(dir)
+    };
+    guard.lock_path(Path::new(row.target.trim_matches('"')))?;
+    Ok(dir)
 }
 
-async fn execute_backup(state: &dyn InstallerHost, id: String, delete: bool) -> AppResult<()> {
+fn verified_permit(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    r: &History,
+    row: &History,
+    dir: Option<&Quarantine>,
+) -> AppResult<String> {
+    // Bind the exact verified rows, not a lookup by the current product name.
+    let stamp = guard.app_revision(&r.app_id)?;
+    let permission = {
+        let db = state.db()?;
+        backup_stamp(&db, r, row, &stamp)?
+    };
+    absent(Path::new(row.target.trim_matches('"')))?;
+    if let Some(dir) = dir {
+        absent(&dir.to)?;
+        let _pins = files::private_dir(dir.from.parent().ok_or(STALE)?, false)?;
+        if files::directory(&dir.from, None)?.0 != dir.expected {
+            return Err("隔离副本已变化".into());
+        }
+    } else {
+        registry::check(&base(state)?.join("registry"), r, row, false)?;
+    }
+    Ok(permission)
+}
+
+pub(super) fn permit(state: &dyn InstallerHost, r: &History, delete: bool) -> AppResult<String> {
+    if delete {
+        return Err("无法原子删除成对备份文件，已保留完整备份".into());
+    }
+    let guard = state.install_locks().try_acquire(&r.app_id)?;
+    let row = backup_scan(state, r)?;
+    let dir = lock_backup(state, &guard, r, &row)?;
+    verified_permit(state, &guard, r, &row, dir.as_ref())
+}
+
+pub(super) async fn execute_backup(
+    state: &dyn InstallerHost,
+    id: String,
+    delete: bool,
+    expected: String,
+) -> AppResult<()> {
+    if delete {
+        return Err("无法原子删除成对备份文件，已保留完整备份".into());
+    }
     let r = {
         let db = state.db()?;
         load(&db, &id, "backup")?
     };
     let guard = state.install_locks().try_acquire(&r.app_id)?;
-    let row = backup_scan(state, &r, delete)?;
-    let dir = if matches!(r.status.as_str(), "quarantined" | "quarantine_pending") {
-        let paths = directory_paths(state, &r, &row)?;
-        guard.lock_path(&paths.0)?;
-        guard.lock_path(&paths.1)?;
-        Some(paths)
-    } else {
-        guard.lock_registry(&r.target)?;
-        None
-    };
-    guard.lock_path(Path::new(row.target.trim_matches('"')))?;
-    check_backup(state, &r, delete)?;
+    let row = backup_scan(state, &r)?;
+    let dir = lock_backup(state, &guard, &r, &row)?;
+    if verified_permit(state, &guard, &r, &row, dir.as_ref())? != expected {
+        return Err(STALE.into());
+    }
     let base = base(state)?.join("registry");
     let db = state.history_db().ok_or("记录不可用")?;
-    if !delete {
-        if guard.app_revision(&r.app_id)? != scan_info(&row)?.stamp {
-            return Err(STALE.into());
-        }
-        guard.invalidate()?;
-    }
-    let intent = if delete { "deleting" } else { "restoring" };
-    {
+    guard.invalidate()?;
+    let updated_stamp = guard.app_revision(&r.app_id)?;
+    let row = {
         let store = state.db()?;
-        transition(
-            &store,
-            &r,
-            intent,
-            (!delete).then_some((&row, guard.app_revision(&r.app_id)?)),
-        )?;
-    }
+        transition(&store, &r, "restoring", Some((&row, updated_stamp)))?;
+        load(&store, &row.id, "scan")?
+    };
     guard
         .scope(run_blocking(move || -> AppResult<()> {
-            if !delete {
-                absent(Path::new(row.target.trim_matches('"')))?;
-            }
-            if let Some((from, to, expected)) = dir {
-                let _pins = files::private_dir(from.parent().ok_or(STALE)?, false)?;
-                files::quarantine_dir(&from, &to, &expected)?;
+            absent(Path::new(row.target.trim_matches('"')))?;
+            if let Some(dir) = dir {
+                let _pins = files::private_dir(dir.from.parent().ok_or(STALE)?, false)?;
+                files::quarantine_dir(&dir.from, &dir.to, &dir.expected)?;
             } else {
-                registry::apply(&base, &r, &row, delete)?;
+                registry::apply(&base, &r, &row, false)?;
             }
             let mut pending = r;
-            pending.status = intent.into();
+            pending.status = "restoring".into();
             let store = db.lock().map_err(|_| "操作已完成，记录待核对")?;
-            transition(
-                &store,
-                &pending,
-                if delete { "deleted" } else { "restored" },
-                None,
-            )
-            .map_err(|e| format!("操作已完成，记录待核对：{e}"))?;
+            transition(&store, &pending, "restored", None)
+                .map_err(|e| format!("操作已完成，记录待核对：{e}"))?;
             Ok(())
         }))
         .await?
 }
-pub(super) async fn restore(state: &dyn InstallerHost, id: String) -> AppResult<()> {
-    execute_backup(state, id, false).await
+
+#[cfg(test)]
+async fn restore(state: &dyn InstallerHost, id: String) -> AppResult<()> {
+    let row = {
+        let db = state.db()?;
+        load(&db, &id, "backup")?
+    };
+    let expected = permit(state, &row, false)?;
+    execute_backup(state, id, false, expected).await
 }
-pub(super) async fn delete_backup(state: &dyn InstallerHost, id: String) -> AppResult<()> {
-    execute_backup(state, id, true).await
+
+fn reconcile_one(state: &dyn InstallerHost, id: &str) -> AppResult<()> {
+    let r = {
+        let db = state.db()?;
+        load(&db, id, "backup")?
+    };
+    let guard = state.install_locks().try_acquire(&r.app_id)?;
+    let row = backup_scan(state, &r)?;
+    let dir = lock_backup(state, &guard, &r, &row)?;
+    {
+        let db = state.db()?;
+        backup_stamp(&db, &r, &row, &guard.app_revision(&r.app_id)?)?;
+    }
+    absent(Path::new(row.target.trim_matches('"')))?;
+    let status = if let Some(dir) = dir {
+        let _pins = files::private_dir(dir.from.parent().ok_or(STALE)?, false)?;
+        match r.status.as_str() {
+            "quarantine_pending"
+                if absent(&dir.to).is_ok()
+                    && files::directory(&dir.from, None)
+                        .is_ok_and(|(hash, _)| hash == dir.expected) =>
+            {
+                Some("quarantined")
+            }
+            "restoring"
+                if absent(&dir.from).is_ok()
+                    && files::directory(&dir.to, None)
+                        .is_ok_and(|(hash, _)| hash == dir.expected) =>
+            {
+                Some("restored")
+            }
+            _ => None,
+        }
+    } else {
+        registry::reconciled_status(&base(state)?.join("registry"), &r, &row)?
+    };
+    if let Some(status) = status {
+        let db = state.db()?;
+        transition(&db, &r, status, None)?;
+    }
+    Ok(())
+}
+
+/// Reconcile only durable intent rows and never repeat the underlying OS
+/// operation. A busy, inaccessible or altered target remains pending.
+pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
+    let mut cursor = String::new();
+    for _ in 0..256 {
+        let next: Option<String> = state.db()?.query_scalar_opt(
+            "SELECT backup_id FROM backup_bindings
+             WHERE backup_id>?1 AND status IN ('exported','restoring','quarantine_pending')
+             ORDER BY backup_id LIMIT 1",
+            [&cursor],
+        )?;
+        let Some(id) = next else {
+            break;
+        };
+        let _ = reconcile_one(state, &id);
+        cursor = id;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -907,6 +1001,7 @@ mod tests {
                 revision: 0,
                 stamp: String::new(),
                 evidence: vec![],
+                recovery_only: vec![],
             },
             created: Instant::now(),
             entries: vec![],

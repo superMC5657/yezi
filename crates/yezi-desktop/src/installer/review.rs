@@ -150,6 +150,28 @@ pub(super) struct Operation {
 }
 
 impl Operation {
+    #[cfg(target_os = "macos")]
+    pub(super) async fn isolate_bundle(
+        &mut self,
+        state: &dyn InstallerHost,
+        app: &InstalledApp,
+    ) -> AppResult<()> {
+        let expected = self.instance.file_proof.clone().ok_or("缺少原始包证明")?;
+        let dest = super::protected::private_root(
+            &state.installer_data_dir().ok_or("无恢复目录")?,
+            &self.record.id,
+        )?
+        .join("Application.app");
+        self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
+        let detail = serde_json::to_string(&self.record)?;
+        {
+            let db = state.db()?;
+            db.durable(|| db.save_uninstall_history(&self.record.id, "operation", &detail))?;
+        }
+        let app = app.clone();
+        super::run_blocking(move || super::bundle::isolate(&app, &expected, &dest)).await?
+    }
+
     pub(super) async fn isolate(
         &mut self,
         state: &dyn InstallerHost,
@@ -176,6 +198,10 @@ impl Operation {
         status: &str,
         remove: bool,
     ) -> AppResult<()> {
+        #[cfg(any(windows, test))]
+        let stamp = super::coordination::current_guard()
+            .ok_or("缺少卸载锁")?
+            .app_revision(&self.record.app_id)?;
         let db = state.db()?;
         self.record.status = status.into();
         let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
@@ -188,6 +214,11 @@ impl Operation {
                     return Err(rusqlite::Error::QueryReturnedNoRows);
                 }
                 db.remove_installed_app(&self.record.app_id)?;
+                #[cfg(any(windows,test))]
+                if db.exec_write("UPDATE lifecycle_operations SET removed_revision=?1,resource_stamp=?2 WHERE id=?3 AND status='pending'",
+                    params![db.installation_revision(&self.record.app_id)?,stamp,self.record.id])?!=1{
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
             }
             db.exec_write(
                 "UPDATE lifecycle_operations SET status=?1 WHERE id=?2 AND status='pending'",
@@ -197,4 +228,44 @@ impl Operation {
         })?;
         Ok(())
     }
+}
+
+/// A crash after uninstall and before the first scan must not replace the
+/// original receipt with discovery of a later installation of the same name.
+#[cfg(any(windows, all(test, target_os = "linux")))]
+pub(super) fn removed_evidence(
+    state: &dyn InstallerHost,
+    row: &History,
+    stamp: &str,
+) -> AppResult<Vec<(String, String)>> {
+    let db = state.db()?;
+    let raw: String = db
+        .query_scalar_opt(
+            "SELECT snapshot FROM lifecycle_operations
+        WHERE id=?1 AND app_id=?2 AND installation_id=?3 AND kind='uninstall'
+          AND status='removed' AND removed_revision=?4 AND resource_stamp=?5",
+            params![
+                row.id,
+                row.app_id,
+                row.installation_id,
+                db.installation_revision(&row.app_id)?,
+                stamp
+            ],
+        )?
+        .ok_or("安装记录已变化，无法恢复扫描")?;
+    let (app, receipt, _): (InstalledApp, Option<String>, Option<String>) =
+        serde_json::from_str(&raw)?;
+    if app.app_id != row.app_id
+        || app.install_path != row.target
+        || app.app_name != row.name
+        || row.version.as_ref() != Some(&app.version)
+        || db.get_managed_record(&row.app_id)?.is_some()
+    {
+        return Err("卸载快照不一致，无法恢复扫描".into());
+    }
+    Ok(receipt
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default())
 }

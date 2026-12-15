@@ -1,5 +1,7 @@
 pub mod actions;
 mod approval;
+#[cfg(any(target_os = "macos", all(unix, test)))]
+mod bundle;
 pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;

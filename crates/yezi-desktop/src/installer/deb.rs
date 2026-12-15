@@ -31,6 +31,34 @@ pub(super) fn archive_identity(path: &std::path::Path) -> Result<String, String>
     Ok(format!("{name}|{architecture}|{version}"))
 }
 
+pub(super) fn lock_archive(
+    guard: &super::coordination::InstallLockGuard,
+    archive: &str,
+) -> Result<(), String> {
+    let parts: Vec<_> = archive.split('|').collect();
+    let [name, arch, version] = parts.as_slice() else {
+        return Err(MANUAL.into());
+    };
+    let identity = format!("{name}:{arch}");
+    if !valid(&identity, version) {
+        return Err(MANUAL.into());
+    }
+    guard.lock_package(&identity)?;
+    guard.invalidate()
+}
+
+#[cfg(test)]
+#[test]
+fn archive_and_remove_compete_across_application_ids() {
+    let locks = super::InstallLockRegistry::new();
+    let install = locks.try_acquire("first/product").unwrap();
+    let remove = locks.try_acquire("second/product").unwrap();
+    lock_archive(&install, "fixture|amd64|1.0").unwrap();
+    assert!(remove.lock_package("fixture:amd64").is_err());
+    drop(install);
+    remove.lock_package("fixture:amd64").unwrap();
+}
+
 fn installed(sys: &dyn System, app: &InstalledApp, raw: &str) -> Result<String, String> {
     let p = identify(sys, &app.install_path)?;
     if p.receipt != raw {
@@ -71,7 +99,12 @@ impl Host for Native {
     }
 }
 
-fn authorized(sys: &dyn Host, plan: &Plan, path: &str, purge: bool) -> Result<bool, String> {
+fn authorized(
+    sys: &dyn Host,
+    plan: &Plan,
+    path: &str,
+    purge: bool,
+) -> Result<Option<bool>, String> {
     use policy::*;
     let args = [
         if purge { "purge" } else { "remove" }.into(),
@@ -82,17 +115,14 @@ fn authorized(sys: &dyn Host, plan: &Plan, path: &str, purge: bool) -> Result<bo
         (now() + EXPIRY).to_string(),
     ];
     match sys.authorize(&args)? {
-        0 => {
-            verify(sys, &plan.package.id, purge)?;
-            Ok(true)
-        }
-        126 => Ok(false),
+        0 => Ok(verify(sys, &plan.package.id, purge).ok().map(|_| true)),
+        126 => Ok(Some(false)),
         127 => Err("系统未授予卸载权限".into()),
         STALE => Err("软件包已变化、无法复验或授权已过期，请重新确认".into()),
         BUSY => Err("无法锁定系统包管理器，请稍后重试".into()),
         FAILED => Err("dpkg 卸载未完成，请核对软件包状态".into()),
-        PARTIAL => Err("软件包变更待核对，请使用系统包管理器".into()),
-        _ => Err("授权结果未知，请核对软件包状态".into()),
+        PARTIAL => Ok(None),
+        _ => Ok(None),
     }
 }
 
@@ -153,7 +183,7 @@ pub(super) async fn execute(
     app: &InstalledApp,
     purge: bool,
     expected: &str,
-) -> crate::AppResult<bool> {
+) -> crate::AppResult<Option<bool>> {
     let plan = prepare(state, app, purge).await?;
     if expected != plan.proof {
         return Err("软件包或安装记录已改变，确认已失效".into());

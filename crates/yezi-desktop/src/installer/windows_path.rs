@@ -157,6 +157,44 @@ fn refresh(
         .collect()
 }
 
+// Journaling only fingerprints and exact metadata changes, never the old
+// environment bytes. Recovery is observation + database CAS, not replay.
+#[derive(Serialize, Deserialize)]
+struct Journal {
+    before: String,
+    prior: Option<String>,
+    peers: Vec<Revision>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Observed {
+    Before,
+    After,
+    Diverged,
+}
+
+fn observed(raw: &Raw, owned: &Owned, journal: Option<&Journal>) -> AppResult<Observed> {
+    let (_, text) = decode(raw)?;
+    let actual = stamp(raw)?;
+    if journal.is_some_and(|j| actual == j.before) {
+        return Ok(Observed::Before);
+    }
+    if actual == owned.live {
+        let mut matching = text
+            .split(';')
+            .filter(|part| equivalent(part, &owned.entry));
+        let first = matching.next();
+        if (owned.state == State::Adding
+            && first == Some(owned.entry.as_str())
+            && matching.next().is_none())
+            || (owned.state == State::Removing && first.is_none())
+        {
+            return Ok(Observed::After);
+        }
+    }
+    Ok(Observed::Diverged)
+}
+
 #[derive(Debug)]
 enum CommitError {
     Unchanged(crate::AppError),
@@ -193,6 +231,56 @@ mod tests {
             self.0.replace(after.clone());
             Ok(())
         }
+    }
+    #[test]
+    fn pending_add_and_remove_observe_before_after_or_divergence_without_writing() {
+        let entry = r"C:\YeZi\tool";
+        let original = Some(encode(EXPAND_SZ, r"%USERPROFILE%\bin;;C:\Windows").unwrap());
+        let (added, mut note) = alter(&original, entry, None, false).unwrap();
+        let add = Journal {
+            before: stamp(&original).unwrap(),
+            prior: None,
+            peers: vec![],
+        };
+        let unrelated = Some(encode(SZ, r"D:\Manual").unwrap());
+        for (raw, result) in [
+            (&original, Observed::Before),
+            (&added, Observed::After),
+            (&unrelated, Observed::Diverged),
+        ] {
+            let reg = Memory(RefCell::new(raw.clone()));
+            assert_eq!(
+                observed(&reg.read().unwrap(), &note, Some(&add)).unwrap(),
+                result
+            );
+            assert_eq!(&reg.read().unwrap(), raw);
+        }
+        note.state = State::Active;
+        let serialized = serde_json::to_string(&note).unwrap();
+        let (removed, mut tombstone) = alter(&added, entry, Some(&note), true).unwrap();
+        tombstone.live = stamp(&removed).unwrap();
+        tombstone.state = State::Removing;
+        let remove = Journal {
+            before: stamp(&added).unwrap(),
+            prior: Some(serialized),
+            peers: vec![],
+        };
+        assert_eq!(
+            observed(&added, &tombstone, Some(&remove)).unwrap(),
+            Observed::Before
+        );
+        assert_eq!(
+            observed(&removed, &tombstone, Some(&remove)).unwrap(),
+            Observed::After
+        );
+        assert_eq!(
+            observed(&unrelated, &tombstone, Some(&remove)).unwrap(),
+            Observed::Diverged
+        );
+        assert_eq!(
+            observed(&added, &tombstone, None).unwrap(),
+            Observed::Diverged
+        );
     }
     #[test]
     fn competing_user_change_is_not_overwritten() {
@@ -682,6 +770,181 @@ mod native {
         Ok(rows)
     }
 
+    fn unsettled(entry: &str) -> String {
+        format!("用户 PATH 待核对：{entry}。请在 Windows「编辑帐户的环境变量」的用户 Path 中核对；若不再需要此目录，手动移除此项及指向同一目录的别名后重试。保留其他条目，不要修改系统 Path。仍可按完整路径启动。")
+    }
+
+    // When the observed value doesn't match either journaled fingerprint,
+    // only abandon the registration after proving no user PATH entry can
+    // reference its directory. Unknown variables, aliases, and non-local
+    // entries are not treated as evidence of absence.
+    fn detached(raw: &Raw, entry: &str) -> AppResult<bool> {
+        use std::os::windows::fs::MetadataExt;
+        if !leftovers::is_local_path(entry) {
+            return Ok(false);
+        }
+        let (_, text) = decode(raw)?;
+        let inspect = |path: &Path| -> AppResult<PathBuf> {
+            let mut existing = None;
+            for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+                match fs::symlink_metadata(ancestor) {
+                    Ok(m) if m.is_dir() && m.file_attributes() & 0x400 == 0 => {
+                        existing = Some(ancestor);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                    _ => return Err(CONFLICT.into()),
+                }
+            }
+            let existing = existing.ok_or(CONFLICT)?;
+            // Canonicalize the existing prefix even when the leaf no longer
+            // exists. Drive and case aliases may still expose later reinstalls.
+            let mut resolved = fs::canonicalize(existing)?;
+            let tail = path.strip_prefix(existing)?;
+            if !tail.as_os_str().is_empty() {
+                resolved.push(tail);
+            }
+            Ok(resolved)
+        };
+        let expected = inspect(Path::new(entry))?;
+        for part in text.split(';').filter(|p| !p.trim().is_empty()) {
+            let raw = part.trim().trim_matches('"');
+            let expanded = expand(raw)?.replace('/', r"");
+            if equivalent(&expanded, entry) || !leftovers::is_local_path(&expanded) {
+                return Ok(false);
+            }
+            let location = inspect(Path::new(&expanded))?;
+            if equivalent(&expected.to_string_lossy(), &location.to_string_lossy()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
+        let _lease = lock(state)?;
+        reconcile_locked(state)
+    }
+
+    fn reconcile_locked(state: &dyn InstallerHost) -> AppResult<()> {
+        let db = state.db()?;
+        let pending = reconcile_pending(&db);
+        reconcile_orphans(&db)?;
+        pending
+    }
+
+    fn reconcile_orphans(db: &Database) -> AppResult<()> {
+        let mut raw = None;
+        for (id, entry, target, proof) in records(db)? {
+            let Ok(note) = serde_json::from_str::<Owned>(&proof) else {
+                continue;
+            };
+            if note.state != State::Active
+                || note.entry != entry
+                || Some(Path::new(&entry)) != Path::new(&target).parent()
+                || db.record_exists(
+                    "SELECT 1 FROM installation_instances WHERE installation_id=?1",
+                    [&id],
+                )?
+            {
+                continue;
+            }
+            if raw.is_none() {
+                raw = Some(read(&user()?)?);
+            }
+            let current = raw.as_ref().ok_or(STALE)?;
+            if detached(current, &entry).unwrap_or(false) && read(&user()?)? == *current {
+                db.durable(|| count(db.exec_write(
+                    "DELETE FROM cli_paths WHERE installation_id=?1 AND entry=?2 AND target=?3 AND proof=?4
+                     AND NOT EXISTS (SELECT 1 FROM installation_instances i
+                                     WHERE i.installation_id=cli_paths.installation_id)",
+                    params![id, entry, target, proof],
+                )?))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn reconcile_pending(db: &Database) -> AppResult<()> {
+        let rows = records(db)?;
+        let mut pending = rows.iter().filter_map(|(id, entry, target, raw)| {
+            match serde_json::from_str::<Owned>(raw) {
+                Ok(note) if note.state == State::Active => None,
+                result => Some((id, entry, target, raw, result)),
+            }
+        });
+        let Some((id, entry, target, raw, note)) = pending.next() else {
+            return Ok(());
+        };
+        let ambiguous = || unsettled(entry);
+        // Only one operation can be in flight on this shared value.
+        if pending.next().is_some() {
+            return Err(ambiguous().into());
+        }
+        let mut note = note.map_err(|_| ambiguous())?;
+        if note.entry != *entry
+            || Some(Path::new(entry)) != Path::new(target).parent()
+            || !leftovers::is_local_path(entry)
+            || !leftovers::is_local_path(target)
+        {
+            return Err(ambiguous().into());
+        }
+        #[derive(Deserialize)]
+        struct Envelope {
+            journal: Option<Journal>,
+        }
+        let journal = serde_json::from_str::<Envelope>(raw)?.journal;
+        let value = read(&user()?).map_err(|e| format!("{} {e}", ambiguous()))?;
+        let outcome = observed(&value, &note, journal.as_ref())?;
+        let mut peers = vec![];
+        let replacement = match outcome {
+            Observed::Before => journal.as_ref().and_then(|j| j.prior.clone()),
+            Observed::After if journal.is_some() => {
+                peers = journal.ok_or_else(ambiguous)?.peers;
+                if note.state == State::Adding {
+                    note.state = State::Active;
+                    Some(serde_json::to_string(&note)?)
+                } else {
+                    None
+                }
+            }
+            Observed::After | Observed::Diverged => {
+                // Legacy intents lack peer revisions and pre-effect stamps.
+                // Do not adopt a previously unproven directory or rebase
+                // peers over edits made outside YeZi.
+                if !detached(&value, entry).unwrap_or(false) {
+                    return Err(ambiguous().into());
+                }
+                None
+            }
+        };
+        let still_current = read(&user()?)? == value;
+        if !still_current {
+            return Err(ambiguous().into());
+        }
+        db.durable(|| {
+            count(match &replacement {
+                Some(proof) => db.exec_write(
+                    "UPDATE cli_paths SET proof=?5 WHERE installation_id=?1
+                     AND entry=?2 AND target=?3 AND proof=?4",
+                    params![id, entry, target, raw, proof],
+                )?,
+                None => db.exec_write(
+                    "DELETE FROM cli_paths WHERE installation_id=?1
+                     AND entry=?2 AND target=?3 AND proof=?4",
+                    params![id, entry, target, raw],
+                )?,
+            })?;
+            for (peer_id, old, new) in &peers {
+                count(db.exec_write(
+                    "UPDATE cli_paths SET proof=?3 WHERE installation_id=?1 AND proof=?2",
+                    params![peer_id, old, new],
+                )?)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     struct Change {
         before: Raw,
         after: Raw,
@@ -720,7 +983,7 @@ mod native {
             let note: Owned =
                 serde_json::from_str(&raw).map_err(|_| "已有 PATH 变更记录无法验证")?;
             if note.state != State::Active {
-                return Err("上一次 PATH 变更待核对，请先手动检查用户环境变量".into());
+                return Err(unsettled(&key).into());
             }
             if same {
                 owned = Some(note);
@@ -774,6 +1037,7 @@ mod native {
         remove: bool,
     ) -> AppResult<(String, String, String)> {
         let lease = lock(state)?;
+        reconcile_locked(state)?;
         let (entry, _pins) = eligibility(state, i, path, remove)?;
         let p = plan(state, i, path, &entry, remove, &lease.revision()?)?;
         let operation = if remove {
@@ -805,7 +1069,20 @@ mod native {
         }
         lease.invalidate()?;
         let path_string = path.to_str().ok_or(CONFLICT)?;
-        let pending = serde_json::to_string(&change.owned)?;
+        #[derive(Serialize)]
+        struct Envelope<'a> {
+            #[serde(flatten)]
+            owned: &'a Owned,
+            journal: Journal,
+        }
+        let pending = serde_json::to_string(&Envelope {
+            owned: &change.owned,
+            journal: Journal {
+                before: stamp(&change.before)?,
+                prior: change.old.clone(),
+                peers: change.revisions.clone(),
+            },
+        })?;
         {
             let db = state.db()?;
             db.durable(||{
@@ -877,4 +1154,4 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(super) use native::{apply, preview};
+pub(super) use native::{apply, preview, reconcile};
