@@ -1534,6 +1534,18 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
             icon_bg: None,
         })
         .unwrap();
+        // 更新门禁只接受仍在盘点中的应用；使用真实存在的旧版入口，而非仅缓存详情。
+        let unverified_exe = dir.path().join("unverified.exe");
+        std::fs::write(&unverified_exe, b"installed").unwrap();
+        db.save_installed_app(&InstalledApp {
+            app_name: "unverified".into(),
+            version: "v0.9.0".into(),
+            install_scope: Some(yezi_core::models::InstallScope::SystemInstaller),
+            install_path: unverified_exe.to_string_lossy().into_owned(),
+            asset_name: "unverified-setup.exe".into(),
+            ..make_installed("acme/unverified", "setup_exe")
+        })
+        .unwrap();
         db.save_app_detail(
             "acme/unverified",
             &yezi_core::models::AppDetail {
