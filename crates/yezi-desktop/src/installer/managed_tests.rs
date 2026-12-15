@@ -331,3 +331,40 @@ fn reconcile_scanned_import_version_recovers_legacy_and_restores_auto() {
     assert_eq!(unix_app.version, "1.1.0");
     assert_eq!(unix_app.version_source, VersionSource::Auto);
 }
+
+#[test]
+fn directory_needs_program_not_residue_or_uninstaller() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample_app("owner/rare-tool", "1");
+    app.app_name = "rare-tool".into();
+    app.install_path = dir.path().to_string_lossy().into_owned();
+    std::fs::write(dir.path().join("unins000.exe"), b"").unwrap();
+    std::fs::write(dir.path().join("preferences.json"), b"{}").unwrap();
+    assert!(!installed_path_present(&app).unwrap());
+    std::fs::write(dir.path().join("rare-tool.exe"), b"").unwrap();
+    assert!(installed_path_present(&app).unwrap());
+    std::fs::remove_file(dir.path().join("rare-tool.exe")).unwrap();
+    assert!(!installed_path_present(&app).unwrap());
+    assert!(dir.path().join("preferences.json").exists());
+}
+
+#[test]
+fn invalid_manifest_is_not_proof_of_removal_or_a_different_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample_app("owner/rare-tool", "1");
+    app.install_path = dir.path().to_string_lossy().into_owned();
+    app.install_method = "npm".into();
+    app.asset_name = "rare-tool".into();
+    let file = dir.path().join("package.json");
+    std::fs::write(&file, b"{").unwrap();
+    assert!(installed_path_present(&app).is_err());
+    assert!(refresh_installed_apps(vec![app.clone()])
+        .ghost_app_ids
+        .is_empty());
+    std::fs::write(&file, r#"{"name":"unrelated","version":"5.6.7"}"#).unwrap();
+    assert!(!installed_path_present(&app).unwrap());
+    assert_eq!(
+        refresh_installed_apps(vec![app]).ghost_app_ids,
+        ["owner/rare-tool"]
+    );
+}
