@@ -145,30 +145,6 @@ fn is_nsis_uninstaller(exe_str: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn path_or_dir_still_has_app(target: &std::path::Path) -> bool {
-    if !target.exists() {
-        return false;
-    }
-    if target.is_file() {
-        return true;
-    }
-    if target.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(target) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file()
-                    && p.extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-#[cfg(target_os = "windows")]
 fn is_file_locked(path: &std::path::Path) -> bool {
     match std::fs::OpenOptions::new()
         .read(true)
@@ -298,14 +274,18 @@ async fn execute_uninstallation_inner(
 
         tokio::time::sleep(Duration::from_millis(800)).await;
 
-        let exe_path = std::path::Path::new(main_install_path);
+        let exe_path = std::path::Path::new(main_install_path.trim_matches('"'));
         let has_target_path = !main_install_path.is_empty();
+        let still_present = || {
+            super::managed::program_present(exe_path, app_name, app_name)
+                .map_err(|e| format!("无法核实卸载结果: {e}"))
+        };
 
-        if has_target_path && path_or_dir_still_has_app(exe_path) {
+        if has_target_path && still_present()? {
             let mut still_exists = true;
             for _ in 0..3 {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                if !path_or_dir_still_has_app(exe_path) {
+                if !still_present()? {
                     still_exists = false;
                     break;
                 }
@@ -318,7 +298,8 @@ async fn execute_uninstallation_inner(
                     code
                 ));
             }
-        } else if !status.success() {
+        }
+        if !status.success() {
             let code = status.code().unwrap_or(-1);
             return Err(format!("卸载向导异常退出或被用户取消 (退出代码: {})", code));
         }
@@ -471,6 +452,14 @@ async fn run_official_uninstaller(app: &InstalledApp) -> Result<(), String> {
         execute_uninstallation(&cmd_str, &app.install_path, &app.app_name)
             .await
             .map_err(|e| e.to_string())?;
+        let record = app.clone();
+        let present = super::run_blocking(move || super::managed::installed_path_present(&record))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("无法核实卸载结果: {e}"))?;
+        if present {
+            return Err("应用主程序仍存在，卸载尚未完成或已取消".into());
+        }
         Ok(())
     } else {
         Err(format!(

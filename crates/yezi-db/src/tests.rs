@@ -79,7 +79,7 @@ fn test_installed_apps_persists_version_source_and_migrates_legacy_table() {
         "#,
     )
     .unwrap();
-    let migrated = Database { conn: raw };
+    let migrated = Database::from_connection(raw);
     migrated.init_schema().unwrap();
     let row = migrated.get_installed_app("a/b").unwrap().unwrap();
     assert_eq!(row.version_source, VersionSource::Auto);

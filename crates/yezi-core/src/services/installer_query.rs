@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）。
 pub async fn get_installed_apps(state: &AppState) -> AppResult<Vec<InstalledApp>> {
+    let _guard = state.inventory_scan.lock().await;
     crate::installer::managed::load_installed_apps(state).await
 }
 

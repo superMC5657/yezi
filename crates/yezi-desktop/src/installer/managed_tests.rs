@@ -115,7 +115,7 @@ fn refresh_writes_persist_rows_and_rebase_corrected_versions() {
     apply_refresh_writes(
         &db,
         &InstalledRefresh {
-            apps: Vec::new(),
+            uncertain: Vec::new(),
             updated: vec![sample_app("o/a", "1.2.0"), healed],
             corrected_versions: vec![("o/a".to_string(), "1.2.0".to_string())],
             ghost_app_ids: Vec::new(),
@@ -134,15 +134,30 @@ fn refresh_writes_persist_rows_and_rebase_corrected_versions() {
 }
 
 #[test]
-fn hide_ghost_apps_filters_view_only() {
-    let apps = vec![
-        sample_app("owner/healthy", "1"),
-        sample_app("owner/ghost", "1"),
-    ];
-    let out = hide_ghost_apps(apps.clone(), &["owner/ghost".to_string()]);
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].app_id, "owner/healthy");
-    assert_eq!(hide_ghost_apps(apps, &[]).len(), 2);
+fn hidden_records_survive_uncertain_rescans_and_cannot_be_resurrected_by_stale_writes() {
+    let db = Database::open_in_memory().unwrap();
+    let app = sample_app("owner/ghost", "1");
+    record_installed(&db, &app).unwrap();
+    db.publish_inventory(std::slice::from_ref(&app.app_id), &[]);
+    db.publish_inventory(&[], std::slice::from_ref(&app.app_id));
+    assert!(db.get_installed_apps().unwrap().is_empty());
+    assert!(db.get_installed_app(&app.app_id).unwrap().is_none());
+    assert_eq!(db.get_managed_records().unwrap(), [app.clone()]);
+    db.publish_inventory(&[], &[]);
+    assert_eq!(db.get_installed_apps().unwrap(), [app.clone()]);
+    let rev = db.inventory_revision();
+    let old = InstalledRefresh {
+        uncertain: Vec::new(),
+        updated: vec![app.clone()],
+        corrected_versions: vec![],
+        ghost_app_ids: vec![],
+    };
+    remove_managed(&db, &app.app_id).unwrap();
+    assert!(!commit_inventory(&db, rev, &old));
+    assert!(db.get_managed_records().unwrap().is_empty());
+    record_installed(&db, &sample_app("owner/ghost", "2")).unwrap();
+    assert!(!commit_inventory(&db, rev, &old));
+    assert_eq!(db.get_installed_apps().unwrap()[0].version, "2");
 }
 
 #[test]
@@ -199,7 +214,7 @@ fn refresh_installed_apps_syncs_node_pm_package_json_and_ghosts_when_removed() {
 
     let refreshed = refresh_installed_apps(vec![app.clone()]);
     assert!(refreshed.ghost_app_ids.is_empty());
-    assert_eq!(refreshed.apps[0].version, "0.9.5");
+    assert_eq!(refreshed.updated[0].version, "0.9.5");
     assert_eq!(
         refreshed.corrected_versions,
         vec![("openai/codex".to_string(), "0.9.5".to_string())]
@@ -367,4 +382,22 @@ fn invalid_manifest_is_not_proof_of_removal_or_a_different_package() {
         refresh_installed_apps(vec![app]).ghost_app_ids,
         ["owner/rare-tool"]
     );
+}
+
+#[test]
+fn portable_manifest_needs_the_actual_program_even_when_its_name_differs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample_app("owner/widget", "1");
+    app.install_path = dir.path().to_string_lossy().into_owned();
+    std::fs::write(
+        dir.path().join(".yezi-manifest.json"),
+        r#"{"schema":1,"files":["app.exe","uninstall.exe","log.txt"]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("uninstall.exe"), b"").unwrap();
+    assert!(!installed_path_present(&app).unwrap());
+    std::fs::write(dir.path().join("app.exe"), b"").unwrap();
+    assert!(installed_path_present(&app).unwrap());
+    std::fs::remove_file(dir.path().join("app.exe")).unwrap();
+    assert!(!installed_path_present(&app).unwrap());
 }

@@ -1105,8 +1105,13 @@ pub fn save_search_list_cache(
 pub async fn check_for_updates(
     rt: Rt<'_>,
     force_refresh: Option<bool>,
+    from_inventory: Option<bool>,
 ) -> AppResult<Vec<UpdateItem>> {
-    let items = services::check_for_updates(&rt.state, force_refresh.unwrap_or(false)).await?;
+    let items = if from_inventory.unwrap_or(false) {
+        services::check_inventory_updates(&rt.state, force_refresh.unwrap_or(false)).await?
+    } else {
+        services::check_for_updates(&rt.state, force_refresh.unwrap_or(false)).await?
+    };
     with_icons(&rt, items, |items, dir| {
         icon_codec::adapt_update_items(items, dir)
     })

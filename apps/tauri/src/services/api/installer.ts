@@ -152,8 +152,8 @@ export async function setAppVersion(appId: string, version: string): Promise<str
   return tauriInvoke<string>(CMD.setAppVersion, { appId, version });
 }
 
-export async function checkForUpdates(forceRefresh = false): Promise<UpdateItem[]> {
-  return tauriInvoke<UpdateItem[]>(CMD.checkForUpdates, { forceRefresh });
+export async function checkForUpdates(forceRefresh = false, fromInventory = false): Promise<UpdateItem[]> {
+  return tauriInvoke<UpdateItem[]>(CMD.checkForUpdates, { forceRefresh, fromInventory });
 }
 
 // 可用更新快照读（DB-only，零网络）：启动、登录与进入「我的应用」时直读上次手动检查的结果。

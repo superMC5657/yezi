@@ -272,10 +272,13 @@ pub async fn probe_installed_version(state: &dyn InstallerHost, app_id: &str) ->
     let exe = super::run_blocking(move || resolve_probe_target(&target_app)).await??;
     let version = probe_exe_version(&exe, PROBE_TIMEOUT).await?;
 
-    let mut updated = app;
+    let mut updated = app.clone();
     updated.version = version.clone();
     updated.version_source = VersionSource::Probed;
     let db = state.db()?;
+    if db.get_installed_app(app_id)?.as_ref() != Some(&app) {
+        return Err("应用安装状态已变更，请重试".into());
+    }
     db.save_installed_app(&updated).map_err(|e| e.to_string())?;
     super::managed::rebase_cached_update(&db, &updated.app_id, &version);
     Ok(version)

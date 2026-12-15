@@ -315,7 +315,7 @@ fn deserialize_install_scope_opt<'de, D: serde::Deserializer<'de>>(
     Ok(opt.as_deref().and_then(InstallScope::from_db))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledApp {
     pub app_id: String,
     pub app_name: String,

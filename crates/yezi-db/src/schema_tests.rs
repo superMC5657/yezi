@@ -27,7 +27,7 @@ fn legacy_v0_db_upgrades_column_and_stamps_version() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
 
     assert_eq!(
@@ -55,7 +55,7 @@ fn higher_version_db_stays_readonly_without_downgrade_stamp() {
     // 高版本数据库不降级 user_version、不跑迁移链，幂等基底 DDL 仍执行（缺表/缺列自愈）。
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA user_version = 99;").unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), 99, "高版本库不得被降级盖章");
     // 幂等基底照常执行：新表可建、查询可用。
@@ -94,7 +94,7 @@ fn v5_db_purges_fat_list_snapshots_and_creates_card_tables() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
     let count = |sql: &str| -> i64 { db.query_scalar_opt(sql, []).unwrap().unwrap_or(-1) };
@@ -117,7 +117,7 @@ fn v4_db_github_affinity_switch_inherits_disabled_personalization() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
     assert_eq!(
@@ -145,7 +145,7 @@ fn v3_db_migrates_update_rules_so_lock_supersedes_skip() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
 
@@ -173,7 +173,7 @@ fn v2_db_migrates_view_history_without_unique_constraint_and_preserves_rows() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
 
@@ -310,7 +310,7 @@ fn v6_db_heals_poisoned_catalog_and_custom_apps_maccy_platforms() {
     )
     .unwrap();
 
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
 
@@ -342,7 +342,7 @@ fn v6_db_heals_poisoned_catalog_and_custom_apps_maccy_platforms() {
 fn migrate_v8_to_v9_creates_launchpad_discussion_cache() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA user_version = 8;").unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
     db.record_launchpad_upvote("superMC5657/yezi-launchpad", 3, "D_3", 5, true, 100)
@@ -377,7 +377,7 @@ fn migrate_v9_to_v11_creates_ui_prefs_and_install_scope() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
     let row = db.get_installed_app("o/app").unwrap().unwrap();
@@ -413,7 +413,7 @@ fn migrate_v10_main_with_install_scope_upgrades_to_v11_with_ui_prefs() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
     let row = db.get_installed_app("o/main").unwrap().unwrap();
@@ -453,7 +453,7 @@ fn migrate_v10_gpui_with_ui_prefs_upgrades_to_v11_with_install_scope() {
         "#,
     )
     .unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn);
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
     assert_eq!(
