@@ -173,6 +173,7 @@ export interface DownloadTaskItem {
   /** Requested selector, not the resolved or renamed local file. */
   requestedAsset?: string;
   isVerifying?: boolean;
+  isTampered?: boolean;
   mode: DownloadTaskMode;
   status: DownloadTaskStatus;
   downloadedBytes: number;
