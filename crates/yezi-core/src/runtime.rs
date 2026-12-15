@@ -306,7 +306,17 @@ impl CoreRuntime {
             sync_lock: tokio::sync::Mutex::new(()),
             startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
             downloads: crate::installer::DownloadRegistry::new(),
-            install_locks: crate::installer::InstallLockRegistry::new(),
+            // Stable, preview and custom databases operate on the same OS resources.
+            // Do not silently fall back to process-local locking on filesystem errors.
+            install_locks: crate::installer::InstallLockRegistry::with_lock_directory(
+                if cfg!(any(test, feature = "test-isolated-config")) {
+                    data_dir.join(".operation-locks")
+                } else {
+                    std::env::home_dir()
+                        .unwrap_or_default()
+                        .join(".yezi-operation-locks")
+                },
+            ),
             inventory_scan: tokio::sync::Mutex::new(()),
             data_dir,
             cache_dir,

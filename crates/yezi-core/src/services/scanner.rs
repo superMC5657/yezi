@@ -274,11 +274,17 @@ fn prepare_import_records(
 fn commit_imported_apps(
     db: &crate::db::Database,
     records: &[InstalledApp],
+    expected: &std::collections::BTreeMap<String, i64>,
 ) -> rusqlite::Result<usize> {
     if records.is_empty() {
         return Ok(0);
     }
     db.with_immediate_transaction(|| {
+        for app in records {
+            if expected.get(&app.app_id) != Some(&db.installation_revision(&app.app_id)?) {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+        }
         let mut count = 0usize;
         for installed in records {
             crate::installer::managed::record_installed(db, installed)?;
@@ -295,8 +301,40 @@ pub async fn import_matched_apps(
     // 逐应用文件系统探测（installed_at 回溯）是慢 IO：与扫描同姿势卸 blocking 线程池，
     // 并在获取全局 SQLite 锁之前完成全部校验与探测，最后在单事务内原子落库。
     let imported_count = tokio::task::spawn_blocking(move || -> crate::AppResult<usize> {
+        if apps.is_empty() {
+            return Ok(0);
+        }
         let now = crate::now_secs();
-
+        // Snapshot before any slow source/metadata lookup. A tombstone also
+        // distinguishes absent -> installed -> absent in another runtime.
+        let mut sources = std::collections::BTreeMap::new();
+        for req in &apps {
+            let id = super::require_app_id(&req.app_id)?;
+            let path = req.install_path.clone().unwrap_or_default();
+            if sources.insert(id, path).is_some() {
+                return Err("不能重复导入同一应用".into());
+            }
+        }
+        let expected = {
+            let db = state.db()?;
+            sources
+                .keys()
+                .map(|id| Ok((id.clone(), db.installation_revision(id)?)))
+                .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?
+        };
+        let acquire = || -> Result<_, String> {
+            let guard = state
+                .install_locks
+                .try_acquire(sources.keys().next().ok_or("未选择应用")?)?;
+            for (id, path) in &sources {
+                guard.lock_app(id)?;
+                guard.lock_path(std::path::Path::new(crate::scanner::version::unquote_path(
+                    path,
+                )))?;
+            }
+            Ok(guard)
+        };
+        let before = acquire()?.revision()?;
         let portable_dir = configured_portable_dir(&state);
         let records = prepare_import_records(
             apps,
@@ -312,12 +350,21 @@ pub async fn import_matched_apps(
             crate::scanner::AppScanner::resolve_app_installed_at,
         )?;
 
-        let _locks = records
-            .iter()
-            .map(|r| state.install_locks.try_acquire(&r.app_id))
-            .collect::<Result<Vec<_>, _>>()?;
+        let guard = acquire()?;
+        let stale = "准备导入时安装状态已变更，请重新扫描";
+        if guard.revision()? != before {
+            return Err(stale.into());
+        }
+        for app in &records {
+            guard.lock_installed(app)?;
+        }
+        guard.invalidate()?;
         let db = state.db()?;
-        let imported_count = commit_imported_apps(&db, &records).map_err(|e| e.to_string())?;
+        let imported_count =
+            commit_imported_apps(&db, &records, &expected).map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => stale.to_string(),
+                _ => e.to_string(),
+            })?;
         Ok(imported_count)
     })
     .await
@@ -374,6 +421,49 @@ mod import_matched_apps_tests {
     }
 
     #[test]
+    fn delayed_batch_cannot_revive_a_tombstone_in_another_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        let db = Database::open(&path).unwrap();
+        let other = Database::open(&path).unwrap();
+        let requests = vec![
+            sample_req("owner/a", "A", None),
+            sample_req("owner/b", "B", None),
+        ];
+        let records =
+            prepare_import_records(requests, 1, None, |_| (None, None), |_, _, _| Some(1)).unwrap();
+        let expected = records
+            .iter()
+            .map(|app| {
+                (
+                    app.app_id.clone(),
+                    db.installation_revision(&app.app_id).unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let delayed = prepare_import_records(
+            vec![
+                sample_req("owner/a", "A", None),
+                sample_req("owner/b", "B", None),
+            ],
+            1,
+            None,
+            |_| (None, None),
+            |_, id, _| {
+                if id == "owner/b" {
+                    other.save_installed_app(&records[1]).unwrap();
+                    other.remove_installed_app(id).unwrap();
+                }
+                Some(1)
+            },
+        )
+        .unwrap();
+        assert_eq!(expected["owner/b"], 0);
+        assert!(commit_imported_apps(&db, &delayed, &expected).is_err());
+        assert!(db.get_installed_apps().unwrap().is_empty());
+    }
+
+    #[test]
     fn commit_imported_apps_writes_all_rows_atomically() {
         let db = Database::open_in_memory().unwrap();
         let apps = vec![
@@ -405,7 +495,8 @@ mod import_matched_apps_tests {
             "only apps missing installed_at should trigger probing"
         );
 
-        let count = commit_imported_apps(&db, &records).unwrap();
+        let expected = records.iter().map(|app| (app.app_id.clone(), 0)).collect();
+        let count = commit_imported_apps(&db, &records, &expected).unwrap();
         assert_eq!(count, 2);
         let stored = db.get_installed_apps().unwrap();
         assert_eq!(stored.len(), 2);

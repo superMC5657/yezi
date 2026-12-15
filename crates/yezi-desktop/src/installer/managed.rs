@@ -3,6 +3,7 @@
 
 use super::InstallerHost;
 use crate::AppResult;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use yezi_db::Database;
@@ -189,6 +190,8 @@ pub fn set_app_hidden(db: &Database, app_id: &str, is_hidden: bool) -> rusqlite:
 fn backfill_install_path(
     state: &dyn InstallerHost,
     installed: &Option<InstalledApp>,
+    revision: i64,
+    guard: &super::coordination::InstallLockGuard,
     recorded: &str,
     found: &str,
 ) {
@@ -198,13 +201,19 @@ fn backfill_install_path(
     if recorded == found {
         return;
     }
+    if guard.lock_path(Path::new(found)).is_err() || guard.invalidate().is_err() {
+        return;
+    }
     if let Ok(db) = state.db() {
-        if !matches!(db.get_installed_app(&updated.app_id), Ok(Some(ref current)) if current == &updated)
-        {
-            return;
-        }
-        updated.install_path = found.to_string();
-        let _ = db.save_installed_app(&updated);
+        let _ = db.in_write_scope(|| {
+            if db.installation_revision(&updated.app_id)? != revision
+                || db.get_installed_app(&updated.app_id)?.as_ref() != Some(&updated)
+            {
+                return Ok(());
+            }
+            updated.install_path = found.to_string();
+            db.save_installed_app(&updated)
+        });
     }
 }
 
@@ -220,42 +229,120 @@ struct InstalledRefresh {
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）：
 /// 短锁读库 → 阻塞线程池做注册表枚举与文件系统探测 → 有变更时再取短锁回写。
 pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<InstalledApp>> {
-    loop {
-        let (revision, apps) = {
-            let db = state.db()?;
-            (db.inventory_revision(), db.get_managed_records()?)
-        };
-        let refresh = super::run_blocking(move || refresh_installed_apps(apps)).await?;
-        let mut visible = {
-            let db = state.db()?;
-            // 扫描期间有安装、卸载、导入或版本变更时重读，禁止旧自愈结果覆盖新记录。
-            if !commit_inventory(&db, revision, &refresh) {
+    let (revision, apps, expected, hidden) = {
+        let db = state.db()?;
+        db.in_write_scope(|| {
+            let apps = db.get_managed_records()?;
+            let mut expected = BTreeMap::new();
+            let mut hidden = HashSet::new();
+            for app in &apps {
+                let id = &app.app_id;
+                expected.insert(id.clone(), db.installation_revision(id)?);
+                if db.get_installed_app(id)?.is_none() {
+                    hidden.insert(id.clone());
+                }
+            }
+            Ok((db.inventory_revision(), apps, expected, hidden))
+        })?
+    };
+    let locks = state.install_locks().coordinator.clone();
+    let (refresh, _guards) = super::run_blocking(move || {
+        let mut snapshots = BTreeMap::new();
+        let mut skipped = HashSet::new();
+        for app in apps {
+            let id = app.app_id.clone();
+            match inventory_lease(&locks, &app).and_then(|guard| guard.revision()) {
+                Ok(stamp) => {
+                    snapshots.insert(id, (app, stamp));
+                }
+                Err(_) => {
+                    skipped.insert(id);
+                }
+            }
+        }
+        let mut refresh =
+            refresh_installed_apps(snapshots.values().map(|(app, _)| app.clone()).collect());
+        let mut guards = Vec::new();
+        for (id, (app, stamp)) in snapshots {
+            let updated = refresh.updated.iter().find(|a| a.app_id == id);
+            if updated.is_none() && !hidden.contains(&id) && !refresh.ghost_app_ids.contains(&id) {
                 continue;
             }
-            db.get_installed_apps()?
-        };
-        fill_installed_icons(state, &mut visible);
-        return Ok(visible);
-    }
+            let acquired = inventory_lease(&locks, &app).and_then(|guard| {
+                if guard.revision()? != stamp {
+                    return Err("盘点期间资源已变更".into());
+                }
+                if let Some(new) = updated {
+                    guard.lock_installed(new)?;
+                    guard.invalidate()?;
+                }
+                Ok(guard)
+            });
+            match acquired {
+                Ok(guard) => guards.push(guard),
+                Err(_) => {
+                    skipped.insert(id);
+                }
+            }
+        }
+        refresh.updated.retain(|row| !skipped.contains(&row.app_id));
+        refresh
+            .corrected_versions
+            .retain(|(id, _)| !skipped.contains(id));
+        refresh.ghost_app_ids.retain(|id| !skipped.contains(id));
+        refresh.uncertain.extend(skipped);
+        (refresh, guards)
+    })
+    .await?;
+    let mut visible = {
+        let db = state.db()?;
+        commit_inventory(&db, revision, &expected, &refresh)?;
+        db.get_installed_apps()?
+    };
+    drop(_guards);
+    fill_installed_icons(state, &mut visible);
+    Ok(visible)
 }
 
-fn commit_inventory(db: &Database, revision: u64, refresh: &InstalledRefresh) -> bool {
-    if db.inventory_revision() != revision {
-        return false;
-    }
-    apply_refresh_writes(db, refresh);
-    db.publish_inventory(&refresh.ghost_app_ids, &refresh.uncertain);
-    true
+fn inventory_lease(
+    locks: &super::coordination::Coordinator,
+    app: &InstalledApp,
+) -> Result<super::coordination::InstallLockGuard, String> {
+    let guard = locks.try_acquire(&app.app_id)?;
+    guard.lock_installed(app)?;
+    Ok(guard)
+}
+
+fn commit_inventory(
+    db: &Database,
+    revision: u64,
+    expected: &BTreeMap<String, i64>,
+    refresh: &InstalledRefresh,
+) -> rusqlite::Result<bool> {
+    db.in_write_scope(|| {
+        if db.inventory_revision() != revision {
+            return Ok(false);
+        }
+        for (id, rev) in expected {
+            if db.installation_revision(id)? != *rev {
+                return Ok(false);
+            }
+        }
+        apply_refresh_writes(db, refresh)?;
+        db.publish_inventory(&refresh.ghost_app_ids, &refresh.uncertain);
+        Ok(true)
+    })
 }
 
 /// 自愈结果回写：变更行落库，版本被更正的应用按新版本重算判定行。
-fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) {
+fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) -> rusqlite::Result<()> {
     for updated in &refresh.updated {
-        let _ = db.save_installed_app(updated);
+        db.save_installed_app(updated)?;
     }
     for (app_id, version) in &refresh.corrected_versions {
         rebase_cached_update(db, app_id, version);
     }
+    Ok(())
 }
 
 /// 图标补全：收录项取目录官方图标，其余取 `app_details` 摘要（单次分片查询，不读 README 等大字段）。
@@ -757,10 +844,19 @@ fn spawn_in_parent_dir(exe_path: &std::path::Path, err_ctx: &str) -> Result<(), 
 /// 解析并启动应用主程序（阻塞；须在阻塞线程池调用）：记录路径直启 → 真实路径探测 →
 /// 便携目录 → Windows 桌面快捷方式 → Linux desktop Exec / PATH；探测命中的新路径回写记录。
 pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResult<bool> {
-    let installed_app_opt = {
+    let guard = state.install_locks().try_acquire(app_id)?;
+    let (installed_app_opt, revision) = {
         let db = state.db()?;
-        db.get_installed_app(app_id).map_err(|e| e.to_string())?
+        db.in_write_scope(|| {
+            Ok((
+                db.get_installed_app(app_id)?,
+                db.installation_revision(app_id)?,
+            ))
+        })?
     };
+    if let Some(app) = &installed_app_opt {
+        guard.lock_installed(app)?;
+    }
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
         let clean_path = app.install_path.trim().trim_matches('"').to_string();
@@ -851,8 +947,16 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
     if let Some(exe_str) = candidate_exe {
         let exe_path = std::path::Path::new(&exe_str);
         if exe_path.is_file() {
+            guard.lock_path(exe_path)?;
             spawn_in_parent_dir(exe_path, "启动应用程序失败")?;
-            backfill_install_path(state, &installed_app_opt, &target_path, &exe_str);
+            backfill_install_path(
+                state,
+                &installed_app_opt,
+                revision,
+                &guard,
+                &target_path,
+                &exe_str,
+            );
             return Ok(true);
         }
     }
@@ -898,8 +1002,16 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
             if !exe_path.is_file() {
                 continue;
             }
+            guard.lock_path(exe_path)?;
             spawn_in_parent_dir(exe_path, &format!("启动失败 ({})", found))?;
-            backfill_install_path(state, &installed_app_opt, &target_path, &found);
+            backfill_install_path(
+                state,
+                &installed_app_opt,
+                revision,
+                &guard,
+                &target_path,
+                &found,
+            );
             return Ok(true);
         }
 
