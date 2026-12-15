@@ -1,8 +1,8 @@
 // Generates the brand icon and bakes every platform icon from it.
 //
 // The mark is a single marker stroke (a sprout: stem, right leaf, left leaf) on a white tile.
-// Pen pressure and ink colour vary along the stroke: it lands heavy and dark green, then thins
-// and fades to light green toward the lift-off. SVG has no along-the-path gradient or variable
+// Pen pressure and ink colour vary along the stroke: it lands heavy and dark, then thins
+// and fades toward the lift-off. SVG has no along-the-path gradient or variable
 // stroke width, so the stroke is emitted as overlapping round stamps, each with its own radius
 // and colour.
 //
@@ -12,9 +12,11 @@
 //                       Square30x30Logo.png and the 16–48 px entries of icon.ico (title bar, taskbar)
 //   icons/*                via `tauri icon`, then icon.ico is rebuilt from per-size renders of both cuts
 //
-// Usage: pnpm icons            (pass --svg-only to rewrite just the two SVGs)
+//   preview/*.svg       black-to-gray versions of both cuts for GPUI Preview
+//
+// Usage: pnpm icons (pass --svg-only to rewrite only the SVGs)
 
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -35,10 +37,9 @@ const STROKE_CUBICS = [
   [[14, 15], [19, 18], [21.5, 22.5]],
 ];
 
-const INK_DARK = [20, 110, 55];
-const INK_LIGHT = [150, 226, 170];
+const STABLE_INK = { dark: [20, 110, 55], light: [150, 226, 170], rim: '#DDE7E0' };
+const PREVIEW_INK = { dark: [12, 12, 12], light: [188, 188, 188], rim: '#E3E3E3' };
 const TILE_FILL = '#FFFFFF';
-const TILE_RIM = '#DDE7E0';
 const CANVAS = 512;
 
 const VARIANTS = {
@@ -128,7 +129,7 @@ function sampleStroke() {
 const hex = (rgb) => '#' + rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
 const num = (v) => (Math.round(v * 10) / 10).toString();
 
-function renderVariant(v, pts) {
+function renderVariant(v, pts, { dark, light, rim }) {
   const tile = CANVAS - 2 * v.tileInset;
   const tileRadius = tile * v.tileRadiusRatio;
   const baseWidth = tile * v.widthRatio;
@@ -153,7 +154,7 @@ function renderVariant(v, pts) {
     let pressure = (0.78 + 0.22 * Math.min(1, t / 0.05)) * (1 - v.taper * Math.pow(t, 2.4));
     pressure *= 1 + Math.min(0.22, p.pool * 0.9);
     const fade = Math.min(1, Math.pow(t, 1.1) * 0.9 + Math.max(0, 0.25 - p.pool * 1.2) * t) * v.fade;
-    const ink = INK_DARK.map((c, j) => c + (INK_LIGHT[j] - c) * fade);
+    const ink = dark.map((c, j) => c + (light[j] - c) * fade);
     stamps.push(
       `<circle cx="${num(p.x * scale + offX)}" cy="${num(p.y * scale + offY)}" r="${num((baseWidth * pressure) / 2)}" fill="${hex(ink)}"/>`,
     );
@@ -162,7 +163,7 @@ function renderVariant(v, pts) {
   const half = v.rimWidth / 2;
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${CANVAS} ${CANVAS}" width="${CANVAS}" height="${CANVAS}">`,
-    `<rect x="${num(v.tileInset + half)}" y="${num(v.tileInset + half)}" width="${num(tile - v.rimWidth)}" height="${num(tile - v.rimWidth)}" rx="${num(tileRadius)}" fill="${TILE_FILL}" stroke="${TILE_RIM}" stroke-width="${v.rimWidth}"/>`,
+    `<rect x="${num(v.tileInset + half)}" y="${num(v.tileInset + half)}" width="${num(tile - v.rimWidth)}" height="${num(tile - v.rimWidth)}" rx="${num(tileRadius)}" fill="${TILE_FILL}" stroke="${rim}" stroke-width="${v.rimWidth}"/>`,
     `<g>`,
     ...stamps,
     `</g>`,
@@ -209,7 +210,12 @@ function tauriIcon(input, output, pngSizes) {
 }
 
 const pts = sampleStroke();
-for (const v of Object.values(VARIANTS)) writeFileSync(path.join(BRAND_DIR, v.file), renderVariant(v, pts));
+const previewDir = path.join(BRAND_DIR, 'preview');
+mkdirSync(previewDir, { recursive: true });
+for (const v of Object.values(VARIANTS)) {
+  writeFileSync(path.join(BRAND_DIR, v.file), renderVariant(v, pts, STABLE_INK));
+  writeFileSync(path.join(previewDir, v.file), renderVariant(v, pts, PREVIEW_INK));
+}
 if (process.argv.includes('--svg-only')) process.exit(0);
 
 tauriIcon(VARIANTS.master.file, ICONS_DIR);
@@ -233,4 +239,5 @@ try {
   rmSync(renderDir, { recursive: true, force: true });
 }
 
-console.log('Brand icon written under assets/brand/: app-icon.svg, app-icon-small.svg, icons/');
+execSync('cargo xtask icons --channel preview', { cwd: ROOT, stdio: 'inherit' });
+console.log('Stable and Preview icons written under assets/brand/');

@@ -2,9 +2,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=YEZI_GPUI_CHANNEL");
     let channel = resolve_gpui_channel();
     println!("cargo:rustc-env=YEZI_GPUI_RESOLVED_CHANNEL={channel}");
+    let variant = if channel == "preview" { "preview/" } else { "" };
+    println!("cargo:rustc-env=YEZI_BRAND_VARIANT={variant}");
     configure_windows_stack();
     #[cfg(target_os = "windows")]
-    windows::embed_resources(channel);
+    windows::embed_resources(channel, variant);
     #[cfg(not(target_os = "windows"))]
     let _ = channel;
 }
@@ -53,7 +55,7 @@ fn configure_windows_stack() {
 mod windows {
     use std::path::Path;
 
-    pub fn embed_resources(channel: &str) {
+    pub fn embed_resources(channel: &str, variant: &str) {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
             return;
         }
@@ -64,6 +66,7 @@ mod windows {
             .join("..")
             .join("assets/brand")
             .join("icons")
+            .join(variant)
             .join("icon.ico");
         println!("cargo:rerun-if-changed={}", icon_path.display());
 

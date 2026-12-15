@@ -1,4 +1,5 @@
-use crate::workspace::DESKTOP_ICONS_DIR;
+use crate::latest_json::ChannelArg;
+use crate::workspace::{ReleaseChannel, DESKTOP_ICONS_DIR};
 use anyhow::{Context, Result};
 use clap::Args;
 use std::io::Cursor;
@@ -6,10 +7,13 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Args)]
 pub struct IconsArgs {
+    /// Select the brand palette and default output directory.
+    #[arg(long, value_enum, default_value_t = ChannelArg::Stable)]
+    pub channel: ChannelArg,
     /// Only parse and validate the source SVGs; writes nothing (no PNG/ICO/ICNS outputs).
     #[arg(long)]
     pub svg_only: bool,
-    /// Override output directory (defaults to assets/brand/icons).
+    /// Override the output directory (stable: assets/brand/icons, preview: assets/brand/icons/preview).
     #[arg(long)]
     pub output_dir: Option<PathBuf>,
 }
@@ -136,12 +140,27 @@ pub const ICNS_SPECS: &[(icns::IconType, u32, IconCut)] = &[
     (icns::IconType::RGBA32_512x512_2x, 1024, IconCut::Master),
 ];
 
+fn channel_dir(dir: PathBuf, channel: ReleaseChannel) -> PathBuf {
+    match channel {
+        ReleaseChannel::Stable => dir,
+        ReleaseChannel::Preview => dir.join("preview"),
+    }
+}
+
+pub fn icon_dir(root: &Path, channel: ReleaseChannel) -> PathBuf {
+    channel_dir(root.join(DESKTOP_ICONS_DIR), channel)
+}
+
+pub fn source_dir(root: &Path, channel: ReleaseChannel) -> PathBuf {
+    channel_dir(root.join("assets/brand"), channel)
+}
+
 pub fn run(args: IconsArgs) -> Result<()> {
     let root = crate::workspace::repo_root()?;
-    let icons_dir = args
-        .output_dir
-        .unwrap_or_else(|| root.join(DESKTOP_ICONS_DIR));
-    bake_icons(&root.join("assets/brand"), &icons_dir, args.svg_only)
+    let channel = args.channel.into();
+    let icons_dir = args.output_dir.unwrap_or_else(|| icon_dir(&root, channel));
+    let source = source_dir(&root, channel);
+    bake_icons(&source, &icons_dir, args.svg_only)
 }
 
 pub fn bake_icons(source_dir: &Path, output_dir: &Path, svg_only: bool) -> Result<()> {
