@@ -111,6 +111,9 @@ interface DemoStoreState {
   reviews: Map<string, { app: InstalledApp; action: string; resource: string }>;
   history: UninstallHistory[];
   backups: Map<string, InstalledApp>;
+  toolCommands: WeakSet<InstalledApp>;
+  boundFiles: WeakSet<InstalledApp>;
+  removalGrants: WeakSet<InstalledApp>;
   settings: Record<string, string>;
   updateRules: UpdateRule[];
   watchNotifications: SeedWatchNotifications;
@@ -136,6 +139,9 @@ function emptyState(): DemoStoreState {
     reviews: new Map(),
     history: [],
     backups: new Map(),
+    toolCommands: new WeakSet(),
+    boundFiles: new WeakSet(),
+    removalGrants: new WeakSet(),
     settings: {},
     updateRules: [],
     watchNotifications: { pending: [], dismissed: [] },

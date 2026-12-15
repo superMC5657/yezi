@@ -119,6 +119,18 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const single = argStr(a, 'singleFileName');
   const existing = demoStore().installed.find((i) => i.app_id.toLowerCase() === hit.id.toLowerCase());
   const isUpdate = Boolean(existing) && (mode === 'update' || (mode === '' && !assetArg && !customInstallDir));
+  const bindingToken = argStr(a, 'bindingToken');
+  if (bindingToken) {
+    const plan = consume(bindingToken);
+    if (!existing || !isUpdate || plan.app !== existing || plan.action !== 'bind_update'
+      || a.allowUnverified || a.approval) throw new Error('Expired binding');
+    demoStore().boundFiles.add(existing);
+    demoStore().removalGrants.delete(existing);
+  }
+  if (isUpdate && existing && existing.install_scope === 'external_inplace'
+    && existing.install_method === 'portable_binary' && !demoStore().boundFiles.has(existing)) {
+    throw new Error('Binding required');
+  }
   const assetName =
     assetArg || (isUpdate && existing ? existing.asset_name : `${hit.repo}-${hit.latest_version}-windows-x64.msi`);
   await simulateDemoDownload(hit.id, assetName, true, argNum(a, 'attemptId'));
@@ -143,6 +155,12 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
           } : {}),
           asset_name: assetName,
         };
+  if (isUpdate && existing) {
+    const store = demoStore();
+    if (!store.installed.includes(existing)) throw new Error('Installation changed');
+    if (store.boundFiles.has(existing)) store.boundFiles.add(installed);
+    if (store.toolCommands.has(existing)) store.toolCommands.add(installed);
+  }
   setInstalled([...withoutApp(hit.id), installed]);
   return installed;
 }
@@ -197,10 +215,13 @@ export function handleUninstallApp(a: InvokeArgs): UninstallOutcome {
   const id = argStr(a, 'appId').toLowerCase();
   const app = store.installed.find(row => row.app_id.toLowerCase() === id);
   if (!app || a.purge) throw new Error('Invalid target');
+  if (app.install_scope === 'external_inplace' && app.install_method === 'portable_binary'
+    && !store.removalGrants.has(app)) throw new Error('Permission required');
   const token = argStr(a, 'token');
   if (!token) return {
     kind: 'confirm', token: issue(app, 'uninstall', id), purge: false, app_id: app.app_id,
     name: app.app_name, version: app.version, source: app.install_method, target: app.install_path, package: null,
+    external_single_file: store.removalGrants.has(app),
   };
   const plan = consume(token);
   if (plan.action !== 'uninstall' || plan.app !== app) throw new Error('Expired review');
@@ -224,6 +245,16 @@ export function handleDemoLifecycle(cmd: string, a: InvokeArgs) {
     case 'uninstall_history_page': {
       const offset = argNum(a, 'offset') ?? 0;
       return history.slice(offset, offset + (argNum(a, 'count') ?? 20));
+    }
+    case 'preview_file_consent': {
+      const appId = argStr(a, 'appId').toLowerCase();
+      const app = installed.find(row => row.app_id.toLowerCase() === appId);
+      const action = argStr(a, 'action');
+      if (!app || !['bind_file', 'allow_removal'].includes(action)) throw new Error('Invalid request');
+      const binding = action === 'bind_file';
+      if (app.install_scope !== 'external_inplace' || app.install_method !== 'portable_binary'
+        || (binding ? demoStore().boundFiles : demoStore().removalGrants).has(app)) return null;
+      return { token: issue(app, binding ? 'bind_update' : action, appId), target: app.install_path, detail: 'Demo · ' + appId };
     }
     case 'preview_action': {
       const action = argStr(a, 'action');
@@ -249,7 +280,27 @@ export function handleDemoLifecycle(cmd: string, a: InvokeArgs) {
         record.status = action === 'restore' ? 'restored' : 'deleted';
         record.can_restore = record.can_delete = false;
       } else if (!installed.includes(app)) throw new Error('Expired review');
+      else if (action === 'allow_removal') demoStore().removalGrants.add(app);
+      else if (action === 'revoke_removal') demoStore().removalGrants.delete(app);
+      else if (action === 'bind_file' || action === 'bind_update') {
+        demoStore().boundFiles.add(app);
+        demoStore().removalGrants.delete(app);
+      }
+      else if (action === 'path_add') demoStore().toolCommands.add(app);
+      else if (action === 'path_remove') demoStore().toolCommands.delete(app);
       return;
+    }
+    case 'tool_options': {
+      const app = installed.find(row => row.app_id === argStr(a, 'appId'));
+      if (!app) throw new Error('Invalid app');
+      if (app.install_scope === 'external_inplace' && app.install_method === 'portable_binary') {
+        const bound = demoStore().boundFiles.has(app);
+        const actions = bound ? [] : ['bind_file'];
+        if (demoStore().removalGrants.has(app)) actions.push('revoke_removal');
+        return { terminal: bound, actions };
+      }
+      const command = demoStore().toolCommands.has(app) ? 'path_remove' : 'path_add';
+      return { terminal: true, actions: isNodePmSource(app.install_method) ? [] : [command] };
     }
     case 'launch_terminal':
       if (!installed.some(row => row.app_id === argStr(a, 'appId'))) throw new Error('Invalid app');
