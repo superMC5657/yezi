@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(test)]
 static STAGE_NONCE: AtomicU64 = AtomicU64::new(0);
 
 pub const YEZI_MANIFEST_FILE: &str = ".yezi-manifest.json";
@@ -49,6 +51,7 @@ pub(super) fn single_manifest_exe(
 }
 
 /// 在目标目录同级构造唯一临时目录路径（同卷保障原子 `rename`）。
+#[cfg(test)]
 pub(crate) fn sibling_temp_dir(dest_dir: &Path, tag: &str) -> Result<PathBuf, String> {
     let parent = dest_dir
         .parent()
@@ -125,7 +128,7 @@ where
 /// - 首次安装直接 `rename(source -> dest)`；
 /// - 覆盖升级先 `rename(dest -> .bak)`，再 `rename(source -> dest)`，任一步失败立即恢复 `.bak`，
 ///   确保升级中断绝不破坏既有可用版本。
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(test)]
 pub(crate) fn atomic_swap_dir_with<F>(
     source_dir: &Path,
     dest_dir: &Path,
@@ -578,7 +581,7 @@ fn open_ordinary_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn move_directory_without_replacement(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn move_directory_without_replacement(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};
@@ -608,6 +611,7 @@ fn publish_directory(
     promote: &Path,
     target: &Path,
     destination: DirectoryDestination,
+    journal: &super::review::Previous,
 ) -> Result<Option<PathBuf>, String> {
     let rename = |src: &Path, dst: &Path| {
         rename_with_retry_using(src, dst, move_directory_without_replacement)
@@ -626,11 +630,12 @@ fn publish_directory(
     if checked_snapshot(target, &authorized)? != snapshot {
         return Err("原目录内容已变化，未替换".into());
     }
-    let root = tempfile::Builder::new()
+    let root = crate::installer::protected::private_builder()
         .prefix(".yezi-portable-recovery-")
         .tempdir_in(target.parent().ok_or("没有便携父目录")?)
         .map_err(|e| format!("创建便携恢复目录失败：{e}"))?;
     let backup = root.path().join("previous");
+    journal.prepare(&backup)?;
     rename(target, &backup).map_err(|e| format!("无法保全原目录，未替换：{e}"))?;
     // Never recursively delete the old tree. It can still receive writes
     // through handles opened before the rename, including after DB commit.
@@ -714,6 +719,7 @@ pub(super) struct StagingPolicy {
     pub host: yezi_assets::TargetHost,
     pub shortcuts: ShortcutPolicy,
     pub destination: DirectoryDestination,
+    pub journal: super::review::Previous,
     pub validate: fn(&Path, yezi_assets::TargetHost) -> Result<(), String>,
 }
 
@@ -721,6 +727,7 @@ pub(super) struct StagingPolicy {
 pub(super) struct PortableEntry {
     pub main: PathBuf,
     pub backup: Option<PathBuf>,
+    pub proof: String,
 }
 
 pub(super) fn validate_staged_program(
@@ -736,6 +743,7 @@ fn standalone_policy(shortcuts: ShortcutPolicy) -> StagingPolicy {
         shortcuts,
         // Production upgrades need the installation's DB-bound file receipt.
         destination: DirectoryDestination::Fresh,
+        journal: Default::default(),
         validate: validate_staged_program,
     }
 }
@@ -750,6 +758,7 @@ fn fixture_validate(_: &Path, _: yezi_assets::TargetHost) -> Result<(), String> 
 fn fixture_policy(app_dir: &Path, shortcuts: ShortcutPolicy) -> StagingPolicy {
     StagingPolicy {
         destination: fixture_destination(app_dir).unwrap_or(DirectoryDestination::Fresh),
+        journal: super::review::Previous::fixture(),
         validate: fixture_validate,
         ..standalone_policy(shortcuts)
     }
@@ -795,7 +804,7 @@ where
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("创建便携父目录失败 ({}): {}", parent.display(), e))?;
     super::single_file::checked_dir(parent)?;
-    let staging_path = tempfile::Builder::new()
+    let staging_path = crate::installer::protected::private_builder()
         .prefix(".yezi-portable-stage-")
         .tempdir_in(parent)
         .map_err(|e| format!("创建便携暂存目录失败：{e}"))?
@@ -832,15 +841,26 @@ where
         .map_err(|_| "便携程序入口不在暂存目录内")?;
     let main_exe = app_dir.join(relative);
 
-    // Refuse new members that could not produce a file receipt after publication.
+    // Only the pre-publication manifest and file identities can grant ownership.
+    let mut staged = super::protected::Files {
+        root: app_dir.to_path_buf(),
+        entries: BTreeMap::new(),
+    };
     for entry in fresh_files
         .iter()
         .map(String::as_str)
         .chain([YEZI_MANIFEST_FILE])
     {
-        super::single_file::proof(&promote_dir.join(entry))?;
+        staged.entries.insert(
+            PathBuf::from(entry),
+            super::single_file::proof(&promote_dir.join(entry))?,
+        );
     }
-    let backup = publish_directory(&promote_dir, app_dir, policy.destination)?;
+    if !staged.entries.contains_key(relative) {
+        return Err("未在暂存清单确认主程序".into());
+    }
+    let proof = serde_json::to_string(&staged).map_err(|e| e.to_string())?;
+    let backup = publish_directory(&promote_dir, app_dir, policy.destination, &policy.journal)?;
     if promote_dir == staging_dir {
         staging_guard.disarm();
     }
@@ -851,6 +871,7 @@ where
     Ok(PortableEntry {
         main: main_exe,
         backup,
+        proof,
     })
 }
 
@@ -998,7 +1019,8 @@ fn unpack_zip_checked(
     Ok(promote_dir)
 }
 
-/// 统一归档解包入口（供 `inplace.rs` 与 `platform/macos.rs` 复用，避免重复解包代码）。
+/// macOS 应用归档解包入口。
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn unpack_archive_to_staging(
     archive_path: &Path,
     archive_kind: &super::AssetKind,
@@ -1444,7 +1466,36 @@ mod destination_tests {
             ),
             shortcuts: ShortcutPolicy::Never,
             destination: DirectoryDestination::Fresh,
+            journal: super::super::review::Previous::fixture(),
             validate: fixture_validate,
+        }
+    }
+
+    #[test]
+    fn replaced_program_or_manifest_cannot_acquire_the_staged_receipt() {
+        for changed in ["fixture.exe", YEZI_MANIFEST_FILE] {
+            let workspace = tempfile::tempdir().unwrap();
+            let id = "test/fixture";
+            let app = workspace
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join(super::super::sanitize_dir_name(id));
+            let entry =
+                commit_portable_staging(&app, "fixture", id, policy(), |dir| stage(dir, false))
+                    .unwrap();
+            let row:yezi_model::models::InstalledApp=serde_json::from_value(serde_json::json!({
+                "app_id":id,"app_name":"fixture","install_path":entry.main,"version":"1","installed_at":1,
+                "install_method":"portable_zip","install_scope":"yezi_portable","asset_name":"","asset_sha256":""
+            })).unwrap();
+            let attest = || super::super::protected::Files::attest(&app, &row, &entry.proof);
+            attest().unwrap();
+            let live = app.join(changed);
+            let old = workspace.path().join("other");
+            fs::rename(&live, &old).unwrap();
+            fs::copy(&old, &live).unwrap();
+            assert!(attest().is_err());
+            assert_eq!(fs::read(live).unwrap(), fs::read(old).unwrap());
         }
     }
 

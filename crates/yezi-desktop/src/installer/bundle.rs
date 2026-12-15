@@ -38,7 +38,6 @@ pub(super) fn isolate(app: &InstalledApp, expected: &str, dest: &Path) -> AppRes
     isolate_in(app, expected, dest, &allowed_roots())
 }
 
-#[cfg(target_os = "macos")]
 fn allowed_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("/Applications")];
     if let Some(home) = super::paths::user_home_dir() {
@@ -344,13 +343,11 @@ fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
 }
 
 fn receipt(app: &InstalledApp, root: &Object, snapshot: &Snapshot) -> AppResult<String> {
-    Ok(serde_json::to_string(&(
-        1,
-        &app.app_id,
-        &app.install_path,
-        root,
-        snapshot,
-    ))?)
+    receipt_for(&app.app_id, &app.install_path, root, snapshot)
+}
+
+fn receipt_for(app_id: &str, path: &str, root: &Object, snapshot: &Snapshot) -> AppResult<String> {
+    Ok(serde_json::to_string(&(1, app_id, path, root, snapshot))?)
 }
 
 fn prove_in(app: &InstalledApp, roots: &[PathBuf]) -> AppResult<String> {
@@ -400,6 +397,190 @@ fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]
         return Err(e);
     }
     Ok(())
+}
+
+/// Publish a privately staged .app without replacing unrelated live objects.
+/// Only a trusted app root with a verifiable new bundle returns ownership proof.
+pub(super) fn publish(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    journal: &super::review::Previous,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    publish_in(
+        staged,
+        dest,
+        upgrade,
+        app_id,
+        &allowed_roots(),
+        journal,
+        || Ok(()),
+    )
+}
+
+fn publish_in(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    roots: &[PathBuf],
+    journal: &super::review::Previous,
+    before_commit: impl FnOnce() -> AppResult<()>,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    let staged_name = bundle_name(staged)?;
+    let dest_name = bundle_name(dest)?;
+    let root_path = dest.parent().ok_or("缺少应用程序安装根")?;
+    let stage_path = staged.parent().ok_or("缺少应用程序暂存目录")?;
+    if stage_path.parent() != Some(root_path)
+        || super::plan::detect_external_pm(dest, None).is_some()
+    {
+        return Err("应用程序暂存目录与安装位置不匹配".into());
+    }
+    super::single_file::checked_dir(root_path)?;
+    let root = walk(root_path)?;
+    let root_id = trusted_dir(&root, false)?;
+    let name = stage_path.file_name().ok_or("缺少应用程序暂存目录名")?;
+    let stage = File::from(openat(&root, name, DIR, Mode::empty()).map_err(read_error)?);
+    let stage_id = trusted_dir(&stage, true)?;
+    let pending = File::from(openat(&stage, staged_name, DIR, Mode::empty()).map_err(read_error)?);
+    let pending_id = trusted_dir(&pending, false)?;
+    if root_id.dev != stage_id.dev || root_id.dev != pending_id.dev {
+        return Err("不支持跨卷应用程序安装".into());
+    }
+    let new_snapshot = if roots.iter().any(|r| r == root_path) {
+        match inspect(&stage, staged_name, stage_id.dev) {
+            Ok(snapshot) if snapshot.bundle == pending_id => Some(snapshot),
+            Ok(_) => return Err("暂存应用程序包已变化".into()),
+            Err(error) if upgrade.is_some() => return Err(error),
+            Err(_) => None, // E.g. binary plist on first install: publish, don't grant rights.
+        }
+    } else {
+        None
+    };
+    let new_proof = new_snapshot
+        .as_ref()
+        .map(|snapshot| {
+            let path = dest.to_str().ok_or("应用程序安装位置不能用于凭据")?;
+            receipt_for(app_id, path, &root_id, snapshot)
+        })
+        .transpose()?;
+    let recovery = if let Some((app, expected)) = upgrade {
+        if new_proof.is_none()
+            || app.app_id != app_id
+            || Path::new(&app.install_path).as_os_str() != dest.as_os_str()
+            || expected.is_empty()
+        {
+            return Err("无法核实新旧应用程序包与升级目标的身份".into());
+        }
+        let (src, src_parent, src_id) = source(app, roots)?;
+        let prior = inspect(&src_parent, bundle_name(src)?, src_id.dev)?;
+        if src_id != root_id || receipt(app, &src_id, &prior)? != expected {
+            return Err("原应用程序包与升级凭据不符，未替换".into());
+        }
+        let dir = crate::installer::protected::private_builder()
+            .prefix(".yezi-bundle-recovery-")
+            .tempdir_in(root_path)?
+            .keep();
+        let backup = dir.join("previous.app");
+        let recovery = walk(&dir)?;
+        trusted_dir(&recovery, true)?;
+        journal.prepare(&backup)?;
+        // Rechecks the receipt at the actual source mutation and verifies the
+        // object after the move. Do not attach a recursive cleanup guard.
+        if let Err(error) = isolate_in(app, expected, &backup, roots) {
+            let _ = std::fs::remove_dir(&dir); // only succeeds if still empty
+            return Err(error);
+        }
+        Some((recovery, backup, prior.bundle))
+    } else {
+        None
+    };
+
+    let recover = |reason: crate::AppError| -> AppResult<(Option<PathBuf>, Option<String>)> {
+        if let Some((recovery, backup, prior)) = &recovery {
+            let leaf = bundle_name(backup)?;
+            if !same_dir(recovery, leaf, prior).unwrap_or(false) {
+                return Err(format!("{reason}；旧版本隔离状态待核对：{}", backup.display()).into());
+            }
+            match renameat_with(recovery, leaf, &root, dest_name, RenameFlags::NOREPLACE) {
+                Ok(()) => {
+                    let _ = recovery.sync_all();
+                    let _ = root.sync_all();
+                    if let Some(parent) = backup.parent() {
+                        let _ = std::fs::remove_dir(parent); // never recursive
+                    }
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "{reason}；未覆盖目标，原版本保留在 {}：{error}",
+                        backup.display()
+                    )
+                    .into());
+                }
+            }
+        }
+        Err(reason)
+    };
+    let install = (|| -> AppResult<()> {
+        before_commit()?;
+        if Object::opened(&walk(root_path)?)? != root_id
+            || !same_dir(&root, name, &stage_id)?
+            || !same_dir(&stage, staged_name, &pending_id)?
+        {
+            return Err("暂存或目标目录已变化，未替换".into());
+        }
+        renameat_with(
+            &stage,
+            staged_name,
+            &root,
+            dest_name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(read_error)
+    })();
+    if let Err(error) = install {
+        return recover(error);
+    }
+
+    let verify = (|| -> AppResult<()> {
+        if !same_dir(&root, dest_name, &pending_id)? {
+            return Err("安装后的应用程序包身份待核对".into());
+        }
+        if let Some(snapshot) = new_snapshot {
+            if inspect(&root, dest_name, root_id.dev)? != snapshot {
+                return Err("安装后的应用程序包内容待核对".into());
+            }
+        }
+        root.sync_all()?;
+        stage.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = verify {
+        // Do not move an unrelated replacement out of the target. If the
+        // staged object survived unchanged, roll it back before restoring old.
+        if same_dir(&root, dest_name, &pending_id).unwrap_or(false)
+            && renameat_with(
+                &root,
+                dest_name,
+                &stage,
+                staged_name,
+                RenameFlags::NOREPLACE,
+            )
+            .is_ok()
+        {
+            let _ = stage.sync_all();
+            let _ = root.sync_all();
+            return recover(error);
+        }
+        return match &recovery {
+            Some((_, backup, _)) => {
+                Err(format!("{error}；原版本保留在 {}", backup.display()).into())
+            }
+            None => Err(error),
+        };
+    }
+    Ok((recovery.map(|(_, backup, _)| backup), new_proof))
 }
 
 #[cfg(test)]
@@ -482,6 +663,172 @@ mod tests {
         assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots).is_err());
         assert!(main.exists());
         assert!(!fixture.backup.exists());
+    }
+
+    fn new_stage(root: &Path) -> PathBuf {
+        let dir = crate::installer::protected::private_builder()
+            .prefix(".yezi-stage-")
+            .tempdir_in(root)
+            .unwrap()
+            .keep();
+        let bundle = dir.join("Fixture.app");
+        fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+        )
+        .unwrap();
+        let main = bundle.join("Contents/MacOS/Fixture");
+        fs::write(&main, b"inert new object").unwrap();
+        fs::set_permissions(main, fs::Permissions::from_mode(0o700)).unwrap();
+        bundle
+    }
+
+    #[test]
+    fn publish_rejects_replaced_bundle_before_moving_it() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let dest = Path::new(&fx.app.install_path);
+        let current_file = dest.join("Contents/MacOS/Fixture");
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        fs::write(&current_file, b"unrelated replacement").unwrap();
+        assert!(publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(())
+        )
+        .is_err());
+        assert_eq!(fs::read(current_file).unwrap(), b"unrelated replacement");
+        assert!(stage.is_dir());
+    }
+
+    #[test]
+    fn publish_upgrade_preserves_original_bundle_and_returns_new_receipt() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        let dest = Path::new(&fx.app.install_path);
+        let (backup, proof) = publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(()),
+        )
+        .unwrap();
+        let binary = "Contents/MacOS/Fixture";
+        assert_eq!(fs::read(dest.join(binary)).unwrap(), b"inert new object");
+        assert_eq!(
+            fs::read(backup.unwrap().join(binary)).unwrap(),
+            b"never run fixture"
+        );
+        assert_eq!(proof.unwrap(), prove_in(&fx.app, &roots).unwrap());
+    }
+
+    #[test]
+    fn fresh_bundle_publish_refuses_a_late_even_empty_target() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let stage = new_stage(&fx.root);
+        let dest = fx.root.join("Other.app");
+        let result = publish_in(
+            &stage,
+            &dest,
+            None,
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || {
+                fs::create_dir(&dest)?;
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dest).unwrap().count(), 0);
+        assert!(stage.is_dir());
+    }
+
+    #[test]
+    fn fresh_bundle_with_binary_plist_grants_no_removal_proof() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let stage = new_stage(&fx.root);
+        fs::write(stage.join("Contents/Info.plist"), b"bplist00fixture").unwrap();
+        let dest = fx.root.join("Other.app");
+        let result = publish_in(
+            &stage,
+            &dest,
+            None,
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(result, (None, None));
+        assert!(dest.is_dir());
+        // Also exercise the public adapter with a fresh user-selected root.
+        let stage = new_stage(&fx.root);
+        let outside = fx.root.join("Custom.app");
+        assert_eq!(
+            publish(
+                &stage,
+                &outside,
+                None,
+                &fx.app.app_id,
+                &crate::installer::review::Previous::fixture()
+            )
+            .unwrap(),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn late_upgrade_collision_keeps_the_prior_bundle_in_recovery() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        let dest = Path::new(&fx.app.install_path);
+        let result = publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || {
+                fs::create_dir(dest)?;
+                fs::write(dest.join("new-arrival"), b"leave me alone")?;
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().to_string().contains("原版本保留"));
+        assert_eq!(
+            fs::read(dest.join("new-arrival")).unwrap(),
+            b"leave me alone"
+        );
+        let recovery = fs::read_dir(&fx.root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".yezi-bundle-recovery-")
+            })
+            .unwrap();
+        assert_eq!(
+            fs::read(recovery.path().join("previous.app/Contents/MacOS/Fixture")).unwrap(),
+            b"never run fixture"
+        );
     }
 
     #[test]

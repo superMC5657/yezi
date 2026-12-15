@@ -94,6 +94,13 @@ impl Files {
         })
     }
 
+    pub fn attest(root: &Path, app: &InstalledApp, staged: &str) -> AppResult<()> {
+        if serde_json::to_string(&Self::capture(root, app)?)? != staged {
+            return Err("发布后文件或清单被替换，未授予删除权限".into());
+        }
+        Ok(())
+    }
+
     pub fn checked(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
         let bound: Self =
             serde_json::from_str(raw.ok_or("旧安装缺少文件凭据，请手动处理或从列表移除")?)
@@ -130,6 +137,17 @@ impl Files {
     }
 }
 
+pub(super) fn private_builder() -> tempfile::Builder<'static, 'static> {
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        builder
+    };
+    builder
+}
 pub(super) fn private_root(data: &Path, operation: &str) -> AppResult<PathBuf> {
     let dir = data.join("quarantine").join(operation);
     let mut builder = fs::DirBuilder::new();

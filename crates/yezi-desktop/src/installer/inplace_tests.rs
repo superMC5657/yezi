@@ -122,76 +122,87 @@ fn extract_single_binary_for_inplace_skips_docs_and_rejects_multi_dll_bundle() {
     assert_eq!(std::fs::read(&target).unwrap(), b"jbgit-v3-from-tgz");
 }
 
+fn fixture_overlay(
+    archive: &Path,
+    app_dir: &Path,
+    entry: &Path,
+    extra_tokens: &[&str],
+    relocate: impl FnMut(&Path, &Path, &str) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let expected = super::super::single_file::proof(entry)?;
+    overlay_external(
+        archive,
+        &AssetKind::PortableZip,
+        Overlay {
+            target_dir: app_dir,
+            extra_tokens,
+            entry,
+            expected: &expected,
+            host: TargetHost::current(),
+        },
+        |_, _| Ok(()), // This fixture exercises transaction mechanics with inert bytes.
+        |_| Ok(()),    // SQLite evidence is covered at the engine boundary.
+        relocate,
+    )
+}
+
 #[test]
 fn overlay_external_dedicated_dir_preserves_user_data_and_rolls_back_on_error() {
     let dir = tempfile::tempdir().unwrap();
     let app_dir = dir.path().join("PortableApps").join("MyApp");
     std::fs::create_dir_all(app_dir.join("data")).unwrap();
-    std::fs::write(app_dir.join("app.exe"), b"app-v1").unwrap();
+    let entry = app_dir.join("app.exe");
+    std::fs::write(&entry, b"app-v1").unwrap();
     std::fs::write(app_dir.join("core.dll"), b"core-v1").unwrap();
     std::fs::write(app_dir.join("config.yaml"), b"user-config-keep").unwrap();
-    std::fs::write(app_dir.join("data").join("user.db"), b"user-db-keep").unwrap();
+    std::fs::write(app_dir.join("data/user.db"), b"user-db-keep").unwrap();
 
     let v2_zip = dir.path().join("myapp-v2.zip");
     write_zip(
         &v2_zip,
+        &[("app.exe", b"app-v2"), ("core.dll", b"external-owned")],
+    );
+    let conflict = fixture_overlay(&v2_zip, &app_dir, &entry, &[], protected_move).unwrap_err();
+    assert!(conflict.contains("冲突"));
+    assert_eq!(std::fs::read(&entry).unwrap(), b"app-v1");
+    assert_eq!(std::fs::read(app_dir.join("core.dll")).unwrap(), b"core-v1");
+
+    write_zip(
+        &v2_zip,
         &[
             ("MyApp-v2/app.exe", b"app-v2"),
-            ("MyApp-v2/core.dll", b"core-v2"),
             ("MyApp-v2/extra.dll", b"extra-v2"),
         ],
     );
-
-    overlay_external_dedicated_dir(&v2_zip, &AssetKind::PortableZip, &app_dir).unwrap();
-    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v2");
-    assert_eq!(std::fs::read(app_dir.join("core.dll")).unwrap(), b"core-v2");
+    let backup = fixture_overlay(&v2_zip, &app_dir, &entry, &[], protected_move).unwrap();
+    assert_eq!(std::fs::read(backup).unwrap(), b"app-v1");
+    assert_eq!(std::fs::read(&entry).unwrap(), b"app-v2");
     assert_eq!(
         std::fs::read(app_dir.join("extra.dll")).unwrap(),
         b"extra-v2"
     );
-    assert_eq!(
-        std::fs::read(app_dir.join("config.yaml")).unwrap(),
-        b"user-config-keep"
-    );
-    assert_eq!(
-        std::fs::read(app_dir.join("data").join("user.db")).unwrap(),
-        b"user-db-keep"
-    );
 
-    // 注入第 4 次移动失败，验证全部文件回滚到 v2 且新增文件不残留
+    // Inject a failure while promoting the new main, after an addition and
+    // parking the previous program. Only the verified addition is rolled back.
     let v3_zip = dir.path().join("myapp-v3.zip");
-    write_zip(
-        &v3_zip,
-        &[
-            ("app.exe", b"app-v3"),
-            ("core.dll", b"core-v3"),
-            ("new3.dll", b"new3-v3"),
-        ],
-    );
-    let mut move_count = 0usize;
-    let err = overlay_external_dedicated_dir_with(
-        &v3_zip,
-        &AssetKind::PortableZip,
-        &app_dir,
-        |from, to| {
-            move_count += 1;
-            if move_count == 4 {
-                return Err(io::Error::other("injected mid-overlay lock"));
-            }
-            std::fs::rename(from, to)
-        },
-    )
+    write_zip(&v3_zip, &[("app.exe", b"app-v3"), ("new3.dll", b"new3-v3")]);
+    let err = fixture_overlay(&v3_zip, &app_dir, &entry, &[], |from, to, expected| {
+        if to == entry.as_path() && from.file_name() == Some(std::ffi::OsStr::new("app.exe")) {
+            return Err("injected mid-overlay lock".into());
+        }
+        protected_move(from, to, expected)
+    })
     .unwrap_err();
-    assert!(err.contains("已回滚") || err.contains("占用"), "err: {err}");
-    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v2");
-    assert_eq!(std::fs::read(app_dir.join("core.dll")).unwrap(), b"core-v2");
+    assert!(err.contains("已回滚"), "{err}");
+    assert_eq!(std::fs::read(&entry).unwrap(), b"app-v2");
+    assert_eq!(std::fs::read(app_dir.join("core.dll")).unwrap(), b"core-v1");
     assert!(!app_dir.join("new3.dll").exists());
     assert_eq!(
         std::fs::read(app_dir.join("config.yaml")).unwrap(),
         b"user-config-keep"
     );
     assert_eq!(
-        std::fs::read(app_dir.join("data").join("user.db")).unwrap(),
+        std::fs::read(app_dir.join("data/user.db")).unwrap(),
         b"user-db-keep"
     );
 }
@@ -216,28 +227,84 @@ fn overlay_external_dedicated_dir_accepts_hyphenated_dir_and_extra_tokens() {
     let dir = tempfile::tempdir().unwrap();
     let app_dir = dir.path().join("PortableApps").join("my-app");
     std::fs::create_dir_all(&app_dir).unwrap();
-    std::fs::write(app_dir.join("myapp.exe"), b"v1").unwrap();
-    std::fs::write(app_dir.join("myapp-helper.exe"), b"helper-v1").unwrap();
-
+    let entry = app_dir.join("myapp.exe");
+    std::fs::write(&entry, b"v1").unwrap();
     let zip_path = dir.path().join("update.zip");
     write_zip(
         &zip_path,
         &[("myapp.exe", b"v2"), ("myapp-helper.exe", b"helper-v2")],
     );
-
-    overlay_external_dedicated_dir_for_app(
-        &zip_path,
-        &AssetKind::PortableZip,
-        &app_dir,
-        &["my-app"],
-    )
-    .unwrap();
-    assert_eq!(std::fs::read(app_dir.join("myapp.exe")).unwrap(), b"v2");
+    let backup = fixture_overlay(&zip_path, &app_dir, &entry, &["my-app"], protected_move).unwrap();
+    assert_eq!(std::fs::read(&entry).unwrap(), b"v2");
+    assert_eq!(std::fs::read(backup).unwrap(), b"v1");
     assert_eq!(
         std::fs::read(app_dir.join("myapp-helper.exe")).unwrap(),
         b"helper-v2"
     );
-    assert!(overlay_external_dedicated_dir(&zip_path, &AssetKind::PortableZip, &app_dir).is_ok());
+    assert!(fixture_overlay(&zip_path, &app_dir, &entry, &["my-app"], protected_move).is_err());
+}
+
+#[test]
+fn overlay_respects_journal_failure_and_late_collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("MyApp");
+    std::fs::create_dir(&app).unwrap();
+    let entry = app.join("app.exe");
+    let additional = app.join("new.dll");
+    std::fs::write(&entry, b"original").unwrap();
+    let archive = dir.path().join("update.zip");
+    write_zip(
+        &archive,
+        &[("app.exe", b"new program"), ("new.dll", b"packaged")],
+    );
+    let expected = super::super::single_file::proof(&entry).unwrap();
+    let failed = overlay_external(
+        &archive,
+        &AssetKind::PortableZip,
+        Overlay {
+            target_dir: &app,
+            extra_tokens: &[],
+            entry: &entry,
+            expected: &expected,
+            host: TargetHost::current(),
+        },
+        |_, _| Ok(()),
+        |_| Err("journal rejected fixture".into()),
+        |_, _, _| panic!("must not mutate before durable intent"),
+    )
+    .unwrap_err();
+    assert!(failed.contains("journal rejected"));
+    assert!(!additional.exists());
+    assert_eq!(std::fs::read(&entry).unwrap(), b"original");
+
+    let failed = fixture_overlay(&archive, &app, &entry, &[], |src, dest, expected| {
+        if dest == additional.as_path() {
+            std::fs::write(dest, b"late user file").unwrap();
+        }
+        protected_move(src, dest, expected)
+    })
+    .unwrap_err();
+    assert!(failed.contains("已回滚"));
+    assert_eq!(std::fs::read(additional).unwrap(), b"late user file");
+    assert_eq!(std::fs::read(entry).unwrap(), b"original");
+}
+
+#[cfg(unix)]
+#[test]
+fn overlay_rejects_linked_parent_without_writing_through_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("MyApp");
+    let outside = dir.path().join("user-files");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, app.join("data")).unwrap();
+    let entry = app.join("app.exe");
+    std::fs::write(&entry, b"v1").unwrap();
+    let archive = dir.path().join("update.zip");
+    write_zip(&archive, &[("app.exe", b"v2"), ("data/new.dll", b"inert")]);
+    assert!(fixture_overlay(&archive, &app, &entry, &[], protected_move).is_err());
+    assert_eq!(std::fs::read(&entry).unwrap(), b"v1");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

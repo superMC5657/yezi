@@ -160,43 +160,53 @@ pub fn resolve_rpm_installed_version(package_names: &[String]) -> Option<String>
     query_pkg_version(package_names, rpm_query_version_argv)
 }
 
-/// 按落盘路径反查所属系统包类型（`deb` / `rpm`）与清理后的静态版本。
+#[cfg(target_os = "linux")]
+type PackageOwner = Option<Option<(crate::installer::AssetKind, Option<String>)>>;
+
+#[cfg(target_os = "linux")]
+fn package_owner(
+    path: &str,
+    probe: impl Fn(&str, super::super::deb::Manager) -> super::super::deb::Ownership,
+    deb_version: impl Fn(&str) -> Option<String>,
+) -> PackageOwner {
+    use super::super::deb::{Manager, Ownership::*};
+    use crate::installer::AssetKind;
+    let clean = path.trim().trim_matches('"');
+    let deb = probe(clean, Manager::Deb);
+    let rpm = probe(clean, Manager::Rpm);
+    let (kind, version) = match (deb, rpm) {
+        (Unowned, Unowned) => return None,
+        (Owned(name), Unowned) => (AssetKind::Deb, deb_version(&name)),
+        (Unowned, Owned(version)) => (AssetKind::Rpm, Some(version)),
+        _ => return Some(None),
+    };
+    Some(Some((
+        kind,
+        version.map(|v| yezi_scanner::linux::clean_distro_package_version(&v)),
+    )))
+}
+
+/// Only a completed, negative search permits the external single-file route.
+#[cfg(target_os = "linux")]
+pub fn probe_package_owner_by_path(path: &str) -> Option<Option<crate::installer::AssetKind>> {
+    package_owner(path, super::super::deb::package_ownership, |_| None)
+        .map(|owner| owner.map(|(kind, _)| kind))
+}
+
+/// Package version for display, not removal authority.
 pub fn resolve_package_owner_by_path(
-    install_path: &str,
+    path: &str,
 ) -> Option<(crate::installer::AssetKind, Option<String>)> {
     #[cfg(target_os = "linux")]
     {
-        let clean = install_path.trim().trim_matches('"');
-        if clean.is_empty() {
-            return None;
-        }
-        if let Some(search) =
-            super::super::deb::package_query("/usr/bin/dpkg-query", &["-S", "--", clean])
-        {
-            let owners = yezi_scanner::linux::parse_dpkg_search_output(&search);
-            if let Some(pkg) = owners.get(clean) {
-                let ver = resolve_deb_installed_version(std::slice::from_ref(pkg))
-                    .map(|v| yezi_scanner::linux::clean_distro_package_version(&v));
-                return Some((crate::installer::AssetKind::Deb, ver));
-            }
-        }
-        if let Some(output) = super::super::deb::package_query(
-            "/usr/bin/rpm",
-            &["-qf", "--qf", "%{VERSION}\n", "--", clean],
-        ) {
-            let ver = output
-                .lines()
-                .next()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.contains(' '))
-                .map(yezi_scanner::linux::clean_distro_package_version);
-            return Some((crate::installer::AssetKind::Rpm, ver));
-        }
-        None
+        package_owner(path, super::super::deb::package_ownership, |name| {
+            resolve_deb_installed_version(&[name.to_owned()])
+        })
+        .flatten()
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = install_path;
+        let _ = path;
         None
     }
 }
@@ -223,6 +233,7 @@ pub(in crate::installer) fn place_appimage(
     dst: &Path,
     expected: Option<&str>,
     sha256: &str,
+    journal: &crate::installer::review::Previous,
 ) -> Result<(String, Option<std::path::PathBuf>), String> {
     use crate::installer::{protected::relocate, single_file};
     use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
@@ -324,7 +335,7 @@ pub(in crate::installer) fn place_appimage(
         }
     }
     single_file::checked_dir(parent)?;
-    let stage = tempfile::Builder::new()
+    let stage = crate::installer::protected::private_builder()
         .prefix(".yezi-appimage-stage-")
         .tempdir_in(parent)
         .map_err(failure)?;
@@ -358,11 +369,12 @@ pub(in crate::installer) fn place_appimage(
     let proof = single_file::proof(&staged)?;
     check_target()?;
     let backup = if let Some(prior) = expected {
-        let root = tempfile::Builder::new()
+        let root = crate::installer::protected::private_builder()
             .prefix(".yezi-appimage-recovery-")
             .tempdir_in(parent)
             .map_err(failure)?;
         let backup = root.path().join("previous.AppImage");
+        journal.prepare(&backup)?;
         // Keep recovery storage even if relocation reports an uncertain result
         // after its filesystem write.
         let _ = root.keep();
@@ -471,20 +483,48 @@ mod tests {
         let dst = temp.path().join("destination.AppImage");
         let sha = image(&src, 1);
         std::fs::write(&dst, b"not our file").unwrap();
-        assert!(place_appimage(&src, &dst, None, &sha).is_err());
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &sha,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
         assert_eq!(std::fs::read(&dst).unwrap(), b"not our file");
         std::fs::remove_file(&dst).unwrap();
         symlink("absent", &dst).unwrap();
-        assert!(place_appimage(&src, &dst, None, &sha).is_err());
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &sha,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
         assert_eq!(std::fs::read_link(&dst).unwrap(), Path::new("absent"));
         std::fs::remove_file(&dst).unwrap();
-        assert!(place_appimage(&src, &dst, None, &"f".repeat(64)).is_err());
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &"f".repeat(64),
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
         assert!(!dst.exists());
         let not_image = [0u8; 64];
         std::fs::write(&src, not_image).unwrap();
         use sha2::{Digest, Sha256};
         let invalid_sha = hex::encode(Sha256::digest(not_image));
-        assert!(place_appimage(&src, &dst, None, &invalid_sha).is_err());
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &invalid_sha,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
         assert!(!dst.exists());
     }
 
@@ -496,16 +536,71 @@ mod tests {
         let src = dir.path().join("Obsidian-1.7.AppImage");
         let dst = dir.path().join("installed/Obsidian.AppImage");
         let sha = image(&src, 1);
-        let (proof, backup) = place_appimage(&src, &dst, None, &sha).unwrap();
+        let (proof, backup) = place_appimage(
+            &src,
+            &dst,
+            None,
+            &sha,
+            &crate::installer::review::Previous::fixture(),
+        )
+        .unwrap();
         assert!(backup.is_none());
         let mode = dst.metadata().unwrap().permissions().mode();
         assert_ne!(mode & 0o111, 0);
         let sha2 = image(&src, 2);
-        assert!(place_appimage(&src, &dst, Some("wrong"), &sha2).is_err());
+        assert!(place_appimage(
+            &src,
+            &dst,
+            Some("wrong"),
+            &sha2,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
         assert_eq!(std::fs::read(&dst).unwrap()[64], 1);
-        let (proof2, backup) = place_appimage(&src, &dst, Some(&proof), &sha2).unwrap();
+        let (proof2, backup) = place_appimage(
+            &src,
+            &dst,
+            Some(&proof),
+            &sha2,
+            &crate::installer::review::Previous::fixture(),
+        )
+        .unwrap();
         assert_ne!(proof2, proof);
         assert_eq!(std::fs::read(&dst).unwrap()[64], 2);
         assert_eq!(std::fs::read(backup.unwrap()).unwrap()[64], 1);
+    }
+    #[cfg(target_os = "linux")]
+    use crate::installer::{
+        deb::{Manager, Ownership, Ownership::*},
+        AssetKind,
+    };
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn package_lookup_errors_and_conflicting_owners_do_not_allow_external_removal() {
+        let lookup = |deb: Ownership, rpm: Ownership| {
+            package_owner(
+                "/opt/fixture",
+                move |_, mgr| match mgr {
+                    Manager::Deb => deb.clone(),
+                    Manager::Rpm => rpm.clone(),
+                },
+                |_| Some("2.1".to_owned()),
+            )
+        };
+        assert_eq!(lookup(Unowned, Unowned), None);
+        assert_eq!(lookup(Unknown, Unowned), Some(None));
+        assert_eq!(lookup(Unowned, Unknown), Some(None));
+        assert_eq!(lookup(Owned("fixture".into()), Unknown), Some(None));
+        assert_eq!(
+            lookup(Owned("fixture".into()), Owned("1.0".into())),
+            Some(None)
+        );
+        assert!(
+            matches!(lookup(Owned("fixture".into()),Unowned),Some(Some((AssetKind::Deb,Some(v)))) if v=="2.1")
+        );
+        assert!(
+            matches!(lookup(Unowned,Owned("1.0".into())),Some(Some((AssetKind::Rpm,Some(v)))) if v=="1.0")
+        );
     }
 }

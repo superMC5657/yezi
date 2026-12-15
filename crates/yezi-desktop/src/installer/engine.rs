@@ -332,18 +332,6 @@ impl InstallEngine {
             )
         };
 
-        if let Some(guard) = super::coordination::current_guard() {
-            if let Some(app) = &existing {
-                let identity = state.db()?.installation(&app.app_id)?;
-                if identity.layout == "directory" {
-                    let files =
-                        super::protected::Files::checked(app, identity.file_proof.as_deref())?;
-                    guard.lock_path(&files.root)?;
-                }
-                guard.lock_installed(app)?;
-            }
-            guard.invalidate()?;
-        }
         if let Some(name) = &req.single_file_name {
             if existing.is_some() || req.mode == InstallMode::Update {
                 return Err("升级必须保留现有程序名".into());
@@ -390,6 +378,21 @@ impl InstallEngine {
             InstalledLayout::None
         };
 
+        if let Some(guard) = super::coordination::current_guard() {
+            if let Some(app) = &existing {
+                let identity = state.db()?.installation(&app.app_id)?;
+                if identity.layout == "directory" {
+                    let files =
+                        super::protected::Files::checked(app, identity.file_proof.as_deref())?;
+                    guard.lock_path(&files.root)?;
+                }
+                if let InstalledLayout::ExternalDedicatedDir { app_dir, .. } = &existing_layout {
+                    guard.lock_path(app_dir)?;
+                }
+                guard.lock_installed(app)?;
+            }
+            guard.invalidate()?;
+        }
         // Download format and placement are independent. A ZIP-derived binary
         // in a shared directory never becomes an owned directory during update.
         if let Some(app) = &existing {
@@ -481,30 +484,18 @@ impl InstallEngine {
         )?;
         // The ordinary download cache may itself be the shared bin. A colliding
         // cache entry must never overwrite an executable before verification.
-        let isolated = req.single_file_name.is_some()
-            || matches!(
-                existing_layout,
-                InstalledLayout::ExternalSingleBinary { .. }
-            )
-            || AssetKind::from_str_opt(&asset.kind).is_some_and(|k| k.is_portable())
-            || (host.os == DetectedOs::Windows && asset.name.to_lowercase().ends_with(".exe"));
-        let download_stage = if isolated {
-            if !single_file::safe_component(&asset.name) {
-                return Err("资产名不安全".into());
-            }
-            Some(tempfile::tempdir()?)
-        } else {
-            None
-        };
+        if !single_file::safe_component(&asset.name) {
+            return Err("资产名不安全".into());
+        }
+        let download_stage = crate::installer::protected::private_builder()
+            .prefix("yezi-install-")
+            .tempdir()?;
         let (dest_path, actual_sha256) = download::download_asset_with_fallback(
             hub,
             state,
             &req.app_id,
             &asset,
-            download_stage
-                .as_ref()
-                .map(|dir| dir.path())
-                .or(custom_download_dir.as_deref()),
+            Some(download_stage.path()),
             true,
         )
         .await
@@ -794,6 +785,7 @@ impl InstallEngine {
         } else {
             None
         };
+        let journal = super::review::Previous::new(state, existing)?;
         let exec_res = Self::execute_plan(
             state,
             env,
@@ -806,39 +798,11 @@ impl InstallEngine {
                 before_static_ver: before_static_ver.as_deref(),
                 custom_install_dir: req.custom_install_dir.as_deref(),
                 portable_upgrade,
+                journal: journal.clone(),
             },
         )
         .await?;
 
-        if let Some(backup) = &exec_res.backup {
-            let id = super::review::random_id()?;
-            let db = state.db()?;
-            let app = existing.ok_or("未找到原安装")?;
-            let instance = db.installation(&app.app_id)?;
-            let detail = serde_json::to_string(&super::leftovers::History {
-                id: id.clone(),
-                app_id: app.app_id.clone(),
-                installation_id: Some(instance.installation_id),
-                name: app.app_name.clone(),
-                target: app.install_path.clone(),
-                version: Some(app.version.clone()),
-                status: "available".into(),
-                created: yezi_model::now_secs(),
-                backup: Some(backup.to_string_lossy().into_owned()),
-                digest: None,
-                size_bytes: None,
-                can_restore: false,
-                can_rescan: false,
-                can_delete: false,
-            })?;
-            db.durable(|| db.save_uninstall_history(&id, "previous", &detail))
-                .map_err(|e| {
-                    format!(
-                        "已切换程序，原安装保留于 {}，记录待核对：{e}",
-                        backup.display()
-                    )
-                })?;
-        }
         let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
         let uninstall_command = if final_scope == InstallScope::ExternalInplace {
             existing.and_then(|ex| ex.uninstall_command.clone())
@@ -905,7 +869,23 @@ impl InstallEngine {
         } else {
             "[]".to_owned()
         };
-        let appimage_proof = exec_res.image_proof;
+        #[cfg(target_os = "macos")]
+        let bundle_proof = if final_scope == InstallScope::MacosApp {
+            let expected = exec_res.image_proof.clone();
+            if let Some(seal) = &expected {
+                if super::bundle::prove(&installed_app)? != *seal {
+                    return Err("发布后应用包身份变化，未授权自动移除".into());
+                }
+            }
+            expected
+        } else {
+            None
+        };
+        let appimage_proof = exec_res
+            .image_proof
+            .as_ref()
+            .filter(|_| final_scope != InstallScope::MacosApp && directory.is_none())
+            .cloned();
         if let Some(expected) = &appimage_proof {
             if single_file::proof(Path::new(&installed_app.install_path))? != *expected {
                 return Err("AppImage 落盘后身份变化，请核对".into());
@@ -919,23 +899,14 @@ impl InstallEngine {
         };
         // A macOS archive can resolve to an application bundle only after
         // unpacking. Its final scope, not the provisional plan, owns proof.
-        #[cfg(target_os = "macos")]
-        let bundle_proof = if final_scope == InstallScope::MacosApp {
-            let app = installed_app.clone();
-            // Unsupported bundle formats stay listed, with no automatic removal right.
-            super::run_blocking(move || super::bundle::prove(&app))
-                .await?
-                .ok()
-        } else {
-            None
-        };
         let portable_proof =
             if let Some(root) = directory.filter(|_| final_scope == InstallScope::YeziPortable) {
                 let row = installed_app.clone();
+                let staged = exec_res.image_proof.ok_or("缺少暂存文件凭据")?;
                 Some(
                     super::run_blocking(move || -> AppResult<String> {
-                        let proof = super::protected::Files::capture(&root, &row)?;
-                        Ok(serde_json::to_string(&proof).map_err(|e| e.to_string())?)
+                        super::protected::Files::attest(&root, &row, &staged)?;
+                        Ok(staged)
                     })
                     .await??,
                 )
@@ -946,6 +917,7 @@ impl InstallEngine {
             let db = state.db()?;
             db.durable(|| {
                 if db.installation_revision(&installed_app.app_id)?!=revision { return Err(rusqlite::Error::InvalidQuery); }
+                if let Some(backup)=&exec_res.backup {journal.finish(&db,backup)?;}
                 if existing.is_some() && install_plan.mode==InstallMode::Update {
                     managed::record_upgrade(&db, &installed_app)?;
                 } else {
@@ -1025,6 +997,7 @@ impl InstallEngine {
             before_static_ver,
             custom_install_dir,
             portable_upgrade,
+            journal,
         } = options;
         let app_id = detail.core.id.clone();
         let app_name = detail.core.name.clone();
@@ -1054,28 +1027,28 @@ impl InstallEngine {
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_string();
-                let final_path = super::run_blocking(move || -> Result<String, String> {
+                let guard = super::coordination::current_guard().ok_or("缺少安装锁")?;
+                guard.lock_path(&dir)?;
+                super::protected::owned(state, &app_id, &dir)?;
+                let expected = single_file::proof(&entry)?;
+                guard.invalidate()?;
+                let backup = super::run_blocking(move || {
                     inplace::overlay_external_dedicated_dir_for_app(
                         &archive,
                         &kind,
                         &dir,
                         &[&repo_clone, &name_clone, &entry_stem],
-                    )?;
-                    if entry.is_file() {
-                        Ok(entry.to_string_lossy().into_owned())
-                    } else {
-                        managed::program_entry(&dir, &name_clone, &repo_clone)
-                            .map_err(|err| err.to_string())?
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .ok_or_else(|| "无法在目标目录确认更新后的主程序".to_string())
-                    }
+                        &entry,
+                        &expected,
+                        env.host,
+                        &journal,
+                    )
                 })
-                .await
-                .map_err(|e| e.to_string())??;
+                .await??;
                 Ok(StrategyExecutionResult {
                     image_proof: None,
-                    backup: None,
-                    install_path: final_path,
+                    backup: Some(backup),
+                    install_path: existing_entry.to_string_lossy().into_owned(),
                     override_version: None,
                     override_scope: None,
                 })
@@ -1100,13 +1073,17 @@ impl InstallEngine {
                         dest_path,
                         asset_kind,
                         &mac_parent,
-                        None,
+                        platform::macos::Placement {
+                            app_id: app_id.clone(),
+                            journal: journal.clone(),
+                            old: None,
+                        },
                     )
                     .await?
                     {
                         return Ok(StrategyExecutionResult {
-                            image_proof: None,
-                            backup: None,
+                            image_proof: bundle_res.proof,
+                            backup: bundle_res.backup,
                             install_path: bundle_res.bundle_path.to_string_lossy().into_owned(),
                             override_version: bundle_res.detected_version,
                             override_scope: Some(InstallScope::MacosApp),
@@ -1131,6 +1108,7 @@ impl InstallEngine {
                 let policy = portable::StagingPolicy {
                     host: env.host,
                     validate: portable::validate_staged_program,
+                    journal,
                     shortcuts: policy,
                     destination: portable_upgrade.map_or(
                         portable::DirectoryDestination::Fresh,
@@ -1168,7 +1146,7 @@ impl InstallEngine {
                     .map_err(|e| e.to_string())??;
 
                 Ok(StrategyExecutionResult {
-                    image_proof: None,
+                    image_proof: Some(entry.proof),
                     backup: entry.backup,
                     install_path: entry.main.to_string_lossy().into_owned(),
                     override_version: None,
@@ -1182,11 +1160,35 @@ impl InstallEngine {
             } => {
                 #[cfg(target_os = "macos")]
                 {
+                    let old = if let Some(path) = existing_bundle {
+                        super::protected::owned(state, &app_id, path)?;
+                        let db = state.db()?;
+                        let app = db.get_installed_app(&app_id)?.ok_or("缺少原应用包记录")?;
+                        let instance = db.installation(&app_id)?;
+                        if instance.ownership != "yezi"
+                            || instance.layout != "bundle"
+                            || Path::new(&app.install_path) != path
+                            || install_plan.mode != InstallMode::Update
+                            || install_plan.target_scope != InstallScope::MacosApp
+                        {
+                            return Err("无法确认原应用所有权，拒绝自动更新".into());
+                        }
+                        Some((app, instance.file_proof.ok_or("缺少原应用包证明")?))
+                    } else if install_plan.mode == InstallMode::Update {
+                        return Err("缺少原应用包位置，拒绝更新".into());
+                    } else {
+                        None
+                    };
+                    let placement = platform::macos::Placement {
+                        app_id: app_id.clone(),
+                        journal,
+                        old,
+                    };
                     let res = if *source_kind == AssetKind::Dmg {
                         platform::macos::install_dmg_into(
                             dest_path,
                             Some(target_parent_dir),
-                            existing_bundle.as_deref(),
+                            placement,
                         )
                         .await?
                     } else {
@@ -1194,13 +1196,13 @@ impl InstallEngine {
                             dest_path,
                             source_kind,
                             target_parent_dir,
-                            existing_bundle.as_deref(),
+                            placement,
                         )
                         .await?
                     };
                     Ok(StrategyExecutionResult {
-                        image_proof: None,
-                        backup: None,
+                        image_proof: res.proof,
+                        backup: res.backup,
                         install_path: res.bundle_path.to_string_lossy().into_owned(),
                         override_version: res.detected_version,
                         override_scope: None,
@@ -1242,7 +1244,13 @@ impl InstallEngine {
                     guard.invalidate()?;
                     let digest = sha256.to_string();
                     let (identity, backup) = super::run_blocking(move || {
-                        platform::linux::place_appimage(&src, &dst, expected.as_deref(), &digest)
+                        platform::linux::place_appimage(
+                            &src,
+                            &dst,
+                            expected.as_deref(),
+                            &digest,
+                            &journal,
+                        )
                     })
                     .await??;
                     Ok(StrategyExecutionResult {
@@ -1350,6 +1358,7 @@ struct ExecutionOptions<'a> {
     before_static_ver: Option<&'a str>,
     custom_install_dir: Option<&'a str>,
     portable_upgrade: Option<super::protected::Files>,
+    journal: super::review::Previous,
 }
 
 struct StrategyExecutionResult {

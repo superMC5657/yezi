@@ -147,6 +147,7 @@ fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
             validate: fixture_validate,
             shortcuts: ShortcutPolicy::Never,
             destination: DirectoryDestination::Fresh,
+            journal: super::super::review::Previous::fixture(),
         },
     )
     .unwrap();
@@ -189,6 +190,7 @@ fn windows_staged_marker_never_replaces_the_existing_program() {
         validate: fixture_validate,
         shortcuts: ShortcutPolicy::Never,
         destination: DirectoryDestination::Fresh,
+        journal: super::super::review::Previous::fixture(),
     };
     let install = || {
         install_portable_archive_entry(
@@ -1031,6 +1033,7 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
             StagingPolicy {
                 host: windows,
                 destination: DirectoryDestination::Fresh,
+                journal: super::super::review::Previous::fixture(),
                 validate: validate_staged_program,
                 shortcuts: ShortcutPolicy::Never,
             },

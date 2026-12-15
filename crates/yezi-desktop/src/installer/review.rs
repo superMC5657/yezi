@@ -269,3 +269,101 @@ pub(super) fn removed_evidence(
         .transpose()?
         .unwrap_or_default())
 }
+
+/// A parked program is data, not disposable staging. Persist its destination
+/// before moving the old object, and make the receipt final only together
+/// with the installation it belongs to. Uncertain entries stay read-only.
+#[derive(Clone, Default)]
+pub(super) struct Previous(Option<std::sync::Arc<PreviousIntent>>, #[cfg(test)] bool);
+struct PreviousIntent {
+    db: std::sync::Arc<Mutex<yezi_db::Database>>,
+    row: History,
+    instance: Installation,
+}
+impl Previous {
+    pub(super) fn new(
+        state: &dyn InstallerHost,
+        existing: Option<&InstalledApp>,
+    ) -> AppResult<Self> {
+        let Some(app) = existing else {
+            return Ok(Self::default());
+        };
+        let instance = state.db()?.installation(&app.app_id)?;
+        let row = History {
+            id: random_id()?,
+            app_id: app.app_id.clone(),
+            name: app.app_name.clone(),
+            created: yezi_model::now_secs(),
+            target: app.install_path.clone(),
+            backup: None,
+            status: "needs_review".into(),
+            digest: None,
+            installation_id: Some(instance.installation_id.clone()),
+            version: Some(app.version.clone()),
+            size_bytes: None,
+            can_restore: false,
+            can_rescan: false,
+            can_delete: false,
+        };
+        Ok(Self(
+            Some(std::sync::Arc::new(PreviousIntent {
+                db: state.history_db().ok_or("缺少恢复数据库")?,
+                row,
+                instance,
+            })),
+            #[cfg(test)]
+            false,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        Self(None, true)
+    }
+
+    pub(super) fn prepare(&self, path: &std::path::Path) -> Result<(), String> {
+        let Some(intent) = &self.0 else {
+            #[cfg(test)]
+            if self.1 {
+                return Ok(());
+            }
+            return Err("缺少原安装及恢复凭据".into());
+        };
+        let mut row = intent.row.clone();
+        row.backup = Some(path.to_str().ok_or("恢复路径不可记录")?.into());
+        let raw = serde_json::to_string(&row).map_err(|e| e.to_string())?;
+        let db = intent.db.lock().map_err(|_| "恢复数据库不可用")?;
+        db.durable(|| {
+            if db.installation(&row.app_id)? != intent.instance {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            db.exec_write(
+                "INSERT INTO uninstall_history VALUES(?1,'previous',?2,unixepoch())",
+                params![row.id, raw],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| format!("无法保全恢复记录，未替换：{e}"))
+    }
+    pub(super) fn finish(
+        &self,
+        db: &yezi_db::Database,
+        path: &std::path::Path,
+    ) -> rusqlite::Result<()> {
+        let intent = self.0.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        let mut row = intent.row.clone();
+        row.backup = Some(path.to_str().ok_or(rusqlite::Error::InvalidQuery)?.into());
+        let json =
+            |r: &History| serde_json::to_string(r).map_err(|_| rusqlite::Error::InvalidQuery);
+        let pending = json(&row)?;
+        row.status = "available".into();
+        if db.exec_write(
+            "UPDATE uninstall_history SET detail=?1 WHERE id=?2 AND kind='previous' AND detail=?3",
+            params![json(&row)?, row.id, pending],
+        )? != 1
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+}

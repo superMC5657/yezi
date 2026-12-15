@@ -487,6 +487,104 @@ mod tests {
         );
     }
 
+    #[test]
+    fn committed_single_file_reconciles_only_exact_live_generation_and_proofs() {
+        for (case, expected) in [
+            ("upgrade-kept", "available"),
+            ("upgrade-cleaned", "completed"),
+            ("fresh", "completed"),
+            ("later-generation", "needs_review"),
+            ("wrong-db-proof", "needs_review"),
+            ("replaced-previous", "needs_review"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let host = fixture(temp.path());
+            let bin = temp.path().join("bin");
+            let dir = bin.join(".yezi-Testing");
+            let backup = dir.join("previous");
+            let stage = dir.join("program");
+            let fresh = case == "fresh";
+            fs::create_dir(&dir).unwrap();
+            let old_proof = if fresh {
+                None
+            } else {
+                fs::write(&backup, b"previous binary").unwrap();
+                Some(single_file::proof(&backup).unwrap())
+            };
+            let db = host.db().unwrap();
+            let prior = db.installation(ID).unwrap();
+            let mut app = db.get_managed_record(ID).unwrap().unwrap();
+            let previous = (!fresh).then(|| app.clone());
+            if !fresh {
+                app.version = "2".into();
+                db.save_installed_app(&app).unwrap();
+            }
+            let target = Path::new(&app.install_path);
+            let sealed = single_file::proof(target).unwrap();
+            let operation = "0123456789abcdef0123456789abcdef";
+            let instance: &str = if fresh {
+                operation
+            } else {
+                &prior.installation_id
+            };
+            let bound: &str = if case == "wrong-db-proof" {
+                "foreign binding"
+            } else {
+                &sealed
+            };
+            db.exec_write(
+                "UPDATE installation_instances SET installation_id=?2,layout='single_file',file_proof=?3 WHERE app_id=?1",
+                params![ID,instance,bound],
+            ).unwrap();
+            let snapshot = serde_json::json!({
+                "app":app, "previous":previous, "old_proof":old_proof, "backup":backup,
+                "stage":stage,"new_proof":sealed
+            })
+            .to_string();
+            db.exec_write(
+                "INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status)
+                 VALUES(?1,?2,?3,?4,?5,?6,'committed')",
+                params![operation,ID,instance,prior.generation,if fresh{"single_install"}else{"single_upgrade"},snapshot],
+            ).unwrap();
+            if case == "later-generation" {
+                // An unchanged-looking application can still be a later generation.
+                db.save_installed_app(&app).unwrap();
+            }
+            drop(db);
+            if case == "upgrade-cleaned" {
+                fs::remove_file(&backup).unwrap();
+                fs::remove_dir(&dir).unwrap();
+            } else if case == "replaced-previous" {
+                // Keep the original inode alive: identical replacement bytes
+                // still do not confer authority to report a verified backup.
+                fs::rename(&backup, temp.path().join("old")).unwrap();
+                fs::write(&backup, b"previous binary").unwrap();
+            }
+            let backup_before = fs::read(&backup).ok();
+            let target_before = fs::read(target).unwrap();
+            let dir_existed = dir.is_dir();
+            crate::installer::startup::reconcile(&host).unwrap();
+            crate::installer::startup::reconcile(&host).unwrap();
+            let history = leftovers::history(&host).unwrap();
+            assert_eq!(history.len(), 1, "{case}");
+            let row = &history[0];
+            assert_eq!(row.status, expected, "{case}");
+            assert_eq!(
+                row.backup.as_deref(),
+                if expected == "completed" {
+                    None
+                } else {
+                    backup.to_str()
+                },
+                "{case}"
+            );
+            assert!(!row.can_restore && !row.can_delete);
+            assert_eq!(fs::read(target).unwrap(), target_before, "{case}");
+            assert_eq!(fs::read(&backup).ok(), backup_before, "{case}");
+            assert_eq!(dir.is_dir(), dir_existed, "{case}");
+        }
+    }
+
     #[tokio::test]
     async fn second_runtime_reinstall_invalidates_old_restore_even_if_unmanaged_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -575,6 +673,37 @@ mod tests {
         other.save_installed_app(&app).unwrap();
         other.remove_installed_app(ID).unwrap();
         assert!(removed_evidence(&host, &row, &stamp).is_err());
+    }
+
+    #[test]
+    fn previous_location_is_durable_before_parking_and_not_final_on_commit_failure() {
+        use crate::installer::review::Previous;
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        let app = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        let backup = dir.path().join("previous");
+        let journal = Previous::new(&host, Some(&app)).unwrap();
+        assert!(Previous::default().prepare(&backup).is_err());
+        journal.prepare(&backup).unwrap();
+        let other = yezi_db::Database::open(dir.path().join("db")).unwrap();
+        let visible = || {
+            let (_, raw, _) = other.installation_history_page(0, 1).unwrap().remove(0);
+            serde_json::from_str::<leftovers::History>(&raw).unwrap()
+        };
+        assert!(Path::new(&app.install_path).exists() && !backup.exists());
+        assert_eq!(visible().backup.as_deref(), backup.to_str());
+        assert_eq!(visible().status, "needs_review");
+        let db = host.db().unwrap();
+        assert!(db
+            .durable(|| {
+                journal.finish(&db, &backup)?;
+                Err::<(), _>(rusqlite::Error::InvalidQuery)
+            })
+            .is_err());
+        assert_eq!(visible().status, "needs_review");
+        assert!(db
+            .durable(|| journal.finish(&db, &dir.path().join("other")))
+            .is_err());
     }
 
     #[test]

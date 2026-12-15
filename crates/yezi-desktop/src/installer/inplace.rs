@@ -1,15 +1,12 @@
 use super::paths;
 use super::plan;
-use super::portable::{
-    create_dir_all_tracked, is_windows_lock_error, rename_with_retry_using, sibling_temp_dir,
-    unpack_archive_to_staging, StagingDirGuard,
-};
+use super::portable::{is_windows_lock_error, rename_with_retry_using};
 use super::AssetKind;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use yezi_assets::DetectedOs;
+use yezi_assets::TargetHost;
 
 static FILE_STAGE_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -327,202 +324,232 @@ fn extract_single_binary_for_inplace(
     atomic_swap_file(&image, target_file)
 }
 
-struct OverlayLedger {
-    backed_up: Vec<(PathBuf, PathBuf)>,
-    created_files: Vec<PathBuf>,
-    created_dirs: Vec<PathBuf>,
+/// Externally installed directories convey no ownership of their other files.
+/// Only an independently identified main program may be replaced.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn overlay_external_dedicated_dir_for_app(
+    archive_path: &Path,
+    archive_kind: &AssetKind,
+    target_dir: &Path,
+    extra_tokens: &[&str],
+    entry: &Path,
+    expected: &str,
+    host: TargetHost,
+    journal: &super::review::Previous,
+) -> Result<PathBuf, String> {
+    overlay_external(
+        archive_path,
+        archive_kind,
+        Overlay {
+            target_dir,
+            extra_tokens,
+            entry,
+            expected,
+            host,
+        },
+        super::single_file::validate_bundled_binary,
+        |backup| journal.prepare(backup),
+        protected_move,
+    )
 }
 
-impl OverlayLedger {
-    fn new() -> Self {
-        Self {
-            backed_up: Vec::new(),
-            created_files: Vec::new(),
-            created_dirs: Vec::new(),
-        }
-    }
-
-    fn rollback<F>(&self, move_fn: &mut F)
-    where
-        F: FnMut(&Path, &Path) -> io::Result<()>,
-    {
-        for f in self.created_files.iter().rev() {
-            let _ = std::fs::remove_file(f);
-        }
-        for (orig_dest, bak_path) in self.backed_up.iter().rev() {
-            if let Some(p) = orig_dest.parent() {
-                let _ = std::fs::create_dir_all(p);
-            }
-            let _ = move_fn(bak_path, orig_dest);
-        }
-        for d in self.created_dirs.iter().rev() {
-            let _ = std::fs::remove_dir(d);
-        }
-    }
+struct Overlay<'a> {
+    target_dir: &'a Path,
+    extra_tokens: &'a [&'a str],
+    entry: &'a Path,
+    expected: &'a str,
+    host: TargetHost,
 }
 
-fn collect_relative_paths(root: &Path, cur: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = std::fs::read_dir(cur)
-        .map_err(|e| format!("读取解压目录失败 ({}): {}", cur.display(), e))?;
-    for entry in entries {
+struct NewFile {
+    staged: PathBuf,
+    live: PathBuf,
+    proof: String,
+}
+
+fn protected_move(src: &Path, dst: &Path, expected: &str) -> Result<(), String> {
+    super::protected::relocate(src, dst, expected).map_err(|e| e.to_string())
+}
+
+fn collect_overlay_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        let p = entry.path();
-        if p.is_dir() {
-            collect_relative_paths(root, &p, out)?;
-        } else if p.is_file() {
-            if let Ok(rel) = p.strip_prefix(root) {
-                out.push(rel.to_path_buf());
-            }
+        let path = entry.path();
+        let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+        if !entry
+            .file_name()
+            .to_str()
+            .filter(|n| !n.to_ascii_lowercase().starts_with(".yezi-"))
+            .is_some_and(super::single_file::safe_component)
+        {
+            return Err(format!("归档含无效或保留文件名：{}", rel.display()));
+        }
+        let ty = entry.file_type().map_err(|e| e.to_string())?;
+        if ty.is_dir() {
+            super::single_file::checked_dir(&path)?;
+            collect_overlay_files(root, &path, out)?;
+        } else if ty.is_file() {
+            out.push(rel.to_owned());
+        } else {
+            return Err(format!("归档含非普通对象：{}", rel.display()));
         }
     }
     Ok(())
 }
 
-pub(crate) fn overlay_external_dedicated_dir_with_tokens<F>(
+fn absent_file(path: &Path) -> Result<(), String> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("无法核实目标 {}：{e}", path.display())),
+        Ok(_) => Err(format!("归档路径冲突，未覆盖用户文件：{}", path.display())),
+    }
+}
+
+fn verify_main(path: &Path, expected: &str) -> Result<(), String> {
+    if super::single_file::proof(path)? != expected {
+        return Err("外部安装的主程序已变化，请重新核对".into());
+    }
+    Ok(())
+}
+
+fn overlay_external(
     archive_path: &Path,
     archive_kind: &AssetKind,
-    target_dir: &Path,
-    extra_tokens: &[&str],
-    mut move_fn: F,
-) -> Result<PathBuf, String>
-where
-    F: FnMut(&Path, &Path) -> io::Result<()>,
-{
-    validate_safe_local_path(target_dir)?;
-    let meta = std::fs::symlink_metadata(target_dir)
-        .map_err(|e| format!("目标目录不存在或无法访问 ({}): {}", target_dir.display(), e))?;
-    if !meta.file_type().is_dir() {
-        return Err(format!(
-            "目标不是有效真实目录（禁止软链或文件）: {}",
-            target_dir.display()
-        ));
+    options: Overlay<'_>,
+    validate: fn(&Path, TargetHost) -> Result<(), String>,
+    prepare: impl FnOnce(&Path) -> Result<(), String>,
+    mut relocate: impl FnMut(&Path, &Path, &str) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    use super::single_file::{checked_dir, proof};
+    let Overlay {
+        target_dir,
+        extra_tokens,
+        entry,
+        expected,
+        host,
+    } = options;
+    checked_dir(target_dir)?;
+    let parent = target_dir.parent().ok_or("目标缺少父目录")?;
+    checked_dir(parent)?;
+    let main_rel = entry
+        .strip_prefix(target_dir)
+        .map_err(|_| "已核准的主程序不在目录内")?;
+    if main_rel.as_os_str().is_empty()
+        || !entry.is_absolute()
+        || expected.is_empty()
+        || main_rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("没有可靠的外部主程序凭据".into());
     }
-
-    let mut app_tokens: Vec<String> = Vec::new();
-    if let Some(dir_name) = target_dir.file_name().and_then(|s| s.to_str()) {
-        let tok = plan::normalize_token(dir_name);
-        if !tok.is_empty() {
-            app_tokens.push(tok);
-        }
-    }
-    for raw in extra_tokens {
+    let mut app_tokens = Vec::new();
+    for raw in target_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .into_iter()
+        .chain(extra_tokens.iter().copied())
+    {
         let tok = plan::normalize_token(raw);
         if !tok.is_empty() && !app_tokens.contains(&tok) {
             app_tokens.push(tok);
         }
     }
-    if plan::is_shared_or_protected_dir(
-        target_dir,
-        if cfg!(target_os = "windows") {
-            DetectedOs::Windows
-        } else if cfg!(target_os = "macos") {
-            DetectedOs::MacOS
+    if plan::is_shared_or_protected_dir(target_dir, host.os, &[], &app_tokens) {
+        return Err("目标属于共享或受保护路径，拒绝覆盖更新".into());
+    }
+    verify_main(entry, expected)?;
+
+    let stage = crate::installer::protected::private_builder()
+        .prefix(".yezi-overlay-stage-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    // Strict extraction rejects links, duplicate paths and omitted entries.
+    let staged = super::portable::unpack_single(archive_path, archive_kind, stage.path())?;
+    let mut rels = Vec::new();
+    collect_overlay_files(&staged, &staged, &mut rels)?;
+    rels.sort();
+    let mut others = Vec::new();
+    let mut main = None;
+    for rel in rels {
+        let dest = target_dir.join(&rel);
+        // Refuse a symlink, reparse point, or a missing parent. There is no
+        // authority to create or remove subdirectories in this external tree.
+        checked_dir(dest.parent().ok_or("归档路径无有效父目录")?)?;
+        let src = staged.join(&rel);
+        let checked = proof(&src)?;
+        if rel == main_rel {
+            validate(&src, host)?;
+            verify_main(&src, &checked)?;
+            main = Some(NewFile {
+                staged: src,
+                live: dest,
+                proof: checked,
+            });
         } else {
-            DetectedOs::Linux
-        },
-        &[],
-        &app_tokens,
-    ) {
+            absent_file(&dest)?;
+            others.push(NewFile {
+                staged: src,
+                live: dest,
+                proof: checked,
+            });
+        }
+    }
+    let main = main.ok_or("归档没有与原位置一致的主程序，未覆盖")?;
+    verify_main(entry, expected)?;
+    let recovery = crate::installer::protected::private_builder()
+        .prefix(".yezi-overlay-recovery-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?
+        .keep();
+    let backup = recovery.join("previous-program");
+    if let Err(err) = prepare(&backup) {
+        let _ = std::fs::remove_dir(recovery);
+        return Err(err);
+    }
+    let mut attempted = Vec::new();
+    let mut retired = false;
+    let execute = (|| -> Result<(), String> {
+        // Keep the old program live until all additions can be placed. At any
+        // step the protected primitive refuses to overwrite a late arrival.
+        for file in &others {
+            attempted.push(file);
+            relocate(&file.staged, &file.live, &file.proof)?;
+        }
+        retired = true;
+        relocate(entry, &backup, expected)?;
+        attempted.push(&main);
+        relocate(&main.staged, &main.live, &main.proof)?;
+        verify_main(entry, &main.proof)
+    })();
+    if let Err(err) = execute {
+        let mut restored = true;
+        for file in attempted.into_iter().rev() {
+            // Never delete by path. After a partially reported move, restore
+            // only the file whose identity is still exactly ours.
+            if proof(&file.live).as_deref() == Ok(file.proof.as_str()) {
+                restored &= relocate(&file.live, &file.staged, &file.proof).is_ok();
+            } else if proof(&file.staged).as_deref() != Ok(file.proof.as_str()) {
+                restored = false;
+            }
+        }
+        if retired {
+            if proof(&backup).as_deref() == Ok(expected) {
+                restored &= relocate(&backup, entry, expected).is_ok();
+            } else {
+                restored &= verify_main(entry, expected).is_ok();
+            }
+        }
+        if restored {
+            let _ = std::fs::remove_dir(recovery);
+            return Err(format!("更新失败，已回滚本次文件：{err}"));
+        }
         return Err(format!(
-            "目标目录属于共享或受保护路径，已拒绝目录覆盖更新: {}",
-            target_dir.display()
+            "更新未完成，未覆盖冲突项；请核对目标及恢复位置 {}：{err}",
+            backup.display()
         ));
     }
-    preflight_parent_writable(target_dir)?;
-
-    let staging_root = sibling_temp_dir(target_dir, "stage")?;
-    let staging_guard = StagingDirGuard::new(staging_root);
-    let promote_dir = unpack_archive_to_staging(archive_path, archive_kind, staging_guard.path())?;
-
-    let backup_root = sibling_temp_dir(target_dir, "bak")?;
-    std::fs::create_dir_all(&backup_root)
-        .map_err(|e| format!("创建同级备份目录失败 ({}): {}", backup_root.display(), e))?;
-    let backup_guard = StagingDirGuard::new(backup_root);
-
-    let mut rel_files = Vec::new();
-    collect_relative_paths(&promote_dir, &promote_dir, &mut rel_files)?;
-    rel_files.sort();
-
-    let mut ledger = OverlayLedger::new();
-    for rel in rel_files {
-        let src_file = promote_dir.join(&rel);
-        let dest_file = target_dir.join(&rel);
-        if let Some(parent) = dest_file.parent() {
-            if let Err(e) = create_dir_all_tracked(parent, &mut ledger.created_dirs) {
-                ledger.rollback(&mut move_fn);
-                return Err(format!("创建子目录失败 ({}): {}", parent.display(), e));
-            }
-        }
-
-        if dest_file.exists() || std::fs::symlink_metadata(&dest_file).is_ok() {
-            let bak_file = backup_guard.path().join(&rel);
-            if let Some(bp) = bak_file.parent() {
-                if let Err(e) = std::fs::create_dir_all(bp) {
-                    ledger.rollback(&mut move_fn);
-                    return Err(format!("创建备份子目录失败: {}", e));
-                }
-            }
-            if let Err(e) = rename_with_retry_using(&dest_file, &bak_file, &mut move_fn) {
-                ledger.rollback(&mut move_fn);
-                return Err(format!(
-                    "覆盖旧文件失败（可能应用正在运行或文件被占用）({}): {}",
-                    dest_file.display(),
-                    e
-                ));
-            }
-            ledger.backed_up.push((dest_file.clone(), bak_file));
-        }
-
-        if let Err(e) = rename_with_retry_using(&src_file, &dest_file, &mut move_fn) {
-            ledger.rollback(&mut move_fn);
-            return Err(format!(
-                "提交新版本文件失败 ({})，已回滚还原所有文件: {}",
-                dest_file.display(),
-                e
-            ));
-        }
-        ledger.created_files.push(dest_file);
-    }
-
-    Ok(target_dir.to_path_buf())
-}
-
-#[cfg(test)]
-pub(crate) fn overlay_external_dedicated_dir_with<F>(
-    archive_path: &Path,
-    archive_kind: &AssetKind,
-    target_dir: &Path,
-    move_fn: F,
-) -> Result<PathBuf, String>
-where
-    F: FnMut(&Path, &Path) -> io::Result<()>,
-{
-    overlay_external_dedicated_dir_with_tokens(archive_path, archive_kind, target_dir, &[], move_fn)
-}
-
-/// 外部专属目录安全覆盖更新（暂存解压 -> 账本式替换 + 备份 -> 失败完整回滚 -> 绝不删除未知用户文件）。
-pub fn overlay_external_dedicated_dir_for_app(
-    archive_path: &Path,
-    archive_kind: &AssetKind,
-    target_dir: &Path,
-    extra_tokens: &[&str],
-) -> Result<PathBuf, String> {
-    overlay_external_dedicated_dir_with_tokens(
-        archive_path,
-        archive_kind,
-        target_dir,
-        extra_tokens,
-        |from, to| std::fs::rename(from, to),
-    )
-}
-
-/// 外部专属目录安全覆盖更新（无额外应用 token 提示的直接入口）。
-pub fn overlay_external_dedicated_dir(
-    archive_path: &Path,
-    archive_kind: &AssetKind,
-    target_dir: &Path,
-) -> Result<PathBuf, String> {
-    overlay_external_dedicated_dir_for_app(archive_path, archive_kind, target_dir, &[])
+    Ok(backup)
 }
 
 #[cfg(test)]
