@@ -24,6 +24,16 @@ pub fn resolve_owned_portable_dirs(
     if !dirs.contains(&default_dir) {
         dirs.push(default_dir);
     }
+    let legacy = yezi_model::path_utils::legacy_dir_name(app_id);
+    let old = dirs
+        .iter()
+        .map(|d| d.with_file_name(&legacy))
+        .collect::<Vec<_>>();
+    for dir in old {
+        if !dirs.contains(&dir) {
+            dirs.push(dir)
+        }
+    }
     dirs
 }
 
@@ -193,31 +203,6 @@ pub fn create_desktop_shortcut(app_name: &str, exe_path: &Path) {
         .output();
 }
 
-/// 开始菜单程序组内的卸载快捷方式：包名先经 `sanitize_shortcut_name` 剥离分隔符，
-/// 拼接结果必然落在 `base` 之下（绝对路径的盘符/根分隔符与 `..` 均随之失效）；
-/// 命中的 `.lnk` 再经 canonicalize + 前缀断言确认仍在程序组目录内才返回。
-#[cfg(target_os = "windows")]
-fn start_menu_uninstall_lnk(base: &Path, app_name: &str) -> Option<PathBuf> {
-    let sdir = base.join(sanitize_shortcut_name(app_name));
-    let canon_sdir = sdir.canonicalize().ok()?;
-    let entries = std::fs::read_dir(&canon_sdir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let fname = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
-        if fname.contains("uninstall") && fname.ends_with(".lnk") && path.is_file() {
-            let canon = path.canonicalize().ok()?;
-            if canon.starts_with(&canon_sdir) {
-                return Some(canon);
-            }
-        }
-    }
-    None
-}
-
 /// UTF-8 安全的整词边界匹配：`needle` 在 `haystack` 中出现时，前后不能紧邻字母或数字。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
@@ -344,21 +329,6 @@ fn uninstall_display_name_matches(display_name: &str, app_name: &str, app_id: &s
     }
 
     false
-}
-
-/// 精确全等判定（用于在多个 DisplayName 回退候选中优先挑选全等条目）。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn uninstall_display_name_is_exact(display_name: &str, app_name: &str, app_id: &str) -> bool {
-    let disp_lower = display_name.trim().to_lowercase();
-    if disp_lower.is_empty() {
-        return false;
-    }
-    let name_lower = app_name.trim().to_lowercase();
-    let id_lower = app_id.trim().to_lowercase();
-    let repo_lower = id_lower.rsplit('/').next().unwrap_or(&id_lower).trim();
-    (!name_lower.is_empty() && disp_lower == name_lower)
-        || (!id_lower.is_empty() && disp_lower == id_lower)
-        || (!repo_lower.is_empty() && disp_lower == repo_lower)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -506,52 +476,34 @@ fn candidate_matches_install_path(cand: &RegUninstallCandidate, install_path: &s
         return false;
     }
 
-    // 1. InstallLocation
-    if let Some(ref loc) = cand.install_location {
-        if let Some(norm_loc) = normalize_win_path(loc) {
-            let loc_dir = if looks_like_file_path(&norm_loc) {
-                parent_dir_of_norm(&norm_loc)
-            } else {
-                Some(norm_loc)
-            };
-            if let Some(d) = loc_dir {
-                if dirs_overlap_strictly(&install_dir, &d) {
-                    return true;
-                }
-            }
+    let (exe, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
+    let msi = exe.eq_ignore_ascii_case("msiexec.exe") || exe.eq_ignore_ascii_case("msiexec");
+    let command_dir = normalize_win_path(&exe).and_then(|s| parent_dir_of_norm(&s));
+    let root = match cand.install_location.as_deref() {
+        Some(s) => normalize_win_path(s),
+        None if !msi && cand.display_icon.is_some() => command_dir.clone(),
+        None => None,
+    };
+    let Some(root) = root else { return false };
+    let belongs = |dir: &str| dirs_overlap_strictly(dir, &root) && dir.starts_with(&root);
+    if !belongs(&install_dir) || (!msi && !command_dir.as_deref().is_some_and(belongs)) {
+        return false;
+    }
+    if let Some(raw) = &cand.display_icon {
+        let Some(icon) = normalize_display_icon_path(raw) else {
+            return false;
+        };
+        if icon.ends_with(".exe") && looks_like_file_path(&norm_install) && icon != norm_install {
+            return false;
+        }
+        if !parent_dir_of_norm(&icon).as_deref().is_some_and(belongs) {
+            return false;
         }
     }
-
-    // 2. DisplayIcon（精确文件命中或父目录重合）
-    if let Some(ref icon) = cand.display_icon {
-        if let Some(norm_icon) = normalize_display_icon_path(icon) {
-            if norm_icon == norm_install {
-                return true;
-            }
-            if let Some(icon_dir) = parent_dir_of_norm(&norm_icon) {
-                if dirs_overlap_strictly(&install_dir, &icon_dir) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    // 3. UninstallString 主可执行文件父目录
-    let (uninst_exe, _) = super::uninstall::parse_uninstaller_command(&cand.uninstall_string);
-    if let Some(norm_exe) = normalize_win_path(&uninst_exe) {
-        if let Some(uninst_dir) = parent_dir_of_norm(&norm_exe) {
-            if dirs_overlap_strictly(&install_dir, &uninst_dir) {
-                return true;
-            }
-        }
-    }
-
-    false
+    true
 }
 
-/// 从已收集的注册表候选中选择卸载命令：
-/// 1) 优先按 `install_path` 匹配 `InstallLocation`/`DisplayIcon`/`UninstallString` 父目录；
-/// 2) 退化为 `DisplayName` 安全匹配（全等优先于词边界）。
+/// Names corroborate a unique path match; neither name nor cache authorizes execution.
 #[cfg(any(target_os = "windows", test))]
 fn select_uninstaller_from_candidates(
     candidates: &[RegUninstallCandidate],
@@ -559,42 +511,19 @@ fn select_uninstaller_from_candidates(
     app_id: &str,
     install_path: &str,
 ) -> Option<String> {
-    let valid: Vec<&RegUninstallCandidate> = candidates
-        .iter()
-        .filter(|c| !c.uninstall_string.trim().is_empty())
-        .collect();
-
-    // Pass 1: 路径锚定匹配（最可靠，免疫同名/短名冲突）
-    let path_hits: Vec<&RegUninstallCandidate> = valid
-        .iter()
-        .copied()
-        .filter(|c| candidate_matches_install_path(c, install_path))
-        .collect();
-    if !path_hits.is_empty() {
-        let best = path_hits
-            .iter()
-            .copied()
-            .find(|c| uninstall_display_name_matches(&c.display_name, app_name, app_id))
-            .unwrap_or(path_hits[0]);
-        return Some(best.uninstall_string.trim().to_string());
-    }
-
-    // Pass 2: DisplayName 安全回退（全等优先于词边界）
-    let name_hits: Vec<&RegUninstallCandidate> = valid
-        .iter()
-        .copied()
-        .filter(|c| uninstall_display_name_matches(&c.display_name, app_name, app_id))
-        .collect();
-    if let Some(exact) = name_hits
-        .iter()
-        .copied()
-        .find(|c| uninstall_display_name_is_exact(&c.display_name, app_name, app_id))
-    {
-        return Some(exact.uninstall_string.trim().to_string());
-    }
-    name_hits
-        .first()
-        .map(|c| c.uninstall_string.trim().to_string())
+    let mut hits = candidates.iter().filter(|c| {
+        !c.uninstall_string.trim().is_empty()
+            && candidate_matches_install_path(c, install_path)
+            && (uninstall_display_name_matches(&c.display_name, app_name, app_id)
+                || (!app_name.is_empty()
+                    && c.display_name
+                        .to_lowercase()
+                        .starts_with(&format!("{} ", app_name.to_lowercase()))))
+    });
+    let hit = hits.next()?;
+    hits.next()
+        .is_none()
+        .then(|| hit.uninstall_string.trim().to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -702,20 +631,8 @@ pub fn resolve_uninstaller_command_in(
 ) -> Option<String> {
     #[cfg(not(target_os = "windows"))]
     let _ = (app_name, app_id, install_path, registry);
-    // 1. 如果已有明确且有效的卸载指令（非向导提示文案）
-    if let Some(cmd) = existing_command {
-        let trimmed = cmd.trim();
-        if !trimmed.is_empty()
-            && !trimmed.contains("已调起")
-            && !trimmed.contains("跳过")
-            && !trimmed.contains("非 Windows")
-            && !trimmed.contains("已解压至")
-        {
-            return Some(trimmed.to_string());
-        }
-    }
-
-    // 2. Windows 平台：动态查询注册表中的 UninstallString（优先 install_path 锚定，再安全 DisplayName 回退）
+    #[cfg(not(windows))]
+    let _ = existing_command;
     #[cfg(target_os = "windows")]
     {
         let candidates: Vec<RegUninstallCandidate> = match registry {
@@ -737,74 +654,16 @@ pub fn resolve_uninstaller_command_in(
             None => collect_windows_uninstall_candidates(),
         };
 
-        if let Some(hit) =
-            select_uninstaller_from_candidates(&candidates, app_name, app_id, install_path)
+        let hit = select_uninstaller_from_candidates(&candidates, app_name, app_id, install_path)?;
+        if existing_command
+            .map(str::trim)
+            .is_some_and(|cmd| !cmd.is_empty() && cmd != hit)
         {
-            return Some(hit);
+            return None;
         }
-
-        // 3. 检查安装目录中的标准卸载程序
-        let p = std::path::Path::new(install_path);
-        let base_dir = if p.is_file() {
-            p.parent()
-        } else if p.is_dir() {
-            Some(p)
-        } else {
-            None
-        };
-
-        if let Some(dir) = base_dir {
-            // 3.1 优先扫描目录中所有以 uninstall 或 unins 开头的程序 (如 "Uninstall PicGo.exe")
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() {
-                        let fname = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_lowercase();
-                        if (fname.starts_with("uninstall") || fname.starts_with("unins"))
-                            && fname.ends_with(".exe")
-                        {
-                            return Some(format!("\"{}\"", path.to_string_lossy()));
-                        }
-                    }
-                }
-            }
-
-            let candidates = [
-                "uninstall.exe",
-                "Uninstall.exe",
-                "unins000.exe",
-                "unins001.exe",
-                "uninst.exe",
-            ];
-            for c in candidates {
-                let candidate_path = dir.join(c);
-                if candidate_path.is_file() {
-                    return Some(format!("\"{}\"", candidate_path.to_string_lossy()));
-                }
-            }
-        }
-
-        // 4. 检查开始菜单程序组中的卸载快捷方式
-        let start_menu_bases = [
-            std::env::var("APPDATA")
-                .ok()
-                .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
-            Some(PathBuf::from(
-                r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs",
-            )),
-        ];
-
-        for base in start_menu_bases.into_iter().flatten() {
-            if let Some(lnk) = start_menu_uninstall_lnk(&base, app_name) {
-                return Some(format!("\"{}\"", lnk.to_string_lossy()));
-            }
-        }
+        Some(hit)
     }
-
+    #[cfg(not(windows))]
     None
 }
 

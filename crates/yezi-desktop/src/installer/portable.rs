@@ -185,26 +185,26 @@ pub(crate) fn atomic_swap_dir(source_dir: &Path, dest_dir: &Path) -> Result<(), 
 
 /// 若暂存目录仅含唯一顶层真实目录（非软链、非 macOS `.app` 包、且无并列顶层文件/目录），
 /// 返回该单根目录以便剥离；多根结构（如 `bin/`、`lib/`、`etc/`）或含顶层文件时返回 `None`。
-pub(crate) fn single_top_level_dir(staging_dir: &Path) -> Option<PathBuf> {
-    let mut entries = std::fs::read_dir(staging_dir).ok()?;
-    let first = entries.next()?.ok()?.path();
-    if entries.next().is_some() {
-        return None;
+fn single_top_level_dir(staging_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let mut entries = std::fs::read_dir(staging_dir).map_err(|e| e.to_string())?;
+    let Some(first) = entries.next().transpose().map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    if entries
+        .next()
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .is_some()
+        || !first.file_type().map_err(|e| e.to_string())?.is_dir()
+        || first
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".app")
+    {
+        return Ok(None);
     }
-    let is_real_dir = std::fs::symlink_metadata(&first)
-        .map(|m| m.file_type().is_dir())
-        .unwrap_or(false);
-    if !is_real_dir {
-        return None;
-    }
-    let is_app_bundle = first
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".app"));
-    if is_app_bundle {
-        return None;
-    }
-    Some(first)
+    Ok(Some(first.path()))
 }
 
 /// 便携版桌面快捷方式命名：优先应用展示名，缺失或空白时回退规范 `app_id`。
@@ -308,6 +308,9 @@ pub(crate) struct ExtractTracker {
     created_dirs: Vec<PathBuf>,
     total_bytes: u64,
     entries: usize,
+    strict: bool,
+    spellings: std::collections::HashMap<String, PathBuf>,
+    names_budget: usize,
 }
 
 impl ExtractTracker {
@@ -318,7 +321,43 @@ impl ExtractTracker {
             created_dirs: Vec::new(),
             total_bytes: 0,
             entries: 0,
+            strict: false,
+            spellings: Default::default(),
+            names_budget: 64 * 1024 * 1024,
         }
+    }
+
+    // Single-file classification must not silently discard an unsafe sidecar.
+    fn omitted(&self) -> Result<(), String> {
+        if self.strict {
+            Err("归档包含链接、特殊文件或不安全路径".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_name(&mut self, relative: &Path) -> Result<(), String> {
+        let mut prefix = PathBuf::new();
+        let mut depth = 0;
+        for c in relative.components() {
+            if let Component::Normal(name) = c {
+                let name = name.to_str().ok_or("无效归档文件名")?;
+                depth += 1;
+                if depth > 64 || !super::single_file::safe_component(name) {
+                    return Err("不安全的归档文件名".into());
+                }
+                prefix.push(name);
+                self.names_budget = self
+                    .names_budget
+                    .checked_sub(prefix.as_os_str().len())
+                    .ok_or("归档路径总长超过上限")?;
+                let key = prefix.to_string_lossy().to_lowercase();
+                if self.spellings.entry(key).or_insert_with(|| prefix.clone()) != &prefix {
+                    return Err("归档包含大小写冲突".into());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn count_entry(&mut self) -> Result<(), String> {
@@ -341,7 +380,7 @@ impl ExtractTracker {
         if let Some(parent) = outpath.parent() {
             self.create_dir(parent)?;
         }
-        let outfile = File::create(outpath)
+        let outfile = File::create_new(outpath)
             .map_err(|e| format!("创建文件失败 ({}): {}", outpath.display(), e))?;
         self.written.push(outpath.to_path_buf());
         let mut outfile = io::BufWriter::with_capacity(EXTRACT_IO_BUF, outfile);
@@ -688,7 +727,47 @@ pub(crate) fn unpack_zip_to_staging(
     staging_dir: &Path,
     limits: ExtractLimits,
 ) -> Result<PathBuf, String> {
+    unpack_zip_checked(installer_path, staging_dir, limits, false)
+}
+
+// ZipArchive indexes by filename and may collapse duplicate names. Check
+// the declared directory count before using that index to classify a binary.
+fn zip_entry_count(path: &Path) -> Result<usize, String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let n = file
+        .metadata()
+        .map_err(|e| e.to_string())?
+        .len()
+        .min(65535 + 22);
+    file.seek(SeekFrom::End(-(n as i64)))
+        .map_err(|e| e.to_string())?;
+    let mut tail = vec![0; n as usize];
+    file.read_exact(&mut tail).map_err(|e| e.to_string())?;
+    let mut counts = tail
+        .windows(22)
+        .enumerate()
+        .filter(|(index, w)| {
+            w.starts_with(b"PK\x05\x06")
+                && index + 22 + u16::from_le_bytes([w[20], w[21]]) as usize == tail.len()
+        })
+        .map(|(_, w)| u16::from_le_bytes([w[10], w[11]]));
+    match (counts.next(), counts.next()) {
+        (Some(count), None) if count < u16::MAX => Ok(count as usize),
+        _ => Err("ZIP 目录不明确或条目过多".into()),
+    }
+}
+
+fn unpack_zip_checked(
+    installer_path: &Path,
+    staging_dir: &Path,
+    limits: ExtractLimits,
+    strict: bool,
+) -> Result<PathBuf, String> {
     let file = open_buffered(installer_path)?;
+    let expected = strict
+        .then(|| zip_entry_count(installer_path))
+        .transpose()?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         format!(
             "打开 ZIP 归档失败 (文件: {}): {}。仅支持 .zip 格式，不支持 .7z",
@@ -696,13 +775,17 @@ pub(crate) fn unpack_zip_to_staging(
             e
         )
     })?;
+    if expected.is_some_and(|n| n != archive.len()) {
+        return Err("ZIP 条目重名或目录不一致".into());
+    }
     let mut tracker = ExtractTracker::new(limits);
+    tracker.strict = strict;
     unpack_zip_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
         tracker.rollback();
         abort_message(&reason)
     })?;
     let promote_dir =
-        single_top_level_dir(staging_dir).unwrap_or_else(|| staging_dir.to_path_buf());
+        single_top_level_dir(staging_dir)?.unwrap_or_else(|| staging_dir.to_path_buf());
     Ok(promote_dir)
 }
 
@@ -718,6 +801,22 @@ pub(crate) fn unpack_archive_to_staging(
         staging_dir,
         DEFAULT_EXTRACT_LIMITS,
     )
+}
+
+pub(super) fn unpack_single(
+    archive: &Path,
+    kind: &super::AssetKind,
+    stage: &Path,
+) -> Result<PathBuf, String> {
+    match kind {
+        super::AssetKind::PortableZip => {
+            unpack_zip_checked(archive, stage, DEFAULT_EXTRACT_LIMITS, true)
+        }
+        super::AssetKind::PortableTarball => {
+            unpack_tarball_checked(archive, stage, DEFAULT_EXTRACT_LIMITS, true)
+        }
+        _ => Err("不支持该归档类型".into()),
+    }
 }
 
 fn unpack_archive_with_limits(
@@ -746,16 +845,21 @@ fn unpack_zip_entries<R: Read + io::Seek>(
         let mut file = archive
             .by_index(i)
             .map_err(|e| format!("读取 ZIP 条目 #{} 失败: {}", i, e))?;
-        if file.is_symlink() {
+        if file.is_symlink()
+            || is_unsafe_archive_path(Path::new(file.name()))
+            || file
+                .unix_mode()
+                .is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000 | 0o040000))
+        {
+            tracker.omitted()?;
             continue;
         }
-        if is_unsafe_archive_path(Path::new(file.name())) {
+        let Some(relative) = file.enclosed_name() else {
+            tracker.omitted()?;
             continue;
-        }
-        let outpath = match file.enclosed_name() {
-            Some(path) => app_dir.join(path),
-            None => continue,
         };
+        tracker.check_name(&relative)?;
+        let outpath = app_dir.join(relative);
         if file.is_dir() {
             tracker.create_dir(&outpath)?;
             continue;
@@ -816,12 +920,11 @@ fn unpack_tar_entries<R: Read>(
         let mut entry = entry_res.map_err(|e| e.to_string())?;
         let entry_path = entry.path().map_err(|e| e.to_string())?.into_owned();
         let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
+        if !(entry_type.is_dir() || entry_type.is_file()) || is_unsafe_archive_path(&entry_path) {
+            tracker.omitted()?;
             continue;
         }
-        if is_unsafe_archive_path(&entry_path) {
-            continue;
-        }
+        tracker.check_name(&entry_path)?;
         let normals: Vec<std::ffi::OsString> = entry_path
             .components()
             .filter_map(|c| match c {
@@ -840,7 +943,7 @@ fn unpack_tar_entries<R: Read>(
             tracker.create_dir(&outpath)?;
             continue;
         }
-        let declared = entry.header().size().unwrap_or(0);
+        let declared = entry.header().size().map_err(|e| e.to_string())?;
         let _mode = entry.header().mode().unwrap_or(0);
         tracker.write_file(&mut entry, &outpath, declared)?;
 
@@ -907,6 +1010,15 @@ pub(crate) fn unpack_tarball_to_staging(
     staging_dir: &Path,
     limits: ExtractLimits,
 ) -> Result<PathBuf, String> {
+    unpack_tarball_checked(installer_path, staging_dir, limits, false)
+}
+
+fn unpack_tarball_checked(
+    installer_path: &Path,
+    staging_dir: &Path,
+    limits: ExtractLimits,
+    strict: bool,
+) -> Result<PathBuf, String> {
     let lower = installer_path.as_os_str().to_string_lossy().to_lowercase();
 
     if lower.ends_with(".tar.bz2") {
@@ -935,6 +1047,7 @@ pub(crate) fn unpack_tarball_to_staging(
 
     let mut archive = tar::Archive::new(reader);
     let mut tracker = ExtractTracker::new(limits);
+    tracker.strict = strict;
     unpack_tar_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
         tracker.rollback();
         format!(
@@ -946,7 +1059,7 @@ pub(crate) fn unpack_tarball_to_staging(
     })?;
 
     let promote_dir =
-        single_top_level_dir(staging_dir).unwrap_or_else(|| staging_dir.to_path_buf());
+        single_top_level_dir(staging_dir)?.unwrap_or_else(|| staging_dir.to_path_buf());
     Ok(promote_dir)
 }
 

@@ -162,6 +162,7 @@ fn uninstaller_lookup_reuses_pre_enumerated_registry() {
         },
         ScannedRawApp {
             display_name: "PicGo".to_string(),
+            install_location: Some(r"C:\Apps\PicGo".into()),
             uninstall_string: Some(r#" "C:\Apps\PicGo\Uninstall PicGo.exe" /S "#.to_string()),
             ..Default::default()
         },
@@ -170,7 +171,7 @@ fn uninstaller_lookup_reuses_pre_enumerated_registry() {
         super::resolve_uninstaller_command_in(
             "PicGo",
             "molunerfinn/picgo",
-            r"Z:\definitely\missing",
+            r"C:\Apps\PicGo\PicGo.exe",
             None,
             Some(&entries),
         )
@@ -221,7 +222,8 @@ fn empty_after_sanitize_falls_back_to_app() {
 #[cfg(target_os = "windows")]
 #[test]
 fn start_menu_lookup_rejects_traversal_and_absolute_app_names() {
-    let base = PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs");
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().to_owned();
     for app_name in [r"..\..\Windows\System32", r"C:\Windows\System32"] {
         let sdir = base.join(super::sanitize_shortcut_name(app_name));
         assert!(
@@ -230,6 +232,29 @@ fn start_menu_lookup_rejects_traversal_and_absolute_app_names() {
             sdir
         );
         assert_eq!(sdir.parent(), Some(base.as_path()));
-        assert_eq!(super::start_menu_uninstall_lnk(&base, app_name), None);
+        assert_eq!(
+            super::resolve_uninstaller_command_in(app_name, "demo/fixture", "", None, Some(&[])),
+            None
+        );
     }
+}
+
+#[test]
+fn conflicting_registration_vetoes_name_and_other_matching_fields() {
+    use super::{select_uninstaller_from_candidates as select, RegUninstallCandidate};
+    let path = r"C:\Apps\Tool\tool.exe";
+    let good = RegUninstallCandidate {
+        display_name: "Tool".into(),
+        install_location: Some(r"C:\Apps\Tool".into()),
+        display_icon: Some(path.into()),
+        uninstall_string: r#""C:\Apps\Tool\uninstaller.exe""#.into(),
+    };
+    assert!(select(std::slice::from_ref(&good), "Tool", "test/tool", path).is_some());
+    let mut other = good.clone();
+    other.install_location = Some(r"D:\Other\tool".into());
+    assert_eq!(select(&[other], "Tool", "test/tool", path), None);
+    assert_eq!(
+        select(&[good.clone(), good], "Tool", "test/tool", path),
+        None
+    );
 }

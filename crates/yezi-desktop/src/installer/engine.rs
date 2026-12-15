@@ -7,6 +7,7 @@ use super::pe_sniff;
 use super::plan::{self, InstallPlan, InstallStrategy, InstalledLayout, LayoutProbeContext};
 use super::platform;
 use super::portable::{self, ShortcutPolicy, DEFAULT_EXTRACT_LIMITS};
+use super::single_file::{self, Deployment, Destination};
 use super::uninstall;
 use super::InstallerHost;
 use super::{AssetKind, InstallMode, InstallScope};
@@ -37,6 +38,8 @@ pub struct InstallRequest {
     pub app_id: String,
     pub asset_name: Option<String>,
     pub custom_install_dir: Option<String>,
+    /// With custom_install_dir, request a single executable directly under that directory.
+    pub single_file_name: Option<String>,
     pub allow_unverified: bool,
     pub mode: InstallMode,
 }
@@ -134,11 +137,19 @@ impl InstallEngine {
         start_ev.field("id", app_id).field("t", &trace);
         start_ev.info();
 
+        let reviews = &state.install_locks().leftovers.reviews;
+        if token.is_none() {
+            reviews.revoke_app(app_id);
+        }
+        let previous = token.clone();
         let res = _lock
             .scope(uninstall::uninstall_app_by_scope(
                 state, app_id, token, purge,
             ))
             .await;
+        if let Some(token) = previous {
+            reviews.revoke(&token);
+        }
         match &res {
             Ok((super::leftovers::Outcome::Done { .. }, method)) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "uninstall done")
@@ -280,7 +291,7 @@ impl InstallEngine {
         attempt: &mut Attempt,
     ) -> AppResult<InstalledApp> {
         let host = env.host;
-        let (existing, custom_portable_dir, custom_scan_dirs) = {
+        let (existing, instance, custom_portable_dir, custom_scan_dirs, revision) = {
             let db = state.db()?;
             let existing = db
                 .get_installed_app(&req.app_id)
@@ -302,23 +313,49 @@ impl InstallEngine {
                 .into_iter()
                 .map(|s| paths::expand_env_path(&s))
                 .collect();
-            (existing, portable_dir, scan_dirs)
+            let instance = if existing.is_some() {
+                Some(db.installation(&req.app_id)?)
+            } else {
+                None
+            };
+            (
+                existing,
+                instance,
+                portable_dir,
+                scan_dirs,
+                db.installation_revision(&req.app_id)?,
+            )
         };
 
         if let Some(guard) = super::coordination::current_guard() {
             if let Some(app) = &existing {
+                let identity = state.db()?.installation(&app.app_id)?;
+                if identity.layout == "directory" {
+                    let files =
+                        super::protected::Files::checked(app, identity.file_proof.as_deref())?;
+                    guard.lock_path(&files.root)?;
+                }
                 guard.lock_installed(app)?;
             }
             guard.invalidate()?;
         }
-        let effective_mode = plan::resolve_effective_mode(
+        if let Some(name) = &req.single_file_name {
+            if existing.is_some() || req.mode == InstallMode::Update {
+                return Err("升级必须保留现有程序名".into());
+            }
+            single_file::preview(
+                req.custom_install_dir.as_deref().ok_or("请选择安装目录")?,
+                name,
+            )?;
+        }
+        let mut effective_mode = plan::resolve_effective_mode(
             req.mode,
             existing.is_some(),
             req.custom_install_dir.is_some(),
             req.asset_name.is_some(),
         );
 
-        let existing_layout = if let Some(ref ex) = existing {
+        let mut existing_layout = if let Some(ref ex) = existing {
             let mut ctx = LayoutProbeContext::from_settings(
                 &req.app_id,
                 &ex.app_name,
@@ -328,6 +365,7 @@ impl InstallEngine {
             );
             ctx.host = host;
             let ex_cloned = ex.clone();
+            let package_probe = state.package_probe();
             super::run_blocking(move || {
                 if ex_cloned
                     .install_method
@@ -338,8 +376,7 @@ impl InstallEngine {
                         .as_deref()
                         .is_none_or(|s| s.trim().is_empty())
                 {
-                    ctx.system_import_owner =
-                        paths::probe_system_package_ownership(&ex_cloned.install_path);
+                    ctx.system_import_owner = package_probe(&ex_cloned.install_path);
                 }
                 plan::inspect_existing_layout(&ex_cloned, &ctx)
             })
@@ -347,6 +384,35 @@ impl InstallEngine {
         } else {
             InstalledLayout::None
         };
+
+        // Download format and placement are independent. A ZIP-derived binary
+        // in a shared directory never becomes an owned directory during update.
+        if let Some(app) = &existing {
+            if instance.as_ref().is_some_and(|i| i.layout == "single_file") {
+                if !matches!(
+                    existing_layout,
+                    InstalledLayout::ExternalSingleBinary { .. }
+                        | InstalledLayout::ExternalDedicatedDir { .. }
+                        | InstalledLayout::YeziPortableDir { .. }
+                ) {
+                    return Err("单文件安装归属或路径已变化，请重新核对".into());
+                }
+                existing_layout = InstalledLayout::ExternalSingleBinary {
+                    binary_path: PathBuf::from(&app.install_path),
+                    parent_is_shared: true,
+                };
+            }
+            if matches!(
+                existing_layout,
+                InstalledLayout::ExternalSingleBinary { .. }
+                    | InstalledLayout::ExternalPkgManager { .. }
+            ) {
+                if req.custom_install_dir.is_some() {
+                    return Err("不能在升级时改变受管程序位置".into());
+                }
+                effective_mode = InstallMode::Update;
+            }
+        }
 
         // 早期分流（零网络）：Node 全局包原地升级 & 外部包管理器安全拦截
         if let Some(early_plan) = plan::pre_download_plan(
@@ -390,6 +456,7 @@ impl InstallEngine {
             &state.install_locks().approvals,
             req,
             Selection {
+                revision,
                 detail_id: &detail.core.id,
                 version: &detail.core.latest_version,
                 asset: &asset,
@@ -399,12 +466,32 @@ impl InstallEngine {
                 download_dir: custom_download_dir.as_deref(),
             },
         )?;
+        // The ordinary download cache may itself be the shared bin. A colliding
+        // cache entry must never overwrite an executable before verification.
+        let isolated = req.single_file_name.is_some()
+            || matches!(
+                existing_layout,
+                InstalledLayout::ExternalSingleBinary { .. }
+            )
+            || AssetKind::from_str_opt(&asset.kind).is_some_and(|k| k.is_portable())
+            || (host.os == DetectedOs::Windows && asset.name.to_lowercase().ends_with(".exe"));
+        let download_stage = if isolated {
+            if !single_file::safe_component(&asset.name) {
+                return Err("资产名不安全".into());
+            }
+            Some(tempfile::tempdir()?)
+        } else {
+            None
+        };
         let (dest_path, actual_sha256) = download::download_asset_with_fallback(
             hub,
             state,
             &req.app_id,
             &asset,
-            custom_download_dir.as_deref(),
+            download_stage
+                .as_ref()
+                .map(|dir| dir.path())
+                .or(custom_download_dir.as_deref()),
             true,
         )
         .await
@@ -429,6 +516,8 @@ impl InstallEngine {
                 actual_sha256,
             },
             PlanContext {
+                instance,
+                revision,
                 effective_mode,
                 existing: existing.as_ref(),
                 existing_layout: &existing_layout,
@@ -457,6 +546,8 @@ impl InstallEngine {
             actual_sha256,
         } = downloaded;
         let PlanContext {
+            instance,
+            revision,
             effective_mode,
             existing,
             existing_layout,
@@ -527,6 +618,84 @@ impl InstallEngine {
             installing_payload.emit(hub);
         }
 
+        let placement = match &install_plan.strategy {
+            InstallStrategy::InPlaceSingleBinary { target_file }
+            | InstallStrategy::InPlaceSingleBinaryFromArchive { target_file, .. } => {
+                let kind = match &install_plan.strategy {
+                    InstallStrategy::InPlaceSingleBinaryFromArchive { archive_kind, .. } => {
+                        archive_kind.clone()
+                    }
+                    _ => AssetKind::PortableBinary,
+                };
+                Some((
+                    kind,
+                    Destination::Upgrade {
+                        target: target_file.clone(),
+                        instance: instance.ok_or("缺少安装实例")?,
+                    },
+                ))
+            }
+            InstallStrategy::YeziPortableDir {
+                app_dir,
+                asset_kind,
+                is_upgrade: false,
+                ..
+            } if existing.is_none() => {
+                let selected = req
+                    .single_file_name
+                    .as_ref()
+                    .map(|name| {
+                        single_file::preview(
+                            req.custom_install_dir.as_deref().ok_or("请选择安装目录")?,
+                            name,
+                        )
+                        .map(PathBuf::from)
+                    })
+                    .transpose()?;
+                Some((
+                    asset_kind.clone(),
+                    Destination::Fresh {
+                        app_dir: app_dir.clone(),
+                        selected,
+                    },
+                ))
+            }
+            _ if req.single_file_name.is_some() => {
+                return Err("不是可独立部署的单文件程序，请重新选择安装方式".into())
+            }
+            _ => None,
+        };
+        if let Some((kind, destination)) = placement {
+            let deployment = Deployment {
+                app: InstalledApp {
+                    app_id: detail.core.id.clone(),
+                    app_name: detail.core.name.clone(),
+                    version: detail.core.latest_version.clone(),
+                    version_source: VersionSource::Auto,
+                    installed_at: yezi_model::now_secs(),
+                    install_method: install_plan.target_method.clone(),
+                    install_scope: Some(install_plan.target_scope),
+                    install_path: String::new(),
+                    asset_name: asset.name.clone(),
+                    asset_sha256: actual_sha256.clone(),
+                    uninstall_command: None,
+                    icon: Some(detail.core.icon.clone()),
+                    icon_bg: Some(detail.core.icon_bg.clone()),
+                },
+                source: dest_path.to_owned(),
+                kind,
+                host,
+                guard: super::coordination::current_guard().ok_or("缺少安装锁")?,
+                db: state.history_db().ok_or("缺少持久存储")?,
+                data_dir: state.installer_data_dir().ok_or("缺少数据目录")?,
+                revision,
+                destination,
+            };
+            if let Some(app) = super::run_blocking(move || deployment.deploy()).await?? {
+                return Ok(app);
+            }
+        }
+
         let before_static_ver = match (existing, &install_plan.strategy) {
             (
                 Some(ex),
@@ -574,6 +743,30 @@ impl InstallEngine {
                 super::run_blocking(move || super::leftovers::capture(&name)).await?,
                 previous,
             )
+        };
+        let directory = if let InstallStrategy::YeziPortableDir {
+            app_dir,
+            is_upgrade,
+            ..
+        } = &install_plan.strategy
+        {
+            let guard = super::coordination::current_guard().ok_or("缺少安装锁")?;
+            guard.lock_path(app_dir)?;
+            super::protected::owned(state, &detail.core.id, app_dir)?;
+            if *is_upgrade {
+                let app = existing.ok_or("没有原安装")?;
+                let instance = state.db()?.installation(&app.app_id)?;
+                let files = super::protected::Files::checked(app, instance.file_proof.as_deref())?;
+                if files.root != *app_dir {
+                    return Err("原安装目录已变化".into());
+                }
+            } else if app_dir.try_exists().map_err(|e| e.to_string())? {
+                return Err("目标目录已存在，请先核对或纳管".into());
+            }
+            guard.invalidate()?;
+            Some(app_dir.clone())
+        } else {
+            None
         };
         let exec_res = Self::execute_plan(
             state,
@@ -635,6 +828,13 @@ impl InstallEngine {
                 },
             )
             .await??;
+        #[cfg(target_os = "linux")]
+        let receipt = if let Some(raw) = receipt {
+            let app = installed_app.clone();
+            Some(super::run_blocking(move || super::deb::attest(&app, &raw)).await??)
+        } else {
+            None
+        };
         #[cfg(windows)]
         let receipt = {
             let app = installed_app.clone();
@@ -643,13 +843,29 @@ impl InstallEngine {
             })
             .await?
         };
+        let portable_proof = if let Some(root) = directory {
+            let row = installed_app.clone();
+            Some(
+                super::run_blocking(move || -> AppResult<String> {
+                    let proof = super::protected::Files::capture(&root, &row)?;
+                    Ok(serde_json::to_string(&proof).map_err(|e| e.to_string())?)
+                })
+                .await??,
+            )
+        } else {
+            None
+        };
         {
             let db = state.db()?;
             db.with_immediate_transaction(|| {
+                if db.installation_revision(&installed_app.app_id)?!=revision { return Err(rusqlite::Error::InvalidQuery); }
                 if existing.is_some() {
                     managed::record_upgrade(&db, &installed_app)?;
                 } else {
                     managed::record_installed(&db, &installed_app)?;
+                }
+                if let Some(proof)=&portable_proof {
+                    db.exec_write("UPDATE installation_instances SET layout='directory',ownership='yezi',file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id])?;
                 }
                 #[cfg(windows)]
                 managed::save_receipt(&db, &installed_app, &receipt)?;
@@ -681,42 +897,9 @@ impl InstallEngine {
             InstallStrategy::NodePmUpgrade => {
                 Err("内部规划状态异常：Node 全局包升级应在下载前分流".into())
             }
-            InstallStrategy::InPlaceSingleBinary { target_file } => {
-                let src = dest_path.to_path_buf();
-                let dst = target_file.clone();
-                let final_path = super::run_blocking(move || inplace::atomic_swap_file(&src, &dst))
-                    .await
-                    .map_err(|e| e.to_string())??;
-                Ok(StrategyExecutionResult {
-                    install_path: final_path.to_string_lossy().into_owned(),
-                    override_version: None,
-                    override_scope: None,
-                })
-            }
-            InstallStrategy::InPlaceSingleBinaryFromArchive {
-                target_file,
-                archive_kind,
-            } => {
-                let archive = dest_path.to_path_buf();
-                let kind = archive_kind.clone();
-                let dst = target_file.clone();
-                let hint_repo = repo.clone();
-                let hint_name = app_name.clone();
-                let final_path = super::run_blocking(move || {
-                    inplace::extract_single_binary_for_inplace(
-                        &archive,
-                        &kind,
-                        &dst,
-                        &[&hint_repo, &hint_name],
-                    )
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                Ok(StrategyExecutionResult {
-                    install_path: final_path.to_string_lossy().into_owned(),
-                    override_version: None,
-                    override_scope: None,
-                })
+            InstallStrategy::InPlaceSingleBinary { .. }
+            | InstallStrategy::InPlaceSingleBinaryFromArchive { .. } => {
+                Err("单文件程序必须使用受控替换流程".into())
             }
             InstallStrategy::OverlayExternalDedicatedDir {
                 target_dir,
@@ -981,6 +1164,8 @@ struct DownloadedAsset<'a> {
 
 /// 规划阶段所需的既有安装上下文。
 struct PlanContext<'a> {
+    instance: Option<yezi_db::lifecycle::Installation>,
+    revision: i64,
     effective_mode: InstallMode,
     existing: Option<&'a InstalledApp>,
     existing_layout: &'a InstalledLayout,

@@ -1,8 +1,8 @@
 use super::paths;
 use super::plan;
 use super::portable::{
-    clean_portable_binary_name, create_dir_all_tracked, is_windows_lock_error,
-    rename_with_retry_using, sibling_temp_dir, unpack_archive_to_staging, StagingDirGuard,
+    create_dir_all_tracked, is_windows_lock_error, rename_with_retry_using, sibling_temp_dir,
+    unpack_archive_to_staging, StagingDirGuard,
 };
 use super::AssetKind;
 use std::fs::OpenOptions;
@@ -290,49 +290,13 @@ pub fn atomic_swap_file(new_binary_src: &Path, target_file: &Path) -> Result<Pat
     })
 }
 
-fn collect_staging_files_and_check_deps(
-    cur: &Path,
-    files: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    const MULTI_DEP_ERR: &str = "最新归档包含多个运行依赖文件，无法直接覆盖共享目录中的单文件程序；请在应用详情页选择单文件资产或独立目录安装";
-    let entries = std::fs::read_dir(cur)
-        .map_err(|e| format!("读取暂存目录失败 ({}): {}", cur.display(), e))?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if p.is_dir() {
-            if matches!(
-                name.as_str(),
-                "resources" | "locales" | "lib" | "libexec" | "frameworks"
-            ) {
-                return Err(MULTI_DEP_ERR.to_string());
-            }
-            collect_staging_files_and_check_deps(&p, files)?;
-        } else if p.is_file() {
-            let is_runtime_dep = name.ends_with(".dll")
-                || name.ends_with(".so")
-                || name.contains(".so.")
-                || name.ends_with(".dylib")
-                || name.ends_with(".pak")
-                || name.ends_with(".asar")
-                || name.ends_with(".node")
-                || name.ends_with(".pyd");
-            if is_runtime_dep {
-                return Err(MULTI_DEP_ERR.to_string());
-            }
-            files.push(p);
-        }
-    }
-    Ok(())
-}
-
-fn is_non_binary_doc_or_meta(path: &Path) -> bool {
+pub(super) fn is_document(path: &Path) -> bool {
     let lower = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if matches!(
+    matches!(
         lower.as_str(),
         "readme"
             | "readme.md"
@@ -346,99 +310,21 @@ fn is_non_binary_doc_or_meta(path: &Path) -> bool {
             | "copying"
             | "notice"
             | "authors"
-    ) {
-        return true;
-    }
-    const DOC_EXTS: &[&str] = &[
-        ".md", ".txt", ".1", ".5", ".man", ".fish", ".zsh", ".bash", ".ps1", ".json", ".yaml",
-        ".yml", ".toml", ".sha256", ".sig",
-    ];
-    DOC_EXTS.iter().any(|ext| lower.ends_with(ext))
+    )
 }
 
-fn pick_matching_binary(
-    files: &[PathBuf],
-    target_file: &Path,
-    app_hints: &[&str],
-) -> Result<PathBuf, String> {
-    let candidates: Vec<&PathBuf> = files
-        .iter()
-        .filter(|p| !is_non_binary_doc_or_meta(p))
-        .collect();
-
-    if let Some(target_name) = target_file.file_name().and_then(|s| s.to_str()) {
-        if let Some(hit) = candidates.iter().find(|p| {
-            p.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
-        }) {
-            return Ok((*hit).clone());
-        }
-
-        let target_clean = clean_portable_binary_name(target_name).to_ascii_lowercase();
-        let target_stem = target_clean
-            .strip_suffix(".exe")
-            .unwrap_or(&target_clean)
-            .to_string();
-        if let Some(hit) = candidates.iter().find(|p| {
-            p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
-                let clean = clean_portable_binary_name(n).to_ascii_lowercase();
-                let stem = clean.strip_suffix(".exe").unwrap_or(&clean);
-                clean == target_clean || stem == target_stem
-            })
-        }) {
-            return Ok((*hit).clone());
-        }
-    }
-
-    for hint in app_hints {
-        let h_lower = hint.trim().to_ascii_lowercase();
-        if h_lower.is_empty() {
-            continue;
-        }
-        if let Some(hit) = candidates.iter().find(|p| {
-            p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
-                let clean = clean_portable_binary_name(n).to_ascii_lowercase();
-                let stem = clean.strip_suffix(".exe").unwrap_or(&clean);
-                stem == h_lower
-            })
-        }) {
-            return Ok((*hit).clone());
-        }
-    }
-
-    if candidates.len() == 1 {
-        return Ok(candidates[0].clone());
-    }
-
-    Err(format!(
-        "无法在归档中唯一定位匹配 {} 的主程序二进制（候选数: {}）",
-        target_file.display(),
-        candidates.len()
-    ))
-}
-
-/// 从 ZIP / Tarball 中提取唯一匹配主程序并原子替换共享目录中的单文件（绝不掉落 README 等杂项到共享目录）。
-pub fn extract_single_binary_for_inplace(
+#[cfg(test)]
+fn extract_single_binary_for_inplace(
     archive_path: &Path,
     archive_kind: &AssetKind,
     target_file: &Path,
-    app_hints: &[&str],
+    _app_hints: &[&str],
 ) -> Result<PathBuf, String> {
-    let nonce = FILE_STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
-    let staging_root = std::env::temp_dir().join(format!(
-        "yezi-single-extract-{}-{}",
-        std::process::id(),
-        nonce
-    ));
-    let guard = StagingDirGuard::new(staging_root);
-    let promote_dir = unpack_archive_to_staging(archive_path, archive_kind, guard.path())?;
-
-    let mut extracted_files = Vec::new();
-    collect_staging_files_and_check_deps(&promote_dir, &mut extracted_files)?;
-
-    let matched = pick_matching_binary(&extracted_files, target_file, app_hints)?;
-    atomic_swap_file(&matched, target_file)
+    let stage = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = super::portable::unpack_single(archive_path, archive_kind, stage.path())?;
+    let image = super::single_file::archive_entry(&root, &mut Vec::new())?
+        .ok_or("归档包含多个运行依赖文件")?;
+    atomic_swap_file(&image, target_file)
 }
 
 struct OverlayLedger {
@@ -478,7 +364,8 @@ impl OverlayLedger {
 fn collect_relative_paths(root: &Path, cur: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(cur)
         .map_err(|e| format!("读取解压目录失败 ({}): {}", cur.display(), e))?;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
         let p = entry.path();
         if p.is_dir() {
             collect_relative_paths(root, &p, out)?;

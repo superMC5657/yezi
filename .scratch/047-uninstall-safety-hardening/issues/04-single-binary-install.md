@@ -27,3 +27,7 @@ Blocked by: 03
 - [ ] 在 `installer_e2e_tests.rs` 使用本地构建资产服务穿过选择、下载、检查、落盘、持久化与重读，不能只断言 `AssetKind`。
 
 ## Comments
+
+- Linux Dot，离线合成夹具：新增 `e2e_single_file_fresh_zip_in_shared_bin`。修复前断言实际落点为 `bin/acme-tool/tool.exe`，而非选择的 `bin/jg.exe`；修复后读回独立 SQLite 连接，核对下载 SHA、程序 SHA、布局、归属和相邻文件。另有合成 ELF 的默认命名、执行权限和错误架构用例。所有程序只静态解析，不运行。
+- `cargo test --offline --locked -p yezi-core --lib -- e2e_single_file e2e_jbgit e2e_concurrent_install_lock e2e_post_download_plan_rejection e2e_format_mismatch_external_single_binary e2e_external_pm_scoop_and_homebrew_blocked`：10 通过，0 失败。未在原生 Windows 或 macOS 测试；动态运行时加载的隐式依赖不能由静态检查穷尽。双壳及平台验收另计。
+- `cargo test --offline --locked -p yezi-desktop --lib -- installer::inplace installer::plan installer::approval installer::portable`：51 项通过；`cargo test --offline --locked -p yezi-desktop --lib installer::single_file`：预览冲突、保留名、硬链接和链接祖先 2 项通过。

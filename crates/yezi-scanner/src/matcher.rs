@@ -824,10 +824,10 @@ impl<'a> IndexedEntry<'a> {
             .repo_coord
             .as_deref()
             .is_some_and(|c| c == self.canonical_id || c == self.owner_repo_id);
-        let portable_dir_hit = view
-            .portable_dir_key
-            .as_deref()
-            .is_some_and(|k| k == self.portable_dir_key);
+        let portable_dir_hit = view.portable_dir_key.as_deref().is_some_and(|k| {
+            k == self.portable_dir_key
+                || k == yezi_model::path_utils::legacy_dir_name(&self.canonical_id)
+        });
         let mut publisher = self.publisher_hit(view);
 
         let mut exe_score = exe_score;
@@ -936,6 +936,11 @@ impl<'a> CatalogMatchIndex<'a> {
                 push_bucket(&mut by_canonical_id, entry.owner_repo_id.clone(), idx);
             }
             push_bucket(&mut by_portable_dir, entry.portable_dir_key.clone(), idx);
+            push_bucket(
+                &mut by_portable_dir,
+                yezi_model::path_utils::legacy_dir_name(&entry.canonical_id),
+                idx,
+            );
 
             for seq in &entry.name_token_seqs {
                 for t in seq {

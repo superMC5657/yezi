@@ -30,6 +30,12 @@ struct Preview {
 pub(super) struct Reviews(Mutex<HashMap<String, Preview>>);
 
 impl Reviews {
+    pub(super) fn revoke_app(&self, id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|_, p| p.app.app_id != id);
+    }
     pub(super) fn revoke(&self, token: &str) -> bool {
         self.0
             .lock()
@@ -116,7 +122,7 @@ impl Reviews {
             digest: None,
             installation_id: Some(instance.installation_id.clone()),
             version: Some(app.version.clone()),
-            size_bytes: None,
+            size_bytes: None,can_restore:false,can_rescan:false,can_delete:false,
         };
         let detail = serde_json::to_string(&record).map_err(|e| e.to_string())?;
         db.durable(||{
@@ -141,6 +147,23 @@ pub(super) struct Operation {
 }
 
 impl Operation {
+    pub(super) async fn isolate(
+        &mut self,
+        state: &dyn InstallerHost,
+        files: super::protected::Files,
+    ) -> AppResult<()> {
+        let root = state.installer_data_dir().ok_or("没有可用的恢复目录")?;
+        let dest = super::protected::private_root(&root, &self.record.id)?;
+        self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
+        self.record.digest = Some(serde_json::to_string(&files).map_err(|e| e.to_string())?);
+        let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
+        {
+            let db = state.db()?;
+            db.durable(|| db.save_uninstall_history(&self.record.id, "operation", &detail))?;
+        }
+        super::run_blocking(move || files.move_to(&dest)).await?
+    }
+
     pub(super) fn finish(
         &mut self,
         state: &dyn InstallerHost,

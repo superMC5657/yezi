@@ -64,6 +64,7 @@ impl Approvals {
                 if token == item.token
                     && req.mode == item.request.mode
                     && req.asset_name == item.request.asset_name
+                    && req.single_file_name == item.request.single_file_name
                     && req.custom_install_dir == item.request.custom_install_dir =>
             {
                 Some(item)
@@ -79,6 +80,7 @@ impl Approvals {
 
 /// 元数据指纹不跨 IPC；同名替换、版本、目标目录或原布局变化均需重新确认。
 pub(super) struct Selection<'a> {
+    pub revision: i64,
     pub detail_id: &'a str,
     pub version: &'a str,
     pub asset: &'a ReleaseAsset,
@@ -103,6 +105,7 @@ impl Attempt {
         let identity: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
             yezi_model::canonical_lookup_id(selection.detail_id),
             selection.version,
+            selection.revision,
             &asset.name,
             &asset.download_url,
             asset.size_bytes,
@@ -163,6 +166,7 @@ mod tests {
 
     fn selected(asset: &ReleaseAsset) -> Selection<'_> {
         Selection {
+            revision: 1,
             detail_id: "owner/a",
             version: "1.0",
             asset,
@@ -242,6 +246,10 @@ mod tests {
         ];
         let changed = [
             Selection {
+                revision: 2,
+                ..selected(&original)
+            },
+            Selection {
                 detail_id: "owner/b",
                 ..selected(&original)
             },
@@ -289,6 +297,10 @@ mod tests {
             },
             InstallRequest {
                 custom_install_dir: None,
+                ..retry.clone()
+            },
+            InstallRequest {
+                single_file_name: Some("other.exe".into()),
                 ..retry.clone()
             },
             InstallRequest {

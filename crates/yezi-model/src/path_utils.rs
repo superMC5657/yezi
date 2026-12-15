@@ -2,8 +2,19 @@
 
 use std::path::Path;
 
-/// 将 canonical id 中的 `/` 折叠为 `-` 并过滤危险字符，生成安全的安装目录名。
+/// New placements bind the whole canonical ID. Legacy names are discovery hints only.
 pub fn sanitize_dir_name(app_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let id = crate::canonical_lookup_id(app_id);
+    let label = legacy_dir_name(&id);
+    if !id.contains('/') {
+        return label;
+    }
+    let short: String = label.chars().take(42).collect();
+    format!("{}-{}", short, hex::encode(Sha256::digest(id.as_bytes())))
+}
+
+pub fn legacy_dir_name(app_id: &str) -> String {
     let safe_id: String = app_id
         .chars()
         .map(|c| if c == '/' { '-' } else { c })
@@ -166,4 +177,13 @@ pub fn clean_portable_binary_name(raw_filename: &str) -> String {
     } else {
         cur.to_string()
     }
+}
+
+#[test]
+fn portable_ids_do_not_collapse_distinct_owners() {
+    assert_ne!(
+        sanitize_dir_name("foo/bar-baz"),
+        sanitize_dir_name("foo-bar/baz")
+    );
+    assert_eq!(sanitize_dir_name("FOO/CLI"), sanitize_dir_name("foo/cli"));
 }

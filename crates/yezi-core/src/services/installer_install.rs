@@ -118,6 +118,7 @@ mod unverified_gate_tests {
             app_id: "acme/unverified".to_string(),
             asset_name: Some("app-setup.exe".to_string()),
             custom_install_dir: None,
+            single_file_name: None,
             allow_unverified: false,
             mode: crate::models::InstallMode::Install,
         };

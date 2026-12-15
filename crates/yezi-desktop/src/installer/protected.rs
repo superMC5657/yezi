@@ -1,0 +1,207 @@
+//! Recoverable removal of *listed* files only. A portable directory may contain
+//! unrelated state; directory ownership is not permission to remove its contents.
+use super::{portable::YEZI_MANIFEST_FILE, single_file::proof, InstallerHost};
+use crate::AppResult;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+use yezi_model::models::InstalledApp;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Files {
+    pub root: PathBuf,
+    pub entries: BTreeMap<PathBuf, String>,
+}
+
+fn failure(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub(super) fn owned(state: &dyn InstallerHost, app_id: &str, root: &Path) -> AppResult<()> {
+    let all = state.db()?.get_managed_records()?;
+    let normalize = |p: &Path| {
+        let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if cfg!(windows) {
+            PathBuf::from(p.to_string_lossy().to_lowercase())
+        } else {
+            p
+        }
+    };
+    let base = normalize(root);
+    for other in all.into_iter().filter(|a| a.app_id != app_id) {
+        let target = normalize(Path::new(other.install_path.trim_matches('"')));
+        if target.starts_with(&base) || base.starts_with(&target) {
+            return Err("另一个管理记录正在使用该位置".into());
+        }
+    }
+    Ok(())
+}
+
+impl Files {
+    pub fn one(path: &Path, identity: &str) -> AppResult<Self> {
+        Ok(Self {
+            root: path.parent().ok_or("缺少程序目录")?.to_path_buf(),
+            entries: BTreeMap::from([(
+                PathBuf::from(path.file_name().ok_or("缺少文件名")?),
+                identity.into(),
+            )]),
+        })
+    }
+
+    pub fn capture(root: &Path, app: &InstalledApp) -> AppResult<Self> {
+        #[derive(Deserialize)]
+        struct Manifest {
+            schema: u32,
+            files: Vec<PathBuf>,
+        }
+        let manifest = root.join(YEZI_MANIFEST_FILE);
+        if !super::uninstall::is_safe_owned_dir_for_removal(root)
+            || root.file_name()
+                != Some(std::ffi::OsStr::new(&super::sanitize_dir_name(&app.app_id)))
+        {
+            return Err("无法核实便携安装目录".into());
+        }
+        let manifest_proof = proof(&manifest)?;
+        if fs::metadata(&manifest).map_err(failure)?.len() > 8 * 1024 * 1024 {
+            return Err("清单超出限制".into());
+        }
+        let data: Manifest =
+            serde_json::from_slice(&fs::read(&manifest).map_err(failure)?).map_err(failure)?;
+        if data.schema != 1 || data.files.len() > 50000 || proof(&manifest)? != manifest_proof {
+            return Err("便携清单已变化或无效".into());
+        }
+        let mut entries = BTreeMap::from([(PathBuf::from(YEZI_MANIFEST_FILE), manifest_proof)]);
+        for rel in data.files {
+            if rel.components().any(|c| !matches!(c, Component::Normal(_)))
+                || entries.contains_key(&rel)
+            {
+                return Err("清单路径无效".into());
+            }
+            entries.insert(rel.clone(), proof(&root.join(rel))?);
+        }
+        let main = Path::new(&app.install_path)
+            .strip_prefix(root)
+            .map_err(failure)?;
+        if !entries.contains_key(main) {
+            return Err("安装清单中没有主程序".into());
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            entries,
+        })
+    }
+
+    pub fn checked(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
+        let bound: Self =
+            serde_json::from_str(raw.ok_or("旧安装缺少文件凭据，请手动处理或从列表移除")?)
+                .map_err(failure)?;
+        if Self::capture(&bound.root, app)?.entries != bound.entries {
+            return Err("安装文件已变化，请核对目录".into());
+        }
+        Ok(bound)
+    }
+
+    pub fn move_to(&self, backup: &Path) -> AppResult<()> {
+        let mut moved = Vec::new();
+        let result: AppResult<()> = (|| {
+            for (rel, expected) in &self.entries {
+                let src = self.root.join(rel);
+                let dst = backup.join(rel);
+                fs::create_dir_all(dst.parent().ok_or("无恢复目录")?).map_err(failure)?;
+                relocate(&src, &dst, expected)?;
+                moved.push((src, dst, expected));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for (src, dst, expected) in moved.into_iter().rev() {
+                if relocate(&dst, &src, expected).is_err() {
+                    return Err(
+                        format!("移动未完成，恢复材料位于 {}：{error}", backup.display()).into(),
+                    );
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn private_root(data: &Path, operation: &str) -> AppResult<PathBuf> {
+    let dir = data.join("quarantine").join(operation);
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let base = dir.parent().ok_or("无恢复目录")?;
+    if !base.try_exists().map_err(failure)? {
+        builder.create(base).map_err(failure)?;
+    }
+    if base
+        .ancestors()
+        .any(|p| fs::symlink_metadata(p).map_or(true, |m| !m.is_dir()))
+    {
+        return Err("恢复路径不可信".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(base).map_err(failure)?;
+        if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 {
+            return Err("恢复目录权限过宽".into());
+        }
+    }
+    builder.create(&dir).map_err(failure)?;
+    Ok(dir)
+}
+
+/// Same-volume no-clobber only. Never fall back to copy + delete.
+pub(super) fn relocate(src: &Path, dst: &Path, expected: &str) -> AppResult<()> {
+    if proof(src)? != expected {
+        return Err("程序已变化".into());
+    }
+    #[cfg(windows)]
+    super::leftovers::quarantine_file(src, dst, expected).map_err(failure)?;
+    #[cfg(unix)]
+    {
+        use rustix::fs::{openat, renameat_with, Mode, OFlags, RenameFlags, CWD};
+        fn parent(path: &Path) -> AppResult<fs::File> {
+            let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+            let mut fd = openat(CWD, "/", flags, Mode::empty()).map_err(failure)?;
+            for c in path.parent().ok_or("无父目录")?.components() {
+                match c {
+                    Component::RootDir => (),
+                    Component::Normal(n) => {
+                        fd = openat(&fd, n, flags, Mode::empty()).map_err(failure)?
+                    }
+                    _ => return Err("目录含非规范路径".into()),
+                }
+            }
+            Ok(fd.into())
+        }
+        let old = parent(src)?;
+        let new = parent(dst)?;
+        let a = src.file_name().ok_or("无文件名")?;
+        let b = dst.file_name().ok_or("无文件名")?;
+        if proof(src)? != expected {
+            return Err("程序已变化".into());
+        }
+        renameat_with(&old, a, &new, b, RenameFlags::NOREPLACE).map_err(failure)?;
+        if proof(dst).as_deref() != Ok(expected) {
+            let _ = renameat_with(&new, b, &old, a, RenameFlags::NOREPLACE);
+            return Err("隔离时对象变化，需核对恢复目录".into());
+        }
+        old.sync_all()
+            .and_then(|_| new.sync_all())
+            .map_err(failure)?;
+    }
+    if proof(dst)? != expected || src.try_exists().map_err(failure)? {
+        return Err("未确认文件移入恢复目录".into());
+    }
+    Ok(())
+}
