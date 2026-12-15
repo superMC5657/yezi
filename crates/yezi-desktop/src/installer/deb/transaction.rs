@@ -4,7 +4,7 @@ use super::policy::*;
 pub fn perform(
     sys: &dyn System,
     arguments: &[String],
-    apply: impl FnOnce(&str, bool) -> Result<(), i32>,
+    apply: impl FnOnce(&str, bool) -> Result<bool, i32>,
 ) -> Result<(), i32> {
     let [action, pkg, version, path_hash, proof, deadline] = arguments else {
         return Err(STALE);
@@ -31,6 +31,13 @@ pub fn perform(
     {
         return Err(STALE);
     }
-    apply(pkg, purge)?;
-    verify(sys, pkg, purge).map_err(|_| PARTIAL)
+    // Only a pre-spawn error can skip readback. A child might have changed the
+    // package database before failing, even when the intended final state was reached.
+    let clean_exit = apply(pkg, purge)?;
+    let verified = verify(sys, pkg, purge).is_ok();
+    if clean_exit && verified {
+        Ok(())
+    } else {
+        Err(PARTIAL)
+    }
 }

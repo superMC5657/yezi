@@ -44,58 +44,72 @@ pub fn command(tool: &str) -> Command {
     cmd
 }
 
-fn bounded(cmd: &mut Command) -> Result<String, String> {
-    const LIMIT: u64 = 16 * 1024 * 1024;
+pub struct QueryOutput {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn bounded(cmd: &mut Command) -> Result<QueryOutput, String> {
+    const LIMIT: usize = 16 * 1024 * 1024;
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| MANUAL)?;
     let start = Instant::now();
-    let mut data = Vec::new();
-    let result = (|| -> Result<(), String> {
+    let result = (|| {
         let mut stdout = child.stdout.take().ok_or(MANUAL)?;
         let mut stderr = child.stderr.take().ok_or(MANUAL)?;
         fcntl_setfl(&stdout, OFlags::NONBLOCK).map_err(|_| MANUAL)?;
         fcntl_setfl(&stderr, OFlags::NONBLOCK).map_err(|_| MANUAL)?;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut buf = [0; 16384];
+        let mut next = |pipe: &mut dyn Read, data: &mut Vec<u8>| match pipe.read(&mut buf) {
+            Ok(n) => {
+                data.extend_from_slice(&buf[..n]);
+                Ok((n == 0, n > 0))
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok((false, false)),
+            Err(_) => Err(MANUAL.to_owned()),
+        };
         loop {
-            let mut buf = [0u8; 16384];
             if start.elapsed() > Duration::from_secs(20) {
                 return Err("软件包查询超时".into());
             }
-            match stderr.read(&mut buf[..1]) {
-                Ok(0) => (),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-                _ => return Err("软件包查询出现警告或错误，请使用系统包管理器".into()),
+            let (out_eof, read_out) = next(&mut stdout, &mut out)?;
+            let (err_eof, read_err) = next(&mut stderr, &mut err)?;
+            if out.len() + err.len() > LIMIT {
+                return Err("软件包查询输出超限".into());
             }
-            match stdout.read(&mut buf) {
-                Ok(0) => {
-                    if let Some(exit) = child.try_wait().map_err(|_| MANUAL)? {
-                        if !exit.success() || stderr.read(&mut buf[..1]).ok() != Some(0) {
-                            return Err(MANUAL.into());
-                        }
-                        return Ok(());
-                    }
+            if out_eof && err_eof {
+                if let Some(exit) = child.try_wait().map_err(|_| MANUAL)? {
+                    return Ok(QueryOutput {
+                        code: exit.code(),
+                        stdout: String::from_utf8(out).map_err(|_| MANUAL)?,
+                        stderr: String::from_utf8(err).map_err(|_| MANUAL)?,
+                    });
                 }
-                Ok(n) => {
-                    if (data.len() + n) as u64 > LIMIT {
-                        return Err("软件包查询输出超限".into());
-                    }
-                    data.extend_from_slice(&buf[..n]);
-                    continue;
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-                Err(_) => return Err(MANUAL.into()),
             }
-            std::thread::sleep(Duration::from_millis(8));
+            if !read_out && !read_err {
+                std::thread::sleep(Duration::from_millis(8));
+            }
         }
     })();
-    if let Err(e) = result {
+    if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(e);
     }
-    String::from_utf8(data).map_err(|_| MANUAL.to_string())
+    result
+}
+
+pub fn query_output(tool: &str, args: &[&str]) -> Result<QueryOutput, String> {
+    trusted(tool, true).map_err(|_| format!("系统工具不可用：{tool}。{MANUAL}"))?;
+    let mut cmd = command(tool);
+    if tool == super::policy::QUERY {
+        cmd.arg("--admindir=/var/lib/dpkg");
+    }
+    bounded(cmd.args(args))
 }
 
 impl System for Native {
@@ -126,12 +140,11 @@ impl System for Native {
         Ok(config)
     }
     fn query(&self, tool: &str, args: &[&str]) -> Result<String, String> {
-        trusted(tool, true).map_err(|_| format!("系统工具不可用：{tool}。{MANUAL}"))?;
-        let mut cmd = command(tool);
-        if tool == super::policy::QUERY {
-            cmd.arg("--admindir=/var/lib/dpkg");
+        let result = query_output(tool, args)?;
+        if result.code != Some(0) || !result.stderr.is_empty() {
+            return Err(MANUAL.into());
         }
-        bounded(cmd.args(args))
+        Ok(result.stdout)
     }
     fn stamp(&self, path: &str) -> Result<String, String> {
         let m = trusted(path, path != STATUS && !path.ends_with(".desktop"))?;

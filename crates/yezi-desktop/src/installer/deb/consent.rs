@@ -54,6 +54,7 @@ use std::sync::{
 pub struct Fixture {
     applied: Mutex<Option<bool>>,
     calls: AtomicUsize,
+    postchecks: AtomicUsize,
     fault: Mutex<&'static str>,
     gate: Mutex<Option<Arc<Barrier>>>,
 }
@@ -76,13 +77,20 @@ impl Host for Fixture {
             _ => (),
         }
         let result = super::transaction::perform(self, &args, |pkg, purge| {
-            if *self.fault.lock().unwrap() == "failed" {
-                return Err(FAILED);
+            let fault = *self.fault.lock().unwrap();
+            if fault == "not started" {
+                return Err(NOT_STARTED);
             }
             assert_eq!(pkg, "fixture:amd64");
             let old = self.applied.lock().unwrap().replace(purge);
             assert!(old.is_none());
-            Ok(())
+            if fault == "legacy failure" {
+                return Err(LEGACY_FAILED);
+            }
+            Ok(!matches!(
+                fault,
+                "changed nonzero" | "partial nonzero" | "query error after nonzero"
+            ))
         });
         Ok(result.err().unwrap_or(0))
     }
@@ -145,14 +153,20 @@ impl System for Fixture {
                 }
             }
             (QUERY, ["-W", POST]) => {
+                self.postchecks.fetch_add(1, Ordering::SeqCst);
                 let expected = "dpkg\tamd64\tinstall ok installed\n";
                 match fault {
-                    "post error" => return Err("query failed".into()),
+                    "post error" | "query error after nonzero" => return Err("query failed".into()),
                     "empty" => return Ok(String::new()),
                     "truncated" => return Ok(format!("{expected}fixture\tamd64")),
                     "residue" => {
                         return Ok(format!(
                             "{expected}fixture\tamd64\tdeinstall ok config-files\n"
+                        ))
+                    }
+                    "partial nonzero" => {
+                        return Ok(format!(
+                            "{expected}fixture\tamd64\tdeinstall ok half-installed\n"
                         ))
                     }
                     "installed" => {
@@ -373,7 +387,7 @@ async fn cancellation_and_uncertain_results_retain_the_record_and_write_history(
         "cancel",
         "denied",
         "busy",
-        "failed",
+        "not started",
         "post error",
         "empty",
         "truncated",
@@ -392,7 +406,7 @@ async fn cancellation_and_uncertain_results_retain_the_record_and_write_history(
             assert!(matches!(result, Ok(Outcome::Cancelled)));
             "cancelled"
         } else {
-            if matches!(fault, "denied" | "busy" | "failed") {
+            if matches!(fault, "denied" | "busy" | "not started") {
                 assert!(result.is_err(), "{fault}");
             } else {
                 assert!(matches!(result, Ok(Outcome::NeedsReview { .. })), "{fault}");
@@ -402,7 +416,7 @@ async fn cancellation_and_uncertain_results_retain_the_record_and_write_history(
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             fixture.applied.lock().unwrap().is_some(),
-            !matches!(fault, "cancel" | "denied" | "busy" | "failed")
+            !matches!(fault, "cancel" | "denied" | "busy" | "not started")
         );
         let db = state.db().unwrap();
         assert!(db.get_installed_app(&app.app_id).unwrap().is_some());
@@ -525,4 +539,39 @@ async fn failed_repreview_makes_old_consent_unusable() {
     *fixture.fault.lock().unwrap() = "";
     assert!(invoke(Some(token), false).await.is_err());
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn dpkg_nonzero_after_a_change_reads_back_but_never_completes_or_retries() {
+    for (fault, checks) in [
+        ("changed nonzero", 2),
+        ("partial nonzero", 2),
+        ("query error after nonzero", 2),
+        ("legacy failure", 1),
+    ] {
+        let (_dir, state, app) = imported();
+        let fixture = state.deb.as_ref().unwrap();
+        *fixture.fault.lock().unwrap() = fault;
+        let invoke = |token| InstallEngine::uninstall_reviewed(&state, &app.app_id, token, true);
+        let Outcome::Confirm { token, .. } = invoke(None).await.unwrap() else {
+            panic!()
+        };
+        assert!(
+            matches!(
+                invoke(Some(token.clone())).await.unwrap(),
+                Outcome::NeedsReview { .. }
+            ),
+            "{fault}"
+        );
+        assert_eq!(*fixture.applied.lock().unwrap(), Some(true), "{fault}");
+        assert!(invoke(Some(token)).await.is_err(), "{fault}");
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 1, "{fault}");
+        assert_eq!(fixture.postchecks.load(Ordering::SeqCst), checks, "{fault}");
+        let db = state.db().unwrap();
+        assert!(db.get_installed_app(&app.app_id).unwrap().is_some());
+        let rows = db.uninstall_history().unwrap();
+        assert_eq!(rows.len(), 1);
+        let detail: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
+        assert_eq!(detail["status"], "needs_review");
+    }
 }

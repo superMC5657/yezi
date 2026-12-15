@@ -798,17 +798,15 @@ pub fn probe_system_package_ownership(install_path: &str) -> Option<Option<super
 
     #[cfg(target_os = "windows")]
     {
-        return windows_ownership(collect_windows_uninstall_candidates(), clean);
+        windows_ownership(collect_windows_uninstall_candidates(), clean)
     }
 
     #[cfg(target_os = "linux")]
     {
-        if let Some((kind, _)) = super::platform::linux::resolve_package_owner_by_path(clean) {
-            return Some(Some(kind));
-        }
+        super::platform::linux::probe_package_owner_by_path(clean)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     None
 }
 

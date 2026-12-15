@@ -88,14 +88,17 @@ impl Host for Native {
         if helper.mode() & 0o6000 != 0 {
             return Err(MANUAL.into());
         }
-        system::command(PKEXEC)
+        let mut child = system::command(PKEXEC)
             .arg("--disable-internal-agent")
             .arg(guard)
             .args(args)
-            .status()
-            .map_err(|_| "无法启动系统授权")?
-            .code()
-            .ok_or("授权结果未知，请核对软件包状态".into())
+            .spawn()
+            .map_err(|_| "无法启动系统授权")?;
+        Ok(child
+            .wait()
+            .ok()
+            .and_then(|status| status.code())
+            .unwrap_or(policy::PARTIAL))
     }
 }
 
@@ -120,9 +123,17 @@ fn authorized(
         127 => Err("系统未授予卸载权限".into()),
         STALE => Err("软件包已变化、无法复验或授权已过期，请重新确认".into()),
         BUSY => Err("无法锁定系统包管理器，请稍后重试".into()),
-        FAILED => Err("dpkg 卸载未完成，请核对软件包状态".into()),
-        PARTIAL => Ok(None),
-        _ => Ok(None),
+        NOT_STARTED => Err("无法启动 dpkg 卸载，请使用系统包管理器".into()),
+        status => {
+            // Older helpers could report failure after touching dpkg state. Also
+            // check the live database if a helper exits unexpectedly, but never
+            // infer success from the state alone after an unsuccessful exit.
+            if !matches!(status, LEGACY_FAILED | PARTIAL) {
+                log::warn!("unexpected deb guard exit status: {status}");
+            }
+            let _ = verify(sys, &plan.package.id, purge);
+            Ok(None)
+        }
     }
 }
 
@@ -201,25 +212,353 @@ pub(super) fn package_query(tool: &str, args: &[&str]) -> Option<String> {
     Native.query(tool, args).ok()
 }
 
-pub(super) fn install_status(argv: &[String]) -> Result<std::process::ExitStatus, String> {
-    let [pkexec, dpkg, root, db, action, separator, path] = argv else {
-        return Err(MANUAL.into());
-    };
-    if cfg!(test)
-        || pkexec != "/usr/bin/pkexec"
-        || dpkg != policy::DPKG
-        || root != "--root=/"
-        || db != "--admindir=/var/lib/dpkg"
-        || action != "-i"
-        || separator != "--"
-        || !std::path::Path::new(path).is_absolute()
-    {
-        return Err(MANUAL.into());
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Ownership {
+    Owned(String),
+    Unowned,
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Manager {
+    Deb,
+    Rpm,
+}
+
+fn classify_ownership(
+    manager: Manager,
+    path: &str,
+    result: Result<system::QueryOutput, String>,
+) -> Ownership {
+    use Ownership::*;
+    let Ok(result) = result else { return Unknown };
+    let stdout = result.stdout.strip_suffix('\n').unwrap_or(&result.stdout);
+    let stderr = result.stderr.strip_suffix('\n').unwrap_or(&result.stderr);
+    match (manager, result.code) {
+        (Manager::Deb, Some(1))
+            if stdout.is_empty()
+                && stderr == format!("dpkg-query: no path found matching pattern {path}") =>
+        {
+            Unowned
+        }
+        (Manager::Rpm, Some(1))
+            if {
+                let absent = format!("file {path} is not owned by any package");
+                (stdout == absent && stderr.is_empty()) || (stderr == absent && stdout.is_empty())
+            } =>
+        {
+            Unowned
+        }
+        (Manager::Deb, Some(0)) if result.stderr.is_empty() => {
+            let Some((owner, exact)) = stdout.split_once(": ") else {
+                return Unknown;
+            };
+            let qualified = if owner.contains(':') {
+                owner.to_owned()
+            } else {
+                format!("{owner}:all")
+            };
+            if exact == path && policy::valid(&qualified, "0") {
+                Owned(owner.to_owned())
+            } else {
+                Unknown
+            }
+        }
+        (Manager::Rpm, Some(0))
+            if result.stderr.is_empty()
+                && !stdout.is_empty()
+                && stdout
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+_~^-".contains(&b)) =>
+        {
+            Owned(stdout.to_owned())
+        }
+        _ => Unknown,
     }
-    system::trusted(pkexec, true)?;
-    system::trusted(dpkg, true)?;
-    system::command(pkexec)
-        .args(&argv[1..])
-        .status()
-        .map_err(|e| e.to_string())
+}
+
+fn stable_path(p: &str) -> bool {
+    p.starts_with('/')
+        && p.len() <= 4096
+        && !p.chars().any(char::is_control)
+        && !p.contains(['*', '?', '[', ']', '\\'])
+        && !p.split('/').skip(1).any(|s| matches!(s, "" | "." | ".."))
+}
+
+fn ownership_paths(raw: &str, resolved: &str, mgr: Manager) -> Vec<String> {
+    let mut paths = vec![raw.to_owned(), resolved.to_owned()];
+    if let Manager::Deb = mgr {
+        // On merged /usr, the database can still record a pre-merge path.
+        for path in [raw, resolved] {
+            for stem in ["bin", "sbin", "lib", "lib32", "lib64", "libx32"] {
+                let short = format!("/{stem}/");
+                let long = format!("/usr{short}");
+                if let Some(tail) = path.strip_prefix(&short) {
+                    paths.push(format!("{long}{tail}"));
+                }
+                if let Some(tail) = path.strip_prefix(&long) {
+                    paths.push(format!("{short}{tail}"));
+                }
+            }
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn combine_paths(paths: &[String], probe: impl Fn(&str) -> Ownership) -> Ownership {
+    use Ownership::*;
+    let mut found = None;
+    for path in paths {
+        match probe(path) {
+            Unowned => (),
+            Owned(owner) if found.as_ref().is_none_or(|previous| previous == &owner) => {
+                found = Some(owner)
+            }
+            _ => return Unknown,
+        }
+    }
+    found.map_or(Unowned, Owned)
+}
+
+pub(super) fn package_ownership(path: &str, mgr: Manager) -> Ownership {
+    if cfg!(test) || !stable_path(path) {
+        return Ownership::Unknown;
+    }
+    inspect_ownership(path, mgr).unwrap_or(Ownership::Unknown)
+}
+
+fn inspect_ownership(path: &str, mgr: Manager) -> Option<Ownership> {
+    use std::os::unix::fs::MetadataExt;
+    use std::{fs, io::ErrorKind, path::Path};
+    use Ownership::*;
+    fn absent(path: &str) -> bool {
+        matches!(fs::symlink_metadata(path),Err(err) if err.kind()==ErrorKind::NotFound)
+    }
+    fn database_stamp(path: &str) -> Option<(u64, u64, i64, i64, u64)> {
+        let m = system::trusted(path, false).ok()?;
+        (m.len() > 0).then(|| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len()))
+    }
+    // A manager with neither a system executable nor a known database is not
+    // applicable. A partial/unreadable installation is not proof of absence.
+    let (tool, db_root, db_file) = match mgr {
+        Manager::Deb => {
+            if absent(policy::QUERY) && absent("/var/lib/dpkg") {
+                return Some(Unowned);
+            }
+            (
+                policy::QUERY,
+                "/var/lib/dpkg".to_owned(),
+                policy::STATUS.to_owned(),
+            )
+        }
+        Manager::Rpm => {
+            const ROOTS: [&str; 2] = ["/usr/lib/sysimage/rpm", "/var/lib/rpm"];
+            const RPM: &str = "/usr/bin/rpm";
+            if absent(RPM) && ROOTS.iter().all(|p| absent(p)) {
+                return Some(Unowned);
+            }
+            let mut roots = ROOTS
+                .iter()
+                .filter(|p| !absent(p))
+                .map(fs::canonicalize)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            roots.sort();
+            roots.dedup();
+            let [root] = roots.as_slice() else {
+                return None;
+            };
+            if !ROOTS.contains(&root.to_str()?) {
+                return None;
+            }
+            // If RPM is configured to use an alternate database, a negative
+            // result from a stale default database cannot authorize removal.
+            let configured = system::query_output(RPM, &["--eval", "%{_dbpath}"]).ok()?;
+            let default = configured.stdout.strip_suffix('\n')?;
+            if configured.code != Some(0)
+                || !configured.stderr.is_empty()
+                || !ROOTS.contains(&default)
+                || fs::canonicalize(default).ok()?.as_path() != root
+            {
+                return None;
+            }
+            let mut databases = ["rpmdb.sqlite", "Packages", "Packages.db"]
+                .into_iter()
+                .map(|name| root.join(name))
+                .filter(|p| !absent(p.to_str().unwrap_or("")))
+                .collect::<Vec<_>>();
+            if databases.len() != 1 {
+                return None;
+            }
+            (
+                RPM,
+                root.to_str()?.to_owned(),
+                databases.pop()?.into_os_string().into_string().ok()?,
+            )
+        }
+    };
+    let resolved = fs::canonicalize(path).ok()?;
+    let resolved = resolved.to_str()?;
+    if !stable_path(resolved) {
+        return None;
+    }
+    let paths = ownership_paths(path, resolved, mgr);
+    let before = database_stamp(&db_file)?;
+    let owned = combine_paths(&paths, |candidate| {
+        let result = match mgr {
+            Manager::Deb => system::query_output(tool, &["-S", "--", candidate]),
+            Manager::Rpm => system::query_output(
+                tool,
+                &[
+                    "--root",
+                    "/",
+                    "--dbpath",
+                    &db_root,
+                    "-qf",
+                    "--qf",
+                    "%{VERSION}\n",
+                    "--",
+                    candidate,
+                ],
+            ),
+        };
+        classify_ownership(mgr, candidate, result)
+    });
+    (database_stamp(&db_file)? == before
+        && fs::canonicalize(path).ok()?.as_path() == Path::new(resolved))
+    .then_some(owned)
+}
+
+pub(super) fn install_status(_argv: &[String]) -> Result<std::process::ExitStatus, String> {
+    // A user-owned path cannot prove that dpkg will reopen the SHA-verified
+    // archive after elevation. Keep the verified asset but require installation
+    // through the system package manager until a protected handoff is available.
+    Err("无法在授权后锁定已核验的 deb 文件，请使用系统包管理器安装".into())
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::{
+        classify_ownership, combine_paths, ownership_paths, system::QueryOutput, Manager,
+        Ownership::*,
+    };
+
+    #[test]
+    fn only_exact_no_owner_replies_count_as_negative_searches() {
+        let path = "/opt/yezi-test/program";
+        let inspect = |mgr, code, stdout: &str, stderr: &str| {
+            classify_ownership(
+                mgr,
+                path,
+                Ok(QueryOutput {
+                    code,
+                    stdout: stdout.to_owned(),
+                    stderr: stderr.to_owned(),
+                }),
+            )
+        };
+        let deb_absent = "dpkg-query: no path found matching pattern /opt/yezi-test/program\n";
+        assert_eq!(inspect(Manager::Deb, Some(1), "", deb_absent), Unowned);
+        assert_eq!(
+            inspect(
+                Manager::Rpm,
+                Some(1),
+                "file /opt/yezi-test/program is not owned by any package\n",
+                ""
+            ),
+            Unowned
+        );
+        assert_eq!(
+            inspect(
+                Manager::Deb,
+                Some(0),
+                "demo:amd64: /opt/yezi-test/program\n",
+                ""
+            ),
+            Owned("demo:amd64".into())
+        );
+        for (mgr, code, stdout, stderr) in [
+            (Manager::Deb, Some(0), "", ""),
+            (Manager::Deb, Some(2), "", deb_absent),
+            (Manager::Deb, None, "", deb_absent),
+            (
+                Manager::Deb,
+                Some(1),
+                "",
+                "dpkg-query: failed to open package info file",
+            ),
+            (
+                Manager::Deb,
+                Some(1),
+                "",
+                "dpkg-query: no path found matching pattern /different",
+            ),
+            (
+                Manager::Deb,
+                Some(1),
+                "demo: /opt/yezi-test/program\n",
+                deb_absent,
+            ),
+            (
+                Manager::Deb,
+                Some(0),
+                "demo, other: /opt/yezi-test/program\n",
+                "",
+            ),
+            (
+                Manager::Deb,
+                Some(0),
+                "demo: /opt/yezi-test/program\n",
+                "warning",
+            ),
+            (
+                Manager::Rpm,
+                Some(1),
+                "",
+                "error: cannot open Packages database",
+            ),
+            (
+                Manager::Rpm,
+                Some(1),
+                "file /other is not owned by any package",
+                "",
+            ),
+            (Manager::Rpm, Some(0), "1.0\n2.0\n", ""),
+        ] {
+            assert_eq!(inspect(mgr, code, stdout, stderr), Unknown);
+        }
+        for error in [
+            "tool missing",
+            "permission denied",
+            "timeout",
+            "output limit",
+        ] {
+            assert_eq!(
+                classify_ownership(Manager::Deb, path, Err(error.into())),
+                Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn unresolved_alias_or_conflicting_owner_blocks_external_ownership() {
+        let paths = ownership_paths("/opt/fixture/tool", "/usr/bin/tool", Manager::Deb);
+        assert_eq!(paths, ["/bin/tool", "/opt/fixture/tool", "/usr/bin/tool"]);
+        assert_eq!(combine_paths(&paths, |_| Unowned), Unowned);
+        assert_eq!(
+            combine_paths(&paths, |p| if p == "/bin/tool" {
+                Owned("before-merge".into())
+            } else {
+                Unowned
+            }),
+            Owned("before-merge".into())
+        );
+        assert_eq!(
+            combine_paths(&paths, |p| if p == "/bin/tool" { Unknown } else { Unowned }),
+            Unknown
+        );
+        assert_eq!(combine_paths(&paths, |p| Owned(p.into())), Unknown);
+    }
 }

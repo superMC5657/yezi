@@ -126,15 +126,35 @@ fn alter(raw: &Raw, entry: &str, owned: Option<&Owned>, remove: bool) -> AppResu
     }
 }
 
+fn windows_separators(s: &str) -> String {
+    s.replace('/', r"\")
+}
+
 fn equivalent(a: &str, b: &str) -> bool {
     let form = |s: &str| {
-        s.trim()
-            .trim_matches('"')
-            .trim_end_matches(['\\', '/', '.', ' '])
-            .replace('/', r"\")
-            .to_uppercase()
+        windows_separators(
+            s.trim()
+                .trim_matches('"')
+                .trim_end_matches(['\\', '/', '.', ' ']),
+        )
+        .to_uppercase()
     };
     form(a) == form(b)
+}
+
+fn unsettled(entry: &str) -> String {
+    format!("用户 PATH 待核对：{entry}。请在 Windows「编辑帐户的环境变量」的用户 Path 中核对；若不再需要此目录，手动移除此项及指向同一目录的别名后重试。保留其他条目，不要修改系统 Path。仍可按完整路径启动。")
+}
+
+fn active_note(key: &str, raw: &str, selected: bool, overlaps: bool) -> AppResult<Option<Owned>> {
+    if overlaps && !selected {
+        return Err(format!("另一个安装仍引用此命令目录。{}", unsettled(key)).into());
+    }
+    match serde_json::from_str::<Owned>(raw) {
+        Ok(note) if note.state == State::Active && note.entry == key => Ok(Some(note)),
+        _ if selected => Err(unsettled(key).into()),
+        _ => Ok(None),
+    }
 }
 
 type Revision = (String, String, String);
@@ -232,6 +252,30 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn only_the_selected_record_requires_a_valid_active_proof() {
+        let selected = r"C:\YeZi\selected";
+        let peer = r"D:\YeZi\peer";
+        let (current, mut peer_note) = alter(&None, peer, None, false).unwrap();
+        let pending = serde_json::to_string(&peer_note).unwrap();
+        for raw in ["not valid JSON", pending.as_str()] {
+            assert!(active_note(peer, raw, false, false).unwrap().is_none());
+            assert!(active_note(peer, raw, true, true).is_err());
+            assert!(active_note(peer, raw, false, true).is_err());
+            let (next, _) = alter(&current, selected, None, false).unwrap();
+            assert_eq!(decode(&next).unwrap().1, format!("{peer};{selected}"));
+        }
+        peer_note.state = State::Active;
+        let active = serde_json::to_string(&peer_note).unwrap();
+        assert_eq!(
+            active_note(peer, &active, true, true).unwrap(),
+            Some(peer_note)
+        );
+        assert!(active_note(selected, &active, true, true).is_err());
+        assert_eq!(windows_separators("C:/YeZi/tool"), r"C:\YeZi\tool");
+        assert!(equivalent("C:/YeZi/tool", r"C:\YeZi\tool"));
+    }
+
     #[test]
     fn pending_add_and_remove_observe_before_after_or_divergence_without_writing() {
         let entry = r"C:\YeZi\tool";
@@ -596,7 +640,7 @@ mod native {
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
             .unwrap_or(text);
-        let expanded = expand(text)?.replace('/', r"\");
+        let expanded = windows_separators(&expand(text)?);
         // Never probe network, relative, device or short-name paths.
         if !leftovers::is_local_path(&expanded) {
             return Err(CONFLICT.into());
@@ -770,54 +814,64 @@ mod native {
         Ok(rows)
     }
 
-    fn unsettled(entry: &str) -> String {
-        format!("用户 PATH 待核对：{entry}。请在 Windows「编辑帐户的环境变量」的用户 Path 中核对；若不再需要此目录，手动移除此项及指向同一目录的别名后重试。保留其他条目，不要修改系统 Path。仍可按完整路径启动。")
+    fn directory_identity(path: &Path) -> AppResult<PathBuf> {
+        use std::os::windows::fs::MetadataExt;
+        let mut existing = None;
+        for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            match fs::symlink_metadata(ancestor) {
+                Ok(m) if m.is_dir() && m.file_attributes() & 0x400 == 0 => {
+                    existing = Some(ancestor);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                _ => return Err(CONFLICT.into()),
+            }
+        }
+        let existing = existing.ok_or(CONFLICT)?;
+        // Canonicalize the existing prefix even when the leaf no longer
+        // exists. Drive and case aliases may still expose later reinstalls.
+        let mut resolved = fs::canonicalize(existing)?;
+        let tail = path.strip_prefix(existing)?;
+        if !tail.as_os_str().is_empty() {
+            resolved.push(tail);
+        }
+        Ok(resolved)
     }
 
-    // When the observed value doesn't match either journaled fingerprint,
-    // only abandon the registration after proving no user PATH entry can
-    // reference its directory. Unknown variables, aliases, and non-local
-    // entries are not treated as evidence of absence.
+    // Observer-only: unknown aliases are not evidence of absence.
     fn detached(raw: &Raw, entry: &str) -> AppResult<bool> {
-        use std::os::windows::fs::MetadataExt;
         if !leftovers::is_local_path(entry) {
             return Ok(false);
         }
         let (_, text) = decode(raw)?;
-        let inspect = |path: &Path| -> AppResult<PathBuf> {
-            let mut existing = None;
-            for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-                match fs::symlink_metadata(ancestor) {
-                    Ok(m) if m.is_dir() && m.file_attributes() & 0x400 == 0 => {
-                        existing = Some(ancestor);
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => break,
-                    _ => return Err(CONFLICT.into()),
-                }
-            }
-            let existing = existing.ok_or(CONFLICT)?;
-            // Canonicalize the existing prefix even when the leaf no longer
-            // exists. Drive and case aliases may still expose later reinstalls.
-            let mut resolved = fs::canonicalize(existing)?;
-            let tail = path.strip_prefix(existing)?;
-            if !tail.as_os_str().is_empty() {
-                resolved.push(tail);
-            }
-            Ok(resolved)
-        };
-        let expected = inspect(Path::new(entry))?;
+        let expected = directory_identity(Path::new(entry))?;
         for part in text.split(';').filter(|p| !p.trim().is_empty()) {
             let raw = part.trim().trim_matches('"');
-            let expanded = expand(raw)?.replace('/', r"");
+            let expanded = windows_separators(&expand(raw)?);
             if equivalent(&expanded, entry) || !leftovers::is_local_path(&expanded) {
                 return Ok(false);
             }
-            let location = inspect(Path::new(&expanded))?;
+            let location = directory_identity(Path::new(&expanded))?;
             if equivalent(&expected.to_string_lossy(), &location.to_string_lossy()) {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn points_at(location: &str, entry: &str, identity: &Path) -> AppResult<bool> {
+        if equivalent(location, entry) {
+            return Ok(true);
+        }
+        let normalized = windows_separators(location);
+        if !leftovers::is_local_path(&normalized) {
+            // Not a directory that this installer could authorize. Do not
+            // probe non-local data; still check the companion field.
+            return Ok(false);
+        }
+        Ok(equivalent(
+            &directory_identity(Path::new(&normalized))?.to_string_lossy(),
+            &identity.to_string_lossy(),
+        ))
     }
 
     pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
@@ -865,58 +919,72 @@ mod native {
     }
 
     fn reconcile_pending(db: &Database) -> AppResult<()> {
-        let rows = records(db)?;
-        let mut pending = rows.iter().filter_map(|(id, entry, target, raw)| {
-            match serde_json::from_str::<Owned>(raw) {
-                Ok(note) if note.state == State::Active => None,
-                result => Some((id, entry, target, raw, result)),
+        for (id, entry, target, raw) in records(db)? {
+            match serde_json::from_str::<Owned>(&raw) {
+                Ok(note) if note.state == State::Active && note.entry == entry => (),
+                note => {
+                    if let Err(e) = reconcile_record(db, &id, &entry, &target, &raw, note.ok()) {
+                        // Keep unresolved records unchanged; do not treat
+                        // them as proof for a newer PATH transaction.
+                        log::warn!("{e}");
+                    }
+                }
             }
-        });
-        let Some((id, entry, target, raw, note)) = pending.next() else {
-            return Ok(());
-        };
-        let ambiguous = || unsettled(entry);
-        // Only one operation can be in flight on this shared value.
-        if pending.next().is_some() {
-            return Err(ambiguous().into());
         }
-        let mut note = note.map_err(|_| ambiguous())?;
-        if note.entry != *entry
-            || Some(Path::new(entry)) != Path::new(target).parent()
+        Ok(())
+    }
+
+    fn reconcile_record(
+        db: &Database,
+        id: &str,
+        entry: &str,
+        target: &str,
+        raw: &str,
+        note: Option<Owned>,
+    ) -> AppResult<()> {
+        let ambiguous = || unsettled(entry);
+        if Some(Path::new(entry)) != Path::new(target).parent()
             || !leftovers::is_local_path(entry)
             || !leftovers::is_local_path(target)
         {
             return Err(ambiguous().into());
         }
-        #[derive(Deserialize)]
-        struct Envelope {
-            journal: Option<Journal>,
-        }
-        let journal = serde_json::from_str::<Envelope>(raw)?.journal;
         let value = read(&user()?).map_err(|e| format!("{} {e}", ambiguous()))?;
-        let outcome = observed(&value, &note, journal.as_ref())?;
         let mut peers = vec![];
-        let replacement = match outcome {
-            Observed::Before => journal.as_ref().and_then(|j| j.prior.clone()),
-            Observed::After if journal.is_some() => {
-                peers = journal.ok_or_else(ambiguous)?.peers;
-                if note.state == State::Adding {
-                    note.state = State::Active;
-                    Some(serde_json::to_string(&note)?)
-                } else {
-                    None
+        let replacement =
+            if let Some(mut note) = note.filter(|n| n.state != State::Active && n.entry == entry) {
+                #[derive(Deserialize)]
+                struct Envelope {
+                    journal: Option<Journal>,
                 }
-            }
-            Observed::After | Observed::Diverged => {
-                // Legacy intents lack peer revisions and pre-effect stamps.
-                // Do not adopt a previously unproven directory or rebase
-                // peers over edits made outside YeZi.
-                if !detached(&value, entry).unwrap_or(false) {
-                    return Err(ambiguous().into());
+                let journal = serde_json::from_str::<Envelope>(raw)
+                    .ok()
+                    .and_then(|e| e.journal);
+                match observed(&value, &note, journal.as_ref())? {
+                    Observed::Before => journal.and_then(|j| j.prior),
+                    Observed::After if journal.is_some() => {
+                        peers = journal.ok_or_else(ambiguous)?.peers;
+                        if note.state == State::Adding {
+                            note.state = State::Active;
+                            Some(serde_json::to_string(&note)?)
+                        } else {
+                            None
+                        }
+                    }
+                    Observed::After | Observed::Diverged => {
+                        // Never claim an entry or rebase peers over an unknown
+                        // state, including prior-format journals.
+                        if !detached(&value, entry).unwrap_or(false) {
+                            return Err(ambiguous().into());
+                        }
+                        None
+                    }
                 }
+            } else if detached(&value, entry).unwrap_or(false) {
                 None
-            }
-        };
+            } else {
+                return Err(ambiguous().into());
+            };
         let still_current = read(&user()?)? == value;
         if !still_current {
             return Err(ambiguous().into());
@@ -970,26 +1038,28 @@ mod native {
             let db = state.db()?;
             records(&db)?
         };
+        let identity = directory_identity(Path::new(entry))?;
         let mut old = None;
         let mut owned = None;
         let mut candidates = vec![];
         for (id, key, target, raw) in records {
-            let same = id == i.installation_id;
-            if same || equivalent(&key, entry) {
-                if !same || !equivalent(&key, entry) || Some(target.as_str()) != path.to_str() {
-                    return Err("另一个安装仍引用此命令目录".into());
+            let parent = Path::new(&target).parent().and_then(Path::to_str);
+            if id == i.installation_id {
+                if !equivalent(&key, entry) || Some(target.as_str()) != path.to_str() {
+                    return Err(unsettled(&key).into());
                 }
-            }
-            let note: Owned =
-                serde_json::from_str(&raw).map_err(|_| "已有 PATH 变更记录无法验证")?;
-            if note.state != State::Active {
-                return Err(unsettled(&key).into());
-            }
-            if same {
-                owned = Some(note);
+                owned = active_note(&key, &raw, true, true)?;
                 old = Some(raw);
-            } else if note.live == live {
-                candidates.push((id, raw, note));
+                continue;
+            }
+            let check = |p: &str| points_at(p, entry, &identity).map_err(|_| unsettled(&key));
+            let overlaps = check(&key)?
+                || (parent != Some(key.as_str())
+                    && parent.map(check).transpose()?.unwrap_or(false));
+            if let Some(note) = active_note(&key, &raw, false, overlaps)? {
+                if note.live == live && parent == Some(key.as_str()) {
+                    candidates.push((id, raw, note));
+                }
             }
         }
         let (after, mut owned) = alter(&before, entry, owned.as_ref(), remove)?;

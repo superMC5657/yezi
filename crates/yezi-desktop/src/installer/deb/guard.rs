@@ -15,7 +15,7 @@ fn guard() -> Result<(), i32> {
     use system::{command, trusted, Native};
 
     if !rustix::process::geteuid().is_root() || !rustix::process::getuid().is_root() {
-        return Err(FAILED);
+        return Err(NOT_STARTED);
     }
     let argv = std::env::args_os()
         .skip(1)
@@ -31,10 +31,10 @@ fn guard() -> Result<(), i32> {
         .map_err(|_| BUSY)?;
     fcntl_lock(&frontend, FlockOperation::NonBlockingLockExclusive).map_err(|_| BUSY)?;
     transaction::perform(&Native, &argv, |pkg, purge| {
-        trusted(DPKG, true).map_err(|_| FAILED)?;
+        trusted(DPKG, true).map_err(|_| NOT_STARTED)?;
         // dpkg takes the backend lock itself. Keep the frontend lock in this parent
         // until all maintenance scripts exit. Never force a transaction or kill dpkg.
-        let result = command(DPKG)
+        let mut child = command(DPKG)
             .env("DPKG_FRONTEND_LOCKED", "1")
             .args([
                 "--root=/",
@@ -43,12 +43,9 @@ fn guard() -> Result<(), i32> {
                 "--",
                 pkg,
             ])
-            .status()
-            .map_err(|_| FAILED)?;
-        if !result.success() {
-            return Err(FAILED);
-        }
-        Ok(())
+            .spawn()
+            .map_err(|_| NOT_STARTED)?;
+        Ok(child.wait().is_ok_and(|status| status.success()))
     })
 }
 

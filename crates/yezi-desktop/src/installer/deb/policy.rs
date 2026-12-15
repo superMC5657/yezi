@@ -416,6 +416,7 @@ pub fn now() -> u64 {
 }
 pub const STALE: i32 = 41;
 pub const BUSY: i32 = 42;
-pub const FAILED: i32 = 43;
+pub const LEGACY_FAILED: i32 = 43;
 pub const PARTIAL: i32 = 44;
+pub const NOT_STARTED: i32 = 45;
 pub const EXPIRY: u64 = 120;
