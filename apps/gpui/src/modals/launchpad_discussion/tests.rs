@@ -243,3 +243,155 @@ fn composer_formats_selections_and_preserves_unicode_offsets() {
     let emoji = ComposerEdit::Emoji("🎉").change(value, 3..7, Locale::EnUs);
     assert_eq!(emoji.selection, 7..7);
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut TestAppContext) {
+    use crate::modals::{ModalHost, ModalViewInstance};
+    use crate::views::launchpad::tests::make_entry;
+    use gpui::{size, Modifiers};
+    use yezi_core::launchpad::LaunchpadFeedResponse;
+
+    let (store, source, host, handle) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+        source.update(cx, |view, cx| {
+            view.set_test_feed(
+                LaunchpadFeedResponse {
+                    spotlight: vec![make_entry("acme/demo", true, &["windows"])],
+                    items: vec![],
+                    discussions_repo: "yezi/discussions".into(),
+                    submit_issue_url: String::new(),
+                    submit_web_url: String::new(),
+                    generated_at: None,
+                    cached_at: None,
+                    is_stale: false,
+                },
+                cx,
+            )
+        });
+        let mut modal_host = None;
+        let handle = cx
+            .open_window(Default::default(), |window, cx| {
+                let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+                modal_host = Some(host.clone());
+                cx.new(|cx| Root::new(host, window, cx))
+            })
+            .unwrap();
+        (store, source, modal_host.unwrap(), handle)
+    });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(1280.), px(1160.)));
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let click = |vcx: &mut VisualTestContext, id: &'static str| {
+        let point = vcx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center();
+        vcx.simulate_click(point, Modifiers::none());
+        draw(vcx);
+    };
+    store.update(&mut vcx, |s, cx| {
+        s.library.oauth_user = Some(OAuthUser {
+            login: "tester".into(),
+            avatar_url: String::new(),
+            has_list_scope: false,
+            has_org_scope: true,
+            is_expired: false,
+        });
+        s.open_modal(
+            OpenModal::LaunchpadDiscussion {
+                source: source.downgrade(),
+                discussion_repo: "yezi/discussions".into(),
+                discussion_number: 5,
+                app_id: Some("acme/demo".into()),
+            },
+            cx,
+        );
+    });
+    draw(&mut vcx);
+    let modal = host.read_with(&vcx, |host, _| match &host.stack().top().unwrap().view {
+        ModalViewInstance::LaunchpadDiscussion(m) => m.clone(),
+        _ => panic!("discussion expected"),
+    });
+    let mut data = sample_discussion(false);
+    data.number = 5;
+    data.comments_total = 2;
+    let reply = LaunchpadDiscussionComment {
+        id: "R_1".into(),
+        author: data.author.clone(),
+        ..data.comments[0].clone()
+    };
+    data.comments[0].replies.push(reply);
+    modal.update(&mut vcx, |m, cx| m.apply_detail(data.clone(), cx));
+    draw(&mut vcx);
+    for id in [
+        "lp-disc-stars-25",
+        "lp-disc-upvotes-7",
+        "lp-disc-comments-2",
+        "lp-cmt-up-C_1",
+    ] {
+        assert!(vcx.debug_bounds(id).is_some(), "missing {id}");
+    }
+    assert!(vcx.debug_bounds("lp-cmt-up-R_1").is_none());
+    click(&mut vcx, "lp-react-trig-C_1");
+    assert!(vcx.debug_bounds("lp-ropt-C_1-HEART").is_some());
+    vcx.simulate_keystrokes("escape");
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("lp-ropt-C_1-HEART").is_none());
+    assert!(host.read_with(&vcx, |h, _| h.is_open()));
+    click(&mut vcx, "lp-react-trig-D_1");
+    assert!(vcx.debug_bounds("lp-ropt-D_1-THUMBS_UP").is_some());
+    click(&mut vcx, "lp-disc-comments-2");
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("lp-ropt-D_1-THUMBS_UP").is_none());
+    vcx.update(|window, cx| {
+        modal.update(cx, |m, cx| {
+            m.composer_input
+                .update(cx, |input, cx| input.set_value("已有草稿", window, cx));
+            m.composer_preview = true;
+            cx.notify();
+        });
+    });
+    draw(&mut vcx);
+    click(&mut vcx, "lp-cmt-reply-R_1");
+    click(&mut vcx, "lp-cmt-reply-R_1");
+    vcx.update(|window, cx| {
+        let m = modal.read(cx);
+        assert!(m
+            .composer_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window));
+        assert!(!m.composer_preview);
+        assert_eq!(m.draft_text, "@maker 已有草稿");
+        assert_eq!(m.reply_to.as_ref().unwrap().thread_id, "C_1");
+    });
+    modal.update(&mut vcx, |m, cx| {
+        let range = "@maker ".len()..m.draft_text.len();
+        m.composer_input
+            .update(cx, |input, cx| input.set_selected_range(range, cx));
+    });
+    vcx.simulate_keystrokes("ctrl-b");
+    draw(&mut vcx);
+    click(&mut vcx, "lp-disc-open-detail");
+    vcx.simulate_keystrokes("escape");
+    draw(&mut vcx);
+    modal.read_with(&vcx, |m, _| {
+        assert_eq!(m.draft_text, "@maker **已有草稿**");
+        assert_eq!(m.reply_to.as_ref().unwrap().target_login, "maker");
+    });
+    data.locked = true;
+    data.viewer_can_upvote = false;
+    modal.update(&mut vcx, |m, cx| m.apply_detail(data, cx));
+    draw(&mut vcx);
+    for id in ["lp-react-trig-C_1", "lp-cmt-reply-C_1", "lp-cmt-up-C_1"] {
+        assert!(vcx.debug_bounds(id).is_none(), "locked discussion: {id}");
+    }
+}

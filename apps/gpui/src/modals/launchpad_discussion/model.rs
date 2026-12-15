@@ -5,13 +5,13 @@ use std::ops::Range;
 
 pub(super) const REACTIONS: &[(ReactionContent, &str, &str)] = &[
     (ReactionContent::ThumbsUp, "THUMBS_UP", "👍"),
+    (ReactionContent::ThumbsDown, "THUMBS_DOWN", "👎"),
+    (ReactionContent::Laugh, "LAUGH", "😄"),
+    (ReactionContent::Hooray, "HOORAY", "🎉"),
+    (ReactionContent::Confused, "CONFUSED", "😕"),
     (ReactionContent::Heart, "HEART", "❤️"),
     (ReactionContent::Rocket, "ROCKET", "🚀"),
-    (ReactionContent::Hooray, "HOORAY", "🎉"),
-    (ReactionContent::Laugh, "LAUGH", "😄"),
     (ReactionContent::Eyes, "EYES", "👀"),
-    (ReactionContent::Confused, "CONFUSED", "😕"),
-    (ReactionContent::ThumbsDown, "THUMBS_DOWN", "👎"),
 ];
 
 /// 广场讨论托管于 GitHub Discussions，相对链接/图片按 github.com 解析。
