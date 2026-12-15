@@ -9,7 +9,7 @@ import type { UninstallReview } from './hooks/useInstallState';
 interface Props {
   review: UninstallReview;
   dismiss: () => void;
-  uninstall: (id: string, packageName: string, purge: boolean) => Promise<void>;
+  uninstall: (id: string, token: string, purge: boolean) => Promise<void>;
 }
 
 export function UninstallReviewDialog({ review: { id, name, outcome }, dismiss, uninstall }: Props) {
@@ -24,7 +24,7 @@ export function UninstallReviewDialog({ review: { id, name, outcome }, dismiss, 
     if (busy) return;
     if (deb) {
       dismiss();
-      await uninstall(id, outcome.package, selected.includes(0));
+      await uninstall(id, outcome.token, selected.includes(0));
       return;
     }
     setBusy(true);

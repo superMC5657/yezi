@@ -65,7 +65,7 @@ impl Render for ReviewLayer {
             }
         } else {
             let choices = match &review.outcome {
-                UninstallOutcome::ConfirmDeb { package } => {
+                UninstallOutcome::ConfirmDeb { package, .. } => {
                     body = body
                         .child(t(locale, "uninstall_review.deb"))
                         .child(package.clone());

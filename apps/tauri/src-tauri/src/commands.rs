@@ -703,10 +703,10 @@ pub async fn launch_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
 pub async fn uninstall_app(
     rt: Rt<'_>,
     app_id: String,
-    package: Option<String>,
+    token: Option<String>,
     purge: Option<bool>,
 ) -> AppResult<services::UninstallOutcome> {
-    services::uninstall_reviewed(&rt.state, app_id, package, purge.unwrap_or(false)).await
+    services::uninstall_reviewed(&rt.state, app_id, token, purge.unwrap_or(false)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]

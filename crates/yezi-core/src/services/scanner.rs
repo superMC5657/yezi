@@ -312,6 +312,10 @@ pub async fn import_matched_apps(
             crate::scanner::AppScanner::resolve_app_installed_at,
         )?;
 
+        let _locks = records
+            .iter()
+            .map(|r| state.install_locks.try_acquire(&r.app_id))
+            .collect::<Result<Vec<_>, _>>()?;
         let db = state.db()?;
         let imported_count = commit_imported_apps(&db, &records).map_err(|e| e.to_string())?;
         Ok(imported_count)

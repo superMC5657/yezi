@@ -36,6 +36,9 @@ pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    fn installer_data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     fn db(&self) -> Result<std::sync::MutexGuard<'_, yezi_db::Database>, String>;
     fn mirror(&self) -> &std::sync::Mutex<yezi_net::mirror::MirrorManager>;
     fn downloads(&self) -> &DownloadRegistry;

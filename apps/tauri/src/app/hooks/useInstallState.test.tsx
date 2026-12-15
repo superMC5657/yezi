@@ -179,14 +179,14 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
   it('deb 预览不移除应用，确认后仍等待实际卸载结果', async () => {
     const { rendered, deps } = renderInstall();
     act(() => rendered.result.current.setInstalledApps([makeInstalled('acme/atlas')]));
-    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'confirm_deb', package: 'atlas:amd64' });
+    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'confirm_deb', token: 'ticket', package: 'atlas:amd64' });
     await act(async () => rendered.result.current.handleUninstallApp('acme/atlas'));
     expect(rendered.result.current.uninstallReview.outcome).toMatchObject({ package: 'atlas:amd64' });
     expect(deps.onAppRemoved).not.toHaveBeenCalled();
     act(() => rendered.result.current.dismissReview());
     mocks.uninstallApp.mockRejectedValueOnce(new Error('dpkg failed'));
-    await act(async () => rendered.result.current.handleUninstallApp('acme/atlas', 'atlas:amd64', true));
-    expect(mocks.uninstallApp).toHaveBeenLastCalledWith('acme/atlas', 'atlas:amd64', true);
+    await act(async () => rendered.result.current.handleUninstallApp('acme/atlas', 'ticket', true));
+    expect(mocks.uninstallApp).toHaveBeenLastCalledWith('acme/atlas', 'ticket', true);
     expect(rendered.result.current.installedApps).toHaveLength(1);
     expect(rendered.result.current.uninstallReview).toBeUndefined();
   });
@@ -206,7 +206,7 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(rendered.result.current.uninstallReview).toMatchObject({ id: 'acme/a', outcome: { token: 'a' } });
   });
 
-  it('卸载成功：列表精准移除 + success；取消关键词 → info', async () => {
+  it('卸载成功：列表精准移除 + success；明确取消 → info', async () => {
     const { rendered, deps } = renderInstall();
     rendered.result.current.setInstalledApps([makeInstalled('acme/atlas'), makeInstalled('beta/bravo')]);
     mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done' as const, items: [], warning: null, token: '' });
@@ -220,7 +220,7 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.uninstall_success'), 'success');
 
     deps.showToast.mockClear();
-    mocks.uninstallApp.mockRejectedValueOnce('操作被中止');
+    mocks.uninstallApp.mockResolvedValueOnce({kind:'cancelled'});
     await act(async () => {
       await rendered.result.current.handleUninstallApp('beta/bravo');
     });

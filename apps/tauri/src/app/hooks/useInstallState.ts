@@ -483,7 +483,7 @@ export function useInstallState({
   }, [currentView, loadInstalledApps]);
 
   // 卸载应用（触发官方卸载器 -> 等待完成 -> 校验移除 -> 从列表删除）
-  const handleUninstallApp = async (id: string, packageName?: string, purge = false) => {
+  const handleUninstallApp = async (id: string, token?: string, purge = false) => {
     const key = normalizeId(id);
     if (!key || uninstallingAppIds.has(key)) return;
     const app = installedApps.find((a) => normalizeId(a.app_id) === key);
@@ -491,7 +491,7 @@ export function useInstallState({
 
     setUninstallingAppIds((prev) => new Set(prev).add(key));
     try {
-      const outcome = await tauriApi.uninstallApp(id, packageName, purge);
+      const outcome = await tauriApi.uninstallApp(id, token, purge);
       if (outcome.kind === 'cancelled') {
         showToast(t('toast.uninstall_cancelled'), 'info');
         return;
@@ -506,11 +506,7 @@ export function useInstallState({
       showToast(t('toast.uninstall_success', { name: appName }), 'success');
     } catch (err) {
       const errStr = String(err);
-      if (errStr.includes('取消') || errStr.includes('中止') || errStr.includes('保留') || errStr.includes('1602')) {
-        showToast(t('toast.uninstall_cancelled'), 'info');
-      } else {
-        showToast(t('toast.uninstall_failed', { error: errStr }), 'error');
-      }
+      showToast(t('toast.uninstall_failed', { error: errStr }), 'error');
     } finally {
       setUninstallingAppIds((prev) => {
         const next = new Set(prev);
