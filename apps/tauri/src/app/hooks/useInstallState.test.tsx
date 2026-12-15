@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   launchApp: vi.fn(async () => {}),
   uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' })),
   revokeReview: vi.fn(async () => true),
+  previewFileConsent: vi.fn(async (): Promise<import('../../services/api/installer').ActionPreview | null> => null),
   previewUninstall: vi.fn(async (id: string, purge = false) => ({
     kind: 'confirm' as const, app_id: id, name: 'Atlas', source: 'deb', version: '1',
     target: '/opt/atlas', package: 'atlas:amd64', purge, token: purge ? 'purge' : id,
@@ -43,6 +44,7 @@ vi.mock('../../services/api', async () => {
         if (prop === 'cancelDownload') return mocks.cancelDownload;
         if (prop === 'onDownloadProgress') return mocks.onDownloadProgress;
         if (prop === 'launchApp') return mocks.launchApp;
+        if (prop === 'previewFileConsent') return mocks.previewFileConsent;
         if (prop === 'previewUninstall') return mocks.previewUninstall;
         if (prop === 'revokeReview') return mocks.revokeReview;
         if (prop === 'uninstallApp') return mocks.uninstallApp;
@@ -904,5 +906,144 @@ describe('单次确认仅绑定当前请求', () => {
     });
     expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('外部单文件按需确认', () => {
+  const plan = { token: 'file-ticket', detail: 'Tool', target: 'D:/bin/jg.exe' };
+  const id = 'acme/tool';
+
+  it('绑定前不下载，确认后仍需独立校验安装包，批量更新只执行一次', async () => {
+    const { rendered: { result } } = renderInstall();
+    mocks.previewFileConsent.mockResolvedValueOnce(plan);
+    mocks.installApp.mockRejectedValueOnce(gateError).mockResolvedValueOnce(makeInstalled(id));
+    let pending!: Promise<string>;
+    act(() => { pending = result.current.handleBatchUpdateApp(id); });
+    await waitFor(() => expect(result.current.uninstallReview?.continueWith).toBe('update'));
+    expect(mocks.previewFileConsent).toHaveBeenCalledWith(id, 'bind_file');
+    expect(result.current.downloadTasks).toHaveLength(0);
+    expect(mocks.installApp).not.toHaveBeenCalled();
+    const review = result.current.uninstallReview!;
+    expect(review.outcome).toMatchObject({ ...plan, action: 'bind_file' });
+    await act(async () => {
+      expect(result.current.claimReview(review)).toBe(true);
+      result.current.dismissReview(true);
+      result.current.dismissReview(true);
+    });
+    await waitFor(() => expect(result.current.unverifiedInstallPrompt?.id).toBe(id));
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      result.current.confirmUnverifiedInstall();
+      await expect(pending).resolves.toBe('installed');
+    });
+    expect(mocks.previewFileConsent).toHaveBeenCalledTimes(1);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, undefined, undefined, true, 'update', token);
+  });
+
+  it('A 的校验弹窗和 B 的迟到绑定按顺序完成，绑定凭据随更新提交一次', async () => {
+    const { rendered: { result } } = renderInstall();
+    let release!: (value: typeof plan) => void;
+    mocks.previewFileConsent.mockImplementationOnce(() => new Promise(done => { release = done; }));
+    mocks.installApp.mockRejectedValueOnce(gateError).mockResolvedValueOnce(makeInstalled(id));
+    let pending!: Promise<string>;
+    act(() => { pending = result.current.handleBatchUpdateApp(id); });
+    await act(async () => result.current.handleUpdateApp('acme/a'));
+    await act(async () => release(plan));
+    expect(result.current.unverifiedInstallPrompt?.id).toBe('acme/a');
+    expect(result.current.uninstallReview).toBeUndefined();
+    await act(async () => result.current.dismissUnverifiedInstall());
+    expect(result.current.uninstallReview?.id).toBe(id);
+    await act(async () => {
+      expect(result.current.claimReview(result.current.uninstallReview!)).toBe(true);
+      result.current.dismissReview(true);
+      await expect(pending).resolves.toBe('installed');
+    });
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, undefined, undefined, false, 'update', undefined, undefined, plan.token);
+    expect(result.current.installingAppIds.size).toBe(0);
+  });
+
+  it('pagehide 后即使预检返回无需授权也不再下载', async () => {
+    const { rendered: { result } } = renderInstall();
+    let release!: () => void;
+    mocks.previewFileConsent.mockImplementationOnce(() => new Promise(done => { release = () => done(null); }));
+    let pending!: Promise<string>;
+    act(() => { pending = result.current.handleBatchUpdateApp(id); });
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      release();
+      await expect(pending).resolves.toBe('cancelled');
+    });
+    expect(mocks.installApp).not.toHaveBeenCalled();
+    expect(result.current.downloadTasks).toHaveLength(0);
+  });
+
+  it('预检等待期间显示忙碌，失败后恢复并避免重复提交', async () => {
+    const { rendered: { result } } = renderInstall();
+    let reject!: (error: Error) => void;
+    mocks.previewFileConsent.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.requestUninstallPreview(id); });
+    expect(result.current.uninstallingAppIds.has(id)).toBe(true);
+    await act(async () => {
+      await result.current.requestUninstallPreview(id);
+      await result.current.handleUpdateApp(id);
+      reject(new Error('busy'));
+      await pending;
+    });
+    expect(mocks.previewFileConsent).toHaveBeenCalledTimes(1);
+    expect(result.current.uninstallingAppIds.size).toBe(0);
+    expect(mocks.installApp).not.toHaveBeenCalled();
+  });
+
+  it('取消和页面关闭释放等待中的更新并撤销确认，不启动下载', async () => {
+    const { rendered: { result, unmount } } = renderInstall();
+    for (const close of [false, true]) {
+      mocks.previewFileConsent.mockResolvedValueOnce(plan);
+      let pending!: Promise<string>;
+      act(() => { pending = result.current.handleBatchUpdateApp(id); });
+      await waitFor(() => expect(result.current.uninstallReview?.continueWith).toBe('update'));
+      await act(async () => {
+        if (close) unmount();
+        else result.current.dismissReview();
+        await expect(pending).resolves.toBe('cancelled');
+      });
+    }
+    expect(mocks.revokeReview).toHaveBeenCalledTimes(2);
+    expect(mocks.installApp).not.toHaveBeenCalled();
+  });
+
+  it('授权后只打开新的卸载预览，取消最终确认不执行卸载', async () => {
+    const { rendered: { result } } = renderInstall();
+    mocks.previewFileConsent.mockResolvedValueOnce(plan);
+    await act(async () => result.current.requestUninstallPreview(id));
+    expect(mocks.previewFileConsent).toHaveBeenCalledWith(id, 'allow_removal');
+    expect(result.current.uninstallReview).toMatchObject({
+      continueWith: 'uninstall', outcome: { ...plan, action: 'allow_removal' },
+    });
+    await act(async () => result.current.confirmUninstall());
+    expect(mocks.previewUninstall).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(result.current.claimReview(result.current.uninstallReview!)).toBe(true);
+      result.current.dismissReview(true);
+    });
+    expect(result.current.uninstallReview?.outcome).toMatchObject({ kind: 'confirm', token: id });
+    act(() => result.current.dismissReview());
+    expect(mocks.revokeReview).toHaveBeenCalledWith(id);
+    expect(mocks.uninstallApp).not.toHaveBeenCalled();
+  });
+
+  it('预检失败或应用关闭后到达的确认不会启动任何原操作', async () => {
+    const { rendered: { result, unmount }, deps } = renderInstall();
+    mocks.previewFileConsent.mockRejectedValueOnce(new Error('proof changed'));
+    await act(async () => result.current.handleUpdateApp(id));
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('proof changed'), 'error');
+    expect(mocks.installApp).not.toHaveBeenCalled();
+    mocks.previewFileConsent.mockResolvedValueOnce(plan);
+    const pending = result.current.requestUninstallPreview(id);
+    unmount();
+    await pending;
+    expect(mocks.revokeReview).toHaveBeenCalledWith(plan.token);
+    expect(mocks.previewUninstall).not.toHaveBeenCalled();
   });
 });
