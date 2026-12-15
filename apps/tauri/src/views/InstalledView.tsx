@@ -659,7 +659,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
               <button
                 type="button"
                 className="btn-fluent btn-secondary"
-                onClick={onRetryLoad}
+                onClick={() => void onRetryLoad()}
               >
                 <RotateCcw size={14} strokeWidth={1.5} />
                 <span>{t('installed.retry_load')}</span>

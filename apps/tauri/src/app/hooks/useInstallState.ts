@@ -39,6 +39,7 @@ interface UseInstallStateParams {
   onAppInstalled?: (id: string, app: InstalledApp) => void;
   /** 手动探测版本成功后回调（入参为调用方传入的原始 id），供调用方按新版本重读更新快照。 */
   onVersionDetected?: (id: string) => void;
+  onInventoryReady?: () => void;
   /** 由上层状态域持有的已装列表（`useMyAppsState` 与更新域共享同一份）；缺省用内部状态。 */
   installedState?: [InstalledApp[], Dispatch<SetStateAction<InstalledApp[]>>];
 }
@@ -71,10 +72,19 @@ export function useInstallState({
   onAppRemoved,
   onAppInstalled,
   onVersionDetected,
+  onInventoryReady,
   installedState,
 }: UseInstallStateParams) {
   const ownInstalledState = useState<InstalledApp[]>([]);
-  const [installedApps, setInstalledApps] = installedState ?? ownInstalledState;
+  const [installedApps, publishInstalled] = installedState ?? ownInstalledState;
+  const inventorySeq = useRef(0);
+  const inflightLoadRef = useRef<Promise<boolean> | null>(null);
+  // 单项写回先作废早于安装/卸载/版本更改的列表请求。
+  const setInstalledApps = useCallback<Dispatch<SetStateAction<InstalledApp[]>>>((action) => {
+    inventorySeq.current += 1;
+    inflightLoadRef.current = null;
+    publishInstalled(action);
+  }, [publishInstalled]);
   const [installingAppIds, setInstallingAppIds] = useState<Set<string>>(new Set());
   const [uninstallingAppIds, setUninstallingAppIds] = useState<Set<string>>(new Set());
   // 已装列表初始加载错误（null = 无错误/未加载）：与空列表区分呈现，供 InstalledView 出重试
@@ -421,31 +431,35 @@ export function useInstallState({
   };
 
   // 加载已装列表（进入「我的应用」触发，亦作错误重试与检查更新重读入口）；并发挂载单飞复用。
-  const inflightLoadRef = useRef<Promise<void> | null>(null);
-  const loadInstalledApps = useCallback(() => {
-    if (inflightLoadRef.current) return inflightLoadRef.current;
+  const loadInstalledApps = useCallback((fresh = false) => {
+    if (!fresh && inflightLoadRef.current) return inflightLoadRef.current;
+    const seq = ++inventorySeq.current;
     const promise = (async () => {
       try {
         const freshInstalled = await tauriApi.getInstalledApps();
-        setInstalledApps(freshInstalled);
+        if (seq !== inventorySeq.current || !mounted.current) return false;
+        publishInstalled(freshInstalled);
         setInstallLoadError(null);
+        onInventoryReady?.();
+        return true;
       } catch (err) {
-        setInstallLoadError(String(err));
+        if (seq === inventorySeq.current && mounted.current) setInstallLoadError(String(err));
+        return false;
       }
     })();
     inflightLoadRef.current = promise;
     void promise.finally(() => {
-      if (inflightLoadRef.current === promise) {
-        inflightLoadRef.current = null;
-      }
+      if (inflightLoadRef.current === promise) inflightLoadRef.current = null;
     });
     return promise;
-  }, [setInstalledApps]);
+  }, [publishInstalled, onInventoryReady]);
 
+  const previousView = useRef(currentView);
   useEffect(() => {
     if (currentView === 'installed') {
-      void loadInstalledApps();
+      void loadInstalledApps(previousView.current !== currentView);
     }
+    previousView.current = currentView;
   }, [currentView, loadInstalledApps]);
 
   // 卸载应用（触发官方卸载器 -> 等待完成 -> 校验移除 -> 从列表删除）
@@ -457,7 +471,10 @@ export function useInstallState({
 
     setUninstallingAppIds((prev) => new Set(prev).add(key));
     try {
-      await tauriApi.uninstallApp(id);
+      if ((await tauriApi.uninstallApp(id)) === false) {
+        showToast(t('toast.uninstall_cancelled'), 'info');
+        return;
+      }
       // 精准增量从本地管理列表中移除
       setInstalledApps((prev) => prev.filter((a) => normalizeId(a.app_id) !== key));
       onAppRemoved?.(id);
