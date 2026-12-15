@@ -848,6 +848,7 @@ export interface LaunchpadReactionGroup {
 }
 
 export interface LaunchpadDiscussionComment {
+  comments_total?: number | null;
   id: string;
   body: string;
   created_at: string;

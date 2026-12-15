@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { repositoryStar, subscribeRepositoryStar } from '../../services/repositoryStar';
 import { tauriApi } from '../../services/api';
 import { notifyToast } from '../../useToasts';
 import { zlogWarn } from '../../lib/z-log';
@@ -90,10 +91,7 @@ function mergePulse(e: LaunchpadEntry, p: LaunchpadPulseItem, loggedIn: boolean)
     discussion_upvotes: p.discussion_upvotes ?? e.discussion_upvotes,
     discussion_comments_count: p.discussion_comments_count ?? e.discussion_comments_count,
     viewer_has_upvoted: loggedIn ? (p.viewer_has_upvoted ?? e.viewer_has_upvoted) : false,
-    viewer_has_starred:
-      loggedIn && p.viewer_has_starred !== undefined && p.viewer_has_starred !== null
-        ? p.viewer_has_starred
-        : e.viewer_has_starred,
+    viewer_has_starred: loggedIn && (p.viewer_has_starred ?? e.viewer_has_starred),
     summary: {
       ...e.summary,
       stars: p.stars ?? e.summary.stars,
@@ -122,6 +120,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
   const [starring, setStarring] = useState<ReadonlySet<string>>(() => new Set());
   const [upvoting, setUpvoting] = useState<ReadonlySet<string>>(() => new Set());
   const reqRef = useRef(0);
+  const account = useRef(0);
   /** 每条目本地写入版本：后台脉冲只覆盖其发起后未被本地改写的条目。 */
   const mutationVerRef = useRef<Map<string, number>>(new Map());
   const loggedInRef = useRef(loggedIn);
@@ -148,15 +147,35 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
 
   const load = useCallback((forceRefresh: boolean) => {
     const req = ++reqRef.current;
+    const snapVer = new Map(mutationVerRef.current);
     setLoading(true);
     setError(null);
     tauriApi
       .getLaunchpadFeed(forceRefresh)
       .then((res) => {
         if (reqRef.current !== req) return;
-        setFeed(res);
+        setFeed((prev) => {
+          if (!prev) return res;
+          const existing = new Map([...prev.spotlight, ...prev.items].map((e) => [e.summary.id.toLowerCase(), e]));
+          const preserve = (e: LaunchpadEntry) => {
+            const key = e.summary.id.toLowerCase();
+            const old = existing.get(key);
+            if (!old || snapVer.get(key) === mutationVerRef.current.get(key)) return e;
+            const sameThread = e.discussion_number === old.discussion_number && e.discussion_repo === old.discussion_repo;
+            return {
+              ...e,
+              summary: { ...e.summary, stars: old.summary.stars },
+              viewer_has_starred: old.viewer_has_starred,
+              ...(sameThread && {
+                viewer_has_upvoted: old.viewer_has_upvoted,
+                discussion_upvotes: old.discussion_upvotes,
+                discussion_comments_count: old.discussion_comments_count,
+              }),
+            };
+          };
+          return { ...res, spotlight: res.spotlight.map(preserve), items: res.items.map(preserve) };
+        });
         if (res.spotlight.length + res.items.length === 0) return;
-        const snapVer = new Map(mutationVerRef.current);
         void tauriApi
           .syncLaunchpadDiscussions(forceRefresh)
           .then((pulses) => {
@@ -185,8 +204,30 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
   }, []);
 
   useEffect(() => {
+    account.current += 1;
+    setFeed((previous) => {
+      if (!previous) return null;
+      const reset = (e: LaunchpadEntry) => ({ ...e, viewer_has_starred: false, viewer_has_upvoted: false });
+      return { ...previous, spotlight: previous.spotlight.map(reset), items: previous.items.map(reset) };
+    });
+    setStarring(new Set());
+    setUpvoting(new Set());
+    mutationVerRef.current.clear();
+    const unsubscribe = subscribeRepositoryStar(({ id, authKey: viewer, snapshot }) => {
+      if (viewer !== authKey) return;
+      writeEntry(id, (e) => ({
+        ...e,
+        viewer_has_starred: loggedInRef.current && snapshot.starred,
+        summary: { ...e.summary, stars: snapshot.stars ?? e.summary.stars },
+      }));
+    });
     load(false);
-  }, [load, authKey]);
+    return () => {
+      reqRef.current += 1;
+      account.current += 1;
+      unsubscribe();
+    };
+  }, [load, authKey, writeEntry]);
 
   const toggleStar = useCallback(
     async (entry: LaunchpadEntry) => {
@@ -197,33 +238,31 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
         return;
       }
       if (starringRef.current.has(id)) return;
-      setStarring((s) => withId(s, id, true));
-      const wasStarred = entry.viewer_has_starred;
+      const viewer = account.current;
+      starringRef.current = withId(starringRef.current, id, true);
+      setStarring(starringRef.current);
       try {
-        if (wasStarred) await tauriApi.unstarApp(id);
-        else {
-          const res = await tauriApi.starApp(id);
-          if (res?.warning) notifyToast(res.warning, 'warning');
-        }
-        writeEntry(id, (e) => ({
-          ...e,
-          viewer_has_starred: !wasStarred,
-          summary: { ...e.summary, stars: Math.max(0, e.summary.stars + (wasStarred ? -1 : 1)) },
-        }));
+        const res = await repositoryStar(id, authKey, !entry.viewer_has_starred);
+        if (viewer === account.current && res?.warning) notifyToast(res.warning, 'warning');
       } catch (e) {
-        notifyToast(t('launchpad.star_failed', { error: String(e) }), 'error');
+        if (viewer === account.current) notifyToast(t('launchpad.star_failed', { error: String(e) }), 'error');
       } finally {
-        setStarring((s) => withId(s, id, false));
+        if (viewer === account.current) {
+          starringRef.current = withId(starringRef.current, id, false);
+          setStarring(starringRef.current);
+        }
       }
     },
-    [t, writeEntry],
+    [t, authKey],
   );
 
   const upvote = useCallback(
     async (entry: LaunchpadEntry, opts?: UpvoteOptions): Promise<LaunchpadUpvoteResult | null> => {
       const id = entry.summary.id;
       if (upvotingRef.current.has(id)) return null;
-      setUpvoting((s) => withId(s, id, true));
+      const viewer = account.current;
+      upvotingRef.current = withId(upvotingRef.current, id, true);
+      setUpvoting(upvotingRef.current);
       try {
         const res = await tauriApi.toggleLaunchpadUpvote({
           discussionRepo: entry.discussion_repo,
@@ -231,13 +270,17 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
           subjectId: opts?.subjectId || entry.discussion_node_id,
           currentlyUpvoted: opts?.currentlyUpvoted ?? Boolean(entry.viewer_has_upvoted),
         });
+        if (viewer !== account.current) return null;
         patchDiscussionState(id, { upvotes: res.upvote_count, viewerHasUpvoted: res.viewer_has_upvoted });
         return res;
       } catch (e) {
-        notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
+        if (viewer === account.current) notifyToast(t('launchpad.upvote_failed', { error: String(e) }), 'error');
         return null;
       } finally {
-        setUpvoting((s) => withId(s, id, false));
+        if (viewer === account.current) {
+          upvotingRef.current = withId(upvotingRef.current, id, false);
+          setUpvoting(upvotingRef.current);
+        }
       }
     },
     [patchDiscussionState, t],

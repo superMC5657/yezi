@@ -18,7 +18,7 @@ vi.mock('../services/api', () => {
     {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
-        if (prop === 'fetchStarredStatus') return (id: string) => hooks.fetchStarredStatus(id);
+        if (prop === 'repositoryStar') return async (id: string) => ({ starred: await hooks.fetchStarredStatus(id), stars: null });
         if (prop === 'getReadmeVariants')
           return (id: string, forceRefresh?: boolean) => hooks.getReadmeVariants(id, forceRefresh);
         if (prop === 'openUrl') return async () => undefined;
