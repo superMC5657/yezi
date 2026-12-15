@@ -510,6 +510,20 @@ fn bundle_linux(
     let mut artifacts = Vec::new();
 
     if want_deb {
+        if !args.no_build && args.binary.is_none() {
+            let mut cmd = Command::new("cargo");
+            cmd.current_dir(root).args([
+                "build",
+                "--locked",
+                "--release",
+                "-p",
+                "yezi-desktop",
+                "--bin",
+                "yezi-deb-guard",
+            ]);
+            run_checked(&mut cmd, "build the Linux package guard")?;
+        }
+        let guard = binary_path.with_file_name("yezi-deb-guard");
         let deb_dir = bundle_base.join("deb");
         std::fs::create_dir_all(&deb_dir)?;
         let deb_path = deb_dir.join(format!(
@@ -519,6 +533,7 @@ fn bundle_linux(
         build_linux_deb(
             root,
             &binary_path,
+            &guard,
             &desktop_content,
             version,
             channel,
@@ -624,11 +639,18 @@ pub fn assemble_linux_appdir(
 pub fn build_linux_deb(
     root: &Path,
     binary_path: &Path,
+    guard_path: &Path,
     desktop_content: &str,
     version: &str,
     channel: ReleaseChannel,
     deb_path: &Path,
 ) -> Result<()> {
+    let guard = std::fs::read(guard_path)
+        .with_context(|| format!("read package guard {}", guard_path.display()))?;
+    let guard_name = match channel {
+        ReleaseChannel::Stable => "usr/libexec/yezi-deb-guard",
+        ReleaseChannel::Preview => "usr/libexec/yezi-deb-guard-preview",
+    };
     let deb_pkg_name = channel.deb_package_name();
     let desktop_stem = channel.linux_desktop_stem();
     let icon_name = channel.linux_icon_name();
@@ -643,7 +665,8 @@ pub fn build_linux_deb(
     let postrm = std::fs::read_to_string(root.join("packaging/linux/deb/postrm"))
         .context("read packaging/linux/deb/postrm")?;
 
-    let mut total_bytes = bin_bytes.len() as u64 + desktop_content.len() as u64;
+    let mut total_bytes =
+        bin_bytes.len() as u64 + desktop_content.len() as u64 + guard.len() as u64;
     let mut loaded_icons = Vec::with_capacity(LINUX_HICOLOR_ICONS.len());
     for &(size_dir, src_name) in LINUX_HICOLOR_ICONS {
         let data = std::fs::read(icon_dir(root, channel).join(src_name))
@@ -667,6 +690,7 @@ pub fn build_linux_deb(
     {
         let enc = GzEncoder::new(&mut data_tar_gz, Compression::default());
         let mut tar = tar::Builder::new(enc);
+        append_tar_bytes(&mut tar, guard_name, &guard, 0o755)?;
         append_tar_bytes(
             &mut tar,
             &format!("usr/bin/{}", channel.installed_binary_name()),

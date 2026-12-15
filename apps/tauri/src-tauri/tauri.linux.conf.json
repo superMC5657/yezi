@@ -1,0 +1,14 @@
+{
+  "build": {
+    "beforeBundleCommand": "cargo build --locked --release -p yezi-desktop --bin yezi-deb-guard"
+  },
+  "bundle": {
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/libexec/yezi-deb-guard": "../../../target/release/yezi-deb-guard"
+        }
+      }
+    }
+  }
+}

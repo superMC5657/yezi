@@ -6,9 +6,12 @@ use std::path::Path;
 /// Linux 提权安装 argv 纯函数（供单测直调锁定真实实现）。
 pub fn deb_install_argv(path: &Path) -> Vec<String> {
     vec![
-        "pkexec".to_string(),
-        "dpkg".to_string(),
+        "/usr/bin/pkexec".to_string(),
+        "/usr/bin/dpkg".to_string(),
+        "--root=/".to_string(),
+        "--admindir=/var/lib/dpkg".to_string(),
         "-i".to_string(),
+        "--".to_string(),
         path.to_string_lossy().to_string(),
     ]
 }
@@ -25,20 +28,31 @@ pub fn rpm_install_argv(path: &Path) -> Vec<String> {
 
 /// `dpkg -L <pkg>` 查询 argv 纯函数。
 pub fn dpkg_list_argv(pkg: &str) -> Vec<String> {
-    vec!["dpkg".to_string(), "-L".to_string(), pkg.trim().to_string()]
+    vec![
+        "/usr/bin/dpkg-query".to_string(),
+        "-L".to_string(),
+        "--".to_string(),
+        pkg.trim().to_string(),
+    ]
 }
 
 /// `rpm -ql <pkg>` 查询 argv 纯函数。
 pub fn rpm_list_argv(pkg: &str) -> Vec<String> {
-    vec!["rpm".to_string(), "-ql".to_string(), pkg.trim().to_string()]
+    vec![
+        "/usr/bin/rpm".to_string(),
+        "-ql".to_string(),
+        "--".to_string(),
+        pkg.trim().to_string(),
+    ]
 }
 
 /// `dpkg-query -W -f=${Version} <pkg>` 版本查询 argv 纯函数。
 pub fn dpkg_query_version_argv(pkg: &str) -> Vec<String> {
     vec![
-        "dpkg-query".to_string(),
+        "/usr/bin/dpkg-query".to_string(),
         "-W".to_string(),
         "-f=${Version}".to_string(),
+        "--".to_string(),
         pkg.trim().to_string(),
     ]
 }
@@ -46,10 +60,11 @@ pub fn dpkg_query_version_argv(pkg: &str) -> Vec<String> {
 /// `rpm -q --qf %{VERSION} <pkg>` 版本查询 argv 纯函数。
 pub fn rpm_query_version_argv(pkg: &str) -> Vec<String> {
     vec![
-        "rpm".to_string(),
+        "/usr/bin/rpm".to_string(),
         "-q".to_string(),
         "--qf".to_string(),
         "%{VERSION}".to_string(),
+        "--".to_string(),
         pkg.trim().to_string(),
     ]
 }
@@ -68,11 +83,12 @@ fn resolve_via_pkg_manager(
             }
             let argv = list_argv(p);
             let (prog, args) = argv.split_first()?;
-            let output = std::process::Command::new(prog).args(args).output().ok()?;
-            if !output.status.success() {
+            let Some(text) = super::super::deb::package_query(
+                prog,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ) else {
                 continue;
-            }
-            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            };
             if let Some(found) =
                 yezi_scanner::AppScanner::pick_and_canonicalize_package_path(&text, candidates)
             {
@@ -115,13 +131,13 @@ fn query_pkg_version(
             }
             let argv = ver_argv(p);
             let (prog, args) = argv.split_first()?;
-            let Ok(output) = std::process::Command::new(prog).args(args).output() else {
+            let Some(output) = super::super::deb::package_query(
+                prog,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            ) else {
                 continue;
             };
-            if !output.status.success() {
-                continue;
-            }
-            let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let ver = output.trim().to_string();
             if !ver.is_empty() {
                 return Some(ver);
             }
@@ -153,34 +169,27 @@ pub fn resolve_package_owner_by_path(
         if clean.is_empty() {
             return None;
         }
-        if let Ok(search) = std::process::Command::new("dpkg-query")
-            .args(["-S", clean])
-            .output()
+        if let Some(search) =
+            super::super::deb::package_query("/usr/bin/dpkg-query", &["-S", "--", clean])
         {
-            if search.status.success() {
-                let owners = yezi_scanner::linux::parse_dpkg_search_output(
-                    &String::from_utf8_lossy(&search.stdout),
-                );
-                if let Some(pkg) = owners.get(clean).or_else(|| owners.values().next()) {
-                    let ver = resolve_deb_installed_version(std::slice::from_ref(pkg))
-                        .map(|v| yezi_scanner::linux::clean_distro_package_version(&v));
-                    return Some((crate::installer::AssetKind::Deb, ver));
-                }
+            let owners = yezi_scanner::linux::parse_dpkg_search_output(&search);
+            if let Some(pkg) = owners.get(clean) {
+                let ver = resolve_deb_installed_version(std::slice::from_ref(pkg))
+                    .map(|v| yezi_scanner::linux::clean_distro_package_version(&v));
+                return Some((crate::installer::AssetKind::Deb, ver));
             }
         }
-        if let Ok(rpm_out) = std::process::Command::new("rpm")
-            .args(["-qf", "--qf", "%{VERSION}\n", clean])
-            .output()
-        {
-            if rpm_out.status.success() {
-                let ver = String::from_utf8_lossy(&rpm_out.stdout)
-                    .lines()
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.contains(' '))
-                    .map(yezi_scanner::linux::clean_distro_package_version);
-                return Some((crate::installer::AssetKind::Rpm, ver));
-            }
+        if let Some(output) = super::super::deb::package_query(
+            "/usr/bin/rpm",
+            &["-qf", "--qf", "%{VERSION}\n", "--", clean],
+        ) {
+            let ver = output
+                .lines()
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.contains(' '))
+                .map(yezi_scanner::linux::clean_distro_package_version);
+            return Some((crate::installer::AssetKind::Rpm, ver));
         }
         None
     }
@@ -236,9 +245,13 @@ async fn run_pkexec_package_installer(
     tool_label: &str,
     pkg_kind: &str,
 ) -> crate::AppResult<InstallOutcome> {
-    let status = super::run_argv(argv)
-        .await
-        .map_err(|e| crate::AppError::new(format!("调起 pkexec {} 失败: {}", tool_label, e)))?;
+    let status = if tool_label == "dpkg" {
+        let argv = argv.to_vec();
+        super::super::run_blocking(move || super::super::deb::install_status(&argv)).await?
+    } else {
+        super::run_argv(argv).await
+    }
+    .map_err(|e| crate::AppError::new(format!("调起 pkexec {} 失败: {}", tool_label, e)))?;
     if status.success() {
         Ok(InstallOutcome::Installed(format!(
             "{} 包安装已完成",
@@ -276,11 +289,17 @@ mod tests {
         );
         assert_eq!(
             dpkg_query_version_argv("obsidian"),
-            vec!["dpkg-query", "-W", "-f=${Version}", "obsidian"]
+            vec![
+                "/usr/bin/dpkg-query",
+                "-W",
+                "-f=${Version}",
+                "--",
+                "obsidian"
+            ]
         );
         assert_eq!(
             rpm_query_version_argv("obsidian"),
-            vec!["rpm", "-q", "--qf", "%{VERSION}", "obsidian"]
+            vec!["/usr/bin/rpm", "-q", "--qf", "%{VERSION}", "--", "obsidian"]
         );
     }
 
