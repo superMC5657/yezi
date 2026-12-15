@@ -6,8 +6,8 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
+        fs::{FileTimesExt, MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle},
     },
     path::Path,
 };
@@ -224,6 +224,29 @@ fn rename(file: &File, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// NTFS can inherit the previous occupant's creation time when a name is
+// reused. Ordinary moves must also work without FILE_WRITE_ATTRIBUTES.
+fn preserve_created(file: &File, created: std::time::SystemTime) -> io::Result<()> {
+    if file.metadata()?.created()? == created {
+        return Ok(());
+    }
+    // SAFETY: reopen the pinned object without resolving its path again.
+    // File takes ownership of the new handle only on success.
+    let writer = unsafe {
+        let handle = ReOpenFile(
+            file.as_raw_handle(),
+            FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            0,
+        );
+        if handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        File::from_raw_handle(handle)
+    };
+    writer.set_times(fs::FileTimes::new().set_created(created))
+}
+
 pub(in crate::installer) fn quarantine_file(
     path: &Path,
     dest: &Path,
@@ -232,15 +255,18 @@ pub(in crate::installer) fn quarantine_file(
     let _origin = parents(path)?;
     let _backup = parents(dest)?;
     let f = open(path, false, REMOVE, FILE_SHARE_READ)?;
+    let created = f.metadata()?.created()?;
     let mut remaining = MAX_BYTES;
     if digest(&f, &mut remaining)? != expected {
         return Err(unsafe_path());
     }
     rename(&f, dest)?;
     let mut budget = MAX_BYTES;
-    if verify(&f, dest, false).is_err() || digest(&f, &mut budget).as_deref().ok() != Some(expected)
+    if preserve_created(&f, created).is_err()
+        || verify(&f, dest, false).is_err()
+        || digest(&f, &mut budget).as_deref().ok() != Some(expected)
     {
-        let _ = rename(&f, path);
+        let _ = rename(&f, path).and_then(|()| preserve_created(&f, created));
         return Err(io::Error::other("隔离结果待核对，请检查已登记的恢复路径"));
     }
     Ok(())
@@ -407,6 +433,102 @@ pub(super) fn private_dir(base: &Path, create: bool) -> io::Result<Vec<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deny_write_attributes(path: &Path) {
+        use windows_sys::Win32::{
+            Foundation::LocalFree,
+            Security::{
+                Authorization::{
+                    ConvertStringSecurityDescriptorToSecurityDescriptorA, SDDL_REVISION_1,
+                },
+                SetKernelObjectSecurity, DACL_SECURITY_INFORMATION,
+            },
+        };
+        let file = File::options().access_mode(WRITE_DAC).open(path).unwrap();
+        // Deny FILE_WRITE_ATTRIBUTES (0x100) even to the owner of this fixture.
+        let acl = c"D:P(D;;0x100;;;WD)(A;;FA;;;OW)(A;;FA;;;BA)(A;;FA;;;SY)";
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: the descriptor is allocated by Windows, applied only to
+        // the open fixture, and released after SetKernelObjectSecurity returns.
+        unsafe {
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorA(
+                    acl.as_ptr().cast(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                ),
+                0
+            );
+            let applied = SetKernelObjectSecurity(
+                file.as_raw_handle(),
+                DACL_SECURITY_INFORMATION,
+                descriptor,
+            );
+            LocalFree(descriptor);
+            assert_ne!(applied, 0);
+        }
+    }
+
+    #[test]
+    fn quarantine_and_restore_do_not_require_write_attributes_for_unchanged_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("tool.exe");
+        let backup = dir.path().join("backup");
+        fs::write(&live, b"program").unwrap();
+        deny_write_attributes(&live);
+        assert_eq!(
+            open(
+                &live,
+                false,
+                REMOVE | FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let proof = file_proof(&live).unwrap();
+        {
+            let pinned = open(&live, false, REMOVE, FILE_SHARE_READ).unwrap();
+            assert_eq!(
+                preserve_created(&pinned, std::time::UNIX_EPOCH)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        quarantine_file(&live, &backup, &proof).unwrap();
+        assert_eq!(file_proof(&backup).unwrap(), proof);
+        quarantine_file(&backup, &live, &proof).unwrap();
+        assert_eq!(file_proof(&live).unwrap(), proof);
+    }
+
+    #[test]
+    fn replacing_a_vacated_name_preserves_both_file_proofs() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("tool.exe");
+        let backup = dir.path().join("backup");
+        let staged = dir.path().join("staged");
+        fs::write(&live, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        File::options()
+            .write(true)
+            .open(&live)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_created(std::time::UNIX_EPOCH))
+            .unwrap();
+        let old = file_proof(&live).unwrap();
+        let new = file_proof(&staged).unwrap();
+        quarantine_file(&live, &backup, &old).unwrap();
+        quarantine_file(&staged, &live, &new).unwrap();
+        assert_eq!(file_proof(&live).unwrap(), new);
+        assert_eq!(file_proof(&backup).unwrap(), old);
+        quarantine_file(&live, &staged, &new).unwrap();
+        quarantine_file(&backup, &live, &old).unwrap();
+        assert_eq!(file_proof(&live).unwrap(), old);
+    }
+
     #[test]
     fn handles_resist_ancestor_and_leaf_rename_and_never_replace_a_destination() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,6 +1,10 @@
 //! Recoverable removal of *listed* files only. A portable directory may contain
 //! unrelated state; directory ownership is not permission to remove its contents.
-use super::{portable::YEZI_MANIFEST_FILE, single_file::proof, InstallerHost};
+use super::{
+    portable::{manifest_path, PortableManifest, YEZI_MANIFEST_FILE},
+    single_file::proof,
+    InstallerHost,
+};
 use crate::AppResult;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -52,11 +56,6 @@ impl Files {
     }
 
     pub fn capture(root: &Path, app: &InstalledApp) -> AppResult<Self> {
-        #[derive(Deserialize)]
-        struct Manifest {
-            schema: u32,
-            files: Vec<PathBuf>,
-        }
         let manifest = root.join(YEZI_MANIFEST_FILE);
         if !super::uninstall::is_safe_owned_dir_for_removal(root)
             || root.file_name()
@@ -68,13 +67,14 @@ impl Files {
         if fs::metadata(&manifest).map_err(failure)?.len() > 8 * 1024 * 1024 {
             return Err("清单超出限制".into());
         }
-        let data: Manifest =
+        let data: PortableManifest =
             serde_json::from_slice(&fs::read(&manifest).map_err(failure)?).map_err(failure)?;
         if data.schema != 1 || data.files.len() > 50000 || proof(&manifest)? != manifest_proof {
             return Err("便携清单已变化或无效".into());
         }
         let mut entries = BTreeMap::from([(PathBuf::from(YEZI_MANIFEST_FILE), manifest_proof)]);
-        for rel in data.files {
+        for entry in data.files {
+            let rel = manifest_path(&entry);
             if rel.components().any(|c| !matches!(c, Component::Normal(_)))
                 || entries.contains_key(&rel)
             {
@@ -148,17 +148,23 @@ pub(super) fn private_builder() -> tempfile::Builder<'static, 'static> {
     };
     builder
 }
-pub(super) fn private_root(data: &Path, operation: &str) -> AppResult<PathBuf> {
-    let dir = data.join("quarantine").join(operation);
-    let mut builder = fs::DirBuilder::new();
+
+/// Unix 创建时请求 0700 权限。Windows 继承父目录的 ACL，需要私有权限的调用方须另行验证。
+pub(super) fn create_installer_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(path)
     }
+    #[cfg(not(unix))]
+    fs::create_dir(path)
+}
+
+pub(super) fn private_root(data: &Path, operation: &str) -> AppResult<PathBuf> {
+    let dir = data.join("quarantine").join(operation);
     let base = dir.parent().ok_or("无恢复目录")?;
     if !base.try_exists().map_err(failure)? {
-        builder.create(base).map_err(failure)?;
+        create_installer_dir(base).map_err(failure)?;
     }
     if base
         .ancestors()
@@ -174,7 +180,7 @@ pub(super) fn private_root(data: &Path, operation: &str) -> AppResult<PathBuf> {
             return Err("恢复目录权限过宽".into());
         }
     }
-    builder.create(&dir).map_err(failure)?;
+    create_installer_dir(&dir).map_err(failure)?;
     Ok(dir)
 }
 

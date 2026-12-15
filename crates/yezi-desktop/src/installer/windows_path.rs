@@ -830,7 +830,7 @@ mod native {
         // Canonicalize the existing prefix even when the leaf no longer
         // exists. Drive and case aliases may still expose later reinstalls.
         let mut resolved = fs::canonicalize(existing)?;
-        let tail = path.strip_prefix(existing)?;
+        let tail = path.strip_prefix(existing).map_err(|_| CONFLICT)?;
         if !tail.as_os_str().is_empty() {
             resolved.push(tail);
         }

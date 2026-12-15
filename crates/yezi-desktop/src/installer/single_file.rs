@@ -105,10 +105,10 @@ pub(super) fn checked_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+fn check_name(name: &str, os: DetectedOs) -> Result<(), String> {
     if !safe_component(name)
         || name.starts_with(['.', '-', ' '])
-        || (cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe"))
+        || (os == DetectedOs::Windows && !name.to_ascii_lowercase().ends_with(".exe"))
     {
         Err("请输入安全的单个程序文件名".into())
     } else {
@@ -118,14 +118,19 @@ fn check_name(name: &str) -> Result<(), String> {
 
 /// Preview a direct placement into an existing user-selected directory. No writes.
 pub fn preview(dir: &str, file_name: &str) -> Result<String, String> {
-    check_name(file_name)?;
+    preview_for(dir, file_name, TargetHost::current().os)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+pub(super) fn preview_for(dir: &str, file_name: &str, os: DetectedOs) -> Result<PathBuf, String> {
+    check_name(file_name, os)?;
     checked_dir(Path::new(dir))?;
     let target = Path::new(dir).join(file_name);
     if plan::detect_external_pm(&target, None).is_some() {
         return Err("请使用原包管理器".into());
     }
     match fs::symlink_metadata(&target) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(target.to_string_lossy().into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(target),
         Err(e) => Err(e.to_string()),
         Ok(_) => Err(format!(
             "目标 {} 已存在，请更名、选择其他目录或单独纳管",
@@ -598,7 +603,7 @@ impl Deployment {
                         .and_then(|s| s.to_str())
                         .ok_or("无效文件名")?,
                 );
-                check_name(&name)?;
+                check_name(&name, self.host.os)?;
                 self.guard.lock_path(app_dir)?;
                 self.guard.invalidate()?;
                 ensure_dir(app_dir)?;
@@ -789,6 +794,8 @@ mod tests {
         let canonical = root.path().to_owned();
         let dir = canonical.to_str().unwrap();
         let target = canonical.join("jg.exe");
+        assert!(preview_for(dir, "jg", DetectedOs::Windows).is_err());
+        assert!(preview_for(dir, "jg", DetectedOs::Linux).is_ok());
         assert_eq!(preview(dir, "jg.exe").unwrap(), target.to_str().unwrap());
         for name in [
             "",

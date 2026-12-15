@@ -44,6 +44,16 @@ pub struct InstallRequest {
     pub mode: InstallMode,
 }
 
+impl InstallRequest {
+    fn preview_single_file(&self, os: DetectedOs) -> Result<Option<PathBuf>, String> {
+        let Some(name) = &self.single_file_name else {
+            return Ok(None);
+        };
+        let dir = self.custom_install_dir.as_deref().ok_or("请选择安装目录")?;
+        single_file::preview_for(dir, name, os).map(Some)
+    }
+}
+
 /// 外部安装器执行入口（MSI / SetupExe / MSIX / DMG / PKG / deb / rpm），
 /// 以函数指针注入使引擎全链路测试无需真正拉起系统安装程序。
 pub type ExternalInstallerRunner =
@@ -332,15 +342,11 @@ impl InstallEngine {
             )
         };
 
-        if let Some(name) = &req.single_file_name {
-            if existing.is_some() || req.mode == InstallMode::Update {
-                return Err("升级必须保留现有程序名".into());
-            }
-            single_file::preview(
-                req.custom_install_dir.as_deref().ok_or("请选择安装目录")?,
-                name,
-            )?;
+        if req.single_file_name.is_some() && (existing.is_some() || req.mode == InstallMode::Update)
+        {
+            return Err("升级必须保留现有程序名".into());
         }
+        req.preview_single_file(host.os)?;
         let mut effective_mode = plan::resolve_effective_mode(
             req.mode,
             existing.is_some(),
@@ -649,17 +655,8 @@ impl InstallEngine {
                 is_upgrade: false,
                 ..
             } if existing.is_none() => {
-                let selected = req
-                    .single_file_name
-                    .as_ref()
-                    .map(|name| {
-                        single_file::preview(
-                            req.custom_install_dir.as_deref().ok_or("请选择安装目录")?,
-                            name,
-                        )
-                        .map(PathBuf::from)
-                    })
-                    .transpose()?;
+                // A different file can appear during the download.
+                let selected = req.preview_single_file(host.os)?;
                 Some((
                     asset_kind.clone(),
                     Destination::Fresh {
@@ -1685,6 +1682,28 @@ async fn run_external_installer(
 #[cfg(test)]
 mod tests {
     use super::InstallLockRegistry;
+
+    #[test]
+    fn single_file_request_rechecks_the_destination_each_time() {
+        use super::{DetectedOs, InstallRequest};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        #[cfg(unix)]
+        let root = root.canonicalize().unwrap();
+        let mut req = InstallRequest::default();
+        assert_eq!(req.preview_single_file(DetectedOs::Windows).unwrap(), None);
+        req.single_file_name = Some("tool.exe".into());
+        assert!(req.preview_single_file(DetectedOs::Windows).is_err());
+        req.custom_install_dir = Some(root.to_str().unwrap().into());
+        let target = root.join("tool.exe");
+        assert_eq!(
+            req.preview_single_file(DetectedOs::Windows).unwrap(),
+            Some(target.clone())
+        );
+        std::fs::write(&target, b"user file").unwrap();
+        assert!(req.preview_single_file(DetectedOs::Windows).is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"user file");
+    }
 
     #[test]
     fn installer_evidence_uses_the_program_not_its_parent_directory() {
