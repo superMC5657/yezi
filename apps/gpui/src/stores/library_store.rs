@@ -271,6 +271,7 @@ impl UninstallReview {
 #[derive(Debug, Clone, Default)]
 pub struct LibraryStore {
     pub installed_apps: Vec<InstalledApp>,
+    pub marking_submitted: bool,
     pub(super) installed_revision: u64,
     inventory_seq: u64,
     pub(super) check_after_inventory: bool,

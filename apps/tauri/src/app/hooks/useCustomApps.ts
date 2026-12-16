@@ -124,8 +124,8 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     [mutateAndReload],
   );
   const handleMarkCustomSubmitted = useCallback(
-    (id: string, prUrl: string) => mutateAndReload(() => tauriApi.markCustomSubmitted(id, prUrl)),
-    [mutateAndReload],
+    (id: string, prUrl: string) => writeDraftAndReload(() => tauriApi.markCustomSubmitted(id, prUrl)),
+    [writeDraftAndReload],
   );
   const handleCollectLocalApp = useCallback(
     (id: string) => writeDraftAndReload(() => tauriApi.collectLocalApp(id)),
