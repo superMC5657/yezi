@@ -337,6 +337,9 @@ impl AppStore {
         tone: &mut NoticeTone,
         cx: &mut Context<Self>,
     ) {
+        // 旧盘点可能晚于本次写入回执返回，不能把已提交条目恢复成待提交。
+        self.custom_reload_seq = self.custom_reload_seq.wrapping_add(1);
+        self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
         let id = receipt.entry.id.clone();
         let (entries, catalog) = match receipt.refresh {
             Ok((entries, catalog)) => (entries, Some(catalog)),
@@ -780,11 +783,13 @@ mod tests {
                     crate::stores::tests::make_custom_entry(id, status, false, &["windows"])
                 };
                 s.library.set_custom_app_entries(vec![entry("collected")]);
+                let previous = (s.custom_reload_seq, s.catalog_load_seq);
                 s.library.marking_submitted = true;
                 let toasts = s.toast_store().unwrap();
                 assert!(toasts.read(cx).toasts().is_empty());
                 s.finish_mark_submitted(id, Err("write denied".into()), cx);
                 assert!(!s.library.marking_submitted);
+                assert_eq!(previous, (s.custom_reload_seq, s.catalog_load_seq));
                 assert_eq!(
                     s.library.custom_app_entries.as_ref().unwrap()[0].status,
                     "collected"
@@ -802,6 +807,8 @@ mod tests {
                     s.library.custom_app_entries.as_ref().unwrap()[0].status,
                     "submitted"
                 );
+                assert_ne!(s.custom_reload_seq, previous.0);
+                assert_ne!(s.catalog_load_seq, previous.1);
                 assert!(toasts
                     .read(cx)
                     .toasts()
