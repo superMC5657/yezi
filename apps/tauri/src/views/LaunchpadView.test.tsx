@@ -303,6 +303,44 @@ describe('LaunchpadView', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('社区邀请仅出现在对应项目的讨论头部，不依赖登录或 GitHub 讨论加载成功', async () => {
+    const qq = 'https://qm.qq.com/q/Test_1';
+    const discord = 'https://discord.gg/Test-2';
+    api.getLaunchpadFeed.mockResolvedValue(feed(
+      [entry('acme/hyper', { is_pinned: true, qq_group_url: qq, discord_invite_url: discord })],
+      [entry('solo/tool', { discussion_number: 2, discord_invite_url: discord }), entry('old/app', { discussion_number: 3 })],
+    ));
+    let fail!: (error: Error) => void;
+    api.getLaunchpadDiscussion
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+      .mockRejectedValue(new Error('offline'));
+    const { props } = renderView({ oauthUser: null });
+    const card = await screen.findByTestId('launchpad-card-acme/hyper');
+    expect(screen.queryByText(/加入 QQ 群|加入 Discord/)).toBeNull();
+    fireEvent.click(card);
+    const modal = await screen.findByRole('dialog');
+    const header = within(modal.querySelector('header')!);
+    expect(api.openUrl).not.toHaveBeenCalled();
+    fireEvent.click(header.getByRole('button', { name: '加入 QQ 群' }));
+    expect(api.openUrl).toHaveBeenCalledWith(qq);
+    await act(async () => fail(new Error('offline')));
+    expect(await within(modal).findByText(/offline/)).toBeTruthy();
+    fireEvent.click(header.getByRole('button', { name: '加入 Discord' }));
+    expect(api.openUrl).toHaveBeenLastCalledWith(discord);
+    expect(header.getByRole('button', { name: '在 GitHub 打开' })).toBeTruthy();
+    expect(props.onOpenDetail).not.toHaveBeenCalled();
+    expect(props.onOpenAccount).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    fireEvent.click(screen.getByTestId('launchpad-card-solo/tool'));
+    expect(await screen.findByRole('button', { name: 'Join Discord' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Join QQ group' })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('launchpad-card-old/app'));
+    await screen.findByRole('dialog');
+    expect(screen.queryByText(/Join QQ group|Join Discord/)).toBeNull();
+  });
+
   it('分页统计不可用时，30 行和发帖回执都不把历史占位 0 变成总数 1', async () => {
     const comment = (id: string) => ({
       id, body: id, created_at: '', author_association: 'NONE', upvote_count: 0,

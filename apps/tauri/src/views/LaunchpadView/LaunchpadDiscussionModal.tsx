@@ -106,6 +106,21 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
     if (webUrl) void tauriApi.openUrl(webUrl);
   };
 
+  const inviteButton = (url: string | null | undefined, label: string) =>
+    url ? (
+      <button
+        type="button"
+        className="btn-fluent btn-secondary btn-compact"
+        title={url}
+        onClick={() => {
+          void tauriApi.openUrl(url).catch(() => notifyToast(t('launchpad.invite_open_failed'), 'error'));
+        }}
+      >
+        <ExternalLink size={13} strokeWidth={1.5} aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+    ) : null;
+
   const nudgeLogin = () => {
     setLoginNudge(true);
     if (detail?.locked) notifyToast(t('launchpad.login_required'), 'info');
@@ -421,6 +436,8 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
               <ExternalLink size={13} strokeWidth={1.5} aria-hidden="true" />
               <span>{t('launchpad.open_on_github')}</span>
             </button>
+            {inviteButton(entry.qq_group_url, t('launchpad.join_qq_group'))}
+            {inviteButton(entry.discord_invite_url, t('launchpad.join_discord'))}
           </div>
         </div>
         <div className="launchpad-dm-side">

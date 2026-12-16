@@ -698,6 +698,32 @@ impl Render for LaunchpadDiscussionModal {
             hero_icon = hero_icon.remote_url_hint(url.to_string());
         }
 
+        let invites = entry.filter(|e| self.same_discussion(e));
+        let invite_button = |id: &'static str, label: &'static str, url: &str| {
+            let url = url.to_owned();
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .secondary()
+                .small()
+                .h(px(28.0))
+                .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
+                .label(SharedString::from(t(locale, label)))
+                .tooltip(url.clone())
+                .on_click(cx.listener(move |_this, _, _, cx| {
+                    let opened = crate::utils::external::try_open_external_url(&url, cx);
+                    cx.spawn(async move |modal, cx| {
+                        if !opened.await {
+                            let _ = modal.update(cx, |modal, cx| {
+                                modal.toast_error(
+                                    t(locale, "launchpad.invite_open_failed").into(),
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    .detach();
+                }))
+        };
         let web_url_hdr = web_url.clone();
         // 3 列 Hero 顶栏（对齐 Tauri .launchpad-dm-header）
         let header = h_flex()
@@ -856,6 +882,26 @@ impl Render for LaunchpadDiscussionModal {
                                     .on_click(move |_, _, cx| {
                                         crate::utils::external::open_external_url(&web_url_hdr, cx);
                                     }),
+                            )
+                            .when_some(
+                                invites.and_then(|e| e.qq_group_url.as_deref()),
+                                |row, url| {
+                                    row.child(invite_button(
+                                        "lp-disc-join-qq",
+                                        "launchpad.join_qq_group",
+                                        url,
+                                    ))
+                                },
+                            )
+                            .when_some(
+                                invites.and_then(|e| e.discord_invite_url.as_deref()),
+                                |row, url| {
+                                    row.child(invite_button(
+                                        "lp-disc-join-discord",
+                                        "launchpad.join_discord",
+                                        url,
+                                    ))
+                                },
                             ),
                     ),
             )
