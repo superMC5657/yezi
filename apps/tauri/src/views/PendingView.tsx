@@ -107,6 +107,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   const [isCreating, setIsCreating] = useState(false);
   const [prUrlInput, setPrUrlInput] = useState('');
   // 单卡忙态（避免重复提交）。
+  const [marking, setMarking] = useState(false);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [collectingId, setCollectingId] = useState<string | null>(null);
   const [revertingId, setRevertingId] = useState<string | null>(null);
@@ -128,7 +129,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   };
 
   const reportCommittedDraft = (
-    key: 'pending.saved' | 'pending.collected',
+    key: 'pending.saved' | 'pending.collected' | 'pending.marked_submitted',
     id: string,
     refreshFailure: { error: unknown } | null,
   ) => {
@@ -310,16 +311,18 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       onNotify?.(t('pending.errors.pr_url_scheme'), 'warning');
       return;
     }
+    if (marking) return;
+    const revisionAtStart = revision.current;
+    setMarking(true);
     try {
-      await customApps.handleMarkCustomSubmitted(id, url);
+      const { refreshFailure } = await customApps.handleMarkCustomSubmitted(id, url);
+      if (revision.current === revisionAtStart) setActiveGroup('submitted');
+      reportCommittedDraft('pending.marked_submitted', id, refreshFailure);
     } catch (e) {
-      // 落盘失败：停留原分组（不切已提交）
       onNotify?.(t('pending.mark_submitted_failed', { id, error: errorMessage(e) }), 'error');
-      return;
+    } finally {
+      setMarking(false);
     }
-    // 手动标记后切到已提交：富卡仅展 Issue 链接，禁止重复提交。
-    setActiveGroup('submitted');
-    onNotify?.(t('pending.marked_submitted', { id }), 'success');
   };
 
   // 待提交退回草稿（已二次确认）：退回后仍留在待提交 Tab 并聚焦下一条
@@ -539,6 +542,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
                 inlineErrors={richInlineErrors}
                 prUrlInput={prUrlInput}
                 onPrUrlInput={setPrUrlInput}
+                marking={marking}
                 onMarkSubmitted={handleMarkSubmitted}
                 submittingId={submittingId}
                 onSubmitPr={(id) => void handleSubmitPr(id)}

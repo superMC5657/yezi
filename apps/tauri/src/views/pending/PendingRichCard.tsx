@@ -24,6 +24,7 @@ interface PendingRichCardProps {
   inlineErrors: PendingDraftErrors;
   prUrlInput: string;
   onPrUrlInput: (value: string) => void;
+  marking?: boolean;
   onMarkSubmitted: (id: string) => void;
   submittingId: string | null;
   onSubmitPr: (id: string) => void;
@@ -46,6 +47,7 @@ export const PendingRichCard: React.FC<PendingRichCardProps> = ({
   inlineErrors,
   prUrlInput,
   onPrUrlInput,
+  marking,
   onMarkSubmitted,
   submittingId,
   onSubmitPr,
@@ -210,6 +212,7 @@ export const PendingRichCard: React.FC<PendingRichCardProps> = ({
               <button
                 type="button"
                 className="btn-fluent btn-secondary btn-compact"
+                disabled={marking}
                 onClick={() => onMarkSubmitted(entry.id)}
               >
                 <Send size={13} strokeWidth={1.5} aria-hidden="true" />

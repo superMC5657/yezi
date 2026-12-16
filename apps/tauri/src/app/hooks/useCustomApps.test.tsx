@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   listCustomApps: vi.fn(async (): Promise<unknown[]> => []),
   saveCustomApp: vi.fn(async () => {}),
   deleteCustomApp: vi.fn(async () => {}),
-  markCustomSubmitted: vi.fn(async () => {}),
+  markCustomSubmitted: vi.fn(async (): Promise<DraftEntryWire> => ({
+    id: 'acme/atlas', status: 'submitted', created_at: 0, updated_at: 0, archived: false,
+    item: { id: 'acme/atlas', owner: 'acme', repo: 'atlas', platforms: ['windows'] } as DraftEntryWire['item'],
+  })),
   collectLocalApp: vi.fn(async (): Promise<DraftEntryWire> => { throw new Error("missing fixture"); }),
   withdrawSubmitted: vi.fn(async () => {}),
   revertCollectedApp: vi.fn(async () => {}),

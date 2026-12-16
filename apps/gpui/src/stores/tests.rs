@@ -87,7 +87,12 @@ pub(super) fn make_update(id: &str) -> UpdateItem {
     }
 }
 
-fn make_custom_entry(id: &str, status: &str, archived: bool, platforms: &[&str]) -> CustomAppEntry {
+pub(super) fn make_custom_entry(
+    id: &str,
+    status: &str,
+    archived: bool,
+    platforms: &[&str],
+) -> CustomAppEntry {
     let mut parts = id.splitn(2, '/');
     let owner = parts.next().unwrap_or("acme").to_string();
     let repo = parts.next().unwrap_or(id).to_string();

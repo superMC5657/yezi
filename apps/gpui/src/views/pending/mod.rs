@@ -649,6 +649,7 @@ impl PendingView {
                             )
                             .child(
                                 Button::new("pending-mark-submitted-btn")
+                                    .disabled(self.app_store.read(cx).library.marking_submitted)
                                     .secondary()
                                     .xsmall()
                                     .compact()
@@ -668,19 +669,11 @@ impl PendingView {
                                             );
                                             return;
                                         }
+                                        this.clear_notice(cx);
                                         let id = id_for_mark.clone();
                                         this.app_store.update(cx, |s, cx| {
                                             s.mark_custom_submitted(&id, &url, cx);
                                         });
-                                        this.show_notice(
-                                            NoticeTone::Success,
-                                            t_args(
-                                                Locale::current(cx),
-                                                "pending.marked_submitted",
-                                                &[("id", id.as_str())],
-                                            ),
-                                            cx,
-                                        );
                                     })),
                             ),
                     )

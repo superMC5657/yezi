@@ -1378,6 +1378,27 @@ describe('PendingView 保存类回调失败路径', () => {
     expect(onNotify).not.toHaveBeenCalledWith(expect.stringContaining('草稿已删除'), 'info');
   });
 
+  it('标记回执到达前不报成功，刷新失败仍保留已提交状态', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const onNotify = vi.fn();
+    let complete!: () => void;
+    const url = 'https://github.com/o/a/pull/1';
+    const committed = entryToWire(draftEntry({ id: 'o/a', status: 'submitted', pr_url: url }));
+    const { backend } = await renderPending({
+      entries: [draftEntry({ id: 'o/a', status: 'collected' })], onNotify,
+      api: { markCustomSubmitted: () => new Promise(resolve => { complete = () => resolve(committed); }) },
+    });
+    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
+    fireEvent.click(screen.getByText('o/a'));
+    fireEvent.change(screen.getByLabelText('收录申请提交'), { target: { value: url } });
+    backend.listCustomApps.mockRejectedValueOnce(new Error('stale list'));
+    fireEvent.click(screen.getByText('标记已提交'));
+    expect(onNotify).not.toHaveBeenCalled();
+    await act(async () => complete());
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('stale list'), 'warning'));
+    expect(screen.getByText(url)).toBeTruthy();
+  });
+
   it('onMarkSubmitted reject 时 toast 报错且不切已提交分段', async () => {
     await i18n.changeLanguage('zh-CN');
     const onNotify = vi.fn();

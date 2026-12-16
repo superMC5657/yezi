@@ -463,16 +463,55 @@ impl AppStore {
     }
 
     pub fn mark_custom_submitted(&mut self, id: &str, pr_url: &str, cx: &mut Context<Self>) {
-        let id_owned = id.to_string();
-        let url_owned = pr_url.to_string();
-        self.mutate_local_library(
-            move |core| {
-                core.custom().mark_submitted(&id_owned, &url_owned)?;
-                Ok(())
-            },
-            None,
+        if self.library.marking_submitted {
+            return;
+        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            self.push_toast_internal("CoreRuntime unavailable", NoticeTone::Error, cx);
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let (id, url) = (id.to_owned(), pr_url.to_owned());
+        let target = id.clone();
+        self.library.marking_submitted = true;
+        cx.notify();
+        spawn_core(
             cx,
-        );
+            async move {
+                let entry = core.custom().mark_submitted(&target, &url)?;
+                Ok(DraftReceipt::load(&core, entry).await)
+            },
+            move |this, receipt, cx| this.finish_mark_submitted(&id, receipt, cx),
+        )
+        .detach();
+    }
+
+    fn finish_mark_submitted(
+        &mut self,
+        id: &str,
+        result: yezi_core::AppResult<DraftReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        self.library.marking_submitted = false;
+        let locale = Locale::current(cx);
+        match result {
+            Ok(receipt) => {
+                let mut message = t_args(locale, "pending.marked_submitted", &[("id", id)]);
+                let mut tone = NoticeTone::Success;
+                self.apply_draft_receipt(receipt, &mut message, &mut tone, cx);
+                self.push_toast_internal(message, tone, cx);
+            }
+            Err(error) => self.push_toast_internal(
+                t_args(
+                    locale,
+                    "pending.mark_submitted_failed",
+                    &[("id", id), ("error", &error.to_string())],
+                ),
+                NoticeTone::Error,
+                cx,
+            ),
+        }
+        cx.notify();
     }
 
     pub fn withdraw_submitted(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -729,6 +768,48 @@ impl AppStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn marking_requires_a_write_receipt_and_survives_failed_refresh(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            Locale::init(cx, Locale::EnUs);
+            let store = cx.new(|cx| AppStore::new(cx));
+            store.update(cx, |s, cx| {
+                let id = "acme/one";
+                let entry = |status| {
+                    crate::stores::tests::make_custom_entry(id, status, false, &["windows"])
+                };
+                s.library.set_custom_app_entries(vec![entry("collected")]);
+                s.library.marking_submitted = true;
+                let toasts = s.toast_store().unwrap();
+                assert!(toasts.read(cx).toasts().is_empty());
+                s.finish_mark_submitted(id, Err("write denied".into()), cx);
+                assert!(!s.library.marking_submitted);
+                assert_eq!(
+                    s.library.custom_app_entries.as_ref().unwrap()[0].status,
+                    "collected"
+                );
+                assert_eq!(toasts.read(cx).toasts()[0].tone, NoticeTone::Error);
+                s.finish_mark_submitted(
+                    id,
+                    Ok(DraftReceipt {
+                        entry: entry("submitted"),
+                        refresh: Err("refresh denied".into()),
+                    }),
+                    cx,
+                );
+                assert_eq!(
+                    s.library.custom_app_entries.as_ref().unwrap()[0].status,
+                    "submitted"
+                );
+                assert!(toasts
+                    .read(cx)
+                    .toasts()
+                    .iter()
+                    .any(|m| m.tone == NoticeTone::Warning && m.text.contains("refresh denied")));
+            });
+        });
+    }
 
     #[test]
     fn watch_snapshot_preserves_dismissal_and_live_update_while_loading_other_apps() {
