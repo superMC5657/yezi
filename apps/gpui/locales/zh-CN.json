@@ -1152,12 +1152,12 @@
     "confirm_path_remove": "撤销 PATH 变更",
     "choose": "选择目录",
     "managed": "安装到默认目录",
-    "dedicated": "自选目录…",
-    "single": "安装单文件到共享目录…",
-    "file_name": "命令文件名（含扩展名）",
-    "preview": "预览目标",
-    "change": "更换目录",
-    "single_hint": "仅适用于可独立运行的程序。不会覆盖已有文件，也不会自动加入 PATH。"
+    "dedicated": "自选便携目录…",
+    "shared": "共享目录中的单个程序",
+    "shared_hint": "仅适用于可独立运行的程序。遇到同名文件请更名、选择其他目录，或在「我的应用」中单独纳管。",
+    "filename": "程序文件名（含扩展名）",
+    "preview": "预览路径",
+    "confirm_install": "确认安装"
   },
   "toast": {
     "watch_update_released": "你关注的 {{name}} 发布了 {{version}}",

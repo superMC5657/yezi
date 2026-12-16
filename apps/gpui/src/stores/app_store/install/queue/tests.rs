@@ -13,6 +13,12 @@ pub(super) struct Recorder {
 }
 impl Global for Recorder {}
 
+impl AppStore {
+    pub(crate) fn capture_install_attempts(cx: &mut App) {
+        cx.set_global(Recorder::default());
+    }
+}
+
 impl Recorder {
     pub(super) fn record(&self, job: InstallJob, approval: Option<String>) {
         assert!(
@@ -42,7 +48,7 @@ impl Recorder {
 fn setup(cx: &mut TestAppContext) -> Entity<AppStore> {
     cx.update(|cx| {
         Locale::init(cx, Locale::EnUs);
-        cx.set_global(Recorder::default());
+        AppStore::capture_install_attempts(cx);
         cx.new(|cx| AppStore::new(cx))
     })
 }

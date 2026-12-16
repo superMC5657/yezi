@@ -128,6 +128,10 @@ pub enum OpenModal {
         login: String,
     },
     AppImport,
+    SingleInstall {
+        app_id: String,
+        asset_name: String,
+    },
     ToolOptions {
         app_id: String,
         name: String,

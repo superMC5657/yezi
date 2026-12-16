@@ -441,7 +441,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onRevealDownload={handleRevealDownload}
           onDownloadPrimary={handleDownloadPrimary}
           onAction={() => portable ? setLocationAsset(primaryAsset?.name) : void handleLaunchOrInstall()}
-          onLocation={primaryAsset?.kind === 'setup_exe' ? () => setLocationAsset(primaryAsset.name) : undefined}
         />
 
         {/* 完整发布产物抽屉列表（按宿主相关度排序；列表区独立滚动最多展示 3 行，标题常驻） */}
@@ -469,8 +468,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onTargetAlternatives={handleTargetAlternatives}
         />
       </div>
-      {locationAsset && locationAsset === primaryAsset?.name && !isInstalled && canInstallPrimary && (
-        <InstallLocation key={app.id + ':' + locationAsset} asset={locationAsset} portable={portable}
+      {portable && locationAsset && locationAsset === primaryAsset?.name && !isInstalled && canInstallPrimary && (
+        <InstallLocation key={app.id + ':' + locationAsset} asset={locationAsset}
           close={() => setLocationAsset(undefined)}
           install={(dir, fileName) => {
             setLocationAsset(undefined);

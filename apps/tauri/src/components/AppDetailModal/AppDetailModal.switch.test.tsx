@@ -105,6 +105,16 @@ function makeApp(id: string, name: string, releases: ReleaseAsset[]): AppDetailV
 }
 
 describe('AppDetailModal in-place app switch', () => {
+  it('installs a setup executable directly without a location button', async () => {
+    const onInstall = vi.fn();
+    const app = makeApp('Org/Tool', 'Tool', [makeAsset()]);
+    render(<AppDetailModal app={app} isInstalled={false} platformLoading={false}
+      onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
+    expect(screen.queryByRole('button', { name: /安装位置|Install location/i })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'demo-win-x64.exe', undefined);
+  });
+
   it('installs a specified portable archive into the managed folder by default', async () => {
     const onInstall = vi.fn();
     const app = makeApp('Org/Tool', 'Tool', [makeAsset({ name: 'tool.zip', kind: 'portable_zip' })]);
