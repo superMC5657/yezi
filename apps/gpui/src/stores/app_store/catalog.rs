@@ -427,6 +427,7 @@ impl AppStore {
             return;
         };
         let core = Arc::clone(&global.core);
+        let custom_seq = self.custom_reload_seq;
         spawn_core(
             cx,
             async move {
@@ -436,12 +437,14 @@ impl AppStore {
                 let custom = core.custom().list_custom_apps(true).unwrap_or_default();
                 (settings, favorites, watched, custom)
             },
-            |this, (settings, favorites, watched, custom), cx| {
+            move |this, (settings, favorites, watched, custom), cx| {
                 this.apply_persisted_settings_map(&settings, cx);
                 this.library.set_favorites_from_raw(&favorites);
                 this.library.set_watched_from_entries(&watched);
-                this.library.set_custom_app_entries(custom.clone());
-                this.catalog.sync_local_library_from_entries(&custom);
+                if custom_seq == this.custom_reload_seq {
+                    this.library.set_custom_app_entries(custom.clone());
+                    this.catalog.sync_local_library_from_entries(&custom);
+                }
                 cx.notify();
             },
         )
