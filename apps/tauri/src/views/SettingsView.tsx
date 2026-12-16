@@ -13,6 +13,12 @@ import { DataManagementSection } from './SettingsView/sections/DataManagementSec
 import { AffinityPrivacyRow } from '../components/AffinityPrivacyRow';
 import { useFeedbackState } from '../components/useFeedbackState';
 
+function mirrorSetting(input: string): string {
+  const value = input.trim();
+  if (!value || value === 'direct') return 'direct';
+  return value.includes('://') ? value : 'https://' + value;
+}
+
 interface SettingsSectionProps {
   title: string;
   children: React.ReactNode;
@@ -112,8 +118,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsTestingProxy(true);
     setProxyTestResult(null);
     try {
-      const url = proxyInput.trim();
-      const res = await tauriApi.testProxy(url || undefined);
+      const mirror = mirrorSetting(proxyInput);
+      const res = await tauriApi.testProxy(mirror === 'direct' ? undefined : mirror);
       if (testedRevision !== mirrorRevision.current) return;
       if (res.success) {
         const isHighLatency = res.latency_ms >= 400;
@@ -146,10 +152,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSavingProxy(true);
     setProxyError(null);
     setProxySaved(false);
-    const value = proxyInput.trim();
-    const mirror = !value || value === 'direct'
-      ? 'direct'
-      : value.includes('://') ? value : 'https://' + value;
+    const mirror = mirrorSetting(proxyInput);
     try {
       await onSelectMirror(mirror);
       editingMirror.current = false;

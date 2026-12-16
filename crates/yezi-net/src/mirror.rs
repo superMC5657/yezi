@@ -34,6 +34,15 @@ pub fn is_github_domain(raw_url: &str) -> bool {
         .any(|d| host_is_or_subdomain_of(&host, d))
 }
 
+/// 设置页保存和测速使用同一输入格式；不提升显式 http，校验仍走 validate_custom_proxy。
+pub fn mirror_setting(input: &str) -> String {
+    match input.trim() {
+        "" | "direct" => "direct".to_string(),
+        url if url.contains("://") => url.to_string(),
+        bare => format!("https://{bare}"),
+    }
+}
+
 /// 自定义镜像准入校验：仅接受 `https://` 且 host 为合法域名（禁止明文 http、裸 IP 与内嵌凭据）。
 pub fn validate_custom_proxy(id_or_url: &str) -> Result<(), String> {
     let trimmed = id_or_url.trim();
@@ -239,8 +248,9 @@ impl MirrorManager {
             Some(p) => {
                 // 测速与保存同一准入口径（https 强制 + 域名校验）：
                 // 允许测 http 却存不进去只会制造困惑。
-                validate_custom_proxy(p)?;
-                Ok((p.trim_end_matches('/').to_string(), true))
+                let target = mirror_setting(p);
+                validate_custom_proxy(&target)?;
+                Ok((target.trim_end_matches('/').to_string(), true))
             }
             None => Ok(("https://github.com".to_string(), false)),
         }
@@ -441,7 +451,18 @@ mod tests {
             MirrorManager::resolve_latency_test_url(Some("https://mirror.example.com/")).unwrap(),
             ("https://mirror.example.com".to_string(), true)
         );
-        assert!(MirrorManager::resolve_latency_test_url(Some("http://evil.com")).is_err());
+        assert_eq!(
+            MirrorManager::resolve_latency_test_url(Some("  mirror.example.org/  ")).unwrap(),
+            ("https://mirror.example.org".to_string(), true)
+        );
+        for invalid in [
+            "http://evil.com",
+            "127.0.0.1",
+            "user@mirror.example.org",
+            "invalid",
+        ] {
+            assert!(MirrorManager::resolve_latency_test_url(Some(invalid)).is_err());
+        }
         assert!(
             MirrorManager::resolve_latency_test_url(Some("https://evil.com\\@gh-proxy.com"))
                 .is_err()
