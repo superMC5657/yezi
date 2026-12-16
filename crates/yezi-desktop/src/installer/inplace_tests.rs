@@ -379,7 +379,7 @@ fn yezi_portable_manifest_preserves_user_data_on_upgrade() {
         ShortcutPolicy::Never,
     );
     if cfg!(target_os = "macos") {
-        let err = upgrade.err().expect("unverified ACLs must block migration");
+        let err = upgrade.expect_err("unverified ACLs must block migration");
         assert!(err.contains("macOS 扩展 ACL"), "{err}");
         assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v1");
         assert_eq!(

@@ -1823,7 +1823,7 @@ mod destination_tests {
         let result = commit_portable_staging(&app, "fixture", "test/fixture", upgrade, |dir| {
             stage(dir, false)
         });
-        let err = result.err().expect("unknown link must block upgrade");
+        let err = result.expect_err("unknown link must block upgrade");
         assert!(err.contains("unknown.link"), "{err}");
         assert_eq!(fs::read_link(link).unwrap(), Path::new("absent"));
     }
