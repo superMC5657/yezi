@@ -6,6 +6,12 @@ use std::time::{Duration, Instant};
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+pub(crate) const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+
 /// Preserve the bundled catalog for UI fixtures without loading live icon URLs
 /// during startup preheating. Apply only to a test's own temporary runtime.
 pub(crate) fn use_offline_catalog_fixture(core: &yezi_core::runtime::CoreRuntime) {

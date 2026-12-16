@@ -1847,7 +1847,11 @@ mod tests {
     fn shared_install_requires_current_preview_and_submits_exact_target(cx: &mut TestAppContext) {
         let (mut vcx, modal) = portable_detail(cx);
         let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
-        let bin = tempfile::tempdir().unwrap();
+        // 预览会拒绝路径中的链接，macOS 的临时目录通常经过 /var。
+        let root = std::env::temp_dir();
+        #[cfg(target_os = "macos")]
+        let root = root.canonicalize().unwrap();
+        let bin = tempfile::tempdir_in(&root).unwrap();
         std::fs::write(bin.path().join("used.exe"), b"existing").unwrap();
         click_detail(&mut vcx, "detail-primary-action-btn");
         vcx.simulate_keystrokes("up enter");
@@ -1865,18 +1869,13 @@ mod tests {
             assert!(s.downloads.get("acme/scrollable").is_none())
         });
         click_detail(&mut vcx, "single-name");
-        let select_all = if cfg!(target_os = "macos") {
-            "cmd-a"
-        } else {
-            "ctrl-a"
-        };
-        vcx.simulate_keystrokes(select_all);
+        vcx.simulate_keystrokes(crate::test_support::SELECT_ALL);
         vcx.simulate_input("tool.exe");
         draw_detail(&mut vcx);
         click_detail(&mut vcx, "single-preview");
         assert!(vcx.debug_bounds("single-target").is_some());
         click_detail(&mut vcx, "single-name");
-        vcx.simulate_keystrokes(select_all);
+        vcx.simulate_keystrokes(crate::test_support::SELECT_ALL);
         vcx.simulate_input("renamed.exe");
         draw_detail(&mut vcx);
         assert!(vcx.debug_bounds("single-target").is_none());
@@ -1886,7 +1885,7 @@ mod tests {
         });
         click_detail(&mut vcx, "single-preview");
         assert!(vcx.debug_bounds("single-target").is_some());
-        let other = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir_in(&root).unwrap();
         click_detail(&mut vcx, "single-choose");
         vcx.simulate_path_prompt_response(|_| Some(vec![other.path().to_owned()]));
         draw_detail(&mut vcx);
