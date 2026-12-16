@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn quarantine_and_restore_do_not_require_write_attributes_for_unchanged_times() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = yezi_net::test_support::private_tempdir();
         let live = dir.path().join("tool.exe");
         let backup = dir.path().join("backup");
         fs::write(&live, b"program").unwrap();
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn replacing_a_vacated_name_preserves_both_file_proofs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = yezi_net::test_support::private_tempdir();
         let live = dir.path().join("tool.exe");
         let backup = dir.path().join("backup");
         let staged = dir.path().join("staged");
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn handles_resist_ancestor_and_leaf_rename_and_never_replace_a_destination() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = yezi_net::test_support::private_tempdir();
         let parent = dir.path().join("bin");
         fs::create_dir(&parent).unwrap();
         let path = parent.join("fixture.exe");
@@ -556,7 +556,7 @@ mod tests {
     }
     #[test]
     fn tree_quarantine_requires_unchanged_installation_evidence() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = yezi_net::test_support::private_tempdir();
         let tree = dir.path().join("fixture");
         fs::create_dir(&tree).unwrap();
         let doc = tree.join("LICENSE");

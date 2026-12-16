@@ -1023,7 +1023,7 @@ mod tests {
             panic!("an invalid candidate reached the opener")
         }
 
-        let temp = tempfile::tempdir().unwrap();
+        let temp = yezi_net::test_support::private_tempdir();
         let dir = temp.path().join("YeZiFixture");
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("LICENSE"), b"fixture").unwrap();

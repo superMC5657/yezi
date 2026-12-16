@@ -736,7 +736,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_uninstaller_exit_and_inventory_are_consistent() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = yezi_net::test_support::private_tempdir();
         let dir = temp.path().join("test app");
         fs::create_dir(&dir).unwrap();
         let source = dir.join("fixture.rs");
@@ -973,7 +973,7 @@ mod tests {
     #[cfg(all(test, target_os = "windows"))]
     #[test]
     fn desktop_shortcut_cleanup_and_traversal_guards() {
-        let base = tempfile::tempdir().unwrap();
+        let base = yezi_net::test_support::private_tempdir();
         let desktop = base.path().join("Desktop");
         fs::create_dir(&desktop).unwrap();
         let exe = base.path().join("fixture.exe");

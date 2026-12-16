@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Windows 的系统临时目录可能向其他用户授权。备份测试需要继承用户配置目录的 ACL。
+/// Windows 下在用户配置目录创建夹具，继承其 ACL，避免系统临时目录的 8.3 短路径干扰安装校验。
 pub fn private_tempdir() -> tempfile::TempDir {
     #[cfg(windows)]
     let dir = tempfile::tempdir_in(std::env::home_dir().expect("missing Windows user profile"));

@@ -111,7 +111,7 @@ fn create_dir_all_tracked_propagates_error() {
 
 #[test]
 fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let name = "BCUninstaller";
     let id = "bcuninstaller/bulk-crap-uninstaller";
     let main = "Bulk-Crap-Uninstaller.exe";
@@ -179,7 +179,7 @@ fn portable_catalog_entry_is_not_mistaken_for_an_auxiliary_installer() {
 
 #[test]
 fn windows_staged_marker_never_replaces_the_existing_program() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let app = dir.path().join("portable");
     let archive = dir.path().join("update.zip");
     let policy = StagingPolicy {
@@ -259,7 +259,7 @@ fn zip_install_extracts_entries_and_tracks_quota() {
         ],
     );
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let res =
         super::install_portable_zip(&zip_path, "owner/repo", Some(base.path().to_str().unwrap()));
     assert!(res.is_ok(), "normal zip must extract: {:?}", res.err());
@@ -285,7 +285,7 @@ fn zip_with_forged_small_declared_size_is_capped_and_rolled_back() {
     forge_zip_uncompressed_size(&mut bytes, 1);
     std::fs::write(&zip_path, &bytes).unwrap();
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("app");
     let err = install_portable_zip_into(&zip_path, "owner/repo", &app_dir, tiny_limits(1024, 100))
         .expect_err("实际体积超配额必须中止");
@@ -312,7 +312,7 @@ fn zip_entry_count_includes_directories() {
     }
     zw.finish().unwrap();
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("app");
     let err = install_portable_zip_into(&zip_path, "owner/repo", &app_dir, tiny_limits(1024, 3))
         .expect_err("纯目录条目同样受条目上限约束");
@@ -340,7 +340,7 @@ fn zip_symlink_entries_are_skipped() {
     zw.write_all(b"a").unwrap();
     zw.finish().unwrap();
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("app");
     install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
     assert!(app_dir.join("a.txt").is_file());
@@ -401,7 +401,7 @@ fn tar_install_extracts_entries_within_quota() {
         tb.finish().unwrap();
     }
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let res = super::install_portable_tarball(
         &tar_path,
         "owner/run",
@@ -429,7 +429,7 @@ fn tar_over_byte_quota_aborts_and_rolls_back() {
         tb.finish().unwrap();
     }
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("app");
     let err =
         install_portable_tarball_into(&tar_path, "owner/repo", &app_dir, tiny_limits(1024, 100))
@@ -467,7 +467,7 @@ fn tar_with_forged_small_header_is_capped_and_rolled_back() {
     f.write_all(&[b'b'; 4096]).unwrap();
     f.write_all(&[0u8; 1024]).unwrap();
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("app");
     let err =
         install_portable_tarball_into(&tar_path, "owner/repo", &app_dir, tiny_limits(1024, 100))
@@ -498,7 +498,7 @@ fn tar_entry_count_includes_symlinks_and_dirs() {
         tb.finish().unwrap();
     }
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("app");
     let err =
         install_portable_tarball_into(&tar_path, "owner/repo", &app_dir, tiny_limits(1024, 3))
@@ -555,7 +555,7 @@ fn zip_slip_absolute_and_windows_prefix_entries_are_skipped() {
         ],
     );
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let nested_parent = base.path().join("apps");
     let app_dir = nested_parent.join("target");
     install_portable_zip_into(&zip_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
@@ -643,7 +643,7 @@ fn tar_traversal_absolute_windows_prefix_and_hardlink_are_rejected() {
         f.write_all(&[0u8; 1024]).unwrap();
     }
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let nested_parent = base.path().join("apps");
     let app_dir = nested_parent.join("target");
     install_portable_tarball_into(&tar_path, "owner/repo", &app_dir, DEFAULT_EXTRACT_LIMITS)
@@ -675,7 +675,7 @@ fn tar_multi_root_preserves_top_level_dirs_without_collision() {
         tb.finish().unwrap();
     }
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("multi-app");
     install_portable_tarball_into(&tar_path, "owner/app", &app_dir, DEFAULT_EXTRACT_LIMITS)
         .unwrap();
@@ -712,7 +712,7 @@ fn tar_top_level_file_alongside_dir_does_not_strip_dir() {
         tb.finish().unwrap();
     }
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("mixed-app");
     install_portable_tarball_into(&tar_path, "owner/tool", &app_dir, DEFAULT_EXTRACT_LIMITS)
         .unwrap();
@@ -738,7 +738,7 @@ fn portable_zip_mid_upgrade_failure_preserves_existing_v1_files() {
         ],
     );
 
-    let base = tempfile::tempdir().unwrap();
+    let base = yezi_net::test_support::private_tempdir();
     let app_dir = base.path().join("owner-repo");
     install_portable_zip_into(&v1_zip, "MyApp", &app_dir, DEFAULT_EXTRACT_LIMITS).unwrap();
 
@@ -1040,7 +1040,7 @@ fn single_file_pe_accepts_vc_redist_but_rejects_debug_and_lookalike_imports() {
 #[test]
 fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
     use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let target = dir.path().join("media");
     let archive = dir.path().join("fixture.zip");
     let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
