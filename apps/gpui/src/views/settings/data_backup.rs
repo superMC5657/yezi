@@ -214,25 +214,20 @@ impl DataBackupSection {
                     spawn_core(
                         cx,
                         async move {
-                            let installed = core
-                                .installer()
-                                .get_installed_apps()
-                                .await
-                                .unwrap_or_default();
-                            let favorites = core.social().get_favorites().unwrap_or_default();
-                            let payload = serde_json::json!({
-                                "installed": installed,
-                                "favorites": favorites,
-                            });
-                            let raw = serde_json::to_string_pretty(&payload)
-                                .map_err(|e| yezi_core::error::AppError::Message(e.to_string()))?;
-                            core.social().export_raw_backup_to(&dest, raw)
+                            let Some(raw) = core.installer().installed_inventory_json().await?
+                            else {
+                                return Ok(None);
+                            };
+                            core.social().export_raw_backup_to(&dest, raw).map(Some)
                         },
                         |this, res, cx| {
                             this.busy = None;
                             let locale = Locale::current(cx);
                             match res {
-                                Ok(path) => {
+                                Ok(None) => this.notice.update(cx, |n, cx| {
+                                    n.show(t(locale, "backup.apps_empty"), NoticeTone::Warning, cx)
+                                }),
+                                Ok(Some(path)) => {
                                     this.notice.update(cx, |n, cx| {
                                         n.show(
                                             t_args(

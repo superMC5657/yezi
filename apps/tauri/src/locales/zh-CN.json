@@ -152,6 +152,7 @@
   "backup": {
     "exporting": "正在导出...",
     "importing": "正在导入...",
+    "apps_empty": "没有可导出的已装应用",
     "apps_export_success": "应用列表已导出: {{path}}",
     "export_success": "已导出备份（收藏 {{fav}} 个 · 关注 {{watch}} 个）: {{path}}",
     "export_failed": "导出失败: {{error}}",

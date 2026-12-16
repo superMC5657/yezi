@@ -65,6 +65,7 @@ export const CMD = {
   getSearchListCache: 'get_search_list_cache',
   saveSearchListCache: 'save_search_list_cache',
   getPlatformsLite: 'get_platforms_lite',
+  installedInventoryJson: 'installed_inventory_json',
   getInstalledApps: 'get_installed_apps',
   installApp: 'install_app',
   downloadAsset: 'download_asset',
@@ -252,6 +253,7 @@ export const tauriApi = {
   restoreOrFetchIconCycle: catalogApi.restoreOrFetchIconCycle,
 
   // Installer / Apps / Updates
+  installedInventoryJson: installerApi.installedInventoryJson,
   getInstalledApps: installerApi.getInstalledApps,
   installApp: installerApi.installApp,
   downloadAsset: installerApi.downloadAsset,

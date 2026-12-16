@@ -8,6 +8,29 @@ pub async fn get_installed_apps(state: &AppState) -> AppResult<Vec<InstalledApp>
     crate::installer::managed::load_installed_apps(state).await
 }
 
+/// 本机安装清单，保留安装路径、卸载命令等原始字段；不属于可导入的用户数据备份。
+pub async fn installed_inventory_json(state: &AppState) -> AppResult<Option<String>> {
+    inventory_json(get_installed_apps(state).await?)
+}
+
+fn inventory_json(apps: Vec<InstalledApp>) -> AppResult<Option<String>> {
+    if apps.is_empty() {
+        return Ok(None);
+    }
+    let exported_at = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|e| crate::AppError::new(e.to_string()))?;
+    let payload = serde_json::json!({
+        "app": "YeZi",
+        "exported_at": exported_at,
+        "installed_count": apps.len(),
+        "apps": apps,
+    });
+    serde_json::to_string_pretty(&payload)
+        .map(Some)
+        .map_err(|e| crate::AppError::new(e.to_string()))
+}
+
 /// 手动探测单个应用的版本：运行其主程序的 `--version` 并写回安装记录，返回探测到的版本号。
 /// 仅由用户在无静态版本源的应用上显式触发，扫描与刷新从不调用（ADR-0033）。
 pub async fn probe_app_version(state: &AppState, app_id: String) -> AppResult<String> {
@@ -39,4 +62,41 @@ pub async fn launch_app(state: Arc<AppState>, app_id: String) -> AppResult<bool>
         crate::installer::managed::launch_installed_app(state.as_ref(), &app_id)
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inventory_is_not_a_user_backup_and_empty_does_not_overwrite_files() {
+        assert!(inventory_json(vec![]).unwrap().is_none());
+        let app = InstalledApp {
+            app_id: "acme/widget".into(),
+            app_name: "Widget".into(),
+            version: "1".into(),
+            version_source: Default::default(),
+            installed_at: 1,
+            install_method: "portable".into(),
+            install_scope: None,
+            install_path: "/private/widget".into(),
+            asset_name: "widget".into(),
+            asset_sha256: String::new(),
+            uninstall_command: Some("remove-widget".into()),
+            icon: None,
+            icon_bg: None,
+        };
+        let expected = serde_json::to_value(&app).unwrap();
+        let raw = inventory_json(vec![app]).unwrap().unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(doc.as_object().unwrap().len(), 4);
+        assert_eq!(doc["app"], "YeZi");
+        assert_eq!(doc["installed_count"], 1);
+        assert_eq!(doc["apps"][0], expected);
+        time::OffsetDateTime::parse(
+            doc["exported_at"].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+    }
 }

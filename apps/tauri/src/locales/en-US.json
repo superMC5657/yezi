@@ -152,6 +152,7 @@
   "backup": {
     "exporting": "Exporting...",
     "importing": "Importing...",
+    "apps_empty": "No installed apps to export",
     "apps_export_success": "Apps exported: {{path}}",
     "export_success": "Backup exported ({{fav}} favorites · {{watch}} watched): {{path}}",
     "export_failed": "Failed to export backup: {{error}}",

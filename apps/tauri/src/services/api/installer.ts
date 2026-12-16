@@ -12,6 +12,10 @@ import { CMD } from '../api';
 import { normalizeId } from '../normalizeId';
 import { isTauri, tauriInvoke } from './client';
 
+export async function installedInventoryJson(): Promise<string | null> {
+  return tauriInvoke<string | null>(CMD.installedInventoryJson);
+}
+
 export async function getInstalledApps(): Promise<InstalledApp[]> {
   return tauriInvoke<InstalledApp[]>(CMD.getInstalledApps);
 }

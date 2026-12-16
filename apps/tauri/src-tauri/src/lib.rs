@@ -80,6 +80,7 @@ pub fn run() {
             commands::get_confirmed_icons_batch,
             commands::get_readme_variants,
             commands::fetch_or_cache_asset_url,
+            commands::installed_inventory_json,
             commands::get_installed_apps,
             commands::install_app,
             commands::download_asset,
