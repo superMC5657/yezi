@@ -274,6 +274,8 @@ pub struct LibraryStore {
     pub(super) installed_revision: u64,
     inventory_seq: u64,
     pub(super) check_after_inventory: bool,
+    /// 最新一轮盘点负责发出卸载反馈。带警告或待核对的回执已有单独的复核提示。
+    pub(super) uninstall_feedback: Vec<Option<String>>,
     /// 原始 ID 与规范键共用首个匹配行，与按序查找一致。
     installed_by_id: HashMap<String, usize>,
     pub installed_loaded: bool,

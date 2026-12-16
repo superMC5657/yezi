@@ -683,22 +683,14 @@ impl AppStore {
                 // An intervening reinstallation may be byte-for-byte identical. A fresh
                 // inventory, not this delayed receipt, owns the visible row.
                 self.library.history_revision = self.library.history_revision.wrapping_add(1);
+                self.library
+                    .uninstall_feedback
+                    .push(warning.is_none().then_some(name));
                 self.refresh_installed_apps(cx);
-                if warning.is_some() {
-                    return;
-                }
-                self.push_toast_internal(
-                    t_args(
-                        locale,
-                        "toast.uninstall_success",
-                        &[("name", name.as_str())],
-                    ),
-                    NoticeTone::Success,
-                    cx,
-                );
             }
             Ok(UninstallOutcome::NeedsReview { .. }) => {
                 self.library.history_revision = self.library.history_revision.wrapping_add(1);
+                self.library.uninstall_feedback.push(None);
                 self.refresh_installed_apps(cx);
             }
             Ok(UninstallOutcome::Cancelled) => {
@@ -989,6 +981,44 @@ mod uninstall_tests {
                     assert!(s.library.uninstall_reviews.is_empty());
                 }
                 assert_eq!(s.library.history_revision, initial.wrapping_add(2));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn uninstall_feedback_waits_for_the_latest_inventory_and_reports_staleness(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.library.uninstalling_app_ids.insert("a".into());
+                s.finish_uninstall(
+                    "a".into(),
+                    "A".into(),
+                    Ok(UninstallOutcome::Done {
+                        token: String::new(),
+                        items: vec![],
+                        candidates: vec![],
+                        read_only: vec![],
+                        warning: None,
+                    }),
+                    cx,
+                );
+                let toasts = s.toast_store().unwrap();
+                assert!(toasts.read(cx).toasts().is_empty());
+                let old = s.library.begin_inventory();
+                s.library.begin_inventory();
+                assert!(s.library.inventory_superseded(old));
+                s.finish_uninstall_feedback(false, cx);
+                s.finish_uninstall_feedback(true, cx);
+                let messages = toasts.read(cx).toasts();
+                assert_eq!(messages.len(), 1);
+                assert_eq!(messages[0].tone, NoticeTone::Warning);
+                assert!(messages[0].text.contains("A was uninstalled"));
             });
         });
     }

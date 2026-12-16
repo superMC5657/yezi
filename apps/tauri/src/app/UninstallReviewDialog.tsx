@@ -78,7 +78,9 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
           <InlineNotice role="alert" tone="warning">{outcome.warning}</InlineNotice>
         )}
         {review.inventoryRefreshFailed && (
-          <InlineNotice role="alert" tone="warning">{t('uninstall_review.inventory_refresh_failed')}</InlineNotice>
+          <InlineNotice role="alert" tone="warning">{outcome.kind === 'done' && !outcome.warning
+            ? t('toast.uninstalled_refresh_failed', { name })
+            : t('uninstall_review.inventory_refresh_failed')}</InlineNotice>
         )}
         {report ? (
           <>
