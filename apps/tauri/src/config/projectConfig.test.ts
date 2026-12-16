@@ -21,7 +21,6 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
     expect(Array.isArray(PROJECT_CONFIG.compileLocks)).toBe(true);
     expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBeGreaterThanOrEqual(1);
     expect(PROJECT_CONFIG.cache.detailTtlMinutes).toBeGreaterThanOrEqual(0);
-    expect(PROJECT_CONFIG.catalog.defaultSourceUrl).toMatch(/^https:\/\//);
     expect(PROJECT_CONFIG.catalog.submitIssueUrl).toMatch(/^https:\/\//);
     expect(PROJECT_CONFIG.launchpad.discussionsRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);
     expect(PROJECT_CONFIG.launchpad.submitIssueUrl).toMatch(/^https:\/\//);
@@ -33,6 +32,13 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
     if (PROJECT_CONFIG.licenseGate.enabled) {
       expect(PROJECT_CONFIG.licenseGate.allowed.length).toBeGreaterThan(0);
     }
+  });
+
+  it('does not invent a catalog source when the TOML omits it or leaves it blank', () => {
+    expect(parseProjectConfig('').catalog.defaultSourceUrl).toBe('');
+    expect(parseProjectConfig('[catalog]\ndefault_source_url = "  "').catalog.defaultSourceUrl).toBe('');
+    expect(parseProjectConfig('[catalog]\ndefault_source_url = "https://example.org/a.json"').catalog.defaultSourceUrl)
+      .toBe('https://example.org/a.json');
   });
 
   it('falls back to defaults when sections are missing', () => {

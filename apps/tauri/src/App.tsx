@@ -104,6 +104,7 @@ export const App: React.FC = () => {
     handleToggleLanguage,
     handleUpdateSetting,
     handleSelectMirror,
+    catalogSync,
   } = useAppSettings();
   // OAuth 登录态（详情弹窗标星门控）
   const [oauthUser, setOAuthUser] = useState<OAuthUser | null>(null);
@@ -221,15 +222,13 @@ export const App: React.FC = () => {
     showToast,
   });
 
-  const searchQueryRef = useRef(searchQuery);
-  searchQueryRef.current = searchQuery;
   const resolvedLocalApps = customApps === null ? undefined : localLibrarySummaries;
 
   useAppSubscriptions({
     catalogLists,
     searchContext: {
       currentSearchIdRef,
-      hasActiveQuery: () => Boolean(searchQueryRef.current.trim()),
+      activeQuery: searchQuery.trim(),
     },
     localApps: resolvedLocalApps,
     library: {
@@ -616,6 +615,7 @@ export const App: React.FC = () => {
             {currentView === 'settings' && (
               <React.Suspense fallback={null}>
                 <SettingsView
+                  catalogSync={catalogSync}
                   onSelectMirror={handleSelectMirror}
                   theme={settings.theme}
                   onSetTheme={handleSetTheme}

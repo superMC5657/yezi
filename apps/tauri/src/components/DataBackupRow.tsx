@@ -57,7 +57,7 @@ const buildBackupSettings = (
     launch_on_startup: toOptionalBool(settings.launch_on_startup),
     update_frequency: settings.update_frequency as string | undefined,
     detail_cache_ttl_minutes: toOptionalNumber(settings.detail_cache_ttl_minutes),
-    catalog_source_url: settings.catalog_source_url as string | undefined,
+    catalog_source_urls: settings.catalog_source_urls as string | undefined,
     watch_notify_frequency: settings.watch_notify_frequency as string | undefined,
   };
   const showRaw =

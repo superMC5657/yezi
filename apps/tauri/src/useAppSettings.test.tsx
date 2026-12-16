@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 const saveSettingMock = vi.fn(async () => true);
+const syncCatalogMock = vi.fn(async () => ({ updated: true, count: 0, message: '' }));
 const switchMirrorMock = vi.fn(async () => true);
 
 vi.mock('./services/api', async () => {
@@ -12,6 +13,7 @@ vi.mock('./services/api', async () => {
     tauriApi: new Proxy(actual.tauriApi, {
       get: (target, prop) => {
         if (prop === 'saveSetting') return saveSettingMock;
+        if (prop === 'syncCatalog') return syncCatalogMock;
         if (prop === 'switchMirror') return switchMirrorMock;
         return (target as Record<string | symbol, unknown>)[prop];
       },
@@ -41,6 +43,7 @@ function captureToasts(): void {
 
 beforeEach(() => {
   saveSettingMock.mockClear().mockResolvedValue(true);
+  syncCatalogMock.mockClear();
   switchMirrorMock.mockClear().mockResolvedValue(true);
   captureToasts();
 });
@@ -163,6 +166,22 @@ describe('useAppSettings 持久化', () => {
     expect(result.current.settings.active_mirror).toBe(url);
     expect(switchMirrorMock).not.toHaveBeenCalled();
     expect(saveSettingMock).not.toHaveBeenCalled();
+  });
+
+  it('清单列表加载之前无法覆盖，保存后不受迟到的启动快照影响，导入仍可刷新', async () => {
+    const { result } = renderHook(() => useAppSettings());
+    const sources = ['https://example.org/a.json'];
+    await act(async () => result.current.catalogSync.run(sources));
+    expect(saveSettingMock).not.toHaveBeenCalled();
+    const empty = { catalog_source_urls: '[]' };
+    act(() => result.current.applyPersistedSettings(empty));
+    await act(async () => result.current.catalogSync.run(sources));
+    expect(saveSettingMock).toHaveBeenCalledExactlyOnceWith('catalog_source_urls', JSON.stringify(sources));
+    expect(syncCatalogMock).toHaveBeenCalledExactlyOnceWith(true);
+    act(() => result.current.applyPersistedSettings(empty, 'startup'));
+    expect(result.current.settings.catalog_source_urls).toBe(JSON.stringify(sources));
+    act(() => result.current.applyPersistedSettings(empty));
+    expect(result.current.settings.catalog_source_urls).toBe('[]');
   });
 
   it('镜像仅在持久化成功后更新，不进行第二次写入', async () => {
