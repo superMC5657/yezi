@@ -5,10 +5,15 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Windows 下在用户配置目录创建夹具，继承其 ACL，避免系统临时目录的 8.3 短路径干扰安装校验。
+/// macOS 只解析临时根目录中的符号链接，保留夹具内部用于验证拒绝行为的链接。
 pub fn private_tempdir() -> tempfile::TempDir {
     #[cfg(windows)]
     let dir = tempfile::tempdir_in(std::env::home_dir().expect("missing Windows user profile"));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .and_then(tempfile::tempdir_in);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let dir = tempfile::tempdir();
     dir.expect("create private test directory")
 }
