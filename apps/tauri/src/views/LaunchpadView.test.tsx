@@ -341,6 +341,29 @@ describe('LaunchpadView', () => {
     expect(screen.queryByText(/Join QQ group|Join Discord/)).toBeNull();
   });
 
+  it('已上架项目不换 ID 或讨论，刷新广场即可补充或撤回邀请', async () => {
+    const app = entry('acme/existing');
+    const qq = { qq_group_url: 'https://qm.qq.com/q/Test_1' };
+    const discord = { discord_invite_url: 'https://discord.com/invite/Test-2' };
+    const versions: Partial<LaunchpadEntry>[] = [{}, qq, { ...qq, ...discord }, discord, {}];
+    for (const fields of versions) api.getLaunchpadFeed.mockResolvedValueOnce(feed([], [{ ...app, ...fields }]));
+    api.getLaunchpadDiscussion.mockRejectedValue(new Error('offline'));
+    renderView({ oauthUser: null });
+
+    for (const [index, fields] of versions.entries()) {
+      if (index > 0) {
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新' })); });
+        expect(api.getLaunchpadFeed).toHaveBeenLastCalledWith(true);
+      }
+      fireEvent.click(await screen.findByTestId('launchpad-card-acme/existing'));
+      const modal = within(await screen.findByRole('dialog'));
+      await modal.findByText(/offline/);
+      expect(modal.queryByRole('button', { name: '加入 QQ 群' })?.title).toBe(fields.qq_group_url);
+      expect(modal.queryByRole('button', { name: '加入 Discord' })?.title).toBe(fields.discord_invite_url);
+      fireEvent.keyDown(window, { key: 'Escape' });
+    }
+  });
+
   it('分页统计不可用时，30 行和发帖回执都不把历史占位 0 变成总数 1', async () => {
     const comment = (id: string) => ({
       id, body: id, created_at: '', author_association: 'NONE', upvote_count: 0,

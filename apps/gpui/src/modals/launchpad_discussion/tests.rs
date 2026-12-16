@@ -373,7 +373,16 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     show(entry.clone(), &mut vcx);
     assert!(vcx.debug_bounds("lp-disc-join-qq").is_some());
     assert!(vcx.debug_bounds("lp-disc-join-discord").is_some());
-    entry.discussion_number = 6;
+    let mut rebound = entry.clone();
+    rebound.discussion_number = 6;
+    show(rebound, &mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_none());
+    entry.qq_group_url = None;
+    show(entry.clone(), &mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_some());
+    entry.discord_invite_url = None;
     show(entry, &mut vcx);
     assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());
     assert!(vcx.debug_bounds("lp-disc-join-discord").is_none());
