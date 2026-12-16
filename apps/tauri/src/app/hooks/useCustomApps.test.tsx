@@ -65,7 +65,6 @@ beforeEach(() => {
   for (const fn of [
     mocks.saveCustomApp,
     mocks.deleteCustomApp,
-    mocks.markCustomSubmitted,
     mocks.withdrawSubmitted,
     mocks.revertCollectedApp,
   ]) {

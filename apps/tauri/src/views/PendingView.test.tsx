@@ -1396,7 +1396,8 @@ describe('PendingView 保存类回调失败路径', () => {
     expect(onNotify).not.toHaveBeenCalled();
     await act(async () => complete());
     await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('stale list'), 'warning'));
-    expect(screen.getByText(url)).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: '打开提交链接' }).every(link => link.getAttribute('href') === url)).toBe(true);
+    expect(screen.queryByText('标记已提交')).toBeNull();
   });
 
   it('onMarkSubmitted reject 时 toast 报错且不切已提交分段', async () => {

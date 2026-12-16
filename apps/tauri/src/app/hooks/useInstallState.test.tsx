@@ -303,7 +303,7 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     const app = makeInstalled('acme/atlas');
     act(() => rendered.result.current.setInstalledApps([app]));
     await act(async () => rendered.result.current.requestUninstallPreview(app.app_id));
-    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done', token: '', candidates: [], items: [] });
+    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done', token: '', candidates: [], items: [], warning: null });
     mocks.getInstalledApps.mockRejectedValueOnce(new Error('inventory unavailable'));
     await act(async () => rendered.result.current.confirmUninstall());
     expect(rendered.result.current.uninstallReview).toMatchObject({
