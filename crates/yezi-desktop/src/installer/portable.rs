@@ -1808,7 +1808,7 @@ mod destination_tests {
     #[cfg(unix)]
     #[test]
     fn unknown_symbolic_link_blocks_upgrade_without_dropping_it() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = yezi_net::test_support::private_tempdir();
         let app = workspace.path().join("fixture");
         commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
             stage(dir, false)
@@ -1823,7 +1823,8 @@ mod destination_tests {
         let result = commit_portable_staging(&app, "fixture", "test/fixture", upgrade, |dir| {
             stage(dir, false)
         });
-        assert!(result.is_err(), "{result:?}");
+        let err = result.err().expect("unknown link must block upgrade");
+        assert!(err.contains("unknown.link"), "{err}");
         assert_eq!(fs::read_link(link).unwrap(), Path::new("absent"));
     }
 }

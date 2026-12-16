@@ -333,7 +333,7 @@ fn symlink_to_user_file_updates_real_target_while_preserving_symlink() {
 }
 
 #[test]
-fn yezi_portable_manifest_preserves_user_data_and_drops_obsolete_tracked_files() {
+fn yezi_portable_manifest_preserves_user_data_on_upgrade() {
     let dir = yezi_net::test_support::private_tempdir();
     let v1_zip = dir.path().join("v1.zip");
     write_zip(
@@ -370,25 +370,35 @@ fn yezi_portable_manifest_preserves_user_data_and_drops_obsolete_tracked_files()
             ("foo-2.0/new-plugin.dll", b"new-dll"),
         ],
     );
-    install_portable_zip_fixture(
+    let upgrade = install_portable_zip_fixture(
         &v2_zip,
         "Foo",
         "owner/foo",
         &app_dir,
         DEFAULT_EXTRACT_LIMITS,
         ShortcutPolicy::Never,
-    )
-    .unwrap();
-
-    assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v2");
-    assert_eq!(
-        std::fs::read(app_dir.join("new-plugin.dll")).unwrap(),
-        b"new-dll"
     );
-    assert!(
-        !app_dir.join("old-plugin.dll").exists(),
-        "obsolete v1 tracked file must be removed"
-    );
+    if cfg!(target_os = "macos") {
+        let err = upgrade.err().expect("unverified ACLs must block migration");
+        assert!(err.contains("macOS 扩展 ACL"), "{err}");
+        assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v1");
+        assert_eq!(
+            std::fs::read(app_dir.join("old-plugin.dll")).unwrap(),
+            b"old-dll"
+        );
+        assert!(!app_dir.join("new-plugin.dll").exists());
+    } else {
+        upgrade.unwrap();
+        assert_eq!(std::fs::read(app_dir.join("app.exe")).unwrap(), b"app-v2");
+        assert_eq!(
+            std::fs::read(app_dir.join("new-plugin.dll")).unwrap(),
+            b"new-dll"
+        );
+        assert!(
+            !app_dir.join("old-plugin.dll").exists(),
+            "obsolete v1 tracked file must be removed"
+        );
+    }
     assert_eq!(
         std::fs::read(app_dir.join("config.yaml")).unwrap(),
         b"my-yaml"
