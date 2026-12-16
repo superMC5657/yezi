@@ -508,9 +508,9 @@ mod tests {
     #[test]
     fn tampered_verdict_survives_late_cancel() {
         use super::DownloadFailure::{Cancelled, Failed, Tampered};
-        let res: Result<(), _> = Err(Tampered("SHA-256 mismatch".into()));
-        assert!(!super::apply_late_cancel(&res, true));
-        let err = super::into_app_error(res.unwrap_err());
+        let tampered = || Tampered("SHA-256 mismatch".into());
+        assert!(!super::apply_late_cancel::<()>(&Err(tampered()), true));
+        let err = super::into_app_error(tampered());
         assert!(!err.is_cancelled());
         assert!(err.to_string().contains("SHA-256 mismatch"));
         assert!(super::apply_late_cancel::<()>(
