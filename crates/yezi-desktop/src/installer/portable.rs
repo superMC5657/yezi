@@ -1587,7 +1587,7 @@ mod destination_tests {
     #[test]
     fn replaced_program_or_manifest_cannot_acquire_the_staged_receipt() {
         for changed in ["fixture.exe", "lib/plugin.dll", YEZI_MANIFEST_FILE] {
-            let workspace = tempfile::tempdir().unwrap();
+            let workspace = yezi_net::test_support::private_tempdir();
             let id = "test/fixture";
             let root = workspace.path();
             #[cfg(unix)]
@@ -1616,7 +1616,7 @@ mod destination_tests {
 
     #[test]
     fn late_fresh_target_is_not_promoted_to_an_upgrade() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = yezi_net::test_support::private_tempdir();
         let app = workspace.path().join("fixture");
         let result = commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
             fs::create_dir(&app).unwrap();
@@ -1631,7 +1631,7 @@ mod destination_tests {
 
     #[test]
     fn new_payload_may_not_replace_unowned_config() {
-        let workspace = tempfile::tempdir().unwrap();
+        let workspace = yezi_net::test_support::private_tempdir();
         let app = workspace.path().join("fixture");
         commit_portable_staging(&app, "fixture", "test/fixture", policy(), |dir| {
             stage(dir, false)

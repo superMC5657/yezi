@@ -148,7 +148,7 @@ fn fixture_overlay(
 
 #[test]
 fn overlay_external_dedicated_dir_preserves_user_data_and_rolls_back_on_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let app_dir = dir.path().join("PortableApps").join("MyApp");
     std::fs::create_dir_all(app_dir.join("data")).unwrap();
     let entry = app_dir.join("app.exe");
@@ -224,7 +224,7 @@ fn resolve_safe_file_target_blocks_external_pm_and_unc_and_protected_dirs() {
 
 #[test]
 fn overlay_external_dedicated_dir_accepts_hyphenated_dir_and_extra_tokens() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let app_dir = dir.path().join("PortableApps").join("my-app");
     std::fs::create_dir_all(&app_dir).unwrap();
     let entry = app_dir.join("myapp.exe");
@@ -246,7 +246,7 @@ fn overlay_external_dedicated_dir_accepts_hyphenated_dir_and_extra_tokens() {
 
 #[test]
 fn overlay_respects_journal_failure_and_late_collisions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let app = dir.path().join("MyApp");
     std::fs::create_dir(&app).unwrap();
     let entry = app.join("app.exe");
@@ -401,7 +401,7 @@ fn yezi_portable_manifest_preserves_user_data_and_drops_obsolete_tracked_files()
 
 #[test]
 fn zip_strips_single_top_level_dir_but_keeps_multi_root_and_app_bundle() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = yezi_net::test_support::private_tempdir();
     let multi_zip = dir.path().join("multi.zip");
     write_zip(
         &multi_zip,

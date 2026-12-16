@@ -314,7 +314,7 @@ fn bind_external_fixture(state: &AppState, path: &Path) {
 
 #[tokio::test]
 async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
     let shared_bin = tmp.path().join("bin");
@@ -443,7 +443,7 @@ mod consent_regressions {
 
     #[tokio::test]
     async fn removal_only_survives_cancel_without_creating_a_binding() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "bin");
         let grant = preview_file_consent(&state, ID.into(), AllowRemoval)
             .await
@@ -500,7 +500,7 @@ mod consent_regressions {
     #[tokio::test]
     async fn protected_layout_blocks_manual_automatic_and_previously_bound_paths() {
         for dir in ["工具.app/Contents/MacOS", "Tool"] {
-            let tmp = tempfile::tempdir().unwrap();
+            let tmp = yezi_net::test_support::private_tempdir();
             let (state, path) = external(tmp.path(), dir);
             std::fs::write(path.with_file_name("resources.dat"), b"required").unwrap();
             std::fs::copy(&path, path.with_file_name("helper.exe")).unwrap();
@@ -534,7 +534,7 @@ mod consent_regressions {
 
     #[tokio::test]
     async fn removal_grant_alone_can_only_isolate_the_reviewed_file() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "bin");
         let sibling = path.with_file_name("other");
         std::fs::write(&sibling, b"keep").unwrap();
@@ -563,7 +563,7 @@ mod consent_regressions {
 
     #[tokio::test]
     async fn other_actions_or_manual_previews_cannot_start_updates() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "bin");
         for action in [BindFile, AllowRemoval] {
             let plan = preview_action(&state, ID.into(), action).await.unwrap();
@@ -583,7 +583,7 @@ mod consent_regressions {
 
     #[tokio::test]
     async fn layout_is_rechecked_when_consuming_a_file_ticket() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "Tool");
         for action in [BindFile, AllowRemoval] {
             let plan = preview_action(&state, ID.into(), action).await.unwrap();
@@ -597,7 +597,7 @@ mod consent_regressions {
     #[cfg(target_arch = "x86_64")]
     #[tokio::test]
     async fn binding_and_update_share_one_lock_and_never_replay_the_ticket() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "Tool");
         let plan = preview_file_consent(&state, ID.into(), BindFile)
             .await
@@ -649,7 +649,7 @@ mod consent_regressions {
 
     #[tokio::test]
     async fn update_binding_rejects_replaced_instances_even_without_a_new_preview() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "bin");
         let (other, _, _) = setup_state(tmp.path());
         let token = preview_file_consent(&state, ID.into(), BindFile)
@@ -680,7 +680,7 @@ mod consent_regressions {
 
     #[tokio::test]
     async fn another_runtime_reinstall_cannot_receive_a_delayed_binding() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "bin");
         let (other, _, _) = setup_state(tmp.path());
         let token = preview_file_consent(&state, ID.into(), BindFile)
@@ -719,7 +719,7 @@ async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
     use crate::services::{
         apply_action, preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome,
     };
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, _) = setup_state(tmp.path());
     let state = Arc::new(state);
     let id = "acme/tool";
@@ -834,7 +834,7 @@ async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
 
 #[tokio::test]
 async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
     let shared_bin = tmp.path().join("bin");
@@ -936,7 +936,7 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
 
 #[tokio::test]
 async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
     let app_dir = tmp.path().join("MyApps").join("jbgit");
@@ -1016,7 +1016,7 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, portable) = setup_state(tmp.path());
     let app_id = "e2eowner/bash";
     // The general-purpose resolver can legitimately discover this shell via
@@ -1324,7 +1324,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
 
 #[tokio::test]
 async fn e2e_format_mismatch_external_single_binary_fails_closed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
     let shared_bin = tmp.path().join("bin");
@@ -1393,7 +1393,7 @@ async fn e2e_format_mismatch_external_single_binary_fails_closed() {
 /// 而不是停留在下载器写下的 `verified`。
 #[tokio::test]
 async fn e2e_post_download_plan_rejection_records_error_snapshot() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
     let shared_bin = tmp.path().join("bin");
@@ -1497,7 +1497,7 @@ async fn e2e_external_exit_cannot_claim_an_unchanged_path_collision() {
 }
 
 async fn assert_no_external_receipt(id: &str, asset: &str) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, _) = setup_state(tmp.path());
     let srv = start_mock_github(MockReleaseSpec {
         tag_name: "1.0.0",
@@ -1528,7 +1528,7 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
 /// 且不在 YeZi 便携目录落盘任何副本。
 #[tokio::test]
 async fn e2e_external_installer_update_preserves_original_install_path() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
     let program_dir = tmp.path().join("Programs").join("E2eExtTool");
@@ -1636,7 +1636,7 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
 /// 注册表快照终态为 `cancelled`。
 #[tokio::test]
 async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, _portable_dir) = setup_state(tmp.path());
 
     let program_dir = tmp.path().join("Programs").join("E2eCancelTool");
@@ -1731,7 +1731,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
     ];
 
     for (pm_path, host, expected_cmd) in cases {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let (state, _dl, _portable) = setup_state(tmp.path());
 
         seed_installed(
@@ -1869,7 +1869,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     }
 
     // 2. Linux AppImage update preserves exact ~/Applications/Obsidian-1.7.0.AppImage & places atomically
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let linux_apps = tmp.path().join("Applications");
     std::fs::create_dir_all(&linux_apps).unwrap();
     let existing_appimage = linux_apps.join("Obsidian-1.7.0.AppImage");
@@ -1994,7 +1994,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
 
 #[tokio::test]
 async fn e2e_concurrent_install_lock_rejects_second_operation() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, _portable) = setup_state(tmp.path());
     let shared = Arc::new(state);
 
@@ -2322,7 +2322,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
 
 #[tokio::test]
 async fn e2e_single_file_fresh_zip_in_shared_bin() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, portable_dir) = setup_state(tmp.path());
     let shared = tmp.path().join("bin");
     std::fs::create_dir(&shared).unwrap();
@@ -2426,7 +2426,7 @@ fn synthetic_elf() -> Vec<u8> {
 
 #[tokio::test]
 async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let host = TargetHost {
         os: DetectedOs::Linux,
         arch: DetectedArch::X86_64,
@@ -2511,7 +2511,7 @@ async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
 
 #[tokio::test]
 async fn e2e_single_file_renamed_upgrade_rollback_and_retry() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, portable) = setup_state(tmp.path());
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -2603,7 +2603,7 @@ async fn e2e_single_file_renamed_upgrade_rollback_and_retry() {
 
 #[tokio::test]
 async fn e2e_single_file_rejects_layout_drift_ambiguous_archive_and_replaced_object() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, portable) = setup_state(tmp.path());
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();

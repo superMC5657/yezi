@@ -509,7 +509,7 @@ mod app_bundle_tests {
 
     #[test]
     fn choose_fresh_macos_apps_dir_falls_back_when_sys_unwritable() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = yezi_net::test_support::private_tempdir();
         let missing_sys = dir.path().join("MissingApplications");
         let user_apps = dir.path().join("UsersMe").join("Applications");
         let chosen = choose_fresh_macos_apps_dir(&missing_sys, &user_apps);
@@ -526,7 +526,7 @@ mod app_bundle_tests {
 
     #[tokio::test]
     async fn archive_collision_retains_old_bundle_and_fresh_install_reads_version() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = yezi_net::test_support::private_tempdir();
         let user_apps = dir.path().join("UserApps");
         let v1_app = user_apps.join("Foo.app");
         std::fs::create_dir_all(v1_app.join("Contents")).unwrap();
