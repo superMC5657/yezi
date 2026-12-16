@@ -60,10 +60,20 @@ pub fn validate_custom_proxy(id_or_url: &str) -> Result<(), String> {
     }
     let rest = trimmed.strip_prefix("https://").unwrap_or(trimmed);
     let authority_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
-    if rest[..authority_end].contains('@') {
+    let authority = &rest[..authority_end];
+    if authority.trim().is_empty() || authority.chars().any(char::is_control) {
+        return Err("镜像地址缺少有效主机名".to_string());
+    }
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|_| "无法解析镜像地址的主机名".to_string())?;
+    if authority.contains('@') || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("镜像地址不应携带用户凭据（user:pass@host 形态）".to_string());
     }
-    let host = url_host(trimmed).ok_or_else(|| "无法解析镜像地址的主机名".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "无法解析镜像地址的主机名".to_string())?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if host.len() > 253 {
         return Err("镜像主机名过长".to_string());
     }
@@ -486,6 +496,23 @@ mod tests {
         assert!(validate_custom_proxy("https://user:pass@gh-proxy.com").is_err());
         assert!(validate_custom_proxy("https://bad host.com").is_err());
         assert!(validate_custom_proxy("https://-leading-dot.example.com").is_err());
+    }
+
+    #[test]
+    fn mirror_input_rejects_path_like_targets_and_implicit_credentials() {
+        for input in [
+            "/mirror.example.org",
+            "//mirror.example.org",
+            "https:///mirror.example.org",
+            "//user:password@mirror.example.org",
+            "https:////user@mirror.example.org",
+            "https://\t/user@mirror.example.org",
+            "https://@mirror.example.org",
+        ] {
+            assert!(validate_custom_proxy(&mirror_setting(input)).is_err());
+            assert!(MirrorManager::resolve_latency_test_url(Some(input)).is_err());
+        }
+        assert!(validate_custom_proxy("https://mirror.example.org:8443/prefix").is_ok());
     }
 
     #[test]
