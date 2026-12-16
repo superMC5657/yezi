@@ -451,7 +451,9 @@ impl Render for LatestView {
                         )
                         .child(
                             div()
-                                .text_size(px(15.0 * theme.ui_scale.factor() * theme.font_scale.factor()))
+                                .text_size(px(15.0
+                                    * theme.ui_scale.factor()
+                                    * theme.font_scale.factor()))
                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child(t(locale, "latest.empty_title").to_string()),

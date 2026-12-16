@@ -52,11 +52,7 @@ fn normalize_blog_url(raw: &str) -> Option<String> {
     resolve_external_homepage_url(Some(&candidate), "")
 }
 
-fn render_role_tag(
-    account_type: GitHubAccountType,
-    label: &str,
-    theme: &YeziTheme,
-) -> AnyElement {
+fn render_role_tag(account_type: GitHubAccountType, label: &str, theme: &YeziTheme) -> AnyElement {
     let palette = &theme.palette;
     let base = h_flex()
         .flex_shrink_0()
@@ -120,10 +116,8 @@ pub fn render_profile_header(
     let show_follow = is_followable && !follow.is_self;
     let is_org = profile.account_type == GitHubAccountType::Organization;
     let follow_interactive = follow.is_logged_in && !is_offline && !follow.missing_org_scope;
-    let follow_disabled = !follow.is_logged_in
-        || follow.checking
-        || follow.pending
-        || !follow_interactive;
+    let follow_disabled =
+        !follow.is_logged_in || follow.checking || follow.pending || !follow_interactive;
 
     let follow_tip: SharedString = if !follow.is_logged_in {
         t(locale, "developer_profile.follow_login_hint").into()

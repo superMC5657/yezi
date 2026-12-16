@@ -393,28 +393,28 @@ impl Render for DeveloperProfileModal {
                                     v_flex()
                                         .w_full()
                                         .gap(px(6.0))
-                                        .child(skeleton_box(relative(1.0).into(), px(4.0).into(), cx))
+                                        .child(skeleton_box(
+                                            relative(1.0).into(),
+                                            px(4.0).into(),
+                                            cx,
+                                        ))
                                         .child(skeleton_box(px(240.0).into(), px(10.0).into(), cx)),
                                 ),
                         ),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .top(px(16.0))
-                        .right(px(20.0))
-                        .child(
-                            modal_icon_button(
-                                "dev-profile-loading-close",
-                                YeziIcon::X,
-                                palette.text_secondary,
-                                false,
-                                &theme,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close(cx);
-                            })),
-                        ),
+                    div().absolute().top(px(16.0)).right(px(20.0)).child(
+                        modal_icon_button(
+                            "dev-profile-loading-close",
+                            YeziIcon::X,
+                            palette.text_secondary,
+                            false,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close(cx);
+                        })),
+                    ),
                 )
                 .into_any_element()
         } else if let Some(err) = self.load_error.clone() {
@@ -502,16 +502,16 @@ impl Render for DeveloperProfileModal {
                             h_flex()
                                 .w_full()
                                 .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .child(skeleton_box(relative(1.0).into(), px(108.0).into(), cx)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .child(skeleton_box(relative(1.0).into(), px(108.0).into(), cx)),
-                                ),
+                                .child(div().flex_1().child(skeleton_box(
+                                    relative(1.0).into(),
+                                    px(108.0).into(),
+                                    cx,
+                                )))
+                                .child(div().flex_1().child(skeleton_box(
+                                    relative(1.0).into(),
+                                    px(108.0).into(),
+                                    cx,
+                                ))),
                         ),
                 )
                 .child(
@@ -545,8 +545,16 @@ impl Render for DeveloperProfileModal {
                                         .child(
                                             v_flex()
                                                 .gap(px(8.0))
-                                                .child(skeleton_box(px(180.0).into(), px(14.0).into(), cx))
-                                                .child(skeleton_box(px(320.0).into(), px(12.0).into(), cx)),
+                                                .child(skeleton_box(
+                                                    px(180.0).into(),
+                                                    px(14.0).into(),
+                                                    cx,
+                                                ))
+                                                .child(skeleton_box(
+                                                    px(320.0).into(),
+                                                    px(12.0).into(),
+                                                    cx,
+                                                )),
                                         )
                                 })),
                         ),

@@ -97,8 +97,7 @@ pub fn build_trend_card(
 ) -> AppCard {
     let summary = resolve_trend_summary(entry, catalog_ids, local_lookup);
     let store_move = app_store.clone();
-    let is_uncataloged_enriched =
-        entry.catalog_app.is_none() && entry.enriched_app.is_some();
+    let is_uncataloged_enriched = entry.catalog_app.is_none() && entry.enriched_app.is_some();
     let fallback_url = entry.item.url.clone();
     let mut card = AppCard::new(
         ElementId::Name(format!("trend-row-{}-{}", entry.rank, entry.lower_id).into()),

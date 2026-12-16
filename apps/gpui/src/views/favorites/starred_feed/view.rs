@@ -162,8 +162,7 @@ impl Render for StarredFeed {
                         .w_full()
                         .mt(px(20.0))
                         .child(
-                            EmptyState::new()
-                                .description(t(locale, "favorites.starred_zero_desc")),
+                            EmptyState::new().description(t(locale, "favorites.starred_zero_desc")),
                         )
                         .into_any_element()
                 }

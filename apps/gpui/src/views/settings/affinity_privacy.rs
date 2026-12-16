@@ -533,18 +533,14 @@ impl Render for AffinityPrivacySection {
                 .gap(px(8.0))
                 .child(tag_strip)
                 .when(!top_spans.is_empty(), |this| {
-                    this.child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .children(top_spans.into_iter().map(|line| {
-                                div()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_secondary)
-                                    .child(line)
-                            })),
-                    )
+                    this.child(h_flex().w_full().flex_wrap().gap(px(8.0)).children(
+                        top_spans.into_iter().map(|line| {
+                            div()
+                                .text_size(theme.typography.xs)
+                                .text_color(palette.text_secondary)
+                                .child(line)
+                        }),
+                    ))
                 })
                 .into_any_element()
         });
@@ -568,7 +564,10 @@ impl Render for AffinityPrivacySection {
                                     .size(px(14.0))
                                     .text_color(palette.text_primary),
                             )
-                            .child(settings_row_label(t(locale, "affinity_privacy.title"), theme))
+                            .child(settings_row_label(
+                                t(locale, "affinity_privacy.title"),
+                                theme,
+                            ))
                             .child(
                                 h_flex()
                                     .items_center()
@@ -657,7 +656,10 @@ impl Render for AffinityPrivacySection {
                             "affinity-local-seg",
                             if local_enabled { "on" } else { "off" },
                             vec![
-                                SegmentedOption::new("off", t(locale, "affinity_privacy.source_off")),
+                                SegmentedOption::new(
+                                    "off",
+                                    t(locale, "affinity_privacy.source_off"),
+                                ),
                                 SegmentedOption::new("on", t(locale, "affinity_privacy.source_on")),
                             ],
                             cx.listener(|this, v: &&str, _, cx| {
@@ -695,7 +697,10 @@ impl Render for AffinityPrivacySection {
                             "affinity-github-seg",
                             if github_enabled { "on" } else { "off" },
                             vec![
-                                SegmentedOption::new("off", t(locale, "affinity_privacy.source_off")),
+                                SegmentedOption::new(
+                                    "off",
+                                    t(locale, "affinity_privacy.source_off"),
+                                ),
                                 SegmentedOption::new("on", t(locale, "affinity_privacy.source_on")),
                             ],
                             cx.listener(|this, v: &&str, _, cx| {

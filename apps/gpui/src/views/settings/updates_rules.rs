@@ -94,16 +94,14 @@ impl Render for UpdatesRulesSection {
         let card_body = v_flex()
             .w_full()
             .when_some(self.save_error.clone(), |this, err| {
-                this.child(
-                    div().px(px(16.0)).pt(px(8.0)).child(InlineNotice::new(
-                        NoticeTone::Error,
-                        t_args(
-                            locale,
-                            "settings.persist_failed",
-                            &[("error", err.as_str())],
-                        ),
-                    )),
-                )
+                this.child(div().px(px(16.0)).pt(px(8.0)).child(InlineNotice::new(
+                    NoticeTone::Error,
+                    t_args(
+                        locale,
+                        "settings.persist_failed",
+                        &[("error", err.as_str())],
+                    ),
+                )))
             })
             // Auto update check frequency
             .child(
@@ -143,7 +141,10 @@ impl Render for UpdatesRulesSection {
                             "settings-watch-freq-seg",
                             active_watch_freq,
                             vec![
-                                SegmentedOption::new("startup", t(locale, "settings.watch_startup")),
+                                SegmentedOption::new(
+                                    "startup",
+                                    t(locale, "settings.watch_startup"),
+                                ),
                                 SegmentedOption::new("daily", t(locale, "settings.watch_daily")),
                             ],
                             cx.listener(|this, v: &&str, _, cx| {

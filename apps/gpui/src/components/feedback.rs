@@ -292,7 +292,9 @@ impl gpui::Render for ToastLayer {
                             .flex_1()
                             .min_w_0()
                             .text_color(palette.text_primary)
-                            .text_size(px(12.5 * theme.ui_scale.factor() * theme.font_scale.factor()))
+                            .text_size(px(12.5
+                                * theme.ui_scale.factor()
+                                * theme.font_scale.factor()))
                             .font_weight(FONT_WEIGHT_MEDIUM)
                             .line_height(relative(1.45))
                             .child(toast.text),

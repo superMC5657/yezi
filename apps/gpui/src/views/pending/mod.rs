@@ -67,9 +67,8 @@ pub struct PendingView {
 impl PendingView {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft_form = cx.new(|cx| PendingDraftForm::new(app_store.clone(), window, cx));
-        let pr_url_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://github.com/…/pull/…")
-        });
+        let pr_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/…/pull/…"));
         let revert_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
         let withdraw_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
         let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
@@ -599,26 +598,22 @@ impl PendingView {
                                     )
                                 }),
                         )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(del_btn)
-                                .when(delete_confirming, |row| {
-                                    row.child(
-                                        Button::new("pending-submitted-delete-cancel")
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                                            .tooltip(t(locale, "common.cancel"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.delete_confirm
-                                                    .update(cx, |t, cx| t.reset(cx));
-                                            })),
-                                    )
-                                }),
-                        )
+                        .child(h_flex().items_center().gap(px(6.0)).child(del_btn).when(
+                            delete_confirming,
+                            |row| {
+                                row.child(
+                                    Button::new("pending-submitted-delete-cancel")
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(YeziIcon::X).size(px(12.0)))
+                                        .tooltip(t(locale, "common.cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.delete_confirm.update(cx, |t, cx| t.reset(cx));
+                                        })),
+                                )
+                            },
+                        ))
                         .into_any_element(),
                 )
             }
@@ -647,7 +642,11 @@ impl PendingView {
                             .w_full()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().flex_1().child(Input::new(&self.pr_url_input).xsmall()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.pr_url_input).xsmall()),
+                            )
                             .child(
                                 Button::new("pending-mark-submitted-btn")
                                     .secondary()
@@ -656,12 +655,8 @@ impl PendingView {
                                     .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
                                     .label(t(locale, "pending.mark_submitted"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let url = this
-                                            .pr_url_input
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_string();
+                                        let url =
+                                            this.pr_url_input.read(cx).value().trim().to_string();
                                         if !url.starts_with("https://") {
                                             this.show_notice(
                                                 NoticeTone::Warning,
@@ -778,7 +773,11 @@ impl PendingView {
                     .child(header_badge),
             )
             .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
-                this.child(div().mb(px(10.0)).child(InlineNotice::new(entry.tone, entry.text)))
+                this.child(
+                    div()
+                        .mb(px(10.0))
+                        .child(InlineNotice::new(entry.tone, entry.text)),
+                )
             })
             .child(div().w_full().mb(px(12.0)).child(preview_card))
             .child(
