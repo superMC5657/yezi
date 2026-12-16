@@ -520,6 +520,8 @@ impl AppDetailModal {
         cx: &mut Context<Self>,
     ) {
         let store = self.app_store.clone();
+        let seq = self.req_seq;
+        let selection = self.selected_asset_name.clone();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -530,6 +532,12 @@ impl AppDetailModal {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(dir) = paths.into_iter().next() {
                     let _ = this.update(cx, |modal, cx| {
+                        if modal.req_seq != seq
+                            || modal.app_id != app_id
+                            || modal.selected_asset_name != selection
+                        {
+                            return;
+                        }
                         modal.portable_dir = Some(dir.clone());
                         store.update(cx, |s, cx| {
                             s.install_app_with_options(&app_id, asset_name, Some(dir), false, cx);

@@ -1130,6 +1130,8 @@
     "confirm_path_add": "Add to user PATH",
     "confirm_path_remove": "Undo PATH change",
     "choose": "Choose folder",
+    "managed": "Install to default folder",
+    "dedicated": "Custom folder…",
     "single": "Install a single file in a shared folder…",
     "file_name": "Command file name including extension",
     "preview": "Preview destination",

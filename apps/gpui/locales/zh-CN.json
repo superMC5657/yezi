@@ -1130,6 +1130,8 @@
     "confirm_path_add": "添加至用户 PATH",
     "confirm_path_remove": "撤销 PATH 变更",
     "choose": "选择目录",
+    "managed": "安装到默认目录",
+    "dedicated": "自选目录…",
     "single": "安装单文件到共享目录…",
     "file_name": "命令文件名（含扩展名）",
     "preview": "预览目标",

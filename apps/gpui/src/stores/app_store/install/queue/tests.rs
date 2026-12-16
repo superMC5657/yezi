@@ -187,6 +187,21 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn explicit_portable_asset_uses_managed_location_through_approval(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        s.install_app_with_options("acme/tool", Some("tool.zip".into()), None, false, cx);
+        let first = Recorder::take(cx, "acme/tool", InstallMode::Install, None);
+        let gate = deny(s, first, "managed", cx);
+        s.confirm_install_from_gate(&gate, cx);
+        let retry = Recorder::take(cx, "acme/tool", InstallMode::Install, Some("managed"));
+        assert_eq!(retry.request.asset_name.as_deref(), Some("tool.zip"));
+        assert!(retry.request.custom_install_dir.is_none());
+        assert!(retry.request.single_file_name.is_none());
+    });
+}
+
+#[gpui::test]
 fn same_named_gate_is_not_replayable_and_preserves_explicit_options(cx: &mut TestAppContext) {
     let store = setup(cx);
     cx.update(|cx| {
