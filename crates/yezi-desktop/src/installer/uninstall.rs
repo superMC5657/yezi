@@ -574,13 +574,12 @@ pub(super) async fn uninstall_app_by_scope(
     };
     guard.lock_installed(&app)?;
     #[cfg(target_os = "macos")]
-    if scope == InstallScope::MacosApp {
-        if instance.layout != "bundle"
+    if scope == InstallScope::MacosApp
+        && (instance.layout != "bundle"
             || instance.ownership != "yezi"
-            || instance.file_proof.as_ref() != Some(&super::bundle::prove(&app)?)
-        {
-            return Err("应用包缺少原安装凭据或已变化，请手动核对".into());
-        }
+            || instance.file_proof.as_ref() != Some(&super::bundle::prove(&app)?))
+    {
+        return Err("应用包缺少原安装凭据或已变化，请手动核对".into());
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     let (package, binding): (Option<String>, String) = (None, String::new());
