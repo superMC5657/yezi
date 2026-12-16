@@ -248,6 +248,27 @@ describe('SettingsView custom catalog source confirm', () => {
 });
 
 describe('SettingsView proxy save', () => {
+  it('测速与保存使用相同的 HTTPS 镜像地址，但测速本身不保存', async () => {
+    const { tauriApi } = await import('../services/api');
+    const test = vi.spyOn(tauriApi, 'testProxy');
+    const save = vi.fn().mockResolvedValue(undefined);
+    try {
+      const { calls } = renderSettings(baseSettings(), save);
+      const input = screen.getByPlaceholderText(/留空.*系统代理/);
+      fireEvent.change(input, { target: { value: '  mirror.example.org  ' } });
+      fireEvent.click(screen.getByRole('button', { name: '测速' }));
+      await screen.findByText('10 ms (连接正常)');
+      expect(test).toHaveBeenCalledWith('https://mirror.example.org');
+      expect(save).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      fireEvent.click(screen.getByText('保存'));
+      await screen.findByTestId('proxy-saved');
+      expect(save).toHaveBeenCalledWith('https://mirror.example.org');
+    } finally {
+      test.mockRestore();
+    }
+  });
+
   it('镜像切换失败：不持久化 active_mirror，错误留在行内', async () => {
     const onSelectMirror = vi.fn(async () => {
       throw new Error('switchMirror rejected');

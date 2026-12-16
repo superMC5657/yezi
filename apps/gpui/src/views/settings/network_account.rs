@@ -24,6 +24,7 @@ use gpui_component::{h_flex, v_flex};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use yezi_core::mirror::mirror_setting;
 
 pub fn matches_network_search(query: &str, locale: Locale) -> bool {
     let q = query.trim().to_lowercase();
@@ -68,14 +69,6 @@ pub fn grade_mirror_latency(
         s.push_str(t(locale, "settings.test_latency_slow"));
         s.push(')');
         (NoticeTone::Warning, s)
-    }
-}
-
-fn mirror_setting(input: &str) -> String {
-    match input.trim() {
-        "" | "direct" => "direct".to_string(),
-        url if url.contains("://") => url.to_string(),
-        bare => format!("https://{bare}"),
     }
 }
 
@@ -310,7 +303,7 @@ impl NetworkAccountSection {
         };
         let core = Arc::clone(&global.core);
         let raw = self.proxy_input.read(cx).value().trim().to_string();
-        let target = (!raw.is_empty()).then(|| raw.clone());
+        let target = mirror_setting(&raw);
         self.testing_mirror = true;
         self.latency_result.update(cx, |n, cx| n.clear(cx));
         self.mirror_notice.update(cx, |n, cx| n.clear(cx));
@@ -318,7 +311,7 @@ impl NetworkAccountSection {
 
         spawn_core(
             cx,
-            async move { core.network().test_proxy(target.as_deref()).await },
+            async move { core.network().test_proxy(Some(&target)).await },
             move |this, res, cx| {
                 this.testing_mirror = false;
                 if this.proxy_input.read(cx).value().trim() != raw {
