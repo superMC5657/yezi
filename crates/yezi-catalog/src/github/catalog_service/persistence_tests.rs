@@ -398,6 +398,7 @@ fn snapshot(url: &str, tag: &str, ids: &[&str]) -> CatalogSnapshot {
     CatalogSnapshot {
         url: url.into(),
         etag: Some(tag.into()),
+        via: CatalogVia::Direct,
         items: ids
             .iter()
             .map(|id| {
@@ -682,4 +683,242 @@ fn projection_read_failure_rolls_back_new_snapshot_without_publishing() {
         svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
         Some("v1")
     );
+}
+
+#[test]
+fn mirrored_official_snapshot_cannot_replace_graduate_or_supply_trusted_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let official = sources::official_url();
+    let db = Database::open(&path).unwrap();
+    let svc = CatalogService::new_empty();
+    let direct = snapshot(official, "v1", &["o/shadow", "o/direct-only"]);
+    let user = snapshot(A, "user", &["o/shadow", "o/extra-shadow"]);
+    reconcile(&svc, &db, Some(official), &[A], &[direct.clone(), user]);
+    svc.save_custom_draft(&db, item("o/draft")).unwrap();
+    let mut local = item("o/local");
+    local.name = "local entry".into();
+    svc.save_custom_draft(&db, local).unwrap();
+    svc.collect_local_app(&db, "o/local").unwrap();
+
+    let mut mirror = snapshot(
+        official,
+        "not-an-official-etag",
+        &[
+            "o/shadow",
+            "o/extra-shadow",
+            "o/fallback",
+            "o/draft",
+            "o/local",
+            "o/unknown-license",
+        ],
+    );
+    mirror.via = CatalogVia::Mirror;
+    mirror.items[2]
+        .identifiers
+        .insert("windows".into(), vec!["fake.exe".into()]);
+    mirror.items[2].install_dirs.push("unsafe".into());
+    mirror.items[2].search_subdirs.push("unsafe".into());
+    mirror.items[2].publishers.push("fake".into());
+    mirror.items[5].license = "NOASSERTION".into();
+    db.exec_write(
+        "UPDATE catalog_apps SET stars=444, detail_synced_at=123 WHERE id='o/shadow'",
+        [],
+    )
+    .unwrap();
+    assert!(reconcile(&svc, &db, Some(official), &[A], &[mirror.clone()]).is_empty());
+    assert_eq!(svc.get_catalog_item("o/shadow").unwrap().name, "v1");
+    assert_eq!(svc.get_catalog_item("o/shadow").unwrap().stars, 444);
+    assert_eq!(svc.get_catalog_item("o/extra-shadow").unwrap().name, "user");
+    assert!(svc.get_trusted_catalog_item("o/direct-only").is_some());
+    assert!(svc.get_trusted_catalog_item("o/fallback").is_none());
+    assert!(svc.get_catalog_item("o/unknown-license").is_none());
+    assert_eq!(svc.get_catalog_item("o/local").unwrap().name, "local entry");
+    let fallback = svc.get_catalog_item("o/fallback").unwrap();
+    assert!(!fallback.is_verified);
+    assert!(
+        fallback.identifiers.is_empty()
+            && fallback.install_dirs.is_empty()
+            && fallback.search_subdirs.is_empty()
+            && fallback.publishers.is_empty()
+    );
+    for id in ["o/draft", "o/local"] {
+        assert!(!db.get_custom_app(id).unwrap().unwrap().archived);
+    }
+    let official_cache = db.catalog_snapshot(official).unwrap().unwrap();
+    assert_eq!(official_cache.etag.as_deref(), Some("v1"));
+    assert!(official_cache.trusted);
+    let key = db
+        .catalog_snapshot_urls()
+        .unwrap()
+        .into_iter()
+        .find(|url| url != official && url != A)
+        .unwrap();
+    let fallback_cache = db.catalog_snapshot(&key).unwrap().unwrap();
+    assert!(fallback_cache.etag.is_none());
+    assert!(!fallback_cache.trusted);
+    assert!(svc.cached_manifest_etag(&db, official).unwrap().is_none());
+    drop(db);
+
+    let db = Database::open(&path).unwrap();
+    let svc = CatalogService::new_empty();
+    reconcile(&svc, &db, Some(official), &[A], &[]);
+    assert!(svc.get_catalog_item("o/fallback").is_some());
+    assert!(svc.get_trusted_catalog_item("o/fallback").is_none());
+    assert_eq!(svc.get_catalog_item("o/shadow").unwrap().stars, 444);
+    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+
+    reconcile(&svc, &db, Some(official), &[A], &[direct]);
+    assert!(svc.get_catalog_item("o/fallback").is_none());
+    assert!(db.catalog_snapshot(&key).unwrap().is_none());
+    assert_eq!(
+        svc.cached_manifest_etag(&db, official).unwrap().as_deref(),
+        Some("v1")
+    );
+
+    reconcile(&svc, &db, Some(official), &[A], &[mirror]);
+    assert!(svc.get_catalog_item("o/fallback").is_some());
+    reconcile(&svc, &db, None, &[A, &key], &[]);
+    assert!(svc.get_catalog_item("o/fallback").is_none());
+    assert!(svc.get_catalog_item("o/direct-only").is_none());
+    assert_eq!(svc.get_catalog_item("o/shadow").unwrap().name, "user");
+    assert!(db.catalog_snapshot(&key).unwrap().is_none());
+    assert!(db.catalog_snapshot(official).unwrap().is_none());
+    assert_eq!(svc.get_catalog_item("o/local").unwrap().name, "local entry");
+}
+
+#[test]
+fn local_transport_under_official_url_does_not_grant_official_privileges() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let official = sources::official_url();
+    svc.save_custom_draft(&db, item("o/local")).unwrap();
+    let mut local = snapshot(official, "local", &["o/local"]);
+    local.via = CatalogVia::Local;
+    assert!(reconcile(&svc, &db, Some(official), &[], &[local]).is_empty());
+    assert!(!db.get_custom_app("o/local").unwrap().unwrap().archived);
+    assert!(db.catalog_snapshot(official).unwrap().unwrap().trusted);
+    assert_eq!(svc.get_catalog_item("o/local").unwrap().name, "local");
+    assert!(!svc.get_catalog_item("o/local").unwrap().is_verified);
+    assert!(svc.get_trusted_catalog_item("o/local").is_none());
+}
+
+#[test]
+fn mirror_without_any_eligible_items_is_not_a_usable_snapshot() {
+    let mut ineligible = item("o/ineligible");
+    ineligible.license = "NOASSERTION".into();
+    assert!(prepare_mirrored_manifest(&mut vec![ineligible]).is_err());
+    assert!(prepare_mirrored_manifest(&mut Vec::new()).is_err());
+}
+
+#[test]
+fn changed_and_removed_source_discard_derived_metadata_but_keep_repo_data_and_icon_pins() {
+    use crate::models::AppDetail;
+
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let official = sources::official_url();
+    let mut direct = snapshot(official, "old owner", &["o/replace", "o/remove"]);
+    for item in &mut direct.items {
+        item.icon = "https://raw.githubusercontent.com/o/r/old.png".into();
+    }
+    let mut replacement = snapshot(A, "new owner", &["o/replace"]);
+    replacement.items[0].description.clear();
+    replacement.items[0].description_en = None;
+    replacement.items[0].platforms.clear();
+    let stale_summary = direct.items[1].to_summary();
+    reconcile(
+        &svc,
+        &db,
+        Some(official),
+        &[A],
+        &[direct.clone(), replacement],
+    );
+
+    for (index, item) in direct.items.iter().enumerate() {
+        db.save_app_detail(
+            &item.id,
+            &AppDetail {
+                core: item.to_summary().core,
+                changelog: "release notes".into(),
+                readme_markdown: "repository README".into(),
+                readme_variants: None,
+                releases: if index == 0 {
+                    vec![serde_json::from_value(serde_json::json!({
+                        "name": "app.zip", "download_url": "https://example.com/app.zip",
+                        "size_bytes": 5000000, "sha256": null, "os": "windows",
+                        "arch": "universal", "kind": "portable_zip"
+                    }))
+                    .unwrap()]
+                } else {
+                    Vec::new()
+                },
+                cached_at: Some(456),
+                is_stale: None,
+                is_private: false,
+            },
+        )
+        .unwrap();
+        let mut cycle = crate::db::AppIconCycle::new(&item.id, &item.owner, &item.repo);
+        cycle.is_cataloged = true;
+        cycle.pinned = index == 1;
+        cycle.l1_url = item.icon.clone();
+        cycle.selected_url = cycle.l1_url.clone();
+        cycle.l2_url = "https://example.com/l2.png".into();
+        cycle.cache_file = "old.png".into();
+        db.upsert_icon_cycle(&cycle).unwrap();
+        db.add_favorite(&item.id, true).unwrap();
+    }
+    reconcile(&svc, &db, Some(official), &[A], &[]);
+    assert_eq!(
+        db.get_app_detail("o/replace", None)
+            .unwrap()
+            .unwrap()
+            .core
+            .name,
+        "old owner"
+    );
+
+    reconcile(&svc, &db, None, &[A], &[]);
+    for id in ["o/replace", "o/remove"] {
+        let detail = db.get_app_detail(id, None).unwrap().unwrap();
+        assert_eq!(detail.cached_at, Some(0));
+        assert_eq!(detail.readme_markdown, "repository README");
+        assert_eq!(detail.changelog, "release notes");
+        assert_eq!(detail.core.category, "external");
+        assert!(detail.core.description.is_empty());
+        assert!(detail.core.description_en.is_none());
+        assert!(detail.core.platforms.is_empty());
+        assert_ne!(detail.core.name, "old owner");
+        if id == "o/replace" {
+            assert_eq!(detail.core.latest_version, "v1.0.0");
+            assert_eq!(detail.releases.len(), 1);
+        } else {
+            assert_eq!(detail.core.latest_version, "latest");
+            assert!(detail.releases.is_empty());
+        }
+    }
+    let replacement_cycle = db.get_icon_cycle("o/replace").unwrap().unwrap();
+    assert!(replacement_cycle.l1_url.is_empty());
+    assert_eq!(replacement_cycle.level, 2);
+    assert_eq!(replacement_cycle.selected_url, replacement_cycle.l2_url);
+    assert!(replacement_cycle.cache_file.is_empty());
+    let removed_cycle = db.get_icon_cycle("o/remove").unwrap().unwrap();
+    assert!(removed_cycle.pinned && !removed_cycle.is_cataloged);
+    assert!(removed_cycle.l1_url.is_empty());
+    assert_eq!(removed_cycle.selected_url, direct.items[1].icon);
+    assert_eq!(removed_cycle.cache_file, "old.png");
+
+    let projected =
+        crate::repositories::DetailRepository::project_detail(&db, &svc, "o/replace", None, true)
+            .unwrap();
+    assert_eq!(projected.core.name, "new owner");
+    assert!(!projected.core.is_verified);
+    let mut summary = stale_summary;
+    svc.stamp_summary(&mut summary);
+    assert!(!summary.core.is_verified);
+    assert_eq!(summary.core.is_cataloged, Some(false));
+    assert!(fav_flag(&db, "o/replace"));
+    assert!(!fav_flag(&db, "o/remove"));
+    assert_eq!(db.get_favorites().unwrap().len(), 2);
 }

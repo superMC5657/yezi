@@ -4,11 +4,13 @@ use super::*;
 
 impl AppStore {
     pub(super) fn load_catalog_sources(&mut self, core: &CoreRuntime) {
-        self.library.settings.catalog_source_urls = core
-            .settings()
-            .get_settings()
-            .ok()
-            .and_then(|map| crate::stores::AppSettings::catalog_sources(&map));
+        let settings = core.settings().get_settings().ok();
+        self.library.settings.apply_catalog_sources(
+            settings
+                .as_ref()
+                .and_then(|map| map.get("catalog_source_urls"))
+                .map(String::as_str),
+        );
     }
 
     pub(super) fn load_ui_prefs_sync(&mut self, core: &CoreRuntime) {
@@ -194,10 +196,10 @@ impl AppStore {
     ) {
         // 启动和导入时已同步读取清单源；异步快照不能回滚之后保存的源和镜像。
         let sources = self.library.settings.catalog_source_urls.take();
+        let sources_invalid = self.library.settings.catalog_sources_invalid;
         self.library.apply_persisted_settings(map);
-        if sources.is_some() {
-            self.library.settings.catalog_source_urls = sources;
-        }
+        self.library.settings.catalog_source_urls = sources;
+        self.library.settings.catalog_sources_invalid = sources_invalid;
         if let Some(active) =
             YeziGlobal::try_global(cx).and_then(|g| g.core.network().active_mirror().ok())
         {
@@ -289,8 +291,42 @@ impl AppStore {
 }
 
 #[cfg(test)]
-mod mirror_tests {
+mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn corrupt_catalog_sources_can_be_repaired_without_stale_snapshots_reverting_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (tokio, core) = crate::stores::tests::make_test_core(dir.path());
+        let clean = core.settings().get_settings().unwrap();
+        core.state
+            .db()
+            .unwrap()
+            .set_setting("catalog_source_urls", "{broken")
+            .unwrap();
+        let corrupt = core.settings().get_settings().unwrap();
+        assert_eq!(corrupt["catalog_source_urls"], "null");
+
+        cx.update(|cx| {
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            let store = cx.new(|cx| AppStore::new(cx));
+            store.update(cx, |store, cx| {
+                assert!(store.library.settings.catalog_source_urls.is_none());
+                assert!(store.library.settings.catalog_sources_invalid);
+                store.apply_persisted_settings_map(&clean, cx);
+                assert!(store.library.settings.catalog_sources_invalid);
+
+                store
+                    .save_setting("catalog_source_urls", "[]", None, cx)
+                    .unwrap();
+                store.apply_persisted_settings_map(&corrupt, cx);
+                assert!(!store.library.settings.catalog_sources_invalid);
+                assert_eq!(store.library.settings.catalog_source_urls, Some(vec![]));
+            });
+        });
+    }
 
     #[gpui::test]
     fn late_startup_map_cannot_revert_newer_mirror(cx: &mut gpui::TestAppContext) {

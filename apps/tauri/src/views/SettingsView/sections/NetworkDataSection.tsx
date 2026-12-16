@@ -145,7 +145,19 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
           </div>
         </div>
 
-        {expanded && (!catalog.readable ? (
+        {expanded && (catalog.corrupt ? (
+          <InlineNotice
+            tone="error"
+            role="alert"
+            action={
+              <button type="button" className="btn-fluent btn-fill btn-compact" disabled={pending} onClick={catalog.recover}>
+                {t('settings.catalog_recover')}
+              </button>
+            }
+          >
+            {t('settings.catalog_corrupt')}
+          </InlineNotice>
+        ) : !catalog.readable ? (
           <InlineNotice tone="error" role="alert">{t('settings.catalog_load_failed')}</InlineNotice>
         ) : (
           <>

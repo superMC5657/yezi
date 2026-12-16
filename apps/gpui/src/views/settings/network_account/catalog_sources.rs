@@ -7,13 +7,14 @@ use crate::views::settings::settings_input_box_ext;
 use gpui_component::input::Input;
 use std::collections::HashSet;
 use std::future::Future;
-use yezi_core::models::SyncCatalogResult;
+use yezi_core::models::{CatalogSourceFailureReason, SyncCatalogResult};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CatalogAction {
     Sync,
     Save,
     Confirm,
+    Recover,
 }
 
 struct SourceRow {
@@ -44,6 +45,7 @@ impl SourceRow {
 
 pub(super) struct CatalogEditor {
     saved: Option<Vec<String>>,
+    corrupt: bool,
     rows: Vec<SourceRow>,
     confirmation: Option<Vec<String>>,
     pub(super) syncing: bool,
@@ -52,6 +54,7 @@ pub(super) struct CatalogEditor {
 impl CatalogEditor {
     pub(super) fn new(
         saved: Option<Vec<String>>,
+        corrupt: bool,
         window: &mut Window,
         cx: &mut Context<NetworkAccountSection>,
     ) -> Self {
@@ -62,6 +65,7 @@ impl CatalogEditor {
             .collect();
         Self {
             saved,
+            corrupt,
             rows,
             confirmation: None,
             syncing: false,
@@ -71,9 +75,32 @@ impl CatalogEditor {
     fn draft(&self, cx: &gpui::App) -> Vec<String> {
         self.rows
             .iter()
-            .map(|row| row.input.read(cx).value().trim().to_owned())
+            .map(|row| normalize_source(&row.input.read(cx).value()))
             .collect()
     }
+
+    fn can_cancel(&self, saved: &[String], cx: &gpui::App) -> bool {
+        self.rows.len() != saved.len()
+            || self
+                .rows
+                .iter()
+                .zip(saved)
+                .any(|(row, value)| row.input.read(cx).value().as_ref() != value.as_str())
+    }
+}
+
+fn normalize_source(value: &str) -> String {
+    let mut value = value.trim().to_owned();
+    if let Some((scheme, _)) = value.split_once("://") {
+        let end = scheme.len();
+        if ["http", "https", "file"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+        {
+            value[..end].make_ascii_lowercase();
+        }
+    }
+    value
 }
 
 fn invalid_sources(draft: &[String]) -> Option<&'static str> {
@@ -114,9 +141,15 @@ impl NetworkAccountSection {
     pub(super) fn update_catalog_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let library = &self.app_store.read(cx).library;
         let syncing = library.catalog_syncing;
-        if self.catalog.saved != library.settings.catalog_source_urls {
-            self.catalog =
-                CatalogEditor::new(library.settings.catalog_source_urls.clone(), window, cx);
+        if self.catalog.saved != library.settings.catalog_source_urls
+            || self.catalog.corrupt != library.settings.catalog_sources_invalid
+        {
+            self.catalog = CatalogEditor::new(
+                library.settings.catalog_source_urls.clone(),
+                library.settings.catalog_sources_invalid,
+                window,
+                cx,
+            );
             self.catalog_edited(cx);
         }
         if self.catalog.syncing != syncing {
@@ -126,8 +159,8 @@ impl NetworkAccountSection {
     }
 
     fn cancel_catalog_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.catalog.syncing {
-            self.catalog = CatalogEditor::new(self.catalog.saved.clone(), window, cx);
+        if !self.catalog.syncing && self.catalog.saved.is_some() {
+            self.catalog = CatalogEditor::new(self.catalog.saved.clone(), false, window, cx);
             self.catalog_edited(cx);
         }
     }
@@ -138,34 +171,45 @@ impl NetworkAccountSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let draft = self.catalog.draft(cx);
-        if self
-            .catalog
-            .saved
-            .as_ref()
-            .is_none_or(|saved| *saved == draft)
-            || invalid_sources(&draft).is_some()
-        {
-            return false;
-        }
-        let confirmed = self.catalog.confirmation.take();
-        if action == CatalogAction::Confirm && confirmed.as_ref() != Some(&draft) {
-            cx.notify();
-            return false;
-        }
-        self.catalog_notice.update(cx, |n, cx| n.clear(cx));
-        if action == CatalogAction::Save
-            && self
+        let draft = if action == CatalogAction::Recover {
+            let settings = &self.app_store.read(cx).library.settings;
+            if !settings.catalog_sources_invalid || settings.catalog_source_urls.is_some() {
+                return false;
+            }
+            Vec::new()
+        } else {
+            let draft = self.catalog.draft(cx);
+            if self
                 .catalog
-                .rows
-                .iter()
-                .zip(&draft)
-                .any(|(row, url)| row.original != *url)
-        {
-            self.catalog.confirmation = Some(draft);
-            cx.notify();
-            return false;
-        }
+                .saved
+                .as_ref()
+                .is_none_or(|saved| *saved == draft)
+                || invalid_sources(&draft).is_some()
+            {
+                return false;
+            }
+            let confirmed = self.catalog.confirmation.take();
+            if action == CatalogAction::Confirm && confirmed.as_ref() != Some(&draft) {
+                cx.notify();
+                return false;
+            }
+            if action == CatalogAction::Save
+                && self
+                    .catalog
+                    .rows
+                    .iter()
+                    .zip(&draft)
+                    .any(|(row, url)| row.original != *url)
+            {
+                self.catalog_notice.update(cx, |n, cx| n.clear(cx));
+                self.catalog.confirmation = Some(draft);
+                cx.notify();
+                return false;
+            }
+            draft
+        };
+
+        self.catalog_notice.update(cx, |n, cx| n.clear(cx));
         let value = serde_json::json!(draft).to_string();
         let result = self.app_store.update(cx, |store, cx| {
             store.save_setting("catalog_source_urls", &value, None, cx)
@@ -177,14 +221,7 @@ impl NetworkAccountSection {
             cx.notify();
             return false;
         }
-        let sources = self
-            .app_store
-            .read(cx)
-            .library
-            .settings
-            .catalog_source_urls
-            .clone();
-        self.catalog = CatalogEditor::new(sources, window, cx);
+        self.update_catalog_editor(window, cx);
         true
     }
 
@@ -228,6 +265,7 @@ impl NetworkAccountSection {
         // 即使用户切走设置页或拉取失败，也要刷新已移除源的条目。
         let section = cx.weak_entity();
         let sources = self.catalog.saved.clone();
+        let corrupt = self.catalog.corrupt;
         spawn_core_with(
             cx,
             self.app_store.downgrade(),
@@ -236,9 +274,12 @@ impl NetworkAccountSection {
                 store.library.catalog_syncing = false;
                 store.trigger_app_event(AppEvent::CatalogSynced, cx);
                 store.trigger_app_event(AppEvent::custom_apps_changed(None), cx);
+                let settings = &store.library.settings;
+                let current = settings.catalog_source_urls == sources
+                    && settings.catalog_sources_invalid == corrupt;
                 let _ = section.update(cx, |this, cx| {
                     this.catalog.syncing = false;
-                    if this.catalog.saved == sources {
+                    if current {
                         let (msg, tone) = sync_notice(Locale::current(cx), saved, result);
                         this.catalog_notice
                             .update(cx, |n, cx| n.show(msg, tone, cx));
@@ -258,11 +299,33 @@ impl NetworkAccountSection {
     ) -> impl IntoElement {
         let busy = self.catalog.syncing;
         let Some(saved) = &self.catalog.saved else {
+            if self.catalog.corrupt {
+                return v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_start()
+                    .child(InlineNotice::new(
+                        NoticeTone::Error,
+                        t(locale, "settings.catalog_corrupt"),
+                    ))
+                    .child(settings_fill_button(
+                        "settings-recover-catalog-sources",
+                        None,
+                        t(locale, "settings.catalog_recover"),
+                        busy,
+                        theme,
+                        cx.listener(|this, _, window, cx| {
+                            this.handle_catalog_action(CatalogAction::Recover, window, cx)
+                        }),
+                    ))
+                    .into_any_element();
+            }
             return InlineNotice::new(NoticeTone::Error, t(locale, "settings.catalog_load_failed"))
                 .into_any_element();
         };
         let draft = self.catalog.draft(cx);
         let dirty = draft != *saved;
+        let can_cancel = dirty || self.catalog.can_cancel(saved, cx);
         let invalid = invalid_sources(&draft);
         let confirming = self.catalog.confirmation.is_some();
         let action = if confirming {
@@ -353,7 +416,7 @@ impl NetworkAccountSection {
                         "settings-cancel-catalog-source",
                         None,
                         t(locale, "common.cancel"),
-                        busy || !dirty,
+                        busy || !can_cancel,
                         theme,
                         cx.listener(|this, _, window, cx| this.cancel_catalog_edit(window, cx)),
                     )),
@@ -376,7 +439,9 @@ fn sync_notice(
         msg.push_str(t(locale, "settings.catalog_sync_failed"));
         return (msg, NoticeTone::Error);
     };
-    let (key, tone) = if report.failed_sources > 0 {
+    let (key, tone) = if report.all_failed {
+        ("settings.catalog_sync_failed", NoticeTone::Error)
+    } else if report.failed_sources > 0 {
         ("settings.catalog_partial", NoticeTone::Warning)
     } else {
         ("settings.catalog_synced", NoticeTone::Success)
@@ -395,6 +460,26 @@ fn sync_notice(
             "settings.catalog_graduated",
             &[("apps", &report.graduated.join(", "))],
         ));
+    }
+    for (position, failure) in report.failures.iter().enumerate() {
+        if position > 0 {
+            msg.push(';');
+        }
+        let source = if failure.index == 0 {
+            t(locale, "settings.catalog_failure_primary").to_owned()
+        } else {
+            t_args(
+                locale,
+                "settings.catalog_failure_row",
+                &[("index", &failure.index.to_string())],
+            )
+        };
+        let reason = match &failure.reason {
+            CatalogSourceFailureReason::Address => t(locale, "settings.catalog_failure_address"),
+            CatalogSourceFailureReason::Manifest => t(locale, "settings.catalog_failure_manifest"),
+            CatalogSourceFailureReason::License => t(locale, "settings.catalog_failure_license"),
+        };
+        msg.push_str(&format!(" {source}: {reason}"));
     }
     (msg, tone)
 }

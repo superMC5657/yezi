@@ -178,6 +178,7 @@ function renderSubs(
   const recentsRef = { current: [] as AppSummary[] };
   const uncatalogedExtraAppsRef = { current: [] as AppSummary[] };
   const currentSearchIdRef = { current: '' };
+  const localResultSeqRef = { current: 0 };
   const patchIcons = (tid: string, icon: string) => {
     const updater = (prev: AppSummary[]) => patchAppIconList(prev, tid, icon);
     spies.setApps(updater);
@@ -205,14 +206,14 @@ function renderSubs(
       patchIcons,
       findById,
     },
-    searchContext: { currentSearchIdRef, activeQuery: overrides.activeQuery },
+    searchContext: { currentSearchIdRef, localResultSeqRef, activeQuery: overrides.activeQuery },
     currentView: overrides.currentView ?? ('home' as const),
     localApps: overrides.localApps,
     library: {
       setInstalledApps: spies.setInstalledApps,
       setFavoriteIds: spies.setFavoriteIds,
       setOAuthUser: spies.setOAuthUser,
-      applyPersistedSettings: spies.applyPersistedSettings,
+      captureSettingsSnapshot: () => spies.applyPersistedSettings,
     },
     notify: {
       showToast: spies.showToast,
@@ -229,6 +230,7 @@ function renderSubs(
     rendered,
     deps: spies as Record<string, ReturnType<typeof vi.fn>>,
     currentSearchIdRef,
+    localResultSeqRef,
   };
 }
 
@@ -460,7 +462,8 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
       .mockResolvedValueOnce(stale)
       .mockImplementationOnce(() => new Promise<AppSummary[]>((resolve) => { late = resolve; }))
       .mockResolvedValue([]);
-    const { deps } = renderSubs({ activeQuery: 'acme' });
+    const { deps, localResultSeqRef } = renderSubs({ activeQuery: 'acme' });
+    expect(localResultSeqRef.current).toBe(0);
     await flush();
     expect(deps.setApps).not.toHaveBeenCalled();
     await act(async () => {
@@ -472,6 +475,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
       await flush();
     });
     expect(mocks.searchApps).toHaveBeenLastCalledWith('acme');
+    expect(localResultSeqRef.current).toBe(2);
     expect(deps.setApps).toHaveBeenCalledExactlyOnceWith([]);
     expect(deps.setFullCatalogApps).toHaveBeenLastCalledWith([]);
   });
@@ -636,6 +640,40 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
 
     expect(deps.applyPersistedSettings).toHaveBeenCalledWith(expect.objectContaining({ theme: 'light' }));
     expect(deps.setFavoriteIds).toHaveBeenCalledWith(new Set(['acme/atlas']));
+  });
+  it('导入先应用设置，不等收藏，也不被迟到的启动或上次导入覆盖', async () => {
+    let oldSettings!: (raw: Record<string, string>) => void;
+    let oldFavorites!: (ids: string[]) => void;
+    let importSettings!: (raw: Record<string, string>) => void;
+    let newFavorites!: (ids: string[]) => void;
+    const current = { catalog_source_urls: '["https://example.org/current.json"]' };
+    mocks.getSettings
+      .mockImplementationOnce(() => new Promise((resolve) => { oldSettings = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { importSettings = resolve; }))
+      .mockResolvedValueOnce(current);
+    mocks.getFavorites
+      .mockImplementationOnce(() => new Promise((resolve) => { oldFavorites = resolve; }))
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(() => new Promise((resolve) => { newFavorites = resolve; }));
+    const { deps } = renderSubs();
+
+    await act(async () => {
+      window.dispatchEvent(new Event('yezi:data-imported'));
+      window.dispatchEvent(new Event('yezi:data-imported'));
+      await flush();
+    });
+    expect(deps.applyPersistedSettings).toHaveBeenCalledExactlyOnceWith(current);
+    expect(deps.setFavoriteIds).not.toHaveBeenCalled();
+
+    await act(async () => {
+      oldSettings({ catalog_source_urls: '[]' });
+      importSettings({ catalog_source_urls: '[]' });
+      oldFavorites(['outdated/app']);
+      newFavorites(['current/app']);
+      await flush();
+    });
+    expect(deps.setFavoriteIds).toHaveBeenCalledExactlyOnceWith(new Set(['current/app']));
+    expect(deps.applyPersistedSettings).toHaveBeenCalledTimes(1);
   });
 });
 

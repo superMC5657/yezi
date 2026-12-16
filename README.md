@@ -41,6 +41,8 @@ If you already know exactly what you want and are happy running `winget` or `bre
 
 The default catalog is separate from this list. In the `[catalog]` section of `yezi.toml`, set `default_source_url = ""` and restart to disable it. Omitting or commenting out the key restores the built-in catalog. Removing the extra lists as well leaves your catalog empty without deleting installed apps, favorites, or local entries.
 
+Use a direct HTTP(S) URL (no redirects) or a local JSON file. The default list takes precedence over additional lists, then the first additional list wins. If a source has invalid repository IDs or a third-party list contains an unsupported license, that source keeps its last good snapshot; other sources still sync.
+
 **Shipping an open-source app?**
 
 - Submit a new project to **[Launchpad](https://github.com/superMC5657/yezi-launchpad)** using its Issue template. Once merged, it shows up in the Launchpad feed with a direct `yezi://launchpad/owner/repo` link and a README badge.

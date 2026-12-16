@@ -4,8 +4,8 @@
 mod tests;
 
 use crate::services::settings::{
-    catalog_extras, legacy_catalog_sources, parse_catalog_sources, save_catalog_sources_in_tx,
-    CATALOG_SOURCES, LEGACY_CATALOG_SOURCE,
+    legacy_catalog_sources, parse_catalog_sources, save_catalog_sources_in_tx,
+    stored_catalog_extras, CATALOG_SOURCES, LEGACY_CATALOG_SOURCE,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -58,7 +58,10 @@ pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String
     let mut settings = BTreeMap::new();
     for &key in IMPORT_SETTINGS_ALLOWLIST {
         let value = if key == CATALOG_SOURCES {
-            Some(serde_json::to_string(&catalog_extras(db)?).map_err(|e| e.to_string())?)
+            let sources = stored_catalog_extras(db)
+                .map_err(|e| e.to_string())?
+                .ok_or("额外收录清单损坏，请先在设置中重置")?;
+            Some(serde_json::to_string(&sources).map_err(|e| e.to_string())?)
         } else {
             db.get_setting(key).map_err(|e| e.to_string())?
         };

@@ -257,6 +257,7 @@ pub async fn hydrate_uncataloged_union(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yezi_core::db::catalog::StoredCatalogSnapshot;
     use yezi_core::github::models::CatalogItem;
     use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
@@ -293,10 +294,25 @@ mod tests {
     async fn hidden_cataloged_favorite_hydrates_rich_metadata_without_degrading_to_shell() {
         let dir = tempfile::tempdir().unwrap();
         {
-            let _ = test_helper_epoch();
             let pre_db = yezi_core::db::Database::open(dir.path().join("yezi.db")).unwrap();
+            let source = "https://example.org/favorites-fixture.json";
             let item = sample_catalog_item("acme/hidden-tool", "Hidden Tool");
-            pre_db.seed_catalog_apps_if_empty(&[item]).unwrap();
+            pre_db
+                .with_immediate_transaction(|| {
+                    pre_db.set_setting(
+                        "catalog_source_urls",
+                        &serde_json::json!([source]).to_string(),
+                    )?;
+                    pre_db.save_catalog_snapshot_in_tx(
+                        source,
+                        &StoredCatalogSnapshot {
+                            items: vec![item],
+                            etag: None,
+                            trusted: false,
+                        },
+                    )
+                })
+                .unwrap();
         }
         let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.path().to_path_buf());
@@ -332,9 +348,5 @@ mod tests {
         assert_eq!(row.core.platforms, vec!["windows", "linux"]);
         assert_eq!(row.core.stars, 420);
         assert_ne!(row.core.category, "external");
-    }
-
-    pub(crate) fn test_helper_epoch() -> i64 {
-        1_700_000_000
     }
 }

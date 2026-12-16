@@ -373,6 +373,8 @@ export type FeedbackScope = 'app' | 'category';
 
 export interface SyncCatalogResult {
   failed_sources?: number;
+  all_failed?: boolean;
+  failures?: Array<{ index: number; reason: 'address' | 'manifest' | 'license' }>;
   graduated?: string[];
   updated: boolean;
   count: number;

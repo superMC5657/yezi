@@ -1,4 +1,4 @@
-use crate::{db::Database, services::system::is_windows_network_path, AppError, AppResult};
+use crate::{db::Database, services::system::is_windows_network_path, AppResult};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -171,12 +171,17 @@ pub(crate) fn legacy_catalog_sources(value: &str) -> Result<Vec<String>, String>
     }
 }
 
-pub(crate) fn catalog_extras(db: &Database) -> AppResult<Vec<String>> {
+// None 表示原始记录损坏，不是可直接覆盖的空数组；读取数据库本身失败仍返回错误。
+pub(crate) fn stored_catalog_extras(db: &Database) -> rusqlite::Result<Option<Vec<String>>> {
     if let Some(json) = db.get_setting(CATALOG_SOURCES)? {
-        return parse_sources(&json, true).map_err(AppError::invalid_input);
+        return Ok(parse_sources(&json, true).ok());
     }
     let legacy = db.get_setting(LEGACY_CATALOG_SOURCE)?.unwrap_or_default();
-    Ok(legacy_catalog_sources(&legacy).unwrap_or_default())
+    Ok(Some(legacy_catalog_sources(&legacy).unwrap_or_default()))
+}
+
+pub(crate) fn catalog_extras(db: &Database) -> rusqlite::Result<Vec<String>> {
+    Ok(stored_catalog_extras(db)?.unwrap_or_default())
 }
 
 pub(crate) fn migrate_catalog_sources(db: &Database) -> AppResult<()> {
@@ -207,6 +212,11 @@ pub(crate) fn save_catalog_sources_in_tx(
     db: &Database,
     sources: &[String],
 ) -> rusqlite::Result<crate::github::catalog_service::CatalogProjection> {
+    if let Some(raw) = db.get_setting(CATALOG_SOURCES)? {
+        if parse_sources(&raw, true).is_err() {
+            db.set_setting("catalog_source_urls_recovery", &raw)?;
+        }
+    }
     db.set_setting(CATALOG_SOURCES, &encode_sources(sources)?)?;
     db.remove_setting(LEGACY_CATALOG_SOURCE)?;
     crate::services::catalog_sync::reconcile_saved_sources(catalog, db, sources)?;

@@ -116,6 +116,8 @@ export function useSearchState({
   const [isSearchingLocal, setIsSearchingLocal] = useState(false);
   const ownSearchSeqRef = useRef(0);
   const searchSeqRef = sharedSearchSeqRef ?? ownSearchSeqRef;
+  // 本地结果由搜索与目录刷新共享；目录变化不丢弃仍在加载的在线结果。
+  const localResultSeqRef = useRef(0);
   const currentSearchIdRef = useRef<string>('');
   const [isSearchingOnline, setIsSearchingOnline] = useState(false);
   const isSearchingOnlineRef = useRef(false);
@@ -183,6 +185,7 @@ export function useSearchState({
     setSearchQuery(q);
     setIsSearchingLocal(true);
     const seq = ++searchSeqRef.current;
+    ++localResultSeqRef.current;
     resetOnlineState(seq);
   };
 
@@ -209,13 +212,16 @@ export function useSearchState({
     setSearchQuery(q);
     setIsSearchingLocal(Boolean(trimmed));
     const seq = ++searchSeqRef.current;
+    const localSeq = ++localResultSeqRef.current;
     // 新搜索词或清空立即清空上一轮在线搜索残留结果与状态。
     resetOnlineState(seq);
     try {
       const results = await tauriApi.searchApps(q);
       if (guardFreshSearch(seq)) return;
-      localCompletedQueryRef.current = trimmed;
-      setApps(results);
+      if (localSeq === localResultSeqRef.current) {
+        localCompletedQueryRef.current = trimmed;
+        setApps(results);
+      }
       if (trimmed && currentView !== 'home') {
         navigate('home');
       }
@@ -263,12 +269,15 @@ export function useSearchState({
       // 若本地搜索尚未完成、失败或搜索词变更，先查一次本地并展示（先本地后在线）
       if (needsLocalSearch) {
         localInFlightQueryRef.current = q;
+        const localSeq = ++localResultSeqRef.current;
         setIsSearchingLocal(true);
         try {
           const freshLocal = await tauriApi.searchApps(q);
           if (guardFreshSearch(seq)) return;
-          localCompletedQueryRef.current = q;
-          setApps(freshLocal);
+          if (localSeq === localResultSeqRef.current) {
+            localCompletedQueryRef.current = q;
+            setApps(freshLocal);
+          }
           if (currentView !== 'home') {
             navigate('home');
           }
@@ -499,6 +508,7 @@ export function useSearchState({
 
   return {
     searchQuery,
+    localResultSeqRef,
     searchSeqRef,
     currentSearchIdRef,
     isSearchingLocal,

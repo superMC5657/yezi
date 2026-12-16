@@ -30,13 +30,14 @@ interface UseAppSubscriptionsParams {
   searchContext: {
     currentSearchIdRef: React.MutableRefObject<string>;
     activeQuery?: string;
+    localResultSeqRef: React.MutableRefObject<number>;
   };
   /** 本地收录合并行（含 source/status，供最近浏览黄标叠加；仅搬标记）。 */
   localApps?: readonly AppSummary[];
   library: {
     setFavoriteIds: React.Dispatch<React.SetStateAction<Set<string>>>;
     setOAuthUser: React.Dispatch<React.SetStateAction<OAuthUser | null>>;
-    applyPersistedSettings: (persisted: Record<string, string>, source?: 'startup') => void;
+    captureSettingsSnapshot: (source?: 'startup') => (persisted: Record<string, string>) => void;
   };
   notify: {
     showToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -61,10 +62,10 @@ export function useAppSubscriptions({
     patchIcons,
     findById,
   } = catalogLists;
-  const { currentSearchIdRef, activeQuery } = searchContext;
-  const { setFavoriteIds, setOAuthUser, applyPersistedSettings } = library;
+  const { currentSearchIdRef, activeQuery, localResultSeqRef } = searchContext;
+  const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot } = library;
 
-  const applyPersistedSettingsRef = useLatestRef(applyPersistedSettings);
+  const captureSettingsSnapshotRef = useLatestRef(captureSettingsSnapshot);
   const showToastRef = useLatestRef(notify.showToast);
   const tRef = useLatestRef(notify.t);
   const localAppsRef = useLatestRef(localApps);
@@ -76,23 +77,25 @@ export function useAppSubscriptions({
     let catalogLoadSeq = 0;
     const reloadCatalogApps = (restampRecents: boolean, replayQuery = false) => {
       const seq = ++catalogLoadSeq;
+      const localSeq = replayQuery ? ++localResultSeqRef.current : localResultSeqRef.current;
       tauriApi.searchApps('').then((nextApps) => {
         if (!startupCtx.mounted || seq !== catalogLoadSeq) return;
         const query = activeQueryRef.current;
-        if (!query) {
-          setApps(nextApps);
-        } else if (replayQuery) {
-          // 设置页仍可能保留首页的搜索词。只刷新本地结果，不切换视图或重启在线搜索。
-          const searchId = currentSearchIdRef.current;
-          const current = () => startupCtx.mounted && seq === catalogLoadSeq
-            && query === activeQueryRef.current && searchId === currentSearchIdRef.current;
-          void tauriApi.searchApps(query).then((rows) => {
-            if (current()) setApps(rows);
-          }).catch(() => {
-            if (!current()) return;
-            const ids = new Set(nextApps.map((row) => row.id));
-            setApps((prev) => prev.filter((row) => ids.has(row.id)));
-          });
+        if (localSeq === localResultSeqRef.current) {
+          if (!query) {
+            setApps(nextApps);
+          } else if (replayQuery) {
+            // 设置页仍可能保留首页的搜索词。只刷新本地结果，不切换视图或重启在线搜索。
+            const current = () => startupCtx.mounted && seq === catalogLoadSeq
+              && query === activeQueryRef.current && localSeq === localResultSeqRef.current;
+            void tauriApi.searchApps(query).then((rows) => {
+              if (current()) setApps(rows);
+            }).catch(() => {
+              if (!current()) return;
+              const ids = new Set(nextApps.map((row) => row.id));
+              setApps((prev) => prev.filter((row) => ids.has(row.id)));
+            });
+          }
         }
         setFullCatalogApps(nextApps);
         if (restampRecents) {
@@ -140,9 +143,6 @@ export function useAppSubscriptions({
       })
       .catch(() => {});
 
-    tauriApi.getFavorites().then((favs) => {
-      if (startupCtx.mounted) setFavoriteIds(normalizeIdLowerSet(favs));
-    });
     tauriApi
       .getRecentlyViewedApps()
       .then((recents) => {
@@ -153,12 +153,6 @@ export function useAppSubscriptions({
       .catch(() => {});
 
     tauriApi.getRuntimeConfig?.().then((cfg) => applyRuntimeConfigOverride(cfg)).catch(() => {});
-
-    tauriApi.getSettings().then((persisted) => {
-      if (startupCtx.mounted) applyPersistedSettingsRef.current(persisted, 'startup');
-    }).catch(() => {
-      // 读取失败时不以空的默认列表覆盖数据库中的额外源。
-    });
 
     const handleCatalogSynced = () => {
       reloadCatalogApps(true, true);
@@ -243,21 +237,22 @@ export function useAppSubscriptions({
       }),
     );
 
-    const handleDataImported = async () => {
-      try {
-        const [persisted, favs] = await Promise.all([
-          tauriApi.getSettings(),
-          tauriApi.getFavorites(),
-        ]);
-        if (!ctx.mounted) return;
-        applyPersistedSettingsRef.current(persisted);
-        setFavoriteIds(normalizeIdLowerSet(favs));
-      } catch {
-        // 忽略：后端未就绪时保持现状
-      }
+    let snapshotRead = 0;
+    const reloadLibrary = (source?: 'startup') => {
+      const read = ++snapshotRead;
+      const current = () => ctx.mounted && read === snapshotRead;
+      const applySettings = captureSettingsSnapshotRef.current(source);
+      // 收藏和设置独立落位：慢收藏不能延迟或回放已经读取的设置。
+      tauriApi.getSettings().then((persisted) => {
+        if (current()) applySettings(persisted);
+      }).catch(() => {});
+      tauriApi.getFavorites().then((favs) => {
+        if (current()) setFavoriteIds(normalizeIdLowerSet(favs));
+      }).catch(() => {});
     };
     listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);
-    listenWindowEvent(ctx, 'yezi:data-imported', handleDataImported);
+    listenWindowEvent(ctx, 'yezi:data-imported', () => reloadLibrary());
+    reloadLibrary('startup');
     return () => {
       releaseMountCtx(ctx);
     };

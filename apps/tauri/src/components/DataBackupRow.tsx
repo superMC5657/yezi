@@ -119,9 +119,12 @@ export async function exportUserDataBackup(t: TFunction): Promise<string | null>
   const [favorites, watchedEntries, settings, customEntries] = await Promise.all([
     tauriApi.getFavorites().catch(() => [] as string[]),
     tauriApi.getWatchedApps().catch(() => [] as { app_id: string }[]),
-    tauriApi.getSettings().catch(() => ({} as Record<string, string>)),
+    tauriApi.getSettings(),
     tauriApi.listCustomApps(false).catch(() => [] as { id: string; item: unknown }[]),
   ]);
+  if (settings.catalog_source_urls === 'null') {
+    throw new Error(t('settings.catalog_corrupt'));
+  }
   // 备份含草稿：未归档 custom_apps 随备份走（id + item 最小子集）。
   const customApps: BackupCustomAppItem[] = Array.isArray(customEntries)
     ? customEntries

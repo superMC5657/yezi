@@ -307,11 +307,14 @@ pub async fn read_body_capped(
 static SHARED_MANIFEST: ClientSlot = ClientSlot::new();
 /// 镜像回退清单池：键含镜像 host 直连豁免，签名不变即复用连接池。
 static MIRROR_MANIFEST: ClientSlot = ClientSlot::new();
+static CATALOG: ClientSlot = ClientSlot::new();
+static CATALOG_MIRROR: ClientSlot = ClientSlot::new();
 
 /// 清单 Client 构造（无 Token，独立连接池参数）；`extra_hosts` 追加 per-client `no_proxy`。
 fn build_manifest_client(
     snap: &ProxySnapshot,
     extra_hosts: &[String],
+    catalog: bool,
 ) -> Result<reqwest::Client, String> {
     let cfg = crate::config::get_project_config();
     let builder = reqwest::Client::builder()
@@ -321,14 +324,24 @@ fn build_manifest_client(
         .timeout(std::time::Duration::from_secs(
             cfg.network.api_timeout_seconds,
         ));
+    let builder = if catalog {
+        // 用户配置的是最终清单地址。重定向既不能改变可信来源，也不能转发 Referer 或 ETag。
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+    } else {
+        builder
+    };
     crate::proxy::apply_proxy_snapshot(builder, snap, extra_hosts)
         .build()
         .map_err(|e| e.to_string())
 }
 
 fn pooled_manifest_client(slot: &ClientSlot, snap: &ProxySnapshot) -> reqwest::Client {
-    slot.get_or_build(&snap.signature(&[]), || build_manifest_client(snap, &[]))
-        .unwrap_or_else(|_| crate::proxy::fallback_client(snap, &[]))
+    slot.get_or_build(&snap.signature(&[]), || {
+        build_manifest_client(snap, &[], false)
+    })
+    .unwrap_or_else(|_| crate::proxy::fallback_client(snap, &[]))
 }
 
 /// 当前系统代理快照下的清单池 Client（签名不变复用，代理变化即重建）。
@@ -337,7 +350,7 @@ pub fn manifest_client() -> reqwest::Client {
 }
 
 /// 镜像地址对应的清单池 Client（镜像 host 走 per-client `no_proxy` 直连）。
-fn mirror_manifest_client(mirrored_url: &str) -> Result<reqwest::Client, String> {
+fn mirror_manifest_client(mirrored_url: &str, catalog: bool) -> Result<reqwest::Client, String> {
     let snap = crate::proxy::current_proxy_snapshot();
     let extra = crate::proxy::proxy_hosts_for(mirrored_url);
     let key = format!(
@@ -347,7 +360,12 @@ fn mirror_manifest_client(mirrored_url: &str) -> Result<reqwest::Client, String>
             .api_timeout_seconds,
         snap.signature(&extra)
     );
-    MIRROR_MANIFEST.get_or_build(&key, || build_manifest_client(&snap, &extra))
+    let slot = if catalog {
+        &CATALOG_MIRROR
+    } else {
+        &MIRROR_MANIFEST
+    };
+    slot.get_or_build(&key, || build_manifest_client(&snap, &extra, catalog))
 }
 
 /// 一次清单同步的请求参数。
@@ -457,6 +475,27 @@ pub async fn fetch_manifest_with_mirror_fallback<T>(
     req: ManifestRequest<'_>,
     parse: impl FnOnce(Vec<u8>, ManifestSource) -> Result<T, String>,
 ) -> Result<ManifestFetch<T>, String> {
+    fetch_manifest(primary, req, parse, false).await
+}
+
+/// 收录清单专用：直达与镜像均不跟随跳转；构造失败时不降级到允许跳转的客户端。
+pub async fn fetch_catalog_manifest<T>(
+    req: ManifestRequest<'_>,
+    parse: impl FnOnce(Vec<u8>, ManifestSource) -> Result<T, String>,
+) -> Result<ManifestFetch<T>, String> {
+    let snap = crate::proxy::current_proxy_snapshot();
+    let primary = CATALOG.get_or_build(&snap.signature(&[]), || {
+        build_manifest_client(&snap, &[], true)
+    })?;
+    fetch_manifest(&primary, req, parse, true).await
+}
+
+async fn fetch_manifest<T>(
+    primary: &reqwest::Client,
+    req: ManifestRequest<'_>,
+    parse: impl FnOnce(Vec<u8>, ManifestSource) -> Result<T, String>,
+    catalog: bool,
+) -> Result<ManifestFetch<T>, String> {
     let primary_err = match fetch_manifest_once(primary, req.url, req.cached_etag, &req).await {
         Ok(RawManifestFetch { body: None, .. }) => {
             return Ok(ManifestFetch {
@@ -487,7 +526,7 @@ pub async fn fetch_manifest_with_mirror_fallback<T>(
     };
     let mirrored = crate::mirror::prefix_with_base(prefix, req.url);
     let mirror_result = async {
-        let client = mirror_manifest_client(&mirrored)?;
+        let client = mirror_manifest_client(&mirrored, catalog)?;
         let fetched = fetch_manifest_once(&client, &mirrored, None, &req)
             .await
             .map_err(|e| format!("镜像重试失败: {}", e.message))?;
@@ -655,6 +694,42 @@ mod tests {
             super::read_body_capped(get().await.unwrap(), 63).await,
             Err(super::BodyReadError::TooLarge)
         ));
+    }
+
+    #[tokio::test]
+    async fn catalog_pools_do_not_follow_redirects_or_forward_etags() {
+        use crate::test_support::{serve, Reply};
+        let target = serve(|_| Reply::ok("[]")).await;
+        let destination = target.base.clone();
+        let redirect = serve(move |_| {
+            Reply::status("307 Temporary Redirect").header("Location", destination.clone())
+        })
+        .await;
+        let unavailable = serve(|_| Reply::status("503 Service Unavailable")).await;
+        for (url, mirror) in [
+            (redirect.base.as_str(), None),
+            (unavailable.base.as_str(), Some(redirect.base.as_str())),
+        ] {
+            let req = super::ManifestRequest {
+                url,
+                cached_etag: Some("test-etag"),
+                mirror_prefix: mirror,
+                max_bytes: 1024,
+                label: "test",
+            };
+            assert!(super::fetch_catalog_manifest(req, |_, _| Ok(()))
+                .await
+                .is_err());
+        }
+        assert_eq!(redirect.hits(), 2);
+        assert_eq!(target.hits(), 0);
+        assert!(!redirect.requests()[1]
+            .to_ascii_lowercase()
+            .contains("if-none-match"));
+        assert!(redirect
+            .requests()
+            .iter()
+            .all(|req| !req.to_ascii_lowercase().contains("referer:")));
     }
 
     #[tokio::test]

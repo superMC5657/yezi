@@ -109,11 +109,12 @@ impl NetworkAccountSection {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = Locale::current(cx);
         let oauth_card = cx.new(|cx| OAuthAccountCard::new(app_store.clone(), cx));
-        let (initial_mirror, initial_sources) = {
+        let (initial_mirror, initial_sources, catalog_sources_invalid) = {
             let s = &app_store.read(cx).library.settings;
             (
                 mirror_input_value(&s.active_mirror),
                 s.catalog_source_urls.clone(),
+                s.catalog_sources_invalid,
             )
         };
 
@@ -123,7 +124,7 @@ impl NetworkAccountSection {
             st.set_value(initial_mirror, window, cx);
             st
         });
-        let mut catalog = CatalogEditor::new(initial_sources, window, cx);
+        let mut catalog = CatalogEditor::new(initial_sources, catalog_sources_invalid, window, cx);
         catalog.syncing = app_store.read(cx).library.catalog_syncing;
 
         let latency_result = cx.new(|_| FeedbackState::new());
