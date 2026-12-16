@@ -424,7 +424,7 @@ describe('PendingView 草稿字段可改性与锁定规则', () => {
   it('archived 行富卡只读、无表单，仅留“复制为新草稿”可用', async () => {
     await i18n.changeLanguage('zh-CN');
     await renderPending({
-      entries: [draftEntry({ id: 'arch/one', archived: true })],
+      entries: [draftEntry({ id: 'arch/one', status: 'submitted', archived: true })],
     });
     fireEvent.click(screen.getByText('归档'));
     fireEvent.click(screen.getByText('arch/one'));
@@ -433,8 +433,9 @@ describe('PendingView 草稿字段可改性与锁定规则', () => {
     expect(screen.queryByText('保存草稿')).toBeNull();
     expect(screen.queryByDisplayValue('Demo')).toBeNull();
     expect(screen.queryByPlaceholderText('rustdesk')).toBeNull();
-    // 富卡复用黄标 + 已归档徽标
-    expect(document.querySelector('.app-card .verified-badge-local')).toBeTruthy();
+    const preview = screen.getByTestId('pending-card-preview');
+    expect(preview.querySelector('.verified-badge')?.getAttribute('title')).toBe('官方认证');
+    expect(preview.querySelector('.verified-badge-local')).toBeNull();
     expect(screen.getByText('已转正归档')).toBeTruthy();
     // 无收录/提交/退回
     expect(screen.queryByTestId('pending-collect-local')).toBeNull();
@@ -792,11 +793,12 @@ describe('PendingView 顶层三态切 Tab 联动（右侧详情/批量栏/操作
     });
     fireEvent.click(screen.getByText('归档'));
     fireEvent.click(screen.getByText('o/arch'));
-    // 富卡只读：无表单保存/输入，展黄标 + 已归档徽标 + 复制按钮
+    // 富卡只读：无表单保存/输入，展蓝标 + 已归档徽标 + 复制按钮
     expect(screen.queryByText('保存草稿')).toBeNull();
     expect(screen.queryByPlaceholderText('rustdesk')).toBeNull();
     expect(screen.queryByDisplayValue('Demo')).toBeNull();
-    expect(document.querySelector('.pending-editor .verified-badge-local')).toBeTruthy();
+    const preview = screen.getByTestId('pending-card-preview');
+    expect(preview.querySelector('.verified-badge:not(.verified-badge-local)')).toBeTruthy();
     expect(screen.getByText('已转正归档')).toBeTruthy();
     expect(screen.getByTestId('pending-duplicate')).toBeTruthy();
     expect(screen.queryByTestId('pending-collect-local')).toBeNull();

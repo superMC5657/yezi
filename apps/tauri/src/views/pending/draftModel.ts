@@ -29,13 +29,14 @@ export const PENDING_GROUP_ORDER: readonly PendingGroupId[] = ['draft', 'to_subm
 /** 收录态判定唯一口径收敛于 selectors。 */
 export const isPendingCollectedStatus = isCollectedStatus;
 
-/** 将收录草稿转为富卡摘要投影。 */
+/** 转正归档的预览显示蓝标，原始条目保留本地收录状态。 */
 export function pendingDraftToAppSummary(
   item: PendingDraftItem,
   status: PendingDraftStatus,
   archived?: boolean,
 ): AppSummary & { status: string; archived?: boolean } {
-  return itemToSummary(item, status, archived);
+  const summary = itemToSummary(item, status, archived);
+  return archived ? { ...summary, is_verified: true } : summary;
 }
 
 /** 按当前语言选择收录草稿简介（主语言为空时回退另一语言，均为空返回空串）。 */

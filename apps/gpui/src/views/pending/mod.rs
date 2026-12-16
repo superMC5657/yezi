@@ -23,8 +23,9 @@ use crate::stores::{
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use draft_form::PendingDraftForm;
 use draft_model::{
-    catalog_item_to_summary, compute_pending_platform_counts, duplicate_archived_as_draft,
-    make_blank_draft_item, partition_pending_entries, pick_default_pending_bucket, PendingBuckets,
+    compute_pending_platform_counts, duplicate_archived_as_draft, make_blank_draft_item,
+    partition_pending_entries, pending_preview_summary, pick_default_pending_bucket,
+    PendingBuckets,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, ClipboardItem, Context,
@@ -428,7 +429,7 @@ impl PendingView {
             _ => StatusTag::new(t(locale, "pending.groups.library")),
         };
 
-        let preview_summary = catalog_item_to_summary(&entry.item);
+        let preview_summary = pending_preview_summary(entry);
         let preview_card = AppCard::new(
             SharedString::from(format!("pending-rich-preview-{}", entry.id)),
             preview_summary,
