@@ -390,9 +390,24 @@ impl RenderOnce for AppIcon {
             dark_plate.filter(|_| decoded.as_ref().is_some_and(|image| image.is_dark_icon()));
         let content: AnyElement = if let Some(decoded) = decoded {
             let fb_initials = initials.clone();
-            img(decoded.image.clone())
-                .size_full()
-                .object_fit(self.fit)
+            let banner = decoded.svg_aspect_ratio.filter(|&ratio| {
+                matches!(self.fit, ObjectFit::Contain | ObjectFit::Cover)
+                    && (ratio >= 4.0 || ratio <= 0.25)
+            });
+            let image = img(decoded.image.clone());
+            let image = if let Some(ratio) = banner {
+                // 横幅按 SVG 视口居中，避免 cover 裁掉两端，或短边对齐设备像素后消失。
+                let pixel = px(1.0 / window.scale_factor());
+                image
+                    .w(relative(ratio.min(1.0)))
+                    .h(relative(ratio.recip().min(1.0)))
+                    .min_w(pixel)
+                    .min_h(pixel)
+                    .object_fit(ObjectFit::Fill)
+            } else {
+                image.size_full().object_fit(self.fit)
+            };
+            image
                 .rounded(inner_radius)
                 .with_fallback(move || {
                     render_initials_tile(
