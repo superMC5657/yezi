@@ -192,8 +192,10 @@ pub(super) fn settings_fill_button_ext(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let palette = &theme.palette;
+    let id = id.into();
     h_flex()
-        .id(id.into())
+        .debug_selector(|| id.to_string())
+        .id(id)
         .flex_shrink_0()
         .h(theme.control(28.0))
         .px(px(8.0))
@@ -225,6 +227,10 @@ pub(super) fn settings_fill_button_ext(
 
 /// `.settings-group .settings-input`（28px 无边框 `bg_fill_control` 填充输入框）。
 pub(super) fn settings_input_box(input: &Entity<InputState>, theme: &YeziTheme) -> AnyElement {
+    settings_input_box_ext(Input::new(input), theme)
+}
+
+fn settings_input_box_ext(input: Input, theme: &YeziTheme) -> AnyElement {
     let palette = &theme.palette;
     h_flex()
         .flex_1()
@@ -238,7 +244,7 @@ pub(super) fn settings_input_box(input: &Entity<InputState>, theme: &YeziTheme) 
         .border_color(transparent_black())
         .hover(|s| s.bg(palette.bg_fill_control_hover))
         .text_size(theme.typography.sm)
-        .child(Input::new(input).appearance(false).cleanable(false))
+        .child(input.appearance(false).cleanable(false))
         .into_any_element()
 }
 

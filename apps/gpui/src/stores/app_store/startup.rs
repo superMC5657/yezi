@@ -3,7 +3,16 @@
 use super::*;
 
 impl AppStore {
+    pub(super) fn load_catalog_sources(&mut self, core: &CoreRuntime) {
+        self.library.settings.catalog_source_urls = core
+            .settings()
+            .get_settings()
+            .ok()
+            .and_then(|map| crate::stores::AppSettings::catalog_sources(&map));
+    }
+
     pub(super) fn load_ui_prefs_sync(&mut self, core: &CoreRuntime) {
+        self.load_catalog_sources(core);
         if let Ok(active) = core.network().active_mirror() {
             self.library.settings.active_mirror = active;
         }
@@ -73,6 +82,7 @@ impl AppStore {
 
         let inventory_seq = self.library.begin_inventory();
         let custom_seq = self.custom_reload_seq;
+        let catalog_seq = self.catalog_load_seq;
         spawn_core(
             cx,
             async move {
@@ -134,7 +144,9 @@ impl AppStore {
                     this.catalog
                         .sync_local_library_from_entries(&snap.custom_entries);
                 }
-                this.catalog.set_full_catalog_apps(snap.catalog_apps);
+                if this.catalog_load_seq == catalog_seq {
+                    this.catalog.set_full_catalog_apps(snap.catalog_apps);
+                }
                 if this.library.inventory_current(inventory_seq) {
                     this.library.set_installed_apps(snap.installed_apps);
                     this.library.replace_updates(snap.cached_updates);
@@ -180,8 +192,12 @@ impl AppStore {
         map: &HashMap<String, String>,
         cx: &mut Context<Self>,
     ) {
+        // 启动和导入时已同步读取清单源；异步快照不能回滚之后保存的源和镜像。
+        let sources = self.library.settings.catalog_source_urls.take();
         self.library.apply_persisted_settings(map);
-        // 启动快照可能早于用户最近一次保存；使用此刻已经生效的值。
+        if sources.is_some() {
+            self.library.settings.catalog_source_urls = sources;
+        }
         if let Some(active) =
             YeziGlobal::try_global(cx).and_then(|g| g.core.network().active_mirror().ok())
         {

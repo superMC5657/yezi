@@ -427,6 +427,7 @@ impl AppStore {
             return;
         };
         let core = Arc::clone(&global.core);
+        self.load_catalog_sources(&core);
         let custom_seq = self.custom_reload_seq;
         spawn_core(
             cx,
