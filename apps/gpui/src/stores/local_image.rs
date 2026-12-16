@@ -1,5 +1,9 @@
 //! GPUI 按路径合并后台解码并只唤醒订阅该路径的视图。移除资产也会取消旧加载的发布。
+mod ico;
 mod icon_tone;
+mod svg;
+#[cfg(test)]
+mod svg_tests;
 
 use super::icon_store::{
     is_local_image_path, ASSET_CACHE_MAX_ENTRIES, ICON_PRELOAD_BACKOFF_SECS, ICON_STORE_MAX_ENTRIES,
@@ -19,30 +23,77 @@ use std::{
 pub(crate) struct DecodedImage {
     pub(crate) image: Arc<RenderImage>,
     tone: OnceLock<icon_tone::Tone>,
+    pub(crate) svg_aspect_ratio: Option<f32>,
 }
 
 impl DecodedImage {
+    fn new(image: Arc<RenderImage>) -> Self {
+        Self {
+            image,
+            tone: OnceLock::new(),
+            svg_aspect_ratio: None,
+        }
+    }
+
     pub(crate) fn is_dark_icon(&self) -> bool {
         let tone = self.tone.get_or_init(|| icon_tone::measure(&self.image));
         *tone == icon_tone::Tone::Dark
     }
 }
 
-struct LocalImage;
-impl Asset for LocalImage {
+// GPUI 使用非预乘 BGRA；ICO 和 SVG 与普通位图共用一次通道转换。
+fn render_rgba(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+}
+
+fn decode_icon(path: &Path, renderer: gpui::SvgRenderer) -> Option<DecodedImage> {
+    use image::{ImageDecoder as _, ImageFormat};
+
+    // 图标缓存路径可能沿用旧后缀，格式以本次读到的字节为准。
+    let bytes = std::fs::read(path).ok()?;
+    let format = match image::guess_format(&bytes) {
+        Ok(format) => format,
+        Err(_) => return svg::decode(&bytes),
+    };
+    let image = match format {
+        ImageFormat::Ico => ico::decode(&bytes)?,
+        ImageFormat::Gif | ImageFormat::WebP => {
+            let kind = gpui::ImageFormat::from_mime_type(format.to_mime_type())?;
+            gpui::Image::from_bytes(kind, bytes)
+                .to_image_data(renderer)
+                .ok()?
+        }
+        _ => {
+            let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+                .into_decoder()
+                .ok()?;
+            let orientation = decoder.orientation().ok()?;
+            let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+            image.apply_orientation(orientation);
+            render_rgba(image.into_rgba8())
+        }
+    };
+    Some(DecodedImage::new(image))
+}
+
+// 头像、正文插图和徽章不采用应用图标的尺寸预算。
+struct LocalImage<const ICON: bool = true>;
+impl<const ICON: bool> Asset for LocalImage<ICON> {
     type Source = PathBuf;
     type Output = (Instant, Option<Arc<DecodedImage>>);
     fn load(path: PathBuf, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let decode = ImageAssetLoader::load(path.into(), cx);
+        let renderer = cx.svg_renderer();
+        let original = (!ICON).then(|| ImageAssetLoader::load(path.clone().into(), cx));
         async move {
             crate::frame_trace::count("image.background_read");
-            let result = decode.await.ok().map(|image| {
-                Arc::new(DecodedImage {
-                    image,
-                    tone: OnceLock::new(),
-                })
-            });
-            (Instant::now(), result)
+            let result = match original {
+                Some(decode) => decode.await.ok().map(DecodedImage::new),
+                None => decode_icon(&path, renderer),
+            };
+            (Instant::now(), result.map(Arc::new))
         }
     }
 }
@@ -69,7 +120,7 @@ fn retain_image(path: &PathBuf, window: &mut Window, cx: &mut App) {
             // 清空会话后，同一路径可能已经交给新的加载任务。
             if images.paths.get(path) == Some(&weak) {
                 images.paths.remove(path);
-                cx.remove_asset::<LocalImage>(path);
+                invalidate(path, cx);
             }
         })
         .detach();
@@ -89,12 +140,14 @@ fn retain_image(path: &PathBuf, window: &mut Window, cx: &mut App) {
 pub(crate) fn clear(cx: &mut App) {
     let images = std::mem::take(cx.default_global::<Images>());
     for path in images.paths.into_keys() {
-        cx.remove_asset::<LocalImage>(&path);
+        invalidate(&path, cx);
     }
 }
 
 pub(crate) fn invalidate(path: &Path, cx: &mut App) {
-    cx.remove_asset::<LocalImage>(&path.to_owned());
+    let path = path.to_owned();
+    cx.remove_asset::<LocalImage<true>>(&path);
+    cx.remove_asset::<LocalImage<false>>(&path);
 }
 
 /// 加载中和失败均显示占位。仅在消费者再次出现时复核，不启动周期定时器。
@@ -104,10 +157,10 @@ pub(crate) fn local_image(
     cx: &mut App,
     failed: impl FnOnce(&mut App),
 ) -> Option<Arc<DecodedImage>> {
-    local_image_at(path, window, cx, Instant::now(), failed)
+    local_image_at::<true>(path, window, cx, Instant::now(), failed)
 }
 
-fn local_image_at(
+fn local_image_at<const ICON: bool>(
     path: &PathBuf,
     window: &mut Window,
     cx: &mut App,
@@ -118,15 +171,15 @@ fn local_image_at(
         return None;
     }
     retain_image(path, window, cx);
-    let (checked, image) = window.use_asset::<LocalImage>(path, cx)?;
+    let (checked, image) = window.use_asset::<LocalImage<ICON>>(path, cx)?;
     let ttl = if image.is_some() {
         Duration::from_secs(300)
     } else {
         Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS)
     };
     if now.saturating_duration_since(checked) >= ttl {
-        cx.remove_asset::<LocalImage>(path);
-        window.use_asset::<LocalImage>(path, cx);
+        cx.remove_asset::<LocalImage<ICON>>(path);
+        window.use_asset::<LocalImage<ICON>>(path, cx);
     } else if image.is_none() {
         failed(cx);
     }
@@ -141,7 +194,7 @@ pub(crate) fn asset_image(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    let result = local_image(path, window, cx, |cx| {
+    let result = local_image_at::<false>(path, window, cx, Instant::now(), |cx| {
         if let (Some(cache), Some(url)) = (cache, url) {
             if super::is_remote_http_url(url)
                 && cache.read(cx).peek_cached(url).as_ref() == Some(path)
@@ -241,8 +294,8 @@ mod tests {
                 now += Duration::from_secs(305);
             }
             for _ in 0..3 {
-                self.ready =
-                    local_image_at(&self.path, w, cx, now, |_| self.failed = true).is_some();
+                self.ready = local_image_at::<true>(&self.path, w, cx, now, |_| self.failed = true)
+                    .is_some();
             }
             gpui::div()
         }
