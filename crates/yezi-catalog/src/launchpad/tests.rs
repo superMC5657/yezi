@@ -456,3 +456,91 @@ fn preflight_allows_gitlab_zero_size_assets_and_rejects_small_stubs() {
     assert_eq!(fail_res.installable_asset_count, 0);
     assert!(fail_res.platforms.is_empty());
 }
+
+#[test]
+fn community_invites_survive_snapshot_and_partition_but_stay_out_of_app_summary() {
+    let raw = r#"{
+        "version":1,"pinned":[{"id":"acme/one","pin_until":"2030-01-01T00:00:00Z"}],
+        "items":[
+            {"id":"acme/one","qq_group_url":" https://QM.QQ.COM/q/Ab_1-/ ",
+             "discord_invite_url":"https://discord.gg/CaSe"},
+            {"id":"acme/two","qq_group_url":42,"discord_invite_url":"HTTPS://DISCORD.COM/invite/D-2/"},
+            {"id":"acme/three","qq_group_url":"https://qm.qq.com/q/A23","discord_invite_url":["bad"]},
+            {"id":"acme/legacy"}
+        ]
+    }"#;
+    let clean = sanitize_manifest(parse_manifest(raw).unwrap());
+    let snapshot = serde_json::to_string(&clean).unwrap();
+    let (spot, recent) = partition_spotlight_and_recent(&parse_manifest(&snapshot).unwrap(), NOW);
+    assert_eq!(
+        spot[0].qq_group_url.as_deref(),
+        Some("https://qm.qq.com/q/Ab_1-")
+    );
+    assert_eq!(
+        spot[0].discord_invite_url.as_deref(),
+        Some("https://discord.gg/CaSe")
+    );
+    assert_eq!(
+        recent[0].discord_invite_url.as_deref(),
+        Some("https://discord.com/invite/D-2")
+    );
+    assert_eq!(recent[0].qq_group_url, None);
+    assert_eq!(
+        recent[1].qq_group_url.as_deref(),
+        Some("https://qm.qq.com/q/A23")
+    );
+    assert_eq!(recent[1].discord_invite_url, None);
+    let entry = serde_json::to_value(&spot[0]).unwrap();
+    let legacy = serde_json::to_value(&recent[2]).unwrap();
+    for key in ["qq_group_url", "discord_invite_url"] {
+        assert!(entry[key].is_string());
+        assert!(entry["summary"].get(key).is_none());
+        assert!(legacy.get(key).is_none());
+    }
+}
+
+#[test]
+fn invalid_invite_is_dropped_without_rejecting_the_item_or_its_other_link() {
+    for bad in [
+        "",
+        "  ",
+        "javascript:alert(1)",
+        "file:///tmp/no",
+        "http://discord.gg/code",
+        "https://discord.gg",
+        "https://discord.gg/",
+        "https://discord.gg@evil.test/code",
+        "https://user@discord.gg/code",
+        "https://discord.gg.evil.test/code",
+        "https://discord.gg:443/code",
+        "https://discord.gg/code?next=https://evil.test",
+        "https://discord.gg/code#frag",
+        "https://discord.com/channels/code",
+        "https://discord.com/invite/../code",
+        "https://discord.gg/%2F",
+        "https://discord.gg/co de",
+        "https://discord.gg/code\n",
+        "https://discord.gg/code//",
+        "https://discord.gg/中文",
+        "https://qm.qq.com/q/",
+        "https://qm.qq.com/q/a/b",
+        "https://qm.qq.com/other/code",
+        "https://qm.qq.com.evil.test/q/code",
+        "https://qm.qq.com/q/a?key=b",
+        r"https://qm.qq.com\@evil.test/q/code",
+        &format!("https://discord.gg/{}", "x".repeat(512)),
+    ] {
+        let item: RawLaunchpadItem = serde_json::from_value(serde_json::json!({
+            "id":"acme/app","qq_group_url":bad,"discord_invite_url":bad
+        }))
+        .unwrap();
+        assert!(
+            item.qq_group_url.is_none() && item.discord_invite_url.is_none(),
+            "{bad:?}"
+        );
+    }
+    let item: RawLaunchpadItem = serde_json::from_value(serde_json::json!({
+        "id":"acme/app","qq_group_url":"https://discord.gg/abc","discord_invite_url":"https://qm.qq.com/q/abc"
+    })).unwrap();
+    assert!(item.qq_group_url.is_none() && item.discord_invite_url.is_none());
+}

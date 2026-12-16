@@ -1096,6 +1096,8 @@ pub(crate) mod tests {
             summary: s,
             maker_note: "自荐一句话".to_string(),
             maker_note_en: Some("One-liner".to_string()),
+            qq_group_url: None,
+            discord_invite_url: None,
             maker: LaunchpadMaker {
                 login: "alice".to_string(),
                 name: Some("Alice".to_string()),

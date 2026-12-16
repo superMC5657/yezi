@@ -120,6 +120,8 @@ pub fn build_preview_launchpad_entry(
             let en = sanitize_maker_note(&form.maker_note_en);
             (!en.is_empty()).then_some(en)
         },
+        qq_group_url: None,
+        discord_invite_url: None,
         maker: LaunchpadMaker {
             login: owner.clone(),
             name: None,

@@ -170,6 +170,8 @@ fn item_to_entry(item: &RawLaunchpadItem, id: &str) -> LaunchpadEntry {
         summary,
         maker_note,
         maker_note_en: non_empty(&item.maker_note_en),
+        qq_group_url: item.qq_group_url.clone(),
+        discord_invite_url: item.discord_invite_url.clone(),
         maker: LaunchpadMaker {
             login: item.maker.login.trim().to_string(),
             name: non_empty(&item.maker.name),
