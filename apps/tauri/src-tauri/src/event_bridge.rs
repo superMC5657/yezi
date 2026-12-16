@@ -17,7 +17,7 @@ use yezi_core::models::UpdateItem;
 use yezi_core::runtime::CoreRuntime;
 
 /// 与 Tauri Web 前端 `src/services/iconStore.ts` 对齐的 `yezi://icon-ready` 事件载荷
-/// （`icon` 为远端 URL，前端经 `admitRemoteHit` 按 level 优先级决定是否采纳）。
+/// （`icon` 为远端 URL，前端经 `admitIconHit` 按 level 优先级决定是否采纳）。
 #[derive(Debug, Clone, Serialize)]
 struct TauriIconReadyPayload {
     id: String,

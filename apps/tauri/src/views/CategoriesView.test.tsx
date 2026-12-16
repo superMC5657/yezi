@@ -140,7 +140,7 @@ describe('CategoriesView: converged to global filter (no local platform state)',
     const onResetPlatformFilter = vi.fn();
     const { container } = renderCategories([DEV_WIN], { onResetPlatformFilter });
     openCategory(container, '图形设计');
-    // 多选连接文案：指明设备组合名称，绝不显示搜索为空提示。
+    // 展示平台筛选空状态文案，不显示搜索为空提示。
     await screen.findByText(/暂无应用/);
     const reset = container.querySelector('.filter-empty-reset');
     expect(reset).toBeTruthy();

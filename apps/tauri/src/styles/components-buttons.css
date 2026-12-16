@@ -126,7 +126,7 @@
   transform: scale(0.97);
 }
 
-/* 次级与幽灵按钮：Ghost 透明底 / secondary 文字 / hover 微透 / 6px 圆角 */
+/* 次级按钮：微边框 / secondary 文字 / hover 微透 / 6px 圆角 */
 .btn-secondary {
   background: var(--btn-secondary-bg);
   color: var(--btn-secondary-text);
@@ -294,7 +294,7 @@
   gap: 6px;
 }
 
-/* 应用主操作（获取 / 已安装 / 查看）：40px 固定框距（22px 边距与边框 + 13px 图标 + 5px 间距）+ 2 个 12px 汉字基准，保证同列等宽 */
+/* 应用主操作（获取 / 已安装 / 查看）：40px 固定框距（含 18px 边距边框 + 13px 图标 + 4px 间距与余量）+ 2 个 12px 汉字基准，保证同列等宽 */
 .btn-fluent.btn-install {
   min-width: calc(40px + 24px * var(--font-scale));
 }

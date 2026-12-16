@@ -151,7 +151,7 @@ describe('冷启黄标补标（首刷 null→就绪 + id 归一）', () => {
     const first = selectMergedCatalogApps(remote, [], true);
     expect(first).toBe(remote);
     expect(first.some((m) => (m as { source?: unknown }).source === 'local')).toBe(false);
-    // 就绪：openchamber 远端已存在同仓收录 + cc-switch 远端缺席补位
+    // 就绪：openchamber 与 cc-switch 均已在远端目录中，原地叠加本地收录标记
     const collected = [
       { ...app('openchamber/openchamber', { owner: 'openchamber', repo: 'openchamber' }), source: 'local', status: 'collected' } as AppSummary,
       { ...app('openchamber/cc-switch', { owner: 'openchamber', repo: 'cc-switch' }), source: 'local', status: 'collected' } as AppSummary,

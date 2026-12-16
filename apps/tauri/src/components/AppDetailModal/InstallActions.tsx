@@ -95,7 +95,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   // 已纳管绿已安装；未纳管走获取安装。
   // 三态：isManaged===null（未知）+ 已安装 = 未知，中性占位。
   const isUnknown = isInstalled && isManaged === null;
-  // 资产 os 取值见 installer/selector.rs：windows / macos / linux / android / all。
+  // 资产 os 取值见 crates/yezi-assets/src/vocab.rs（DetectedOs）：windows / macos / linux / android / other / all。
   const osLabel = (os: string) =>
     os === 'all' ? t('detail.install.platform_all') : PLATFORM_META[os.toLowerCase() as PlatformId]?.label || os;
   // 标签描述的是这个包本身面向的平台；宿主无匹配包时回退到的是别的平台的包。

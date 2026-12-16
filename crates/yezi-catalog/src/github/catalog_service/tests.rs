@@ -51,34 +51,27 @@ fn test_service(items: Vec<CatalogItem>) -> CatalogService {
 
 #[test]
 fn test_canonical_app_id() {
-    // canonical id 原样保留（统一小写）
     assert_eq!(
         crate::forge::canonical_app_id("rustdesk/rustdesk").as_deref(),
         Some("rustdesk/rustdesk")
     );
-    // 大小写不敏感
     assert_eq!(
         crate::forge::canonical_app_id("RustDesk/RustDesk").as_deref(),
         Some("rustdesk/rustdesk")
     );
-    // 完整仓库 URL → canonical
     assert_eq!(
         crate::forge::canonical_app_id("https://github.com/rustdesk/rustdesk").as_deref(),
         Some("rustdesk/rustdesk")
     );
-    // gh: 前缀短语法
     assert_eq!(
         crate::forge::canonical_app_id("gh:rustdesk/rustdesk").as_deref(),
         Some("rustdesk/rustdesk")
     );
-    // 非 GitHub forge 前缀保持带前缀坐标
     assert_eq!(
         crate::forge::canonical_app_id("codeberg:FreeTubeApp/FreeTube").as_deref(),
         Some("codeberg:freetubeapp/freetube")
     );
-    // 未知标识显式拒绝
     assert!(crate::forge::canonical_app_id("Unknown-App").is_none());
-    // 空输入
     assert!(crate::forge::canonical_app_id("").is_none());
     assert!(crate::forge::canonical_app_id("   ").is_none());
 }

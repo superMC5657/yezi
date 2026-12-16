@@ -62,7 +62,6 @@ export const PendingRichCard: React.FC<PendingRichCardProps> = ({
 
   return (
     <div className="app-card pending-editor-card">
-      {/* 富卡头：标题 + 分组徽标（无坐标显隐开关，富卡即全量） */}
       <div className="pending-editor-header">
         <div className="pending-editor-title-wrap">
           {entry.archived ? (
@@ -121,7 +120,7 @@ export const PendingRichCard: React.FC<PendingRichCardProps> = ({
         </div>
       )}
 
-      {/* 富卡底部：collected=提交 Issue 主/退回次，submitted=Issue 链接+删除，archived=只读+复制为新草稿 */}
+      {/* 富卡底部：collected=退回次/提交 Issue 主+手动标记，submitted=撤回+删除+Issue 链接，archived=只读+复制为新草稿 */}
       <div className="pending-editor-footer">
         <div className="pending-editor-footer-actions">
           {!entry.archived && isSubmittedEntry(entry) && (
@@ -193,7 +192,7 @@ export const PendingRichCard: React.FC<PendingRichCardProps> = ({
           )}
         </div>
 
-        {/* 已提交展 Issue 链接与删除；已收录展手动标记行；已归档只读 */}
+        {/* 底部附区：本地收录=手动标记行，已提交=Issue 链接，已归档=只读提示+复制为新草稿 */}
         {!entry.archived && isPendingCollectedStatus(entry.status) && (
           <div className="pending-editor-footer-manual">
             <div className="pending-manual-label">{t('pending.submit_title')}</div>

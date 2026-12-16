@@ -122,7 +122,7 @@ export function selectMergedCatalogApps(
       archived = (row as { archived?: unknown }).archived;
       if (!isLocalLibraryStatus(status) || archived) continue;
       if (!row.id) continue;
-      // 扁平行已是摘要形态（App.tsx 侧经 customCatalogItemToSummary 转换后仍带 status），直接复用。
+      // 扁平行已是摘要形态（useCustomApps 侧经 entryToCollectedSummary 转换后仍带 status），直接复用。
       base = row as AppSummary;
     }
     if (!base) continue;

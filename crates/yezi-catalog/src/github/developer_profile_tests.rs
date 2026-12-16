@@ -130,7 +130,7 @@ async fn test_profile_fetch_honors_304_from_cache() {
 
 #[tokio::test]
 async fn test_profile_marks_repos_truncated_against_public_repos() {
-    // 截断标注：public_repos > 实际行数即 repos_truncated=true（单页 30 条
+    // 截断标注：public_repos > 实际行数即 repos_truncated=true（单页 100 条
     // 无翻页，前端据此明示截断）；计数一致（或 user 端点缺席归一为行数）不误标。
     let repos_body = repos_json();
     let user = |public_repos: u64| {

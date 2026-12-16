@@ -276,7 +276,7 @@ impl AppIcon {
         self
     }
 
-    /// 目录 `icon_bg` 徽章底色（CSS 渐变或十六进制色）；无法解析时保留主题默认底色。
+    /// 保留目录 `icon_bg` 解析入口以兼容调用方；渲染时按 D4 去彩规范忽略该值，首字母徽章统一使用中性底色（除非显式设置 [`Self::bg`]）。
     pub fn icon_bg(mut self, icon_bg: &str) -> Self {
         self.icon_bg = parse_icon_bg(icon_bg);
         self
@@ -577,7 +577,7 @@ impl AppIconFrame {
         self
     }
 
-    /// 透传目录 `icon_bg` 至首字母徽章底色。
+    /// 透传目录 `icon_bg` 字段以保持调用接口兼容（渲染时遵循 D4 去彩规范使用中性底色）。
     pub fn icon_bg(mut self, icon_bg: impl Into<SharedString>) -> Self {
         let bg: SharedString = icon_bg.into();
         self.icon_bg = (!bg.trim().is_empty()).then_some(bg);

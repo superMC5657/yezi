@@ -26,7 +26,7 @@ import { lazyNamed } from '../lib/lazyNamed';
 const CollectionShareModal = lazyNamed(() => import('../components/CollectionShareModal'), 'CollectionShareModal');
 
 interface FavoritesViewProps extends ViewAppActions {
-  /** 未按平台过滤的收藏/关注池（目录 ∪ 未收录行），供侧栏平台分布与提醒图标查表；缺省回退 pps。 */
+  /** 未按平台过滤的收藏/关注池（目录 ∪ 未收录行），供侧栏平台分布与提醒图标查表；缺省回退 `apps`。 */
   allApps?: readonly AppSummary[];
   onConfirmPlatformOtherIds?: (ids: readonly string[]) => void;
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;

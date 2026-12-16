@@ -497,7 +497,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     // 回声窗：窗内（期望空）首个搜索回声立期望。
     expect(searchIdRef.current).toBe('sid-77');
-    // 图标写透四列表（真实 admitIconHit → patchAppIconList）。
+    // 图标写透五列表（真实 admitIconHit → patchAppIconList）。
     const arg = deps.setApps.mock.calls.at(-1)![0] as (prev: AppSummary[]) => AppSummary[];
     expect(arg(rows)[0].icon).toBe('https://cdn.example.com/i.png');
   });

@@ -442,7 +442,7 @@ fn looks_like_executable_entry(path: &Path, host_os: DetectedOs) -> bool {
             return meta.is_file() && (meta.permissions().mode() & 0o111 != 0);
         }
     }
-    // 非 Unix 测试环境（Windows 跑 Linux/macOS 模拟测试时）检查无扩展名文件或常见脚本扩展名
+    // 非 Unix 平台兜底仅检查无扩展名的常规文件
     path.is_file() && !lower.contains('.')
 }
 

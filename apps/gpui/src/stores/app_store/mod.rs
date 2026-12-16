@@ -1,6 +1,6 @@
 //! 全局响应式根状态协调器（`AppStore`）：
 //! 统一装载启动快照、消费 10 类 `CoreEvent` 与 `Lagged` 快照重建、
-//! 分发 8 类强类型 `AppEvent`，并暴露跨视图同源派生选择器。
+//! 分发 10 类强类型 `AppEvent`，并暴露跨视图同源派生选择器。
 
 mod catalog;
 mod events;

@@ -121,7 +121,6 @@ mod tests {
     #[test]
     fn test_format_epoch_secs_ymd() {
         assert_eq!(format_epoch_secs_ymd(0), "1970-01-01");
-        // 86400 * 20748 => 2026-10-22
         assert_eq!(format_epoch_secs_ymd(20748 * 86400), "2026-10-22");
     }
 
@@ -164,7 +163,6 @@ mod tests {
         assert!(is_within_day_range(&d_90, 30, 90));
         assert!(!is_within_day_range(&d_91, 30, 90));
 
-        // 无效日期
         assert!(!is_within_day_range("invalid", 0, 7));
     }
 }

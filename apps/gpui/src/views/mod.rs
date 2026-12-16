@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// 视图路由槽位：将 `Home` 细分为精选主页与搜索结果态，其余一一对应 9 个一级视图。
+/// 视图路由槽位：将 `Home` 细分为精选主页与搜索结果态，其余一一对应剩余 8 个一级视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewRoute {
     Featured,

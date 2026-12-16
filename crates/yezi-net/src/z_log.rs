@@ -661,7 +661,6 @@ pub fn log_startup_banner(banner: &StartupBanner<'_>) {
 /// 脱敏：遮蔽常见 token / Authorization 头 / 邮箱 / code / api_key，避免密钥落盘。
 /// 无正则（no-regex），全分支字符边界安全，永不 panic。
 pub fn redact(msg: &str) -> String {
-    // 通用规则：`Bearer xxx` / `token xxx` 后续 token 打码
     let mut out = redact_after_marker(msg, "Bearer ");
     out = redact_after_marker(&out, "bearer ");
     out = redact_after_marker(&out, "Token ");
@@ -677,7 +676,6 @@ fn redact_after_marker(s: &str, marker: &str) -> String {
     while let Some(pos) = rest.find(marker) {
         let (head, tail) = rest.split_at(pos + marker.len());
         result.push_str(head);
-        // tail 开头连续非空白即 token，替换为 ***
         let token_end = tail
             .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ';' || c == ',')
             .unwrap_or(tail.len());

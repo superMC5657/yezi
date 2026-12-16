@@ -105,7 +105,7 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
     // app_details:
     // 1. org/secret (explicitly is_private = true)
     // 2. org/etag-only-secret (legacy row with is_private = false, only known private from ETag payload)
-    // 3. org/card-only-secret (legacy row with is_private = false, known private from repo_card_cache)
+    // 3. org/detail-only (is_private = true, without repo_card_cache) & org/secret-public (public)
     // 4. pub/open (public)
     db.save_app_detail("org/secret", &sample_detail("org/secret", true))
         .unwrap();

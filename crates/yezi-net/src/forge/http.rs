@@ -51,7 +51,7 @@ enum PoolKind {
     Icon,
 }
 
-/// 单一 Client 构造点（本文件内唯一构造器），经 `new_api_client` / `new_icon_client` 分流。
+/// API 与图标/CDN 池共用 Client 构造点，经 `new_api_client` / `new_icon_client` 分流。
 fn build_client(
     timeout_secs: u64,
     kind: PoolKind,

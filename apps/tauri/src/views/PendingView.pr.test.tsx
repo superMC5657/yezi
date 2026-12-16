@@ -21,7 +21,7 @@ afterEach(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
-/** 剪贴板桩（同 PendingView.test.tsx：直接覆写 navigator.clipboard.writeText）。 */
+/** 剪贴板桩：直接覆写 navigator.clipboard.writeText。 */
 function stubClipboard(): ReturnType<typeof vi.fn> {
   const writeSpy = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(window.navigator, 'clipboard', {
@@ -53,7 +53,7 @@ function draftEntry(partial: Partial<CustomDraftEntry> & { id: string }): Custom
 
 const BATCH_URL = 'https://github.com/superMC5657/yezi-catalog/issues/new?title=batch';
 
-// 许可名单唯一源头为后端；组件测试经 onGetLicenseAllowlist 注入快照桩。
+// 许可名单唯一源头为后端；组件测试经 renderPending({ gate }) 注入快照桩。
 const TEST_GATE: LicenseAllowlistResult = {
   enabled: true,
   allowed: ['MIT', 'ISC', 'Apache-2.0', 'GPL-3.0', 'MPL-2.0', 'Unlicense'],
@@ -348,7 +348,7 @@ describe('ADR-0018 backend-sourced license allowlist (fail-safe without a baked-
       onNotify: onNotify,
       api: { getCustomAppPrUrl: onGetPrUrl, markCustomSubmitted: onMarkSubmitted },
     });
-    // 故意不传 onGetLicenseAllowlist：非 Tauri 单测环境默认拉取失败，
+    // 故意不传 gate：非 Tauri 单测环境默认拉取失败，
     // 提交必须提示重试且不开页不标记，绝不回退写死名单。
     fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
     fireEvent.click(screen.getByText('o/a'));
@@ -372,7 +372,7 @@ describe('ADR-0018 backend-sourced license allowlist (fail-safe without a baked-
       entries: [draftEntry({ id: 'o/a' })],
       onNotify: onNotify,
     });
-    // 故意不传 onGetLicenseAllowlist：暂存档不查名单，身份对齐即放行。
+    // 故意不传 gate：暂存档不查名单，身份对齐即放行。
     // 空态提示为唯一新建入口（页头不含新建按钮）。
     fireEvent.click(screen.getByText('新建草稿'));
     const coordInputs = screen.getAllByPlaceholderText('rustdesk');

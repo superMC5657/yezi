@@ -86,7 +86,6 @@ function isHighConfidence(r: AppMatchResult): boolean {
   return r.confidence_tier === 'high' || r.confidence >= HIGH_CONFIDENCE_THRESHOLD;
 }
 
-/** 置信度徽章按档位只换底色与文字色；描边统一透明占位，由 `background` 成形。 */
 const TIER_ICON: Record<AppMatchResult['confidence_tier'], typeof ShieldCheck> = {
   high: ShieldCheck,
   medium: ShieldHalf,
@@ -373,7 +372,6 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                     onChange={() => {}} // 由行点击事件统一处理
                   />
 
-                  {/* 图标 */}
                   <AppIconFrame
                     icon={item.icon}
                     name={item.name}

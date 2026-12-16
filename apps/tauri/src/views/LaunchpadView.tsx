@@ -151,7 +151,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
   };
 
   const handleUpvote = (entry: LaunchpadEntry) => {
-    // 未登录或无讨论绑定：打开讨论弹窗（含登录引导），不发写请求。
+    // 未登录或无讨论绑定时不发写请求：转交讨论入口（弹窗登录引导或外链回落）。
     if (!loggedIn || !hasDiscussion(entry)) {
       handleOpenDiscussion(entry);
       return;

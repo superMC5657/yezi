@@ -13,7 +13,7 @@ use crate::stores::selectors::annotate_is_cataloged;
 
 use super::trend_session::DisplayTrendItem;
 
-/// 根据榜单返回涨星文案（当且仅当 `stars_gained` 为 `Some(n)` 且 `n > 0` 时调用）。
+/// 根据榜单返回涨星文案（当且仅当 `stars_gained` 为 `Some(n)` 且 `n > 0` 时返回 `Some`）。
 pub fn format_stars_gained(
     locale: Locale,
     board: TrendBoardId,
@@ -85,7 +85,7 @@ pub fn resolve_trend_summary(
 }
 
 /// 构造单条趋势行：摘要经 [`resolve_trend_summary`] 解析；
-/// 统一复用 [`AppCard`] 紧凑行（详情、作者主页、收藏、关注与收录按钮），名次与涨星以行内标签呈现。
+/// 统一复用 [`AppCard`] 紧凑行（详情、作者主页、收藏、关注与收录按钮），涨星以行内标签呈现。
 pub fn build_trend_card(
     entry: &DisplayTrendItem,
     board: TrendBoardId,

@@ -1,5 +1,5 @@
 //! 设置第 3 节：存储与安装（`StorageSection`）：
-//! 下载目录、便携版目录（GPUI 原生目录选择器 + 打开文件夹），以及自定义扫描目录管理（最多 20 条，含不存在警示）。
+//! 下载目录、便携版目录（GPUI 原生目录选择器），以及自定义扫描目录管理（最多 20 条，含不存在警示）。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;

@@ -27,7 +27,7 @@ const CONFIRMED_OTHER_MAX_ENTRIES = 600;
 
 const RICH_CATEGORY_PLACEHOLDERS = new Set(['', 'external', 'dev', 'system']);
 const RICH_VERSION_PLACEHOLDERS = new Set(['latest', '...']);
-/** 简介占位文案名单（与后端 `detail_fetch.rs` 对齐）。 */
+/** 简介占位文案名单（与后端 `crates/yezi-model/src/catalog_models.rs` 对齐）。 */
 const RICH_DESCRIPTION_PLACEHOLDERS: readonly string[] = [
   'GitHub 社区开源项目',
   '开源软件项目',
@@ -194,7 +194,6 @@ export function markConfirmedOthersFreshNow(keys?: readonly string[] | null): vo
   if (keys) markRepoConfirmedOthers(keys);
 }
 
-/** 移除单键已确认标记。 */
 function unmarkRepoConfirmedOther(key: string): void {
   const k = normalizeId(key);
   if (k) confirmedOtherPool.delete(k);

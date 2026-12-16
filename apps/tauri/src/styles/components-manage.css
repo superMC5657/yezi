@@ -1,5 +1,4 @@
 /* components-manage.css · 管理工作台（我的应用 / 收藏页关注提醒） */
-/* 仅作用于 .manage-view 内部 */
 
 .manage-view {
   display: flex;
@@ -337,7 +336,7 @@
   box-sizing: border-box;
 }
 
-/* 5. 行内身份列 / 版本对比轨 / 元信息胶囊 / Outline 按钮 */
+/* 5. 行内身份列 / 版本对比轨 / 元信息胶囊 / 行内动作簇 */
 .manage-identity {
   display: flex;
   align-items: center;

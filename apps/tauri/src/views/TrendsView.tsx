@@ -230,7 +230,6 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
         ) : (
           displayItems.map((item, index) => {
             if (item.type === 'catalog') {
-              // 加载中恒可见（统一接口）。
               const catalogLoading = isPlatformLoading(item.app, platformResolvedOtherIds ?? new Set<string>());
               return (
                 <AppCard
@@ -259,7 +258,6 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
             if (enriched) {
               const hasPlatforms = !!enriched.platforms && enriched.platforms.length > 0;
               const repoKey = item.repo.id.toLowerCase();
-              // 未收录行 loading 口径与过滤判定同源（统一接口）。
               const enrichedLoading =
                 !hasPlatforms && isEnrichedRowLoading(repoKey, enriched, combinedConfirmed);
               return (
@@ -274,7 +272,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
                   eager={index < 6}
                   trendGain={item.gain}
                   trendGainText={gainTextFor(item.gain)}
-                  // 未收录 enrich 行安装态走真实已安装检查（归一 ID），禁止回退硬编码 false。
+                  // 未收录 enrich 行安装态按归一 ID 查询真实安装状态。
                   isInstalled={selectIsInstalled(enriched.id, installedIds)}
                   isManaged={selectManagedState(enriched.id, managedIds)}
                   isInstalling={false}

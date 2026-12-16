@@ -68,7 +68,7 @@ export const PendingPreviewLane: React.FC<PendingPreviewLaneProps> = ({
 
       {expanded && (
         <div id="pending-preview-body" className="pending-preview-body">
-          {/* 卡片主体：图标 + 标题 + owner/repo + 分类 + 平台 */}
+          {/* 卡片主体：图标 + 标题 + owner/repo + 分类 + 默认版本 */}
           <div className="pending-preview-main">
             <AppIconFrame
               icon={form.icon.trim()}
@@ -117,13 +117,11 @@ export const PendingPreviewLane: React.FC<PendingPreviewLaneProps> = ({
 
           {/* 底部信息标签栏 */}
           <div className="pending-preview-tags">
-            {/* 分类标签 */}
             <span className={`pending-preview-tag ${!form.category.trim() ? 'pending-preview-empty' : ''}`} title={t('pending.preview.category_title')}>
               <Tag size={10} strokeWidth={1.5} aria-hidden="true" />
               <span>{form.category_name.trim() || form.category.trim() || t('pending.preview.empty_category')}</span>
             </span>
 
-            {/* 开源协议标签 */}
             <span className={`pending-preview-tag ${!form.license.trim() ? 'pending-preview-empty' : ''}`} title={t('pending.preview.license_title')}>
               <ShieldCheck size={11} strokeWidth={1.5} aria-hidden="true" />
               <span>{form.license.trim() || t('pending.preview.empty_license')}</span>
@@ -146,7 +144,6 @@ export const PendingPreviewLane: React.FC<PendingPreviewLaneProps> = ({
               <span className="pending-preview-tag pending-preview-empty">{t('pending.preview.empty_platforms')}</span>
             )}
 
-            {/* 官网/主页标签 */}
             {form.homepage.trim() ? (
               <span className="pending-preview-tag" title={t('pending.preview.homepage_title', { homepage: form.homepage })}>
                 <Globe size={11} strokeWidth={1.5} aria-hidden="true" />

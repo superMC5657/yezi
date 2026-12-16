@@ -103,7 +103,6 @@ impl Render for UpdatesRulesSection {
                     ),
                 )))
             })
-            // Auto update check frequency
             .child(
                 settings_row(false, theme)
                     .child(settings_row_label(
@@ -127,9 +126,7 @@ impl Render for UpdatesRulesSection {
                         .variant(SegmentedVariant::Inset),
                     ),
             )
-            // Embedded client self-update row
             .child(self.client_update.clone())
-            // Watch notify frequency
             .child(
                 settings_row(false, theme)
                     .child(settings_row_label(
@@ -154,7 +151,6 @@ impl Render for UpdatesRulesSection {
                         .variant(SegmentedVariant::Inset),
                     ),
             )
-            // Version & hidden rules modal entry
             .child(
                 settings_row(true, theme)
                     .child(settings_row_label(t(locale, "settings.rules_title"), theme))

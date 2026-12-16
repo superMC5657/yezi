@@ -33,7 +33,7 @@ interface AppIconProps {
 /** 可直接展示的图片扩展名（裸路径用；`http(s)`/`data:` 另由前缀判定，不在此列）。 */
 const IMAGE_EXTENSIONS = ['.png', '.svg', '.jpg', '.webp', '.ico'];
 
-// 唯一的远端图标判定谓词：调用方（`services/iconStore.queueIconFetches` 内部与组件本体）必须复用此函数，禁止各自内联重复形状。
+/** 判定图标字符串是否为可展示的远端 URL、data URI 或带图片扩展名的路径。 */
 export function isRemoteIcon(icon: string | undefined | null): boolean {
   if (!icon) return false;
   const value = icon.trim().toLowerCase();

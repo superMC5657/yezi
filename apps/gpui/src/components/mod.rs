@@ -63,7 +63,7 @@ mod tests {
     use gpui_component::button::Button;
     use gpui_component::Root;
 
-    /// 提取单文件中非注释、非 `#[cfg(test)]` 块的非测试源码行 `(line_no, code_without_comments, string_literals)`。
+    /// 提取单文件中非注释、非 `#[cfg(test)]` 块的非测试源码行 `(line_no, code_without_comments, string_literals, raw_trimmed)`。
     fn extract_non_test_lines(src: &str) -> Vec<(usize, String, Vec<String>, String)> {
         let mut out = Vec::new();
         let mut in_block_comment = false;

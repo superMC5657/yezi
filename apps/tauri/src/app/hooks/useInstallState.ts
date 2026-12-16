@@ -361,7 +361,6 @@ export function useInstallState({
     [handleInstallApp],
   );
 
-  // 启动应用
   const handleLaunchApp = async (id: string) => {
     try {
       await tauriApi.launchApp(id);

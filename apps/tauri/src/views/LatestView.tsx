@@ -37,7 +37,7 @@ interface LatestViewProps extends ViewAppActions {
   onNavigateCategories?: () => void;
   /** 未按平台裁剪的全量合并目录，用于计算时间窗内的全平台分布；缺省回退 `apps`。 */
   allApps?: readonly AppSummary[];
-  /** 向侧栏上报当前时间窗的平台分布；卸载时上报 `null`。 */
+  /** 向侧栏上报当前时间窗的平台分布。 */
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
 }
 

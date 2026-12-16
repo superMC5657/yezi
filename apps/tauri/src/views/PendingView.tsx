@@ -58,7 +58,7 @@ interface PendingViewProps extends AppContextProps {
   selectedPlatforms?: ReadonlySet<string>;
   /** 「显示全部平台」重置（缺席时走广播兜底）。 */
   onResetPlatformFilter?: () => void;
-  /** 向侧栏上报当前作用域（未归档 / 已归档）条目的平台分布。 */
+  /** 向侧栏上报当前分组 Tab 条目的平台分布。 */
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number>) => void;
 }
 
@@ -468,7 +468,6 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="pending-view">
-      {/* 页头 */}
       <div className="pending-header">
         <div className="pending-header-info">
           <h3 className="pending-header-title">
@@ -478,7 +477,6 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
         </div>
       </div>
 
-      {/* 分组 Tab */}
       <div className="segmented-group" role="tablist" aria-label={t('pending.title')} style={{ marginBottom: '12px' }}>
         {PENDING_GROUP_ORDER.map((id) => {
           const Icon = GROUP_ICON[id];

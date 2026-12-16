@@ -15,7 +15,7 @@ export function buildDeepLinkUrl(id: string, kind: ShareBadgeKind): string {
   return `yezi://${route}/${cleanId}`;
 }
 
-/** Shields.io 路径段转义：`-` → `--`、`_` → `__`、空白 → `_`，并做 URI 编码（保留 `/`）。 */
+/** Shields.io 路径段转义：`-` → `--`、`_` → `__`、空白 → `_`，做 URI 编码并将 `/` 转为 `%2F`。 */
 export function escapeShieldsSegment(raw: string): string {
   return raw
     .trim()

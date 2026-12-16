@@ -1,5 +1,5 @@
 /**
- * Canonical App Id 前端归一入口（与后端 `forge/coord.rs` 解析分支对齐）。
+ * Canonical App Id 前端归一入口（与后端 `crates/yezi-model/src/coord.rs` 解析分支对齐）。
  * 可解析坐标转为 canonical id，不可解析回退 `trim().toLowerCase()`。
  */
 

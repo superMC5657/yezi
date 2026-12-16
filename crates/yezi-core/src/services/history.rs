@@ -84,8 +84,6 @@ pub async fn get_recently_viewed_apps(
     )
 }
 
-// 关注订阅
-
 pub fn watch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let flag = state.catalog.is_cataloged(&id);

@@ -5,7 +5,7 @@ interface BaselineApp {
   platforms?: string[];
 }
 
-// 原样复制 CategoriesView.matchPlatform（单选）用于基线特征化断言。
+// 单选平台匹配的基线特征化断言函数。
 function baselineMatchPlatform(app: BaselineApp, platform: string): boolean {
   if (platform === 'all') return true;
   if (!app.platforms || app.platforms.length === 0) {
@@ -37,9 +37,7 @@ describe('baseline: single-select matchPlatform (selectors.matchPlatform)', () =
   });
 });
 
-/**
- * 第二部分（多选新规范测试）：全面测试 src/lib/platformFilter.ts。
- */
+/** 多选集合语义与 formatPlatformLabels 单元测试。 */
 import {
   PLATFORM_IDS,
   formatPlatformLabels,

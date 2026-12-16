@@ -37,7 +37,7 @@ mod backfill_tests {
     #[test]
     fn backfill_uncataloged_card_keeps_twin_loop_semantics() {
         // 空图标无 staged 且保持原样 / L2品牌库 staged 构建 /
-        // 非品牌库远端只标 L3 live / DB 命中直接覆盖且无 staged（M2回填走via=m2不占level）。
+        // 非品牌库远端构建 L3 staged / DB 命中直接覆盖且无 staged。
         let db = crate::db::Database::open_in_memory().unwrap();
         let mut empty = sample_summary("o/r", "o", "r", "");
         assert!(backfill_uncataloged_card(&db, &mut empty).is_none());

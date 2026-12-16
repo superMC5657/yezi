@@ -106,13 +106,8 @@ export function useAppSettings() {
     setSettings(merged);
     void i18n.changeLanguage(merged.language);
 
-    // 应用主题
     applyTheme(merged.theme);
-
-    // 应用字号
     applyFontSize(merged.font_size);
-
-    // 应用界面缩放
     applyUiZoom(merged.ui_scale);
 
     if (merged.active_mirror) {

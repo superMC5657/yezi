@@ -94,7 +94,7 @@ pub fn take_startup_warnings() -> Vec<String> {
 /// 外部 yezi.toml 候选（全绝对路径，消除 CWD 依赖——同一机器不同工作目录
 /// 读到同一份配置）：安装目录随包覆盖优先，其次用户配置目录（与数据目录同域）。
 /// 开发期覆写走嵌入文件（`include_str!` 随构建生效）或放置于 target 调试目录。
-/// 用户配置目录按编译期 `[app]` 通道与标识解析（`stable` 不带 `.preview` 后缀）。
+/// 用户配置目录按传入 `app` 的有效通道与标识解析（`stable` 不带 `.preview` 后缀）。
 fn external_config_candidates_for(app: &AppConfig) -> Vec<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = std::env::current_exe()

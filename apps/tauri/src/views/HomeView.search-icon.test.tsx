@@ -57,7 +57,7 @@ interface SearchRow {
   icon: string;
 }
 
-// 事件直通 `admitIconHit`：`context.search_id` 世代门控 + 列表 `patch` 写透（与 App.tsx 回调同语义，`via`透传）。
+// 事件直通 `admitIconHit`：`context.search_id` 世代门控 + 列表 `patch` 写透（与 `useAppSubscriptions` / `ensureIconReadySubscription` 回调同语义，`via` 透传）。
 function applyNewIconReady(
   prev: SearchRow[],
   payload: IconReadyPayload,

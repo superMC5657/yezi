@@ -64,7 +64,6 @@ describe('Sidebar: 设备平台 multi-select group', () => {
       expect(item.getAttribute('data-platform-id')).toBe(id);
       expect(item.getAttribute('aria-checked')).toBe('true');
     }
-    // 计数复用现有的导航徽标样式
     expect(screen.getByText('12')).toBeTruthy();
     expect(screen.getByText('3')).toBeTruthy();
   });

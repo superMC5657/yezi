@@ -142,10 +142,9 @@ export const AppCard: React.FC<AppCardProps> = memo(({
   const showOther = !hasPlatforms && !platformLoading;
   const otherLabel = t('nav.platforms_other');
   const supportedDevicesLabel = t('app.supported_devices');
-  // 已认证蓝标优先，本地收录橘黄次之，其余无标（verified 蓝不动）。
+  // 已认证徽标优先，本地收录徽标次之，其余无标。
   const badgeVariant = resolveVerifiedBadgeVariant(app);
-  // 自维护角标：source=custom 即本地草稿行；category external 原样保留，
-  // 判定仅看 source，不改 isAppCataloged 口径。
+  // 仅按 source=custom 判定自维护角标，不随 category external 触发。
   const isCustomRow = (app as { source?: unknown }).source === 'custom';
   const customBadgeLabel = t('app.custom_badge');
   // 移入收录入口仅对未收录行渲染（精选收录与已移入的行一律不渲染，避免误点）。

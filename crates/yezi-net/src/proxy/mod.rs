@@ -29,7 +29,6 @@ pub fn trend_host() -> String {
     host_of_url(url).unwrap_or_else(|| TREND_HOST.to_string())
 }
 
-/// 某一时刻生效的系统代理配置（纯数据，可比较）。
 /// 系统代理快照的来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProxySource {
@@ -121,7 +120,7 @@ impl ProxySnapshot {
     }
 }
 
-/// 默认 `no_proxy` 豁免条目（静态部分，不含动态镜像 host）。
+/// 默认 `no_proxy` 豁免条目（本地回环与当前默认加速镜像 host）。
 pub fn default_no_proxy_entries() -> Vec<String> {
     vec![
         "localhost".to_string(),

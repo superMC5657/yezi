@@ -487,7 +487,7 @@ async fn download_with_progress_inner(
         .dev_url("url", download_url);
     start_ev.info();
 
-    // 落盘目标：直接写入最终文件（失败时落盘函数清理半文件）。
+    // 解析下载目录与最终落盘路径（流式写入先经唯一 .tmp 文件，完成后再原子 rename）。
     let temp_dir = if let Some(custom) = custom_download_dir {
         custom.to_path_buf()
     } else {

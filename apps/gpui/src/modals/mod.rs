@@ -308,7 +308,7 @@ mod tests {
         });
         assert_eq!(confirmed_reqs.borrow().as_slice(), &[dl_req]);
 
-        // 2. UnverifiedChecksum gate: preserves (app_id, asset_name, custom_install_dir, is_update)
+        // 2. UnverifiedAsset gate: preserves (app_id, asset_name, custom_install_dir, is_update)
         let unverified_req = InstallConfirmRequest {
             app_id: "acme/portable-tool".to_string(),
             kind: InstallConfirmKind::UnverifiedAsset {

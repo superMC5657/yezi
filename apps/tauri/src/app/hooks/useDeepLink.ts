@@ -44,7 +44,6 @@ export function useDeepLink({
   // 深链安装守卫：`install_app` 深链仅暂存待确认状态——安装必须经由用户显式点击确认方可启动。
   const [stagedDeepLinkInstall, setStagedDeepLinkInstall] = useState<string | null>(null);
 
-  // 深链调度分发器（功能 E）
   const handleDispatchDeepLink = async (rawUrl: string) => {
     try {
       const action = await tauriApi.handleDeepLink(rawUrl);

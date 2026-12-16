@@ -312,7 +312,6 @@ export function sanitizeHtml(rawHtml: string, options?: SanitizeOptions): string
           }
         }
 
-        // 递归处理子节点
         cleanNode(el);
       }
     }

@@ -289,7 +289,7 @@ const iconPendingAliases = new Map<string, Set<string>>();
 /** 失败退避：`url → 可重试时间戳`（失败即 `delete` pending + 退避 30s，期内跳过）。 */
 const iconPreloadBackoffUntil = new Map<string, number>();
 let iconPreloadScheduled = false;
-const ICON_PRELOAD_BACKOFF_MS = 30_000; // stale-while-revalidate guard for batch preload: failures back off 30s while the UI keeps showing the stale URL.
+const ICON_PRELOAD_BACKOFF_MS = 30_000; // Batch preload failure backoff (30s); real-Tauri <AppIcon> switches to the initials badge instead of showing remote URLs.
 
 function resolveCurrentSearchId(args: AdmitIconHitArgs): string {
   try {
@@ -544,7 +544,7 @@ function queueIconFetches(items: (string | { id?: string; icon: string })[]): vo
       }
       continue;
     }
-    // 同 tick 合并：同 URL 合并 `Set<url>`，ids 并集合并。
+    // 同 tick 合并：按 URL 去重键并将关联 id 并入 `Set<string>`。
     let queued = iconPreloadQueue.get(icon);
     if (!queued) {
       queued = new Set<string>();
@@ -563,7 +563,7 @@ function queueIconFetches(items: (string | { id?: string; icon: string })[]): vo
 /** 列表组装图标预热单批上限。 */
 export const ASSEMBLED_ROW_ICON_QUEUE_CAP = 30;
 
-/** 判断 URL 是否已缓存或已在预热队列/在途请求中（退避期内不算已覆盖，以便允许重试）。 */
+/** 判断 URL 是否已缓存、在途/已入队或仍处于失败退避期（退避过期后自动清除以允许重试）。 */
 export function isIconPersistedOrQueued(url: unknown): boolean {
   if (typeof url !== 'string' || url === '') return false;
   const cached = iconDataCache.get(url);
@@ -1087,7 +1087,7 @@ function admitRemoteHit(
   try {
     queueIconFetches(targets.map((t) => ({ id: t, icon: persistUrl })));
   } catch {
-    // 预热失败不阻塞列表写透（AppIcon 侧按 URL 直显兜底）
+    // 预热入队失败不阻塞列表写透（由 AppIcon 挂载时按需读取或降级为首字母徽章）
   }
   patchTargets(targets, persistUrl, patch);
   for (const t of targets) rememberBufferedIcon(t, persistUrl);

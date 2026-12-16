@@ -870,7 +870,6 @@ mod tests {
         assert!(should_cache_asset(
             "https://raw.githubusercontent.com/o/r/main/a.avif"
         ));
-        // bmp 纳入白名单（见 crate::icons::image_sniff）。
         assert!(should_cache_asset("https://example.com/a.bmp"));
         assert!(should_cache_asset("https://example.com/a.apng"));
         assert!(!should_cache_asset("https://example.com/a.mp4"));
@@ -886,7 +885,6 @@ mod tests {
         assert!(is_valid_image(b"\x89PNG\r\n\x1a\nxxxxxxxx"));
         assert!(is_valid_image(b"\xff\xd8\xff\x00\x11"));
         assert!(is_valid_image(b"<svg></svg>"));
-        // bmp 纳入支持（见 crate::icons::image_sniff）。
         assert!(is_valid_image(b"BM12345678"));
         assert!(!is_valid_image(b"<!DOCTYPE html><html>404</html>"));
         assert!(!is_valid_image(b""));

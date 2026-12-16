@@ -145,7 +145,7 @@ fn test_tarball_score_bottom_and_no_cross_os_fallback() {
         }
     }
 
-    // 同 OS/Arch 下 tarball 垫底：portable_zip(+10) > portable_tarball(+5)
+    // 同 OS/Arch 下 portable_zip(+10) 高于 portable_tarball(+5)
     let zip = mk(target_os, target_arch, "portable_zip", "app.tar.zip");
     let tar = mk(target_os, target_arch, "portable_tarball", "app.tar.gz");
     let zip_score = selector::score_asset(&zip);

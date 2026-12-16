@@ -21,14 +21,12 @@ export default defineConfig({
       port: 1421,
     },
   },
-  // 3. 允许访问以 TAURI_ 开头的环境变量
+  // 3. 允许访问以 VITE_ 或 TAURI_ENV_ 开头的环境变量
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
     // Tauri 支持 es2021
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
-    // 调试构建时不压缩代码
     minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,
-    // 调试构建时生成 SourceMap
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
   },
 });
