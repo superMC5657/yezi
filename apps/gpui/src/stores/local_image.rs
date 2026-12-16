@@ -1,4 +1,6 @@
 //! GPUI 按路径合并后台解码并只唤醒订阅该路径的视图。移除资产也会取消旧加载的发布。
+mod icon_tone;
+
 use super::icon_store::{
     is_local_image_path, ASSET_CACHE_MAX_ENTRIES, ICON_PRELOAD_BACKOFF_SECS, ICON_STORE_MAX_ENTRIES,
 };
@@ -9,19 +11,37 @@ use std::future::Future;
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
+
+// 明暗随解码结果一起淘汰，路径复用时不会沿用旧图的判定。仅深色主题的应用图标需要采样。
+pub(crate) struct DecodedImage {
+    pub(crate) image: Arc<RenderImage>,
+    tone: OnceLock<icon_tone::Tone>,
+}
+
+impl DecodedImage {
+    pub(crate) fn is_dark_icon(&self) -> bool {
+        let tone = self.tone.get_or_init(|| icon_tone::measure(&self.image));
+        *tone == icon_tone::Tone::Dark
+    }
+}
 
 struct LocalImage;
 impl Asset for LocalImage {
     type Source = PathBuf;
-    type Output = (Instant, Option<Arc<RenderImage>>);
+    type Output = (Instant, Option<Arc<DecodedImage>>);
     fn load(path: PathBuf, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let decode = ImageAssetLoader::load(path.into(), cx);
         async move {
             crate::frame_trace::count("image.background_read");
-            let result = decode.await.ok();
+            let result = decode.await.ok().map(|image| {
+                Arc::new(DecodedImage {
+                    image,
+                    tone: OnceLock::new(),
+                })
+            });
             (Instant::now(), result)
         }
     }
@@ -83,7 +103,7 @@ pub(crate) fn local_image(
     window: &mut Window,
     cx: &mut App,
     failed: impl FnOnce(&mut App),
-) -> Option<Arc<RenderImage>> {
+) -> Option<Arc<DecodedImage>> {
     local_image_at(path, window, cx, Instant::now(), failed)
 }
 
@@ -93,7 +113,7 @@ fn local_image_at(
     cx: &mut App,
     now: Instant,
     failed: impl FnOnce(&mut App),
-) -> Option<Arc<RenderImage>> {
+) -> Option<Arc<DecodedImage>> {
     if !is_local_image_path(path) {
         return None;
     }
@@ -133,7 +153,7 @@ pub(crate) fn asset_image(
     if let (Some(cache), Some(url), Some(_)) = (cache, url, &result) {
         cache.read(cx).decoded(url);
     }
-    result
+    result.map(|decoded| decoded.image.clone())
 }
 
 #[cfg(test)]

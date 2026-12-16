@@ -301,6 +301,7 @@ impl RenderOnce for AppIcon {
         let badge_bg = self.bg_override.unwrap_or(palette.bg_fill_control);
         let badge_text_color = palette.text_secondary;
         let icon_text_color = palette.text_secondary;
+        let dark_plate = theme.is_dark().then(|| palette.text_primary.opacity(0.88));
 
         let store_ref = self
             .icon_store
@@ -352,7 +353,7 @@ impl RenderOnce for AppIcon {
             _ => false,
         };
 
-        let valid_local_path = match candidate_path {
+        let decoded = match candidate_path {
             Some(path) => crate::stores::local_image::local_image(&path, window, cx, |cx| {
                 if let Some(store) = &store_ref {
                     store.update(cx, |s, cx| {
@@ -384,10 +385,12 @@ impl RenderOnce for AppIcon {
 
         let initials: SharedString = get_initials(&self.name).into();
 
-        let has_image = valid_local_path.is_some();
-        let content: AnyElement = if let Some(path) = valid_local_path {
+        let has_image = decoded.is_some();
+        let plate =
+            dark_plate.filter(|_| decoded.as_ref().is_some_and(|image| image.is_dark_icon()));
+        let content: AnyElement = if let Some(decoded) = decoded {
             let fb_initials = initials.clone();
-            img(path)
+            img(decoded.image.clone())
                 .size_full()
                 .object_fit(self.fit)
                 .rounded(inner_radius)
@@ -448,6 +451,7 @@ impl RenderOnce for AppIcon {
             .justify_center()
             .overflow_hidden()
             .rounded(outer_radius)
+            .when_some(plate, |this, color| this.bg(color))
             .when_some(self.inset_padding, |this, pad| this.p(pad))
             .child(content)
     }
@@ -888,6 +892,9 @@ impl RenderOnce for CachedAvatar {
             .child(inner)
     }
 }
+
+#[cfg(test)]
+mod contrast_tests;
 
 #[cfg(test)]
 mod tests {
