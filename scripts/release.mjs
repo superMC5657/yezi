@@ -1,161 +1,85 @@
 #!/usr/bin/env node
-/**
- * 校验 main 分支、工作区与 CI 门禁全绿后创建并推送版本 Tag（不修改版本号，升级请先运行 `pnpm bump`）。
- *
- * 用法:
- *   pnpm release [--dry-run] [-h|--help]
- */
-
-import { execSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { selectReleaseRun } from './release-ci.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const HELP = `
+用法: pnpm release [--all | --tauri | --gpui] [--dry-run]
 
-function run(cmd, options = {}) {
-  return execSync(cmd, { cwd: ROOT, encoding: 'utf8', ...options }).trim()
+  --all       同时发布 Tauri 稳定版和 GPUI 预览版（默认）
+  --tauri     仅发布 Tauri 稳定版（vX.Y.Z）
+  --gpui      仅发布 GPUI 预览版（gpui-vX.Y.Z）
+  --dry-run   预检所选标签和当前提交的 CI，不创建标签或推送
+  -h, --help  显示帮助
+
+先用 pnpm bump 更新版本号并提交到 main。正式发布会推送未同步的提交，
+待当前提交的 CI 通过后再推送标签。若一端已发布，请单独选择另一端。
+`
+
+function run(command, ...args) {
+  return execFileSync(command, args, { cwd: ROOT, encoding: 'utf8' }).trim()
 }
 
-function runInherit(cmd, args) {
-  const res = spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit' })
-  if (res.status !== 0) {
-    process.exit(res.status ?? 1)
+function parseArgs(args) {
+  const targets = new Set()
+  for (const arg of args) {
+    if (['--tauri', '--gpui', '--all'].includes(arg)) targets.add(arg)
+    else if (['--patch', '--minor', '--major'].includes(arg) || /^\d+\.\d+\.\d+/.test(arg)) {
+      throw new Error(`请先使用 pnpm bump ${arg} 修改版本号并提交。`)
+    } else if (!['--dry-run', '-h', '--help'].includes(arg)) {
+      throw new Error(`未知参数 ${arg}，请使用 --help 查看说明。`)
+    }
+  }
+  if (targets.size > 1) throw new Error('--all、--tauri 和 --gpui 只能选择一个。')
+  return {
+    target: [...targets][0] ?? '--all',
+    dryRun: args.includes('--dry-run'),
+    help: args.includes('-h') || args.includes('--help'),
   }
 }
 
-function getRepo() {
-  try {
-    const remoteUrl = run('git remote get-url origin')
-    const match = remoteUrl.match(/github\.com[:/]([^/]+\/[^/.]+)/)
-    if (match) return match[1].replace(/\.git$/, '')
-  } catch {}
-  return null
+function releaseTags(target) {
+  const { version } = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
+  if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error(`无效版本号 ${version}`)
+  }
+  const tags = []
+  if (target !== '--gpui') tags.push(`v${version}`)
+  if (target !== '--tauri') tags.push(`gpui-v${version}`)
+  return tags
 }
 
-function getPkgVersion() {
-  const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
-  return pkg.version
-}
+function checkTags(run, tags, headSha) {
+  const refs = tags.map(tag => `refs/tags/${tag}`)
+  const existing = run('git', 'ls-remote', '--refs', '--tags', 'origin', ...refs)
+  if (existing) {
+    const taken = existing.split('\n').map(line => line.split('refs/tags/')[1].trim())
+    const remaining = tags.filter(tag => !taken.includes(tag))
+    const hint = remaining.length
+      ? `如需补发，请使用 pnpm release ${remaining[0].startsWith('gpui-') ? '--gpui' : '--tauri'}。`
+      : '请先使用 pnpm bump 更新版本号并提交。'
+    throw new Error(`远端已存在标签 ${taken.join(', ')}。${hint}`)
+  }
 
-function checkGhCli() {
-  try {
-    run('gh --version')
-  } catch {
-    console.error('❌ 未检测到 GitHub CLI (gh)。请先安装 gh 命令行工具: https://cli.github.com/')
-    process.exit(1)
+  // 推送失败后可复用同一提交上的本地标签，避免覆盖指向其他提交的标签。
+  const local = run('git', 'tag', '--list', ...tags).split(/\r?\n/)
+  for (const tag of tags) {
+    if (local.includes(tag) && run('git', 'rev-parse', `refs/tags/${tag}^{commit}`) !== headSha) {
+      throw new Error(`本地标签 ${tag} 指向其他提交，请先检查。`)
+    }
   }
-  try {
-    run('gh auth status')
-  } catch {
-    console.error('❌ GitHub CLI 尚未登录。请先执行 `gh auth login` 登录 GitHub。')
-    process.exit(1)
-  }
+  return tags.filter(tag => !local.includes(tag))
 }
 
 function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms))
+  return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-function parseCliArgs() {
-  const raw = process.argv.slice(2)
-  const isDryRun = raw.includes('--dry-run')
-  const isHelp = raw.includes('--help') || raw.includes('-h')
-  const unknownArgs = raw.filter((a) => a !== '--dry-run' && a !== '--help' && a !== '-h')
-
-  if (unknownArgs.length > 0) {
-    const hasBumpArg = unknownArgs.some(
-      (a) => a === '--patch' || a === '--minor' || a === '--major' || /^\d+\.\d+\.\d+/.test(a),
-    )
-    if (hasBumpArg) {
-      console.error(`\n❌ pnpm release 不支持递增版本号参数 (${unknownArgs.join(' ')})。`)
-      console.error(`   发版脚本专职负责“CI 校验”与“打 Tag 发布”。`)
-      console.error(`   如需修改版本号，请先运行: pnpm bump ${unknownArgs.join(' ')}`)
-      console.error(
-        `   将版本修改与业务代码一同 Commit 提交到 main 分支后，再运行 pnpm release。\n`,
-      )
-    } else {
-      console.error(`\n❌ 未知参数: ${unknownArgs.join(' ')}。请使用 --help 查看说明。\n`)
-    }
-    process.exit(1)
-  }
-
-  return { isDryRun, isHelp }
-}
-
-async function main() {
-  const { isDryRun, isHelp } = parseCliArgs()
-
-  if (isHelp) {
-    console.log(`
-用法:
-  pnpm release [选项]
-
-选项:
-  --dry-run             预检当前 Commit 的 CI 状态，不执行打 Tag 或推送
-  -h, --help            显示帮助信息
-
-说明:
-  发版脚本专职负责“CI 门禁核验”与“打 Tag 触发发版”，不负责修改版本号。
-  如需升级版本，请先运行 \`pnpm bump\`（如 pnpm bump --patch）修改版本号，
-  随同代码一起 Commit 推送至 main，然后再执行 \`pnpm release\`。
-`)
-    process.exit(0)
-  }
-
-  checkGhCli()
-
-  const repo = getRepo()
-  if (!repo) {
-    console.error('❌ 无法从 git remote 识别 GitHub 仓库 (origin)。')
-    process.exit(1)
-  }
-
-  // 1. 检查分支
-  const currentBranch = run('git rev-parse --abbrev-ref HEAD')
-  if (currentBranch !== 'main' && currentBranch !== 'master') {
-    console.error(`❌ 当前处于分支 [${currentBranch}]，发版必须在 main 分支进行！`)
-    process.exit(1)
-  }
-
-  // 2. 检查工作区状态（确保所有改动都已提交）
-  const status = run('git status --porcelain')
-  if (status) {
-    console.error('❌ 当前工作区有未提交的改动，请先提交或暂存后再执行发版！\n' + status)
-    process.exit(1)
-  }
-
-  // 3. 检查是否有尚未推送的 commit
-  const unpushed = run('git log @{u}..HEAD --oneline || true')
-  if (unpushed) {
-    if (isDryRun) {
-      console.log('ℹ️ [dry-run] 本地有尚未推送到远端的提交:\n' + unpushed)
-    } else {
-      console.log('⬆️ 检测到本地有尚未推送到远端的提交，正在推送到 main...')
-      runInherit('git', ['push', 'origin', currentBranch])
-    }
-  }
-
-  // 4. 校验目标 Tag
-  const version = getPkgVersion()
-  const tag = `v${version}`
-
-  const remoteTag = run(`git ls-remote --tags origin refs/tags/${tag} || true`)
-  if (remoteTag) {
-    console.error(`\n❌ 远端仓库已存在 Tag [${tag}]！`)
-    console.error(`   当前代码尚未升级新版本。请先修改版本号（例如运行 pnpm bump --patch），`)
-    console.error(`   将版本修改提交并推送到 main 后，再运行 pnpm release。\n`)
-    process.exit(1)
-  }
-
-  const headSha = run('git rev-parse HEAD')
-  console.log(`\n==================================================`)
-  console.log(`🎯 目标版本:    ${tag}${isDryRun ? '  [DRY-RUN 预检模式]' : ''}`)
-  console.log(`📍 目标 Commit:  ${headSha.slice(0, 8)} (${repo})`)
-  console.log(`==================================================\n`)
-
-  // 5. 检索 CI 任务
+async function requireCI(run, repo, currentBranch, headSha) {
+  // 检索 CI 任务
   console.log(`🔍 正在检索 GitHub Actions CI 任务...`)
   let runId = null
   let runUrl = null
@@ -165,7 +89,8 @@ async function main() {
   while (!runId && Date.now() - searchStart < searchTimeout) {
     try {
       const jsonStr = run(
-        `gh run list --repo ${repo} --branch ${currentBranch} --commit ${headSha} --workflow ci.yml --json databaseId,url,event,headBranch,headSha`,
+        'gh', 'run', 'list', '--repo', repo, '--branch', currentBranch, '--commit', headSha,
+        '--workflow', 'ci.yml', '--json', 'databaseId,url,event,headBranch,headSha',
       )
       const selected = selectReleaseRun(JSON.parse(jsonStr), currentBranch, headSha)
       if (selected) {
@@ -180,19 +105,18 @@ async function main() {
   console.log('')
 
   if (!runId) {
-    console.error(`❌ 未找到 ${currentBranch} 分支提交 ${headSha.slice(0, 8)} 的 push 或 workflow_dispatch 全量 CI 任务。`)
-    process.exit(1)
+    throw new Error(`未找到 ${currentBranch} 分支提交 ${headSha.slice(0, 8)} 的 push 或 workflow_dispatch 全量 CI 任务。`)
   }
 
   console.log(`🔗 对应 CI 任务: ${runUrl}`)
 
-  // 6. 轮询 CI 状态
+  // 轮询 CI 状态
   const pollStart = Date.now()
   let finalConclusion = null
 
   while (true) {
     try {
-      const viewJson = run(`gh run view ${runId} --repo ${repo} --json status,conclusion,jobs`)
+      const viewJson = run('gh', 'run', 'view', String(runId), '--repo', repo, '--json', 'status,conclusion,jobs')
       const info = JSON.parse(viewJson)
 
       if (info.status === 'completed') {
@@ -216,38 +140,56 @@ async function main() {
   console.log('\n')
 
   if (finalConclusion !== 'success') {
-    console.error(`❌ CI 门禁未通过 (最终状态: ${finalConclusion})！`)
-    console.error(`   查看失败日志: ${runUrl}`)
-    console.error(`   ⛔ 已终止发版，未创建任何 Tag。`)
-    process.exit(1)
+    throw new Error(`CI 门禁未通过 (${finalConclusion})，未创建标签。查看日志 ${runUrl}`)
   }
 
   console.log(`✨ CI 门禁已 100% 全绿通过 (success)！`)
-
-  if (isDryRun) {
-    console.log(`\n🎉 [DRY-RUN] 预检成功！当前 Commit 完全满足发版条件。未实际打 Tag 或推送。`)
-    return
-  }
-
-  // 7. 门禁全绿，打 Tag 并推送到 GitHub 触发 Release
-  console.log(`\n🏷️ 正在创建本地 Git Tag: ${tag}...`)
-  try {
-    run(`git tag -a ${tag} -m "Release ${tag}"`)
-  } catch {
-    run(`git tag -f -a ${tag} -m "Release ${tag}"`)
-  }
-
-  console.log(`🚀 正在推送 Tag [${tag}] 到 GitHub...`)
-  runInherit('git', ['push', 'origin', tag])
-
-  console.log(`\n==================================================`)
-  console.log(`🎉 发版 Tag [${tag}] 推送成功！`)
-  console.log(`📦 GitHub Actions 已自动拉起发版部署/打包流水线。`)
-  console.log(`🌐 实时查看发布进度: https://github.com/${repo}/actions`)
-  console.log(`==================================================\n`)
 }
 
-main().catch((err) => {
-  console.error('执行异常:', err)
-  process.exit(1)
-})
+export async function release(args, execute = run) {
+  const { target, dryRun, help } = parseArgs(args)
+  if (help) return console.log(HELP)
+
+  const tags = releaseTags(target)
+  console.log(`🏷️ ${dryRun ? '[DRY-RUN] ' : ''}目标标签 ${tags.join(', ')}`)
+  try {
+    execute('gh', '--version')
+    execute('gh', 'auth', 'status')
+  } catch {
+    throw new Error('请安装 GitHub CLI 并执行 gh auth login。')
+  }
+
+  const origin = execute('git', 'remote', 'get-url', 'origin')
+  const repo = origin.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?\/?$/)?.[1]
+  if (!repo) throw new Error('无法从 origin 识别 GitHub 仓库。')
+  const branch = execute('git', 'rev-parse', '--abbrev-ref', 'HEAD')
+  if (!['main', 'master'].includes(branch)) throw new Error(`请切换到主分支，当前分支为 ${branch}。`)
+  const status = execute('git', 'status', '--porcelain')
+  if (status) throw new Error(`请先提交工作区改动。\n${status}`)
+
+  const headSha = execute('git', 'rev-parse', 'HEAD')
+  console.log(`📍 目标提交 ${headSha} (${repo})`)
+  const missing = checkTags(execute, tags, headSha)
+  const unpushed = execute('git', 'log', '@{u}..HEAD', '--oneline')
+  if (unpushed) {
+    if (dryRun) console.log(`[DRY-RUN] 本地有尚未推送的提交\n${unpushed}`)
+    else execute('git', 'push', 'origin', branch)
+  }
+
+  await requireCI(execute, repo, branch, headSha)
+  if (dryRun) return console.log('[DRY-RUN] 预检通过，未创建标签或推送。')
+
+  for (const tag of missing) {
+    execute('git', 'tag', '-a', tag, '-m', `Release ${tag}`, headSha)
+  }
+  // 双端标签在远端同时创建或同时失败，两个构建工作流仍各自执行。
+  execute('git', 'push', '--atomic', 'origin', ...tags.map(tag => `refs/tags/${tag}`))
+  console.log(`🎉 已推送 ${tags.join(', ')}，发布进度 https://github.com/${repo}/actions`)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  release(process.argv.slice(2)).catch(err => {
+    console.error('❌', err.message)
+    process.exitCode = 1
+  })
+}
