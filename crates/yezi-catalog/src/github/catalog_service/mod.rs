@@ -249,8 +249,8 @@ impl Default for CatalogService {
 impl CatalogService {
     /// 构建纯内存默认实例（种子夹具/单元测试用；运行时主路径请用 `new_empty` + `sync_from_db`）。
     pub fn new() -> Self {
-        let cfg = crate::config::get_project_config();
-        let items: Vec<CatalogItem> = cfg.catalog.load_catalog_items().unwrap_or_default();
+        let items =
+            serde_json::from_str(crate::config::embedded_catalog_json()).unwrap_or_default();
         Self::with_items(items)
     }
 

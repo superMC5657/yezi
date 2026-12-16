@@ -163,14 +163,13 @@ pub fn get_project_config() -> &'static ProjectConfig {
             let parsed = std::fs::read_to_string(path)
                 .map_err(|e| e.to_string())
                 .and_then(|content| {
-                    override_guard::load_external_config(&content, path.parent(), &compiled)
-                        .inspect(|_| {
-                            if let Some(value) =
-                                override_guard::legacy_mirror_override(&content, &compiled)
-                            {
-                                let _ = LEGACY_MIRROR_OVERRIDE.set(value);
-                            }
-                        })
+                    override_guard::load_external_config(&content, &compiled).inspect(|_| {
+                        if let Some(value) =
+                            override_guard::legacy_mirror_override(&content, &compiled)
+                        {
+                            let _ = LEGACY_MIRROR_OVERRIDE.set(value);
+                        }
+                    })
                 });
             match parsed {
                 Ok((effective, warnings)) => {

@@ -319,6 +319,23 @@ mod setting_gate_tests {
     }
 
     #[test]
+    fn ui_preferences_do_not_reappear_in_the_project_config() {
+        let baseline: toml::Table = include_str!("../../../../config/yezi.toml")
+            .parse()
+            .unwrap();
+        for (key, default) in MANAGED_SETTING_DEFS {
+            if matches!(default, super::SettingDefault::Static(_)) {
+                for (section, fields) in &baseline {
+                    assert!(
+                        fields.get(*key).is_none(),
+                        "重复的用户设置: {section}.{key}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn managed_keys_match_default_settings_exactly() {
         use std::collections::BTreeSet;
         let defaults = get_default_settings();

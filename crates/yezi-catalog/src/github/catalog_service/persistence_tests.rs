@@ -618,6 +618,142 @@ fn invalid_update_or_late_failure_rolls_back_sources_flags_and_graduation() {
 }
 
 #[test]
+fn legacy_local_seed_cannot_keep_shadowing_the_official_catalog() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let official = sources::official_url();
+    reconcile(&svc, &db, None, &[A], &[snapshot(A, "extra", &["o/extra"])]);
+    db.set_setting("theme", "dark").unwrap();
+    db.upsert_custom_app_payload(&item("o/custom")).unwrap();
+    let old = crate::db::catalog::StoredCatalogSnapshot {
+        items: vec![item("o/local")],
+        etag: None,
+        trusted: false,
+    };
+    db.with_immediate_transaction(|| {
+        db.save_catalog_snapshot_in_tx(official, &old)?;
+        db.upsert_catalog_item_in_tx(&old.items[0], official)
+    })
+    .unwrap();
+
+    reconcile(&svc, &db, Some(official), &[A], &[]);
+    assert!(!svc.is_cataloged("o/local"));
+    assert!(!svc.get_trusted_catalog_items().is_empty());
+    assert!(svc.is_cataloged("o/extra"));
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("extra")
+    );
+    assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+    assert!(db.get_custom_app("o/custom").unwrap().is_some());
+    reconcile(&svc, &db, None, &[A], &[]);
+    assert_eq!(svc.get_catalog_count(), 1);
+    assert!(svc.is_cataloged("o/extra"));
+}
+
+#[test]
+fn same_url_trust_transition_discards_only_the_stale_catalog_overlay() {
+    use crate::db::{catalog::StoredCatalogSnapshot, AppIconCycle};
+    use crate::models::AppDetail;
+
+    let official = sources::official_url();
+    let official_items: Vec<CatalogItem> =
+        serde_json::from_str(crate::config::embedded_catalog_json()).unwrap();
+    let old_icon = "https://raw.githubusercontent.com/o/r/old.png";
+    let fallback = "https://example.com/l2.png";
+    let mut old = StoredCatalogSnapshot {
+        items: official_items.clone(),
+        etag: None,
+        trusted: false,
+    };
+    for row in &mut old.items {
+        row.license = "MIT".into();
+    }
+    for row in &mut old.items[..2] {
+        row.name = "legacy local".into();
+        row.icon = old_icon.into();
+    }
+    prepare_manifest(&mut old.items, false).unwrap();
+
+    for direct in [false, true] {
+        let db = Database::open_in_memory().unwrap();
+        let svc = CatalogService::new_empty();
+        db.with_immediate_transaction(|| {
+            db.save_catalog_snapshot_in_tx(official, &old)?;
+            for row in &old.items {
+                db.upsert_catalog_item_in_tx(row, official)?;
+            }
+            for (index, row) in old.items[..2].iter().enumerate() {
+                db.save_app_detail(
+                    &row.id,
+                    &AppDetail {
+                        core: row.to_summary().core,
+                        changelog: "release notes".into(),
+                        readme_markdown: "repository README".into(),
+                        readme_variants: None,
+                        releases: vec![],
+                        cached_at: Some(456),
+                        is_stale: None,
+                        is_private: false,
+                    },
+                )?;
+                let mut cycle = AppIconCycle::new(&row.id, &row.owner, &row.repo);
+                cycle.is_cataloged = true;
+                cycle.pinned = index == 1;
+                cycle.l1_url = old_icon.into();
+                cycle.selected_url = old_icon.into();
+                cycle.l2_url = fallback.into();
+                cycle.cache_file = "old.png".into();
+                db.upsert_icon_cycle(&cycle)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let revision = db.catalog_projection_revision().unwrap();
+        let updates = if direct {
+            vec![CatalogSnapshot {
+                url: official.into(),
+                items: official_items.clone(),
+                etag: Some("official-v2".into()),
+                via: CatalogVia::Direct,
+            }]
+        } else {
+            vec![]
+        };
+
+        // ID 集合与归属 URL 都不变，只有清单权限从旧本地种子切换为官方。
+        reconcile(&svc, &db, Some(official), &[], &updates);
+        for (index, row) in official_items[..2].iter().enumerate() {
+            let detail = db.get_app_detail(&row.id, None).unwrap().unwrap();
+            assert_eq!(detail.cached_at, Some(0), "direct={direct}");
+            assert_ne!(detail.core.name, "legacy local");
+            assert!(detail.core.description.is_empty());
+            assert_eq!(detail.readme_markdown, "repository README");
+            assert_eq!(detail.changelog, "release notes");
+            let cycle = db.get_icon_cycle(&row.id).unwrap().unwrap();
+            assert!(cycle.is_cataloged && cycle.l1_url.is_empty());
+            if index == 0 {
+                assert!(!cycle.pinned);
+                assert_eq!(cycle.level, 2);
+                assert_eq!(cycle.selected_url, fallback);
+                assert!(cycle.cache_file.is_empty());
+            } else {
+                assert!(cycle.pinned);
+                assert_eq!(cycle.selected_url, old_icon);
+                assert_eq!(cycle.cache_file, "old.png");
+            }
+            assert_eq!(
+                svc.get_trusted_catalog_item(&row.id).unwrap().name,
+                row.name
+            );
+        }
+        assert_eq!(db.catalog_projection_revision().unwrap(), revision + 1);
+        reconcile(&svc, &db, Some(official), &[], &[]);
+        assert_eq!(db.catalog_projection_revision().unwrap(), revision + 1);
+    }
+}
+
+#[test]
 fn only_valid_source_snapshots_enable_conditional_fetch_or_official_seed() {
     let db = Database::open_in_memory().unwrap();
     let svc = CatalogService::new_empty();

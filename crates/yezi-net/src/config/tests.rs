@@ -59,7 +59,6 @@ fn test_embedded_config_parses_successfully() {
     assert!(conf.limits.icon_fetch.pool > 0);
     assert!(conf.limits.icon_fetch.total_timeout_secs > 0);
     assert!(!conf.oauth.default_client_id.trim().is_empty());
-    assert!(!conf.catalog.local_path.trim().is_empty());
     assert!(!conf.updater.endpoints_stable.is_empty());
     assert!(!conf.updater.endpoints_preview.is_empty());
     for url in [
@@ -99,50 +98,6 @@ fn test_embedded_config_parses_successfully() {
     assert!(conf.logging.max_total_mb > 0);
     assert!(conf.logging.max_single_file_mb > 0);
     assert!(conf.logging.rotation_keep_count > 0);
-    let items: Option<Vec<serde_json::Value>> = conf.catalog.load_catalog_items();
-    assert!(items.is_some());
-    assert!(!items.unwrap().is_empty());
-}
-
-#[test]
-fn local_catalog_overrides_embedded_seed_only_when_present_and_nonempty() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("catalog.json");
-    let catalog = CatalogConfig {
-        local_path: path.to_string_lossy().into_owned(),
-        ..CatalogConfig::default()
-    };
-    assert_eq!(catalog.resolve_local_path(), None);
-    assert_eq!(catalog.load_catalog_json(), embedded_catalog_json());
-    std::fs::write(&path, "  ").unwrap();
-    assert_eq!(catalog.load_catalog_json(), embedded_catalog_json());
-    std::fs::write(&path, "[]").unwrap();
-    assert_eq!(catalog.resolve_local_path(), Some(path));
-    assert_eq!(catalog.load_catalog_json(), "[]");
-}
-
-#[test]
-fn external_relative_local_path_is_rebased_to_config_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut catalog = CatalogConfig {
-        local_path: "custom/catalog.json".to_string(),
-        ..CatalogConfig::default()
-    };
-    catalog.rebase_local_path(dir.path());
-    assert_eq!(
-        std::path::Path::new(&catalog.local_path),
-        dir.path().join("custom/catalog.json"),
-        "相对 local_path 应锚定到 yezi.toml 所在目录"
-    );
-
-    // 绝对路径原样保留。
-    let abs = dir.path().join("catalog.json");
-    let mut catalog = CatalogConfig {
-        local_path: abs.to_string_lossy().into_owned(),
-        ..CatalogConfig::default()
-    };
-    catalog.rebase_local_path(std::path::Path::new("C:\\elsewhere"));
-    assert_eq!(catalog.local_path, abs.to_string_lossy());
 }
 
 #[test]
@@ -363,7 +318,6 @@ fn external_license_gate_override_is_ignored() {
     let ParsedExternalConfig {
         config: merged,
         warnings,
-        ..
     } = parse_and_lock_external_config(
         "[cache]\ndetail_ttl_minutes = 5\n[license_gate]\nenabled = false\nallowed = []",
         &compiled,
@@ -442,7 +396,6 @@ fn catalog_submit_issue_url_respects_lock_toggle() {
     let unlocked_compiled = config_unlocked(&["catalog.submit_issue_url"]);
     let (unlocked_merged, warnings) = load_external_config(
         "[catalog]\nsubmit_issue_url = \"https://custom.example.com/org/cat/issues/new\"\n",
-        None,
         &unlocked_compiled,
     )
     .expect("unlocked submit_issue_url must load");
@@ -459,7 +412,6 @@ fn catalog_submit_issue_url_respects_lock_toggle() {
         .push("catalog.submit_issue_url".to_string());
     let (locked_merged, locked_warnings) = load_external_config(
         "[catalog]\nsubmit_issue_url = \"https://custom.example.com/org/cat/issues/new\"\n",
-        None,
         &locked_compiled,
     )
     .expect("locked submit_issue_url must load");
@@ -498,7 +450,7 @@ fn only_valid_legacy_mirror_is_eligible_for_migration() {
         override_guard::legacy_mirror_override(content, &compiled).as_deref(),
         Some("https://mirror.example.com")
     );
-    let (effective, _) = load_external_config(content, None, &compiled).unwrap();
+    let (effective, _) = load_external_config(content, &compiled).unwrap();
     assert_eq!(effective.network.ping_timeout_ms, 4567);
     assert!(serde_json::to_value(effective.network)
         .unwrap()
@@ -548,7 +500,6 @@ fn external_compile_locks_cannot_unlock_itself() {
     let ParsedExternalConfig {
         config: merged,
         warnings,
-        ..
     } = parse_and_lock_external_config(
         r#"
         [compile_locks]
@@ -631,7 +582,6 @@ fn wildcard_compile_lock_locks_everything() {
     let ParsedExternalConfig {
         config: merged,
         warnings,
-        ..
     } = parse_and_lock_external_config(
         r#"
         [cache]
@@ -664,7 +614,6 @@ fn partial_external_toml_preserves_custom_locks_and_strict_errors_without_false_
     let ParsedExternalConfig {
         config: merged,
         warnings,
-        ..
     } = parse_and_lock_external_config("[cache]\ndetail_ttl_minutes = 30\n", &compiled)
         .expect("payload must parse");
     assert_eq!(merged.cache.detail_ttl_minutes, 30);
@@ -780,6 +729,8 @@ fn serde_empty_toml_provides_valid_fallback_defaults() {
 fn bundled_defaults_declare_every_section() {
     // 逐段存在性与类型锁：避免漏段导致静默回退默认值。
     let doc: toml::Value = toml::from_str(EMBEDDED_CONFIG).expect("embedded config must parse");
+    assert!(doc["catalog"].get("local_path").is_none());
+    assert!(doc["network"].get("default_mirror_url").is_none());
     for section in [
         "compile_locks",
         "app",
@@ -840,7 +791,6 @@ fn external_installer_min_size_kb_can_override_default() {
     let ParsedExternalConfig {
         config: merged,
         warnings,
-        ..
     } = parse_and_lock_external_config("[limits]\ninstaller_min_size_kb = 256\n", &compiled)
         .expect("payload must parse");
     assert_eq!(merged.limits.installer_min_size_kb, 256);
@@ -880,7 +830,6 @@ fn external_compile_locks_reject_app_channel_and_identifier_override() {
     let ParsedExternalConfig {
         config: merged,
         warnings,
-        ..
     } = parse_and_lock_external_config(&payload, &compiled).expect("payload must parse");
     assert_eq!(merged.app, compiled.app);
     assert!(
@@ -910,7 +859,6 @@ fn external_compile_locks_reject_updater_override() {
     let ParsedExternalConfig {
         config: merged,
         warnings,
-        ..
     } = parse_and_lock_external_config(
         r#"
         [updater]
@@ -1048,13 +996,16 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
             .any(|l| l.starts_with("# submit_issue_url =")));
     }
 
-    // 1. 作为当前版本的外部 yezi.toml 加载：零告警、配置一致、不错误 rebase catalog.local_path。
-    let (loaded, warnings) = load_external_config(&written, Some(&nested_dir), &compiled)
-        .expect("generated config must load");
+    assert!(!written.contains("local_path"));
+    assert!(!written.contains("default_mirror_url"));
+
+    // 1. 作为当前版本的外部 yezi.toml 加载：零告警、配置一致。
+    let (loaded, warnings) =
+        load_external_config(&written, &compiled).expect("generated config must load");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(loaded.limits, compiled.limits);
     assert_eq!(loaded.cache, compiled.cache);
-    assert_eq!(loaded.catalog.local_path, compiled.catalog.local_path);
+    assert_eq!(loaded.catalog, compiled.catalog);
 
     // 2. 模拟未来版本修改默认值与 compile_locks：未编辑的用户模板不得锁死旧默认值或触发告警。
     let mut future_compiled = ProjectConfig::default();
@@ -1063,9 +1014,8 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
         .compile_locks
         .locked
         .push("runtime".to_string());
-    let (future_loaded, future_warnings) =
-        load_external_config(&written, Some(&nested_dir), &future_compiled)
-            .expect("generated config must load against future baseline");
+    let (future_loaded, future_warnings) = load_external_config(&written, &future_compiled)
+        .expect("generated config must load against future baseline");
     assert!(
         future_warnings.is_empty(),
         "unexpected future warnings: {future_warnings:?}"
@@ -1077,56 +1027,21 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
 }
 
 #[test]
-fn external_config_only_rebases_local_path_when_explicitly_declared() {
-    let dir = tempfile::tempdir().unwrap();
-    let compiled = config_unlocked(&["limits.installer_min_size_kb", "catalog.local_path"]);
-
-    // 仅覆写其他段时，未显式声明 catalog.local_path，保留编译期 CWD 相对默认值。
-    let (without_local_path, warnings) = load_external_config(
-        "[limits]\ninstaller_min_size_kb = 256\n",
-        Some(dir.path()),
-        &compiled,
-    )
-    .expect("partial external config must load");
-    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-    assert_eq!(without_local_path.limits.installer_min_size_kb, 256);
-    assert_eq!(
-        without_local_path.catalog.local_path,
-        compiled.catalog.local_path
-    );
-
-    // 显式声明相对 catalog.local_path 时，锚定到外部 yezi.toml 所在目录。
-    let (with_local_path, warnings) = load_external_config(
-        "[catalog]\nlocal_path = \"custom/catalog.json\"\n",
-        Some(dir.path()),
-        &compiled,
-    )
-    .expect("explicit local_path config must load");
-    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
-    assert_eq!(
-        std::path::Path::new(&with_local_path.catalog.local_path),
-        dir.path().join("custom/catalog.json")
-    );
-
-    // 若 catalog.local_path 被编译期锁定，外部显式声明应被忽略且不 rebase。
-    let mut locked_compiled = ProjectConfig::default();
-    locked_compiled
-        .compile_locks
-        .locked
-        .push("catalog.local_path".to_string());
-    let (locked_res, locked_warnings) = load_external_config(
-        "[catalog]\nlocal_path = \"custom/catalog.json\"\n",
-        Some(dir.path()),
-        &locked_compiled,
-    )
-    .expect("locked local_path config must load");
-    assert_eq!(
-        locked_res.catalog.local_path,
-        locked_compiled.catalog.local_path
-    );
-    assert!(locked_warnings
-        .iter()
-        .any(|w| w.contains("catalog.local_path")));
+fn obsolete_catalog_path_is_ignored_without_rejecting_other_overrides() {
+    let compiled = config_unlocked(&["catalog.default_source_url", "network.ping_timeout_ms"]);
+    for old_value in ["'custom/catalog.json'", "123"] {
+        let content = format!(
+            "[catalog]\nlocal_path = {old_value}\ndefault_source_url = ''\n[network]\nping_timeout_ms = 4567"
+        );
+        let (cfg, warnings) = load_external_config(&content, &compiled).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(cfg.catalog.default_source_url.is_empty());
+        assert_eq!(cfg.network.ping_timeout_ms, 4567);
+        assert!(serde_json::to_value(cfg.catalog)
+            .unwrap()
+            .get("local_path")
+            .is_none());
+    }
 }
 
 #[test]
@@ -1198,7 +1113,7 @@ fn user_config_migrates_legacy_bytes_once_and_supports_read_only_lookup() {
     let dir = tempfile::tempdir().unwrap();
     let legacy = dir.path().join("config.toml");
     let target = dir.path().join("yezi.toml");
-    let custom = "# 自定义配置\r\n[limits]\r\ninstaller_min_size_kb = 128\r\n";
+    let custom = "# 自定义配置\r\n[catalog]\r\nlocal_path = 'custom/catalog.json'\r\n[limits]\r\ninstaller_min_size_kb = 128\r\n";
     std::fs::write(&legacy, custom).unwrap();
 
     assert_eq!(external_config_path(dir.path()), legacy);
@@ -1241,7 +1156,7 @@ fn catalog_primary_opt_out_is_explicit_and_independent_of_launchpad() {
         ),
     ] {
         let (cfg, warnings) =
-            load_external_config(&format!("[catalog]\n{input}\n"), None, &compiled).unwrap();
+            load_external_config(&format!("[catalog]\n{input}\n"), &compiled).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(cfg.catalog.default_source_url, expected);
         assert_eq!(cfg.launchpad, compiled.launchpad);

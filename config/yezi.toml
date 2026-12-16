@@ -59,12 +59,10 @@ pool = 5
 total_timeout_secs = 15
 
 [oauth]
-# GitHub OAuth Device Flow 默认 Client ID（可通过系统设置覆盖）
+# GitHub OAuth Device Flow 默认 Client ID
 default_client_id = "Ov23lik0b7fDGMLTiOYH"
 
 [catalog]
-# 本地收录清单文件路径（默认相对工作目录，文件不存在时使用编译期内置的 assets/data/catalog.json）
-local_path = "catalog.json"
 # 主收录清单：省略或注释本项使用内置官方源；写 default_source_url = "" 并重启即可关闭。
 # 设置页单独管理额外清单。要关闭全部清单，还需在设置页删除所有额外清单。
 default_source_url = "https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json"

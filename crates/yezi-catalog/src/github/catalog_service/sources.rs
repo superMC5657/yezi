@@ -1,4 +1,4 @@
-use super::sync::{backfill_cataloged_flags, read_local_manifest, CatalogVia};
+use super::sync::{backfill_cataloged_flags, CatalogVia};
 use crate::db::{catalog::StoredCatalogSnapshot, Database};
 use crate::github::{CatalogItem, CatalogService};
 use std::collections::HashSet;
@@ -129,24 +129,7 @@ fn cached_snapshot(db: &Database, url: &str) -> rusqlite::Result<Option<StoredCa
 }
 
 fn seed_snapshot() -> rusqlite::Result<StoredCatalogSnapshot> {
-    let embedded = crate::config::embedded_catalog_json().as_bytes();
-    if let Some(bytes) = crate::config::get_project_config()
-        .catalog
-        .resolve_local_path()
-        .and_then(|path| read_local_manifest(&path).ok())
-        .filter(|bytes| bytes != embedded)
-    {
-        if let Ok(mut items) = serde_json::from_slice::<Vec<CatalogItem>>(&bytes) {
-            if !items.is_empty() && prepare_manifest(&mut items, false).is_ok() {
-                return Ok(StoredCatalogSnapshot {
-                    items,
-                    etag: None,
-                    trusted: false,
-                });
-            }
-        }
-    }
-    let mut items: Vec<CatalogItem> = serde_json::from_slice(embedded)
+    let mut items: Vec<CatalogItem> = serde_json::from_str(crate::config::embedded_catalog_json())
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     prepare_manifest(&mut items, true)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
@@ -188,6 +171,7 @@ impl CatalogService {
         let mut sources = HashSet::new();
         let mut seen = HashSet::new();
         let mut previous = db.catalog_app_sources()?;
+        let previous_official_trusted = db.catalog_snapshot_is_trusted(official_url())?;
         let mut graduated = Vec::new();
         let mut ownership_changed = Vec::new();
         let mut ownership_added = false;
@@ -245,7 +229,8 @@ impl CatalogService {
                     true,
                 )
             } else if let Some(cached) =
-                cached_snapshot(db, url)?.filter(|s| !s.trusted || official_slot)
+                // 官方槽位只复用可信快照，不能让旧的本地种子继续遮蔽内置清单。
+                cached_snapshot(db, url)?.filter(|s| s.trusted == official_slot)
             {
                 (cached, false)
             } else if official_slot {
@@ -261,7 +246,10 @@ impl CatalogService {
                 if seen.insert(item.id.clone()) {
                     let old_source = previous.remove(&item.id);
                     let old_url = old_source.as_ref().and_then(Option::as_deref);
-                    let same_source = old_url == Some(url);
+                    // 旧本地种子和官方快照可共用一个 URL，但权限变化仍需清除派生详情。
+                    let previously_trusted = url == official_url() && previous_official_trusted;
+                    let same_source =
+                        old_url == Some(url) && previously_trusted == snapshot.trusted;
                     if old_source.is_none() {
                         ownership_added = true;
                     } else if !same_source {
