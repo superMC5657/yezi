@@ -9,9 +9,7 @@ import {
 } from 'lucide-react';
 import { OAuthAccountCard } from '../../../components/OAuthAccountCard';
 import { InlineNotice } from '../../../components/InlineNotice';
-import type { FeedbackEntry } from '../../../components/useFeedbackState';
-
-export type CatalogSyncFeedback = FeedbackEntry;
+import type { useCatalogEditor } from '../useCatalogEditor';
 
 export interface ProxyTestResult {
   tone: 'success' | 'warning' | 'error';
@@ -34,16 +32,7 @@ interface NetworkDataSectionProps {
   proxyError: string | null;
   handleTestProxy: () => void;
   handleSaveProxy: () => void;
-  catalogSourceUrl: string;
-  setCatalogSourceUrl: (url: string) => void;
-  isSyncingCatalog: boolean;
-  syncFeedback: CatalogSyncFeedback | null;
-  showAdvancedSource: boolean;
-  setShowAdvancedSource: (show: boolean) => void;
-  isCatalogSourceConfirming: boolean;
-  setIsCatalogSourceConfirming: (confirming: boolean) => void;
-  handleSyncCatalog: () => void;
-  handleSaveCatalogSource: () => void;
+  catalog: ReturnType<typeof useCatalogEditor>;
 }
 
 export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
@@ -56,18 +45,10 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
   proxyError,
   handleTestProxy,
   handleSaveProxy,
-  catalogSourceUrl,
-  setCatalogSourceUrl,
-  isSyncingCatalog,
-  syncFeedback,
-  showAdvancedSource,
-  setShowAdvancedSource,
-  isCatalogSourceConfirming,
-  setIsCatalogSourceConfirming,
-  handleSyncCatalog,
-  handleSaveCatalogSource,
+  catalog,
 }) => {
   const { t } = useTranslation();
+  const { expanded, sync, pending } = catalog;
 
   return (
     <>
@@ -146,81 +127,89 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             <button
               type="button"
               className="btn-fluent btn-fill btn-compact"
-              onClick={() => setShowAdvancedSource(!showAdvancedSource)}
+              aria-expanded={expanded}
+              onClick={() => catalog.setExpanded(!expanded)}
             >
-              {showAdvancedSource ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
-              <span>{showAdvancedSource ? t('common.collapse') : t('common.expand')}</span>
+              {expanded ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
+              <span>{expanded ? t('common.collapse') : t('common.expand')}</span>
             </button>
             <button
               type="button"
               className="btn-fluent btn-fill btn-compact"
-              onClick={handleSyncCatalog}
-              disabled={isSyncingCatalog}
+              onClick={() => void sync.run()}
+              disabled={pending}
             >
-              {isSyncingCatalog ? <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" /> : <RefreshCw size={13} strokeWidth={1.5} />}
-              <span>{isSyncingCatalog ? t('settings.catalog_syncing') : t('settings.catalog_sync_now')}</span>
+              {sync.pending === 'syncing' ? <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" /> : <RefreshCw size={13} strokeWidth={1.5} />}
+              <span>{sync.pending === 'syncing' ? t('settings.catalog_syncing') : t('settings.catalog_sync_now')}</span>
             </button>
           </div>
         </div>
 
-        {showAdvancedSource && (
-          <div
-            style={{
-              display: 'flex',
-              gap: '8px',
-              alignItems: 'center',
-            }}
-          >
-            <input
-              type="text"
-              className="settings-input"
-              value={catalogSourceUrl}
-              onChange={(e) => {
-                setCatalogSourceUrl(e.target.value);
-                setIsCatalogSourceConfirming(false);
-              }}
-              placeholder="https://.../catalog.json"
-            />
-            {isCatalogSourceConfirming ? (
-              <>
-                <button
-                  type="button"
-                  className="btn-fluent btn-danger btn-tinted btn-compact"
-                  onClick={handleSaveCatalogSource}
-                >
-                  <span>{t('settings.catalog_confirm_switch')}</span>
-                </button>
+        {expanded && (!catalog.readable ? (
+          <InlineNotice tone="error" role="alert">{t('settings.catalog_load_failed')}</InlineNotice>
+        ) : (
+          <>
+            {catalog.rows.length === 0 && <span>{t('settings.catalog_empty')}</span>}
+            {catalog.rows.map(({ id, value }, index) => (
+              <div key={id} className="settings-input-group" style={{ maxWidth: 'none' }}>
+                <input
+                  type="text"
+                  className="settings-input"
+                  disabled={pending}
+                  value={value}
+                  aria-label={t('settings.catalog_address', { index: index + 1 })}
+                  onChange={(e) => catalog.change(id, e.target.value)}
+                  placeholder="https://.../catalog.json"
+                  spellCheck={false}
+                />
                 <button
                   type="button"
                   className="btn-fluent btn-fill btn-compact"
-                  onClick={() => setIsCatalogSourceConfirming(false)}
+                  aria-label={t('settings.catalog_remove_source', { index: index + 1 })}
+                  disabled={pending}
+                  onClick={() => catalog.remove(id)}
                 >
-                  <span>{t('common.cancel')}</span>
+                  {t('settings.catalog_remove')}
                 </button>
-              </>
-            ) : (
+              </div>
+            ))}
+            {catalog.invalid && (
+              <InlineNotice tone="error" role="alert">{t(catalog.invalid)}</InlineNotice>
+            )}
+            {catalog.confirming && (
+              <InlineNotice tone="warning" role="status">{t('settings.catalog_warn_custom')}</InlineNotice>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+              <button type="button" className="btn-fluent btn-fill btn-compact" disabled={pending} onClick={catalog.add}>
+                {t('settings.catalog_add_source')}
+              </button>
+              <button
+                type="button"
+                className={catalog.confirming ? 'btn-fluent btn-danger btn-tinted btn-compact' : 'btn-fluent btn-fill btn-compact'}
+                disabled={pending || !catalog.dirty || !!catalog.invalid}
+                onClick={catalog.save}
+              >
+                {sync.pending === 'saving' ? t('settings.catalog_saving')
+                  : catalog.confirming ? t('settings.catalog_confirm_save') : t('settings.catalog_save_btn')}
+              </button>
               <button
                 type="button"
                 className="btn-fluent btn-fill btn-compact"
-                onClick={handleSaveCatalogSource}
+                disabled={pending || !catalog.canCancel}
+                onClick={catalog.cancel}
               >
-                <span>{t('settings.catalog_save_btn')}</span>
+                {t('common.cancel')}
               </button>
-            )}
-          </div>
-        )}
-        {isCatalogSourceConfirming && (
-          <InlineNotice tone="warning" role="status">
-            {t('settings.catalog_warn_custom')}
-          </InlineNotice>
-        )}
+            </div>
+          </>
+        ))}
 
-        {syncFeedback && (
+        {sync.feedback && (
           <InlineNotice
-            tone={syncFeedback.tone}
-            role={syncFeedback.tone === 'error' ? 'alert' : 'status'}
+            tone={sync.feedback.tone}
+            role={sync.feedback.tone === 'error' ? 'alert' : 'status'}
           >
-            {syncFeedback.text}
+            {sync.feedback.text}
           </InlineNotice>
         )}
       </div>

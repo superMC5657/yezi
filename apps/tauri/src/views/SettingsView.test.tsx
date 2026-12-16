@@ -1,10 +1,12 @@
 /** 测试 `SettingsView` 保存自定义应用收录源时的二次确认与持久化交互。 */
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import i18n from '../i18n';
 
 vi.mock('../services/api', () => {
   const tauriApi = {
+    saveSetting: async () => true,
     syncCatalog: async () => ({ updated: false, count: 0, message: 'ok' }),
     selectFolder: async () => null,
     listCustomScanDirs: async () => [],
@@ -35,6 +37,8 @@ vi.mock('../services/api', () => {
 vi.mock('../components/ClientUpdateRow', () => ({ ClientUpdateRow: () => null }));
 vi.mock('../components/OAuthAccountCard', () => ({ OAuthAccountCard: () => null }));
 
+import { tauriApi } from '../services/api';
+import { useCatalogSync } from '../app/hooks/useCatalogSync';
 import { SettingsView } from './SettingsView';
 import type { AppSettings } from '../types';
 
@@ -42,6 +46,7 @@ import type { AppSettings } from '../types';
 
 afterEach(async () => {
   cleanup();
+  vi.restoreAllMocks();
   await i18n.changeLanguage('zh-CN');
 });
 
@@ -57,7 +62,7 @@ function baseSettings(overrides?: Partial<AppSettings>): AppSettings {
     launch_on_startup: false,
     update_frequency: 'startup',
     detail_cache_ttl_minutes: 30,
-    catalog_source_url: '',
+    catalog_source_urls: '[]',
     watch_notify_frequency: 'daily',
     ...overrides,
   };
@@ -71,80 +76,189 @@ interface SavedCall {
 function renderSettings(
   settings: AppSettings,
   onSelectMirror: (id: string) => Promise<void> = async () => undefined,
+  installedCount = 0,
 ) {
   const calls: SavedCall[] = [];
   const onUpdateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]): void => {
     calls.push({ key, value });
   };
-  render(
-    <SettingsView
-      onSelectMirror={onSelectMirror}
-      theme="dark"
-      onSetTheme={() => undefined}
-      settings={settings}
-      onUpdateSetting={onUpdateSetting}
-      installedCount={0}
-      updateRulesCount={0}
-      onOpenRules={() => undefined}
-    />,
-  );
-  return { calls };
+  function Harness({ theme }: { theme: AppSettings['theme'] }) {
+    const [raw, setRaw] = useState(settings.catalog_source_urls);
+    const catalogSync = useCatalogSync(true, setRaw);
+    return (
+      <SettingsView
+        catalogSync={catalogSync}
+        onSelectMirror={onSelectMirror}
+        theme={theme}
+        onSetTheme={() => undefined}
+        settings={{ ...settings, theme, catalog_source_urls: raw }}
+        onUpdateSetting={onUpdateSetting}
+        installedCount={installedCount}
+        updateRulesCount={0}
+        onOpenRules={() => undefined}
+      />
+    );
+  }
+  const { rerender } = render(<Harness theme="dark" />);
+  return { calls, changeTheme: () => rerender(<Harness theme="light" />) };
 }
 
 function expandCustomSource() {
   const catalogRow = screen.getByText('收录清单').closest('.settings-row') as HTMLElement;
   fireEvent.click(within(catalogRow).getByRole('button', { name: '展开' }));
-  return screen.getByPlaceholderText('https://.../catalog.json');
 }
 
-describe('SettingsView custom catalog source confirm', () => {
-  it('custom URL arms a destructive confirm first and persists only on confirm', () => {
-    const { calls } = renderSettings(baseSettings());
-    const input = expandCustomSource();
-    fireEvent.change(input, { target: { value: 'https://evil.example.com/catalog.json' } });
-    fireEvent.click(screen.getByText('保存源'));
+const urlA = 'https://example.org/one.json';
+const urlB = 'https://example.org/two.json';
+const click = (name: string) => fireEvent.click(screen.getByText(name));
+const input = (index: number) => screen.getByLabelText('额外源地址 ' + index) as HTMLInputElement;
+const change = (index: number, value: string) => fireEvent.change(input(index), { target: { value } });
+const remove = (index: number) => fireEvent.click(screen.getByLabelText('移除第 ' + index + ' 个额外源'));
 
-    expect(calls).toHaveLength(0);
-    expect(screen.getByText('确认切换')).toBeTruthy();
-    expect(screen.getByText(/自定义源将替换官方收录清单/)).toBeTruthy();
-
-    fireEvent.click(screen.getByText('确认切换'));
-    expect(calls).toHaveLength(1);
-    expect(calls[0].key).toBe('catalog_source_url');
-    expect(calls[0].value).toBe('https://evil.example.com/catalog.json');
-  });
-
-  it('empty input (official default flow) saves immediately with no confirm', () => {
-    const { calls } = renderSettings(baseSettings());
+describe('SettingsView additional catalog sources', () => {
+  it('empty list never populates a default; add, collapse and unrelated changes keep the draft', async () => {
+    const save = vi.spyOn(tauriApi, 'saveSetting');
+    const sync = vi.spyOn(tauriApi, 'syncCatalog');
+    const { changeTheme } = renderSettings(baseSettings());
+    expect(screen.queryByText('添加源')).toBeNull();
     expandCustomSource();
-    fireEvent.click(screen.getByText('保存源'));
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0].value).toBe('');
-    expect(screen.queryByText('确认切换')).toBeNull();
-  });
-
-  it('cancelling the confirm discards without persisting', () => {
-    const { calls } = renderSettings(baseSettings());
-    const input = expandCustomSource();
-    fireEvent.change(input, { target: { value: 'https://evil.example.com/catalog.json' } });
-    fireEvent.click(screen.getByText('保存源'));
-    expect(screen.getByText('确认切换')).toBeTruthy();
-
-    fireEvent.click(screen.getByText('取消'));
-    expect(calls).toHaveLength(0);
-    expect(screen.queryByText('确认切换')).toBeNull();
-  });
-
-  it('re-saving the already-active custom URL applies immediately (no change)', () => {
-    const custom = 'https://mirror.example.com/catalog.json';
-    const { calls } = renderSettings(baseSettings({ catalog_source_url: custom }));
+    expect(screen.getByText('暂无额外源')).toBeTruthy();
+    expect(screen.queryByPlaceholderText('https://.../catalog.json')).toBeNull();
+    click('添加源');
+    expect(input(1).value).toBe('');
+    change(1, '  ' + urlB + ' ');
+    click('添加源');
+    change(2, urlA);
+    click('收起');
+    changeTheme();
     expandCustomSource();
-    fireEvent.click(screen.getByText('保存源'));
+    expect(input(1).value.trim()).toBe(urlB);
+    click('保存并同步');
+    expect(save).not.toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled();
+    expect(screen.getByText(/请确认所有新增或修改的源都可信/)).toBeTruthy();
+    click('确认保存');
+    await screen.findByText('额外源已保存。同步完成，共 0 个应用。');
+    expect(save).toHaveBeenCalledWith('catalog_source_urls', JSON.stringify([urlB, urlA]));
+    expect(sync).toHaveBeenCalledWith(true);
+    expect(input(1).value).toBe(urlB);
+  });
 
-    expect(calls).toHaveLength(1);
-    expect(calls[0].value).toBe(custom);
-    expect(screen.queryByText('确认切换')).toBeNull();
+  it('edit disarms a previous confirmation; cancel restores all saved rows', async () => {
+    const save = vi.spyOn(tauriApi, 'saveSetting');
+    renderSettings(baseSettings({ catalog_source_urls: JSON.stringify([urlA, urlB]) }));
+    expandCustomSource();
+    change(1, urlB);
+    expect(screen.getByText(/源地址重复/)).toBeTruthy();
+    click('保存并同步');
+    expect(screen.queryByText('确认保存')).toBeNull();
+    change(1, ' ');
+    expect(screen.getByText(/请填写或移除空白地址/)).toBeTruthy();
+    change(1, urlA + '?v=2');
+    click('保存并同步');
+    expect(screen.getByText('确认保存')).toBeTruthy();
+    remove(2);
+    expect(screen.queryByText('确认保存')).toBeNull();
+    click('保存并同步');
+    click('取消');
+    expect(input(1).value).toBe(urlA);
+    await act(async () => {});
+    expect(input(2).value).toBe(urlB);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('removal only, including the last entry, needs no warning; failed sync still refreshes the catalog', async () => {
+    const save = vi.spyOn(tauriApi, 'saveSetting');
+    vi.spyOn(tauriApi, 'syncCatalog').mockRejectedValueOnce(new Error('offline: https://private.example'));
+    const events = vi.spyOn(window, 'dispatchEvent');
+    renderSettings(baseSettings({ catalog_source_urls: JSON.stringify([urlA]) }));
+    expandCustomSource();
+    remove(1);
+    click('保存并同步');
+    expect(save).toHaveBeenCalledWith('catalog_source_urls', '[]');
+    await screen.findByText(/额外源已保存。同步失败/);
+    expect(screen.queryByText(/private.example/)).toBeNull();
+    expect(events.mock.calls.map(([e]) => e.type)).toEqual(expect.arrayContaining([
+      'yezi:catalog-synced', 'yezi:custom-apps-changed',
+    ]));
+    click('添加源');
+    click('取消');
+    expect(screen.getByText('暂无额外源')).toBeTruthy();
+  });
+
+  it('removing an earlier row keeps the remaining source and does not require a trust prompt', async () => {
+    const save = vi.spyOn(tauriApi, 'saveSetting');
+    renderSettings(baseSettings({ catalog_source_urls: JSON.stringify([urlA, urlB]) }));
+    expandCustomSource();
+    remove(1);
+    click('保存并同步');
+    await screen.findByText(/额外源已保存/);
+    expect(save).toHaveBeenCalledExactlyOnceWith('catalog_source_urls', JSON.stringify([urlB]));
+    expect(input(1).value).toBe(urlB);
+    expect(screen.queryByLabelText('额外源地址 2')).toBeNull();
+  });
+
+  it('manual sync uses saved sources without consuming a pending draft', async () => {
+    const save = vi.spyOn(tauriApi, 'saveSetting');
+    renderSettings(baseSettings({ catalog_source_urls: JSON.stringify([urlA]) }));
+    expandCustomSource();
+    change(1, urlB);
+    click('立即同步');
+    await screen.findByText('同步完成，共 0 个应用。');
+    expect(input(1).value).toBe(urlB);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('retains edits after rejected persistence and skips sync for both rejection and false', async () => {
+    const save = vi.spyOn(tauriApi, 'saveSetting').mockRejectedValueOnce(new Error('db')).mockResolvedValueOnce(false);
+    const sync = vi.spyOn(tauriApi, 'syncCatalog');
+    renderSettings(baseSettings({ catalog_source_urls: JSON.stringify([urlA]) }));
+    expandCustomSource();
+    change(1, urlB);
+    for (let i = 0; i < 2; ++i) {
+      click('保存并同步');
+      click('确认保存');
+      await screen.findByText(/未保存。/);
+      expect(input(1).value).toBe(urlB);
+    }
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(sync).not.toHaveBeenCalled();
+    click('取消');
+    expect(input(1).value).toBe(urlA);
+  });
+
+  it('awaits the write, serializes manual sync and edits, and reports partial success plus archived apps', async () => {
+    let complete!: (value: boolean) => void;
+    const save = vi.spyOn(tauriApi, 'saveSetting').mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    let finish!: () => void;
+    const sync = vi.spyOn(tauriApi, 'syncCatalog').mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ updated: true, count: 12, failed_sources: 1, graduated: ['owner/app'], message: '' });
+    }));
+    renderSettings(baseSettings({ catalog_source_urls: JSON.stringify([urlA]) }));
+    expandCustomSource();
+    change(1, urlB);
+    click('保存并同步');
+    click('确认保存');
+    click('立即同步');
+    expect(input(1).disabled).toBe(true);
+    expect(sync).not.toHaveBeenCalled();
+    await act(async () => complete(true));
+    expect(save).toHaveBeenCalledExactlyOnceWith('catalog_source_urls', JSON.stringify([urlB]));
+    expect(input(1).disabled).toBe(true);
+    click('同步中...');
+    click('添加源');
+    expect(sync).toHaveBeenCalledExactlyOnceWith(true);
+    await act(async () => finish());
+    expect(screen.getByText(/额外源已保存。部分同步失败：1 个源.*12 个应用.*owner\/app/)).toBeTruthy();
+    expect(input(1).disabled).toBe(false);
+    expect(input(1).value).toBe(urlB);
+  });
+
+  it('does not allow a malformed settings payload to be overwritten as an empty list', async () => {
+    renderSettings(baseSettings({ catalog_source_urls: 'bad data' }));
+    expandCustomSource();
+    expect(await screen.findByText(/暂时无法读取额外源/)).toBeTruthy();
+    expect(screen.queryByText('保存并同步')).toBeNull();
   });
 
   it('allows switching interface language between zh-CN and en-US', () => {
@@ -174,6 +288,12 @@ describe('SettingsView custom catalog source confirm', () => {
 
     // 网络与代理设置行
     expect(screen.getByText('Download Mirror')).toBeTruthy();
+    const catalog = screen.getByText('Catalog').closest('.settings-row') as HTMLElement;
+    fireEvent.click(within(catalog).getByRole('button', { name: 'Expand' }));
+    expect(screen.getByText('No additional sources')).toBeTruthy();
+    click('Add source');
+    expect(screen.getByLabelText('Additional source address 1')).toBeTruthy();
+    expect(screen.getByText('Save and sync')).toBeTruthy();
 
     // 导出与备份设置行
     expect(screen.getByText('Export & Backup')).toBeTruthy();
@@ -399,18 +519,7 @@ describe('SettingsView unified export feedback', () => {
     };
     window.addEventListener('yezi:toast', onToast);
     try {
-      render(
-        <SettingsView
-          onSelectMirror={async () => undefined}
-          theme="dark"
-          onSetTheme={() => undefined}
-          settings={baseSettings()}
-          onUpdateSetting={() => undefined}
-          installedCount={1}
-          updateRulesCount={0}
-          onOpenRules={() => undefined}
-        />,
-      );
+      renderSettings(baseSettings(), undefined, 1);
       fireEvent.click(screen.getByText('导出应用列表'));
       await waitFor(() => {
         expect(

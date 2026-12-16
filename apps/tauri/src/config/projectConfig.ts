@@ -45,7 +45,7 @@ const FALLBACK_CONFIG: ProjectConfigSnapshot = {
     detailTtlMinutes: 60,
   },
   catalog: {
-    defaultSourceUrl: 'https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json',
+    defaultSourceUrl: '',
     submitIssueUrl: 'https://github.com/superMC5657/yezi-catalog/issues/new',
   },
   launchpad: {

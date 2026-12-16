@@ -11,7 +11,8 @@ import { StorageSection } from './SettingsView/sections/StorageSection';
 import { NetworkDataSection, type ProxyTestResult } from './SettingsView/sections/NetworkDataSection';
 import { DataManagementSection } from './SettingsView/sections/DataManagementSection';
 import { AffinityPrivacyRow } from '../components/AffinityPrivacyRow';
-import { useFeedbackState } from '../components/useFeedbackState';
+import type { CatalogSync } from '../app/hooks/useCatalogSync';
+import { useCatalogEditor } from './SettingsView/useCatalogEditor';
 
 function mirrorSetting(input: string): string {
   const value = input.trim();
@@ -34,6 +35,7 @@ const SettingsSection: React.FC<SettingsSectionProps> = ({ title, children }) =>
 );
 
 interface SettingsViewProps {
+  catalogSync: CatalogSync;
   onSelectMirror: (id: string) => Promise<void>;
   theme: 'light' | 'dark' | 'system';
   onSetTheme: (theme: 'light' | 'dark' | 'system') => void;
@@ -45,6 +47,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  catalogSync,
   onSelectMirror,
   theme,
   onSetTheme,
@@ -69,41 +72,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [savingProxy, setSavingProxy] = useState(false);
   const [proxyError, setProxyError] = useState<string | null>(null);
 
-  const [catalogSourceUrl, setCatalogSourceUrl] = useState(
-    settings.catalog_source_url || ''
-  );
-
-  useEffect(() => {
-    if (settings.catalog_source_url) {
-      setCatalogSourceUrl(settings.catalog_source_url);
-    }
-  }, [settings.catalog_source_url]);
-  const [showAdvancedSource, setShowAdvancedSource] = useState(false);
-  const [isCatalogSourceConfirming, setIsCatalogSourceConfirming] = useState(false);
-
-  const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
-  const {
-    feedback: syncFeedback,
-    showSuccess: showSyncSuccess,
-    showError: showSyncError,
-    clear: clearSyncFeedback,
-  } = useFeedbackState({ successDurationMs: 5000 });
-
-  const handleSyncCatalog = async () => {
-    setIsSyncingCatalog(true);
-    clearSyncFeedback();
-    try {
-      const res = await tauriApi.syncCatalog(true);
-      showSyncSuccess(res.message);
-      window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
-      // 同步可能触发转正归档：通知 customApps 重载，收录页/计数立即跟随（无需重启）。
-      window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
-    } catch (e) {
-      showSyncError(t('settings.catalog_sync_failed', { error: String(e) }));
-    } finally {
-      setIsSyncingCatalog(false);
-    }
-  };
+  const catalog = useCatalogEditor(settings.catalog_source_urls, catalogSync);
 
   useEffect(() => {
     if (editingMirror.current) return;
@@ -174,21 +143,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // 关注更新的应用内提醒频率（每次启动 / 每天），经 user_settings 持久化
   const handleSelectWatchFrequency = (id: 'startup' | 'daily') => onUpdateSetting('watch_notify_frequency', id);
 
-  // 信任阻尼：切换至非默认（自定义）收录源将替换受信任的目录，
-  // 属于敏感破坏性操作，必须经过二次显式确认。保存为空值（即恢复官方默认源流）立即生效。
-  const stagedCatalogUrl = catalogSourceUrl.trim();
-  const isCustomCatalogSourceChange =
-    stagedCatalogUrl.length > 0 && stagedCatalogUrl !== (settings.catalog_source_url || '').trim();
-
-  const handleSaveCatalogSource = () => {
-    if (isCustomCatalogSourceChange && !isCatalogSourceConfirming) {
-      setIsCatalogSourceConfirming(true);
-      return;
-    }
-    onUpdateSetting('catalog_source_url', stagedCatalogUrl);
-    setIsCatalogSourceConfirming(false);
-  };
-
   const [settingsSearch, setSettingsSearch] = useState('');
   const query = settingsSearch.trim().toLowerCase();
   const matchGroup = (keywords: string[]) => {
@@ -231,6 +185,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     t('settings.network_data'),
     t('settings.proxy_title'),
     t('settings.catalog_sync_title'),
+    t('settings.catalog_add_source'), 'source',
     '网络', '代理', '镜像', '加速', '源', '清单', '收录', '测试', '延迟', '直连', '账号', '登录', '配额',
     'proxy', 'mirror', 'catalog', 'oauth', 'github', 'network', 'account', 'token', 'latency',
   ]);
@@ -341,16 +296,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             proxyError={proxyError}
             handleTestProxy={handleTestProxy}
             handleSaveProxy={handleSaveProxy}
-            catalogSourceUrl={catalogSourceUrl}
-            setCatalogSourceUrl={setCatalogSourceUrl}
-            isSyncingCatalog={isSyncingCatalog}
-            syncFeedback={syncFeedback}
-            showAdvancedSource={showAdvancedSource}
-            setShowAdvancedSource={setShowAdvancedSource}
-            isCatalogSourceConfirming={isCatalogSourceConfirming}
-            setIsCatalogSourceConfirming={setIsCatalogSourceConfirming}
-            handleSyncCatalog={handleSyncCatalog}
-            handleSaveCatalogSource={handleSaveCatalogSource}
+            catalog={catalog}
           />
         </SettingsSection>
       )}

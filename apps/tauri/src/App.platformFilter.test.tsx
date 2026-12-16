@@ -444,7 +444,7 @@ vi.mock('./services/api', () => {
       launch_on_startup: false,
       update_frequency: 'manual',
       detail_cache_ttl_minutes: 30,
-      catalog_source_url: '',
+      catalog_source_urls: '[]',
       watch_notify_frequency: 'daily',
     },
   };

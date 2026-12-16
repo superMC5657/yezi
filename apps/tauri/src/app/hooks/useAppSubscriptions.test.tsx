@@ -152,6 +152,7 @@ import {
 
 function renderSubs(
   overrides: {
+    activeQuery?: string;
     appsRef?: { current: AppSummary[] };
     fullCatalogAppsRef?: { current: AppSummary[] };
     localApps?: readonly AppSummary[];
@@ -204,7 +205,7 @@ function renderSubs(
       patchIcons,
       findById,
     },
-    searchContext: { currentSearchIdRef },
+    searchContext: { currentSearchIdRef, activeQuery: overrides.activeQuery },
     currentView: overrides.currentView ?? ('home' as const),
     localApps: overrides.localApps,
     library: {
@@ -450,6 +451,29 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
     expect(restamped[0].is_cataloged).toBe(true);
     expect(restamped[0].source).toBe('remote');
     expect(restamped[0].status).toBeUndefined();
+  });
+
+  it('同步重放已有本地搜索，迟到的旧结果不复活已移除源的应用', async () => {
+    let late!: (rows: AppSummary[]) => void;
+    const stale = [makeRow('acme/old')];
+    mocks.searchApps.mockResolvedValueOnce(stale)
+      .mockResolvedValueOnce(stale)
+      .mockImplementationOnce(() => new Promise<AppSummary[]>((resolve) => { late = resolve; }))
+      .mockResolvedValue([]);
+    const { deps } = renderSubs({ activeQuery: 'acme' });
+    await flush();
+    expect(deps.setApps).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
+      await flush();
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
+      await flush();
+      late(stale);
+      await flush();
+    });
+    expect(mocks.searchApps).toHaveBeenLastCalledWith('acme');
+    expect(deps.setApps).toHaveBeenCalledExactlyOnceWith([]);
+    expect(deps.setFullCatalogApps).toHaveBeenLastCalledWith([]);
   });
 
   it('初始 searchApps 晚于 yezi:catalog-synced 返回时不得覆盖同步后新目录', async () => {

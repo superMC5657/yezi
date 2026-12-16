@@ -34,7 +34,7 @@ const FULL_SETTINGS: Record<string, string> = {
   launch_on_startup: 'true',
   update_frequency: 'daily',
   detail_cache_ttl_minutes: '60',
-  catalog_source_url: 'https://example.com/catalog.json',
+  catalog_source_urls: '["https://example.com/a.json","https://example.com/b.json"]',
   watch_notify_frequency: 'startup',
 };
 
@@ -50,7 +50,7 @@ const EXPECTED_SETTINGS = {
   launch_on_startup: true,
   update_frequency: 'daily',
   detail_cache_ttl_minutes: 60,
-  catalog_source_url: 'https://example.com/catalog.json',
+  catalog_source_urls: '["https://example.com/a.json","https://example.com/b.json"]',
   watch_notify_frequency: 'startup',
 };
 

@@ -3,6 +3,7 @@ import { AppSettings } from './types';
 import { tauriApi, DEFAULT_SETTINGS } from './services/api';
 import i18n, { getSystemLanguage } from './i18n';
 import { appZoomFactor, fontScaleFor } from './utils/density';
+import { useCatalogSync } from './app/hooks/useCatalogSync';
 import { notifyToast } from './useToasts';
 
 /** 详情缓存 TTL 有效挡位（分钟，0 表示每次实时校验）。 */
@@ -41,6 +42,12 @@ export function useAppSettings() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   // 每个设置的写入序号：只有最后一次写入才回滚 / 回放副作用，避免在途旧写覆盖新值。
   const latestWriteSeq = useRef<Partial<Record<keyof AppSettings, number>>>({});
+
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
+  const catalogSync = useCatalogSync(sourcesLoaded, (value) => {
+    latestWriteSeq.current.catalog_source_urls = (latestWriteSeq.current.catalog_source_urls ?? 0) + 1;
+    setSettings((prev) => ({ ...prev, catalog_source_urls: value }));
+  });
 
   const applyFontSize = (sizeKey: string) => {
     document.documentElement.setAttribute('data-font-size', sizeKey);
@@ -103,11 +110,14 @@ export function useAppSettings() {
     if (!persisted.language) {
       merged.language = getSystemLanguage();
     }
-    if (source === 'startup' && latestWriteSeq.current.active_mirror) {
-      setSettings((prev) => ({ ...merged, active_mirror: prev.active_mirror }));
-    } else {
-      setSettings(merged);
-    }
+    const keepMirror = source === 'startup' && latestWriteSeq.current.active_mirror;
+    const keepSources = source === 'startup' && latestWriteSeq.current.catalog_source_urls;
+    setSettings((prev) => ({
+      ...merged,
+      active_mirror: keepMirror ? prev.active_mirror : merged.active_mirror,
+      catalog_source_urls: keepSources ? prev.catalog_source_urls : merged.catalog_source_urls,
+    }));
+    if (!keepSources) setSourcesLoaded(typeof persisted.catalog_source_urls === 'string');
     void i18n.changeLanguage(merged.language);
 
     applyTheme(merged.theme);
@@ -206,5 +216,6 @@ export function useAppSettings() {
     handleToggleLanguage,
     handleUpdateSetting,
     handleSelectMirror,
+    catalogSync,
   };
 }

@@ -193,7 +193,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   launch_on_startup: false,
   update_frequency: 'startup',
   detail_cache_ttl_minutes: PROJECT_CONFIG.cache.detailTtlMinutes,
-  catalog_source_url: '',
+  catalog_source_urls: '[]',
   watch_notify_frequency: 'daily',
 };
 

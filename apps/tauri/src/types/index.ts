@@ -276,7 +276,7 @@ export interface AppSettings {
   launch_on_startup: boolean;
   update_frequency: 'startup' | 'daily' | 'manual';
   detail_cache_ttl_minutes: number;
-  catalog_source_url: string;
+  catalog_source_urls: string;
   // 关注更新的应用内提醒频率（每次启动检查 / 每天汇总）
   watch_notify_frequency: 'startup' | 'daily';
   // 推荐画像信号源开关（默认开启）：本地应用信息 / GitHub 用户信息
@@ -372,6 +372,8 @@ export interface FeaturedPage {
 export type FeedbackScope = 'app' | 'category';
 
 export interface SyncCatalogResult {
+  failed_sources?: number;
+  graduated?: string[];
   updated: boolean;
   count: number;
   message: string;
@@ -681,7 +683,7 @@ export interface UserDataBackupSettings {
   launch_on_startup?: boolean;
   update_frequency?: string;
   detail_cache_ttl_minutes?: number;
-  catalog_source_url?: string;
+  catalog_source_urls?: string;
   watch_notify_frequency?: string;
 }
 

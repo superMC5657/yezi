@@ -29,7 +29,7 @@ interface UseAppSubscriptionsParams {
   >;
   searchContext: {
     currentSearchIdRef: React.MutableRefObject<string>;
-    hasActiveQuery?: () => boolean;
+    activeQuery?: string;
   };
   /** 本地收录合并行（含 source/status，供最近浏览黄标叠加；仅搬标记）。 */
   localApps?: readonly AppSummary[];
@@ -61,25 +61,38 @@ export function useAppSubscriptions({
     patchIcons,
     findById,
   } = catalogLists;
-  const { currentSearchIdRef, hasActiveQuery } = searchContext;
+  const { currentSearchIdRef, activeQuery } = searchContext;
   const { setFavoriteIds, setOAuthUser, applyPersistedSettings } = library;
 
   const applyPersistedSettingsRef = useLatestRef(applyPersistedSettings);
   const showToastRef = useLatestRef(notify.showToast);
   const tRef = useLatestRef(notify.t);
   const localAppsRef = useLatestRef(localApps);
-  const hasActiveQueryRef = useLatestRef(hasActiveQuery);
+  const activeQueryRef = useLatestRef(activeQuery);
 
   // 初始加载 + 目录同步 + 唯一 `yezi://icon-ready` 订阅
   useEffect(() => {
     const startupCtx = newMountCtx();
     let catalogLoadSeq = 0;
-    const reloadCatalogApps = (restampRecents: boolean) => {
+    const reloadCatalogApps = (restampRecents: boolean, replayQuery = false) => {
       const seq = ++catalogLoadSeq;
       tauriApi.searchApps('').then((nextApps) => {
         if (!startupCtx.mounted || seq !== catalogLoadSeq) return;
-        if (!hasActiveQueryRef.current?.()) {
+        const query = activeQueryRef.current;
+        if (!query) {
           setApps(nextApps);
+        } else if (replayQuery) {
+          // 设置页仍可能保留首页的搜索词。只刷新本地结果，不切换视图或重启在线搜索。
+          const searchId = currentSearchIdRef.current;
+          const current = () => startupCtx.mounted && seq === catalogLoadSeq
+            && query === activeQueryRef.current && searchId === currentSearchIdRef.current;
+          void tauriApi.searchApps(query).then((rows) => {
+            if (current()) setApps(rows);
+          }).catch(() => {
+            if (!current()) return;
+            const ids = new Set(nextApps.map((row) => row.id));
+            setApps((prev) => prev.filter((row) => ids.has(row.id)));
+          });
         }
         setFullCatalogApps(nextApps);
         if (restampRecents) {
@@ -142,11 +155,13 @@ export function useAppSubscriptions({
     tauriApi.getRuntimeConfig?.().then((cfg) => applyRuntimeConfigOverride(cfg)).catch(() => {});
 
     tauriApi.getSettings().then((persisted) => {
-      applyPersistedSettingsRef.current(persisted, 'startup');
+      if (startupCtx.mounted) applyPersistedSettingsRef.current(persisted, 'startup');
+    }).catch(() => {
+      // 读取失败时不以空的默认列表覆盖数据库中的额外源。
     });
 
     const handleCatalogSynced = () => {
-      reloadCatalogApps(true);
+      reloadCatalogApps(true, true);
     };
     listenWindowEvent(startupCtx, 'yezi:catalog-synced', handleCatalogSynced);
 

@@ -253,6 +253,29 @@ describe('settings & icon cycle demo parity', () => {
     });
   });
 
+  it('only exposes extra sources and persists their order, including an explicit empty list', () => {
+    const read = () => handleGetSettings({ ui_scale: '100', font_size: '14' });
+    const key = 'catalog_source_urls';
+    const official = PROJECT_CONFIG.catalog.defaultSourceUrl;
+    demoStore().settings.catalog_source_url = official;
+    expect(read()).not.toHaveProperty('catalog_source_url');
+    expect(read()[key]).toBe('[]');
+    const a = 'https://example.com/a';
+    const b = 'https://example.com/b';
+    demoStore().settings.catalog_source_url = a;
+    expect(read()[key]).toBe(JSON.stringify([a]));
+    handleSaveSetting({ key, value: JSON.stringify(['  ' + b, a]) });
+    hydrateDemoStore();
+    expect(read()[key]).toBe(JSON.stringify([b, a]));
+    for (const list of [[official], [a, a + '#same'], [''], ['https://u:p@example.org'], ['//network'], ['smb://host/file']]) {
+      expect(() => handleSaveSetting({ key, value: JSON.stringify(list) })).toThrow();
+    }
+    expect(read()[key]).toBe(JSON.stringify([b, a]));
+    handleSaveSetting({ key, value: '[]' });
+    hydrateDemoStore();
+    expect(read()[key]).toBe('[]');
+  });
+
   it('handleSaveSetting and handleSwitchMirror persist across hydrate and merge into handleGetSettings', () => {
     handleSaveSetting({ key: 'portable_dir', value: 'D:\\Apps' });
     handleSaveSetting({ key: 'update_frequency', value: 'manual' });

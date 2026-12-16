@@ -7,6 +7,7 @@ import type {
   TrendBoardId,
   TrendBoardResponse,
 } from '../../types';
+import { demoSources } from './catalogSources';
 import { PROJECT_CONFIG } from '../../config/projectConfig';
 import { demoTrendBoard } from '../fixtures';
 import { demoStore, persistDemo } from '../demoState';
@@ -34,6 +35,14 @@ export function handleGetSettings(displayDefaults: {
     ui_scale: displayDefaults.ui_scale,
     font_size: displayDefaults.font_size,
   };
+  const legacy = result.catalog_source_url?.trim();
+  delete result.catalog_source_url;
+  try {
+    const raw = result.catalog_source_urls ?? JSON.stringify(legacy ? [legacy] : []);
+    result.catalog_source_urls = demoSources(raw, true);
+  } catch {
+    result.catalog_source_urls = '[]';
+  }
   if (displayDefaults.theme) {
     result.theme = displayDefaults.theme;
   }
@@ -45,9 +54,11 @@ export function handleGetSettings(displayDefaults: {
 
 export function handleSaveSetting(a: InvokeArgs): boolean {
   const key = argStr(a, 'key');
+  if (key === 'catalog_source_url') throw new Error('Unknown setting');
   const value = a['value'];
   if (key && typeof value !== 'undefined') {
-    demoStore().settings[key] = String(value);
+    demoStore().settings[key] = key === 'catalog_source_urls' ? demoSources(String(value)) : String(value);
+    if (key === 'catalog_source_urls') delete demoStore().settings.catalog_source_url;
     persistDemo('settings');
   }
   return true;
