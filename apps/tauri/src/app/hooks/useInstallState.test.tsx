@@ -298,6 +298,23 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(deps.showToast).not.toHaveBeenCalled();
   });
 
+  it('卸载成功后的刷新失败不改写回执、不丢弃旧行、不重复卸载', async () => {
+    const { rendered, deps } = renderInstall();
+    const app = makeInstalled('acme/atlas');
+    act(() => rendered.result.current.setInstalledApps([app]));
+    await act(async () => rendered.result.current.requestUninstallPreview(app.app_id));
+    mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done', token: '', candidates: [], items: [] });
+    mocks.getInstalledApps.mockRejectedValueOnce(new Error('inventory unavailable'));
+    await act(async () => rendered.result.current.confirmUninstall());
+    expect(rendered.result.current.uninstallReview).toMatchObject({
+      outcome: { kind: 'done' }, inventoryRefreshFailed: true,
+    });
+    expect(deps.showToast).not.toHaveBeenCalled();
+    expect(rendered.result.current.installedApps).toEqual([app]);
+    await act(async () => rendered.result.current.confirmUninstall());
+    expect(mocks.uninstallApp).toHaveBeenCalledTimes(1);
+  });
+
   it('卸载效果待核对：刷新但不猜测结果，保留消息与独立刷新错误且不重发', async () => {
     const { rendered, deps } = renderInstall();
     const app = makeInstalled('acme/atlas');

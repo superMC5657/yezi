@@ -842,6 +842,11 @@ describe('InstalledView myApps domain prop contract', () => {
     expect(screen.getByText(/domain err/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
     expect(loadInstalledApps).toHaveBeenCalledTimes(1);
+    cleanup();
+    render(<InstalledView myApps={{ ...myApps!, installLoadError: 'stale inventory' }} />);
+    expect(screen.getByRole('alert').textContent).toContain('stale inventory');
+    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
+    expect(loadInstalledApps).toHaveBeenCalledTimes(2);
   });
 
   it('切出视图重挂后仍保留 myApps 提升的 isUpdatingAll 与 installingAppIds 禁用态', async () => {

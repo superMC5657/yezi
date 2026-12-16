@@ -1182,6 +1182,10 @@ impl Render for InstalledView {
             )
         });
 
+        let stale_error = library
+            .install_load_error
+            .clone()
+            .filter(|_| !rows.empty && self.active_tab != InstalledFilterTabId::Downloads);
         let body: AnyElement = if self.active_tab == InstalledFilterTabId::Downloads {
             self.render_downloads_body(
                 download_tasks.is_empty(),
@@ -1254,6 +1258,30 @@ impl Render for InstalledView {
             .child(header)
             .when_some(progress_banner, |this, banner| this.child(banner))
             .when_some(filter_bar, |this, bar| this.child(bar))
+            .when_some(stale_error, |this, error| {
+                let store = self.app_store.clone();
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(crate::components::InlineNotice::new(
+                            crate::theme::NoticeTone::Warning,
+                            crate::i18n::t_args(
+                                locale,
+                                "installed.stale_inventory",
+                                &[("error", &error)],
+                            ),
+                        ))
+                        .child(
+                            Button::new("installed-retry-stale")
+                                .small()
+                                .secondary()
+                                .label(t(locale, "installed.retry_load"))
+                                .on_click(move |_, _, cx| {
+                                    store.update(cx, |s, cx| s.refresh_installed_apps(cx))
+                                }),
+                        ),
+                )
+            })
             .child(body)
     }
 }

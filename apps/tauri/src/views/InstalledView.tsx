@@ -31,6 +31,7 @@ import {
   UpdateItem,
   UpdateRule,
 } from '../types';
+import { InlineNotice } from '../components/InlineNotice';
 import { EmptyState } from '../components/EmptyState';
 import { EMPTY_IDS, FilterEmptyState, ViewShell, resolvePlatformReset } from './ViewShell';
 import { useAppContextProps, type AppContextProps } from '../app/AppContext';
@@ -606,6 +607,13 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
         />
       )}
 
+      {activeTab !== 'downloads' && installedApps.length > 0 && loadError && (
+        <InlineNotice role="alert" tone="warning">
+          {t('installed.stale_inventory', { error: loadError })}{' '}
+          {onRetryLoad && <button type="button" className="btn-fluent btn-secondary btn-compact"
+            onClick={() => void onRetryLoad()}>{t('installed.retry_load')}</button>}
+        </InlineNotice>
+      )}
       {activeTab === 'downloads' ? (
         visibleDownloadTasks.length === 0 ? (
           downloadTasks.length === 0 ? (

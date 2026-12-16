@@ -85,6 +85,36 @@ impl AppStore {
         self.refresh_inventory(false, cx);
     }
 
+    pub(super) fn finish_uninstall_feedback(&mut self, refreshed: bool, cx: &mut Context<Self>) {
+        let locale = Locale::current(cx);
+        for name in std::mem::take(&mut self.library.uninstall_feedback) {
+            let (text, tone) = match (name, refreshed) {
+                (None, true) => continue,
+                (None, false) => (
+                    t(locale, "toast.inventory_refresh_failed").to_owned(),
+                    NoticeTone::Warning,
+                ),
+                (Some(name), ok) => (
+                    t_args(
+                        locale,
+                        if ok {
+                            "toast.uninstall_success"
+                        } else {
+                            "toast.uninstalled_refresh_failed"
+                        },
+                        &[("name", &name)],
+                    ),
+                    if ok {
+                        NoticeTone::Success
+                    } else {
+                        NoticeTone::Warning
+                    },
+                ),
+            };
+            self.push_toast_internal(text, tone, cx);
+        }
+    }
+
     pub(super) fn refresh_inventory(&mut self, check_remote: bool, cx: &mut Context<Self>) {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             return;
@@ -108,6 +138,7 @@ impl AppStore {
                 match res {
                     Ok(apps) => {
                         this.library.set_installed_apps(apps);
+                        this.finish_uninstall_feedback(true, cx);
                         this.refresh_cached_updates(cx);
                         this.hydrate_missing_installed_platforms(cx);
                         cx.notify();
@@ -119,6 +150,7 @@ impl AppStore {
                     Err(err) => {
                         this.library.installed_loaded = true;
                         this.library.install_load_error = Some(err.to_string());
+                        this.finish_uninstall_feedback(false, cx);
                         if check_remote {
                             this.push_toast_internal(
                                 t_args(
