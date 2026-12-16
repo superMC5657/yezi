@@ -298,10 +298,9 @@ pub fn pick_default_pending_bucket(buckets: &PendingBuckets) -> PendingBucket {
     }
 }
 
-/// 统计当前分组签内条目的侧边栏平台分布（6 平台全覆盖，不受平台筛选影响）；
-/// 收录池为空时返回 `None` 交还侧栏全局计数。
-/// 将自定义草稿条目转换为用于预览卡片展示的 `AppSummary`。
-pub fn catalog_item_to_summary(item: &CatalogItem) -> AppSummary {
+/// 转正归档只更新条目，预览徽标以归档标记和收录状态为准。
+pub fn pending_preview_summary(entry: &CustomAppEntry) -> AppSummary {
+    let item = &entry.item;
     AppSummary {
         core: AppCore {
             id: item.id.clone(),
@@ -316,7 +315,7 @@ pub fn catalog_item_to_summary(item: &CatalogItem) -> AppSummary {
             forks: item.forks,
             license: item.license.clone(),
             latest_version: item.default_version.clone(),
-            is_verified: item.is_verified,
+            is_verified: entry.archived,
             forge: None,
             forge_host: None,
             homepage: item.homepage.clone(),
@@ -325,13 +324,15 @@ pub fn catalog_item_to_summary(item: &CatalogItem) -> AppSummary {
             category_name: item.category_name.clone(),
             is_cataloged: Some(false),
             source: None,
-            status: None,
+            status: Some(entry.status.clone()),
             added_at: item.added_at.clone(),
             alternatives: item.alternatives.clone(),
         },
     }
 }
 
+/// 统计当前分组签内条目的侧边栏平台分布（6 平台全覆盖，不受平台筛选影响）；
+/// 收录池为空时返回 `None` 交还侧栏全局计数。
 pub fn compute_pending_platform_counts(
     entries: &[CustomAppEntry],
     active_bucket: PendingBucket,
@@ -603,6 +604,33 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             archived,
+        }
+    }
+
+    #[test]
+    fn preview_badge_follows_library_status_and_archive_takes_priority() {
+        use crate::components::{resolve_verified_badge_variant, VerifiedBadgeVariant::*};
+
+        for (status, expected) in [
+            ("draft", None),
+            ("collected", Some(Local)),
+            ("local_collected", Some(Local)),
+            ("submitted", Some(Local)),
+        ] {
+            let mut row = entry("a/app", status, false, &[]);
+            for (archived, badge) in [(false, expected), (true, Some(Verified))] {
+                row.archived = archived;
+                let core = pending_preview_summary(&row).core;
+                assert_eq!(
+                    resolve_verified_badge_variant(
+                        core.is_verified,
+                        core.source.as_deref(),
+                        core.status.as_deref(),
+                    ),
+                    badge,
+                    "{status}, archived={archived}"
+                );
+            }
         }
     }
 

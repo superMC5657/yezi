@@ -94,7 +94,7 @@ export const PendingRichCard: React.FC<PendingRichCardProps> = ({
         </div>
       </div>
 
-      {/* 富卡主体：复用 AppCard（source=local 即本地收录徽标）作纯预览；inert 使整卡及其按钮不可点击、不可聚焦 */}
+      {/* inert 使预览卡及其按钮不可点击、不可聚焦 */}
       <div data-testid="pending-card-preview" inert style={{ marginBottom: '12px' }}>
         <AppCard
           app={cardApp}
