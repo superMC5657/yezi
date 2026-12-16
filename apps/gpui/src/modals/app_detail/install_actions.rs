@@ -610,9 +610,10 @@ pub fn render_install_actions(
                         t(locale, "detail.install.redownload").into()
                     } else {
                         match action_kind {
-                            AssetActionKind::Install | AssetActionKind::Portable => {
-                                t(locale, "detail.install.install").into()
+                            AssetActionKind::Portable => {
+                                t(locale, "uninstall_review.managed").into()
                             }
+                            AssetActionKind::Install => t(locale, "detail.install.install").into(),
                             AssetActionKind::DownloadOnly => {
                                 t(locale, "detail.install.download").into()
                             }
@@ -637,37 +638,28 @@ pub fn render_install_actions(
                     }
 
                     primary_btn =
-                        primary_btn.on_click(cx.listener(
-                            move |this, _, _, cx| match action_kind {
-                                AssetActionKind::DownloadOnly => {
-                                    store_install.update(cx, |s, cx| {
-                                        s.download_asset_only(
-                                            &app_id_install,
-                                            selected_for_install.clone(),
-                                            cx,
-                                        );
-                                    });
-                                }
-                                AssetActionKind::Portable => {
-                                    this.install_portable_with_picker(
-                                        app_id_install.clone(),
+                        primary_btn.on_click(cx.listener(move |_, _, _, cx| match action_kind {
+                            AssetActionKind::DownloadOnly => {
+                                store_install.update(cx, |s, cx| {
+                                    s.download_asset_only(
+                                        &app_id_install,
                                         selected_for_install.clone(),
                                         cx,
                                     );
-                                }
-                                AssetActionKind::Install => {
-                                    store_install.update(cx, |s, cx| {
-                                        s.install_app_with_options(
-                                            &app_id_install,
-                                            selected_for_install.clone(),
-                                            None,
-                                            false,
-                                            cx,
-                                        );
-                                    });
-                                }
-                            },
-                        ));
+                                });
+                            }
+                            AssetActionKind::Install | AssetActionKind::Portable => {
+                                store_install.update(cx, |s, cx| {
+                                    s.install_app_with_options(
+                                        &app_id_install,
+                                        selected_for_install.clone(),
+                                        None,
+                                        false,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }));
 
                     row.when(is_task_downloading, |r| {
                         r.child(render_cancel_download_button(
@@ -677,6 +669,24 @@ pub fn render_install_actions(
                             app_cancel,
                             st_cancel,
                         ))
+                    })
+                    .when(action_kind == AssetActionKind::Portable, |r| {
+                        let id = snap.id.clone();
+                        let asset = primary_asset.map(|a| a.name.clone());
+                        r.child(
+                            Button::new("detail-portable-custom")
+                                .secondary()
+                                .small()
+                                .disabled(is_busy || !has_asset)
+                                .label(t(locale, "uninstall_review.dedicated"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.install_portable_with_picker(
+                                        id.clone(),
+                                        asset.clone(),
+                                        cx,
+                                    );
+                                })),
+                        )
                     })
                     .child(primary_btn)
                 }),

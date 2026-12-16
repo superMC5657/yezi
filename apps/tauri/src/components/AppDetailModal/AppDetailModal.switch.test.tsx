@@ -105,6 +105,16 @@ function makeApp(id: string, name: string, releases: ReleaseAsset[]): AppDetailV
 }
 
 describe('AppDetailModal in-place app switch', () => {
+  it('installs a specified portable archive into the managed folder by default', async () => {
+    const onInstall = vi.fn();
+    const app = makeApp('Org/Tool', 'Tool', [makeAsset({ name: 'tool.zip', kind: 'portable_zip' })]);
+    render(<AppDetailModal app={app} isInstalled={false} platformLoading={false}
+      onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i }));
+    fireEvent.click(await screen.findByText(/确认安装|Confirm install/i));
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', undefined);
+  });
+
   it('previews shared-bin paths before install and invalidates stale names', async () => {
     const onInstall = vi.fn();
     hooks.selectFolder.mockResolvedValueOnce('D:/bin');
