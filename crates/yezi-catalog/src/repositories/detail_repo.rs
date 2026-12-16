@@ -26,7 +26,24 @@ impl DetailRepository {
         cycle: Option<&AppIconCycle>,
         etag_writes: &[EtagWrite],
     ) -> Result<()> {
+        Self::persist_detail_bundle_at_revision(db, app_id, detail, cycle, etag_writes, None)
+            .map(|_| ())
+    }
+
+    pub(super) fn persist_detail_bundle_at_revision(
+        db: &Database,
+        app_id: &str,
+        detail: &AppDetail,
+        cycle: Option<&AppIconCycle>,
+        etag_writes: &[EtagWrite],
+        expected_revision: Option<u64>,
+    ) -> Result<bool> {
         db.with_immediate_transaction(|| {
+            if let Some(expected) = expected_revision {
+                if db.catalog_projection_revision()? != expected {
+                    return Ok(false);
+                }
+            }
             let resolved_private = repo_private_flag(db, &detail.core, etag_writes);
             let effective_private = resolved_private.unwrap_or(detail.is_private);
             if effective_private != detail.is_private {
@@ -53,7 +70,7 @@ impl DetailRepository {
             };
             // 已收录（精选或本地库）id 由 DAO 跳过。
             db.upsert_repo_card(&card)?;
-            Ok(())
+            Ok(true)
         })
     }
 

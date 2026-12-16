@@ -684,18 +684,13 @@ pub(crate) fn spawn_cache_selected_icon(
             return;
         };
         if let Ok(db) = db_arc.lock() {
-            if db
-                .get_icon_cycle(&app_id)
-                .ok()
-                .flatten()
-                .is_some_and(|cycle| {
-                    cycle.level == level
-                        && cycle.selected_url == selected_url
-                        && cycle.is_cataloged == is_cataloged
-                })
-            {
-                let _ = db.set_icon_cycle_selected(&app_id, level, &selected_url, &fname);
-            }
+            let _ = db.cache_current_icon_selection(
+                &app_id,
+                level,
+                &selected_url,
+                &fname,
+                is_cataloged,
+            );
         }
     });
 }

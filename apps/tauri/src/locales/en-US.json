@@ -125,6 +125,7 @@
     "catalog_failure_address": "Check the network or file path. Use the final URL without redirects.",
     "catalog_failure_manifest": "Check the manifest format and repository IDs.",
     "catalog_failure_license": "The list was not updated because an entry failed the open-source license check.",
+    "catalog_refresh_failed": "Could not reload the catalog. Old results were hidden. Use Sync Now in Settings to retry.",
     "catalog_load_failed": "Additional sources are unavailable. Try again later.",
     "catalog_save_btn": "Save and sync",
     "catalog_saving": "Saving...",

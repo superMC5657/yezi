@@ -188,7 +188,16 @@ export function buildCatalogIdSet(catalogApps: readonly AppSummary[]): Set<strin
   return out;
 }
 
-/** 统一处理后端返回的最近浏览列表：应用清空遮罩并标注 `is_cataloged` 与本地标记。 */
+export function buildVerifiedCatalogIdSet(catalogApps: readonly AppSummary[]): Set<string> {
+  return buildCatalogIdSet(catalogApps.filter((row) => row.is_verified === true));
+}
+
+export function stampRecentVerification<T extends AppSummary>(row: T, verifiedIds: ReadonlySet<string>): T {
+  const is_verified = hasIdAliasMatch(row, verifiedIds);
+  return row.is_verified === is_verified ? row : { ...row, is_verified };
+}
+
+/** 历史只保留浏览快照；已加载目录（含空目录）才是认证标记的来源。 */
 export function prepareRecentViews(
   recents: readonly AppSummary[],
   fullCatalogApps: readonly AppSummary[] | undefined,
@@ -196,9 +205,12 @@ export function prepareRecentViews(
   localApps: readonly AppSummary[] | undefined,
 ): AppSummary[] {
   const visible = filterMaskedRecentViews(recents);
-  const baseCatalog = selectCatalogBase(fullCatalogApps, fallbackCatalogApps);
-  const catalogIds = buildCatalogIdSet(baseCatalog);
-  return visible.map((r) => healSummaryPlaceholders(annotateIsCataloged(r, catalogIds, localApps)));
+  const catalogIds = buildCatalogIdSet(fullCatalogApps ?? fallbackCatalogApps);
+  const verifiedIds = fullCatalogApps && buildVerifiedCatalogIdSet(fullCatalogApps);
+  return visible.map((r) => {
+    const row = verifiedIds ? stampRecentVerification(r, verifiedIds) : r;
+    return healSummaryPlaceholders(annotateIsCataloged(row, catalogIds, localApps));
+  });
 }
 
 /** 选取未裁剪全量目录，缺席时回退当前列表。 */

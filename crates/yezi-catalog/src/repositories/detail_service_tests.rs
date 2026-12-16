@@ -997,7 +997,7 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         None,
         &[],
         2_000,
-        state.catalog().projection_generation(),
+        state.catalog().projection_version(),
     )
     .unwrap();
     assert!(persisted);
@@ -1027,7 +1027,7 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         None,
         &[],
         3_000,
-        state.catalog().projection_generation(),
+        state.catalog().projection_version(),
     )
     .unwrap();
     assert!(persisted_same);
@@ -1394,7 +1394,7 @@ fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change(
         state.catalog().publish_projection(projection);
     };
     apply(std::slice::from_ref(&url), std::slice::from_ref(&update));
-    let generation = state.catalog().projection_generation();
+    let generation = state.catalog().projection_version();
     let mut delayed = detail("acme/tool", "acme", "tool");
     delayed.core.name = "stale payload".into();
     delayed.core.icon = "https://raw.githubusercontent.com/acme/tool/old.png".into();
@@ -1418,4 +1418,70 @@ fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change(
         state.catalog().get_catalog_item("acme/tool").unwrap().name,
         "old owner"
     );
+}
+
+#[test]
+fn other_connection_cannot_restore_removed_catalog_metadata_from_delayed_detail() {
+    use crate::github::catalog_service::{CatalogSnapshot, CatalogVia};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let state = crate::TestCatalogHost::test_with(
+        Database::open(&path).unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
+    let other = Database::open(&path).unwrap();
+    let url = "https://example.test/catalog.json".to_string();
+    let update = CatalogSnapshot {
+        url: url.clone(),
+        items: vec![catalog_item("acme/tool", &["windows"])],
+        etag: None,
+        via: CatalogVia::Direct,
+    };
+    let apply = |db: &Database, urls: &[String], updates: &[CatalogSnapshot]| {
+        db.with_immediate_transaction(|| {
+            state.catalog().reconcile_sources(db, None, urls, updates)?;
+            Ok(())
+        })
+    };
+    apply(
+        &other,
+        std::slice::from_ref(&url),
+        std::slice::from_ref(&update),
+    )
+    .unwrap();
+    state.catalog().sync_from_db(&state.db().unwrap()).unwrap();
+    let version = state.catalog().projection_version();
+    let mut refresh = update.clone();
+    refresh.items[0].name = "same source".into();
+    apply(&other, std::slice::from_ref(&url), &[refresh]).unwrap();
+    assert_eq!(
+        other.catalog_projection_revision().unwrap(),
+        version.revision
+    );
+    let failed: rusqlite::Result<()> = other.with_immediate_transaction(|| {
+        state.catalog().reconcile_sources(&other, None, &[], &[])?;
+        Err(rusqlite::Error::InvalidQuery)
+    });
+    assert!(failed.is_err());
+    assert_eq!(
+        other.catalog_projection_revision().unwrap(),
+        version.revision
+    );
+    apply(&other, &[], &[]).unwrap();
+    assert_ne!(
+        other.catalog_projection_revision().unwrap(),
+        version.revision
+    );
+    assert!(state.catalog().is_cataloged("acme/tool"));
+    let mut delayed = detail("acme/tool", "acme", "tool");
+    delayed.core.icon = "https://raw.githubusercontent.com/acme/tool/old.png".into();
+    assert_eq!(
+        persist_github_detail(&state, "acme/tool", &mut delayed, None, &[], 1000, version)
+            .unwrap_err(),
+        CATALOG_CHANGED,
+    );
+    assert!(other.get_app_detail("acme/tool", None).unwrap().is_none());
+    assert!(other.get_icon_cycle("acme/tool").unwrap().is_none());
+    assert!(!state.catalog().is_cataloged("acme/tool"));
 }

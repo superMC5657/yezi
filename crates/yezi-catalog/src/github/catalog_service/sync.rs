@@ -56,6 +56,20 @@ pub(super) fn read_local_manifest(path: &std::path::Path) -> Result<Vec<u8>, Str
     Ok(data)
 }
 
+const LOCAL_PARSE_FAILURE: &str = "解析本地收录清单 JSON 失败";
+const REMOTE_PARSE_FAILURE: &str = "解析收录清单 JSON 失败";
+
+impl RemoteCatalogFetch {
+    pub fn failure_reason(message: &str) -> crate::models::CatalogSourceFailureReason {
+        use crate::models::CatalogSourceFailureReason;
+        if message.starts_with(LOCAL_PARSE_FAILURE) || message.contains(REMOTE_PARSE_FAILURE) {
+            CatalogSourceFailureReason::Manifest
+        } else {
+            CatalogSourceFailureReason::Address
+        }
+    }
+}
+
 /// 本地清单用内容摘要做条件校验，避免同一秒内多次写入漏同步。
 fn fetch_local_catalog(url: &str, cached_etag: Option<&str>) -> Result<RemoteCatalogFetch, String> {
     let clean_path = if let Some(stripped) = url.strip_prefix("file://") {
@@ -81,7 +95,7 @@ fn fetch_local_catalog(url: &str, cached_etag: Option<&str>) -> Result<RemoteCat
     }
 
     let items: Vec<CatalogItem> =
-        serde_json::from_slice(&bytes).map_err(|e| format!("解析本地收录清单 JSON 失败: {}", e))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("{LOCAL_PARSE_FAILURE}: {e}"))?;
     Ok(RemoteCatalogFetch {
         items: Some(items),
         etag: Some(local_etag),
@@ -159,7 +173,7 @@ impl CatalogService {
             },
             |body, source| {
                 let items: Vec<CatalogItem> = serde_json::from_slice(&body)
-                    .map_err(|e| format!("解析收录清单 JSON 失败: {e}"))?;
+                    .map_err(|e| format!("{REMOTE_PARSE_FAILURE}: {e}"))?;
                 if source == crate::forge::http::ManifestSource::Mirror {
                     validate_mirrored_catalog(&items)?;
                 }

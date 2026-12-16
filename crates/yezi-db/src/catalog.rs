@@ -80,7 +80,28 @@ pub struct StoredCatalogSnapshot {
     pub trusted: bool,
 }
 
+const CATALOG_PROJECTION_REVISION: &str = "catalog_projection_revision";
+
 impl Database {
+    pub fn catalog_projection_revision(&self) -> Result<u64> {
+        match self.get_setting(CATALOG_PROJECTION_REVISION)? {
+            None => Ok(0),
+            Some(raw) => raw.parse::<u64>().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            }),
+        }
+    }
+
+    pub fn bump_catalog_projection_revision_in_tx(&self) -> Result<()> {
+        self.require_transaction()?;
+        let revision = self.catalog_projection_revision()?.wrapping_add(1);
+        self.set_setting(CATALOG_PROJECTION_REVISION, &revision.to_string())
+    }
+
     pub fn catalog_snapshot_urls(&self) -> Result<Vec<String>> {
         self.query_vec("SELECT url FROM catalog_source_snapshots", [], |row| {
             row.get(0)

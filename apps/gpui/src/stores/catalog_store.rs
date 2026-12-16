@@ -1,8 +1,8 @@
 //! 目录状态域：严格隔离 `full_catalog_apps` 与 `search_local_apps`，管理本地库合并、最近浏览掩码与未收录补充池。
 
 use crate::stores::selectors::{
-    build_catalog_id_set, custom_entry_to_summary, is_local_library_status, restamp_local_marks,
-    select_merged_catalog_apps,
+    build_catalog_id_set, custom_entry_to_summary, has_id_alias_match, is_local_library_status,
+    restamp_local_marks, row_alias_keys, select_merged_catalog_apps,
 };
 use std::collections::HashMap;
 use yezi_core::db::CustomAppEntry;
@@ -107,6 +107,7 @@ struct RecentViewsMaskWire {
 pub struct CatalogStore {
     /// 权威全量远端目录（来自 `search_apps("")`，绝不受顶栏搜索词裁剪）。
     pub full_catalog_apps: Vec<AppSummary>,
+    full_catalog_loaded: bool,
     /// 顶栏搜索命中的本地段（仅顶栏搜索非空时更新，仅 `SearchResultsView` 消费）。
     pub search_local_apps: Vec<AppSummary>,
     /// 顶栏在线搜索命中段（仅 `SearchResultsView` 消费）。
@@ -143,6 +144,7 @@ impl CatalogStore {
     pub fn new() -> Self {
         Self {
             full_catalog_apps: Vec::new(),
+            full_catalog_loaded: false,
             search_local_apps: Vec::new(),
             online_apps: Vec::new(),
             search_query: String::new(),
@@ -194,6 +196,7 @@ impl CatalogStore {
     /// 刷新权威全量远端目录（不会触碰 `search_local_apps`），并重标最近浏览行。
     pub fn set_full_catalog_apps(&mut self, apps: Vec<AppSummary>) {
         self.full_catalog_apps = apps;
+        self.full_catalog_loaded = true;
         self.recompute_merged();
         self.restamp_recent_views();
     }
@@ -244,7 +247,7 @@ impl CatalogStore {
         }
     }
 
-    /// 按当前权威目录与本地库重标最近浏览行的 `is_cataloged` / `source` / `status`。
+    /// 按当前目录与本地库重标最近浏览行的认证和收录状态，保留历史条目。
     pub fn restamp_recent_views(&mut self) {
         if self.recently_viewed.is_empty() {
             return;
@@ -253,11 +256,38 @@ impl CatalogStore {
         let local_opt = self
             .local_library_loaded
             .then_some(self.local_library_summaries.as_slice());
-        let raw_summaries: Vec<AppSummary> = self
+        let mut raw_summaries: Vec<AppSummary> = self
             .recently_viewed
             .iter()
             .map(|r| r.summary.clone())
             .collect();
+        if self.full_catalog_loaded {
+            let verified_ids = self
+                .full_catalog_apps
+                .iter()
+                .filter(|app| app.core.is_verified)
+                .flat_map(|app| {
+                    row_alias_keys(
+                        &app.core.id,
+                        Some(&app.core.owner),
+                        Some(&app.core.repo),
+                        app.core.forge.as_deref(),
+                    )
+                })
+                .collect();
+            for row in &mut raw_summaries {
+                let core = &mut row.core;
+                if core.source.as_deref() != Some("custom") {
+                    core.is_verified = has_id_alias_match(
+                        &core.id,
+                        Some(&core.owner),
+                        Some(&core.repo),
+                        core.forge.as_deref(),
+                        &verified_ids,
+                    );
+                }
+            }
+        }
         let restamped = restamp_local_marks(&raw_summaries, &catalog_ids, local_opt);
         for (entry, updated) in self.recently_viewed.iter_mut().zip(restamped) {
             entry.summary = updated;
