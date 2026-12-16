@@ -18,7 +18,7 @@ const MANAGED_SETTING_DEFS: &[(&str, SettingDefault)] = &[
     ),
     ("download_dir", SettingDefault::Static("~/Downloads")),
     ("custom_scan_dirs", SettingDefault::Static("[]")),
-    ("active_mirror", SettingDefault::Static("ghproxy")),
+    ("active_mirror", SettingDefault::Static("direct")),
     ("launch_on_startup", SettingDefault::Static("false")),
     ("update_frequency", SettingDefault::Static("startup")),
     (
@@ -68,7 +68,6 @@ fn is_managed_setting_key(key: &str) -> bool {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeConfigPayload {
-    pub default_mirror_url: String,
     pub online_search_page_size: usize,
     pub web_base_url: String,
     pub app_repo: String,
@@ -80,7 +79,6 @@ pub struct RuntimeConfigPayload {
 pub fn get_runtime_config() -> RuntimeConfigPayload {
     let cfg = crate::config::get_project_config();
     RuntimeConfigPayload {
-        default_mirror_url: crate::mirror::default_mirror_url(),
         online_search_page_size: cfg.limits.online_search_page_size,
         web_base_url: cfg.site.web_base_url.clone(),
         app_repo: cfg.site.app_repo.clone(),
@@ -90,8 +88,7 @@ pub fn get_runtime_config() -> RuntimeConfigPayload {
 }
 
 pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String>> {
-    let db = state.db()?;
-    let db_settings = db.get_all_settings()?;
+    let db_settings = state.db()?.get_all_settings()?;
 
     let mut map = get_default_settings();
 
@@ -101,6 +98,13 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
         }
     }
 
+    if let Some(value) = map.get_mut("active_mirror") {
+        *value = if crate::mirror::validate_custom_proxy(value).is_ok() {
+            canonical_mirror_setting(value).to_string()
+        } else {
+            "direct".to_string()
+        };
+    }
     Ok(map)
 }
 
@@ -161,10 +165,11 @@ pub(crate) fn validate_setting_value(key: &str, value: &str) -> Result<(), Strin
     }
 }
 
-/// 同步内存中的下载镜像状态（供 `save_setting` 与 `import_user_data` 共用；调用时不得持有 `state.db()` 锁）。
-pub(crate) fn sync_active_mirror(state: &AppState, mirror_id: &str) {
-    if let Ok(mut mirror) = state.mirror.lock() {
-        let _ = mirror.set_active_mirror(mirror_id);
+pub(crate) fn canonical_mirror_setting(value: &str) -> &str {
+    match value.trim() {
+        "" | "direct" => "direct",
+        "ghproxy" => crate::config::legacy_mirror_for_migration(),
+        url => url,
     }
 }
 
@@ -179,6 +184,12 @@ pub(crate) fn save_setting_inner(
     }
     validate_setting_value(key, value).map_err(crate::AppError::new)?;
     let value = crate::db::normalize_setting_value(key, value);
+    if key == "active_mirror" {
+        let mut mirror = state.mirror.lock().map_err(|e| e.to_string())?;
+        let value = canonical_mirror_setting(&value);
+        state.db()?.set_setting(key, value)?;
+        return Ok(mirror.set_active_mirror(value));
+    }
     {
         let db = state.db()?;
         db.set_setting(key, &value)?;
@@ -187,8 +198,6 @@ pub(crate) fn save_setting_inner(
     if key == "launch_on_startup" {
         let enabled = value == "true" || value == "1";
         sync_launch_on_startup_for_channel(enabled, state.channel);
-    } else if key == "active_mirror" {
-        sync_active_mirror(state, &value);
     } else if key == "enable_local_affinity" || key == "enable_github_affinity" {
         state.notify_affinity_updated();
     }
@@ -368,7 +377,7 @@ mod setting_gate_tests {
         );
         assert_eq!(state.mirror.lock().unwrap().active_mirror_prefix(), None);
         super::save_setting_inner(&state, "active_mirror", "ghproxy").unwrap();
-        let expected_mirror = crate::mirror::default_mirror_url();
+        let expected_mirror = crate::mirror::DEFAULT_GH_PROXY.to_string();
         assert_eq!(
             state
                 .mirror
@@ -385,7 +394,7 @@ mod setting_gate_tests {
                 .get_setting("active_mirror")
                 .unwrap()
                 .as_deref(),
-            Some("ghproxy")
+            Some(expected_mirror.as_str())
         );
         super::save_setting_inner(&state, "active_mirror", "https://mirror.example.com").unwrap();
         assert_eq!(

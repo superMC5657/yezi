@@ -154,39 +154,29 @@ describe('useAppSettings 持久化', () => {
     expect(toasts).toHaveLength(1);
   });
 
-  it('启动镜像回放被拒（resolve false）：state 回滚 direct + warning toast', async () => {
-    switchMirrorMock.mockResolvedValueOnce(false);
+  it('启动和导入只显示后端状态，不把默认值回写数据库', () => {
     const { result } = renderHook(() => useAppSettings());
-    act(() => {
-      result.current.applyPersistedSettings({ active_mirror: 'https://127.0.0.1.bad' });
-    });
-    await act(async () => {});
-    expect(switchMirrorMock).toHaveBeenCalledWith('https://127.0.0.1.bad');
+    act(() => result.current.applyPersistedSettings({}));
     expect(result.current.settings.active_mirror).toBe('direct');
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0].type).toBe('warning');
+    const url = 'https://saved.example.org';
+    act(() => result.current.applyPersistedSettings({ active_mirror: url }));
+    expect(result.current.settings.active_mirror).toBe(url);
+    expect(switchMirrorMock).not.toHaveBeenCalled();
+    expect(saveSettingMock).not.toHaveBeenCalled();
   });
 
-  it('启动镜像回放 IPC 失败（reject）：state 回滚 direct + warning toast', async () => {
-    switchMirrorMock.mockRejectedValueOnce(new Error('mirror offline'));
+  it('镜像仅在持久化成功后更新，不进行第二次写入', async () => {
     const { result } = renderHook(() => useAppSettings());
-    act(() => {
-      result.current.applyPersistedSettings({ active_mirror: 'ghproxy' });
-    });
-    await act(async () => {});
-    expect(result.current.settings.active_mirror).toBe('direct');
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0].type).toBe('warning');
-    expect(toasts[0].text).toContain('mirror offline');
-  });
-
-  it('启动镜像回放成功：state 保持存量档位且无 toast', async () => {
-    const { result } = renderHook(() => useAppSettings());
-    act(() => {
-      result.current.applyPersistedSettings({ active_mirror: 'ghproxy' });
-    });
-    await act(async () => {});
-    expect(result.current.settings.active_mirror).toBe('ghproxy');
-    expect(toasts).toHaveLength(0);
+    const url = 'https://mirror.example.org';
+    await act(async () => result.current.handleSelectMirror(url));
+    expect(result.current.settings.active_mirror).toBe(url);
+    act(() => result.current.applyPersistedSettings({ active_mirror: 'direct' }, 'startup'));
+    expect(result.current.settings.active_mirror).toBe(url);
+    switchMirrorMock.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('db locked'));
+    await expect(result.current.handleSelectMirror('direct')).rejects.toThrow();
+    await expect(result.current.handleSelectMirror('direct')).rejects.toThrow('db locked');
+    expect(result.current.settings.active_mirror).toBe(url);
+    expect(switchMirrorMock).toHaveBeenCalledTimes(3);
+    expect(saveSettingMock).not.toHaveBeenCalled();
   });
 });

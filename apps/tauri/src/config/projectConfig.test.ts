@@ -3,7 +3,6 @@ import {
   PROJECT_CONFIG,
   applyRuntimeConfigOverride,
   getAppRepo,
-  getDefaultMirrorUrl,
   getLaunchpadDiscussionsRepo,
   getLaunchpadSubmitIssueUrl,
   getOnlineSearchPageSize,
@@ -20,7 +19,6 @@ afterEach(() => {
 describe('projectConfig (SSOT from config/yezi.toml)', () => {
   it('parses valid structural config from embedded config/yezi.toml without hardcoding literals', () => {
     expect(Array.isArray(PROJECT_CONFIG.compileLocks)).toBe(true);
-    expect(PROJECT_CONFIG.network.defaultMirrorUrl).toMatch(/^https:\/\//);
     expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBeGreaterThanOrEqual(1);
     expect(PROJECT_CONFIG.cache.detailTtlMinutes).toBeGreaterThanOrEqual(0);
     expect(PROJECT_CONFIG.catalog.defaultSourceUrl).toMatch(/^https:\/\//);
@@ -42,7 +40,6 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
     expect(parsed.cache.detailTtlMinutes).toBe(10);
     expect(Array.isArray(parsed.compileLocks)).toBe(true);
     expect(parsed.compileLocks.length).toBeGreaterThan(0);
-    expect(parsed.network.defaultMirrorUrl).toMatch(/^https:\/\//);
     expect(parsed.site.appRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);
   });
 
@@ -65,7 +62,7 @@ web_base_url = "https://custom.example.com/"
 app_repo = "org/yezi"
 `);
     expect(parsed.compileLocks).toEqual(['license_gate', 'network.api_timeout_seconds']);
-    expect(parsed.network.defaultMirrorUrl).toBe('https://mirror.example.com');
+    expect(parsed).not.toHaveProperty('network');
     expect(parsed.site.webBaseUrl).toBe('https://custom.example.com');
     expect(parsed.site.appRepo).toBe('org/yezi');
   });
@@ -80,7 +77,6 @@ app_repo = "org/yezi"
 
   it('applies valid runtime overrides across all getters and ignores invalid values', () => {
     const expectEmbeddedDefaults = () => {
-      expect(getDefaultMirrorUrl()).toBe(PROJECT_CONFIG.network.defaultMirrorUrl);
       expect(getOnlineSearchPageSize()).toBe(PROJECT_CONFIG.limits.onlineSearchPageSize);
       expect(getWebBaseUrl()).toBe(PROJECT_CONFIG.site.webBaseUrl);
       expect(getAppRepo()).toBe(PROJECT_CONFIG.site.appRepo);
@@ -91,7 +87,6 @@ app_repo = "org/yezi"
     expectEmbeddedDefaults();
 
     applyRuntimeConfigOverride({
-      default_mirror_url: 'http://insecure.example.com',
       online_search_page_size: 0,
       web_base_url: 'http://bad.example.com',
       app_repo: 'invalid repo',
@@ -101,14 +96,12 @@ app_repo = "org/yezi"
     expectEmbeddedDefaults();
 
     applyRuntimeConfigOverride({
-      default_mirror_url: 'https://mirror.example.com/',
       online_search_page_size: 30,
       web_base_url: 'https://web.example.com/',
       app_repo: 'org/yezi',
       launchpad_discussions_repo: 'org/lp',
       launchpad_submit_issue_url: 'https://github.com/org/lp/issues/new',
     });
-    expect(getDefaultMirrorUrl()).toBe('https://mirror.example.com');
     expect(getOnlineSearchPageSize()).toBe(30);
     expect(getWebBaseUrl()).toBe('https://web.example.com');
     expect(getAppRepo()).toBe('org/yezi');

@@ -182,6 +182,22 @@ pub struct CoreRuntime {
     _logger_guard: Option<z_log::LoggerGuard>,
 }
 
+fn saved_download_mirror(
+    db: &Database,
+    legacy_prefix: impl FnOnce() -> &'static str,
+) -> Option<String> {
+    let saved = db.get_setting("active_mirror").ok().flatten()?;
+    if saved.trim() != "ghproxy" {
+        return Some(saved);
+    }
+    let prefix = legacy_prefix();
+    match db.migrate_legacy_mirror(&saved, prefix) {
+        Ok(false) => db.get_setting("active_mirror").ok().flatten(),
+        // 只读数据库仍沿用之前的有效地址，下次启动重试迁移。
+        Ok(true) | Err(_) => Some(prefix.to_string()),
+    }
+}
+
 impl CoreRuntime {
     /// 引导并构造隔离的核心运行时实例。
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
@@ -275,7 +291,7 @@ impl CoreRuntime {
         }
 
         let saved_token = crate::oauth::resolve_github_token(&db, &Mutex::new(None));
-        let saved_mirror = db.get_setting("active_mirror").ok().flatten();
+        let saved_mirror = saved_download_mirror(&db, crate::config::legacy_mirror_for_migration);
 
         // 空库播种 catalog.json、装载远端精选与本地库 overlay、校准收录标记（零网络）；
         // 此后目录权威归 SQLite catalog_apps 维护。
@@ -638,6 +654,94 @@ impl CoreRuntime {
 mod tests {
     use super::*;
     use crate::events::EventRecorder;
+
+    #[test]
+    fn only_existing_symbolic_selection_consults_legacy_toml_once() {
+        let db = Database::open_in_memory().unwrap();
+        let saved = || {
+            saved_download_mirror(&db, || {
+                panic!("unrelated settings must not activate legacy TOML")
+            })
+        };
+        assert_eq!(saved(), None);
+        db.set_setting("active_mirror", "ghproxy").unwrap();
+        let prefix = "https://old.example.org/proxy";
+        assert_eq!(
+            saved_download_mirror(&db, || prefix).as_deref(),
+            Some(prefix)
+        );
+        assert_eq!(saved().as_deref(), Some(prefix));
+        db.set_setting("active_mirror", "direct").unwrap();
+        assert_eq!(saved().as_deref(), Some("direct"));
+        assert!(!db.migrate_legacy_mirror("ghproxy", prefix).unwrap());
+        assert_eq!(saved().as_deref(), Some("direct"));
+    }
+
+    #[tokio::test]
+    async fn download_mirror_round_trips_sqlite_and_failed_save_keeps_previous_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+            opts.data_dir = Some(dir.path().to_owned());
+            opts.init_logger = false;
+            opts.background_tasks = false;
+            opts.register_protocol = false;
+            CoreRuntime::bootstrap(opts).unwrap()
+        };
+        let check = |rt: &CoreRuntime, stored: Option<&str>, prefix: Option<&str>| {
+            assert_eq!(
+                rt.state
+                    .db()
+                    .unwrap()
+                    .get_setting("active_mirror")
+                    .unwrap()
+                    .as_deref(),
+                stored
+            );
+            assert_eq!(
+                rt.settings().get_settings().unwrap()["active_mirror"],
+                prefix.unwrap_or("direct")
+            );
+            assert_eq!(
+                rt.state
+                    .mirror
+                    .lock()
+                    .unwrap()
+                    .active_mirror_prefix()
+                    .as_deref(),
+                prefix
+            );
+        };
+        let rt = open();
+        check(&rt, None, None);
+        let url = "https://mirror.example.org/path";
+        assert!(rt.network().switch_mirror(url).unwrap());
+        check(&rt, Some(url), Some(url));
+        drop(rt);
+        let rt = open();
+        check(&rt, Some(url), Some(url));
+        assert!(rt
+            .network()
+            .switch_mirror("http://bad.example.org")
+            .is_err());
+        rt.state.db().unwrap().conn().execute_batch("CREATE TEMP TRIGGER deny_mirror BEFORE INSERT ON user_settings WHEN NEW.key = 'active_mirror' BEGIN SELECT RAISE(ABORT, 'denied'); END;").unwrap();
+        assert!(rt.network().switch_mirror("direct").is_err());
+        check(&rt, Some(url), Some(url));
+        drop(rt);
+        let rt = open();
+        assert!(rt.network().switch_mirror("").unwrap());
+        check(&rt, Some("direct"), None);
+        drop(rt);
+        let rt = open();
+        check(&rt, Some("direct"), None);
+        let json = r#"{"version":1,"settings":{"active_mirror":"ghproxy"}}"#;
+        crate::services::history::import_user_data_inner(&rt.state, json, false).unwrap();
+        let legacy = crate::config::legacy_mirror_for_migration();
+        check(&rt, Some(legacy), Some(legacy));
+        drop(rt);
+        check(&open(), Some(legacy), Some(legacy));
+    }
+
     use crate::models::{DownloadProgressPayload, InstalledApp, VersionSource};
     use std::sync::Mutex as StdMutex;
     use std::time::Duration;

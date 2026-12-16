@@ -245,6 +245,15 @@ fn build_download_client(
     snap: &yezi_net::proxy::ProxySnapshot,
     dl_extra: &[String],
 ) -> Result<reqwest::Client, String> {
+    download_client_builder(snap, dl_extra)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn download_client_builder(
+    snap: &yezi_net::proxy::ProxySnapshot,
+    dl_extra: &[String],
+) -> reqwest::ClientBuilder {
     let net_conf = &yezi_net::config::get_project_config().network;
     // 仅保留建连超时与 tcp keepalive，不设整包总超时（防慢速大文件在持续出块时被误杀；
     // 流卡死由 `chunk_timeout_seconds` 检测，用户主动中止由 `cancel_download` 触发）。
@@ -256,8 +265,6 @@ fn build_download_client(
         .connect_timeout(std::time::Duration::from_secs(net_conf.connect_timeout_seconds))
         .tcp_keepalive(std::time::Duration::from_secs(15));
     yezi_net::proxy::apply_proxy_snapshot(dl_builder, snap, dl_extra)
-        .build()
-        .map_err(|e| e.to_string())
 }
 
 /// 下载池键：含直连豁免 host 的代理签名；系统代理变化即换键重建，上限 8 条，超限驱逐最久未用一条。
@@ -564,7 +571,7 @@ async fn download_with_progress_inner(
         res = client.get(download_url).send() => res,
     };
     if let Err(ref e) = resp_result {
-        // 失败即失效快照：紧随其后的镜像兜底/用户重试立即感知代理变化。
+        // 失败即失效快照：紧随其后的用户重试立即感知代理变化。
         yezi_net::proxy::note_transport_error(e);
     }
     let resp = match resp_result {
@@ -886,6 +893,67 @@ mod tests {
         );
         // 官方直连（无豁免）的键不含上游 forge host。
         assert!(!download_pool_key(&proxied, &none).contains("github.com"));
+    }
+
+    #[tokio::test]
+    async fn only_selected_github_mirror_skips_system_proxy_and_redirect_uses_proxy_again() {
+        use yezi_net::test_support::{serve, Reply};
+        let proxy = serve(|_| Reply::ok("proxy")).await;
+        let mirror = serve(|request| {
+            if request.contains("redirect.zip") {
+                Reply::status("302 Found").header("Location", "http://cdn.example.net/final")
+            } else {
+                Reply::ok("mirror")
+            }
+        })
+        .await;
+        let snap = proxied_snapshot(&proxy.base);
+        let run = |resolved: yezi_net::mirror::ResolvedDownloadUrl| {
+            let mirror_addr = mirror
+                .base
+                .strip_prefix("http://")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let client = super::download_client_builder(&snap, &resolved.bypass_hosts())
+                .resolve("mirror.example.org", mirror_addr)
+                .build()
+                .unwrap();
+            // 只在本地回环夹具中用 HTTP 代替 TLS，保留真实的域名和重写路径。
+            let request = client.get(resolved.url.replacen("https://", "http://", 1));
+            async move { request.send().await.unwrap().text().await.unwrap() }
+        };
+        let github = "https://github.com/org/project/releases/download/v1/setup.zip";
+        let mut manager = yezi_net::mirror::MirrorManager::new();
+        assert_eq!(
+            run(manager.rewrite_installer_asset_url_resolved(github)).await,
+            "proxy"
+        );
+        assert!(manager.set_active_mirror("https://mirror.example.org"));
+        assert_eq!(
+            run(manager.rewrite_installer_asset_url_resolved(github)).await,
+            "mirror"
+        );
+        assert_eq!(
+            run(manager.rewrite_installer_asset_url_resolved("https://gitlab.com/pkg.zip")).await,
+            "proxy"
+        );
+        assert_eq!(
+            run(manager.rewrite_installer_asset_url_resolved(
+                "https://github.com/org/project/redirect.zip"
+            ))
+            .await,
+            "proxy"
+        );
+        assert!(manager.set_active_mirror("direct"));
+        assert_eq!(
+            run(manager.rewrite_installer_asset_url_resolved(github)).await,
+            "proxy"
+        );
+        assert_eq!(mirror.hits(), 2);
+        assert!(mirror.requests()[0].starts_with("GET /https://github.com/"));
+        assert_eq!(proxy.hits(), 4);
+        assert!(proxy.requests()[2].starts_with("GET http://cdn.example.net/final "));
     }
 
     async fn spawn_one_shot_http(

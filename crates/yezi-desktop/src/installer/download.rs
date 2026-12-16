@@ -47,52 +47,6 @@ pub fn resolve_download_dir(state: &dyn InstallerHost) -> Option<std::path::Path
     None
 }
 
-/// 直连失败时的 GitHub 公共镜像回退编排核心（纯异步可测）。
-pub(crate) async fn download_asset_with_fallback_using<F, Fut>(
-    resolved: &yezi_net::mirror::ResolvedDownloadUrl,
-    app_id: &str,
-    asset: &ReleaseAsset,
-    mut on_fallback: impl FnMut(&str),
-    mut fetch: F,
-) -> Result<(std::path::PathBuf, String), DownloadFailure>
-where
-    F: FnMut(String, Vec<String>) -> Fut,
-    Fut: std::future::Future<Output = Result<(std::path::PathBuf, String), DownloadFailure>>,
-{
-    let download_res = fetch(resolved.url.clone(), resolved.bypass_hosts()).await;
-
-    match download_res {
-        Ok(ok) => Ok(ok),
-        Err(DownloadFailure::Failed(e)) => {
-            let is_github = yezi_net::mirror::is_github_domain(&asset.download_url);
-            let is_direct = resolved.bypass_proxy_host.is_none();
-            if is_github && is_direct {
-                let fallback = yezi_net::mirror::wrap_gh_proxy_resolved(&asset.download_url);
-                let fallback_url = fallback.url.clone();
-                let mut ev = yezi_net::z_log::WideEvent::new("download", "mirror fallback");
-                ev.field("id", app_id)
-                    .field("file", yezi_net::log_support::file_base(&asset.name))
-                    .field("reason", yezi_net::log_support::short_reason(&e))
-                    .dev_url("url", &fallback_url);
-                ev.warn();
-                on_fallback("直连通道不稳定，正在切换公共加速镜像自动重试...");
-                fetch(fallback_url, fallback.bypass_hosts())
-                    .await
-                    .map_err(|fallback_err| match fallback_err {
-                        DownloadFailure::Failed(reason) => DownloadFailure::Failed(format!(
-                            "下载失败（直连: {}；镜像重试: {}）",
-                            e, reason
-                        )),
-                        verdict => verdict,
-                    })
-            } else {
-                Err(DownloadFailure::Failed(e))
-            }
-        }
-        Err(verdict) => Err(verdict),
-    }
-}
-
 pub(crate) fn into_app_error(err: DownloadFailure) -> AppError {
     match err {
         DownloadFailure::Cancelled(msg) => AppError::cancelled(msg),
@@ -104,8 +58,8 @@ fn apply_late_cancel<T>(res: &Result<T, DownloadFailure>, cancelled: bool) -> bo
     cancelled && matches!(res, Ok(_) | Err(DownloadFailure::Failed(_)))
 }
 
-/// 安装与仅下载共用的下载通道：经用户配置镜像加速、流式 SHA-256 校验与镜像兜底重试。
-pub(super) async fn download_asset_with_fallback(
+/// 安装与仅下载共用的下载通道：只请求用户选定的通道，不在失败时静默切换到第三方。
+pub(super) async fn download_asset_inner(
     hub: Option<&EventHub>,
     state: &dyn InstallerHost,
     app_id: &str,
@@ -119,46 +73,19 @@ pub(super) async fn download_asset_with_fallback(
     };
     let (guard, cancel_rx) = state.downloads().register(app_id);
 
-    let res = download_asset_with_fallback_using(
-        &resolved,
-        app_id,
-        asset,
-        |msg| {
-            let payload = DownloadProgressPayload {
-                attempt_id: super::downloader_http::attempt_id(),
-                task_id: app_id.to_string(),
-                downloaded_bytes: 0,
-                total_bytes: 0,
-                speed_bytes_per_sec: 0,
-                state: DownloadState::Downloading,
-                message: Some(msg.to_string()),
-                file_name: Some(asset.name.clone()),
-            };
-            state.downloads().record_progress(&payload);
-            if let Some(hub) = hub {
-                payload.emit(hub);
-            }
+    let res = super::downloader_http::download_with_progress_opt(
+        hub,
+        Some(state.downloads()),
+        super::DownloadRequest {
+            task_id: app_id,
+            download_url: &resolved.url,
+            bypass_proxy_hosts: &resolved.bypass_hosts(),
+            asset_name: &asset.name,
+            expected_sha256: asset.sha256.as_deref(),
+            custom_download_dir,
         },
-        |url, bypass_hosts| {
-            let cancel_rx = cancel_rx.clone();
-            async move {
-                super::downloader_http::download_with_progress_opt(
-                    hub,
-                    Some(state.downloads()),
-                    super::DownloadRequest {
-                        task_id: app_id,
-                        download_url: &url,
-                        bypass_proxy_hosts: &bypass_hosts,
-                        asset_name: &asset.name,
-                        expected_sha256: asset.sha256.as_deref(),
-                        custom_download_dir,
-                    },
-                    Some(cancel_rx),
-                    install_after_download,
-                )
-                .await
-            }
-        },
+        Some(cancel_rx.clone()),
+        install_after_download,
     )
     .await;
     // Close the cancel window before checking its final value. This also
@@ -273,7 +200,7 @@ pub(crate) async fn prepare_and_download_asset(
         select_download_asset_typed(state, app_id, asset_name, missing_asset_err).await?;
     let custom_download_dir = resolve_download_dir(state);
 
-    let (dest_path, actual_sha256) = download_asset_with_fallback(
+    let (dest_path, actual_sha256) = download_asset_inner(
         hub,
         state,
         app_id,
@@ -336,8 +263,7 @@ pub async fn download_only(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_unverified_asset_gate, download_asset_with_fallback_using};
-    use std::path::PathBuf;
+    use super::check_unverified_asset_gate;
     use std::sync::{Arc, Mutex};
     use yezi_model::models::ReleaseAsset;
     use yezi_net::mirror::MirrorManager;
@@ -414,7 +340,7 @@ mod tests {
         for install in [false, true] {
             let hub = super::EventHub::new(16);
             let mut events = hub.subscribe();
-            super::download_asset_with_fallback(
+            super::download_asset_inner(
                 Some(&hub),
                 &host,
                 "owner/app",
@@ -480,7 +406,7 @@ mod tests {
             .is_pending());
         let result = crate::installer::with_download_attempt(
             Some(12),
-            super::download_asset_with_fallback(
+            super::download_asset_inner(
                 Some(&hub),
                 host.as_ref(),
                 "owner/app",
@@ -579,214 +505,18 @@ mod tests {
         assert!(check_unverified_asset_gate("owner/repo", &with_sha, true).is_ok());
     }
 
-    #[tokio::test]
-    async fn tampered_verdict_survives_late_cancel_and_never_retries() {
-        use super::DownloadFailure::{Failed, Tampered};
-        let asset = mk_asset(
-            "https://github.com/owner/repo/releases/download/v1/app.zip",
-            Some("deadbeef"),
-        );
-        let resolved =
-            MirrorManager::new().rewrite_installer_asset_url_resolved(&asset.download_url);
-        for direct_fails in [false, true] {
-            let mut attempts = 0;
-            let res = download_asset_with_fallback_using(
-                &resolved,
-                "owner/repo",
-                &asset,
-                |_| assert!(direct_fails, "integrity failure must not trigger fallback"),
-                |_, _| {
-                    attempts += 1;
-                    let err = if direct_fails && attempts == 1 {
-                        Failed("timeout".into())
-                    } else {
-                        Tampered("SHA-256 mismatch".into())
-                    };
-                    std::future::ready(Err(err))
-                },
-            )
-            .await;
-            assert_eq!(attempts, if direct_fails { 2 } else { 1 });
-            assert!(!super::apply_late_cancel(&res, true));
-            assert!(matches!(&res, Err(Tampered(_))));
-            let err = super::into_app_error(res.unwrap_err());
-            assert!(!err.is_cancelled());
-            assert!(err.to_string().contains("SHA-256 mismatch"));
-        }
-    }
-
-    type AttemptLog = Arc<Mutex<Vec<(String, Vec<String>)>>>;
-
-    #[tokio::test]
-    async fn github_direct_failure_falls_back_to_public_mirror_with_bypass_host() {
-        let mirror = MirrorManager::new();
-        let asset = mk_asset(
-            "https://github.com/owner/repo/releases/download/v1.0.0/app-win64.zip",
-            None,
-        );
-        let resolved = mirror.rewrite_installer_asset_url_resolved(&asset.download_url);
-        assert!(resolved.bypass_proxy_host.is_none());
-
-        let attempts: AttemptLog = Arc::new(Mutex::new(Vec::new()));
-        let attempts_cb = Arc::clone(&attempts);
-        let mut fallback_notices = Vec::new();
-
-        let (path, sha) = download_asset_with_fallback_using(
-            &resolved,
-            "owner/repo",
-            &asset,
-            |msg| fallback_notices.push(msg.to_string()),
-            |url, bypass| {
-                let attempts_cb = Arc::clone(&attempts_cb);
-                async move {
-                    let idx = {
-                        let mut g = attempts_cb.lock().unwrap();
-                        g.push((url.clone(), bypass.clone()));
-                        g.len()
-                    };
-                    if idx == 1 {
-                        Err(super::DownloadFailure::Failed("connection reset".into()))
-                    } else {
-                        Ok((PathBuf::from("ok.zip"), "abc123".to_string()))
-                    }
-                }
-            },
-        )
-        .await
-        .expect("mirror fallback should recover after direct failure");
-
-        assert_eq!(path, PathBuf::from("ok.zip"));
-        assert_eq!(sha, "abc123");
-        assert_eq!(fallback_notices.len(), 1);
-        let calls = attempts.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].0, asset.download_url);
-        assert!(calls[0].1.is_empty());
-        assert!(calls[1].0.contains("github.com/owner/repo") && calls[1].0 != asset.download_url);
-        assert!(!calls[1].1.is_empty());
-    }
-
-    #[tokio::test]
-    async fn github_direct_and_fallback_both_fail_reports_combined_error() {
-        let mirror = MirrorManager::new();
-        let asset = mk_asset(
-            "https://github.com/owner/repo/releases/download/v1.0.0/app-win64.zip",
-            None,
-        );
-        let resolved = mirror.rewrite_installer_asset_url_resolved(&asset.download_url);
-
-        let err = download_asset_with_fallback_using(
-            &resolved,
-            "owner/repo",
-            &asset,
-            |_| {},
-            |url, _| async move {
-                if url == "https://github.com/owner/repo/releases/download/v1.0.0/app-win64.zip" {
-                    Err(super::DownloadFailure::Failed("direct timeout".into()))
-                } else {
-                    Err(super::DownloadFailure::Failed("mirror 502".into()))
-                }
-            },
-        )
-        .await
-        .expect_err("both direct and fallback failures must return Err")
-        .message();
-
-        assert!(err.contains("direct timeout"), "{err}");
-        assert!(err.contains("mirror 502"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn non_github_or_already_mirrored_download_does_not_fallback() {
-        let direct = MirrorManager::new();
-        let cb_asset = mk_asset(
-            "https://codeberg.org/owner/repo/releases/download/v1/app.zip",
-            None,
-        );
-        let cb_resolved = direct.rewrite_installer_asset_url_resolved(&cb_asset.download_url);
-        let cb_calls = Arc::new(Mutex::new(0usize));
-        let cb_calls_inner = Arc::clone(&cb_calls);
-        let err = download_asset_with_fallback_using(
-            &cb_resolved,
-            "codeberg:owner/repo",
-            &cb_asset,
-            |_| panic!("non-GitHub asset must not emit fallback notice"),
-            |_, _| {
-                let c = Arc::clone(&cb_calls_inner);
-                async move {
-                    *c.lock().unwrap() += 1;
-                    Err(super::DownloadFailure::Failed("codeberg 503".into()))
-                }
-            },
-        )
-        .await
-        .unwrap_err()
-        .message();
-        assert_eq!(err, "codeberg 503");
-        assert_eq!(*cb_calls.lock().unwrap(), 1);
-
-        let mut ghproxy = MirrorManager::new();
-        assert!(ghproxy.set_active_mirror("ghproxy"));
-        let gh_asset = mk_asset(
-            "https://github.com/owner/repo/releases/download/v1/app.zip",
-            None,
-        );
-        let gh_resolved = ghproxy.rewrite_installer_asset_url_resolved(&gh_asset.download_url);
-        assert!(gh_resolved.bypass_proxy_host.is_some());
-        let gh_calls = Arc::new(Mutex::new(0usize));
-        let gh_calls_inner = Arc::clone(&gh_calls);
-        let err2 = download_asset_with_fallback_using(
-            &gh_resolved,
-            "owner/repo",
-            &gh_asset,
-            |_| panic!("already-mirrored request must not double-fallback"),
-            |_, _| {
-                let c = Arc::clone(&gh_calls_inner);
-                async move {
-                    *c.lock().unwrap() += 1;
-                    Err(super::DownloadFailure::Failed("mirror failed".into()))
-                }
-            },
-        )
-        .await
-        .unwrap_err()
-        .message();
-        assert_eq!(err2, "mirror failed");
-        assert_eq!(*gh_calls.lock().unwrap(), 1);
-    }
-
-    #[tokio::test]
-    async fn cancelled_direct_download_never_falls_back_to_mirror() {
-        let direct = MirrorManager::new();
-        let asset = mk_asset(
-            "https://github.com/owner/repo/releases/download/v1.0.0/app-win64.zip",
-            None,
-        );
-        let resolved = direct.rewrite_installer_asset_url_resolved(&asset.download_url);
-        let calls = Arc::new(Mutex::new(0usize));
-        let calls_inner = Arc::clone(&calls);
-
-        let err = download_asset_with_fallback_using(
-            &resolved,
-            "owner/repo",
-            &asset,
-            |_| panic!("cancelled download must not emit fallback notice"),
-            |_, _| {
-                let c = Arc::clone(&calls_inner);
-                async move {
-                    *c.lock().unwrap() += 1;
-                    Err(super::DownloadFailure::Cancelled(format!(
-                        "{} 下载已取消",
-                        crate::installer::DOWNLOAD_CANCELLED_MARKER
-                    )))
-                }
-            },
-        )
-        .await
-        .unwrap_err()
-        .message();
-
-        assert!(err.starts_with(crate::installer::DOWNLOAD_CANCELLED_MARKER));
-        assert_eq!(*calls.lock().unwrap(), 1);
+    #[test]
+    fn tampered_verdict_survives_late_cancel() {
+        use super::DownloadFailure::{Cancelled, Failed, Tampered};
+        let res: Result<(), _> = Err(Tampered("SHA-256 mismatch".into()));
+        assert!(!super::apply_late_cancel(&res, true));
+        let err = super::into_app_error(res.unwrap_err());
+        assert!(!err.is_cancelled());
+        assert!(err.to_string().contains("SHA-256 mismatch"));
+        assert!(super::apply_late_cancel::<()>(
+            &Err(Failed("timeout".into())),
+            true
+        ));
+        assert!(super::into_app_error(Cancelled("cancelled".into())).is_cancelled());
     }
 }

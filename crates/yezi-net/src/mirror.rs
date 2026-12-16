@@ -1,22 +1,8 @@
-//! 下载加速代理：仅对安装包下载通道改写 URL，并提供公共镜像兜底。
+//! 下载加速代理：仅对安装包下载通道改写 URL。
 
 use std::time::Instant;
 
 pub const DEFAULT_GH_PROXY: &str = "https://gh-proxy.com";
-
-/// 读取统一配置中枢中的默认加速镜像地址（去除尾斜杠，空串回退 `DEFAULT_GH_PROXY`）。
-pub fn default_mirror_url() -> String {
-    let raw = crate::config::get_project_config()
-        .network
-        .default_mirror_url
-        .trim()
-        .trim_end_matches('/');
-    if raw.is_empty() {
-        DEFAULT_GH_PROXY.to_string()
-    } else {
-        raw.to_string()
-    }
-}
 
 /// 从 URL 提取小写 host（经 WHATWG `reqwest::Url::parse` 解析，拒绝非 http(s) 与反斜杠权威混淆）。
 fn url_host(raw_url: &str) -> Option<String> {
@@ -133,15 +119,6 @@ impl ResolvedDownloadUrl {
     }
 }
 
-/// 公共镜像兜底：非 GitHub 资产原样返回且不豁免任何 host。
-pub fn wrap_gh_proxy_resolved(raw_url: &str) -> ResolvedDownloadUrl {
-    if !is_github_domain(raw_url) {
-        return ResolvedDownloadUrl::direct(raw_url);
-    }
-    let mirror = default_mirror_url();
-    ResolvedDownloadUrl::mirrored(&mirror, raw_url)
-}
-
 pub struct MirrorManager {
     // 默认为 None，表示官方直连；用户可指定加速代理前缀。
     custom_proxy: Option<String>,
@@ -182,7 +159,7 @@ impl MirrorManager {
         let (new_proxy, id) = if trimmed.is_empty() || trimmed == "direct" {
             (None, "direct")
         } else if trimmed == "ghproxy" {
-            (Some(default_mirror_url()), "custom")
+            (Some(DEFAULT_GH_PROXY.to_string()), "custom")
         } else if let Err(reason) = validate_custom_proxy(trimmed) {
             // 自定义镜像准入失败（非 https / 非法域名）：拒绝切换保持现状并记录 WRN
             let mut ev = crate::z_log::WideEvent::new("network", "mirror rejected");
@@ -249,7 +226,7 @@ impl MirrorManager {
     }
 
     /// 解析测速目标 URL 与是否为镜像模式：`direct`/空 -> 官方 `https://github.com`，
-    /// `"ghproxy"` -> `default_mirror_url()`，自定义地址经 `validate_custom_proxy` 校验。
+    /// `"ghproxy"` -> `DEFAULT_GH_PROXY.to_string()`，自定义地址经 `validate_custom_proxy` 校验。
     pub(crate) fn resolve_latency_test_url(
         proxy_url: Option<&str>,
     ) -> Result<(String, bool), String> {
@@ -258,7 +235,7 @@ impl MirrorManager {
             .filter(|s| !s.is_empty() && *s != "direct");
 
         match clean_url {
-            Some("ghproxy") => Ok((default_mirror_url(), true)),
+            Some("ghproxy") => Ok((DEFAULT_GH_PROXY.to_string(), true)),
             Some(p) => {
                 // 测速与保存同一准入口径（https 强制 + 域名校验）：
                 // 允许测 http 却存不进去只会制造困惑。
@@ -381,10 +358,9 @@ mod tests {
         let r_cb = mm.rewrite_installer_asset_url_resolved(cb);
         assert_eq!(r_cb.url, cb);
         assert_eq!(r_cb.bypass_proxy_host, None);
-        assert_eq!(wrap_gh_proxy_resolved(cb).bypass_proxy_host, None);
 
         // 镜像改写：仅豁免镜像 host。
-        let expected_mirror = default_mirror_url();
+        let expected_mirror = DEFAULT_GH_PROXY.to_string();
         let expected_host = url_host(&expected_mirror).expect("default mirror host");
         let r2 = mm.rewrite_installer_asset_url_resolved(gh);
         assert!(r2.url.starts_with(&format!("{expected_mirror}/{gh}")));
@@ -403,10 +379,6 @@ mod tests {
                 .as_deref(),
             Some("mirror.example.com")
         );
-
-        let w = wrap_gh_proxy_resolved(gh);
-        assert_eq!(w.url, format!("{expected_mirror}/{gh}"));
-        assert_eq!(w.bypass_proxy_host.as_deref(), Some(expected_host.as_str()));
     }
 
     #[test]
@@ -459,11 +431,11 @@ mod tests {
         );
         assert_eq!(
             MirrorManager::resolve_latency_test_url(Some("ghproxy")).unwrap(),
-            (default_mirror_url(), true)
+            (DEFAULT_GH_PROXY.to_string(), true)
         );
         assert_eq!(
             MirrorManager::resolve_latency_test_url(Some("  ghproxy  ")).unwrap(),
-            (default_mirror_url(), true)
+            (DEFAULT_GH_PROXY.to_string(), true)
         );
         assert_eq!(
             MirrorManager::resolve_latency_test_url(Some("https://mirror.example.com/")).unwrap(),

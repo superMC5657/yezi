@@ -203,13 +203,21 @@ pub(crate) fn import_user_data_inner(
     json: &str,
     apply_os_startup: bool,
 ) -> crate::AppResult<ImportUserDataResult> {
+    // 与单项保存同序加锁：提交和切换之间不能插入另一笔镜像写入。
     let (mut result, effects) = {
+        let mut mirror = state.mirror.lock().map_err(|e| e.to_string())?;
         let db = state.db()?;
-        crate::userdata::import_backup_with_effects(&db, |id| state.catalog.is_cataloged(id), json)?
+        let (result, effects) = crate::userdata::import_backup_with_effects(
+            &db,
+            |id| state.catalog.is_cataloged(id),
+            json,
+        )?;
+        drop(db);
+        if let Some(mirror_id) = effects.active_mirror.as_deref() {
+            mirror.set_active_mirror(mirror_id);
+        }
+        (result, effects)
     };
-    if let Some(mirror_id) = effects.active_mirror.as_deref() {
-        crate::services::settings::sync_active_mirror(state, mirror_id);
-    }
     if apply_os_startup {
         if let Some(enabled) = effects.launch_on_startup {
             crate::services::settings::sync_launch_on_startup_for_channel(enabled, state.channel);
@@ -295,6 +303,44 @@ mod export_file_tests {
                 bad
             );
         }
+    }
+
+    #[test]
+    fn concurrent_import_and_setting_save_agree_on_the_last_committed_route() {
+        let state = crate::AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(vec![]),
+        );
+        let json = r#"{"version":1,"settings":{"active_mirror":"ghproxy"}}"#;
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..12 {
+                    super::import_user_data_inner(&state, json, false).unwrap();
+                }
+            });
+            start.wait();
+            for _ in 0..12 {
+                crate::services::settings::save_setting_inner(
+                    &state,
+                    "active_mirror",
+                    "https://chosen.example.org",
+                )
+                .unwrap();
+            }
+        });
+        let saved = state
+            .db()
+            .unwrap()
+            .get_setting("active_mirror")
+            .unwrap()
+            .unwrap();
+        assert!(saved.starts_with("https://"));
+        assert_eq!(
+            state.mirror.lock().unwrap().active_mirror_prefix(),
+            Some(saved)
+        );
     }
 
     #[test]

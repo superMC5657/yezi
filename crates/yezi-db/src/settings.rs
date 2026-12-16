@@ -218,6 +218,13 @@ impl Database {
         Ok(())
     }
 
+    pub fn migrate_legacy_mirror(&self, previous: &str, prefix: &str) -> Result<bool> {
+        Ok(self.exec_write(
+            "UPDATE user_settings SET value = ?1 WHERE key = 'active_mirror' AND value = ?2",
+            params![prefix, previous],
+        )? == 1)
+    }
+
     pub fn remove_setting(&self, key: &str) -> Result<()> {
         self.exec_write("DELETE FROM user_settings WHERE key = ?1", params![key])?;
         Ok(())

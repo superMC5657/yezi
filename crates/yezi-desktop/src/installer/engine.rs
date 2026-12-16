@@ -539,7 +539,7 @@ impl InstallEngine {
         let download_stage = crate::installer::protected::private_builder()
             .prefix("yezi-install-")
             .tempdir()?;
-        let (dest_path, actual_sha256) = download::download_asset_with_fallback(
+        let (dest_path, actual_sha256) = download::download_asset_inner(
             hub,
             state,
             &req.app_id,

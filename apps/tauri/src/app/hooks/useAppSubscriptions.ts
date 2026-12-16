@@ -36,7 +36,7 @@ interface UseAppSubscriptionsParams {
   library: {
     setFavoriteIds: React.Dispatch<React.SetStateAction<Set<string>>>;
     setOAuthUser: React.Dispatch<React.SetStateAction<OAuthUser | null>>;
-    applyPersistedSettings: (persisted: Record<string, string>) => void;
+    applyPersistedSettings: (persisted: Record<string, string>, source?: 'startup') => void;
   };
   notify: {
     showToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -142,7 +142,7 @@ export function useAppSubscriptions({
     tauriApi.getRuntimeConfig?.().then((cfg) => applyRuntimeConfigOverride(cfg)).catch(() => {});
 
     tauriApi.getSettings().then((persisted) => {
-      applyPersistedSettingsRef.current(persisted);
+      applyPersistedSettingsRef.current(persisted, 'startup');
     });
 
     const handleCatalogSynced = () => {

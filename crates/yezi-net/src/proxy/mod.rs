@@ -17,10 +17,9 @@ pub const TREND_HOST: &str = "trend.doforce.dpdns.org";
 /// 系统代理快照采样冷却：冷却内高频请求直接命中内存快照，零注册表/子进程开销。
 pub const PROXY_CACHE_TTL_MS: u64 = 5_000;
 
-/// 运行期生效的默认加速镜像 host（派生自 `network.default_mirror_url`，回退 `GH_PROXY_HOST`）。
+/// 自更新与公共清单使用的固定镜像，不是用户选择的安装包镜像。
 pub fn default_mirror_host() -> String {
-    let url = crate::mirror::default_mirror_url();
-    host_of_url(&url).unwrap_or_else(|| GH_PROXY_HOST.to_string())
+    GH_PROXY_HOST.to_string()
 }
 
 /// 运行期生效的趋势聚合源 host（派生自 `trends.doforce_url`，默认在 `[compile_locks]` 锁定，回退 `TREND_HOST`）。

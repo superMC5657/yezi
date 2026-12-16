@@ -37,8 +37,8 @@
 
 ### 2.3 镜像与系统代理正交：只豁免实际生效的镜像 host
 
-- `MirrorManager::rewrite_installer_asset_url_resolved` 返回 `ResolvedDownloadUrl { url, bypass_proxy_host }`：仅 GitHub 资产经镜像前缀改写时 `bypass_proxy_host = Some(镜像 host)`；`direct` 档与非 GitHub 资产（Codeberg / GitLab / Gitea）为 `None`。`wrap_gh_proxy_resolved` 的公共兜底同理豁免 `gh-proxy.com`。
-- `download_with_progress` 的 per-client `no_proxy` 只追加 `bypass_proxy_host`：官方直连下载完整继承系统代理，镜像流量直连镜像节点、不消耗代理流量。
+- `MirrorManager::rewrite_installer_asset_url_resolved` 返回 `ResolvedDownloadUrl { url, bypass_proxy_host }`：仅 GitHub 资产经镜像前缀改写时 `bypass_proxy_host = Some(镜像 host)`；`direct` 档与非 GitHub 资产（Codeberg / GitLab / Gitea）为 `None`。未配置镜像时不再自动回退到公共镜像。仅从 SQLite 的 `user_settings.active_mirror` 读取下载选择，旧版已保存的 `ghproxy` 标识在启动时按旧配置转换成具体地址（旧版未区分自动和手动写入）。
+- `download_with_progress` 的 per-client `no_proxy` 只追加 `bypass_proxy_host`：未启用镜像时使用原始 URL 并继承系统代理。镜像豁免遵循 reqwest 的域名及子域名匹配规则；跨域重定向仍按照目标域名与实际代理配置判断。收录清单、广场清单的独立回退策略不变。
 - 设置页测速：测镜像节点时豁免该镜像 host；测「官方直连」时不豁免，测得的是当前系统网络（含系统代理）到达 `github.com` 的延迟。
 
 ### 2.4 趋势源 `trend.doforce.dpdns.org`：直连优先、系统代理回退

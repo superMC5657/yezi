@@ -71,16 +71,18 @@ pub fn grade_mirror_latency(
     }
 }
 
-/// 设置中的镜像值映射为输入框显示值（空/`direct`/`https://github.com` 留空）。
-pub fn mirror_input_value(active_mirror: &str) -> String {
-    let trimmed = active_mirror.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("direct")
-        || trimmed.eq_ignore_ascii_case("https://github.com")
-    {
-        String::new()
-    } else {
-        trimmed.to_string()
+fn mirror_setting(input: &str) -> String {
+    match input.trim() {
+        "" | "direct" => "direct".to_string(),
+        url if url.contains("://") => url.to_string(),
+        bare => format!("https://{bare}"),
+    }
+}
+
+fn mirror_input_value(active_mirror: &str) -> String {
+    match active_mirror.trim() {
+        "direct" => String::new(),
+        value => value.to_string(),
     }
 }
 
@@ -197,7 +199,10 @@ impl NetworkAccountSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mirror = mirror_input_value(&settings.active_mirror);
+        let active = YeziGlobal::try_global(cx).and_then(|g| g.core.network().active_mirror().ok());
+        let mirror = mirror_input_value(active.as_deref().unwrap_or(&settings.active_mirror));
+        self.mirror_notice.update(cx, |n, cx| n.clear(cx));
+        self.latency_result.update(cx, |n, cx| n.clear(cx));
         let catalog = settings.catalog_source_url.clone();
         self.proxy_input
             .update(cx, |i, cx| i.set_value(mirror, window, cx));
@@ -256,59 +261,43 @@ impl NetworkAccountSection {
         cx.notify();
     }
 
-    fn apply_mirror(
-        &mut self,
-        mirror_value: &str,
-        window: Option<&mut Window>,
-        cx: &mut Context<Self>,
-    ) {
-        self.latency_result.update(cx, |n, cx| n.clear(cx));
-        let trimmed = mirror_value.trim().to_string();
-        if let Some(win) = window {
-            self.proxy_input
-                .update(cx, |i, cx| i.set_value(trimmed.clone(), win, cx));
-        }
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            return;
-        };
-        let setting_id = if trimmed.is_empty() {
-            "direct".to_string()
-        } else {
-            trimmed
-        };
-        match global.core.network().switch_mirror(&setting_id) {
-            Ok(_) => {
-                let res = self.app_store.update(cx, |s, cx| {
-                    s.save_setting("active_mirror", &setting_id, None, cx)
+    fn apply_mirror(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let setting = mirror_setting(&self.proxy_input.read(cx).value());
+        let result = YeziGlobal::try_global(cx)
+            .ok_or_else(|| "CoreRuntime unavailable".to_string())
+            .and_then(|global| {
+                global
+                    .core
+                    .network()
+                    .switch_mirror(&setting)
+                    .map_err(|e| e.to_string())
+            });
+        let locale = Locale::current(cx);
+        let (msg, tone) = match result {
+            Ok(true) => {
+                self.proxy_input.update(cx, |i, cx| {
+                    i.set_value(mirror_input_value(&setting), window, cx)
                 });
-                match res {
-                    Ok(()) => self.mirror_notice.update(cx, |n, cx| n.clear(cx)),
-                    Err(err) => {
-                        let msg = t_args(
-                            Locale::current(cx),
-                            "settings.proxy_save_failed",
-                            &[("error", err.as_str())],
-                        );
-                        self.mirror_notice
-                            .update(cx, |n, cx| n.show(msg, NoticeTone::Error, cx));
-                    }
-                }
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                self.mirror_notice.update(cx, |n, cx| {
-                    n.show(
-                        t_args(
-                            Locale::current(cx),
-                            "settings.proxy_save_failed",
-                            &[("error", msg.as_str())],
-                        ),
-                        NoticeTone::Error,
-                        cx,
-                    )
+                self.app_store.update(cx, |s, cx| {
+                    s.library.settings.active_mirror = setting;
+                    cx.notify();
                 });
+                (
+                    t(locale, "settings.proxy_saved").to_string(),
+                    NoticeTone::Success,
+                )
             }
-        }
+            other => {
+                let err = other
+                    .err()
+                    .unwrap_or_else(|| t(locale, "settings.mirror_replay_rejected").to_string());
+                (
+                    t_args(locale, "settings.proxy_save_failed", &[("error", &err)]),
+                    NoticeTone::Error,
+                )
+            }
+        };
+        self.mirror_notice.update(cx, |n, cx| n.show(msg, tone, cx));
         cx.notify();
     }
 
@@ -542,10 +531,7 @@ impl Render for NetworkAccountSection {
                                 t(locale, "settings.save_proxy"),
                                 false,
                                 theme,
-                                cx.listener(|this, _, _, cx| {
-                                    let v = this.proxy_input.read(cx).value().to_string();
-                                    this.apply_mirror(&v, None, cx);
-                                }),
+                                cx.listener(|this, _, window, cx| this.apply_mirror(window, cx)),
                             )),
                     ),
             )
@@ -657,6 +643,100 @@ impl Render for NetworkAccountSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirror_is_opt_in_and_bare_host_uses_https() {
+        assert_eq!(
+            mirror_input_value(&AppSettings::default().active_mirror),
+            ""
+        );
+        assert_eq!(mirror_setting("  "), "direct");
+        assert_eq!(
+            mirror_setting("mirror.example.org"),
+            "https://mirror.example.org"
+        );
+        assert_eq!(
+            mirror_input_value("https://saved.example.org"),
+            "https://saved.example.org"
+        );
+        assert_eq!(
+            mirror_setting("http://insecure.example.org"),
+            "http://insecure.example.org"
+        );
+    }
+
+    #[gpui::test]
+    fn mirror_save_feedback_matches_sqlite_and_failed_write_preserves_route(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::VisualTestContext;
+        use gpui_component::Root;
+        use yezi_core::runtime::BootstrapOptions;
+
+        cx.executor().allow_parking();
+        let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
+        let previous = "https://startup.example.org";
+        core.network().switch_mirror(previous).unwrap();
+        let (section, handle) = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            let store = AppStore::init(cx);
+            let mut slot = None;
+            let handle = cx
+                .open_window(Default::default(), |window, cx| {
+                    let row = cx.new(|cx| NetworkAccountSection::new(store, window, cx));
+                    slot = Some(row.clone());
+                    cx.new(|cx| Root::new(row, window, cx))
+                })
+                .unwrap();
+            (slot.unwrap(), handle)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.update(|_, cx| {
+            assert_eq!(
+                section.read(cx).proxy_input.read(cx).value().as_ref(),
+                previous
+            );
+        });
+        let url = "https://mirror.example.org";
+        for (input, tone, saved) in [
+            ("mirror.example.org", NoticeTone::Success, url),
+            ("http://bad.example.org", NoticeTone::Error, url),
+            ("", NoticeTone::Success, "direct"),
+        ] {
+            vcx.update(|window, cx| {
+                section.update(cx, |s, cx| {
+                    s.proxy_input
+                        .update(cx, |i, cx| i.set_value(input, window, cx));
+                    s.apply_mirror(window, cx);
+                });
+            });
+            vcx.update(|_, cx| {
+                let s = section.read(cx);
+                assert_eq!(s.mirror_notice.read(cx).feedback().unwrap().tone, tone);
+                assert_eq!(s.app_store.read(cx).library.settings.active_mirror, saved);
+            });
+            assert_eq!(
+                core.state
+                    .db()
+                    .unwrap()
+                    .get_setting("active_mirror")
+                    .unwrap()
+                    .as_deref(),
+                Some(saved)
+            );
+        }
+    }
 
     #[test]
     fn mirror_latency_grades_below_400_at_400_and_failure() {

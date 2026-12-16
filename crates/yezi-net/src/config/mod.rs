@@ -52,6 +52,17 @@ pub use template::{ensure_user_config_file, ensure_user_config_file_in};
 
 static GLOBAL_CONFIG: OnceLock<ProjectConfig> = OnceLock::new();
 static CONFIG_SOURCE: OnceLock<String> = OnceLock::new();
+static LEGACY_MIRROR_OVERRIDE: OnceLock<String> = OnceLock::new();
+
+/// 仅用于旧库已选 ghproxy 的迁移；新安装及其他用户设置均不读取此值。
+pub fn legacy_mirror_for_migration() -> &'static str {
+    get_project_config();
+    LEGACY_MIRROR_OVERRIDE
+        .get()
+        .map(String::as_str)
+        .unwrap_or(crate::mirror::DEFAULT_GH_PROXY)
+}
+
 static PROCESS_CHANNEL: OnceLock<ReleaseChannel> = OnceLock::new();
 static STARTUP_WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -153,6 +164,13 @@ pub fn get_project_config() -> &'static ProjectConfig {
                 .map_err(|e| e.to_string())
                 .and_then(|content| {
                     override_guard::load_external_config(&content, path.parent(), &compiled)
+                        .inspect(|_| {
+                            if let Some(value) =
+                                override_guard::legacy_mirror_override(&content, &compiled)
+                            {
+                                let _ = LEGACY_MIRROR_OVERRIDE.set(value);
+                            }
+                        })
                 });
             match parsed {
                 Ok((effective, warnings)) => {

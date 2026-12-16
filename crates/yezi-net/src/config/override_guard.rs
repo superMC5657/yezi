@@ -183,6 +183,20 @@ pub(super) fn load_external_config(
     Ok((effective, warnings))
 }
 
+pub(super) fn legacy_mirror_override(content: &str, compiled: &ProjectConfig) -> Option<String> {
+    if is_path_locked(&compiled.compile_locks.locked, "network.default_mirror_url") {
+        return None;
+    }
+    let doc = content.parse::<toml::Table>().ok()?;
+    let prefix = doc
+        .get("network")?
+        .get("default_mirror_url")?
+        .as_str()?
+        .trim()
+        .trim_end_matches('/');
+    is_valid_https_url(prefix, true).then(|| prefix.to_owned())
+}
+
 fn is_valid_https_url(raw: &str, require_domain_host: bool) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\\') || trimmed.chars().any(char::is_whitespace) {
@@ -285,15 +299,6 @@ pub(super) fn sanitize_external_overrides(
     } else {
         external.app.identifier = id_trimmed.to_string();
     }
-
-    sanitize_https_field(
-        &mut external.network.default_mirror_url,
-        &compiled.network.default_mirror_url,
-        "network.default_mirror_url",
-        true,
-        true,
-        warnings,
-    );
 
     sanitize_nonzero(
         &mut external.logging.keep_days,

@@ -101,7 +101,7 @@ impl Default for AppSettings {
             portable_dir: "%LOCALAPPDATA%\\Programs\\yezi-apps".to_string(),
             download_dir: "~/Downloads".to_string(),
             custom_scan_dirs: "[]".to_string(),
-            active_mirror: "ghproxy".to_string(),
+            active_mirror: "direct".to_string(),
             launch_on_startup: false,
             update_frequency: UpdateFrequency::Startup,
             detail_cache_ttl_minutes: cfg.cache.detail_ttl_minutes,

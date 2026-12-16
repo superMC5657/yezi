@@ -254,7 +254,7 @@ describe('SettingsView proxy save', () => {
     });
     const { calls } = renderSettings(baseSettings(), onSelectMirror);
     fireEvent.change(
-      screen.getByPlaceholderText(/留空为直连/),
+      screen.getByPlaceholderText(/留空.*系统代理/),
       { target: { value: 'https://bad.example.com' } },
     );
     fireEvent.click(screen.getByText('保存'));
@@ -266,7 +266,7 @@ describe('SettingsView proxy save', () => {
     expect(calls).toEqual([]);
   });
 
-  it('保存成功不出任何提示；失败错误留在行内，下次保存成功时清除', async () => {
+  it('镜像保存成功或失败都在行内提示，清空保存恢复系统代理策略', async () => {
     const toasts: unknown[] = [];
     const onToast = (e: Event): void => {
       toasts.push((e as CustomEvent).detail);
@@ -279,13 +279,15 @@ describe('SettingsView proxy save', () => {
         .mockRejectedValueOnce(new Error('bad mirror'))
         .mockResolvedValueOnce(undefined);
       const { calls } = renderSettings(baseSettings(), onSelectMirror);
-      const input = screen.getByPlaceholderText(/留空为直连/);
+      const input = screen.getByPlaceholderText(/留空.*系统代理/);
       const saveBtn = screen.getByText('保存').closest('button')!;
 
       fireEvent.change(input, { target: { value: 'good.example.com' } });
       fireEvent.click(saveBtn);
       await waitFor(() => {
-        expect(calls).toEqual([{ key: 'active_mirror', value: 'https://good.example.com' }]);
+        expect(screen.getByTestId('proxy-saved').textContent).toContain('已保存');
+        expect(onSelectMirror).toHaveBeenCalledWith('https://good.example.com');
+        expect(calls).toEqual([]);
       });
       expect(saveBtn.querySelector('svg')).toBeNull();
       expect(screen.queryByTestId('proxy-error')).toBeNull();
@@ -301,7 +303,9 @@ describe('SettingsView proxy save', () => {
       await waitFor(() => {
         expect(screen.queryByTestId('proxy-error')).toBeNull();
       });
-      expect(calls.at(-1)).toEqual({ key: 'active_mirror', value: 'direct' });
+      expect(await screen.findByTestId('proxy-saved')).toBeTruthy();
+      expect(onSelectMirror).toHaveBeenLastCalledWith('direct');
+      expect(calls).toEqual([]);
       expect(toasts).toEqual([]);
     } finally {
       window.removeEventListener('yezi:toast', onToast);

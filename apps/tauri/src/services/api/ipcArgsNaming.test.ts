@@ -79,7 +79,6 @@ function stubFor(cmd: string): unknown {
       return { status: 'pending' };
     case 'get_runtime_config':
       return {
-        default_mirror_url: 'https://gh-proxy.com',
         online_search_page_size: 20,
         web_base_url: 'https://yezi-web.pages.dev',
         app_repo: 'superMC5657/yezi',

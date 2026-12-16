@@ -26,10 +26,11 @@ const PROXY_TONE_COLOR: Record<ProxyTestResult['tone'], string> = {
 
 interface NetworkDataSectionProps {
   proxyInput: string;
+  proxySaved: boolean;
+  savingProxy: boolean;
   setProxyInput: (val: string) => void;
   isTestingProxy: boolean;
   proxyTestResult: ProxyTestResult | null;
-  /** 保存代理失败的文案；成功不提示。 */
   proxyError: string | null;
   handleTestProxy: () => void;
   handleSaveProxy: () => void;
@@ -47,6 +48,8 @@ interface NetworkDataSectionProps {
 
 export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
   proxyInput,
+  proxySaved,
+  savingProxy,
   setProxyInput,
   isTestingProxy,
   proxyTestResult,
@@ -92,6 +95,11 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
                 <span>{proxyTestResult.text}</span>
               </span>
             )}
+            {proxySaved && (
+              <InlineNotice tone="success" role="status" dataTestId="proxy-saved">
+                {t('settings.proxy_saved')}
+              </InlineNotice>
+            )}
             {proxyError && (
               <InlineNotice tone="error" role="alert" dataTestId="proxy-error">
                 {proxyError}
@@ -105,6 +113,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             type="text"
             className="settings-input"
             value={proxyInput}
+            disabled={savingProxy}
             onChange={(e) => setProxyInput(e.target.value)}
             placeholder={t('settings.proxy_placeholder')}
           />
@@ -121,6 +130,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             type="button"
             className="btn-fluent btn-fill btn-compact"
             onClick={handleSaveProxy}
+            disabled={savingProxy}
           >
             <span>{t('settings.save_proxy')}</span>
           </button>

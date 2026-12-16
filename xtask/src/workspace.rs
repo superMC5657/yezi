@@ -146,7 +146,7 @@ pub struct AppIdentity {
     pub channel: ReleaseChannel,
     /// `[site].web_base_url`.
     pub homepage: String,
-    /// `[network].default_mirror_url`, normalized with a trailing `/` so it can prefix URLs.
+    /// `Packaging-only download prefix`, normalized with a trailing `/` so it can prefix URLs.
     pub mirror_prefix: String,
 }
 
@@ -212,9 +212,7 @@ pub fn parse_app_identity(doc: &toml::Value) -> Result<AppIdentity> {
         .context("missing [site].web_base_url in yezi.toml")?
         .trim_end_matches('/')
         .to_string();
-    let mirror = config_str(doc, "network", "default_mirror_url")
-        .context("missing [network].default_mirror_url in yezi.toml")?;
-    let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
+    let mirror_prefix = "https://gh-proxy.com/".to_string();
     Ok(AppIdentity {
         identifier,
         channel,
@@ -223,7 +221,7 @@ pub fn parse_app_identity(doc: &toml::Value) -> Result<AppIdentity> {
     })
 }
 
-/// Read packaging identity (`[app]`, `[site]`, `[network]`) from `config/yezi.toml`.
+/// Read packaging identity (`[app]`, `[site]`) from `config/yezi.toml`.
 pub fn app_identity(root: &Path) -> Result<AppIdentity> {
     parse_app_identity(&read_config_doc(root)?)
 }
@@ -265,8 +263,6 @@ identifier = "com.yezi.app"
 channel = "{channel}"
 [site]
 web_base_url = "https://yezi-web.pages.dev/"
-[network]
-default_mirror_url = "https://gh-proxy.com"
 "#
         ))
         .expect("parse");

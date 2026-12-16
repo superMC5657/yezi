@@ -160,6 +160,15 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     let settings = rt.settings().get_settings().expect("get_settings");
     assert_eq!(
         settings.get("active_mirror").map(String::as_str),
+        Some("direct")
+    );
+    assert_eq!(
+        rt.state
+            .db()
+            .unwrap()
+            .get_setting("active_mirror")
+            .unwrap()
+            .as_deref(),
         Some("gh-proxy")
     );
     assert_eq!(settings.get("theme").map(String::as_str), Some("dark"));

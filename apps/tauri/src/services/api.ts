@@ -189,7 +189,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   font_size: '14',
   portable_dir: '%LOCALAPPDATA%\\Programs\\yezi-apps',
   download_dir: '~/Downloads',
-  active_mirror: 'ghproxy',
+  active_mirror: 'direct',
   launch_on_startup: false,
   update_frequency: 'startup',
   detail_cache_ttl_minutes: PROJECT_CONFIG.cache.detailTtlMinutes,
