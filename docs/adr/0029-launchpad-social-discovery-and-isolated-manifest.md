@@ -31,6 +31,8 @@
 
 ### 2.3 零重授权的 GitHub Discussions 混合通道
 
+- 维护者可在 `yezi-launchpad` 的 `launches/<owner>/<repo>.json` 中为推广项目单独配置 `qq_group_url`、`discord_invite_url`，由数据仓生成 `launchpad.json` 的 `items[]` 字段。只接受 `https://qm.qq.com/q/<code>`、`https://discord.gg/<code>` 或 `https://discord.com/invite/<code>`；邀请码非空，仅含英文字母、数字、`_` 和 `-`，可带一个尾斜杠，去掉首尾普通空格后链接不超过 512 字节。
+- 两端只在绑定讨论的广场项目弹窗头部显示对应按钮；缺省或非法链接分别隐藏，不依赖 GitHub 登录和讨论加载结果。点击经系统浏览器打开，不在广场卡片、应用详情或投稿预览中添加入口，不从 README 提取地址。
 - 现行 `OAUTH_SCOPE = "public_repo user read:org"`（广场自身仅依赖其中的 `public_repo user`）已覆盖公开仓库 Discussions 的读写与 `PUT/DELETE /user/starred`，存量登录用户无需重新授权。
 - 已登录：单次 GraphQL 参数化查询（`variables` 绑定，不拼接查询体）取回主帖、顶帖态、30 条评论与每条前 20 条回复（评论总数合并一级评论与二级回复计数）；进入或刷新视图时经 `sync_launchpad_discussions` 按每批 25 条参数化别名 GraphQL 拉取最新讨论顶帖数、评论数、本人顶帖态与 GitHub 源仓统计更新卡片并落入 `launchpad_discussion_cache`；评论经 `addDiscussionComment`，顶帖优先 `addUpvote` / `removeUpvote`，在 `viewerCanUpvote == false` 或 `FORBIDDEN` 时回退 `THUMBS_UP` Reaction，所有读写结果即时写透本地脉冲表。
 - 未登录：不调用 GraphQL（避免 401 登录墙），改走匿名 REST + `api_etag_cache` 只读降级（`sync_launchpad_discussions` 按 5 分钟保鲜窗口与有界并发 4 拉取最新评论数，且不以 REST 缺省的原生顶帖字段覆盖已知顶帖数），限流或离线时回退旧载荷，仍无数据则返回带确定性网页地址的空壳与 `auth_required_for_write = true`，前端引导登录或在浏览器参与。

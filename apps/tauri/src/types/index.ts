@@ -781,6 +781,8 @@ interface LaunchpadMaker {
 /** 广场卡片：`summary` 复用全站卡片/详情契约。 */
 export interface LaunchpadEntry {
   summary: AppSummary;
+  qq_group_url?: string | null;
+  discord_invite_url?: string | null;
   maker_note: string;
   maker_note_en?: string | null;
   maker: LaunchpadMaker;

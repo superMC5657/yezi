@@ -291,6 +291,96 @@ fn composer_formats_selections_and_preserves_unicode_offsets() {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
+    cx: &mut TestAppContext,
+) {
+    use crate::stores::AppEvent;
+    use crate::views::launchpad::tests::make_entry;
+    use gpui::{size, Modifiers};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use yezi_core::launchpad::LaunchpadFeedResponse;
+
+    let failed = Rc::new(Cell::new(false));
+    let (source, handle) = cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        let observed = failed.clone();
+        cx.subscribe(&store, move |_, event: &AppEvent, _| {
+            if let AppEvent::Toast(toast) = event {
+                observed
+                    .set(toast.text.as_ref() == t(Locale::EnUs, "launchpad.invite_open_failed"));
+            }
+        })
+        .detach();
+        let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+        let handle = cx
+            .open_window(Default::default(), |window, cx| {
+                let modal = cx.new(|cx| {
+                    LaunchpadDiscussionModal::new(
+                        store,
+                        source.downgrade(),
+                        "yezi/discussions".into(),
+                        5,
+                        Some("acme/demo".into()),
+                        window,
+                        cx,
+                    )
+                });
+                cx.new(|cx| Root::new(modal, window, cx))
+            })
+            .unwrap();
+        (source, handle)
+    });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(1080.), px(760.)));
+    let mut entry = make_entry("acme/demo", false, &["windows"]);
+    let show = |entry, vcx: &mut VisualTestContext| {
+        source.update(vcx, |view, cx| {
+            view.set_test_feed(
+                LaunchpadFeedResponse {
+                    spotlight: vec![],
+                    items: vec![entry],
+                    discussions_repo: "yezi/discussions".into(),
+                    submit_issue_url: String::new(),
+                    submit_web_url: String::new(),
+                    generated_at: None,
+                    cached_at: None,
+                    is_stale: false,
+                },
+                cx,
+            )
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+
+    show(entry.clone(), &mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-open-detail").is_some());
+    assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_none());
+    entry.qq_group_url = Some("https://qm.qq.com/q/Test_1".into());
+    show(entry.clone(), &mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_none());
+    let qq = vcx.debug_bounds("lp-disc-join-qq").unwrap().center();
+    // 未初始化桌面运行时，点击触发失败反馈，不会启动真实浏览器。
+    vcx.simulate_click(qq, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(failed.get());
+    entry.discord_invite_url = Some("https://discord.gg/Test-2".into());
+    show(entry.clone(), &mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-join-qq").is_some());
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_some());
+    entry.discussion_number = 6;
+    show(entry, &mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_none());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut TestAppContext) {
     use crate::modals::{ModalHost, ModalViewInstance};
     use crate::views::launchpad::tests::make_entry;
