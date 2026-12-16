@@ -435,7 +435,7 @@ describe('Component sibling button parity', () => {
     });
   });
 
-  it('AppDetailModal aligns header buttons, InstallActions review and tool buttons, and AssetList row buttons', async () => {
+  it('AppDetailModal aligns header buttons, InstallActions review and launch buttons, and AssetList row buttons', () => {
     const detailApp: AppDetailViewModel = {
       ...SAMPLE_APP,
       changelog: 'Initial release',
@@ -484,12 +484,12 @@ describe('Component sibling button parity', () => {
     expect(closeBtn.style.position).toBe('');
 
     const installBtns = container.querySelectorAll('.install-action-buttons button.btn-fluent');
-    expect(installBtns.length).toBeGreaterThanOrEqual(2);
+    expect(installBtns.length).toBe(3);
     installBtns.forEach((btn) => {
       expect(btn.className).toContain('btn-compact');
       expect((btn as HTMLElement).style.minWidth).toBe('');
-      if (btn.classList.contains('btn-icon-only')) expect(btn.querySelector('svg')).toBeTruthy();
-      else expect(btn.querySelector('svg')).toBeNull();
+      expect(btn.classList.contains('btn-icon-only')).toBe(false);
+      expect(btn.querySelector('svg')).toBeNull();
     });
     // 展开全部资产列表并验证资产行双按钮同为 28px btn-compact
     fireEvent.click(installBtns[0]);
@@ -501,11 +501,10 @@ describe('Component sibling button parity', () => {
     const uninstallBtn = container.querySelector('.install-action-buttons button.btn-danger') as HTMLElement;
     expect(uninstallBtn).toBeTruthy();
     expect(uninstallBtn.getAttribute('aria-haspopup')).toBe('dialog');
-    const toolsBtn = container.querySelector('.install-action-buttons button.btn-icon-only') as HTMLElement;
-    expect(toolsBtn).toBeTruthy();
-    expect(toolsBtn.className).toContain('btn-compact');
-    expect(toolsBtn.style.width).toBe('');
-    expect(toolsBtn.style.padding).toBe('');
+    const launchBtn = container.querySelector('.install-action-buttons button.btn-primary') as HTMLElement;
+    expect(launchBtn).toBeTruthy();
+    expect(launchBtn.style.width).toBe('');
+    expect(launchBtn.style.padding).toBe('');
   });
 
   it('AppDetailModal repo meta links and developer button carry no inline brand color', () => {
