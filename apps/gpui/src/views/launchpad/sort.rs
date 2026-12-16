@@ -185,6 +185,8 @@ mod tests {
             summary,
             maker_note: "Handy tool".to_string(),
             maker_note_en: None,
+            qq_group_url: None,
+            discord_invite_url: None,
             maker: LaunchpadMaker {
                 login: "maker".to_string(),
                 name: None,

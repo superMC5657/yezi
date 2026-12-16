@@ -40,6 +40,46 @@ pub struct LaunchpadMaker {
     pub html_url: String,
 }
 
+// 只接受完整邀请路径；不做 URL 宽松纠错，避免主机混淆、路径归一或重定向参数。
+fn invite_url(value: serde_json::Value, routes: &[(&str, &str)]) -> Option<String> {
+    let raw = value.as_str()?.trim_matches(' ');
+    if raw.len() > 512 {
+        return None;
+    }
+    let (scheme, rest) = raw.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let (host, path) = rest.split_once('/')?;
+    let &(domain, prefix) = routes
+        .iter()
+        .find(|(domain, _)| host.eq_ignore_ascii_case(domain))?;
+    let token = path.strip_prefix(prefix)?;
+    let code = token.strip_suffix('/').unwrap_or(token);
+    if code.is_empty()
+        || !code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(format!("https://{domain}/{prefix}{code}"))
+}
+
+fn qq_group_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(invite_url(
+        serde_json::Value::deserialize(de)?,
+        &[("qm.qq.com", "q/")],
+    ))
+}
+
+fn discord_invite_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(invite_url(
+        serde_json::Value::deserialize(de)?,
+        &[("discord.gg", ""), ("discord.com", "invite/")],
+    ))
+}
+
 /// 远端单条新品元数据；缺省字段宽松回落，单条脏数据不拖垮整页。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RawLaunchpadItem {
@@ -82,6 +122,18 @@ pub struct RawLaunchpadItem {
     pub maker_note_en: Option<String>,
     #[serde(default)]
     pub maker: LaunchpadMaker,
+    #[serde(
+        default,
+        deserialize_with = "qq_group_url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub qq_group_url: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "discord_invite_url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub discord_invite_url: Option<String>,
     #[serde(default)]
     pub launched_at: String,
     #[serde(default)]
@@ -112,6 +164,18 @@ pub struct LaunchpadEntry {
     #[serde(default)]
     pub maker_note_en: Option<String>,
     pub maker: LaunchpadMaker,
+    #[serde(
+        default,
+        deserialize_with = "qq_group_url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub qq_group_url: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "discord_invite_url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub discord_invite_url: Option<String>,
     pub launched_at: String,
     #[serde(default)]
     pub latest_release_at: Option<String>,
