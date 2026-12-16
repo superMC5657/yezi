@@ -12,6 +12,7 @@ pub mod modal_host;
 pub mod modal_shell;
 pub mod rules_manager;
 pub mod share_badge;
+pub mod single_install;
 pub mod tool_options;
 
 pub use app_detail::AppDetailModal;

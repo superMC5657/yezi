@@ -390,6 +390,7 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     );
     expect(screen.getByText('已安装就绪')).toBeTruthy();
     expect(screen.queryByText('取消管理')).toBeNull();
+    expect(screen.queryByRole('button', { name: '终端与工具选项' })).toBeNull();
     expect(screen.getByText('卸载')).toBeTruthy();
     fireEvent.click(screen.getByText('卸载'));
     expect(baseInstallProps.onPreviewUninstall).toHaveBeenCalledWith(baseInstallProps.app.id);
@@ -397,11 +398,9 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     unmount3();
 
     const busy = render(<InstallActions {...baseInstallProps} isInstalled isManaged effectiveIsBusy effectiveIsInstalling />);
-    for (const name of ['卸载', '终端与工具选项']) {
-      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
-      expect(button.disabled).toBe(true);
-      fireEvent.click(button);
-    }
+    const uninstall = screen.getByRole('button', { name: '卸载' }) as HTMLButtonElement;
+    expect(uninstall.disabled).toBe(true);
+    fireEvent.click(uninstall);
     expect(baseInstallProps.onPreviewUninstall).toHaveBeenCalledTimes(1);
     busy.unmount();
 

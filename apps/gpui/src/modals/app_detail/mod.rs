@@ -7,7 +7,6 @@ pub mod header;
 pub mod install_actions;
 pub mod readme_section;
 pub mod similar_apps;
-mod single_install;
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::i18n::{t_args, Locale};
@@ -158,7 +157,6 @@ pub struct AppDetailModal {
     selected_asset_name: Option<String>,
     show_all_assets: bool,
     portable_dir: Option<PathBuf>,
-    single: Option<single_install::Destination>,
     icon_cycle: Option<IconCycleResult>,
     is_cycling_icon: bool,
     readme: crate::components::markdown_view::MarkdownDocument,
@@ -227,7 +225,6 @@ impl AppDetailModal {
             selected_asset_name: None,
             show_all_assets: false,
             portable_dir: None,
-            single: None,
             icon_cycle: None,
             is_cycling_icon: false,
             readme: Default::default(),
@@ -346,7 +343,6 @@ impl AppDetailModal {
         self.selected_asset_name = None;
         self.show_all_assets = false;
         self.portable_dir = None;
-        self.single = None;
         self.icon_cycle = None;
         self.is_cycling_icon = false;
         self.readme_variants.clear();
@@ -491,7 +487,6 @@ impl AppDetailModal {
     }
 
     pub fn select_asset(&mut self, name: String, cx: &mut Context<Self>) {
-        self.single = None;
         self.selected_asset_name = Some(name);
         cx.notify();
     }
@@ -923,14 +918,6 @@ impl Render for AppDetailModal {
             cx,
         );
 
-        let single = sorted_assets
-            .primary
-            .as_ref()
-            .filter(|_| {
-                !is_busy_for_assets && !self.app_store.read(cx).library.is_installed(&snap.id)
-            })
-            .map(|asset| self.single_destination(asset.name.clone(), cx));
-
         let readme_section = render_readme_section(
             &snap,
             ReadmeSectionProps {
@@ -977,7 +964,6 @@ impl Render for AppDetailModal {
                             .w_full()
                             .gap(px(16.0 * zoom))
                             .child(install_bar)
-                            .children(single)
                             .when(show_asset_drawer, |col| col.child(asset_section))
                             .child(readme_section)
                             .when(!self.similar_items.is_empty(), |col| {
@@ -1729,15 +1715,23 @@ mod tests {
         assert!(!host.read_with(&vcx, |h, _| h.is_open()));
     }
 
-    #[gpui::test]
-    fn detail_modal_body_and_asset_drawer_scroll_with_wheel(cx: &mut TestAppContext) {
+    fn draw_detail(vcx: &mut VisualTestContext) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn portable_detail(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppDetailModal>) {
         use crate::modals::modal_host::{ModalHost, ModalViewInstance};
         use crate::stores::OpenModal;
-        use gpui::{size, Bounds, ScrollDelta, ScrollEvent, WindowBounds, WindowOptions};
+        use gpui::{size, Bounds, WindowBounds, WindowOptions};
         use yezi_core::models::ReleaseAsset;
 
         let store = cx.update(|cx| {
             gpui_component::init(cx);
+            AppStore::capture_install_attempts(cx);
             Locale::init(cx, Locale::EnUs);
             theme::init(cx);
             AppStore::init(cx)
@@ -1764,13 +1758,6 @@ mod tests {
         });
         let host = host_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-
-        let draw = |vcx: &mut VisualTestContext| {
-            vcx.run_until_parked();
-            vcx.update(|window, cx| {
-                _ = window.draw(cx);
-            });
-        };
 
         store.update(&mut vcx, |s, cx| {
             s.open_modal(
@@ -1799,7 +1786,7 @@ mod tests {
                 download_url: format!("https://example.com/asset-{i}.zip"),
                 size_bytes: 1024 * 1024 * (i as u64 + 1),
                 sha256: None,
-                os: "windows".to_string(),
+                os: crate::utils::app_helper::host_os().to_string(),
                 arch: "x86_64".to_string(),
                 kind: "portable_zip".to_string(),
                 recommended: i == 0,
@@ -1809,9 +1796,157 @@ mod tests {
         let seq = modal.read_with(&vcx, |m, _| m.req_seq());
         modal.update(&mut vcx, |m, cx| {
             assert!(m.apply_loaded_detail(seq, detail, cx));
-            m.toggle_show_all_assets(cx);
         });
-        draw(&mut vcx);
+        draw_detail(&mut vcx);
+        (vcx, modal)
+    }
+
+    #[cfg(debug_assertions)]
+    fn click_detail(vcx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        draw_detail(vcx);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn portable_install_has_one_button_and_preserves_directory_choices(cx: &mut TestAppContext) {
+        let (mut vcx, modal) = portable_detail(cx);
+        let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
+        let row = vcx.debug_bounds("detail-install-actions").unwrap();
+        let assets = vcx.debug_bounds("detail-toggle-all-assets").unwrap();
+        let install = vcx.debug_bounds("detail-primary-action-btn").unwrap();
+        // The full row must fit exactly the two controls and their 6 px gap.
+        assert!((row.size.width - assets.size.width - install.size.width - px(6.)).abs() <= px(1.));
+        click_detail(&mut vcx, "detail-primary-action-btn");
+        assert!(!vcx.did_prompt_for_paths());
+        vcx.simulate_keystrokes("down down enter");
+        assert!(vcx.did_prompt_for_paths());
+        vcx.simulate_path_prompt_response(|_| None);
+        draw_detail(&mut vcx);
+        store.read_with(&vcx, |s, _| {
+            assert!(s.downloads.get("acme/scrollable").is_none())
+        });
+        click_detail(&mut vcx, "detail-primary-action-btn");
+        vcx.simulate_keystrokes("down enter");
+        draw_detail(&mut vcx);
+        store.read_with(&vcx, |s, _| {
+            let task = s.downloads.get("acme/scrollable").unwrap();
+            assert_eq!(
+                task.requested_asset.as_deref(),
+                Some("scrollable-v1.0.0-asset-0.zip")
+            );
+            assert!(task.custom_install_dir.is_none() && task.single_file_name.is_none());
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn shared_install_requires_current_preview_and_submits_exact_target(cx: &mut TestAppContext) {
+        let (mut vcx, modal) = portable_detail(cx);
+        let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
+        let bin = tempfile::tempdir().unwrap();
+        std::fs::write(bin.path().join("used.exe"), b"existing").unwrap();
+        click_detail(&mut vcx, "detail-primary-action-btn");
+        vcx.simulate_keystrokes("up enter");
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "single-choose");
+        vcx.simulate_path_prompt_response(|_| Some(vec![bin.path().to_owned()]));
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "single-name");
+        vcx.simulate_input("used.exe");
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "single-preview");
+        assert!(vcx.debug_bounds("single-error").is_some());
+        click_detail(&mut vcx, "single-submit");
+        store.read_with(&vcx, |s, _| {
+            assert!(s.downloads.get("acme/scrollable").is_none())
+        });
+        click_detail(&mut vcx, "single-name");
+        let select_all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        vcx.simulate_keystrokes(select_all);
+        vcx.simulate_input("tool.exe");
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "single-preview");
+        assert!(vcx.debug_bounds("single-target").is_some());
+        click_detail(&mut vcx, "single-name");
+        vcx.simulate_keystrokes(select_all);
+        vcx.simulate_input("renamed.exe");
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("single-target").is_none());
+        click_detail(&mut vcx, "single-submit");
+        store.read_with(&vcx, |s, _| {
+            assert!(s.downloads.get("acme/scrollable").is_none())
+        });
+        click_detail(&mut vcx, "single-preview");
+        assert!(vcx.debug_bounds("single-target").is_some());
+        let other = tempfile::tempdir().unwrap();
+        click_detail(&mut vcx, "single-choose");
+        vcx.simulate_path_prompt_response(|_| Some(vec![other.path().to_owned()]));
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("single-target").is_none());
+        click_detail(&mut vcx, "single-preview");
+        click_detail(&mut vcx, "single-submit");
+        store.read_with(&vcx, |s, _| {
+            let task = s.downloads.get("acme/scrollable").unwrap();
+            assert_eq!(
+                task.requested_asset.as_deref(),
+                Some("scrollable-v1.0.0-asset-0.zip")
+            );
+            assert_eq!(task.custom_install_dir.as_deref(), Some(other.path()));
+            assert_eq!(task.single_file_name.as_deref(), Some("renamed.exe"));
+            assert!(matches!(
+                s.navigation.top_modal(),
+                Some(crate::stores::OpenModal::AppDetail { .. })
+            ));
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn shared_install_ignores_a_folder_returned_after_dismissal(cx: &mut TestAppContext) {
+        let (mut vcx, modal) = portable_detail(cx);
+        let bin = tempfile::tempdir().unwrap();
+        click_detail(&mut vcx, "detail-primary-action-btn");
+        vcx.simulate_keystrokes("up enter");
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "single-choose");
+        assert!(vcx.did_prompt_for_paths());
+        vcx.simulate_keystrokes("escape");
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("single-choose").is_none());
+        click_detail(&mut vcx, "detail-primary-action-btn");
+        vcx.simulate_keystrokes("up enter");
+        draw_detail(&mut vcx);
+        vcx.simulate_path_prompt_response(|_| Some(vec![bin.path().to_owned()]));
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "single-name");
+        vcx.simulate_input("tool.exe");
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "single-preview");
+        assert!(vcx.debug_bounds("single-target").is_none());
+        modal.read_with(&vcx, |m, cx| {
+            assert!(m
+                .app_store()
+                .read(cx)
+                .downloads
+                .get("acme/scrollable")
+                .is_none())
+        });
+    }
+
+    #[gpui::test]
+    fn detail_modal_body_and_asset_drawer_scroll_with_wheel(cx: &mut TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent};
+        let (mut vcx, modal) = portable_detail(cx);
+        modal.update(&mut vcx, |m, cx| m.toggle_show_all_assets(cx));
+        draw_detail(&mut vcx);
 
         let (body_bounds, body_max_y, asset_bounds, asset_max_y) = modal.read_with(&vcx, |m, _| {
             (
@@ -1836,7 +1971,7 @@ mod tests {
             delta: ScrollDelta::Pixels(point(px(0.0), px(-80.0))),
             ..Default::default()
         });
-        draw(&mut vcx);
+        draw_detail(&mut vcx);
         let asset_offset_y = modal.read_with(&vcx, |m, _| m.asset_scroll_handle().offset().y);
         assert!(
             asset_offset_y < px(0.0),
@@ -1853,7 +1988,7 @@ mod tests {
             delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
             ..Default::default()
         });
-        draw(&mut vcx);
+        draw_detail(&mut vcx);
         let body_offset_y = modal.read_with(&vcx, |m, _| m.scroll_handle().offset().y);
         assert!(
             body_offset_y < px(0.0),
@@ -2006,9 +2141,10 @@ mod tests {
                 let launch = vcx
                     .debug_bounds("detail-play-glyph")
                     .expect("installed launch icon");
-                let tools = vcx.debug_bounds("detail-tools-btn").expect("tool options");
-                assert!(body_bounds.contains(&tools.center()));
-                assert!(tools.right() <= launch.left());
+                assert!(vcx.debug_bounds("detail-tools-btn").is_none());
+                let uninstall = vcx.debug_bounds("detail-uninstall-btn").expect("uninstall");
+                assert!(body_bounds.contains(&uninstall.center()));
+                assert!(uninstall.right() <= launch.left());
                 let close = vcx.debug_bounds("detail-action-close").unwrap();
                 assert!((f32::from(launch.size.width) - 18. * scale.factor()).abs() <= 1.);
                 assert!(body_bounds.contains(&launch.center()));

@@ -1152,12 +1152,12 @@
     "confirm_path_remove": "Undo PATH change",
     "choose": "Choose folder",
     "managed": "Install to default folder",
-    "dedicated": "Custom folder…",
-    "single": "Install a single file in a shared folder…",
-    "file_name": "Command file name including extension",
-    "preview": "Preview destination",
-    "change": "Choose another folder",
-    "single_hint": "For standalone executables only. Existing files are not overwritten and PATH is unchanged."
+    "dedicated": "Custom portable folder…",
+    "shared": "Single program in a shared folder",
+    "shared_hint": "Only for standalone programs. If a file already exists, rename it, choose another folder, or import it separately in My Apps.",
+    "filename": "Program filename (include extension)",
+    "preview": "Preview path",
+    "confirm_install": "Confirm install"
   },
   "toast": {
     "watch_update_released": "Watched app {{name}} released {{version}}",

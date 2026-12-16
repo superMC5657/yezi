@@ -7,15 +7,14 @@ import { ModalShell } from '../ModalShell';
 
 interface Props {
   asset: string;
-  portable: boolean;
   close: () => void;
   install: (dir?: string, fileName?: string) => void;
 }
 
-export function InstallLocation({ asset, portable, close, install }: Props) {
+export function InstallLocation({ asset, close, install }: Props) {
   const titleId = useId();
   const { t } = useTranslation();
-  const [mode, setMode] = useState<'managed' | 'dedicated' | 'shared'>(portable ? 'managed' : 'shared');
+  const [mode, setMode] = useState<'managed' | 'dedicated' | 'shared'>('managed');
   const [dir, setDir] = useState('');
   const [fileName, setFileName] = useState('');
   const [target, setTarget] = useState('');
@@ -46,7 +45,7 @@ export function InstallLocation({ asset, portable, close, install }: Props) {
     <ModalHeader titleId={titleId} title={t('uninstall_review.options')} subtitle={asset}
       closeLabel={t('install_confirm.close')} onClose={close} />
     <div className="modal-body" style={{ overflowWrap: 'anywhere' }}>
-      {portable && (['managed', 'dedicated', 'shared'] as const).map(option => (
+      {(['managed', 'dedicated', 'shared'] as const).map(option => (
         <label key={option}>
           <input type="radio" name={titleId} disabled={busy} checked={mode === option}
             onChange={() => { reset(); setMode(option); }} /> {t(`uninstall_review.${option}`)}

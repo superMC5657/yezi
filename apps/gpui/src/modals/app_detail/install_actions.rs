@@ -3,7 +3,7 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{skeleton_box, CountBadge};
+use crate::components::{skeleton_box, CountBadge, FlyoutMenu, FlyoutMenuItem};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::{
@@ -370,11 +370,6 @@ pub fn render_install_actions(
         )
     });
 
-    let tools = crate::stores::OpenModal::ToolOptions {
-        app_id: snap.id.clone(),
-        name: snap.name.clone(),
-    };
-    let store_tools = snap.app_store.clone();
     let app_id_launch = snap.id.clone();
     let app_id_uninstall = snap.id.clone();
     let app_id_install = snap.id.clone();
@@ -438,11 +433,13 @@ pub fn render_install_actions(
         .child(
             // 右侧按钮组：[资产 N] + [文件夹] + [卸载 | 启动] 或 [重登 / 下载 / 安装]
             h_flex()
+                .debug_selector(|| "detail-install-actions".into())
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(6.0))
                 .when(total_assets_count > 1, |row| {
                     let mut btn = Button::new("detail-toggle-all-assets")
+                        .debug_selector(|| "detail-toggle-all-assets".into())
                         .secondary()
                         .small()
                         .h(theme.control(28.0))
@@ -520,6 +517,7 @@ pub fn render_install_actions(
                     let st_cancel = store_cancel.clone();
                     row.child(
                         Button::new("detail-uninstall-btn")
+                            .debug_selector(|| "detail-uninstall-btn".into())
                             .danger()
                             .small()
                             .label(t(
@@ -534,19 +532,6 @@ pub fn render_install_actions(
                             .on_click(move |_, _, cx| {
                                 store_uninstall
                                     .update(cx, |s, cx| s.uninstall_app(&app_id_uninstall, cx))
-                            }),
-                    )
-                    .child(
-                        Button::new("detail-tools-btn")
-                            .debug_selector(|| "detail-tools-btn".into())
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(YeziIcon::Terminal).size(theme.space(14.0)))
-                            .accessibility_label(t(locale, "uninstall_review.tools"))
-                            .tooltip(t(locale, "uninstall_review.tools"))
-                            .disabled(is_uninstalling || is_busy)
-                            .on_click(move |_, _, cx| {
-                                store_tools.update(cx, |s, cx| s.open_modal(tools.clone(), cx));
                             }),
                     )
                     .child(
@@ -610,22 +595,27 @@ pub fn render_install_actions(
                         t(locale, "detail.install.redownload").into()
                     } else {
                         match action_kind {
-                            AssetActionKind::Portable => {
-                                t(locale, "uninstall_review.managed").into()
+                            AssetActionKind::Install | AssetActionKind::Portable => {
+                                t(locale, "detail.install.install").into()
                             }
-                            AssetActionKind::Install => t(locale, "detail.install.install").into(),
                             AssetActionKind::DownloadOnly => {
                                 t(locale, "detail.install.download").into()
                             }
                         }
                     };
 
-                    let mut primary_btn = Button::new("detail-primary-action-btn")
-                        .small()
-                        .h(theme.control(28.0))
-                        .min_w(theme.control(56.0))
-                        .disabled(is_busy || !has_asset)
-                        .label(primary_label);
+                    // The flyout caches its callbacks while open. Scope them to the selected asset.
+                    let mut primary_btn = Button::new(SharedString::from(format!(
+                        "detail-primary-action-{}:{}",
+                        snap.id,
+                        selected_for_install.as_deref().unwrap_or_default()
+                    )))
+                    .debug_selector(|| "detail-primary-action-btn".into())
+                    .small()
+                    .h(theme.control(28.0))
+                    .min_w(theme.control(56.0))
+                    .disabled(is_busy || !has_asset)
+                    .label(primary_label);
 
                     if is_loading && !has_asset {
                         primary_btn = primary_btn
@@ -637,31 +627,30 @@ pub fn render_install_actions(
                         primary_btn = primary_btn.primary();
                     }
 
-                    primary_btn =
-                        primary_btn.on_click(cx.listener(move |_, _, _, cx| match action_kind {
-                            AssetActionKind::DownloadOnly => {
-                                store_install.update(cx, |s, cx| {
-                                    s.download_asset_only(
-                                        &app_id_install,
-                                        selected_for_install.clone(),
-                                        cx,
-                                    );
-                                });
-                            }
-                            AssetActionKind::Install | AssetActionKind::Portable => {
-                                store_install.update(cx, |s, cx| {
-                                    s.install_app_with_options(
-                                        &app_id_install,
-                                        selected_for_install.clone(),
-                                        None,
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }));
+                    let primary_action = cx.listener(move |_, _, _, cx| match action_kind {
+                        AssetActionKind::DownloadOnly => {
+                            store_install.update(cx, |s, cx| {
+                                s.download_asset_only(
+                                    &app_id_install,
+                                    selected_for_install.clone(),
+                                    cx,
+                                );
+                            });
+                        }
+                        AssetActionKind::Install | AssetActionKind::Portable => {
+                            store_install.update(cx, |s, cx| {
+                                s.install_app_with_options(
+                                    &app_id_install,
+                                    selected_for_install.clone(),
+                                    None,
+                                    false,
+                                    cx,
+                                );
+                            });
+                        }
+                    });
 
-                    row.when(is_task_downloading, |r| {
+                    let row = row.when(is_task_downloading, |r| {
                         r.child(render_cancel_download_button(
                             theme,
                             locale,
@@ -669,26 +658,44 @@ pub fn render_install_actions(
                             app_cancel,
                             st_cancel,
                         ))
-                    })
-                    .when(action_kind == AssetActionKind::Portable, |r| {
-                        let id = snap.id.clone();
-                        let asset = primary_asset.map(|a| a.name.clone());
-                        r.child(
-                            Button::new("detail-portable-custom")
-                                .secondary()
-                                .small()
-                                .disabled(is_busy || !has_asset)
-                                .label(t(locale, "uninstall_review.dedicated"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                    });
+                    let Some(portable) = primary_asset
+                        .filter(|_| action_kind == AssetActionKind::Portable && !is_busy)
+                    else {
+                        return row.child(primary_btn.on_click(primary_action));
+                    };
+                    let id = snap.id.clone();
+                    let asset = portable.name.clone();
+                    let shared = crate::stores::OpenModal::SingleInstall {
+                        app_id: id.clone(),
+                        asset_name: asset.clone(),
+                    };
+                    row.child(
+                        FlyoutMenu::new(primary_btn)
+                            .anchor(gpui::Anchor::TopRight)
+                            .min_width(theme.space(240.0))
+                            .item(FlyoutMenuItem::action(
+                                t(locale, "uninstall_review.managed"),
+                                primary_action,
+                            ))
+                            .item(FlyoutMenuItem::action(
+                                t(locale, "uninstall_review.dedicated"),
+                                cx.listener(move |this, _, _, cx| {
                                     this.install_portable_with_picker(
                                         id.clone(),
-                                        asset.clone(),
+                                        Some(asset.clone()),
                                         cx,
                                     );
-                                })),
-                        )
-                    })
-                    .child(primary_btn)
+                                }),
+                            ))
+                            .item(FlyoutMenuItem::action(
+                                t(locale, "uninstall_review.shared"),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.app_store
+                                        .update(cx, |s, cx| s.open_modal(shared.clone(), cx));
+                                }),
+                            )),
+                    )
                 }),
         )
         .into_any_element()

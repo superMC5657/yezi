@@ -1,8 +1,6 @@
 import React from 'react';
-import { ToolOptions } from '../ToolOptions';
 import { CountBadge } from '../CountBadge';
 import {
-  Terminal,
   RotateCcw,
   CheckCircle2,
   AlertTriangle,
@@ -49,7 +47,6 @@ interface InstallActionsProps {
   onClose: () => void;
   onRevealDownload: () => void;
   onDownloadPrimary: () => void;
-  onLocation?: () => void;
   onAction: () => void;
 }
 
@@ -87,11 +84,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   onClose,
   onRevealDownload,
   onDownloadPrimary,
-  onLocation,
   onAction,
 }) => {
   const { t } = useTranslation();
-  const [toolsFor, setToolsFor] = React.useState<string>();
   // 已纳管绿已安装；未纳管走获取安装。
   // 三态：isManaged===null（未知）+ 已安装 = 未知，中性占位。
   const isUnknown = isInstalled && isManaged === null;
@@ -318,15 +313,6 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               uninstallBtn
             )}
 
-            {!isUnknown && <button type="button"
-              className="btn-fluent btn-compact btn-icon-only btn-ghost"
-              disabled={isUninstallingGlobal || effectiveIsBusy} aria-haspopup="dialog"
-              title={t('uninstall_review.tools')} aria-label={t('uninstall_review.tools')}
-              onClick={() => setToolsFor(app.id)}>
-              <Terminal size={14} aria-hidden="true" />
-            </button>}
-            {toolsFor === app.id && <ToolOptions id={app.id} name={app.name} close={() => setToolsFor(undefined)} />}
-
             {/* 卸载与主操作「启动」之间留分隔，避免误点相邻的危险按钮 */}
             {!isUnknown && onPreviewUninstall && (
               <span className="install-action-divider" aria-hidden="true" />
@@ -399,8 +385,6 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
         ) : (
           <>
             {cancelDownloadBtn}
-            {onLocation && <button type="button" className="btn-fluent btn-secondary btn-compact"
-              disabled={effectiveIsBusy} onClick={onLocation}>{t('uninstall_review.options')}</button>}
             <button
               type="button"
               className="btn-fluent btn-compact btn-primary"
