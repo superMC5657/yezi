@@ -41,8 +41,6 @@ chunk_timeout_seconds = 30
 api_timeout_seconds = 12
 # 代理与镜像节点测速握手超时（毫秒）
 ping_timeout_ms = 4000
-# 默认 GitHub 下载加速镜像前缀（仅接受 https:// 合法域名，支持外部 yezi.toml 覆写）
-default_mirror_url = "https://gh-proxy.com"
 
 [limits]
 # 搜索历史记录最大保留条数

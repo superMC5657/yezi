@@ -103,6 +103,7 @@ export const App: React.FC = () => {
     handleSetTheme,
     handleToggleLanguage,
     handleUpdateSetting,
+    handleSelectMirror,
   } = useAppSettings();
   // OAuth 登录态（详情弹窗标星门控）
   const [oauthUser, setOAuthUser] = useState<OAuthUser | null>(null);
@@ -359,15 +360,6 @@ export const App: React.FC = () => {
   const handleImportSuccess = async (count: number) => {
     showToast(t('toast.batch_import_success', { count }), 'success');
     await myApps.refreshAfterImport();
-  };
-
-  // 镜像切换失败向上抛，由设置页统一 toast `settings.proxy_save_failed`（单点呈现，App 侧不弹）；
-  // 后端以返回 false 表示拒绝生效（不抛错，如非 https / 非法域名），同样按失败处理。
-  const handleSelectMirror = async (mirrorId: string) => {
-    const applied = await tauriApi.switchMirror(mirrorId);
-    if (!applied) {
-      throw new Error(`switchMirror rejected: ${mirrorId}`);
-    }
   };
 
   // 精选页「进入分类」：带着分类进入分类浏览；离开分类视图后清空，侧栏再进时停在大厅。

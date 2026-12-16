@@ -1018,6 +1018,13 @@ pub struct NetworkFacade {
 }
 
 impl NetworkFacade {
+    pub fn active_mirror(&self) -> AppResult<String> {
+        let manager = self.state.mirror.lock().map_err(|e| e.to_string())?;
+        Ok(manager
+            .active_mirror_prefix()
+            .unwrap_or_else(|| "direct".to_owned()))
+    }
+
     pub fn switch_mirror(&self, mirror_id: &str) -> AppResult<bool> {
         super::network::switch_mirror(&self.state, mirror_id.to_string())
     }

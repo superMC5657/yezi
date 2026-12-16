@@ -4,6 +4,9 @@ use super::*;
 
 impl AppStore {
     pub(super) fn load_ui_prefs_sync(&mut self, core: &CoreRuntime) {
+        if let Ok(active) = core.network().active_mirror() {
+            self.library.settings.active_mirror = active;
+        }
         let settings = core.settings();
         let (raw_platform, needs_migration) = pick_platform_filter_pref(
             settings
@@ -69,6 +72,7 @@ impl AppStore {
         let core = Arc::clone(&global.core);
 
         let inventory_seq = self.library.begin_inventory();
+        let custom_seq = self.custom_reload_seq;
         spawn_core(
             cx,
             async move {
@@ -124,10 +128,12 @@ impl AppStore {
                 this.library
                     .merge_watch_notifications(snap.watch_notifications);
                 this.library.update_rules = snap.update_rules;
-                this.library
-                    .set_custom_app_entries(snap.custom_entries.clone());
-                this.catalog
-                    .sync_local_library_from_entries(&snap.custom_entries);
+                if custom_seq == this.custom_reload_seq {
+                    this.library
+                        .set_custom_app_entries(snap.custom_entries.clone());
+                    this.catalog
+                        .sync_local_library_from_entries(&snap.custom_entries);
+                }
                 this.catalog.set_full_catalog_apps(snap.catalog_apps);
                 if this.library.inventory_current(inventory_seq) {
                     this.library.set_installed_apps(snap.installed_apps);
@@ -175,6 +181,12 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         self.library.apply_persisted_settings(map);
+        // 启动快照可能早于用户最近一次保存；使用此刻已经生效的值。
+        if let Some(active) =
+            YeziGlobal::try_global(cx).and_then(|g| g.core.network().active_mirror().ok())
+        {
+            self.library.settings.active_mirror = active;
+        }
         self.sync_library_settings(None, cx);
     }
 
@@ -257,5 +269,27 @@ impl AppStore {
             },
         )
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn late_startup_map_cannot_revert_newer_mirror(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (tokio, core) = crate::stores::tests::make_test_core(dir.path());
+        let stale = core.settings().get_settings().unwrap();
+        let latest = "https://chosen.example.org";
+        cx.update(|cx| {
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            let store = cx.new(|cx| AppStore::new(cx));
+            core.network().switch_mirror(latest).unwrap();
+            store.update(cx, |store, cx| {
+                store.apply_persisted_settings_map(&stale, cx);
+                assert_eq!(store.library.settings.active_mirror, latest);
+            });
+        });
     }
 }

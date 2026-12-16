@@ -63,7 +63,6 @@ fn test_embedded_config_parses_successfully() {
     assert!(!conf.updater.endpoints_stable.is_empty());
     assert!(!conf.updater.endpoints_preview.is_empty());
     for url in [
-        conf.network.default_mirror_url.as_str(),
         conf.catalog.default_source_url.as_str(),
         conf.catalog.submit_issue_url.as_str(),
         conf.launchpad.default_source_url.as_str(),
@@ -474,8 +473,8 @@ fn catalog_submit_issue_url_respects_lock_toggle() {
 }
 
 #[test]
-fn external_invalid_mirror_url_falls_back_to_compiled() {
-    let compiled = ProjectConfig::default();
+fn only_valid_legacy_mirror_is_eligible_for_migration() {
+    let compiled = config_unlocked(&["network.default_mirror_url", "network.ping_timeout_ms"]);
     for bad in [
         "",
         "direct",
@@ -487,30 +486,24 @@ fn external_invalid_mirror_url_falls_back_to_compiled() {
         "https://mirror.example.com/a\\b",
         "not-a-url",
     ] {
-        let mut external = ProjectConfig::default();
-        external.network.default_mirror_url = bad.to_string();
-        let mut warnings = Vec::new();
-        let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
-        assert_eq!(
-            sanitized.network.default_mirror_url, compiled.network.default_mirror_url,
-            "invalid mirror '{bad}' should fall back"
+        let content = format!("[network]\ndefault_mirror_url = '{bad}'");
+        assert!(
+            override_guard::legacy_mirror_override(&content, &compiled).is_none(),
+            "{bad}"
         );
-        assert!(!warnings.is_empty());
     }
-}
-
-#[test]
-fn external_valid_mirror_url_is_applied() {
-    let compiled = ProjectConfig::default();
-    let mut external = ProjectConfig::default();
-    external.network.default_mirror_url = "  https://mirror.example.com/  ".to_string();
-    let mut warnings = Vec::new();
-    let sanitized = sanitize_external_overrides(external, &compiled, &mut warnings);
+    let content =
+        "[network]\ndefault_mirror_url = '  https://mirror.example.com/  '\nping_timeout_ms = 4567";
     assert_eq!(
-        sanitized.network.default_mirror_url,
-        "https://mirror.example.com"
+        override_guard::legacy_mirror_override(content, &compiled).as_deref(),
+        Some("https://mirror.example.com")
     );
-    assert!(warnings.is_empty());
+    let (effective, _) = load_external_config(content, None, &compiled).unwrap();
+    assert_eq!(effective.network.ping_timeout_ms, 4567);
+    assert!(serde_json::to_value(effective.network)
+        .unwrap()
+        .get("default_mirror_url")
+        .is_none());
 }
 
 #[test]
@@ -657,10 +650,6 @@ fn wildcard_compile_lock_locks_everything() {
     assert_eq!(
         merged.network.api_timeout_seconds,
         compiled.network.api_timeout_seconds
-    );
-    assert_eq!(
-        merged.network.default_mirror_url,
-        compiled.network.default_mirror_url
     );
     assert!(warnings
         .iter()

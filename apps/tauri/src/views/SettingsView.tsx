@@ -3,7 +3,6 @@ import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { AppSettings } from '../types';
-import { getDefaultMirrorUrl } from '../config/projectConfig';
 import { tauriApi } from '../services/api';
 import { ViewShell } from './ViewShell';
 import { AppearanceSection } from './SettingsView/sections/AppearanceSection';
@@ -53,13 +52,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const currentTheme = theme || settings.theme;
   const [proxyInput, setProxyInput] = useState<string>(() => {
     const act = settings.active_mirror;
-    if (!act || act === 'direct' || act === 'https://github.com') return '';
-    if (act === 'ghproxy') return getDefaultMirrorUrl();
+    if (!act || act === 'direct') return '';
     return act;
   });
+  const editingMirror = React.useRef(false);
+  const mirrorRevision = React.useRef(0);
   const [isTestingProxy, setIsTestingProxy] = useState(false);
   const [proxyTestResult, setProxyTestResult] = useState<ProxyTestResult | null>(null);
-  // 代理保存：成功不提示，失败文案留在行内直至下次保存。
+  const [proxySaved, setProxySaved] = useState(false);
+  const [savingProxy, setSavingProxy] = useState(false);
   const [proxyError, setProxyError] = useState<string | null>(null);
 
   const [catalogSourceUrl, setCatalogSourceUrl] = useState(
@@ -99,22 +100,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   useEffect(() => {
-    const act = settings.active_mirror;
-    if (!act || act === 'direct' || act === 'https://github.com') {
-      setProxyInput('');
-    } else if (act === 'ghproxy') {
-      setProxyInput(getDefaultMirrorUrl());
-    } else if (act.startsWith('http://') || act.startsWith('https://')) {
-      setProxyInput(act);
-    }
+    if (editingMirror.current) return;
+    mirrorRevision.current++;
+    setProxyTestResult(null);
+    const active = settings.active_mirror;
+    setProxyInput(active && active !== 'direct' ? active : '');
   }, [settings.active_mirror]);
 
   const handleTestProxy = async () => {
+    const testedRevision = mirrorRevision.current;
     setIsTestingProxy(true);
     setProxyTestResult(null);
     try {
       const url = proxyInput.trim();
       const res = await tauriApi.testProxy(url || undefined);
+      if (testedRevision !== mirrorRevision.current) return;
       if (res.success) {
         const isHighLatency = res.latency_ms >= 400;
         const tone = isHighLatency ? 'warning' : 'success';
@@ -131,6 +131,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         });
       }
     } catch (e) {
+      if (testedRevision !== mirrorRevision.current) return;
       setProxyTestResult({
         tone: 'error',
         text: t('settings.test_failed', { error: String(e) }),
@@ -141,22 +142,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleSaveProxy = async () => {
-    const trimmed = proxyInput.trim();
+    if (savingProxy) return;
+    setSavingProxy(true);
     setProxyError(null);
+    setProxySaved(false);
+    const value = proxyInput.trim();
+    const mirror = !value || value === 'direct'
+      ? 'direct'
+      : value.includes('://') ? value : 'https://' + value;
     try {
-      let finalUrl = 'direct';
-      if (trimmed && trimmed !== 'direct') {
-        finalUrl = trimmed;
-        if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
-          finalUrl = 'https://' + finalUrl;
-          setProxyInput(finalUrl);
-        }
-      }
-      await onSelectMirror(finalUrl);
-      onUpdateSetting('active_mirror', finalUrl);
+      await onSelectMirror(mirror);
+      editingMirror.current = false;
+      mirrorRevision.current++;
+      setProxyTestResult(null);
+      setProxyInput(mirror === 'direct' ? '' : mirror);
+      setProxySaved(true);
     } catch (e) {
-      // 切换镜像失败：不落 active_mirror，错误留存至下次操作
       setProxyError(t('settings.proxy_save_failed', { error: String(e) }));
+    } finally {
+      setSavingProxy(false);
     }
   };
 
@@ -319,7 +323,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <SettingsSection title={t('settings.network_data')}>
           <NetworkDataSection
             proxyInput={proxyInput}
-            setProxyInput={setProxyInput}
+            setProxyInput={(value) => {
+              editingMirror.current = true;
+              mirrorRevision.current++;
+              setProxyInput(value);
+              setProxySaved(false);
+              setProxyError(null);
+              setProxyTestResult(null);
+            }}
+            proxySaved={proxySaved}
+            savingProxy={savingProxy}
             isTestingProxy={isTestingProxy}
             proxyTestResult={proxyTestResult}
             proxyError={proxyError}

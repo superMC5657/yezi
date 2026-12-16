@@ -43,14 +43,5 @@ pub async fn test_proxy(proxy_url: Option<String>) -> crate::AppResult<ProxyTest
 }
 
 pub fn switch_mirror(state: &AppState, mirror_id: String) -> crate::AppResult<bool> {
-    // 自定义镜像准入校验前置（https 强制 + 域名校验）：拒绝理由直达前端；
-    // set_active_mirror 内部再校验一次兜底其它调用方。
-    crate::mirror::validate_custom_proxy(&mirror_id)?;
-    let mut mirror = state.mirror.lock().map_err(|e| e.to_string())?;
-    let ok = mirror.set_active_mirror(&mirror_id);
-    if ok {
-        let db = state.db()?;
-        let _ = db.set_setting("active_mirror", &mirror_id);
-    }
-    Ok(ok)
+    super::settings::save_setting_inner(state, "active_mirror", &mirror_id)
 }

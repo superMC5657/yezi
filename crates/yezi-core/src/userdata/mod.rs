@@ -216,7 +216,11 @@ pub(crate) fn import_backup_with_effects(
                 }
             }
             for (key, value) in &plan.settings {
-                let normalized = crate::db::normalize_setting_value(key, value);
+                let normalized = if key == "active_mirror" {
+                    crate::services::settings::canonical_mirror_setting(value).to_string()
+                } else {
+                    crate::db::normalize_setting_value(key, value)
+                };
                 db.set_setting(key, &normalized)?;
                 if key == "active_mirror" {
                     effects.active_mirror = Some(normalized);

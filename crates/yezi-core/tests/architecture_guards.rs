@@ -755,7 +755,7 @@ fn is_product_config(path: &Path) -> bool {
         return true;
     }
 
-    // xtask 需要两个打包地址。省略应用标识时，仅凭两个字段名无法区分普通工具。
+    // 兼容包含两个打包地址的旧配置。省略应用标识时，仅凭两个字段名无法区分普通工具。
     let text = |section, key| {
         field(section, key)?
             .as_str()
@@ -774,7 +774,7 @@ fn is_product_config(path: &Path) -> bool {
         None => {
             site.trim_end_matches('/') == bundled.site.web_base_url.trim_end_matches('/')
                 && mirror.trim_end_matches('/')
-                    == bundled.network.default_mirror_url.trim_end_matches('/')
+                    == yezi_core::mirror::DEFAULT_GH_PROXY.trim_end_matches('/')
         }
     }
 }
@@ -955,7 +955,8 @@ fn resource_guard_distinguishes_yezi_packaging_identity_from_tool_settings() {
     let bundled = yezi_core::config::ProjectConfig::default();
     let urls = format!(
         "[site]\nweb_base_url = '{}/'\n[network]\ndefault_mirror_url = '{}'",
-        bundled.site.web_base_url, bundled.network.default_mirror_url
+        bundled.site.web_base_url,
+        yezi_core::mirror::DEFAULT_GH_PROXY
     );
     let preview = format!("[app]\nidentifier = 'com.yezi.app'\nchannel = 'preview'\n{urls}");
     let other_urls = "[site]\nweb_base_url = 'https://example.org'\n\

@@ -144,7 +144,7 @@ pub(crate) async fn run_sync_catalog(
             .lock()
             .ok()
             .and_then(|m| m.active_mirror_prefix())
-            .unwrap_or_else(crate::mirror::default_mirror_url)
+            .unwrap_or_else(|| crate::mirror::DEFAULT_GH_PROXY.to_string())
     });
     let res = state
         .catalog

@@ -1,7 +1,6 @@
 import backendConfigToml from '../../../../config/yezi.toml?raw';
 
 export interface RuntimeConfigPayload {
-  default_mirror_url: string;
   online_search_page_size: number;
   web_base_url: string;
   app_repo: string;
@@ -11,9 +10,6 @@ export interface RuntimeConfigPayload {
 
 export interface ProjectConfigSnapshot {
   compileLocks: string[];
-  network: {
-    defaultMirrorUrl: string;
-  };
   limits: {
     onlineSearchPageSize: number;
   };
@@ -42,9 +38,6 @@ export interface ProjectConfigSnapshot {
 
 const FALLBACK_CONFIG: ProjectConfigSnapshot = {
   compileLocks: ['license_gate', 'launchpad', 'trends', 'site'],
-  network: {
-    defaultMirrorUrl: 'https://gh-proxy.com',
-  },
   limits: {
     onlineSearchPageSize: 20,
   },
@@ -210,11 +203,6 @@ export function parseLicenseGate(toml: string): { enabled: boolean; allowed: str
 /** 解析 `config/yezi.toml` 原文为前端只读配置快照（缺段回退基线默认）。 */
 export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
   const sections = parseTomlSections(toml);
-  const defaultMirrorUrl = strField(
-    sections['network'],
-    'default_mirror_url',
-    FALLBACK_CONFIG.network.defaultMirrorUrl,
-  ).replace(/\/+$/, '');
   const onlineSearchPageSize = Math.max(
     1,
     intField(sections['limits'], 'online_search_page_size', FALLBACK_CONFIG.limits.onlineSearchPageSize),
@@ -222,9 +210,6 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
 
   return {
     compileLocks: strArrayField(sections['compile_locks'], 'locked', FALLBACK_CONFIG.compileLocks),
-    network: {
-      defaultMirrorUrl: defaultMirrorUrl || FALLBACK_CONFIG.network.defaultMirrorUrl,
-    },
     limits: {
       onlineSearchPageSize,
     },
@@ -252,7 +237,6 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
 export const PROJECT_CONFIG: ProjectConfigSnapshot = parseProjectConfig(backendConfigToml);
 
 interface RuntimeConfigOverride {
-  defaultMirrorUrl?: string;
   onlineSearchPageSize?: number;
   webBaseUrl?: string;
   appRepo?: string;
@@ -267,9 +251,6 @@ export function applyRuntimeConfigOverride(
   payload: Partial<RuntimeConfigPayload> | null | undefined,
 ): void {
   if (!payload) return;
-  if (isValidHttpsOverride(payload.default_mirror_url)) {
-    runtimeOverride.defaultMirrorUrl = payload.default_mirror_url.trim().replace(/\/+$/, '');
-  }
   if (
     typeof payload.online_search_page_size === 'number' &&
     Number.isInteger(payload.online_search_page_size) &&
@@ -294,10 +275,6 @@ export function applyRuntimeConfigOverride(
 
 export function resetRuntimeConfigOverrideForTest(): void {
   runtimeOverride = {};
-}
-
-export function getDefaultMirrorUrl(): string {
-  return runtimeOverride.defaultMirrorUrl ?? PROJECT_CONFIG.network.defaultMirrorUrl;
 }
 
 export function getOnlineSearchPageSize(): number {

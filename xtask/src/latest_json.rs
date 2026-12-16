@@ -46,7 +46,7 @@ pub struct LatestJsonArgs {
     /// Single output file path (when omitted, writes channel pair `latest*.json` & `latest*-cn.json` under `--dir`).
     #[arg(long)]
     pub output: Option<PathBuf>,
-    /// URL acceleration prefix (defaults to `config/yezi.toml` `[network].default_mirror_url`; pass empty string for direct URLs).
+    /// URL acceleration prefix (defaults to the packaging mirror; pass empty string for direct URLs).
     #[arg(long)]
     pub proxy_prefix: Option<String>,
     /// Include extended fields (`name`, `size`, `sha256`, `downloads`).

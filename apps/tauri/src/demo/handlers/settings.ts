@@ -15,7 +15,6 @@ import { argStr, warnUnknownArgs, type InvokeArgs } from './common';
 
 export function handleGetRuntimeConfig(): RuntimeConfigPayload {
   return {
-    default_mirror_url: PROJECT_CONFIG.network.defaultMirrorUrl,
     online_search_page_size: PROJECT_CONFIG.limits.onlineSearchPageSize,
     web_base_url: PROJECT_CONFIG.site.webBaseUrl,
     app_repo: PROJECT_CONFIG.site.appRepo,

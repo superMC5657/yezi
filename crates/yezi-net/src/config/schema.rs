@@ -171,8 +171,6 @@ pub struct NetworkConfig {
     pub api_timeout_seconds: u64,
     #[serde(default = "default_ping_timeout_ms")]
     pub ping_timeout_ms: u64,
-    #[serde(default = "default_mirror_url")]
-    pub default_mirror_url: String,
 }
 
 fn default_connect_timeout_seconds() -> u64 {
@@ -190,9 +188,6 @@ fn default_api_timeout_seconds() -> u64 {
 fn default_ping_timeout_ms() -> u64 {
     4000
 }
-fn default_mirror_url() -> String {
-    "https://gh-proxy.com".to_string()
-}
 
 impl Default for NetworkConfig {
     fn default() -> Self {
@@ -202,7 +197,6 @@ impl Default for NetworkConfig {
             chunk_timeout_seconds: default_chunk_timeout_seconds(),
             api_timeout_seconds: default_api_timeout_seconds(),
             ping_timeout_ms: default_ping_timeout_ms(),
-            default_mirror_url: default_mirror_url(),
         }
     }
 }

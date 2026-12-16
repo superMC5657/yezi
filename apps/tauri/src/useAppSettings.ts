@@ -80,7 +80,7 @@ export function useAppSettings() {
   };
 
   // 将持久化设置快照合并入 AppSettings 并应用主题 / 字号 / 缩放（导入备份后复用同一路径）
-  const applyPersistedSettings = (persisted: Record<string, string>) => {
+  const applyPersistedSettings = (persisted: Record<string, string>, source?: 'startup') => {
     const merged: AppSettings = { ...DEFAULT_SETTINGS };
     for (const [k, v] of Object.entries(persisted)) {
       if (k in merged) {
@@ -103,28 +103,24 @@ export function useAppSettings() {
     if (!persisted.language) {
       merged.language = getSystemLanguage();
     }
-    setSettings(merged);
+    if (source === 'startup' && latestWriteSeq.current.active_mirror) {
+      setSettings((prev) => ({ ...merged, active_mirror: prev.active_mirror }));
+    } else {
+      setSettings(merged);
+    }
     void i18n.changeLanguage(merged.language);
 
     applyTheme(merged.theme);
     applyFontSize(merged.font_size);
     applyUiZoom(merged.ui_scale);
+  };
 
-    if (merged.active_mirror) {
-      // 启动回放镜像档位：若持久化值不满足安全校验（https 强制 + 域名校验），
-      // 后端拒绝并保持直连（fail-closed），前端同步回滚 state 到 direct 并提示避免 UI 与后端分叉。
-      tauriApi
-        .switchMirror(merged.active_mirror)
-        .then((ok) => {
-          if (ok) return;
-          setSettings((prev) => ({ ...prev, active_mirror: 'direct' }));
-          notifyToast(i18n.t('settings.mirror_replay_failed', { error: i18n.t('settings.mirror_replay_rejected') }), 'warning');
-        })
-        .catch((e) => {
-          setSettings((prev) => ({ ...prev, active_mirror: 'direct' }));
-          notifyToast(i18n.t('settings.mirror_replay_failed', { error: String(e) }), 'warning');
-        });
+  const handleSelectMirror = async (mirrorId: string) => {
+    if (!(await tauriApi.switchMirror(mirrorId))) {
+      throw new Error(i18n.t('settings.mirror_replay_rejected'));
     }
+    latestWriteSeq.current.active_mirror = (latestWriteSeq.current.active_mirror ?? 0) + 1;
+    setSettings((prev) => ({ ...prev, active_mirror: mirrorId }));
   };
 
   // 根据系统色彩偏好初始化主题（随后由 App 初始加载获取的持久化快照覆盖）
@@ -209,5 +205,6 @@ export function useAppSettings() {
     handleSetTheme,
     handleToggleLanguage,
     handleUpdateSetting,
+    handleSelectMirror,
   };
 }
