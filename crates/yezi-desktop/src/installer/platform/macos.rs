@@ -614,7 +614,7 @@ mod app_bundle_tests {
 
     #[tokio::test]
     async fn dmg_upgrade_copy_failure_preserves_existing_v1_bundle() {
-        let apps = tempfile::tempdir().unwrap();
+        let apps = yezi_net::test_support::private_tempdir();
         let src = tempfile::tempdir().unwrap();
         let src_app = src.path().join("MyApp.app");
         std::fs::create_dir_all(&src_app).unwrap();
@@ -652,7 +652,7 @@ mod app_bundle_tests {
 
     #[tokio::test]
     async fn dmg_copy_cannot_replace_an_unbound_application() {
-        let apps = tempfile::tempdir().unwrap();
+        let apps = yezi_net::test_support::private_tempdir();
         let src = tempfile::tempdir().unwrap();
         let src_app = src.path().join("MyApp.app");
         std::fs::create_dir_all(&src_app).unwrap();
@@ -694,7 +694,7 @@ mod app_bundle_tests {
 
     #[test]
     fn dmg_swap_failure_restores_v1_from_backup() {
-        let apps = tempfile::tempdir().unwrap();
+        let apps = yezi_net::test_support::private_tempdir();
         let dest_app = apps.path().join("MyApp.app");
         let staging_app = apps.path().join(".MyApp.app.yezi-stage-test");
         std::fs::create_dir_all(&dest_app).unwrap();
