@@ -527,7 +527,8 @@ fn test_init_standalone_writes_and_reinit_returns_err() {
     let dir1 = tempfile::tempdir().unwrap();
     let dir2 = tempfile::tempdir().unwrap();
 
-    let guard = init_standalone(dir1.path()).unwrap();
+    // INFO 脱敏断言不依赖进程的 YEZI_LOG 或 RUST_LOG。
+    let guard = init_standalone_with_level(dir1.path(), log::LevelFilter::Info).unwrap();
     log::info!(
         target: "yezi_core::services::catalog_sync",
         "sync ok Bearer tok_live alice@example.com"

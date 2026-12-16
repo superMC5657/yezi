@@ -292,6 +292,18 @@ pub fn resolve_default_log_dir(identifier: &str) -> PathBuf {
 /// 初始化独立滚动日志器并注册为全局 `log` 后端。
 /// 重复初始化返回 `Err(LogInitError::AlreadyInitialized)`，不 panic。
 pub fn init_standalone(log_dir: &Path) -> Result<LoggerGuard, LogInitError> {
+    let default_level = if cfg!(debug_assertions) {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
+    };
+    init_standalone_with_level(log_dir, resolve_level(default_level))
+}
+
+fn init_standalone_with_level(
+    log_dir: &Path,
+    level: log::LevelFilter,
+) -> Result<LoggerGuard, LogInitError> {
     if LOGGER_INITIALIZED.load(Ordering::Acquire) {
         return Err(LogInitError::AlreadyInitialized);
     }
@@ -302,13 +314,6 @@ pub fn init_standalone(log_dir: &Path) -> Result<LoggerGuard, LogInitError> {
         .max(1)
         .saturating_mul(1024 * 1024);
     let rotation_keep_count = logging.rotation_keep_count.max(1);
-    let default_level = if cfg!(debug_assertions) {
-        log::LevelFilter::Debug
-    } else {
-        log::LevelFilter::Info
-    };
-    let level = resolve_level(default_level);
-
     let (logger, guard) = StandaloneLogger::new_with_limits(
         log_dir,
         level,
