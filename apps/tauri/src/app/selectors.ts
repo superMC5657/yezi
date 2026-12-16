@@ -13,6 +13,8 @@ import { normalizeId } from '../services/normalizeId';
 import {
   SHOW_CUSTOM_DEFAULT,
   annotateOnlineCataloged,
+  buildVerifiedCatalogIdSet,
+  stampRecentVerification,
   selectCatalogBase,
   selectMergedCatalogApps,
 } from './selectorsCatalog';
@@ -145,10 +147,14 @@ export function useAppSelectors({
     () => selectPlatformFilteredApps(annotatedOnlineApps, selectedPlatforms, platformResolvedOtherIds),
     [annotatedOnlineApps, selectedPlatforms, platformResolvedOtherIds],
   );
-  const platformFilteredRecentApps = useMemo(
-    () => selectPlatformFilteredApps(recentlyViewedApps, selectedPlatforms, platformResolvedOtherIds),
-    [recentlyViewedApps, selectedPlatforms, platformResolvedOtherIds],
-  );
+  const platformFilteredRecentApps = useMemo(() => {
+    // 详情/浏览历史回包可能晚于目录刷新；渲染时不信任回包里的旧蓝标。
+    const verifiedIds = fullCatalogApps && buildVerifiedCatalogIdSet(fullCatalogApps);
+    const rows = verifiedIds
+      ? recentlyViewedApps.map((row) => stampRecentVerification(row, verifiedIds))
+      : recentlyViewedApps;
+    return selectPlatformFilteredApps(rows, selectedPlatforms, platformResolvedOtherIds);
+  }, [fullCatalogApps, recentlyViewedApps, selectedPlatforms, platformResolvedOtherIds]);
 
   // 收藏/关注池：全量目录 ∪ 未收录占位行（normalizeId 去重，不过平台），供收藏页平台分布与空态判定。
   const allFavoritesPoolApps = useMemo(

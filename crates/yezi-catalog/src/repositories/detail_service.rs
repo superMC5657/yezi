@@ -9,6 +9,7 @@
 use crate::forge::{
     ForgeProvider, ForgeRegistry, ForgeType, RepositoryUrlParser, UniversalRepoCoord,
 };
+use crate::github::catalog_service::CatalogVersion;
 use crate::github::http::EtagGetOutcome;
 use crate::github::release_fetch::{
     apply_release_cache_effects, decide_shallow_release, extract_release_tag, ShallowError,
@@ -233,7 +234,7 @@ async fn resolve_forge_detail(
     is_force: bool,
     start: std::time::Instant,
 ) -> Result<AppDetail, String> {
-    let generation = state.catalog().projection_generation();
+    let version = state.catalog().projection_version();
     let token = host_token(state, &coord);
     let cached_detail = if is_force {
         None
@@ -348,13 +349,13 @@ async fn resolve_forge_detail(
 
     let mut db_ms: Option<u128> = None;
     if let Ok(db) = state.db() {
-        check_catalog_generation(state, generation)?;
+        check_catalog_generation(state, version)?;
         state.catalog().stamp_detail(&mut detail);
         let start_db = std::time::Instant::now();
         if detail.core.icon.trim().is_empty() {
             restore_existing_cycle_icon(&db, clean_id, &mut detail);
         }
-        persist_detail_and_sync_catalog(state, &db, clean_id, &detail, None, &[]);
+        persist_detail_and_sync_catalog(state, &db, clean_id, &detail, None, &[], version)?;
         db_ms = Some(start_db.elapsed().as_millis());
     } else {
         state.catalog().stamp_detail(&mut detail);
@@ -412,7 +413,7 @@ async fn resolve_github_detail(
     is_force: bool,
     start: std::time::Instant,
 ) -> Result<AppDetail, String> {
-    let generation = state.catalog().projection_generation();
+    let version = state.catalog().projection_version();
     let token = state.active_github_token();
     let coords = match state.catalog().get_repo_coordinates(clean_id) {
         Ok(c) => c,
@@ -499,7 +500,7 @@ async fn resolve_github_detail(
         out.icon_resolution.as_ref(),
         &out.etag_writes,
         now,
-        generation,
+        version,
     )?;
     out.diag.steps.push(if persisted {
         format!("db:{}ms", db_ms)
@@ -553,19 +554,32 @@ fn persist_detail_and_sync_catalog(
     detail: &AppDetail,
     staged_cycle: Option<&crate::db::AppIconCycle>,
     etag_writes: &[EtagWrite],
-) -> bool {
-    if DetailRepository::persist_detail_bundle(db, clean_id, detail, staged_cycle, etag_writes)
-        .is_ok()
-    {
-        state.catalog().update_catalog_item_from_detail(detail);
-        true
-    } else {
-        log::warn!(
-            target: "detail",
-            "persist_detail_bundle failed id={}; keeping in-memory catalog unchanged",
-            clean_id
-        );
-        false
+    version: CatalogVersion,
+) -> Result<bool, String> {
+    match DetailRepository::persist_detail_bundle_at_revision(
+        db,
+        clean_id,
+        detail,
+        staged_cycle,
+        etag_writes,
+        Some(version.revision),
+    ) {
+        Ok(true) => {
+            state.catalog().update_catalog_item_from_detail(detail);
+            Ok(true)
+        }
+        Ok(false) => {
+            let _ = state.catalog().sync_from_db(db);
+            Err(CATALOG_CHANGED.into())
+        }
+        Err(_) => {
+            log::warn!(
+                target: "detail",
+                "persist_detail_bundle failed id={}; keeping in-memory catalog unchanged",
+                clean_id
+            );
+            Ok(false)
+        }
     }
 }
 
@@ -645,11 +659,37 @@ fn stage_detail_icon_cycle(
     Some(cycle)
 }
 
-fn check_catalog_generation(state: &dyn CatalogHost, generation: u64) -> Result<(), String> {
-    if state.catalog().projection_generation() != generation {
-        return Err("收录清单已更改，请重新打开应用详情".into());
+const CATALOG_CHANGED: &str = "收录清单已更改，请重新打开应用详情";
+
+fn check_catalog_generation(
+    state: &dyn CatalogHost,
+    version: CatalogVersion,
+) -> Result<(), String> {
+    if state.catalog().projection_version() != version {
+        return Err(CATALOG_CHANGED.into());
     }
     Ok(())
+}
+
+fn write_if_current<T>(
+    state: &dyn CatalogHost,
+    db: &crate::db::Database,
+    version: CatalogVersion,
+    apply: impl FnOnce() -> T,
+) -> Result<T, String> {
+    check_catalog_generation(state, version)?;
+    let result = db
+        .with_immediate_transaction(|| {
+            Ok((db.catalog_projection_revision()? == version.revision).then(apply))
+        })
+        .map_err(|e| e.to_string())?;
+    match result {
+        Some(value) => Ok(value),
+        None => {
+            let _ = state.catalog().sync_from_db(db);
+            Err(CATALOG_CHANGED.into())
+        }
+    }
 }
 
 /// GitHub 详情落库：空 `releases` 沿用旧行、平台补推、占位简介治愈、图标轮换归并，
@@ -661,14 +701,14 @@ fn persist_github_detail(
     icon_resolution: Option<&crate::icons::DetailIconResolution>,
     etag_writes: &[EtagWrite],
     now: i64,
-    generation: u64,
+    version: CatalogVersion,
 ) -> Result<(bool, u128), String> {
     let start_db = std::time::Instant::now();
     let Ok(db) = state.db() else {
         state.catalog().stamp_detail(detail);
         return Ok((false, start_db.elapsed().as_millis()));
     };
-    check_catalog_generation(state, generation)?;
+    check_catalog_generation(state, version)?;
     state.catalog().stamp_detail(detail);
     if detail.releases.is_empty() {
         if let Ok(Some(old)) = db.get_app_detail(clean_id, None) {
@@ -707,7 +747,8 @@ fn persist_github_detail(
         detail,
         staged_cycle.as_ref(),
         etag_writes,
-    );
+        version,
+    )?;
     if persisted {
         if let Some(ref c) = staged_cycle {
             let sel = c.selected_url.trim().to_string();
@@ -1022,7 +1063,7 @@ async fn platforms_lite_from_github(
     clean_id: &str,
     start: std::time::Instant,
 ) -> crate::AppResult<PlatformsLiteResult> {
-    let generation = state.catalog().projection_generation();
+    let version = state.catalog().projection_version();
     let ctx = format!("op=platforms-lite id={}", clean_id);
     let probe = match probe_github_release(state, sources, clean_id, &ctx).await {
         Ok(p) => p,
@@ -1078,32 +1119,33 @@ async fn platforms_lite_from_github(
             let stale = rel.stale;
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
-                check_catalog_generation(state, generation)?;
-                let resolved_tag =
-                    matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
-                        .then_some(rel.tag.as_str())
-                        .filter(|_| stale != Some(true));
-                apply_release_cache_effects(
-                    &db,
-                    &probe.endpoint,
-                    clean_id,
-                    resolved_tag,
-                    rel.touch,
-                    rel.cache_to_save,
-                    crate::now_secs(),
-                );
-                if stale != Some(true) {
-                    let tag = probe.release_text().and_then(extract_release_tag);
-                    write_back_lite_platforms(
-                        state,
+                write_if_current(state, &db, version, || {
+                    let resolved_tag =
+                        matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
+                            .then_some(rel.tag.as_str())
+                            .filter(|_| stale != Some(true));
+                    apply_release_cache_effects(
                         &db,
+                        &probe.endpoint,
                         clean_id,
-                        &probe.owner,
-                        &probe.repo,
-                        &platforms,
-                        tag.as_deref(),
+                        resolved_tag,
+                        rel.touch,
+                        rel.cache_to_save,
+                        crate::now_secs(),
                     );
-                }
+                    if stale != Some(true) {
+                        let tag = probe.release_text().and_then(extract_release_tag);
+                        write_back_lite_platforms(
+                            state,
+                            &db,
+                            clean_id,
+                            &probe.owner,
+                            &probe.repo,
+                            &platforms,
+                            tag.as_deref(),
+                        );
+                    }
+                })?;
             }
             if stale == Some(true) {
                 let reason = probe.diag.err_reason.as_deref().unwrap_or("stale");
@@ -1127,17 +1169,22 @@ async fn platforms_lite_from_github(
             // 已知存在的仓库在 `releases/latest` 返回确定性 404 = 零发布，确认 Other。
             if probe.diag.status == Some(404) {
                 if let Ok(db) = state.db() {
-                    check_catalog_generation(state, generation)?;
-                    if repo_known_to_exist(state, &db, clean_id) {
-                        write_back_lite_platforms(
-                            state,
-                            &db,
-                            clean_id,
-                            &probe.owner,
-                            &probe.repo,
-                            &[],
-                            None,
-                        );
+                    let exists = write_if_current(state, &db, version, || {
+                        let exists = repo_known_to_exist(state, &db, clean_id);
+                        if exists {
+                            write_back_lite_platforms(
+                                state,
+                                &db,
+                                clean_id,
+                                &probe.owner,
+                                &probe.repo,
+                                &[],
+                                None,
+                            );
+                        }
+                        exists
+                    })?;
+                    if exists {
                         return Ok(lite_result(clean_id, Vec::new(), false, None));
                     }
                 }
@@ -1221,7 +1268,7 @@ async fn github_latest_release_lightweight(
     sources: DetailSources<'_>,
     clean_id: &str,
 ) -> Result<LightweightRelease, String> {
-    let generation = state.catalog().projection_generation();
+    let version = state.catalog().projection_version();
     let ctx = format!("op=check_updates app={}", clean_id);
     let probe = match probe_github_release(state, sources, clean_id, &ctx).await {
         Ok(p) => p,
@@ -1280,17 +1327,18 @@ async fn github_latest_release_lightweight(
         Ok(rel) => {
             let remote_confirmed = rel.remote_confirmed();
             if let Ok(db) = state.db() {
-                check_catalog_generation(state, generation)?;
-                let resolved_tag = remote_confirmed.then_some(rel.tag.as_str());
-                apply_release_cache_effects(
-                    &db,
-                    &probe.endpoint,
-                    clean_id,
-                    resolved_tag,
-                    rel.touch,
-                    rel.cache_to_save,
-                    crate::now_secs(),
-                );
+                write_if_current(state, &db, version, || {
+                    let resolved_tag = remote_confirmed.then_some(rel.tag.as_str());
+                    apply_release_cache_effects(
+                        &db,
+                        &probe.endpoint,
+                        clean_id,
+                        resolved_tag,
+                        rel.touch,
+                        rel.cache_to_save,
+                        crate::now_secs(),
+                    );
+                })?;
             }
             let published_at = fresh_text
                 .as_deref()

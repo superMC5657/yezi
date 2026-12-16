@@ -190,6 +190,7 @@ impl CatalogService {
         let mut previous = db.catalog_app_sources()?;
         let mut graduated = Vec::new();
         let mut ownership_changed = Vec::new();
+        let mut ownership_added = false;
         let official_enabled = official == Some(official_url());
         let official_update = official
             .filter(|_| official_enabled)
@@ -261,7 +262,9 @@ impl CatalogService {
                     let old_source = previous.remove(&item.id);
                     let old_url = old_source.as_ref().and_then(Option::as_deref);
                     let same_source = old_url == Some(url);
-                    if old_source.is_some() && !same_source {
+                    if old_source.is_none() {
+                        ownership_added = true;
+                    } else if !same_source {
                         ownership_changed.push(item.id.clone());
                     }
                     // 不动未更新且归属不变的记录，保留详情页补写的动态字段。
@@ -284,6 +287,13 @@ impl CatalogService {
             for id in previous.keys().chain(&ownership_changed) {
                 db.invalidate_catalog_overlay_in_tx(id, cataloged_ids.contains(id))?;
             }
+        }
+        if ownership_added
+            || !ownership_changed.is_empty()
+            || !previous.is_empty()
+            || !graduated.is_empty()
+        {
+            db.bump_catalog_projection_revision_in_tx()?;
         }
         backfill_cataloged_flags(db)?;
         db.purge_cataloged_repo_cards()?;

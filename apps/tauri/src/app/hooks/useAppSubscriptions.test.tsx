@@ -455,6 +455,22 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
     expect(restamped[0].status).toBeUndefined();
   });
 
+  it.each([false, true])('最近浏览已认证源消失后保留记录、清除蓝标（额外源仍收录: %s）', async (stillCataloged) => {
+    const viewed = makeRow('acme/tool', { is_verified: true, is_cataloged: true, stars: 42 });
+    const local = makeRow('acme/local', { source: 'local', status: 'collected', is_cataloged: true });
+    const { deps } = renderSubs({ localApps: [local] });
+    await flush();
+
+    mocks.searchApps.mockResolvedValueOnce(stillCataloged ? [makeRow(viewed.id)] : []);
+    await act(async () => {
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
+      await flush();
+    });
+    const restamped = applySetter<AppSummary[]>(deps.setRecentlyViewedApps, [viewed, local]);
+    expect(restamped).toEqual([{ ...viewed, is_verified: false, is_cataloged: stillCataloged }, local]);
+    expect(restamped[1]).toBe(local);
+  });
+
   it('同步重放已有本地搜索，迟到的旧结果不复活已移除源的应用', async () => {
     let late!: (rows: AppSummary[]) => void;
     const stale = [makeRow('acme/old')];
@@ -478,6 +494,34 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
     expect(localResultSeqRef.current).toBe(2);
     expect(deps.setApps).toHaveBeenCalledExactlyOnceWith([]);
     expect(deps.setFullCatalogApps).toHaveBeenLastCalledWith([]);
+  });
+
+  it('目录刷新读失败隐藏旧行并提示，下一次同步可正常重试', async () => {
+    const stale = [makeRow('acme/removed')];
+    const fresh = [makeRow('acme/new')];
+    mocks.searchApps.mockResolvedValueOnce(stale)
+      .mockRejectedValueOnce(new Error('catalog query failed'))
+      .mockResolvedValueOnce(fresh)
+      .mockResolvedValueOnce(fresh);
+    const { deps } = renderSubs({ activeQuery: 'acme' });
+    await flush();
+    expect(deps.setFullCatalogApps).toHaveBeenLastCalledWith(stale);
+
+    await act(async () => {
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
+      await flush();
+    });
+    expect(deps.setFullCatalogApps).toHaveBeenLastCalledWith([]);
+    expect(deps.setApps).toHaveBeenLastCalledWith([]);
+    expect(deps.showToast).toHaveBeenCalledWith('settings.catalog_refresh_failed', 'error');
+
+    await act(async () => {
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
+      await flush();
+    });
+    expect(deps.setFullCatalogApps).toHaveBeenLastCalledWith(fresh);
+    expect(deps.setApps).toHaveBeenLastCalledWith(fresh);
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
   });
 
   it('初始 searchApps 晚于 yezi:catalog-synced 返回时不得覆盖同步后新目录', async () => {

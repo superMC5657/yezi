@@ -124,6 +124,43 @@ describe('settings characterization (real App path)', () => {
     expect(within(catalog).getByDisplayValue(url)).toBeTruthy();
     expect(within(catalog).queryByDisplayValue(draft)).toBeNull();
   });
+  it.each([false, true])('uses the stored list when save and import overlap (save won: %s)', async (saveWon) => {
+    let finishSave!: (saved: boolean) => void;
+    ipc.saveSetting.mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve; }));
+    render(<App />);
+    await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
+    fireEvent.click(document.querySelector('[data-view-id="settings"]')!);
+    const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
+    fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
+    fireEvent.click(within(catalog).getByText('添加源'));
+
+    const requested = 'https://example.org/requested.json';
+    const imported = 'https://example.org/imported.json';
+    fireEvent.change(within(catalog).getByLabelText('额外源地址 1'), { target: { value: requested } });
+    fireEvent.click(within(catalog).getByText('保存并同步'));
+    fireEvent.click(within(catalog).getByText('确认保存'));
+    expect(ipc.saveSetting).toHaveBeenCalledExactlyOnceWith('catalog_source_urls', JSON.stringify([requested]));
+
+    ipc.getSettings.mockResolvedValueOnce({ ...startupSettings, catalog_source_urls: JSON.stringify([imported]) });
+    await act(async () => window.dispatchEvent(new Event('yezi:data-imported')));
+    await within(catalog).findByDisplayValue(imported);
+
+    const actual = saveWon ? requested : imported;
+    ipc.getSettings.mockResolvedValueOnce({ ...startupSettings, catalog_source_urls: JSON.stringify([actual]) });
+    const refresh = vi.fn();
+    window.addEventListener('yezi:catalog-synced', refresh);
+    try {
+      await act(async () => finishSave(true));
+      expect(ipc.getSettings).toHaveBeenCalledTimes(3);
+      expect(within(catalog).getByDisplayValue(actual)).toBeTruthy();
+      expect(within(catalog).queryByDisplayValue(saveWon ? imported : requested)).toBeNull();
+      expect(ipc.syncCatalog).toHaveBeenCalledTimes(saveWon ? 1 : 0);
+      expect(refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('yezi:catalog-synced', refresh);
+    }
+  });
+
   it('ignores the old sync result after import changes the source list but still refreshes the catalog', async () => {
     ipc.getSettings.mockResolvedValue({ ...startupSettings, catalog_source_urls: '["https://example.org/a.json"]' });
     let finish!: (result: { count: number }) => void;

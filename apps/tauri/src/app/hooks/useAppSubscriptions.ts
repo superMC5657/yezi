@@ -12,6 +12,7 @@ import { patchSearchListCacheIcon } from '../../services/search/searchListCache'
 import { forgetPrivateStarredQueries } from '../../services/starred/starredMemory';
 import { normalizeIdLowerSet } from '../../services/normalizeId';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, restampLocalMarks } from '../selectors';
+import { buildVerifiedCatalogIdSet, stampRecentVerification } from '../selectorsCatalog';
 import { adoptEchoInWindow } from './useSearchState';
 import type { CatalogListsStore } from './useCatalogLists';
 import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestRef } from './mountCtx';
@@ -75,9 +76,29 @@ export function useAppSubscriptions({
   useEffect(() => {
     const startupCtx = newMountCtx();
     let catalogLoadSeq = 0;
+    let catalogSnapshot: AppSummary[] | undefined;
     const reloadCatalogApps = (restampRecents: boolean, replayQuery = false) => {
       const seq = ++catalogLoadSeq;
       const localSeq = replayQuery ? ++localResultSeqRef.current : localResultSeqRef.current;
+      const setCatalogRows = (nextApps: AppSummary[]) => {
+        catalogSnapshot = nextApps;
+        setFullCatalogApps(nextApps);
+        if (restampRecents) {
+          const catalogIds = buildCatalogIdSet(nextApps);
+          const verifiedIds = buildVerifiedCatalogIdSet(nextApps);
+          const currentLocal = localAppsRef.current;
+          setRecentlyViewedApps((prev) => {
+            if (prev.length === 0) return prev;
+            let changed = false;
+            const next = prev.map((r) => {
+              const n = annotateIsCataloged(stampRecentVerification(r, verifiedIds), catalogIds, currentLocal);
+              if (n !== r) changed = true;
+              return n;
+            });
+            return changed ? next : prev;
+          });
+        }
+      };
       tauriApi.searchApps('').then((nextApps) => {
         if (!startupCtx.mounted || seq !== catalogLoadSeq) return;
         const query = activeQueryRef.current;
@@ -97,27 +118,18 @@ export function useAppSubscriptions({
             });
           }
         }
-        setFullCatalogApps(nextApps);
-        if (restampRecents) {
-          const catalogIds = buildCatalogIdSet(nextApps);
-          const currentLocal = localAppsRef.current;
-          setRecentlyViewedApps((prev) => {
-            if (prev.length === 0) return prev;
-            let changed = false;
-            const next = prev.map((r) => {
-              const n = annotateIsCataloged(r, catalogIds, currentLocal);
-              if (n !== r) changed = true;
-              return n;
-            });
-            return changed ? next : prev;
-          });
-        }
+        setCatalogRows(nextApps);
         preloadTop30Icons(
           nextApps
             .slice(0, 30)
             .filter((a) => a.icon)
             .map((a) => ({ id: a.id, owner: a.owner, repo: a.repo, icon: a.icon })),
         );
+      }).catch(() => {
+        if (!startupCtx.mounted || seq !== catalogLoadSeq) return;
+        if (localSeq === localResultSeqRef.current) setApps([]);
+        setCatalogRows([]);
+        showToastRef.current(tRef.current('settings.catalog_refresh_failed'), 'error');
       });
     };
 
@@ -147,7 +159,7 @@ export function useAppSubscriptions({
       .getRecentlyViewedApps()
       .then((recents) => {
         if (!startupCtx.mounted) return;
-        const withLocal = prepareRecentViews(recents, fullCatalogAppsRef.current, appsRef.current, localAppsRef.current);
+        const withLocal = prepareRecentViews(recents, catalogSnapshot, appsRef.current, localAppsRef.current);
         setRecentlyViewedApps(withLocal);
       })
       .catch(() => {});

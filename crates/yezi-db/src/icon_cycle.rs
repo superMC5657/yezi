@@ -265,6 +265,29 @@ impl Database {
         Ok(())
     }
 
+    pub fn cache_current_icon_selection(
+        &self,
+        app_id: &str,
+        level: i32,
+        selected_url: &str,
+        cache_file: &str,
+        is_cataloged: bool,
+    ) -> Result<()> {
+        self.exec_write(
+            "UPDATE app_icon_cycles SET cache_file = ?1, updated_at = ?2
+             WHERE app_id = ?3 AND level = ?4 AND selected_url = ?5 AND is_cataloged = ?6",
+            params![
+                clean(cache_file),
+                now_secs(),
+                clean(app_id),
+                level,
+                clean(selected_url),
+                is_cataloged
+            ],
+        )?;
+        Ok(())
+    }
+
     /// 查询 `icon_cache_meta` TTL 记录 `(remote_url, cached_at)`。
     pub fn get_icon_cache_record(&self, cache_key: &str) -> Result<Option<(String, i64)>> {
         let cleaned = clean(cache_key);

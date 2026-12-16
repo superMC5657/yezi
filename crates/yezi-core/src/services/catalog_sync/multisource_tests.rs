@@ -75,7 +75,7 @@ async fn disable_primary_and_remove_every_extra_is_an_empty_catalog_not_a_reset(
     }
     assert_eq!(server.hits(), 1);
     let db = state.db().unwrap();
-    assert_eq!(db.get_favorites().unwrap(), [old_id.clone()]);
+    assert_eq!(db.get_favorites().unwrap(), std::slice::from_ref(&old_id));
     assert!(db.get_managed_record(&old_id).unwrap().is_some());
     assert_eq!(db.count_catalog_apps().unwrap(), 0);
     assert!(!db.get_favorite_entries().unwrap()[0].is_cataloged);
@@ -168,6 +168,11 @@ async fn primary_and_extras_merge_in_order_with_source_specific_cache_and_failur
         (partial.failed_sources, partial.updated, partial.count),
         (1, false, 3)
     );
+    assert_eq!(partial.failures[0].index, 2);
+    assert!(matches!(
+        partial.failures[0].reason,
+        CatalogSourceFailureReason::Manifest
+    ));
     assert_eq!(primary.hits(), 2);
     assert_eq!(extra.hits(), 2);
     assert!(primary.requests()[1]
@@ -316,6 +321,11 @@ async fn damaged_extra_list_is_paused_recoverable_and_not_exported_as_empty() {
         );
         assert!(crate::userdata::build_user_data_backup(&db).is_err());
     }
+    drop(state);
+    let state = restart(
+        Database::open(&path).unwrap(),
+        &crate::config::get_project_config().catalog,
+    );
     save_setting_inner(&state, CATALOG_SOURCES, "[]").unwrap();
     drop(state);
     let db = Database::open(path).unwrap();
@@ -371,4 +381,39 @@ async fn failures_identify_the_source_not_its_url_and_leave_other_sources_availa
         .contains("private-value"));
     assert!(state.catalog.get_catalog_item("acme/ok").is_some());
     assert!(state.catalog.get_catalog_item("acme/other").is_none());
+}
+
+#[tokio::test]
+async fn disabling_primary_in_another_instance_rejects_late_and_future_fetches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("shared.db");
+    let db = Database::open(&path).unwrap();
+    db.add_favorite("acme/mine", false).unwrap();
+    let second_path = path.clone();
+    let server = serve(move |_| {
+        let other = restart(Database::open(&second_path).unwrap(), &without_primary());
+        assert_eq!(other.catalog.get_catalog_count(), 0);
+        Reply::ok(serde_json::json!([item("stale", "Obsolete")]).to_string())
+    })
+    .await;
+    let config = CatalogConfig {
+        default_source_url: server.base.clone(),
+        ..Default::default()
+    };
+    let old = restart(db, &config);
+    let revision = source_revision(&old.db().unwrap()).unwrap();
+    let same = restart(Database::open(&path).unwrap(), &config);
+    assert_eq!(source_revision(&same.db().unwrap()).unwrap(), revision);
+    let err = sync_with_config(&old, true, &config).await.unwrap_err();
+    assert!(err.to_string().contains("已更改"));
+    assert!(sync_with_config(&same, true, &config).await.is_err());
+    assert!(save_setting_inner(&old, CATALOG_SOURCES, "[]").is_err());
+    assert_eq!(server.hits(), 1);
+    let db = Database::open(path).unwrap();
+    assert!(source_revision(&db).unwrap() > revision);
+    assert!(db.get_setting(CATALOG_SOURCES).unwrap().is_none());
+    assert!(db.catalog_snapshot_urls().unwrap().is_empty());
+    assert_eq!(db.get_favorites().unwrap(), ["acme/mine"]);
+    assert_eq!(db.count_catalog_apps().unwrap(), 0);
+    assert_eq!(old.catalog.get_catalog_count(), 0);
 }

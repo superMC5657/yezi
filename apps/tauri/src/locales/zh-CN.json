@@ -125,6 +125,7 @@
     "catalog_failure_address": "请检查网络或文件路径，使用不跳转的最终地址。",
     "catalog_failure_manifest": "请检查清单格式和仓库标识。",
     "catalog_failure_license": "存在未通过开源许可检查的条目，未更新该清单。",
+    "catalog_refresh_failed": "暂时无法读取收录清单，已隐藏旧结果。可在设置中选择「立即同步」重试。",
     "catalog_load_failed": "暂时无法读取额外源，请稍后重试。",
     "catalog_save_btn": "保存并同步",
     "catalog_saving": "保存中...",

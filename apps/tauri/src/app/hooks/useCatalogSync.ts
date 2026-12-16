@@ -5,10 +5,16 @@ import { tauriApi } from '../../services/api';
 
 export type CatalogSync = ReturnType<typeof useCatalogSync>;
 
+function refreshCatalog() {
+  window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
+  window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
+}
+
 // 保存与手动同步共用应用级门禁，离开设置页再返回也不会重复提交。
 export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void) {
   const busy = useRef(false);
   const feedbackRevision = useRef(0);
+  const importRevision = useRef(0);
   const [pending, setPending] = useState<'saving' | 'syncing' | null>(null);
   const { feedback, show, clear } = useFeedbackState({ successDurationMs: 5000 });
 
@@ -20,16 +26,40 @@ export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void
       if (sources) {
         setPending('saving');
         const value = JSON.stringify(sources);
+        const beforeSave = importRevision.current;
+        const revision = feedbackRevision.current;
         try {
           if (!(await tauriApi.saveSetting('catalog_source_urls', value))) {
-            show(i18n.t('settings.catalog_save_failed'), 'error');
+            if (revision === feedbackRevision.current) show(i18n.t('settings.catalog_save_failed'), 'error');
             return;
           }
         } catch {
-          show(i18n.t('settings.catalog_save_failed'), 'error');
+          if (revision === feedbackRevision.current) show(i18n.t('settings.catalog_save_failed'), 'error');
           return;
         }
-        onSaved(value);
+        if (beforeSave !== importRevision.current) {
+          // 导入和保存回执的到达顺序不代表数据库写入顺序。重读已持久化的额外源。
+          try {
+            let readRevision: number;
+            let actual: string | undefined;
+            do {
+              readRevision = importRevision.current;
+              actual = (await tauriApi.getSettings()).catalog_source_urls;
+            } while (readRevision !== importRevision.current);
+            if (typeof actual !== 'string') throw new Error('Missing catalog setting');
+            onSaved(actual);
+            if (actual !== value) {
+              refreshCatalog();
+              return;
+            }
+          } catch {
+            show(i18n.t('settings.catalog_load_failed'), 'error');
+            refreshCatalog();
+            return;
+          }
+        } else {
+          onSaved(value);
+        }
       }
 
       setPending('syncing');
@@ -63,8 +93,7 @@ export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void
         }
       } finally {
         // 即使拉取失败，移除源后目录也可能已变更；转正后的自维护草稿同样需要重载。
-        window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
-        window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
+        refreshCatalog();
       }
     } finally {
       busy.current = false;
@@ -77,5 +106,7 @@ export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void
     clear();
   };
 
-  return { loaded, pending, run, feedback, clear, invalidateFeedback };
+  const noteImport = () => { importRevision.current++; };
+
+  return { loaded, pending, run, feedback, clear, invalidateFeedback, noteImport };
 }

@@ -93,10 +93,17 @@ pub struct CatalogStore {
     collected: CatalogBucket,
     derived: OnceLock<Arc<CatalogDerived>>,
     generation: u64,
+    revision: u64,
 }
 
 /// 在写入事务内预读的完整索引。只有提交成功后才可发布。
 pub struct CatalogProjection(CatalogStore);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CatalogVersion {
+    generation: u64,
+    pub(crate) revision: u64,
+}
 
 impl CatalogStore {
     /// 合并目录按序遍历：远端全部行在前，本地收录仅取远端缺席且同侧首次出现的行。
@@ -317,6 +324,7 @@ impl CatalogService {
 
     pub fn read_projection(&self, db: &crate::db::Database) -> rusqlite::Result<CatalogProjection> {
         Ok(CatalogProjection(CatalogStore {
+            revision: db.catalog_projection_revision()?,
             remote: CatalogBucket::new(db.list_catalog_apps()?),
             collected: CatalogBucket::new(db.list_local_library_items()?),
             untrusted_ids: db.untrusted_catalog_ids(sources::official_url())?,
@@ -331,8 +339,12 @@ impl CatalogService {
         *store = projection.0;
     }
 
-    pub(crate) fn projection_generation(&self) -> u64 {
-        self.read_store().generation
+    pub(crate) fn projection_version(&self) -> CatalogVersion {
+        let store = self.read_store();
+        CatalogVersion {
+            generation: store.generation,
+            revision: store.revision,
+        }
     }
 
     /// 从 SQLite 同步远端目录与本地库到内存热读索引。

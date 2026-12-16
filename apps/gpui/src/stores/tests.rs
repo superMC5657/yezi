@@ -1317,6 +1317,74 @@ fn download_store_terminal_states_and_active_protection() {
 }
 
 #[test]
+fn catalog_refresh_removes_stale_verified_badges_without_dropping_history() {
+    use yezi_core::services::RecentlyViewedApp;
+    let id = [
+        "acme/removed",
+        "acme/downgraded",
+        "acme/retained",
+        "acme/local",
+    ];
+    let verified = |id| {
+        let mut app = make_summary(id, &["linux"]);
+        app.core.is_verified = true;
+        app.core.source = Some("remote".into());
+        app
+    };
+    let mut catalog = CatalogStore::new();
+    catalog.set_full_catalog_apps(id.into_iter().map(verified).collect());
+    catalog.set_recently_viewed(
+        id.into_iter()
+            .enumerate()
+            .map(|(i, id)| RecentlyViewedApp {
+                summary: verified(id),
+                viewed_at: 100 - i as i64,
+            })
+            .collect(),
+    );
+    let old_history = catalog.recently_viewed.clone();
+    catalog.sync_local_library_from_entries(&[make_custom_entry(
+        id[3],
+        "collected",
+        false,
+        &["linux"],
+    )]);
+    catalog.set_full_catalog_apps(vec![
+        make_summary(id[1], &["linux"]),
+        verified("ACME/RETAINED"),
+    ]);
+
+    let assert_history = |catalog: &CatalogStore| {
+        let rows = catalog.recently_viewed_summaries();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.core.id.as_str())
+                .collect::<Vec<_>>(),
+            id,
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.core.is_verified)
+                .collect::<Vec<_>>(),
+            [false, false, true, false],
+        );
+        assert_eq!(rows[0].core.is_cataloged, Some(false));
+        assert_eq!(rows[1].core.is_cataloged, Some(true));
+        assert_eq!(rows[3].core.source.as_deref(), Some("local"));
+        assert_eq!(rows[3].core.status.as_deref(), Some("collected"));
+        assert_eq!(rows[0].core.stars, old_history[0].summary.core.stars);
+        assert_eq!(
+            catalog.recently_viewed[0].viewed_at,
+            old_history[0].viewed_at
+        );
+    };
+    assert_history(&catalog);
+
+    catalog.set_recently_viewed(old_history.clone());
+    assert_history(&catalog);
+}
+
+#[test]
 fn recent_views_mask_and_app_settings_parsing() {
     let mut mask = RecentViewsMask::default();
     let recents = vec![

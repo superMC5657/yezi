@@ -102,6 +102,20 @@ pub fn consume_startup_catalog_synced(state: &AppState) -> bool {
 
 /// 初次装载、修改来源及网络同步都经过同一套投影，不从已合并的目录推断来源。
 const CATALOG_REVISION: &str = "catalog_sources_revision";
+const PRIMARY_IDENTITY: &str = "catalog_primary_fingerprint";
+
+fn primary_matches(db: &Database, primary: Option<&str>) -> rusqlite::Result<bool> {
+    let expected = sources_fingerprint(primary, &[])?;
+    Ok(db
+        .get_setting(PRIMARY_IDENTITY)?
+        .is_none_or(|active| active == expected))
+}
+
+fn bump_revision(db: &Database) -> rusqlite::Result<()> {
+    let revision = source_revision(db)?.wrapping_add(1);
+    db.set_setting(CATALOG_REVISION, &revision.to_string())?;
+    clear_catalog_sync_cycle(db)
+}
 
 fn primary_source(config: &crate::config::CatalogConfig) -> Option<String> {
     let value = config.default_source_url.trim();
@@ -125,6 +139,12 @@ pub(crate) fn initialize_catalog(
     super::settings::migrate_catalog_sources(db)?;
     let primary = primary_source(config);
     let projection = db.with_immediate_transaction(|| {
+        // 只有启动可以切换 TOML 主源。跨进程切换（含关闭和再开启）也会废弃旧请求。
+        let identity = sources_fingerprint(primary.as_deref(), &[])?;
+        if db.get_setting(PRIMARY_IDENTITY)?.as_deref() != Some(&identity) {
+            db.set_setting(PRIMARY_IDENTITY, &identity)?;
+            bump_revision(db)?;
+        }
         let extras = super::settings::catalog_extras(db)?;
         let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
         if db.get_setting(SETTING_CATALOG_LAST_SYNCED_URL)?.as_deref() != Some(fingerprint.as_str())
@@ -145,9 +165,12 @@ pub(crate) fn reconcile_saved_sources(
     extras: &[String],
 ) -> rusqlite::Result<()> {
     let primary = primary_source(&crate::config::get_project_config().catalog);
-    let revision = source_revision(db)?.wrapping_add(1);
-    db.set_setting(CATALOG_REVISION, &revision.to_string())?;
-    clear_catalog_sync_cycle(db)?;
+    if !primary_matches(db, primary.as_deref())? {
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            "主清单配置已改变，请重启后再保存".into(),
+        ));
+    }
+    bump_revision(db)?;
     catalog.reconcile_sources(db, primary.as_deref(), extras, &[])?;
     Ok(())
 }
@@ -200,7 +223,9 @@ async fn fetch_source(
         .catalog
         .fetch_remote_catalog_with_fallback(&url, etag.as_deref(), mirror_prefix.as_deref())
         .await
-        .map_err(|_| CatalogSourceFailureReason::Address)?;
+        .map_err(|message| {
+            crate::github::catalog_service::RemoteCatalogFetch::failure_reason(&message)
+        })?;
     match fetched.items {
         Some(mut items) => {
             let via = fetched.via;
@@ -239,7 +264,10 @@ async fn sync_with_config(
     // 同一事务取得来源、版本与各自缓存；任何网络操作都在释放 SQLite 锁之后。
     let (extras, fingerprint, revision, requests) = {
         let db = state.db()?;
-        db.with_immediate_transaction(|| {
+        let plan = db.with_immediate_transaction(|| {
+            if !primary_matches(&db, primary.as_deref())? {
+                return Ok(None);
+            }
             let extras = super::settings::catalog_extras(&db)?;
             let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
             let mut requests = Vec::new();
@@ -257,8 +285,14 @@ async fn sync_with_config(
                     requests.push((index, url.clone(), etag));
                 }
             }
-            Ok((extras, fingerprint, source_revision(&db)?, requests))
-        })?
+            Ok(Some((extras, fingerprint, source_revision(&db)?, requests)))
+        })?;
+        let Some(plan) = plan else {
+            let fresh = db.with_immediate_transaction(|| state.catalog.read_projection(&db))?;
+            state.catalog.publish_projection(fresh);
+            return Err("主清单配置已改变，请重启后再同步".into());
+        };
+        plan
     };
     if requests.is_empty() {
         let count = state.catalog.get_catalog_count();
@@ -299,7 +333,10 @@ async fn sync_with_config(
         .field("failed", failed_sources)
         .dev("force", force);
     let result = db.with_immediate_transaction(|| {
-        if source_revision(&db)? != revision || super::settings::catalog_extras(&db)? != extras {
+        if source_revision(&db)? != revision
+            || !primary_matches(&db, primary.as_deref())?
+            || super::settings::catalog_extras(&db)? != extras
+        {
             return Ok(None);
         }
         let retry_seed = failed_sources == total

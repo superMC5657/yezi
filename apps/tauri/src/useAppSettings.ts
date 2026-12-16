@@ -140,6 +140,7 @@ export function useAppSettings() {
 
   // 在读取 IPC 发出前捕获写入世代；迟到的导入快照不覆盖已经保存的源。
   const captureSettingsSnapshot = (source?: 'startup') => {
+    if (source !== 'startup') catalogSync.noteImport();
     const generation = latestWriteSeq.current.catalog_source_urls ?? 0;
     return (persisted: Record<string, string>) => applyPersistedSettings(persisted, source, generation);
   };
