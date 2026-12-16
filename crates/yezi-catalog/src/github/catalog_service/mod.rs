@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod persistence_tests;
 mod search;
+mod sources;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -9,10 +10,11 @@ use crate::github::models::{AppRepoCoordinates, CatalogItem};
 use crate::github::CatalogService;
 use crate::models::AppSummary;
 use crate::recommend::CatalogIdf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub use search::category_matches;
+pub use sources::{prepare_manifest, CatalogSnapshot};
 pub use sync::is_default_catalog_source;
 pub use sync::{ensure_collected_for_pr, CatalogVia, RemoteCatalogFetch};
 
@@ -85,9 +87,13 @@ pub(crate) struct CatalogDerived {
 #[derive(Default)]
 pub struct CatalogStore {
     remote: CatalogBucket,
+    untrusted_ids: HashSet<String>,
     collected: CatalogBucket,
     derived: OnceLock<Arc<CatalogDerived>>,
 }
+
+/// 在写入事务内预读的完整索引。只有提交成功后才可发布。
+pub struct CatalogProjection(CatalogStore);
 
 impl CatalogStore {
     /// 合并目录按序遍历：远端全部行在前，本地收录仅取远端缺席且同侧首次出现的行。
@@ -174,6 +180,7 @@ impl CatalogStore {
     }
 
     fn set_remote(&mut self, items: Vec<CatalogItem>) {
+        self.untrusted_ids.clear();
         self.remote = CatalogBucket::new(items);
         self.derived = OnceLock::new();
     }
@@ -264,12 +271,33 @@ impl CatalogService {
     }
 
     /// 合并目录（远端在前，本地收录按 id 补位去重）的整份拷贝；只供需要独立持有全库的
-    /// 慢路径（扫描器）使用，热路径请用借用访问。
+    /// 慢路径使用；涉及本机扫描或安装的操作必须走 get_trusted_catalog_items。
     pub fn get_catalog_items(&self) -> Vec<CatalogItem> {
         self.read_store()
             .merged()
             .map(|(item, _)| item.clone())
             .collect()
+    }
+
+    /// 供扫描、安装及卸载使用；第三方条目的名称、别名等也不能参与匹配。
+    pub fn get_trusted_catalog_items(&self) -> Vec<CatalogItem> {
+        let store = self.read_store();
+        store
+            .merged()
+            .filter(|(item, origin)| {
+                matches!(origin, MergedOrigin::Local) || !store.untrusted_ids.contains(&item.id)
+            })
+            .map(|(item, _)| item.clone())
+            .collect()
+    }
+
+    pub fn get_trusted_catalog_item(&self, id: &str) -> Option<CatalogItem> {
+        let key = crate::forge::canonical_app_id(id)?;
+        let store = self.read_store();
+        if store.untrusted_ids.contains(&key) {
+            return store.collected.get(&key).cloned();
+        }
+        store.get(&key).cloned()
     }
 
     /// 本地库 overlay 同步（启动与 `custom_apps` 每次变更后调用）：
@@ -278,18 +306,30 @@ impl CatalogService {
         self.write_store().set_collected(items);
     }
 
-    /// 从 SQLite 同步远端精选目录（`catalog_apps`）与本地库 overlay（`custom_apps`）到内存热读索引。
-    pub fn sync_from_db(&self, db: &crate::db::Database) {
-        if let (Ok(remote), Ok(local)) = (db.list_catalog_apps(), db.list_local_library_items()) {
-            let mut store = self.write_store();
-            store.set_remote(remote);
-            store.set_collected(local);
-        }
+    pub fn read_projection(&self, db: &crate::db::Database) -> rusqlite::Result<CatalogProjection> {
+        Ok(CatalogProjection(CatalogStore {
+            remote: CatalogBucket::new(db.list_catalog_apps()?),
+            collected: CatalogBucket::new(db.list_local_library_items()?),
+            untrusted_ids: db.untrusted_catalog_ids(sources::official_url())?,
+            derived: OnceLock::new(),
+        }))
     }
 
-    /// 从 SQLite `custom_apps` 重读本地库 overlay（最佳努力，失败即保持现值）。
+    pub fn publish_projection(&self, projection: CatalogProjection) {
+        *self.write_store() = projection.0;
+    }
+
+    /// 从 SQLite 同步远端目录与本地库到内存热读索引。
+    pub fn sync_from_db(&self, db: &crate::db::Database) -> rusqlite::Result<()> {
+        self.publish_projection(self.read_projection(db)?);
+        Ok(())
+    }
+
+    /// 本地库的变化可能让同 ID 额外源条目显示或隐藏，须同时重读远端。
     pub fn sync_collected_from_db(&self, db: &crate::db::Database) {
-        if let Ok(items) = db.list_local_library_items() {
+        if !self.read_store().untrusted_ids.is_empty() {
+            let _ = self.sync_from_db(db);
+        } else if let Ok(items) = db.list_local_library_items() {
             self.set_collected_items(items);
         }
     }

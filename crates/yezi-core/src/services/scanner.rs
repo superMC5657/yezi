@@ -83,7 +83,7 @@ pub async fn scan_and_match_local_apps(
     let unmanaged = tokio::task::spawn_blocking(
         move || -> crate::AppResult<Vec<crate::scanner::AppMatchResult>> {
             let scan_start = std::time::Instant::now();
-            let catalog_items = state.catalog.get_catalog_items();
+            let catalog_items = state.catalog.get_trusted_catalog_items();
             let installed_ids: Vec<String> = {
                 let db = state.db()?;
                 db.get_installed_apps()

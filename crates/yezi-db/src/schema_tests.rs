@@ -314,6 +314,11 @@ fn v6_db_heals_poisoned_catalog_and_custom_apps_maccy_platforms() {
     db.init_schema().unwrap();
     assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
 
+    assert!(db.catalog_snapshot_urls().unwrap().is_empty());
+    let sources = db.catalog_app_sources().unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.values().all(Option::is_none));
+
     let maccy = db.get_catalog_app("p0deje/maccy").unwrap().unwrap();
     assert_eq!(maccy.platforms, vec!["macos"]);
 

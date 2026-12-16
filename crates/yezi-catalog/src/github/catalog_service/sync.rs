@@ -1,18 +1,9 @@
 use crate::github::models::CatalogItem;
 use crate::github::CatalogService;
 
-/// 当 `url` 为官方默认软件源时返回 true（空字符串同样由调用方视为默认源，并在发起同步前进行解析）。
+/// 仅内置官方地址可信；显式留空表示关闭。
 pub fn is_default_catalog_source(url: &str) -> bool {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let default_url = crate::config::get_project_config()
-        .catalog
-        .default_source_url
-        .trim()
-        .to_string();
-    trimmed == default_url
+    !url.trim().is_empty() && url.trim() == super::sources::official_url()
 }
 
 /// 清单实际来源通道（同步宽事件 `via` 字段）。
@@ -44,7 +35,28 @@ pub struct RemoteCatalogFetch {
     pub via: CatalogVia,
 }
 
-/// 本地清单文件读取：以 mtime 合成弱 ETag，命中缓存 ETag 即视为未变更。
+pub(super) fn read_local_manifest(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let metadata = path
+        .metadata()
+        .map_err(|e| format!("无法访问本地收录清单: {e}"))?;
+    if !metadata.is_file() || metadata.len() > MAX_CATALOG_BYTES as u64 {
+        return Err("本地收录清单必须是至多 16 MiB 的普通文件".into());
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_CATALOG_BYTES as u64 + 1)
+                .read_to_end(&mut data)
+        })
+        .map_err(|e| format!("读取本地收录清单失败: {e}"))?;
+    if data.len() > MAX_CATALOG_BYTES {
+        return Err("本地收录清单超过 16 MiB".into());
+    }
+    Ok(data)
+}
+
+/// 本地清单用内容摘要做条件校验，避免同一秒内多次写入漏同步。
 fn fetch_local_catalog(url: &str, cached_etag: Option<&str>) -> Result<RemoteCatalogFetch, String> {
     let clean_path = if let Some(stripped) = url.strip_prefix("file://") {
         let trimmed = stripped.trim_start_matches('/');
@@ -57,22 +69,8 @@ fn fetch_local_catalog(url: &str, cached_etag: Option<&str>) -> Result<RemoteCat
         url.to_string()
     };
 
-    let path = std::path::Path::new(&clean_path);
-    if !path.exists() {
-        return Err(format!("本地收录清单文件不存在: {}", clean_path));
-    }
-
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| format!("读取本地收录清单文件元数据失败 ({}): {}", clean_path, e))?;
-    let mtime = metadata
-        .modified()
-        .map(|t| {
-            t.duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-        })
-        .unwrap_or(0);
-    let local_etag = format!("W/\"local-{}\"", mtime);
+    let bytes = read_local_manifest(std::path::Path::new(&clean_path))?;
+    let local_etag = format!("\"local-{}\"", crate::sha256_digest_hex(&bytes));
 
     if cached_etag == Some(local_etag.as_str()) {
         return Ok(RemoteCatalogFetch {
@@ -82,10 +80,8 @@ fn fetch_local_catalog(url: &str, cached_etag: Option<&str>) -> Result<RemoteCat
         });
     }
 
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("读取本地清单内容失败 ({}): {}", clean_path, e))?;
     let items: Vec<CatalogItem> =
-        serde_json::from_str(&text).map_err(|e| format!("解析本地收录清单 JSON 失败: {}", e))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("解析本地收录清单 JSON 失败: {}", e))?;
     Ok(RemoteCatalogFetch {
         items: Some(items),
         etag: Some(local_etag),
@@ -93,7 +89,7 @@ fn fetch_local_catalog(url: &str, cached_etag: Option<&str>) -> Result<RemoteCat
     })
 }
 
-/// 远端清单响应体上限：16 MiB（现行清单约 0.4 MiB），超限视为不可重试失败。
+/// 清单上限：16 MiB（现行清单约 0.4 MiB），超限视为不可重试失败。
 const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
 
 /// 镜像清单严格校验：拒绝空数组与任一非法 `Canonical App Id`，防止门户页/截断响应覆盖目录。
@@ -196,30 +192,9 @@ pub fn ensure_collected_for_pr(entry: &crate::db::CustomAppEntry) -> Result<(), 
     Ok(())
 }
 
-/// 首次启动播种：仅当 `catalog_apps` 为空时从配置种子 `catalog.json` 写入。
-/// 种子反序列化失败记 warn 并按空种子继续（目录随后由远端清单同步补齐）。
-fn seed_catalog_from_config_if_empty(db: &crate::db::Database) -> rusqlite::Result<bool> {
-    if db.count_catalog_apps()? > 0 {
-        return Ok(false);
-    }
-    let json = crate::config::get_project_config()
-        .catalog
-        .load_catalog_json();
-    let seed_items: Vec<CatalogItem> = match serde_json::from_str(&json) {
-        Ok(items) => items,
-        Err(e) => {
-            let mut ev = crate::z_log::WideEvent::new("catalog", "seed parse failed");
-            ev.field("reason", &e);
-            ev.warn();
-            Vec::new()
-        }
-    };
-    db.seed_catalog_apps_if_empty(&seed_items)
-}
-
 /// 按数据库目录口径（`catalog_apps` + 本地库）校准收藏与关注的 `is_cataloged` 标记；
 /// 只读 `id` 列，仅写入标记变化的行（可在调用方事务内执行）。
-fn backfill_cataloged_flags(db: &crate::db::Database) -> rusqlite::Result<()> {
+pub(super) fn backfill_cataloged_flags(db: &crate::db::Database) -> rusqlite::Result<()> {
     let cataloged_ids = db.list_cataloged_ids()?;
     let is_hit = |raw: &str| -> bool {
         crate::forge::canonical_app_id(raw)
@@ -288,19 +263,15 @@ fn mark_icon_cycle_uncataloged(db: &crate::db::Database, clean_id: &str) {
 /// `app_icon_cycles` L1 槽及 `repo_card_cache` 已收录行清理在同一入口内保持一致。
 /// 所有方法接收调用方已持锁的 `&Database`。
 impl CatalogService {
-    /// 启动装载：空库播种 → 内存装载远端精选与本地库 → 收录标记校准 → 清理已收录富卡行。
-    pub fn initialize_from_db(&self, db: &crate::db::Database) {
-        let _ = seed_catalog_from_config_if_empty(db);
-        self.sync_from_db(db);
-        if let Err(e) = backfill_cataloged_flags(db) {
-            log_backfill_failure(&e);
-        }
-        let _ = db.purge_cataloged_repo_cards();
+    #[cfg(test)]
+    pub(super) fn initialize_from_db(&self, db: &crate::db::Database) {
+        self.sync_from_db(db).unwrap();
+        backfill_cataloged_flags(db).unwrap();
+        db.purge_cataloged_repo_cards().unwrap();
     }
 
-    /// 远端清单权威覆盖：单事务内替换 `catalog_apps`、退役已转正草稿、校准收录标记、
-    /// 清理已收录富卡行并可选落盘 ETag（防目录写失败导致假 304）；提交后刷新内存目录。
-    /// 返回本次转正归档的草稿 id。
+    /// 单源测试夹具，生产同步由调用方在设置事务内使用 reconcile_sources。
+    #[cfg(any(test, feature = "test-isolated-config"))]
     pub fn apply_remote_manifest(
         &self,
         db: &crate::db::Database,
@@ -318,7 +289,7 @@ impl CatalogService {
             }
             Ok(graduated)
         })?;
-        self.sync_from_db(db);
+        self.sync_from_db(db)?;
         Ok(graduated)
     }
 

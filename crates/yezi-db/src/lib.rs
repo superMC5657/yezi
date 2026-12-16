@@ -187,6 +187,13 @@ impl Database {
         }
     }
 
+    pub fn require_transaction(&self) -> Result<()> {
+        if self.conn.is_autocommit() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
     /// 统一写入口（静态 SQL）：INSERT/UPDATE/DELETE 经 `prepare_cached` 复用编译后的语句。
     pub fn exec_write<P: rusqlite::Params>(&self, sql: &str, params: P) -> Result<usize> {
         self.conn.prepare_cached(sql)?.execute(params)

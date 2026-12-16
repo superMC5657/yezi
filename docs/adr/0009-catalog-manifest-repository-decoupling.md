@@ -23,7 +23,10 @@
 3. **客户端同步源与配置对齐**：
    - `config/yezi.toml` 中 `default_source_url` 指向 `https://raw.githubusercontent.com/superMC5657/yezi-catalog/main/catalog.json`；
    - `crates/yezi-net/src/config/` 内置兜底地址与 `config/yezi.toml` 同为该直连 URL（不带镜像前缀）；
-   - 客户端以 ETag 条件协商对该独立仓库做增量同步。
+   - `[catalog].default_source_url` 是主清单，按进程启动时的 TOML 解析。未写或注释继承内置地址，显式 `""` 关闭主清单，不加载种子或已撤销快照；`[launchpad]` 的同名字段独立。
+   - 两端设置只编辑 SQLite `catalog_source_urls` 中的有序附加源。旧版自定义单源迁为首行，不把官方地址当成用户设置，已保存的空数组保持为空。
+   - 每个来源独立保存最近一次成功的快照和 ETag。主清单优先，再按附加源顺序以规范应用 ID 去重；失败只保留本来源快照，删除来源立即重新计算可见条目。全部来源都关闭时视为空目录，不请求网络，也不动本地库、收藏或已安装记录。
+   - 只有内置官方地址具备官方权限。自定义主清单和附加源不能自行声明认证、代替官方转正草稿或提供安装与扫描识别信息。
 
 4. **清单 CI 归属隔离**：
    - 清单数据校验与定期保鲜 CI 运行于 `yezi-catalog` 仓库。

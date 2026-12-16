@@ -212,7 +212,23 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     assert!(searches.iter().any(|q| q == "localsend"));
     assert!(searches.iter().any(|q| q == "rustdesk"));
     assert_eq!(row_count(db, "view_history"), 2);
-    assert_eq!(row_count(db, "catalog_apps"), 1);
+    // A v9 aggregate has no reliable provenance. Replace the cache, not the user's data.
+    let bundled: Vec<yezi_model::CatalogItem> =
+        serde_json::from_str(yezi_core::config::embedded_catalog_json()).expect("seed catalog");
+    let sources = rt.state.db().unwrap().catalog_app_sources().unwrap();
+    let official = ProjectConfig::default().catalog.default_source_url;
+    assert_eq!(sources.len(), bundled.len());
+    for item in bundled {
+        assert_eq!(
+            sources.get(&item.id).and_then(Option::as_ref),
+            Some(&official)
+        );
+    }
+    assert_eq!(
+        settings.get("catalog_source_urls").map(String::as_str),
+        Some("[]")
+    );
+    assert!(!settings.contains_key("catalog_source_url"));
 
     // 9. Migration to v12 ensures both GPUI `ui_prefs` and `installed_apps.install_scope` exist and work
     assert_eq!(user_version(db), GPUI_USER_VERSION);

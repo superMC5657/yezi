@@ -179,6 +179,10 @@ pub struct ReadmeVariantsResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncCatalogResult {
+    #[serde(default)]
+    pub failed_sources: usize,
+    #[serde(default)]
+    pub graduated: Vec<String>,
     pub updated: bool,
     pub count: usize,
     pub message: String,

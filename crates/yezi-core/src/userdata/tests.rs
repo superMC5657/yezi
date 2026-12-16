@@ -145,8 +145,9 @@ fn test_import_backup_merges_favorites_watch_and_settings_against_in_memory_db()
         }
     }"#;
 
-    let (result, _) = import_backup_with_effects(&db, |id| id == "rustdesk/rustdesk", json)
-        .expect("导入应当成功");
+    let (result, _) =
+        import_backup_with_effects(&db, &crate::github::CatalogService::new_empty(), json)
+            .expect("导入应当成功");
     assert_eq!(result.favorites_added, 2);
     assert_eq!(result.watched_added, 1);
     assert_eq!(result.settings_applied, 3);
@@ -192,7 +193,8 @@ fn test_import_backup_skips_malformed_ids_and_validates_settings_atomically() {
         }
     }"#;
     let (res, effects) =
-        import_backup_with_effects(&db, |_| false, mixed_json).expect("畸形 ID 应当被优雅跳过");
+        import_backup_with_effects(&db, &crate::github::CatalogService::new_empty(), mixed_json)
+            .expect("畸形 ID 应当被优雅跳过");
     assert_eq!(res.favorites_added, 1);
     assert_eq!(res.watched_added, 0);
     assert_eq!(res.settings_applied, 3);
@@ -214,7 +216,12 @@ fn test_import_backup_skips_malformed_ids_and_validates_settings_atomically() {
     ] {
         let fresh_db = Database::open_in_memory().unwrap();
         assert!(
-            import_backup_with_effects(&fresh_db, |_| false, bad_settings_json).is_err(),
+            import_backup_with_effects(
+                &fresh_db,
+                &crate::github::CatalogService::new_empty(),
+                bad_settings_json
+            )
+            .is_err(),
             "unsafe backup must be rejected: {bad_settings_json}"
         );
         assert!(fresh_db.get_favorites().unwrap().is_empty());
@@ -255,7 +262,7 @@ mod draft_restore {
         )
     }
 
-    fn item(repo: &str, name: &str) -> CatalogItem {
+    pub(super) fn item(repo: &str, name: &str) -> CatalogItem {
         serde_json::from_value(json!({
             "id": format!("owner/{repo}"), "owner": "owner", "repo": repo,
             "name": name, "icon": "", "icon_bg": "", "description": "description",
@@ -314,7 +321,7 @@ mod draft_restore {
                 ImportUserDataResult {
                     favorites_added: added,
                     watched_added: added,
-                    settings_applied: 2, // theme 与初始 watch_notify_frequency
+                    settings_applied: 3, // theme、watch_notify_frequency 和空的额外清单源列表
                     custom_apps_restored: 3,
                     ..Default::default()
                 }
@@ -496,5 +503,151 @@ mod draft_restore {
             assert!(db.get_watched_apps().unwrap().is_empty());
             assert!(db.list_custom_apps(true).unwrap().is_empty());
         }
+    }
+}
+
+mod catalog_backups {
+    use super::*;
+    use crate::services::{get_settings, import_user_data, save_setting_inner};
+    use crate::{db::Database, events::CoreEvent, github::CatalogService, AppState};
+    use serde_json::json;
+
+    fn state() -> AppState {
+        AppState::test_with(
+            Database::open_in_memory().unwrap(),
+            CatalogService::new_empty(),
+        )
+    }
+
+    #[test]
+    fn legacy_import_exports_only_the_ordered_list_and_new_key_wins_even_when_empty() {
+        let source = state();
+        let mut events = source.events.subscribe();
+        let old =
+            json!({"version":1, "settings":{"catalog_source_url":" https://z.test/index.json "}});
+        let result = import_user_data(&source, old.to_string()).unwrap();
+        assert_eq!(result.settings_applied, 1);
+        assert!(matches!(events.try_recv(), Ok(CoreEvent::CatalogSynced)));
+        assert_eq!(
+            get_settings(&source).unwrap()[CATALOG_SOURCES],
+            r#"["https://z.test/index.json"]"#
+        );
+        assert!(source
+            .db()
+            .unwrap()
+            .get_setting(LEGACY_CATALOG_SOURCE)
+            .unwrap()
+            .is_none());
+
+        let extras = r#"["https://z.test/index.json","local.json"]"#;
+        save_setting_inner(&source, CATALOG_SOURCES, extras).unwrap();
+        let raw = build_user_data_backup(&source.db().unwrap()).unwrap();
+        let backup: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(backup["settings"][CATALOG_SOURCES], extras);
+        assert!(backup["settings"].get(LEGACY_CATALOG_SOURCE).is_none());
+        let target = state();
+        import_user_data(&target, raw).unwrap();
+        assert_eq!(get_settings(&target).unwrap()[CATALOG_SOURCES], extras);
+
+        let official = crate::config::CatalogConfig::default().default_source_url;
+        for ignored in ["", &official] {
+            let old = json!({"version":1, "settings":{"catalog_source_url":ignored}});
+            import_user_data(&target, old.to_string()).unwrap();
+            assert_eq!(get_settings(&target).unwrap()[CATALOG_SOURCES], extras);
+        }
+        let both = json!({"version":1, "settings":{"catalog_source_url":"old.json","catalog_source_urls":"[]"}});
+        import_user_data(&target, both.to_string()).unwrap();
+        assert_eq!(get_settings(&target).unwrap()[CATALOG_SOURCES], "[]");
+    }
+
+    #[test]
+    fn failed_commit_never_publishes_the_staged_catalog() {
+        let state = state();
+        state
+            .catalog
+            .set_collected_items(vec![super::draft_restore::item("sentinel", "local")]);
+        let mut events = state.events.subscribe();
+        state
+            .db()
+            .unwrap()
+            .conn()
+            .execute_batch(
+                "PRAGMA foreign_keys=ON;
+             CREATE TABLE parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE pending(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER fail_commit AFTER INSERT ON user_settings
+             WHEN NEW.key = 'catalog_source_urls' BEGIN INSERT INTO pending VALUES (1); END;",
+            )
+            .unwrap();
+        let backup = json!({"version":1,"settings":{"catalog_source_urls":"[]"}});
+        let err = import_user_data(&state, backup.to_string()).unwrap_err();
+        assert!(err.to_string().contains("FOREIGN KEY"));
+        assert!(state.catalog.get_catalog_item("owner/sentinel").is_some());
+        assert!(save_setting_inner(&state, CATALOG_SOURCES, "[]").is_err());
+        assert!(state.catalog.get_catalog_item("owner/sentinel").is_some());
+        assert!(state
+            .db()
+            .unwrap()
+            .get_setting(CATALOG_SOURCES)
+            .unwrap()
+            .is_none());
+        assert!(events.try_recv().is_err());
+        state
+            .db()
+            .unwrap()
+            .exec_write("DROP TRIGGER fail_commit", [])
+            .unwrap();
+        import_user_data(&state, backup.to_string()).unwrap();
+        assert!(state.catalog.get_catalog_item("owner/sentinel").is_none());
+        assert!(matches!(events.try_recv(), Ok(CoreEvent::CatalogSynced)));
+    }
+
+    #[test]
+    fn rejected_import_or_reconciliation_rolls_back_settings_and_emits_nothing() {
+        let state = state();
+        let saved = r#"["keep.json"]"#;
+        save_setting_inner(&state, CATALOG_SOURCES, saved).unwrap();
+        let mut events = state.events.subscribe();
+        for invalid in [
+            json!(null),
+            json!([]),
+            json!(false),
+            json!(""),
+            json!("{}"),
+            json!(r#"["a.json","a.json"]"#),
+            json!(r#"["file://host/share/data"]"#),
+            json!(r#"["https://user:password@example.org/"]"#),
+        ] {
+            let backup = json!({"version":1, "favorites":["a/b"], "settings":{
+                "theme":"light", "catalog_source_urls":invalid, "catalog_source_url":"old.json"
+            }});
+            assert!(import_user_data(&state, backup.to_string()).is_err());
+        }
+        state
+            .db()
+            .unwrap()
+            .exec_write(
+                "CREATE TRIGGER fail_reconcile BEFORE INSERT ON user_settings
+             WHEN NEW.key = 'catalog_sources_revision' BEGIN SELECT RAISE(ABORT, 'failed'); END",
+                [],
+            )
+            .unwrap();
+        let backup = json!({"version":1,"favorites":["a/b"],"settings":{
+            "active_mirror":"ghproxy","theme":"light","catalog_source_urls":"[]"
+        }});
+        assert!(import_user_data(&state, backup.to_string()).is_err());
+        assert!(save_setting_inner(&state, CATALOG_SOURCES, "[]").is_err());
+        assert_eq!(get_settings(&state).unwrap()[CATALOG_SOURCES], saved);
+        assert!(state
+            .mirror
+            .lock()
+            .unwrap()
+            .active_mirror_prefix()
+            .is_none());
+        assert!(events.try_recv().is_err());
+        let db = state.db().unwrap();
+        assert!(db.get_favorites().unwrap().is_empty());
+        assert!(db.get_setting("theme").unwrap().is_none());
+        assert!(db.get_setting("active_mirror").unwrap().is_none());
     }
 }
