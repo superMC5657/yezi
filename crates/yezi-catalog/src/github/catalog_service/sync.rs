@@ -35,7 +35,7 @@ pub struct RemoteCatalogFetch {
     pub via: CatalogVia,
 }
 
-pub(super) fn read_local_manifest(path: &std::path::Path) -> Result<Vec<u8>, String> {
+fn read_local_manifest(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let metadata = path
         .metadata()

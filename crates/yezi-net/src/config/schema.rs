@@ -317,16 +317,10 @@ impl Default for OauthConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogConfig {
-    #[serde(default = "default_local_path")]
-    pub local_path: String,
     #[serde(default = "default_source_url")]
     pub default_source_url: String,
     #[serde(default = "default_catalog_submit_issue_url")]
     pub submit_issue_url: String,
-}
-
-fn default_local_path() -> String {
-    "catalog.json".to_string()
 }
 
 fn default_source_url() -> String {
@@ -340,7 +334,6 @@ fn default_catalog_submit_issue_url() -> String {
 impl Default for CatalogConfig {
     fn default() -> Self {
         Self {
-            local_path: default_local_path(),
             default_source_url: default_source_url(),
             submit_issue_url: default_catalog_submit_issue_url(),
         }
@@ -529,46 +522,6 @@ impl Default for UpdaterConfig {
 /// 编译期内置收录清单 JSON（供配置回退与 DB 迁移离线校正共用）。
 pub fn embedded_catalog_json() -> &'static str {
     include_str!("../../../../assets/data/catalog.json")
-}
-
-impl CatalogConfig {
-    /// 解析 catalog.json 的真实有效路径：依据运行期配置的 `[catalog].local_path`。
-    /// 路径存在即返回；不存在即返回 None，由调用方回退编译期内置清单。
-    pub fn resolve_local_path(&self) -> Option<std::path::PathBuf> {
-        let configured = std::path::Path::new(&self.local_path);
-        if configured.is_file() {
-            return Some(configured.to_path_buf());
-        }
-        None
-    }
-
-    /// 外部 `yezi.toml` 载入时把相对 `local_path` 锚定到该文件所在目录（绝对路径，不依赖进程 CWD）。
-    /// 编译期嵌入默认值按 CWD 相对语义解析。
-    pub(super) fn rebase_local_path(&mut self, config_dir: &std::path::Path) {
-        let configured = std::path::Path::new(&self.local_path);
-        if configured.is_relative() {
-            self.local_path = config_dir.join(configured).to_string_lossy().into_owned();
-        }
-    }
-
-    /// 读取本地收录清单内容：优先使用配置的 local_path 文件；
-    /// 文件缺失或为空时使用编译期内置清单。
-    pub fn load_catalog_json(&self) -> String {
-        if let Some(path) = self.resolve_local_path() {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if !content.trim().is_empty() {
-                    return content;
-                }
-            }
-        }
-        embedded_catalog_json().to_string()
-    }
-
-    /// 读取并反序列化本地收录清单应用列表（使用配置的 local_path）
-    pub fn load_catalog_items<T: serde::de::DeserializeOwned>(&self) -> Option<Vec<T>> {
-        let json = self.load_catalog_json();
-        serde_json::from_str(&json).ok()
-    }
 }
 
 impl Default for ProjectConfig {

@@ -59,7 +59,6 @@ fn deep_merge_known_json(dst: &mut serde_json::Value, src: &serde_json::Value) {
 pub(super) struct ParsedExternalConfig {
     pub config: ProjectConfig,
     pub warnings: Vec<String>,
-    pub has_explicit_local_path: bool,
 }
 
 /// 解析外部 `yezi.toml` 并按编译期 `[compile_locks].locked` 清单将指定段/字段强制覆写为编译期嵌入值；
@@ -70,7 +69,6 @@ pub(super) fn parse_and_lock_external_config(
 ) -> Result<ParsedExternalConfig, String> {
     let ext_table: toml::Table = toml::from_str(content).map_err(|e| e.to_string())?;
     let mut ext_val = serde_json::to_value(ext_table).map_err(|e| e.to_string())?;
-    let has_explicit_local_path = get_json_path(&ext_val, "catalog.local_path").is_some();
     let compiled_val = serde_json::to_value(compiled).map_err(|e| e.to_string())?;
     let mut warnings = Vec::new();
 
@@ -102,7 +100,6 @@ pub(super) fn parse_and_lock_external_config(
         return Ok(ParsedExternalConfig {
             config: compiled.clone(),
             warnings,
-            has_explicit_local_path: false,
         });
     }
 
@@ -153,33 +150,19 @@ pub(super) fn parse_and_lock_external_config(
     }
 
     let config = serde_json::from_value::<ProjectConfig>(merged).map_err(|e| e.to_string())?;
-    Ok(ParsedExternalConfig {
-        config,
-        warnings,
-        has_explicit_local_path,
-    })
+    Ok(ParsedExternalConfig { config, warnings })
 }
 
-/// 完整加载外部 `yezi.toml`：按 `[compile_locks]` 合并、执行 fail-closed 防呆校验，
-/// 且仅当外部文件显式声明且未锁定 `catalog.local_path` 时才将其相对路径锚定到 `config_dir`。
+/// 按编译期锁定清单合并外部配置，再对可覆写项执行防呆校验。
 pub(super) fn load_external_config(
     content: &str,
-    config_dir: Option<&std::path::Path>,
     compiled: &ProjectConfig,
 ) -> Result<(ProjectConfig, Vec<String>), String> {
     let ParsedExternalConfig {
-        config: locked,
+        config,
         mut warnings,
-        has_explicit_local_path,
     } = parse_and_lock_external_config(content, compiled)?;
-    let mut effective = sanitize_external_overrides(locked, compiled, &mut warnings);
-    if has_explicit_local_path
-        && !is_path_locked(&compiled.compile_locks.locked, "catalog.local_path")
-    {
-        if let Some(dir) = config_dir {
-            effective.catalog.rebase_local_path(dir);
-        }
-    }
+    let effective = sanitize_external_overrides(config, compiled, &mut warnings);
     Ok((effective, warnings))
 }
 

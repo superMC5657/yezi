@@ -130,6 +130,13 @@ impl Database {
             .map(Option::flatten)
     }
 
+    pub fn catalog_snapshot_is_trusted(&self, url: &str) -> Result<bool> {
+        self.record_exists(
+            "SELECT 1 FROM catalog_source_snapshots WHERE url = ?1 AND trusted = 1",
+            [url],
+        )
+    }
+
     pub fn save_catalog_snapshot_in_tx(
         &self,
         url: &str,

@@ -20,8 +20,10 @@
 
 2. **外部覆写与防呆兜底（fail-closed）**：
    - 先查可执行文件同目录，再查用户数据目录。每个目录优先读取 `yezi.toml`，仅在缺失时兼容 `config.toml`。启动时，默认用户数据目录若只有 `config.toml`，则原样重命名为 `yezi.toml`；若两者都缺失，则在该目录根部生成全注释的 `yezi.toml` 模板。安装目录中的文件只读。
-   - 未列在 `[compile_locks].locked` 中的段/字段允许由外部 `yezi.toml`（可执行文件同目录或用户数据目录）覆写；同时受 SQLite `user_settings` 管理的 5 项默认值（`strict_errors`、`detail_ttl_minutes`、`asset_max_mb`、`asset_max_files`、`catalog.default_source_url`）在用户已显式设置时仍以数据库优先。
-   - 所有外部覆写值在合并后均经 `sanitize_external_overrides` 校验：默认加速镜像与 `doforce_url` 仅接受合法 `https://` 域名（拒绝明文 HTTP、内嵌凭据与裸 IP）；各官网/投稿 URL 仅接受无空白 `https://`；仓库坐标须为 `owner/repo`；`logging` 配额须大于 0；`license_gate` 若出现开启但白名单无有效条目则安全回退编译期基线（外部文件不会触发启动 panic）。
+   - 设置页面可编辑的偏好只由 SQLite 管理，不写入项目基线或新建的覆写模板。两端设置中的下载镜像、附加清单分别对应 `active_mirror`、`catalog_source_urls`；`catalog.default_source_url` 单独控制主清单，显式留空即关闭（见 ADR-0009）。
+   - `runtime.strict_errors` 与 `cache` 下的 `detail_ttl_minutes`、`asset_max_mb`、`asset_max_files` 没有设置页编辑控件，保留 TOML 默认值；已有 SQLite 覆写仍然生效。
+   - 不重写已有用户文件；旧文件中的 `catalog.local_path` 按未知键忽略，不影响其余有效配置。离线种子只用随包清单，显式添加的本地源仍可正常同步。
+   - 外部可覆写字段按规则校验：`doforce_url` 仅接受合法 `https://` 域名（拒绝明文 HTTP、内嵌凭据与裸 IP）；各官网/投稿 URL 仅接受无空白 `https://`；仓库坐标须为 `owner/repo`；`logging` 配额须大于 0；`license_gate` 若出现开启但白名单无有效条目则安全回退编译期基线（外部文件不会触发启动 panic）。
 
 3. **独立接管项（不迁入 `config/yezi.toml`）**：
    - `tauri.conf.json` 中的 `plugins.updater`（由 Tauri 构建与签名流程接管）、第三方平台标准端点（`api.github.com`、`github.com`、`cdn.simpleicons.org`、`img.shields.io`）、内部算法超参及数据库内部缓存表上限。

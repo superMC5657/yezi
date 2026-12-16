@@ -15,7 +15,7 @@
 
 1. **开源清单仓库与离线种子兜底**：
    - 应用收录清单默认同步源指向独立生态清单仓库 `superMC5657/yezi-catalog`（由 `config/yezi.toml` 的 `[catalog].default_source_url` 声明，详见 ADR-0009）；
-   - 客户端打包内置 `assets/data/catalog.json` 作为**离线种子兜底**，`[catalog].local_path` 指定运行时优先读取的本地文件；
+   - 官方源启用且没有可用快照时，使用随包内置的 `assets/data/catalog.json` 作为**离线种子兜底**，不自动读取工作目录中的同名文件；如需使用本地清单，在设置页显式添加文件路径；
    - 客户端启动及设置页支持增量同步远程最新清单（通道直连、不经加速前缀，结合 ETag 条件校验实现零成本热更新）。
 
 2. **按需 API 动态拉取与 ETag 协商保鲜**：
