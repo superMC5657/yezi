@@ -207,17 +207,17 @@ pub(crate) fn import_user_data_inner(
     let (mut result, effects) = {
         let mut mirror = state.mirror.lock().map_err(|e| e.to_string())?;
         let db = state.db()?;
-        let (result, effects) = crate::userdata::import_backup_with_effects(
-            &db,
-            |id| state.catalog.is_cataloged(id),
-            json,
-        )?;
+        let (result, effects) =
+            crate::userdata::import_backup_with_effects(&db, &state.catalog, json)?;
         drop(db);
         if let Some(mirror_id) = effects.active_mirror.as_deref() {
             mirror.set_active_mirror(mirror_id);
         }
         (result, effects)
     };
+    if effects.catalog_changed {
+        state.events.emit(crate::events::CoreEvent::CatalogSynced);
+    }
     if apply_os_startup {
         if let Some(enabled) = effects.launch_on_startup {
             crate::services::settings::sync_launch_on_startup_for_channel(enabled, state.channel);

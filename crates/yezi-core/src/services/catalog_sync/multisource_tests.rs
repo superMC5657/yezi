@@ -1,0 +1,247 @@
+use super::*;
+use crate::config::CatalogConfig;
+use crate::services::settings::{catalog_extras, save_setting_inner, CATALOG_SOURCES};
+use crate::test_support::{serve, Reply};
+
+fn item(repo: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": format!("acme/{repo}"), "owner":"acme", "repo": repo, "name":name,
+        "icon":"","icon_bg":"","description":"app","category":"dev","category_name":"Dev",
+        "aliases":[],"default_version":"latest","license":"MIT","stars":1,"forks":0,
+        "is_verified":true,"platforms":["windows"],"identifiers":{"windows":["app.exe"]}
+    })
+}
+
+fn without_primary() -> CatalogConfig {
+    CatalogConfig {
+        default_source_url: String::new(),
+        ..Default::default()
+    }
+}
+
+fn restart(db: Database, config: &CatalogConfig) -> AppState {
+    let catalog = CatalogService::new_empty();
+    initialize_catalog(&catalog, &db, config).unwrap();
+    AppState::test_with(db, catalog)
+}
+
+fn write_extras(db: &Database, sources: &[&str]) {
+    db.set_setting(CATALOG_SOURCES, &serde_json::to_string(sources).unwrap())
+        .unwrap();
+}
+
+#[tokio::test]
+async fn disable_primary_and_remove_every_extra_is_an_empty_catalog_not_a_reset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("apps.db");
+    let enabled = crate::config::ProjectConfig::default().catalog;
+    let disabled = without_primary();
+    let old = restart(Database::open(&path).unwrap(), &enabled);
+    let old_id = old.catalog.get_catalog_items()[0].id.clone();
+    assert!(old.catalog.get_catalog_count() > 0);
+    let managed = serde_json::from_value(serde_json::json!({
+        "app_id":old_id, "app_name":"managed", "version":"v1", "installed_at":1,
+        "install_method":"portable", "install_path":"/app", "asset_name":"app.zip", "asset_sha256":""
+    })).unwrap();
+    let server =
+        serve(|_| Reply::ok(serde_json::json!([item("extra", "Custom")]).to_string())).await;
+    {
+        let db = old.db().unwrap();
+        db.add_favorite(&old_id, true).unwrap();
+        db.save_installed_app(&managed).unwrap();
+        write_extras(&db, &[&server.base]);
+    }
+    drop(old);
+    let state = restart(Database::open(&path).unwrap(), &disabled);
+    assert_eq!(state.catalog.get_catalog_count(), 0);
+    assert_eq!(
+        sync_with_config(&state, true, &disabled)
+            .await
+            .unwrap()
+            .count,
+        1
+    );
+    assert!(state.catalog.get_catalog_item(&old_id).is_none());
+    assert_eq!(server.hits(), 1);
+    write_extras(&state.db().unwrap(), &[]);
+    drop(state);
+    let state = restart(Database::open(&path).unwrap(), &disabled);
+    for force in [false, true] {
+        let result = sync_with_config(&state, force, &disabled).await.unwrap();
+        assert_eq!(
+            (result.count, result.failed_sources, result.updated),
+            (0, 0, false)
+        );
+    }
+    assert_eq!(server.hits(), 1);
+    let db = state.db().unwrap();
+    assert_eq!(db.get_favorites().unwrap(), [old_id.clone()]);
+    assert!(db.get_managed_record(&old_id).unwrap().is_some());
+    assert_eq!(db.count_catalog_apps().unwrap(), 0);
+    assert!(!db.get_favorite_entries().unwrap()[0].is_cataloged);
+    drop(db);
+    drop(state);
+    let state = restart(Database::open(&path).unwrap(), &enabled);
+    assert!(state.catalog.get_catalog_item(&old_id).is_some());
+    assert!(state.catalog.get_catalog_item("acme/extra").is_none());
+}
+
+#[tokio::test]
+async fn primary_and_extras_merge_in_order_with_source_specific_cache_and_failure_isolation() {
+    let primary = serve(|req| {
+        if req
+            .to_ascii_lowercase()
+            .contains("if-none-match: \"primary\"")
+        {
+            return Reply::status("304 Not Modified");
+        }
+        Reply::ok(serde_json::json!([item("same", "Primary")]).to_string())
+            .header("ETag", "\"primary\"")
+    })
+    .await;
+    let extra = serve(|req| {
+        if req.to_ascii_lowercase().contains("if-none-match: \"one\"") {
+            return Reply::status("304 Not Modified");
+        }
+        Reply::ok(serde_json::json!([item("same", "Extra"), item("one", "One")]).to_string())
+            .header("ETag", "\"one\"")
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("db");
+    let local = tmp.path().join("local.json");
+    let local_url = local.to_str().unwrap();
+    std::fs::write(
+        &local,
+        serde_json::json!([item("two", "Two"), item("one", "Shadow")]).to_string(),
+    )
+    .unwrap();
+    let config = CatalogConfig {
+        default_source_url: primary.base.clone(),
+        ..Default::default()
+    };
+    let db = Database::open(&db_path).unwrap();
+    write_extras(&db, &[&extra.base, local_url]);
+    let state = restart(db, &config);
+    let result = sync_with_config(&state, false, &config).await.unwrap();
+    assert_eq!(
+        (result.count, result.failed_sources, result.updated),
+        (3, 0, true)
+    );
+    assert_eq!(
+        state.catalog.get_catalog_item("acme/same").unwrap().name,
+        "Primary"
+    );
+    assert_eq!(
+        state.catalog.get_catalog_item("acme/one").unwrap().name,
+        "One"
+    );
+    assert!(
+        !state
+            .catalog
+            .get_catalog_item("acme/two")
+            .unwrap()
+            .is_verified
+    );
+    assert!(state.catalog.get_trusted_catalog_items().is_empty());
+    assert!(state.catalog.get_trusted_catalog_item("acme/one").is_none());
+    assert!(state
+        .catalog
+        .get_trusted_catalog_item("acme/same")
+        .is_none());
+    assert!(
+        !sync_with_config(&state, false, &config)
+            .await
+            .unwrap()
+            .updated
+    );
+    assert_eq!(primary.hits(), 1);
+    assert_eq!(extra.hits(), 1);
+    drop(state);
+
+    let state = restart(Database::open(&db_path).unwrap(), &config);
+    assert_eq!(state.catalog.get_catalog_count(), 3);
+    clear_catalog_sync_cycle(&state.db().unwrap()).unwrap();
+    std::fs::write(&local, "{invalid").unwrap();
+    let partial = sync_with_config(&state, false, &config).await.unwrap();
+    assert_eq!(
+        (partial.failed_sources, partial.updated, partial.count),
+        (1, false, 3)
+    );
+    assert_eq!(primary.hits(), 2);
+    assert_eq!(extra.hits(), 2);
+    assert!(primary.requests()[1]
+        .to_ascii_lowercase()
+        .contains("if-none-match: \"primary\""));
+    assert!(extra.requests()[1]
+        .to_ascii_lowercase()
+        .contains("if-none-match: \"one\""));
+    assert!(extra
+        .requests()
+        .iter()
+        .all(|req| !req.to_ascii_lowercase().contains("authorization:")));
+    assert!(state.catalog.get_catalog_item("acme/two").is_some());
+
+    std::fs::write(
+        &local,
+        serde_json::json!([item("three", "Three")]).to_string(),
+    )
+    .unwrap();
+    let retried = sync_with_config(&state, false, &config).await.unwrap();
+    assert_eq!(
+        (retried.failed_sources, retried.updated, retried.count),
+        (0, true, 3)
+    );
+    assert!(state.catalog.get_catalog_item("acme/two").is_none());
+    assert!(state.catalog.get_catalog_item("acme/three").is_some());
+    write_extras(&state.db().unwrap(), &[local_url]);
+    drop(state);
+    let state = restart(Database::open(&db_path).unwrap(), &without_primary());
+    assert_eq!(state.catalog.get_catalog_count(), 1);
+    assert!(state.catalog.get_catalog_item("acme/three").is_some());
+    std::fs::write(&local, "invalid").unwrap();
+    assert!(sync_with_config(&state, true, &without_primary())
+        .await
+        .is_err());
+    assert!(state.catalog.get_catalog_item("acme/three").is_some());
+}
+
+#[tokio::test]
+async fn removed_while_fetching_discards_late_results_even_after_readding() {
+    let state = std::sync::Arc::new(AppState::test_with(
+        Database::open_in_memory().unwrap(),
+        CatalogService::new_empty(),
+    ));
+    let changing = state.clone();
+    let server = serve(move |_| {
+        let extras = catalog_extras(&changing.db().unwrap()).unwrap();
+        save_setting_inner(&changing, CATALOG_SOURCES, "[]").unwrap();
+        save_setting_inner(
+            &changing,
+            CATALOG_SOURCES,
+            &serde_json::to_string(&extras).unwrap(),
+        )
+        .unwrap();
+        Reply::ok(serde_json::json!([item("stale", "Late")]).to_string())
+    })
+    .await;
+    write_extras(&state.db().unwrap(), &[&server.base]);
+    let error = sync_with_config(&state, true, &without_primary())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("已更改"));
+    assert_eq!(server.hits(), 1);
+    assert!(state.catalog.get_catalog_item("acme/stale").is_none());
+}
+
+#[tokio::test]
+async fn unsolicited_304_is_not_success_without_a_snapshot() {
+    let server = serve(|_| Reply::status("304 Not Modified")).await;
+    let db = Database::open_in_memory().unwrap();
+    write_extras(&db, &[&server.base]);
+    let state = restart(db, &without_primary());
+    assert!(sync_with_config(&state, false, &without_primary())
+        .await
+        .is_err());
+    assert_eq!(state.catalog.get_catalog_count(), 0);
+}

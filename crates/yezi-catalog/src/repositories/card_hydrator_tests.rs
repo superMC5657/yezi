@@ -659,7 +659,7 @@ mod backfill_tests {
         .unwrap();
 
         let catalog = crate::github::CatalogService::new_empty();
-        catalog.sync_from_db(&db);
+        catalog.sync_from_db(&db).unwrap();
 
         let item1 = catalog.get_catalog_item("acme/with-icon").unwrap();
         assert_eq!(item1.stars, 999);

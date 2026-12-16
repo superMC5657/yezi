@@ -1,11 +1,17 @@
+use crate::db::Database;
+use crate::github::{
+    catalog_service::{is_default_catalog_source, prepare_manifest, CatalogSnapshot},
+    CatalogService,
+};
 use crate::models::SyncCatalogResult;
 use crate::AppState;
+use futures_util::StreamExt;
 
 /// 每日自动同步边界小时（UTC）：06:00 UTC（北京时间 14:00），错开上游每日构建窗口。
 pub const CATALOG_SYNC_RESET_UTC_HOUR: u8 = 6;
 /// 设置项键：最近一次成功核验/同步远端收录清单的同步日标识（`YYYY-MM-DD`，按北京时间 14:00 / 06:00 UTC 切日）。
 pub const SETTING_CATALOG_LAST_SYNCED_DAY: &str = "catalog_last_synced_day";
-/// 设置项键：最近一次成功核验/同步的清单源 URL（切换源后立即允许新源首次同步）。
+/// 设置项键：最近一次全部成功同步的清单源有序指纹（切换源后立即允许新源首次同步）。
 pub const SETTING_CATALOG_LAST_SYNCED_URL: &str = "catalog_last_synced_url";
 
 fn utc_now() -> time::OffsetDateTime {
@@ -70,9 +76,13 @@ fn should_skip_daily_auto_sync(
     )
 }
 
-fn record_catalog_sync_cycle(db: &crate::db::Database, url: &str, cycle_day: &str) {
-    let _ = db.set_setting(SETTING_CATALOG_LAST_SYNCED_DAY, cycle_day);
-    let _ = db.set_setting(SETTING_CATALOG_LAST_SYNCED_URL, url.trim());
+fn record_catalog_sync_cycle(
+    db: &Database,
+    fingerprint: &str,
+    cycle_day: &str,
+) -> rusqlite::Result<()> {
+    db.set_setting(SETTING_CATALOG_LAST_SYNCED_DAY, cycle_day)?;
+    db.set_setting(SETTING_CATALOG_LAST_SYNCED_URL, fingerprint)
 }
 
 /// 收录清单同步：`force=true` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
@@ -87,58 +97,95 @@ pub fn consume_startup_catalog_synced(state: &AppState) -> bool {
         .swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
-/// 清单同步内部执行体（供设置页手动同步与 `CoreRuntime` 启动静默同步共用，同走 `state.sync_lock` 串行保护）。
+/// 初次装载、修改来源及网络同步都经过同一套投影，不从已合并的目录推断来源。
+const CATALOG_REVISION: &str = "catalog_sources_revision";
+
+fn primary_source(config: &crate::config::CatalogConfig) -> Option<String> {
+    let value = config.default_source_url.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match super::settings::normalized_catalog_source_url(value) {
+        Ok(url) => Some(url),
+        Err(_) => {
+            log::warn!("Invalid [catalog].default_source_url; primary catalog ignored");
+            None
+        }
+    }
+}
+
+pub(crate) fn initialize_catalog(
+    catalog: &CatalogService,
+    db: &Database,
+    config: &crate::config::CatalogConfig,
+) -> crate::AppResult<()> {
+    super::settings::migrate_catalog_sources(db)?;
+    let primary = primary_source(config);
+    let extras = super::settings::catalog_extras(db)?;
+    let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
+    let projection = db.with_immediate_transaction(|| {
+        if db.get_setting(SETTING_CATALOG_LAST_SYNCED_URL)?.as_deref() != Some(fingerprint.as_str())
+        {
+            clear_catalog_sync_cycle(db)?;
+        }
+        catalog.reconcile_sources(db, primary.as_deref(), &extras, &[])?;
+        catalog.read_projection(db)
+    })?;
+    catalog.publish_projection(projection);
+    Ok(())
+}
+
+/// 保存/导入在调用者的事务中立即撤回旧源。递增版本号也能识别同步期间的 A → B → A。
+pub(crate) fn reconcile_saved_sources(
+    catalog: &CatalogService,
+    db: &Database,
+    extras: &[String],
+) -> rusqlite::Result<()> {
+    let primary = primary_source(&crate::config::get_project_config().catalog);
+    let revision = source_revision(db)?.wrapping_add(1);
+    db.set_setting(CATALOG_REVISION, &revision.to_string())?;
+    clear_catalog_sync_cycle(db)?;
+    catalog.reconcile_sources(db, primary.as_deref(), extras, &[])?;
+    Ok(())
+}
+
+fn source_revision(db: &Database) -> rusqlite::Result<u64> {
+    Ok(db
+        .get_setting(CATALOG_REVISION)?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0))
+}
+
+fn clear_catalog_sync_cycle(db: &Database) -> rusqlite::Result<()> {
+    db.remove_setting(SETTING_CATALOG_LAST_SYNCED_DAY)?;
+    db.remove_setting(SETTING_CATALOG_LAST_SYNCED_URL)
+}
+
+fn sources_fingerprint(primary: Option<&str>, extras: &[String]) -> crate::AppResult<String> {
+    Ok(crate::sha256_digest_hex(&serde_json::to_vec(&(
+        primary, extras,
+    ))?))
+}
+
 pub(crate) async fn run_sync_catalog(
     state: &AppState,
     is_force: bool,
 ) -> crate::AppResult<SyncCatalogResult> {
-    // 串行化清单同步：避免启动静默同步与设置页手动同步并发交叉写库或乱序覆盖 ETag。
-    let _sync_guard = state.sync_lock.lock().await;
-    let start = std::time::Instant::now();
-    let cycle_day = catalog_sync_cycle_day(utc_now());
-    let (url, cached_etag, skip_daily) = {
-        let db = state.db()?;
-        let url = db
-            .get_setting("catalog_source_url")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                crate::config::get_project_config()
-                    .catalog
-                    .default_source_url
-                    .clone()
-            });
-        let skip = !is_force && should_skip_daily_auto_sync(&db, &url, &cycle_day);
-        let etag = if is_force || skip {
-            None
-        } else {
-            db.get_etag(&url).ok().flatten()
-        };
-        (url, etag, skip)
-    };
+    sync_with_config(
+        state,
+        is_force,
+        &crate::config::get_project_config().catalog,
+    )
+    .await
+}
 
-    let is_default_src = crate::github::catalog_service::is_default_catalog_source(&url);
-    let source_kind = if is_default_src { "default" } else { "custom" };
-
-    if skip_daily {
-        let count = state.catalog.get_catalog_count();
-        let mut ev = crate::z_log::WideEvent::new("catalog", "sync skipped").with_started(start);
-        ev.field("source", source_kind)
-            .field("updated", false)
-            .field("count", count)
-            .field("reason", "daily_cooldown")
-            .dev_url("url", &url);
-        ev.info();
-        return Ok(SyncCatalogResult {
-            updated: false,
-            count,
-            message: format!("收录清单今日已同步，共 {} 个应用", count),
-        });
-    }
-
-    // 官方默认源首跳失败时的镜像回退前缀：用户自定义镜像优先，否则公共 gh-proxy。
-    let mirror_prefix = is_default_src.then(|| {
+async fn fetch_source(
+    state: &AppState,
+    url: String,
+    etag: Option<String>,
+) -> Result<Option<CatalogSnapshot>, String> {
+    let trusted = is_default_catalog_source(&url);
+    let mirror_prefix = trusted.then(|| {
         state
             .mirror
             .lock()
@@ -146,153 +193,139 @@ pub(crate) async fn run_sync_catalog(
             .and_then(|m| m.active_mirror_prefix())
             .unwrap_or_else(|| crate::mirror::DEFAULT_GH_PROXY.to_string())
     });
-    let res = state
+    let fetched = state
         .catalog
-        .fetch_remote_catalog_with_fallback(&url, cached_etag.as_deref(), mirror_prefix.as_deref())
-        .await;
-
-    let (new_items, new_etag, via) = match res {
-        Ok(f) => (f.items, f.etag, f.via),
-        Err(err) => {
-            let (strict_errors, catalog_has_rows) = state
-                .db()
-                .map(|db| {
-                    (
-                        db.is_strict_errors(),
-                        db.count_catalog_apps().map(|c| c > 0).unwrap_or(false),
-                    )
-                })
-                .unwrap_or_else(|_| (crate::config::is_strict_errors(), false));
-            if !should_use_local_fallback(strict_errors, catalog_has_rows) {
-                let mut ev =
-                    crate::z_log::WideEvent::new("catalog", "sync failed").with_started(start);
-                ev.field("source", source_kind)
-                    .field("strict", strict_errors)
-                    .field("reason", crate::log_support::short_reason(&err))
-                    .dev("force", is_force)
-                    .dev("has_rows", catalog_has_rows)
-                    .dev_url("url", &url);
-                ev.error();
-                return Err(err.into());
-            }
-            let mut local_fallback = None;
-            let cfg = crate::config::get_project_config();
-            if let Some(resolved_path) = cfg.catalog.resolve_local_path() {
-                let path_str = resolved_path.to_string_lossy().to_string();
-                if let Ok((Some(items), _)) =
-                    state.catalog.fetch_remote_catalog(&path_str, None).await
-                {
-                    local_fallback = Some((items, path_str));
-                }
-            }
-
-            if let Some((items, candidate)) = local_fallback {
-                let count = items.len();
-                let graduated = apply_manifest_to_db(state, &items, None)?;
-                let mut ev =
-                    crate::z_log::WideEvent::new("catalog", "sync fallback").with_started(start);
-                ev.field("source", "local")
-                    .field("count", count)
-                    .field("reason", crate::log_support::short_reason(&err))
-                    .dev("graduated", graduated.len())
-                    .dev("local_file", crate::log_support::file_base(&candidate))
-                    .dev_url("url", &url);
-                ev.warn();
-                return Ok(SyncCatalogResult {
-                    updated: true,
-                    count,
-                    message: with_graduation_hint(
-                        &format!(
-                            "远程源未就绪，已自动从本地 {} 载入 {} 款应用（本地开发模式）",
-                            candidate, count
-                        ),
-                        &graduated,
-                    ),
-                });
-            } else {
-                let mut ev =
-                    crate::z_log::WideEvent::new("catalog", "sync failed").with_started(start);
-                ev.field("source", source_kind)
-                    .field("reason", crate::log_support::short_reason(&err))
-                    .dev("force", is_force)
-                    .dev_url("url", &url);
-                ev.error();
-                return Err(err.into());
-            }
+        .fetch_remote_catalog_with_fallback(&url, etag.as_deref(), mirror_prefix.as_deref())
+        .await?;
+    match fetched.items {
+        Some(mut items) => {
+            prepare_manifest(&mut items, trusted)?;
+            Ok(Some(CatalogSnapshot {
+                url,
+                items,
+                etag: fetched.etag,
+            }))
         }
-    };
-
-    if let Some(items) = new_items {
-        let count = items.len();
-        let sync_ts = crate::now_secs();
-        let etag_entry = new_etag.as_deref().map(|et| (url.as_str(), et, sync_ts));
-        // ETag 与目录写入同一事务提交：只有 catalog_apps 成功落库后才保存新 ETag 并刷新内存索引。
-        let graduated = apply_manifest_to_db(state, &items, etag_entry)?;
-        if let Ok(db) = state.db() {
-            record_catalog_sync_cycle(&db, &url, &cycle_day);
-        }
-        let mut ev = crate::z_log::WideEvent::new("catalog", "sync ok").with_started(start);
-        ev.field("source", source_kind)
-            .field("via", via)
-            .field("updated", true)
-            .field("count", count)
-            .dev("force", is_force)
-            .dev("graduated", graduated.len())
-            .dev_url("url", &url);
-        if is_default_src {
-            ev.info();
-        } else {
-            ev.warn();
-        }
-        Ok(SyncCatalogResult {
-            updated: true,
-            count,
-            message: with_graduation_hint(
-                &format!("成功同步收录清单，当前共 {} 个精选应用", count),
-                &graduated,
-            ),
-        })
-    } else {
-        if let Ok(db) = state.db() {
-            record_catalog_sync_cycle(&db, &url, &cycle_day);
-        }
-        let count = state.catalog.get_catalog_count();
-        let mut ev = crate::z_log::WideEvent::new("catalog", "sync unchanged").with_started(start);
-        ev.field("source", source_kind)
-            .field("updated", false)
-            .field("count", count)
-            .field("via", via)
-            .dev("status", 304)
-            .dev_url("url", &url);
-        if is_default_src {
-            ev.info();
-        } else {
-            ev.warn();
-        }
-        Ok(SyncCatalogResult {
-            updated: false,
-            count,
-            message: format!("收录清单已是最新，共 {} 个应用", count),
-        })
+        None if etag.is_some() => Ok(None),
+        None => Err("收录清单无有效缓存却返回未修改".into()),
     }
 }
 
-/// 远端失败是否允许本地种子降级：严格模式或数据库已有目录行时禁止用静态种子覆盖。
-pub(crate) fn should_use_local_fallback(strict_errors: bool, catalog_has_rows: bool) -> bool {
-    !strict_errors && !catalog_has_rows
+async fn sync_with_config(
+    state: &AppState,
+    force: bool,
+    config: &crate::config::CatalogConfig,
+) -> crate::AppResult<SyncCatalogResult> {
+    let _sync_guard = state.sync_lock.lock().await;
+    let start = std::time::Instant::now();
+    let cycle_day = catalog_sync_cycle_day(utc_now());
+    let primary = primary_source(config);
+    let (extras, fingerprint, revision, requests) = {
+        let db = state.db()?;
+        let extras = super::settings::catalog_extras(&db)?;
+        let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
+        let empty = primary.is_none() && extras.is_empty();
+        if empty || (!force && should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day)) {
+            let count = state.catalog.get_catalog_count();
+            return Ok(SyncCatalogResult {
+                updated: false,
+                count,
+                failed_sources: 0,
+                graduated: vec![],
+                message: if empty {
+                    "未启用收录清单".to_string()
+                } else {
+                    format!("收录清单今日已同步，共 {count} 个应用")
+                },
+            });
+        }
+        let mut requests = Vec::new();
+        for url in primary.iter().chain(&extras) {
+            let etag = if force {
+                None
+            } else {
+                state.catalog.cached_manifest_etag(&db, url)?
+            };
+            requests.push((url.clone(), etag));
+        }
+        (extras, fingerprint, source_revision(&db)?, requests)
+    };
+
+    // 限制并发；按设置顺序收集，网络先后不会改变同 ID 的优先级。错误不含用户地址。
+    let total = requests.len();
+    let mut pending = futures_util::stream::iter(requests)
+        .map(|(url, etag)| fetch_source(state, url, etag))
+        .buffered(3);
+    let mut updates = Vec::new();
+    let mut failed_sources = 0;
+    while let Some(result) = pending.next().await {
+        match result {
+            Ok(Some(snapshot)) => updates.push(snapshot),
+            Ok(None) => {}
+            Err(_) => failed_sources += 1,
+        }
+    }
+
+    let db = state.db()?;
+    if source_revision(&db)? != revision {
+        return Err("收录清单设置已更改，已丢弃旧同步结果".into());
+    }
+    let mut ev = crate::z_log::WideEvent::new("catalog", "sync").with_started(start);
+    ev.field("sources", total)
+        .field("failed", failed_sources)
+        .dev("force", force);
+    let retry_seed = failed_sources == total
+        && primary.as_deref().is_some_and(is_default_catalog_source)
+        && should_use_local_fallback(db.is_strict_errors(), db.count_catalog_apps()? > 0);
+    let updated = !updates.is_empty() || retry_seed;
+    let (graduated, projection) = db.with_immediate_transaction(|| {
+        let graduated = if updated {
+            state
+                .catalog
+                .reconcile_sources(&db, primary.as_deref(), &extras, &updates)?
+        } else {
+            Vec::new()
+        };
+        if failed_sources == 0 {
+            record_catalog_sync_cycle(&db, &fingerprint, &cycle_day)?;
+        } else {
+            clear_catalog_sync_cycle(&db)?;
+        }
+        let projection = updated
+            .then(|| state.catalog.read_projection(&db))
+            .transpose()?;
+        Ok((graduated, projection))
+    })?;
+    if let Some(projection) = projection {
+        state.catalog.publish_projection(projection);
+    }
+    let count = state.catalog.get_catalog_count();
+    ev.field("updated", updated)
+        .field("count", count)
+        .dev("graduated", graduated.len());
+    if failed_sources == total && !(retry_seed && count > 0) {
+        ev.error();
+        return Err(format!("全部 {total} 份收录清单同步失败，请检查地址或网络后重试").into());
+    }
+    let message = if failed_sources > 0 {
+        ev.warn();
+        format!("{failed_sources} 份收录清单同步失败，保留可用缓存，当前共 {count} 个应用")
+    } else {
+        ev.info();
+        format!("收录清单已是最新，共 {count} 个应用")
+    };
+    Ok(SyncCatalogResult {
+        updated,
+        count,
+        failed_sources,
+        message: with_graduation_hint(&message, &graduated),
+        graduated,
+    })
 }
 
-/// 同事务落库清单与可选 ETag，并刷新内存目录索引。
-fn apply_manifest_to_db(
-    state: &AppState,
-    items: &[crate::github::models::CatalogItem],
-    etag_entry: Option<(&str, &str, i64)>,
-) -> Result<Vec<String>, String> {
-    let db = state.db()?;
-    state
-        .catalog
-        .apply_remote_manifest(&db, items, etag_entry)
-        .map_err(|e| format!("保存收录清单到数据库失败: {}", e))
+/// 严格模式或已有目录行禁止因网络失败改用本地种子。
+pub(crate) fn should_use_local_fallback(strict_errors: bool, catalog_has_rows: bool) -> bool {
+    !strict_errors && !catalog_has_rows
 }
 
 /// 转正提示拼接到同步消息尾部（无转正原样返回）。
@@ -411,7 +444,7 @@ mod tests {
         assert!(!super::should_skip_daily_auto_sync(&db, url, "2026-11-12"));
 
         // 即便记录了本周期日，若 catalog_apps 异常为空仍应放行同步兜底
-        super::record_catalog_sync_cycle(&db, url, "2026-11-12");
+        super::record_catalog_sync_cycle(&db, url, "2026-11-12").unwrap();
         assert!(!super::should_skip_daily_auto_sync(&db, url, "2026-11-12"));
 
         // 有目录数据时，同周期日跳过，进入下一周期或切源均放行
@@ -460,3 +493,6 @@ mod tests {
         assert!(!flag.swap(false, std::sync::atomic::Ordering::AcqRel));
     }
 }
+
+#[cfg(test)]
+mod multisource_tests;

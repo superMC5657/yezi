@@ -275,7 +275,7 @@ mod tests {
 
         // 4. 详情页载入投影：读取 app_details 并叠加 catalog_apps 精校元数据
         let svc = CatalogService::new_empty();
-        svc.sync_from_db(&db);
+        svc.sync_from_db(&db).unwrap();
         let projected = DetailRepository::project_detail(&db, &svc, "o/r", Some(3600), false)
             .expect("should project detail from app_details + catalog_apps");
         assert_eq!(projected.core.name, "Curated Name");
@@ -358,7 +358,7 @@ mod tests {
             .unwrap();
 
         let svc = CatalogService::new_empty();
-        svc.sync_from_db(&db);
+        svc.sync_from_db(&db).unwrap();
         let projected =
             DetailRepository::project_detail(&db, &svc, "p0deje/maccy", Some(3600), false)
                 .expect("should project cached detail");

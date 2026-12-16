@@ -108,8 +108,8 @@ fn test_is_default_catalog_source() {
         .default_source_url
         .clone();
     assert!(!default_url.trim().is_empty());
-    assert!(is_default_catalog_source(""));
-    assert!(is_default_catalog_source("   "));
+    assert!(!is_default_catalog_source(""));
+    assert!(!is_default_catalog_source("   "));
     assert!(is_default_catalog_source(&default_url));
     assert!(!is_default_catalog_source(
         "https://evil.example.com/catalog.json"

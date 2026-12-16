@@ -390,3 +390,296 @@ fn racing_creators_only_persist_the_winner() {
         .unwrap();
     assert_eq!(&saved.item.name, winners[0]);
 }
+
+const A: &str = "https://a.example/catalog.json";
+const B: &str = "https://b.example/catalog.json";
+
+fn snapshot(url: &str, tag: &str, ids: &[&str]) -> CatalogSnapshot {
+    CatalogSnapshot {
+        url: url.into(),
+        etag: Some(tag.into()),
+        items: ids
+            .iter()
+            .map(|id| {
+                let mut row = item(id);
+                row.name = tag.into();
+                row
+            })
+            .collect(),
+    }
+}
+
+fn reconcile(
+    svc: &CatalogService,
+    db: &Database,
+    official: Option<&str>,
+    extras: &[&str],
+    updates: &[CatalogSnapshot],
+) -> Vec<String> {
+    let extras: Vec<_> = extras.iter().map(|url| url.to_string()).collect();
+    let (graduated, projection) = db
+        .with_immediate_transaction(|| {
+            let ids = svc.reconcile_sources(db, official, &extras, updates)?;
+            Ok((ids, svc.read_projection(db)?))
+        })
+        .unwrap();
+    svc.publish_projection(projection);
+    graduated
+}
+
+#[test]
+fn ordered_snapshots_survive_restart_and_reveal_shadowed_rows_without_refetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sources.db");
+    let db = Database::open(&path).unwrap();
+    let official = sources::official_url();
+    let svc = CatalogService::new_empty();
+    db.add_favorite("o/b", false).unwrap();
+    db.watch_app("o/b", false).unwrap();
+    seed_repo_card(&db, "o/b");
+    let mut a = snapshot(A, "a", &["O/Shared", "o/x", "o/X", "o/a"]);
+    a.items[2].name = "duplicate".into();
+    reconcile(
+        &svc,
+        &db,
+        Some(official),
+        &[A, B],
+        &[
+            snapshot(B, "b", &["o/shared", "o/x", "o/b"]),
+            a,
+            snapshot(official, "official", &["o/shared"]),
+        ],
+    );
+    assert_eq!(svc.get_catalog_count(), 4);
+    assert_eq!(svc.get_trusted_catalog_items().len(), 1);
+    assert_eq!(
+        svc.get_trusted_catalog_item("o/shared").unwrap().name,
+        "official"
+    );
+    assert_eq!(svc.get_catalog_item("o/x").unwrap().name, "a");
+    assert!(fav_flag(&db, "o/b"));
+    assert!(db.get_watched_apps().unwrap()[0].is_cataloged);
+    assert!(!has_repo_card(&db, "o/b"));
+    db.exec_write(
+        "UPDATE catalog_apps SET stars=444, detail_synced_at=123 WHERE id='o/b'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let db = Database::open(path).unwrap();
+    let svc = CatalogService::new_empty();
+    reconcile(&svc, &db, Some(official), &[A, B], &[]);
+    assert_eq!(svc.get_catalog_item("o/b").unwrap().stars, 444);
+    reconcile(&svc, &db, None, &[B, A], &[]);
+    assert_eq!(svc.get_catalog_item("o/shared").unwrap().name, "b");
+    assert_eq!(svc.get_catalog_item("o/x").unwrap().name, "b");
+    assert!(svc.get_trusted_catalog_items().is_empty());
+    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+    let mut replacement = snapshot(A, "a2", &["o/z"]);
+    replacement.etag = None;
+    reconcile(&svc, &db, None, &[A, B], &[replacement]);
+    assert_eq!(svc.cached_manifest_etag(&db, A).unwrap(), None);
+    assert_eq!(
+        svc.cached_manifest_etag(&db, B).unwrap().as_deref(),
+        Some("b")
+    );
+    assert_eq!(svc.get_catalog_item("o/b").unwrap().stars, 444);
+    assert!(svc.get_catalog_item("o/a").is_none());
+    assert_eq!(svc.get_catalog_item("o/z").unwrap().name, "a2");
+    reconcile(&svc, &db, None, &[A], &[]);
+    assert!(svc.get_catalog_item("o/b").is_none());
+    assert!(!fav_flag(&db, "o/b"));
+    assert!(!db.get_watched_apps().unwrap()[0].is_cataloged);
+    assert!(db.catalog_snapshot(B).unwrap().is_none());
+    reconcile(&svc, &db, None, &[A], &[snapshot(A, "empty", &[])]);
+    assert_eq!(svc.get_catalog_count(), 0);
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("empty")
+    );
+    reconcile(&svc, &db, None, &[], &[]);
+    assert_eq!(db.count_catalog_apps().unwrap(), 0);
+    assert!(db.catalog_snapshot_urls().unwrap().is_empty());
+}
+
+#[test]
+fn untrusted_source_never_retires_or_shadows_local_library_or_supplies_scanner_metadata() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let mut local = item("o/local");
+    local.name = "mine".into();
+    svc.save_custom_draft(&db, local).unwrap();
+    svc.collect_local_app(&db, "o/local").unwrap();
+    svc.save_custom_draft(&db, item("o/draft")).unwrap();
+    let mut extra = snapshot(A, "extra", &["o/local", "o/draft", "o/tool"]);
+    let tool = &mut extra.items[2];
+    tool.identifiers
+        .insert("windows".into(), vec!["bad.exe".into()]);
+    tool.install_dirs.push("bad".into());
+    tool.search_subdirs.push("bad".into());
+    tool.publishers.push("bad".into());
+    tool.icon = "file:///tmp/bad".into();
+    tool.icon_bg = "url(https://example.com/bad)".into();
+    tool.homepage = Some("https://user:pw@example.com/".into());
+    // 覆写 [catalog].default_source_url 也不能获取官方权限。
+    assert!(reconcile(&svc, &db, Some(A), &[], &[extra]).is_empty());
+    assert!(!db.get_custom_app("o/local").unwrap().unwrap().archived);
+    assert!(!db.get_custom_app("o/draft").unwrap().unwrap().archived);
+    assert_eq!(svc.get_catalog_item("o/local").unwrap().name, "mine");
+    assert_eq!(
+        svc.get_trusted_catalog_item("o/local").unwrap().name,
+        "mine"
+    );
+    assert!(db.get_catalog_app("o/local").unwrap().is_none());
+    assert!(svc.get_trusted_catalog_item("o/tool").is_none());
+    let tool = svc.get_catalog_item("o/tool").unwrap();
+    assert!(!tool.is_verified);
+    assert!(
+        tool.identifiers.is_empty()
+            && tool.install_dirs.is_empty()
+            && tool.search_subdirs.is_empty()
+            && tool.publishers.is_empty()
+    );
+    assert!(tool.icon.is_empty() && tool.icon_bg.is_empty() && tool.homepage.is_none());
+    assert!(!db.catalog_snapshot(A).unwrap().unwrap().items[2].is_verified);
+    svc.revert_collected_to_draft(&db, "o/local").unwrap();
+    assert_eq!(svc.get_catalog_item("o/local").unwrap().name, "extra");
+    assert!(svc.get_trusted_catalog_item("o/local").is_none());
+    svc.collect_local_app(&db, "o/local").unwrap();
+    assert_eq!(svc.get_catalog_item("o/local").unwrap().name, "mine");
+    let official = sources::official_url();
+    let ids = reconcile(
+        &svc,
+        &db,
+        Some(official),
+        &[A],
+        &[snapshot(official, "official", &["o/draft"])],
+    );
+    assert_eq!(ids, ["o/draft"]);
+    assert!(db.get_custom_app("o/draft").unwrap().unwrap().archived);
+    assert_eq!(
+        svc.get_trusted_catalog_item("o/draft").unwrap().name,
+        "official"
+    );
+    reconcile(&svc, &db, None, &[], &[]);
+    assert_eq!(svc.get_catalog_items().len(), 1);
+    assert_eq!(svc.get_catalog_item("o/local").unwrap().name, "mine");
+}
+
+#[test]
+fn invalid_update_or_late_failure_rolls_back_sources_flags_and_graduation() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let official = sources::official_url();
+    svc.save_custom_draft(&db, item("o/draft")).unwrap();
+    db.add_favorite("o/old", false).unwrap();
+    reconcile(
+        &svc,
+        &db,
+        Some(official),
+        &[A],
+        &[
+            snapshot(official, "v1", &["o/old"]),
+            snapshot(A, "a1", &["o/a"]),
+        ],
+    );
+    assert!(svc.reconcile_sources(&db, None, &[], &[]).is_err());
+    let attempt = |second: CatalogSnapshot| {
+        db.with_immediate_transaction(|| {
+            svc.reconcile_sources(
+                &db,
+                Some(official),
+                &[B.into()],
+                &[snapshot(official, "v2", &["o/draft"]), second],
+            )
+        })
+    };
+    let mut forged = snapshot(B, "b", &["o/b"]);
+    forged.items[0].owner = "other".into();
+    assert!(attempt(forged).is_err());
+    seed_repo_card(&db, "o/b");
+    db.exec_write("CREATE TRIGGER reject_purge BEFORE DELETE ON repo_card_cache BEGIN SELECT RAISE(ABORT, 'blocked'); END", []).unwrap();
+    assert!(attempt(snapshot(B, "b", &["o/b"])).is_err());
+    assert_eq!(
+        svc.cached_manifest_etag(&db, official).unwrap().as_deref(),
+        Some("v1")
+    );
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("a1")
+    );
+    assert!(db.catalog_snapshot(B).unwrap().is_none());
+    assert!(!db.get_custom_app("o/draft").unwrap().unwrap().archived);
+    assert!(fav_flag(&db, "o/old"));
+    assert!(svc.is_cataloged("o/old"));
+    assert!(db.get_catalog_app("o/old").unwrap().is_some());
+}
+
+#[test]
+fn only_valid_source_snapshots_enable_conditional_fetch_or_official_seed() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let official = sources::official_url();
+    db.seed_catalog_apps_if_empty(&[item("o/legacy")]).unwrap();
+    db.save_etag(official, "unrelated", "[]", 123).unwrap();
+    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+    reconcile(&svc, &db, Some(official), &[], &[]);
+    assert!(!svc.is_cataloged("o/legacy"));
+    assert!(svc.get_catalog_count() > 0);
+    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+    reconcile(&svc, &db, None, &[A], &[snapshot(A, "a", &["o/a"])]);
+    assert_eq!(svc.get_catalog_count(), 1);
+    db.exec_write("UPDATE catalog_source_snapshots SET items_json = '{'", [])
+        .unwrap();
+    assert_eq!(svc.cached_manifest_etag(&db, A).unwrap(), None);
+    reconcile(&svc, &db, None, &[A], &[]);
+    assert_eq!(svc.get_catalog_count(), 0);
+    assert!(db.catalog_snapshot_urls().unwrap().is_empty());
+}
+
+#[test]
+fn extra_manifest_rejects_invalid_coordinates_and_non_osi_licenses_as_a_unit() {
+    for invalid in ["a/.", "../r", "a/..", "./r", "o/r%2Fextra"] {
+        assert!(prepare_manifest(&mut [item(invalid)], false).is_err());
+    }
+    let mut ambiguous = item("o/name.git");
+    ambiguous.id = "o/name.git.git".into();
+    assert!(prepare_manifest(&mut [ambiguous], false).is_err());
+    for license in ["NOASSERTION", "proprietary", "", "UNKNOWN"] {
+        let mut bad = item("o/bad");
+        bad.license = license.into();
+        assert!(prepare_manifest(&mut [item("o/good"), bad], false).is_err());
+    }
+    let mut good = item("o/good");
+    good.license = " apache_2.0 ".into();
+    good.id = "gh:O/Good".into();
+    good.icon = "https://raw.githubusercontent.com/o/good/HEAD/icon.png".into();
+    prepare_manifest(std::slice::from_mut(&mut good), false).unwrap();
+    assert_eq!(good.id, "o/good");
+    assert!(!good.icon.is_empty());
+}
+
+#[test]
+fn projection_read_failure_rolls_back_new_snapshot_without_publishing() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    reconcile(&svc, &db, None, &[A], &[snapshot(A, "v1", &["o/old"])]);
+    db.upsert_custom_app_payload(&item("o/broken")).unwrap();
+    db.mark_custom_app_collected("o/broken").unwrap();
+    db.exec_write("UPDATE custom_apps SET payload_json = '{'", [])
+        .unwrap();
+    let result = db.with_immediate_transaction(|| {
+        svc.reconcile_sources(&db, None, &[A.into()], &[snapshot(A, "v2", &["o/new"])])?;
+        assert!(svc.is_cataloged("o/old"));
+        svc.read_projection(&db)
+    });
+    assert!(result.is_err());
+    assert!(svc.is_cataloged("o/old"));
+    assert!(!svc.is_cataloged("o/new"));
+    assert!(db.get_catalog_app("o/old").unwrap().is_some());
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("v1")
+    );
+}

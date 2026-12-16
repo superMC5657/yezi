@@ -89,6 +89,8 @@ pub enum BootstrapError {
     DatabaseOpen { path: PathBuf, reason: String },
     #[error("failed to open fallback in-memory database: {0}")]
     InMemoryDatabase(String),
+    #[error("failed to initialize catalogs: {0}")]
+    Catalog(#[from] crate::AppError),
 }
 
 pub(crate) fn resolve_app_data_dir_with_env(
@@ -293,10 +295,13 @@ impl CoreRuntime {
         let saved_token = crate::oauth::resolve_github_token(&db, &Mutex::new(None));
         let saved_mirror = saved_download_mirror(&db, crate::config::legacy_mirror_for_migration);
 
-        // 空库播种 catalog.json、装载远端精选与本地库 overlay、校准收录标记（零网络）；
-        // 此后目录权威归 SQLite catalog_apps 维护。
+        // 启动先按生效来源校准快照和本地收录，再向界面交付首帧（零网络）。
         let catalog = CatalogService::new_empty();
-        catalog.initialize_from_db(&db);
+        crate::services::catalog_sync::initialize_catalog(
+            &catalog,
+            &db,
+            &crate::config::get_project_config().catalog,
+        )?;
         let mut mirror = MirrorManager::new();
         if let Some(ref m_id) = saved_mirror {
             mirror.apply_initial_mirror(m_id);

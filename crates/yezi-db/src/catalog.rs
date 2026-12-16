@@ -1,8 +1,8 @@
-//! `catalog_apps` 持久化 DAO：远端精选目录主表。
+//! 收录清单按 URL 持久化快照，`catalog_apps` 保存当前各源去重后的远端目录。
 
 use super::{clean, now_secs, Database};
-use rusqlite::{params, Result};
-use std::collections::HashMap;
+use rusqlite::{params, OptionalExtension, Result};
+use std::collections::{HashMap, HashSet};
 use yezi_model::catalog_models::CatalogItem;
 use yezi_model::models::AppDetail;
 
@@ -66,8 +66,103 @@ const SELECT_CATALOG_COLS: &str =
     is_verified, homepage, platforms_json, identifiers_json, install_dirs_json, \
     search_subdirs_json, publishers_json, alternatives_json";
 
+// 额外源与本地库同 ID 时，保留快照投影但不参与远端读取；本地撤回后立即重新可见。
+const VISIBLE_REMOTE: &str = "NOT EXISTS (
+    SELECT 1 FROM custom_apps c WHERE c.id = catalog_apps.id AND c.archived = 0
+    AND c.status IN ('collected', 'local_collected', 'submitted')
+) OR EXISTS (
+    SELECT 1 FROM catalog_source_snapshots s WHERE s.url = catalog_apps.source_url AND s.trusted = 1
+)";
+
+pub struct StoredCatalogSnapshot {
+    pub items: Vec<CatalogItem>,
+    pub etag: Option<String>,
+    pub trusted: bool,
+}
+
 impl Database {
-    fn insert_catalog_item_row(&self, item: &CatalogItem, now: i64) -> Result<()> {
+    pub fn catalog_snapshot_urls(&self) -> Result<Vec<String>> {
+        self.query_vec("SELECT url FROM catalog_source_snapshots", [], |row| {
+            row.get(0)
+        })
+    }
+
+    /// 损坏的 JSON 视为缓存缺失，不能只拿 ETag 做条件请求。
+    pub fn catalog_snapshot(&self, url: &str) -> Result<Option<StoredCatalogSnapshot>> {
+        self.conn
+            .prepare_cached(
+                "SELECT items_json, etag, trusted FROM catalog_source_snapshots WHERE url = ?1",
+            )?
+            .query_row([url], |row| {
+                let json: String = row.get(0)?;
+                let etag = row.get(1)?;
+                let trusted = row.get(2)?;
+                Ok(serde_json::from_str(&json)
+                    .ok()
+                    .map(|items| StoredCatalogSnapshot {
+                        items,
+                        etag,
+                        trusted,
+                    }))
+            })
+            .optional()
+            .map(Option::flatten)
+    }
+
+    pub fn save_catalog_snapshot_in_tx(
+        &self,
+        url: &str,
+        snapshot: &StoredCatalogSnapshot,
+    ) -> Result<()> {
+        let json = serde_json::to_string(&snapshot.items)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        self.exec_write(
+            "INSERT INTO catalog_source_snapshots (url, items_json, etag, trusted) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(url) DO UPDATE SET items_json=excluded.items_json, etag=excluded.etag, trusted=excluded.trusted",
+            params![url, json, snapshot.etag, snapshot.trusted],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_catalog_snapshot_in_tx(&self, url: &str) -> Result<()> {
+        self.exec_write("DELETE FROM catalog_source_snapshots WHERE url = ?1", [url])?;
+        Ok(())
+    }
+
+    pub fn catalog_app_sources(&self) -> Result<HashMap<String, Option<String>>> {
+        let rows = self.query_vec("SELECT id, source_url FROM catalog_apps", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub fn untrusted_catalog_ids(&self, official: &str) -> Result<HashSet<String>> {
+        let ids = self.query_vec(
+            "SELECT id FROM catalog_apps WHERE NOT EXISTS (
+                SELECT 1 FROM catalog_source_snapshots s
+                WHERE s.url = catalog_apps.source_url AND s.url = ?1 AND s.trusted = 1
+            )",
+            [official],
+            |row| row.get(0),
+        )?;
+        Ok(ids.into_iter().collect())
+    }
+
+    pub fn upsert_catalog_item_in_tx(&self, item: &CatalogItem, url: &str) -> Result<()> {
+        self.insert_catalog_item_row(item, now_secs(), Some(url))
+    }
+
+    pub fn remove_catalog_item_in_tx(&self, id: &str) -> Result<()> {
+        self.exec_write("DELETE FROM catalog_apps WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    fn insert_catalog_item_row(
+        &self,
+        item: &CatalogItem,
+        now: i64,
+        source_url: Option<&str>,
+    ) -> Result<()> {
         let canon_id = yezi_model::canonical_app_id(&item.id)
             .unwrap_or_else(|| clean(&item.id).to_lowercase());
         if canon_id.is_empty() {
@@ -93,13 +188,13 @@ impl Database {
                 category, category_name, aliases_json, alternatives_json, default_version, added_at,
                 license, stars, forks, is_verified, homepage, platforms_json,
                 identifiers_json, install_dirs_json, search_subdirs_json, publishers_json,
-                forge, forge_host, manifest_synced_at, detail_synced_at, updated_at
+                forge, forge_host, manifest_synced_at, detail_synced_at, updated_at, source_url
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?25, ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18, ?19,
                 ?20, ?21, ?22, ?23,
-                'github', 'github.com', ?24, 0, ?24
+                'github', 'github.com', ?24, 0, ?24, ?26
             )
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
@@ -125,6 +220,8 @@ impl Database {
                 install_dirs_json = excluded.install_dirs_json,
                 search_subdirs_json = excluded.search_subdirs_json,
                 publishers_json = excluded.publishers_json,
+                source_url = excluded.source_url,
+                detail_synced_at = 0,
                 manifest_synced_at = excluded.manifest_synced_at,
                 updated_at = excluded.updated_at;
             "#,
@@ -154,6 +251,7 @@ impl Database {
                 publishers_json,
                 now,
                 alternatives_json,
+                source_url,
             ],
         )?;
         Ok(())
@@ -162,7 +260,10 @@ impl Database {
     /// 目录主表行数统计。
     pub fn count_catalog_apps(&self) -> Result<usize> {
         let count: i64 = self
-            .query_scalar_opt("SELECT COUNT(*) FROM catalog_apps", [])?
+            .query_scalar_opt(
+                &format!("SELECT COUNT(*) FROM catalog_apps WHERE {VISIBLE_REMOTE}"),
+                [],
+            )?
             .unwrap_or(0);
         Ok(count.max(0) as usize)
     }
@@ -179,7 +280,7 @@ impl Database {
                 return Ok(false);
             }
             for item in items {
-                self.insert_catalog_item_row(item, now)?;
+                self.insert_catalog_item_row(item, now, None)?;
             }
             Ok(true)
         })
@@ -190,7 +291,7 @@ impl Database {
         let now = now_secs();
         self.exec_write("DELETE FROM catalog_apps", [])?;
         for item in items {
-            self.insert_catalog_item_row(item, now)?;
+            self.insert_catalog_item_row(item, now, None)?;
         }
         Ok(())
     }
@@ -204,7 +305,7 @@ impl Database {
     /// 读取全部精选目录条目（按 stars 降序、id 升序稳定输出）。
     pub fn list_catalog_apps(&self) -> Result<Vec<CatalogItem>> {
         let sql = format!(
-            "SELECT {} FROM catalog_apps ORDER BY stars DESC, id ASC",
+            "SELECT {} FROM catalog_apps WHERE {VISIBLE_REMOTE} ORDER BY stars DESC, id ASC",
             SELECT_CATALOG_COLS
         );
         self.query_vec(&sql, [], row_to_catalog_item)
@@ -233,7 +334,7 @@ impl Database {
             return Ok(None);
         }
         let sql = format!(
-            "SELECT {} FROM catalog_apps WHERE id = ?1 LIMIT 1",
+            "SELECT {} FROM catalog_apps WHERE id = ?1 AND ({VISIBLE_REMOTE}) LIMIT 1",
             SELECT_CATALOG_COLS
         );
         let mut stmt = self.conn.prepare(&sql)?;

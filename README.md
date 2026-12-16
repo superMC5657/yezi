@@ -25,7 +25,7 @@ Great open-source software is scattered across millions of GitHub repositories a
 
 YeZi connects both sides in one desktop store, with no backend server:
 
-- **For users looking for software**: Browse 360+ popular open-source apps out of the box, follow GitHub's daily, weekly, and monthly trends, or point YeZi at any community-maintained `catalog.json` list.
+- **For users looking for software**: Browse 360+ popular open-source apps out of the box, follow GitHub's daily, weekly, and monthly trends, or add community-maintained `catalog.json` lists alongside the official catalog.
 - **For makers looking for users**: Shipped a new open-source tool? List it on **Launchpad** with a single GitHub Issue. People can discover it, read your one-line pitch, upvote with `+1`, comment, star, and install it — all inside the app.
 - **And the chores in between**: Once you find an app you like, YeZi picks the right package for your OS, verifies its SHA-256 checksum, tracks updates, and can even adopt open-source apps already installed on your machine.
 
@@ -37,7 +37,9 @@ If you already know exactly what you want and are happy running `winget` or `bre
 
 1. Try the **[Live Demo](https://yezi-demo.pages.dev)** in your browser, or download the **Windows** (`.exe`), **macOS** (`.dmg`), or **Linux** (`.AppImage` / `.deb`) build from **[yezi-web.pages.dev](https://yezi-web.pages.dev/en/download)** or **[GitHub Releases](https://github.com/superMC5657/yezi/releases)**.
 2. Browse **Featured**, **Latest**, **Trends**, **Launchpad**, or **Categories**. The built-in catalog opens instantly, even offline, and syncs new entries from [yezi-catalog](https://github.com/superMC5657/yezi-catalog).
-3. Press `⌘K` / `Ctrl+K` to search your catalog and all of GitHub at once, or switch to a community catalog URL under **Settings → Catalog**.
+3. Press `⌘K` / `Ctrl+K` to search your catalog and all of GitHub at once, or expand **Settings → Catalog** to add, edit, or remove extra lists. Save to sync them.
+
+The default catalog is separate from this list. In the `[catalog]` section of `yezi.toml`, set `default_source_url = ""` and restart to disable it. Omitting or commenting out the key restores the built-in catalog. Removing the extra lists as well leaves your catalog empty without deleting installed apps, favorites, or local entries.
 
 **Shipping an open-source app?**
 
@@ -50,7 +52,7 @@ If you already know exactly what you want and are happy running `winget` or `bre
 
 | | |
 | :-- | :-- |
-| **Curated & community lists** | Ships with 360+ popular GitHub apps and syncs incrementally from [yezi-catalog](https://github.com/superMC5657/yezi-catalog). Swap the sync URL for any community-maintained `catalog.json`, or add a missing app locally under **Pending** and submit a pre-filled Issue upstream in one click. |
+| **Curated & community lists** | Ships with 360+ popular GitHub apps and syncs incrementally from [yezi-catalog](https://github.com/superMC5657/yezi-catalog). Add multiple community catalogs, or add a missing app locally under **Pending** and submit a pre-filled Issue upstream in one click. |
 | **Trends & Latest** | Follow GitHub's daily, weekly, monthly, and rising trending boards, or open **Latest** to see what was just added. |
 | **Local recommendations** | **Featured** builds personalized shelves from your stars, installs, and browsing history — computed entirely on your machine. |
 | **Cross-platform filters** | Filter any view by platform (`Windows`, `macOS`, `Linux`, `Android`, `iOS`) and across 10 categories at the same time. |

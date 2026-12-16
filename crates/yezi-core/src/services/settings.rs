@@ -1,4 +1,7 @@
+mod catalog_sources;
+
 use crate::AppState;
+pub(crate) use catalog_sources::*;
 use std::collections::HashMap;
 
 enum SettingDefault {
@@ -33,10 +36,7 @@ const MANAGED_SETTING_DEFS: &[(&str, SettingDefault)] = &[
         "asset_cache_max_files",
         SettingDefault::FromConfig(|cfg| cfg.cache.asset_max_files.to_string()),
     ),
-    (
-        "catalog_source_url",
-        SettingDefault::FromConfig(|cfg| cfg.catalog.default_source_url.clone()),
-    ),
+    (CATALOG_SOURCES, SettingDefault::Static("[]")),
     ("watch_notify_frequency", SettingDefault::Static("daily")),
     // 自维护 overlay 开关（默认开；关闭即隐藏全部 custom 行）。
     ("show_custom", SettingDefault::Static("true")),
@@ -88,7 +88,15 @@ pub fn get_runtime_config() -> RuntimeConfigPayload {
 }
 
 pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String>> {
-    let db_settings = state.db()?.get_all_settings()?;
+    let db_settings = {
+        let db = state.db()?;
+        let mut settings = db.get_all_settings()?;
+        settings.insert(
+            CATALOG_SOURCES.to_string(),
+            serde_json::to_string(&catalog_extras(&db)?)?,
+        );
+        settings
+    };
 
     let mut map = get_default_settings();
 
@@ -110,56 +118,11 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
 
 pub use yezi_desktop::sync_launch_on_startup_for_channel;
 
-/// 收录清单源校验：空串（回退默认源）、带主机且无内嵌凭据的 `http(s)://` URL、
-/// `file://` 或本地路径；拒绝其它协议与 Windows 网络路径（UNC 读取会触发 SMB/NTLM 外泄）。
-fn validate_catalog_source_url(value: &str) -> Result<(), String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err("收录清单源不得包含控制字符".to_string());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        let parsed = reqwest::Url::parse(trimmed)
-            .map_err(|_| format!("收录清单源不是合法 URL: {}", trimmed))?;
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err("收录清单源不应携带用户凭据（user:pass@host 形态）".to_string());
-        }
-        if parsed.host_str().is_none_or(str::is_empty) {
-            return Err(format!("收录清单源缺少主机名: {}", trimmed));
-        }
-        return Ok(());
-    }
-    let local = if lower.starts_with("file://") {
-        &trimmed["file://".len()..]
-    } else {
-        // 其它 `scheme:` 形态一律拒绝；单字母 scheme 即 Windows 盘符（`C:\...`）。
-        if let Some(colon) = trimmed.find(':') {
-            let scheme = &trimmed[..colon];
-            let looks_like_scheme = scheme.len() > 1
-                && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-            if looks_like_scheme {
-                return Err(format!("收录清单源不支持 {}: 协议", scheme));
-            }
-        }
-        trimmed
-    };
-    if super::system::is_windows_network_path(local) {
-        return Err(format!("收录清单源不支持网络路径: {}", trimmed));
-    }
-    Ok(())
-}
-
 /// 通用设置面的值校验：专用命令自带校验的键在此对齐同一口径，防止经 `save_setting` 或备份导入绕过。
 pub(crate) fn validate_setting_value(key: &str, value: &str) -> Result<(), String> {
     match key {
         "active_mirror" => crate::mirror::validate_custom_proxy(value),
-        "catalog_source_url" => validate_catalog_source_url(value),
+        CATALOG_SOURCES => parse_catalog_sources(value).map(|_| ()),
         "custom_scan_dirs" => crate::scanner::scan_dirs::parse_and_validate_json(value).map(|_| ()),
         _ => Ok(()),
     }
@@ -181,6 +144,18 @@ pub(crate) fn save_setting_inner(
 ) -> crate::AppResult<bool> {
     if !is_managed_setting_key(key) {
         return Err(crate::AppError::new(format!("未知的设置键: {}", key)));
+    }
+    if key == CATALOG_SOURCES {
+        let extras = parse_catalog_sources(value).map_err(crate::AppError::invalid_input)?;
+        {
+            let db = state.db()?;
+            let projection = db.with_immediate_transaction(|| {
+                save_catalog_sources_in_tx(&state.catalog, &db, &extras)
+            })?;
+            state.catalog.publish_projection(projection);
+        }
+        state.events.emit(crate::events::CoreEvent::CatalogSynced);
+        return Ok(true);
     }
     validate_setting_value(key, value).map_err(crate::AppError::new)?;
     let value = crate::db::normalize_setting_value(key, value);
@@ -282,7 +257,6 @@ mod setting_gate_tests {
     #[test]
     fn catalog_source_url_rejects_dangerous_forms() {
         for ok in [
-            "",
             "https://example.com/catalog.json",
             "HTTP://localhost:8080/catalog.json",
             "file:///C:/data/catalog.json",
@@ -291,7 +265,7 @@ mod setting_gate_tests {
             "catalog.json",
         ] {
             assert!(
-                validate_setting_value("catalog_source_url", ok).is_ok(),
+                super::validate_catalog_source_url(ok).is_ok(),
                 "{ok:?} must be accepted"
             );
         }
@@ -307,7 +281,7 @@ mod setting_gate_tests {
             "https://example.com/\u{0}x",
         ] {
             assert!(
-                validate_setting_value("catalog_source_url", bad).is_err(),
+                super::validate_catalog_source_url(bad).is_err(),
                 "{bad:?} must be rejected"
             );
         }
@@ -333,7 +307,7 @@ mod setting_gate_tests {
             "launch_on_startup",
             "update_frequency",
             "detail_cache_ttl_minutes",
-            "catalog_source_url",
+            "catalog_source_urls",
             "watch_notify_frequency",
             "show_custom",
             "enable_local_affinity",
@@ -362,6 +336,7 @@ mod setting_gate_tests {
             "github_oauth_user",
             "github_oauth_client_id",
             "github_token",
+            "catalog_source_url",
             "",
             "theme; DROP TABLE user_settings",
         ] {

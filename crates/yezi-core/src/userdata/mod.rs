@@ -3,6 +3,10 @@
 #[cfg(test)]
 mod tests;
 
+use crate::services::settings::{
+    catalog_extras, legacy_catalog_sources, parse_catalog_sources, save_catalog_sources_in_tx,
+    CATALOG_SOURCES, LEGACY_CATALOG_SOURCE,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -19,7 +23,7 @@ pub const IMPORT_SETTINGS_ALLOWLIST: &[&str] = &[
     "launch_on_startup",
     "update_frequency",
     "detail_cache_ttl_minutes",
-    "catalog_source_url",
+    CATALOG_SOURCES,
     "watch_notify_frequency",
     "show_custom",
     "showCustom",
@@ -53,7 +57,11 @@ pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String
         .collect();
     let mut settings = BTreeMap::new();
     for &key in IMPORT_SETTINGS_ALLOWLIST {
-        let value = db.get_setting(key).map_err(|e| e.to_string())?;
+        let value = if key == CATALOG_SOURCES {
+            Some(serde_json::to_string(&catalog_extras(db)?).map_err(|e| e.to_string())?)
+        } else {
+            db.get_setting(key).map_err(|e| e.to_string())?
+        };
         if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
             settings.insert(key.to_string(), value);
         }
@@ -121,21 +129,37 @@ pub struct ImportPlan {
     pub settings: Vec<(String, String)>,
 }
 
-/// 导入后需在 DB 锁外同步到运行期状态的副作用项。
+/// 导入事务提交后需同步到运行期状态的副作用项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ImportSideEffects {
+    pub catalog_changed: bool,
     pub active_mirror: Option<String>,
     pub launch_on_startup: Option<bool>,
     pub custom_apps: Vec<serde_json::Value>,
 }
 
-/// 解析并清洗导入 JSON（纯函数）：版本必须为 1；非法或无法归一的 ID 与非白名单
+/// 解析并清洗导入 JSON：版本必须为 1；非法或无法归一的 ID 与非白名单
 /// 设置项直接丢弃；`settings` 值统一转字符串。
 pub fn parse_import_payload(json: &str) -> Result<ImportPlan, String> {
-    parse_backup(json).map(|(plan, _)| plan)
+    let ParsedBackup {
+        mut plan, sources, ..
+    } = parse_backup(json)?;
+    if let Some(list) = sources {
+        plan.settings.push((
+            CATALOG_SOURCES.to_string(),
+            serde_json::to_string(&list).map_err(|e| e.to_string())?,
+        ));
+    }
+    Ok(plan)
 }
 
-fn parse_backup(json: &str) -> Result<(ImportPlan, serde_json::Value), String> {
+struct ParsedBackup {
+    plan: ImportPlan,
+    custom_apps: serde_json::Value,
+    sources: Option<Vec<String>>,
+}
+
+fn parse_backup(json: &str) -> Result<ParsedBackup, String> {
     let payload: ImportPayload =
         serde_json::from_str(json).map_err(|e| format!("导入数据不是有效的 JSON: {}", e))?;
     if payload.version != 1 {
@@ -163,8 +187,18 @@ fn parse_backup(json: &str) -> Result<(ImportPlan, serde_json::Value), String> {
     };
 
     let mut settings = Vec::new();
+    let sources = if let Some(list) = payload.settings.get(CATALOG_SOURCES) {
+        Some(parse_catalog_sources(
+            list.as_str().ok_or("收录清单源设置必须是字符串")?,
+        )?)
+    } else if let Some(legacy) = payload.settings.get(LEGACY_CATALOG_SOURCE) {
+        let extras = legacy_catalog_sources(legacy.as_str().ok_or("旧版收录清单源必须是字符串")?)?;
+        (!extras.is_empty()).then_some(extras)
+    } else {
+        None
+    };
     for (k, v) in &payload.settings {
-        if !IMPORT_SETTINGS_ALLOWLIST.contains(&k.as_str()) {
+        if k == CATALOG_SOURCES || !IMPORT_SETTINGS_ALLOWLIST.contains(&k.as_str()) {
             continue;
         }
         let s = match v {
@@ -183,35 +217,43 @@ fn parse_backup(json: &str) -> Result<(ImportPlan, serde_json::Value), String> {
         watched: clean_ids(&payload.watched),
         settings,
     };
-    Ok((plan, payload.custom_apps))
+    Ok(ParsedBackup {
+        plan,
+        custom_apps: payload.custom_apps,
+        sources,
+    })
 }
 
 /// 解析、校验并在单事务内合并导入用户备份数据（fail-fast，任一设置项校验失败或写入失败整体回滚），
-/// 同时返回需在锁外同步的运行期副作用（镜像切换与开机自启）。
+/// 同时返回提交后的运行期副作用（目录刷新、镜像切换与开机自启）。
 pub(crate) fn import_backup_with_effects(
     db: &crate::db::Database,
-    is_cataloged: impl Fn(&str) -> bool,
+    catalog: &crate::github::CatalogService,
     json: &str,
 ) -> Result<(crate::models::ImportUserDataResult, ImportSideEffects), String> {
-    let (plan, custom_apps) = parse_backup(json)?;
+    let ParsedBackup {
+        plan,
+        custom_apps,
+        sources,
+    } = parse_backup(json)?;
     for (key, value) in &plan.settings {
         crate::services::settings::validate_setting_value(key, value)?;
     }
 
     let mut effects = ImportSideEffects::default();
-    let mut result = db
+    let (mut result, projection) = db
         .with_immediate_transaction(|| {
             let mut favorites_added = 0usize;
             let mut watched_added = 0usize;
             let mut settings_applied = 0usize;
 
             for id in &plan.favorites {
-                if db.add_favorite(id, is_cataloged(id))? {
+                if db.add_favorite(id, catalog.is_cataloged(id))? {
                     favorites_added += 1;
                 }
             }
             for id in &plan.watched {
-                if db.watch_app(id, is_cataloged(id))? {
+                if db.watch_app(id, catalog.is_cataloged(id))? {
                     watched_added += 1;
                 }
             }
@@ -230,14 +272,26 @@ pub(crate) fn import_backup_with_effects(
                 settings_applied += 1;
             }
 
-            Ok(crate::models::ImportUserDataResult {
+            let projection = if let Some(list) = &sources {
+                settings_applied += 1;
+                Some(save_catalog_sources_in_tx(catalog, db, list)?)
+            } else {
+                None
+            };
+
+            let result = crate::models::ImportUserDataResult {
                 favorites_added,
                 watched_added,
                 settings_applied,
                 ..Default::default()
-            })
+            };
+            Ok((result, projection))
         })
         .map_err(|e| e.to_string())?;
+    if let Some(projection) = projection {
+        catalog.publish_projection(projection);
+        effects.catalog_changed = true;
+    }
     match custom_apps {
         serde_json::Value::Array(entries) => effects.custom_apps = entries,
         _ => result.custom_apps_invalid = true,

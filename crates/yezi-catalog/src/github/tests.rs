@@ -159,20 +159,8 @@ async fn test_fetch_remote_catalog_local_file() {
     assert!(items.is_some());
     let list = items.unwrap();
     assert!(list.len() >= 20);
-    assert!(etag.is_some());
-    assert!(etag.unwrap().contains("local-"));
-
-    // 使用相同 etag 进行测试应返回 None（数据未变更）
-    let etag_val = format!(
-        "W/\"local-{}\"",
-        std::fs::metadata(&target_path)
-            .unwrap()
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-    );
+    let etag_val = etag.unwrap();
+    assert!(etag_val.contains("local-"));
     let (no_items, _) = cat
         .fetch_remote_catalog(target, Some(&etag_val))
         .await
@@ -427,4 +415,30 @@ mod catalog_mirror_fallback {
             "searching Postman should return open-source API tools"
         );
     }
+}
+
+#[tokio::test]
+async fn local_manifest_digest_distinguishes_rewrites_and_rejects_oversized_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("catalog.json");
+    let target = path.to_str().unwrap();
+    let cat = CatalogService::new_empty();
+    std::fs::write(&path, "[] ").unwrap();
+    let (_, tag) = cat.fetch_remote_catalog(target, None).await.unwrap();
+    std::fs::write(&path, " []").unwrap();
+    let (items, second) = cat
+        .fetch_remote_catalog(target, tag.as_deref())
+        .await
+        .unwrap();
+    assert!(items.is_some());
+    assert_ne!(tag, second);
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(cat
+        .fetch_remote_catalog(target, second.as_deref())
+        .await
+        .unwrap_err()
+        .contains("16 MiB"));
 }

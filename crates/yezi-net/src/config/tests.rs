@@ -1224,3 +1224,28 @@ fn ensure_user_config_file_preserves_existing_file() {
     assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "# legacy");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), custom);
 }
+
+#[test]
+fn catalog_primary_opt_out_is_explicit_and_independent_of_launchpad() {
+    let compiled = ProjectConfig::default();
+    for (input, expected) in [
+        ("", compiled.catalog.default_source_url.as_str()),
+        (
+            "# default_source_url = \"\"",
+            compiled.catalog.default_source_url.as_str(),
+        ),
+        ("default_source_url = \"\"", ""),
+        (
+            "default_source_url = \"https://custom.example.org/apps.json\"",
+            "https://custom.example.org/apps.json",
+        ),
+    ] {
+        let (cfg, warnings) =
+            load_external_config(&format!("[catalog]\n{input}\n"), None, &compiled).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.catalog.default_source_url, expected);
+        assert_eq!(cfg.launchpad, compiled.launchpad);
+    }
+    let template = render_user_config_template(EMBEDDED_CONFIG, &compiled.compile_locks.locked);
+    assert!(template.contains("default_source_url = \"\""));
+}

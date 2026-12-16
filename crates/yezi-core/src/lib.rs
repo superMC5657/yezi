@@ -222,7 +222,7 @@ impl yezi_desktop::installer::InstallerHost for AppState {
     }
 
     fn get_catalog_item(&self, app_id: &str) -> Option<yezi_model::CatalogItem> {
-        self.catalog.get_catalog_item(app_id)
+        self.catalog.get_trusted_catalog_item(app_id)
     }
 
     fn resolve_detail<'a>(

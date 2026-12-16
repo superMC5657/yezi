@@ -90,6 +90,13 @@ impl Database {
                 last_checked_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS catalog_source_snapshots (
+                url TEXT PRIMARY KEY NOT NULL,
+                items_json TEXT NOT NULL,
+                etag TEXT,
+                trusted INTEGER NOT NULL DEFAULT 0
+            );
+
             CREATE TABLE IF NOT EXISTS catalog_apps (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -117,6 +124,7 @@ impl Database {
                 publishers_json TEXT NOT NULL DEFAULT '[]',
                 forge TEXT NOT NULL DEFAULT 'github',
                 forge_host TEXT NOT NULL DEFAULT 'github.com',
+                source_url TEXT,
                 manifest_synced_at INTEGER NOT NULL DEFAULT 0,
                 detail_synced_at INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
@@ -446,6 +454,11 @@ impl Database {
         )?;
         // 幂等补列：缺列时按需执行 `ADD COLUMN`（`is_cataloged` 默认 0 fail-closed，启动回填按目录校准），
         // 列存在即跳过，保证任意版本启动均可自愈。
+        self.ensure_column(
+            "catalog_apps",
+            "source_url",
+            "ALTER TABLE catalog_apps ADD COLUMN source_url TEXT",
+        )?;
         self.ensure_column(
             "catalog_apps",
             "alternatives_json",
