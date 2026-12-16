@@ -10,7 +10,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { tauriApi } from '../services/api';
-import { InstalledApp, UserDataBackup, UserDataBackupSettings } from '../types';
+import { UserDataBackup, UserDataBackupSettings } from '../types';
 import { InlineNotice } from './InlineNotice';
 import { type FeedbackEntry, useFeedbackState } from './useFeedbackState';
 
@@ -107,19 +107,10 @@ export const buildUserDataBackup = (
 };
 
 export async function exportInstalledAppsBackup(t: TFunction): Promise<string | null> {
-  const apps: InstalledApp[] = await tauriApi.getInstalledApps().catch(() => [] as InstalledApp[]);
-  if (apps.length === 0) {
-    return null;
-  }
-  const now = new Date();
-  const payload = {
-    app: 'YeZi',
-    exported_at: now.toISOString(),
-    installed_count: apps.length,
-    apps,
-  };
-  const fileName = `yezi-installed-backup-${formatLocalStamp(now)}.json`;
-  const path = await tauriApi.exportBackupFile(fileName, JSON.stringify(payload, null, 2));
+  const raw = await tauriApi.installedInventoryJson();
+  if (!raw) throw new Error(t('backup.apps_empty'));
+  const fileName = `yezi-installed-backup-${formatLocalStamp()}.json`;
+  const path = await tauriApi.exportBackupFile(fileName, raw);
   if (!path) return null;
   return t('backup.apps_export_success', { path });
 }

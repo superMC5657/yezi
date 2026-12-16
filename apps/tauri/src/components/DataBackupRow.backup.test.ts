@@ -116,6 +116,21 @@ describe('DataBackupRow backup schema', () => {
     }
   });
 
+  it('does not save an empty or failed inventory query', async () => {
+    const query = vi.spyOn(tauriApi, 'installedInventoryJson')
+      .mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('DB locked'));
+    const save = vi.spyOn(tauriApi, 'exportBackupFile');
+    try {
+      const t = i18n.t.bind(i18n);
+      await expect(exportInstalledAppsBackup(t)).rejects.toThrow(t('backup.apps_empty'));
+      await expect(exportInstalledAppsBackup(t)).rejects.toThrow('DB locked');
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      query.mockRestore();
+      save.mockRestore();
+    }
+  });
+
   it('export helpers return null quietly when user cancels save dialog', async () => {
     const sampleApp: InstalledApp = {
       app_id: 'owner/repo',
@@ -127,7 +142,7 @@ describe('DataBackupRow backup schema', () => {
       asset_name: 'repo.zip',
       asset_sha256: 'abc',
     };
-    const getInstalledSpy = vi.spyOn(tauriApi, 'getInstalledApps').mockResolvedValue([sampleApp]);
+    const getInstalledSpy = vi.spyOn(tauriApi, 'installedInventoryJson').mockResolvedValue(JSON.stringify({ apps: [sampleApp] }));
     const getFavoritesSpy = vi.spyOn(tauriApi, 'getFavorites').mockResolvedValue(['owner/repo']);
     const getWatchedSpy = vi.spyOn(tauriApi, 'getWatchedApps').mockResolvedValue([]);
     const getSettingsSpy = vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});

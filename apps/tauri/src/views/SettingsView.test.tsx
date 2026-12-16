@@ -10,6 +10,7 @@ vi.mock('../services/api', () => {
     listCustomScanDirs: async () => [],
     saveCustomScanDirs: async (dirs: string[]) => dirs.map((path) => ({ path, exists: true })),
     testProxy: async () => ({ success: true, latency_ms: 10, message: 'ok' }),
+    installedInventoryJson: async () => JSON.stringify({ installed_count: 1 }),
     getInstalledApps: async () => [
       {
         app_id: 'owner/repo',

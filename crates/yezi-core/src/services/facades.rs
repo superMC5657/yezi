@@ -328,6 +328,10 @@ pub struct InstallerFacade {
 }
 
 impl InstallerFacade {
+    pub async fn installed_inventory_json(&self) -> AppResult<Option<String>> {
+        super::installer_query::installed_inventory_json(&self.state).await
+    }
+
     pub async fn get_installed_apps(&self) -> AppResult<Vec<InstalledApp>> {
         super::installer_query::get_installed_apps(&self.state).await
     }

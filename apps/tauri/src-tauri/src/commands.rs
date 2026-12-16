@@ -684,6 +684,11 @@ pub async fn install_app(
 }
 
 #[tauri::command]
+pub async fn installed_inventory_json(rt: Rt<'_>) -> AppResult<Option<String>> {
+    services::installed_inventory_json(&rt.state).await
+}
+
+#[tauri::command]
 pub async fn get_installed_apps(rt: Rt<'_>) -> AppResult<Vec<InstalledApp>> {
     services::get_installed_apps(&rt.state).await
 }

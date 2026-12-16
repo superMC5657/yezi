@@ -328,6 +328,12 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetReadmeVariants(a);
 
     // 安装生命周期 / 本地应用 / 更新
+    case 'installed_inventory_json': {
+      const apps = handleGetInstalledApps();
+      return apps.length ? JSON.stringify({
+        app: 'YeZi', exported_at: new Date().toISOString(), installed_count: apps.length, apps,
+      }, null, 2) : null;
+    }
     case 'get_installed_apps':
       return handleGetInstalledApps();
     case 'install_app':
