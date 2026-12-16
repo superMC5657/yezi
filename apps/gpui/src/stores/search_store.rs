@@ -293,6 +293,7 @@ pub fn classify_online_error(err: &str) -> OnlineSearchErrorKind {
 #[derive(Debug, Clone, Default)]
 pub struct SearchStore {
     pub search_seq: u64,
+    local_search_seq: u64,
     pub current_search_id: String,
     pub active_query: String,
     pub is_searching_local: bool,
@@ -316,11 +317,23 @@ impl SearchStore {
     /// 切换搜索词或清空搜索：递增 `search_seq`，重置在线搜索态并关闭旧 `search_id` 回声窗。
     pub fn begin_query(&mut self, query: &str) -> u64 {
         self.search_seq = self.search_seq.wrapping_add(1);
+        self.local_search_seq = self.local_search_seq.wrapping_add(1);
         let seq = self.search_seq;
         self.active_query = query.trim().to_string();
         self.is_searching_local = !self.active_query.is_empty();
         self.reset_online_state(seq);
         seq
+    }
+
+    /// 重查相同关键词时只作废之前的本地请求，保留在线会话。
+    pub(super) fn begin_local_search(&mut self) -> u64 {
+        self.local_search_seq = self.local_search_seq.wrapping_add(1);
+        self.is_searching_local = true;
+        self.local_search_seq
+    }
+
+    pub(super) fn is_local_search_current(&self, seq: u64) -> bool {
+        self.local_search_seq == seq
     }
 
     /// 重置在线搜索态并关闭旧回声窗（`local-{seq}`）。

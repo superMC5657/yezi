@@ -157,6 +157,43 @@ impl Database {
         Ok(())
     }
 
+    /// 清除来源与仓库元数据混写的字段；Release/README 及原始网络缓存可继续协商复用。
+    pub fn invalidate_catalog_overlay_in_tx(&self, id: &str, is_cataloged: bool) -> Result<()> {
+        let mut icon = String::new();
+        if let Some(mut cycle) = self.get_icon_cycle(id)? {
+            let was_l1 = cycle.level == 1
+                || (!cycle.l1_url.is_empty() && cycle.selected_url == cycle.l1_url);
+            cycle.is_cataloged = is_cataloged;
+            cycle.l1_url.clear();
+            if !cycle.pinned && was_l1 {
+                let candidate = (2..=4).find_map(|level| {
+                    cycle
+                        .url_for_level(level)
+                        .filter(|url| !url.is_empty())
+                        .map(|url| (level, url.to_owned()))
+                });
+                let (level, selected) = candidate.unwrap_or((5, String::new()));
+                if selected.is_empty() || cycle.selected_url != selected {
+                    cycle.cache_file.clear();
+                }
+                cycle.level = level;
+                cycle.selected_url = selected;
+            }
+            icon.clone_from(&cycle.selected_url);
+            self.upsert_icon_cycle(&cycle)?;
+        }
+        self.exec_write(
+            "UPDATE app_details SET
+                name = repo, description = '', description_en = NULL, icon = ?2, icon_bg = '',
+                stars = 0, forks = 0, license = '', homepage = NULL, platforms_json = '[]',
+                category = 'external', category_name = '跨平台开源', cached_at = 0,
+                latest_version = CASE WHEN releases_json = '[]' THEN 'latest' ELSE latest_version END
+             WHERE app_id = ?1",
+            params![id, icon],
+        )?;
+        Ok(())
+    }
+
     fn insert_catalog_item_row(
         &self,
         item: &CatalogItem,

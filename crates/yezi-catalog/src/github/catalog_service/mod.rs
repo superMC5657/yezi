@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub use search::category_matches;
-pub use sources::{prepare_manifest, CatalogSnapshot};
+pub use sources::{
+    has_allowed_license, prepare_manifest, prepare_mirrored_manifest, CatalogSnapshot,
+};
 pub use sync::is_default_catalog_source;
 pub use sync::{ensure_collected_for_pr, CatalogVia, RemoteCatalogFetch};
 
@@ -90,6 +92,7 @@ pub struct CatalogStore {
     untrusted_ids: HashSet<String>,
     collected: CatalogBucket,
     derived: OnceLock<Arc<CatalogDerived>>,
+    generation: u64,
 }
 
 /// 在写入事务内预读的完整索引。只有提交成功后才可发布。
@@ -180,12 +183,18 @@ impl CatalogStore {
     }
 
     fn set_remote(&mut self, items: Vec<CatalogItem>) {
+        self.bump_generation();
         self.untrusted_ids.clear();
         self.remote = CatalogBucket::new(items);
         self.derived = OnceLock::new();
     }
 
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     fn set_collected(&mut self, items: Vec<CatalogItem>) {
+        self.bump_generation();
         self.collected = CatalogBucket::new(items);
         self.derived = OnceLock::new();
     }
@@ -312,11 +321,18 @@ impl CatalogService {
             collected: CatalogBucket::new(db.list_local_library_items()?),
             untrusted_ids: db.untrusted_catalog_ids(sources::official_url())?,
             derived: OnceLock::new(),
+            generation: 0,
         }))
     }
 
-    pub fn publish_projection(&self, projection: CatalogProjection) {
-        *self.write_store() = projection.0;
+    pub fn publish_projection(&self, mut projection: CatalogProjection) {
+        let mut store = self.write_store();
+        projection.0.generation = store.generation.wrapping_add(1);
+        *store = projection.0;
+    }
+
+    pub(crate) fn projection_generation(&self) -> u64 {
+        self.read_store().generation
     }
 
     /// 从 SQLite 同步远端目录与本地库到内存热读索引。
@@ -373,6 +389,7 @@ impl CatalogService {
         remote_verified: Option<bool>,
         is_collected: bool,
     ) {
+        core.is_verified = remote_verified.unwrap_or(false);
         if let Some(verified) = remote_verified {
             if verified || !is_collected {
                 core.is_cataloged = Some(true);

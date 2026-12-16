@@ -116,6 +116,24 @@ describe('DataBackupRow backup schema', () => {
     }
   });
 
+  it.each(['read error', 'corrupt list'] as const)('refuses export with %s', async (failure) => {
+    const getFavorites = vi.spyOn(tauriApi, 'getFavorites').mockResolvedValue(['a/b']);
+    const getSettings = vi.spyOn(tauriApi, 'getSettings');
+    const t = i18n.t.bind(i18n);
+    const message = failure === 'read error' ? 'settings unavailable' : t('settings.catalog_corrupt');
+    if (failure === 'read error') getSettings.mockRejectedValue(new Error(message));
+    else getSettings.mockResolvedValue({ catalog_source_urls: 'null' });
+    const getWatchedApps = vi.spyOn(tauriApi, 'getWatchedApps').mockResolvedValue([]);
+    const listCustomApps = vi.spyOn(tauriApi, 'listCustomApps').mockResolvedValue([]);
+    const exportFile = vi.spyOn(tauriApi, 'exportBackupFile');
+    try {
+      await expect(exportUserDataBackup(t)).rejects.toThrow(message);
+      expect(exportFile).not.toHaveBeenCalled();
+    } finally {
+      [getFavorites, getSettings, getWatchedApps, listCustomApps, exportFile].forEach((spy) => spy.mockRestore());
+    }
+  });
+
   it('does not save an empty or failed inventory query', async () => {
     const query = vi.spyOn(tauriApi, 'installedInventoryJson')
       .mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('DB locked'));

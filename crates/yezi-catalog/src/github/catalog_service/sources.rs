@@ -1,4 +1,4 @@
-use super::sync::{backfill_cataloged_flags, read_local_manifest};
+use super::sync::{backfill_cataloged_flags, read_local_manifest, CatalogVia};
 use crate::db::{catalog::StoredCatalogSnapshot, Database};
 use crate::github::{CatalogItem, CatalogService};
 use std::collections::HashSet;
@@ -9,7 +9,11 @@ pub struct CatalogSnapshot {
     pub url: String,
     pub items: Vec<CatalogItem>,
     pub etag: Option<String>,
+    pub via: CatalogVia,
 }
+
+// 不是可配置的 HTTP(S) 或文件源，且不复用官方快照的 URL/ETag。
+const OFFICIAL_SUPPLEMENT: &str = "internal:catalog-official-supplement";
 
 pub(super) fn official_url() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
@@ -87,16 +91,29 @@ pub fn prepare_manifest(items: &mut [CatalogItem], official: bool) -> Result<(),
         }
         item.id = id;
         if !official {
-            if !crate::launchpad::preflight::is_osi_allowed_license(
-                &item.license,
-                &crate::config::get_project_config().license_gate.allowed,
-            ) {
+            if !has_allowed_license(item) {
                 return Err(format!("收录清单第 {} 项未通过开源协议校验", i + 1));
             }
             restrict_extra(item);
         }
     }
     Ok(())
+}
+
+pub fn has_allowed_license(item: &CatalogItem) -> bool {
+    crate::launchpad::preflight::is_osi_allowed_license(
+        &item.license,
+        &crate::config::get_project_config().license_gate.allowed,
+    )
+}
+
+/// 镜像不是官方权威源，仅保留满足第三方源门禁的条目。
+pub fn prepare_mirrored_manifest(items: &mut Vec<CatalogItem>) -> Result<(), String> {
+    items.retain(has_allowed_license);
+    if items.is_empty() {
+        return Err("镜像收录清单没有可用条目".into());
+    }
+    prepare_manifest(items, false)
 }
 
 fn cached_snapshot(db: &Database, url: &str) -> rusqlite::Result<Option<StoredCatalogSnapshot>> {
@@ -146,6 +163,15 @@ impl CatalogService {
         db: &Database,
         url: &str,
     ) -> rusqlite::Result<Option<String>> {
+        // 拿到直连全量响应才能撤下镜像补位条目，即使官方 ETag 本身没有改变。
+        if url == official_url()
+            && db
+                .catalog_snapshot_urls()?
+                .iter()
+                .any(|key| key == OFFICIAL_SUPPLEMENT)
+        {
+            return Ok(None);
+        }
         Ok(cached_snapshot(db, url)?.and_then(|s| s.etag))
     }
 
@@ -163,18 +189,44 @@ impl CatalogService {
         let mut seen = HashSet::new();
         let mut previous = db.catalog_app_sources()?;
         let mut graduated = Vec::new();
+        let mut ownership_changed = Vec::new();
+        let official_enabled = official == Some(official_url());
+        let official_update = official
+            .filter(|_| official_enabled)
+            .and_then(|url| updates.iter().find(|u| u.url == url));
+        let direct_update = official_update.filter(|u| u.via == CatalogVia::Direct);
+        let supplement =
+            (official_enabled && direct_update.is_none()).then_some(OFFICIAL_SUPPLEMENT);
+
         for url in official
             .into_iter()
             .chain(extras.iter().map(String::as_str))
+            .filter(|url| *url != OFFICIAL_SUPPLEMENT)
+            .chain(supplement)
         {
             if !sources.insert(url) {
                 continue;
             }
-            let trusted = official == Some(url) && url == official_url();
-            let (snapshot, changed) = if let Some(update) = updates.iter().find(|u| u.url == url) {
+            let supplement = url == OFFICIAL_SUPPLEMENT;
+            let official_slot = official_enabled && url == official_url();
+            let update = if supplement {
+                official_update
+            } else if official_slot {
+                direct_update
+            } else {
+                updates.iter().find(|u| u.url == url)
+            };
+            let (snapshot, changed) = if let Some(update) = update {
+                let trusted = official_slot && update.via == CatalogVia::Direct;
                 let mut items = update.items.clone();
-                prepare_manifest(&mut items, trusted)
-                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+                let validity = if supplement {
+                    prepare_mirrored_manifest(&mut items)
+                } else if update.via == CatalogVia::Mirror {
+                    Err("仅官方收录清单可使用镜像".into())
+                } else {
+                    prepare_manifest(&mut items, trusted)
+                };
+                validity.map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
                 if trusted {
                     let ids: Vec<_> = items.iter().map(|i| i.id.clone()).collect();
                     graduated = db.retire_custom_apps_in_tx(&ids)?;
@@ -182,15 +234,20 @@ impl CatalogService {
                 (
                     StoredCatalogSnapshot {
                         items,
-                        etag: update.etag.clone(),
+                        etag: if supplement {
+                            None
+                        } else {
+                            update.etag.clone()
+                        },
                         trusted,
                     },
                     true,
                 )
-            } else if let Some(cached) = cached_snapshot(db, url)?.filter(|s| !s.trusted || trusted)
+            } else if let Some(cached) =
+                cached_snapshot(db, url)?.filter(|s| !s.trusted || official_slot)
             {
                 (cached, false)
-            } else if trusted {
+            } else if official_slot {
                 (seed_snapshot()?, true)
             } else {
                 db.remove_catalog_snapshot_in_tx(url)?;
@@ -201,9 +258,14 @@ impl CatalogService {
             }
             for item in &snapshot.items {
                 if seen.insert(item.id.clone()) {
-                    let old_url = previous.remove(&item.id).flatten();
+                    let old_source = previous.remove(&item.id);
+                    let old_url = old_source.as_ref().and_then(Option::as_deref);
+                    let same_source = old_url == Some(url);
+                    if old_source.is_some() && !same_source {
+                        ownership_changed.push(item.id.clone());
+                    }
                     // 不动未更新且归属不变的记录，保留详情页补写的动态字段。
-                    if changed || old_url.as_deref() != Some(url) {
+                    if changed || !same_source {
                         db.upsert_catalog_item_in_tx(item, url)?;
                     }
                 }
@@ -216,6 +278,12 @@ impl CatalogService {
         }
         for id in previous.keys() {
             db.remove_catalog_item_in_tx(id)?;
+        }
+        if !previous.is_empty() || !ownership_changed.is_empty() {
+            let cataloged_ids = db.list_cataloged_ids()?;
+            for id in previous.keys().chain(&ownership_changed) {
+                db.invalidate_catalog_overlay_in_tx(id, cataloged_ids.contains(id))?;
+            }
         }
         backfill_cataloged_flags(db)?;
         db.purge_cataloged_repo_cards()?;

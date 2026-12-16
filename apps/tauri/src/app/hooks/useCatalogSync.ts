@@ -8,6 +8,7 @@ export type CatalogSync = ReturnType<typeof useCatalogSync>;
 // 保存与手动同步共用应用级门禁，离开设置页再返回也不会重复提交。
 export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void) {
   const busy = useRef(false);
+  const feedbackRevision = useRef(0);
   const [pending, setPending] = useState<'saving' | 'syncing' | null>(null);
   const { feedback, show, clear } = useFeedbackState({ successDurationMs: 5000 });
 
@@ -32,20 +33,34 @@ export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void
       }
 
       setPending('syncing');
+      const revision = feedbackRevision.current;
       const prefix = sources ? i18n.t('settings.catalog_saved') : '';
       try {
-        const { count, failed_sources = 0, graduated = [] } = await tauriApi.syncCatalog(true);
+        const {
+          count, failed_sources = 0, all_failed = false, failures = [], graduated = [],
+        } = await tauriApi.syncCatalog(true);
+        if (revision !== feedbackRevision.current) return;
         const message = import.meta.env.VITE_DEMO
           ? i18n.t('settings.catalog_demo')
-          : failed_sources > 0
-            ? i18n.t('settings.catalog_partial', { failed: failed_sources, count })
-            : i18n.t('settings.catalog_synced', { count });
+          : all_failed
+            ? i18n.t('settings.catalog_sync_failed')
+            : failed_sources > 0
+              ? i18n.t('settings.catalog_partial', { failed: failed_sources, count })
+              : i18n.t('settings.catalog_synced', { count });
         const hint = graduated.length
           ? i18n.t('settings.catalog_graduated', { apps: graduated.join(', ') })
           : '';
-        show(prefix + message + hint, failed_sources > 0 ? 'warning' : 'success');
+        const details = failures.map(({ index, reason }) => {
+          const source = index === 0
+            ? i18n.t('settings.catalog_failure_primary')
+            : i18n.t('settings.catalog_failure_row', { index });
+          return ` ${source}: ${i18n.t(`settings.catalog_failure_${reason}`)}`;
+        }).join(';');
+        show(prefix + message + hint + details, all_failed ? 'error' : failed_sources > 0 ? 'warning' : 'success');
       } catch {
-        show(prefix + i18n.t('settings.catalog_sync_failed'), 'error');
+        if (revision === feedbackRevision.current) {
+          show(prefix + i18n.t('settings.catalog_sync_failed'), 'error');
+        }
       } finally {
         // 即使拉取失败，移除源后目录也可能已变更；转正后的自维护草稿同样需要重载。
         window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
@@ -57,5 +72,10 @@ export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void
     }
   };
 
-  return { loaded, pending, run, feedback, clear };
+  const invalidateFeedback = () => {
+    feedbackRevision.current++;
+    clear();
+  };
+
+  return { loaded, pending, run, feedback, clear, invalidateFeedback };
 }

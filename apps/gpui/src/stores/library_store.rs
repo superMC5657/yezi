@@ -82,6 +82,8 @@ pub struct AppSettings {
     pub asset_cache_max_mb: u64,
     pub asset_cache_max_files: usize,
     pub catalog_source_urls: Option<Vec<String>>,
+    /// 后端用 JSON null 表示已保存的源列表损坏，不等同于未读取。
+    pub catalog_sources_invalid: bool,
     pub watch_notify_frequency: WatchNotifyFrequency,
     pub show_custom: bool,
     pub enable_local_affinity: bool,
@@ -108,6 +110,7 @@ impl Default for AppSettings {
             asset_cache_max_mb: cfg.cache.asset_max_mb,
             asset_cache_max_files: cfg.cache.asset_max_files,
             catalog_source_urls: None,
+            catalog_sources_invalid: false,
             watch_notify_frequency: WatchNotifyFrequency::Daily,
             show_custom: true,
             enable_local_affinity: true,
@@ -126,9 +129,9 @@ fn parse_bool(raw: Option<&String>, default: bool) -> bool {
 }
 
 impl AppSettings {
-    pub(super) fn catalog_sources(map: &HashMap<String, String>) -> Option<Vec<String>> {
-        map.get("catalog_source_urls")
-            .and_then(|v| serde_json::from_str(v).ok())
+    pub(super) fn apply_catalog_sources(&mut self, raw: Option<&str>) {
+        self.catalog_source_urls = raw.and_then(|v| serde_json::from_str(v).ok());
+        self.catalog_sources_invalid = raw.is_some_and(|v| v.trim() == "null");
     }
 
     /// 从 `get_settings()` 键值映射解析并按后端同口径回退默认值。
@@ -188,7 +191,7 @@ impl AppSettings {
                 }
             }
         }
-        s.catalog_source_urls = Self::catalog_sources(map);
+        s.apply_catalog_sources(map.get("catalog_source_urls").map(String::as_str));
         s.watch_notify_frequency = WatchNotifyFrequency::from_setting(
             map.get("watch_notify_frequency").map(String::as_str),
         );
@@ -563,5 +566,30 @@ impl LibraryStore {
 
     pub fn apply_persisted_settings(&mut self, map: &HashMap<String, String>) {
         self.settings = AppSettings::from_persisted(map);
+    }
+}
+
+#[cfg(test)]
+mod catalog_sources_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_explicit_null_marks_sources_as_corrupt() {
+        for raw in [None, Some(""), Some("{broken"), Some("[false]")] {
+            let mut settings = AppSettings::default();
+            settings.apply_catalog_sources(raw);
+            assert!(settings.catalog_source_urls.is_none());
+            assert!(!settings.catalog_sources_invalid);
+        }
+        let mut settings = AppSettings::default();
+        settings.apply_catalog_sources(Some("null"));
+        assert!(settings.catalog_source_urls.is_none());
+        assert!(settings.catalog_sources_invalid);
+        settings.apply_catalog_sources(Some("[]"));
+        assert_eq!(settings.catalog_source_urls, Some(vec![]));
+        assert!(!settings.catalog_sources_invalid);
+        settings.apply_catalog_sources(None);
+        assert!(settings.catalog_source_urls.is_none());
+        assert!(!settings.catalog_sources_invalid);
     }
 }

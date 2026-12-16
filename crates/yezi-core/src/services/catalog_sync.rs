@@ -1,9 +1,12 @@
 use crate::db::Database;
 use crate::github::{
-    catalog_service::{is_default_catalog_source, prepare_manifest, CatalogSnapshot},
+    catalog_service::{
+        has_allowed_license, is_default_catalog_source, prepare_manifest,
+        prepare_mirrored_manifest, CatalogSnapshot, CatalogVia,
+    },
     CatalogService,
 };
-use crate::models::SyncCatalogResult;
+use crate::models::{CatalogSourceFailure, CatalogSourceFailureReason, SyncCatalogResult};
 use crate::AppState;
 use futures_util::StreamExt;
 
@@ -121,9 +124,9 @@ pub(crate) fn initialize_catalog(
 ) -> crate::AppResult<()> {
     super::settings::migrate_catalog_sources(db)?;
     let primary = primary_source(config);
-    let extras = super::settings::catalog_extras(db)?;
-    let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
     let projection = db.with_immediate_transaction(|| {
+        let extras = super::settings::catalog_extras(db)?;
+        let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
         if db.get_setting(SETTING_CATALOG_LAST_SYNCED_URL)?.as_deref() != Some(fingerprint.as_str())
         {
             clear_catalog_sync_cycle(db)?;
@@ -161,10 +164,10 @@ fn clear_catalog_sync_cycle(db: &Database) -> rusqlite::Result<()> {
     db.remove_setting(SETTING_CATALOG_LAST_SYNCED_URL)
 }
 
-fn sources_fingerprint(primary: Option<&str>, extras: &[String]) -> crate::AppResult<String> {
-    Ok(crate::sha256_digest_hex(&serde_json::to_vec(&(
-        primary, extras,
-    ))?))
+fn sources_fingerprint(primary: Option<&str>, extras: &[String]) -> rusqlite::Result<String> {
+    let bytes = serde_json::to_vec(&(primary, extras))
+        .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    Ok(crate::sha256_digest_hex(&bytes))
 }
 
 pub(crate) async fn run_sync_catalog(
@@ -183,7 +186,7 @@ async fn fetch_source(
     state: &AppState,
     url: String,
     etag: Option<String>,
-) -> Result<Option<CatalogSnapshot>, String> {
+) -> Result<Option<CatalogSnapshot>, CatalogSourceFailureReason> {
     let trusted = is_default_catalog_source(&url);
     let mirror_prefix = trusted.then(|| {
         state
@@ -196,18 +199,31 @@ async fn fetch_source(
     let fetched = state
         .catalog
         .fetch_remote_catalog_with_fallback(&url, etag.as_deref(), mirror_prefix.as_deref())
-        .await?;
+        .await
+        .map_err(|_| CatalogSourceFailureReason::Address)?;
     match fetched.items {
         Some(mut items) => {
-            prepare_manifest(&mut items, trusted)?;
+            let via = fetched.via;
+            if via == CatalogVia::Mirror {
+                prepare_mirrored_manifest(&mut items)
+                    .map_err(|_| CatalogSourceFailureReason::Manifest)?;
+            } else {
+                let official = trusted && via == CatalogVia::Direct;
+                if !official && items.iter().any(|item| !has_allowed_license(item)) {
+                    return Err(CatalogSourceFailureReason::License);
+                }
+                prepare_manifest(&mut items, official)
+                    .map_err(|_| CatalogSourceFailureReason::Manifest)?;
+            }
             Ok(Some(CatalogSnapshot {
                 url,
                 items,
+                via,
                 etag: fetched.etag,
             }))
         }
         None if etag.is_some() => Ok(None),
-        None => Err("收录清单无有效缓存却返回未修改".into()),
+        None => Err(CatalogSourceFailureReason::Manifest),
     }
 }
 
@@ -220,65 +236,76 @@ async fn sync_with_config(
     let start = std::time::Instant::now();
     let cycle_day = catalog_sync_cycle_day(utc_now());
     let primary = primary_source(config);
+    // 同一事务取得来源、版本与各自缓存；任何网络操作都在释放 SQLite 锁之后。
     let (extras, fingerprint, revision, requests) = {
         let db = state.db()?;
-        let extras = super::settings::catalog_extras(&db)?;
-        let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
-        let empty = primary.is_none() && extras.is_empty();
-        if empty || (!force && should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day)) {
-            let count = state.catalog.get_catalog_count();
-            return Ok(SyncCatalogResult {
-                updated: false,
-                count,
-                failed_sources: 0,
-                graduated: vec![],
-                message: if empty {
-                    "未启用收录清单".to_string()
-                } else {
-                    format!("收录清单今日已同步，共 {count} 个应用")
-                },
-            });
-        }
-        let mut requests = Vec::new();
-        for url in primary.iter().chain(&extras) {
-            let etag = if force {
-                None
-            } else {
-                state.catalog.cached_manifest_etag(&db, url)?
-            };
-            requests.push((url.clone(), etag));
-        }
-        (extras, fingerprint, source_revision(&db)?, requests)
+        db.with_immediate_transaction(|| {
+            let extras = super::settings::catalog_extras(&db)?;
+            let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
+            let mut requests = Vec::new();
+            if force || !should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day) {
+                let primary_request = primary.as_ref().map(|url| (0, url));
+                for (index, url) in primary_request
+                    .into_iter()
+                    .chain(extras.iter().enumerate().map(|(i, url)| (i + 1, url)))
+                {
+                    let etag = if force {
+                        None
+                    } else {
+                        state.catalog.cached_manifest_etag(&db, url)?
+                    };
+                    requests.push((index, url.clone(), etag));
+                }
+            }
+            Ok((extras, fingerprint, source_revision(&db)?, requests))
+        })?
     };
+    if requests.is_empty() {
+        let count = state.catalog.get_catalog_count();
+        return Ok(SyncCatalogResult {
+            updated: false,
+            count,
+            failed_sources: 0,
+            all_failed: false,
+            failures: vec![],
+            graduated: vec![],
+            message: if primary.is_none() && extras.is_empty() {
+                "未启用收录清单".to_string()
+            } else {
+                format!("收录清单今日已同步，共 {count} 个应用")
+            },
+        });
+    }
 
     // 限制并发；按设置顺序收集，网络先后不会改变同 ID 的优先级。错误不含用户地址。
     let total = requests.len();
     let mut pending = futures_util::stream::iter(requests)
-        .map(|(url, etag)| fetch_source(state, url, etag))
+        .map(|(index, url, etag)| async move { (index, fetch_source(state, url, etag).await) })
         .buffered(3);
     let mut updates = Vec::new();
-    let mut failed_sources = 0;
-    while let Some(result) = pending.next().await {
+    let mut failures = Vec::new();
+    while let Some((index, result)) = pending.next().await {
         match result {
             Ok(Some(snapshot)) => updates.push(snapshot),
             Ok(None) => {}
-            Err(_) => failed_sources += 1,
+            Err(reason) => failures.push(CatalogSourceFailure { index, reason }),
         }
     }
 
     let db = state.db()?;
-    if source_revision(&db)? != revision {
-        return Err("收录清单设置已更改，已丢弃旧同步结果".into());
-    }
+    let failed_sources = failures.len();
     let mut ev = crate::z_log::WideEvent::new("catalog", "sync").with_started(start);
     ev.field("sources", total)
         .field("failed", failed_sources)
         .dev("force", force);
-    let retry_seed = failed_sources == total
-        && primary.as_deref().is_some_and(is_default_catalog_source)
-        && should_use_local_fallback(db.is_strict_errors(), db.count_catalog_apps()? > 0);
-    let updated = !updates.is_empty() || retry_seed;
-    let (graduated, projection) = db.with_immediate_transaction(|| {
+    let result = db.with_immediate_transaction(|| {
+        if source_revision(&db)? != revision || super::settings::catalog_extras(&db)? != extras {
+            return Ok(None);
+        }
+        let retry_seed = failed_sources == total
+            && primary.as_deref().is_some_and(is_default_catalog_source)
+            && should_use_local_fallback(db.is_strict_errors(), db.count_catalog_apps()? > 0);
+        let updated = !updates.is_empty() || retry_seed;
         let graduated = if updated {
             state
                 .catalog
@@ -286,7 +313,7 @@ async fn sync_with_config(
         } else {
             Vec::new()
         };
-        if failed_sources == 0 {
+        if failed_sources == 0 && !updates.iter().any(|u| u.via == CatalogVia::Mirror) {
             record_catalog_sync_cycle(&db, &fingerprint, &cycle_day)?;
         } else {
             clear_catalog_sync_cycle(&db)?;
@@ -294,8 +321,13 @@ async fn sync_with_config(
         let projection = updated
             .then(|| state.catalog.read_projection(&db))
             .transpose()?;
-        Ok((graduated, projection))
+        Ok(Some((graduated, projection, updated)))
     })?;
+    let Some((graduated, projection, updated)) = result else {
+        let fresh = db.with_immediate_transaction(|| state.catalog.read_projection(&db))?;
+        state.catalog.publish_projection(fresh);
+        return Err("收录清单设置已更改，已丢弃旧同步结果".into());
+    };
     if let Some(projection) = projection {
         state.catalog.publish_projection(projection);
     }
@@ -303,11 +335,11 @@ async fn sync_with_config(
     ev.field("updated", updated)
         .field("count", count)
         .dev("graduated", graduated.len());
-    if failed_sources == total && !(retry_seed && count > 0) {
+    let all_failed = failed_sources == total;
+    let message = if all_failed {
         ev.error();
-        return Err(format!("全部 {total} 份收录清单同步失败，请检查地址或网络后重试").into());
-    }
-    let message = if failed_sources > 0 {
+        format!("全部 {total} 份收录清单同步失败，请检查清单格式、最终地址或网络后重试")
+    } else if failed_sources > 0 {
         ev.warn();
         format!("{failed_sources} 份收录清单同步失败，保留可用缓存，当前共 {count} 个应用")
     } else {
@@ -318,6 +350,8 @@ async fn sync_with_config(
         updated,
         count,
         failed_sources,
+        failures,
+        all_failed,
         message: with_graduation_hint(&message, &graduated),
         graduated,
     })

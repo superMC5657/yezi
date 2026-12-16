@@ -93,7 +93,7 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
         let mut settings = db.get_all_settings()?;
         settings.insert(
             CATALOG_SOURCES.to_string(),
-            serde_json::to_string(&catalog_extras(&db)?)?,
+            serde_json::to_string(&stored_catalog_extras(&db)?)?,
         );
         settings
     };

@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl AppStore {
     // ── 目录与搜索隔离 ─────────────────────────────────────────────────────────
 
@@ -52,10 +55,8 @@ impl AppStore {
         }
     }
 
-    /// 本地目录检索；结果仅在搜索世代未变时落地，失败时解除「正在搜索本地」态并记录日志。
     fn run_local_catalog_search(&mut self, trimmed: String, cx: &mut Context<Self>) {
-        self.search.is_searching_local = true;
-        let seq = self.search.search_seq;
+        let seq = self.search.begin_local_search();
         let Some(global) = YeziGlobal::try_global(cx) else {
             // 无核心运行时（如纯前端测试）：从内存全量目录过滤作为本地兜底。
             let lower = trimmed.to_lowercase();
@@ -78,21 +79,29 @@ impl AppStore {
         spawn_core(
             cx,
             async move { core.catalog().search_apps(&trimmed, None, None).await },
-            move |this, res, cx| {
-                if this.search.search_seq != seq {
-                    return;
-                }
-                match res {
-                    Ok(apps) => this.set_search_local_apps(apps, cx),
-                    Err(err) => {
-                        log::warn!(target: "app", "Local catalog search failed: {err}");
-                        this.search.is_searching_local = false;
-                        cx.notify();
-                    }
-                }
-            },
+            move |this, res, cx| this.finish_local_catalog_search(seq, res, cx),
         )
         .detach();
+        cx.notify();
+    }
+
+    fn finish_local_catalog_search(
+        &mut self,
+        seq: u64,
+        result: yezi_core::AppResult<Vec<AppSummary>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search.is_local_search_current(seq) {
+            return;
+        }
+        match result {
+            Ok(apps) => self.set_search_local_apps(apps, cx),
+            Err(err) => {
+                log::warn!(target: "app", "Local catalog search failed: {err}");
+                self.search.is_searching_local = false;
+                cx.notify();
+            }
+        }
     }
 
     /// 读取搜索历史的后台任务（无核心运行时返回 `None`）。
@@ -246,6 +255,14 @@ impl AppStore {
         self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
         let seq = self.catalog_load_seq;
         let core = Arc::clone(&global.core);
+
+        let query = self.catalog.search_query.trim();
+        if !query.is_empty() {
+            let query = query.to_owned();
+            // 已移除源的条目不能在重查完成前或失败后继续显示。
+            self.catalog.set_search_local_apps(Vec::new());
+            self.run_local_catalog_search(query, cx);
+        }
 
         spawn_core(
             cx,

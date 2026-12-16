@@ -117,6 +117,13 @@
     "catalog_empty": "No additional sources",
     "catalog_blank": "Fill in or remove the blank address.",
     "catalog_duplicate": "Edit or remove duplicate addresses.",
+    "catalog_recover": "Reset additional sources",
+    "catalog_corrupt": "The additional source list is damaged and has been paused. Reset to start a new list; the original record will be retained.",
+    "catalog_failure_primary": "Default source",
+    "catalog_failure_row": "Additional source {{index}}",
+    "catalog_failure_address": "Check the network or file path. Use the final URL without redirects.",
+    "catalog_failure_manifest": "Check the manifest format and repository IDs.",
+    "catalog_failure_license": "The list was not updated because an entry failed the open-source license check.",
     "catalog_load_failed": "Additional sources are unavailable. Try again later.",
     "catalog_save_btn": "Save and sync",
     "catalog_confirm_save": "Confirm save",
@@ -938,7 +945,7 @@
     "lang_switch_label": "Docs language"
   },
   "detail": {
-    "icon_level_1": "Cataloged Official",
+    "icon_level_1": "Catalog icon",
     "icon_level_2": "Brand Asset",
     "icon_level_3": "Repo File",
     "icon_level_4": "Docs Logo",

@@ -43,8 +43,10 @@ export function useAppSettings() {
   // 每个设置的写入序号：只有最后一次写入才回滚 / 回放副作用，避免在途旧写覆盖新值。
   const latestWriteSeq = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
+  const sourcesValue = useRef(DEFAULT_SETTINGS.catalog_source_urls);
   const [sourcesLoaded, setSourcesLoaded] = useState(false);
   const catalogSync = useCatalogSync(sourcesLoaded, (value) => {
+    sourcesValue.current = value;
     latestWriteSeq.current.catalog_source_urls = (latestWriteSeq.current.catalog_source_urls ?? 0) + 1;
     setSettings((prev) => ({ ...prev, catalog_source_urls: value }));
   });
@@ -87,7 +89,11 @@ export function useAppSettings() {
   };
 
   // 将持久化设置快照合并入 AppSettings 并应用主题 / 字号 / 缩放（导入备份后复用同一路径）
-  const applyPersistedSettings = (persisted: Record<string, string>, source?: 'startup') => {
+  const applyPersistedSettings = (
+    persisted: Record<string, string>,
+    source?: 'startup',
+    catalogWriteAtRead = latestWriteSeq.current.catalog_source_urls ?? 0,
+  ) => {
     const merged: AppSettings = { ...DEFAULT_SETTINGS };
     for (const [k, v] of Object.entries(persisted)) {
       if (k in merged) {
@@ -111,18 +117,31 @@ export function useAppSettings() {
       merged.language = getSystemLanguage();
     }
     const keepMirror = source === 'startup' && latestWriteSeq.current.active_mirror;
-    const keepSources = source === 'startup' && latestWriteSeq.current.catalog_source_urls;
+    const keepSources = catalogWriteAtRead !== (latestWriteSeq.current.catalog_source_urls ?? 0)
+      || (source === 'startup' && !!latestWriteSeq.current.catalog_source_urls);
     setSettings((prev) => ({
       ...merged,
       active_mirror: keepMirror ? prev.active_mirror : merged.active_mirror,
       catalog_source_urls: keepSources ? prev.catalog_source_urls : merged.catalog_source_urls,
     }));
-    if (!keepSources) setSourcesLoaded(typeof persisted.catalog_source_urls === 'string');
+    if (!keepSources) {
+      setSourcesLoaded(typeof persisted.catalog_source_urls === 'string');
+      if (sourcesValue.current !== merged.catalog_source_urls) {
+        sourcesValue.current = merged.catalog_source_urls;
+        catalogSync.invalidateFeedback();
+      }
+    }
     void i18n.changeLanguage(merged.language);
 
     applyTheme(merged.theme);
     applyFontSize(merged.font_size);
     applyUiZoom(merged.ui_scale);
+  };
+
+  // 在读取 IPC 发出前捕获写入世代；迟到的导入快照不覆盖已经保存的源。
+  const captureSettingsSnapshot = (source?: 'startup') => {
+    const generation = latestWriteSeq.current.catalog_source_urls ?? 0;
+    return (persisted: Record<string, string>) => applyPersistedSettings(persisted, source, generation);
   };
 
   const handleSelectMirror = async (mirrorId: string) => {
@@ -211,6 +230,7 @@ export function useAppSettings() {
     theme,
     settings,
     applyPersistedSettings,
+    captureSettingsSnapshot,
     handleToggleTheme,
     handleSetTheme,
     handleToggleLanguage,

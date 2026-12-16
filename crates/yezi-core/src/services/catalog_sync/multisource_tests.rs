@@ -200,9 +200,12 @@ async fn primary_and_extras_merge_in_order_with_source_specific_cache_and_failur
     assert_eq!(state.catalog.get_catalog_count(), 1);
     assert!(state.catalog.get_catalog_item("acme/three").is_some());
     std::fs::write(&local, "invalid").unwrap();
-    assert!(sync_with_config(&state, true, &without_primary())
-        .await
-        .is_err());
+    assert!(
+        sync_with_config(&state, true, &without_primary())
+            .await
+            .unwrap()
+            .all_failed
+    );
     assert!(state.catalog.get_catalog_item("acme/three").is_some());
 }
 
@@ -240,8 +243,132 @@ async fn unsolicited_304_is_not_success_without_a_snapshot() {
     let db = Database::open_in_memory().unwrap();
     write_extras(&db, &[&server.base]);
     let state = restart(db, &without_primary());
-    assert!(sync_with_config(&state, false, &without_primary())
-        .await
-        .is_err());
+    assert!(
+        sync_with_config(&state, false, &without_primary())
+            .await
+            .unwrap()
+            .all_failed
+    );
     assert_eq!(state.catalog.get_catalog_count(), 0);
+}
+
+#[tokio::test]
+async fn second_database_connection_cannot_reactivate_a_removed_feed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("shared.db");
+    let db = Database::open(&path).unwrap();
+    let second_path = path.clone();
+    let server = serve(move |_| {
+        let other = Database::open(&second_path).unwrap();
+        other
+            .with_immediate_transaction(|| {
+                write_extras(&other, &[]);
+                let catalog = CatalogService::new_empty();
+                catalog.reconcile_sources(&other, None, &[], &[])?;
+                clear_catalog_sync_cycle(&other)
+            })
+            .unwrap();
+        Reply::ok(serde_json::json!([item("stale", "Obsolete")]).to_string())
+    })
+    .await;
+    write_extras(&db, &[&server.base]);
+    let state = restart(db, &without_primary());
+    // 模拟另一个连接直接改来源却未更新版本；提交仍须复核列表本身。
+    assert!(sync_with_config(&state, true, &without_primary())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("已更改"));
+    let db = Database::open(&path).unwrap();
+    assert_eq!(server.hits(), 1);
+    assert!(catalog_extras(&db).unwrap().is_empty());
+    assert!(db.catalog_snapshot_urls().unwrap().is_empty());
+    assert_eq!(db.count_catalog_apps().unwrap(), 0);
+    assert_eq!(state.catalog.get_catalog_count(), 0);
+    assert!(db
+        .get_setting(SETTING_CATALOG_LAST_SYNCED_URL)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn damaged_extra_list_is_paused_recoverable_and_not_exported_as_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("private.db");
+    let broken = r#"["missing"#;
+    let db = Database::open(&path).unwrap();
+    db.set_setting(CATALOG_SOURCES, broken).unwrap();
+    db.add_favorite("acme/mine", false).unwrap();
+    let state = restart(db, &without_primary());
+    let settings = super::super::settings::get_settings(&state).unwrap();
+    assert_eq!(settings[CATALOG_SOURCES], "null");
+    assert!(!settings.contains_key("catalog_source_urls_recovery"));
+    let report = sync_with_config(&state, true, &without_primary())
+        .await
+        .unwrap();
+    assert!(!report.updated);
+    assert_eq!(report.count, 0);
+    {
+        let db = state.db().unwrap();
+        assert_eq!(
+            db.get_setting(CATALOG_SOURCES).unwrap().as_deref(),
+            Some(broken)
+        );
+        assert!(crate::userdata::build_user_data_backup(&db).is_err());
+    }
+    save_setting_inner(&state, CATALOG_SOURCES, "[]").unwrap();
+    drop(state);
+    let db = Database::open(path).unwrap();
+    assert_eq!(
+        db.get_setting(CATALOG_SOURCES).unwrap().as_deref(),
+        Some("[]")
+    );
+    assert_eq!(
+        db.get_setting("catalog_source_urls_recovery")
+            .unwrap()
+            .as_deref(),
+        Some(broken)
+    );
+    assert_eq!(db.get_favorites().unwrap(), ["acme/mine"]);
+    assert!(!crate::userdata::build_user_data_backup(&db)
+        .unwrap()
+        .contains("missing"));
+}
+
+#[tokio::test]
+async fn failures_identify_the_source_not_its_url_and_leave_other_sources_available() {
+    let ok = serve(|_| Reply::ok(serde_json::json!([item("ok", "Good")]).to_string())).await;
+    let target = ok.base.clone();
+    let redirected =
+        serve(move |_| Reply::status("302 Found").header("Location", target.clone())).await;
+    let blocked = serve(|_| {
+        let mut row = item("closed", "Closed");
+        row["license"] = "unknown".into();
+        Reply::ok(serde_json::json!([row, item("other", "Not merged")]).to_string())
+    })
+    .await;
+    let db = Database::open_in_memory().unwrap();
+    write_extras(&db, &[&ok.base, &blocked.base]);
+    let config = CatalogConfig {
+        default_source_url: format!("{}/test.json?version=private-value", redirected.base),
+        ..Default::default()
+    };
+    let state = restart(db, &config);
+    let report = sync_with_config(&state, true, &config).await.unwrap();
+    assert_eq!(
+        (report.failed_sources, report.all_failed, report.count),
+        (2, false, 1)
+    );
+    assert_eq!(ok.hits(), 1, "must not follow the unsolicited redirect");
+    assert_eq!(
+        serde_json::to_value(&report.failures).unwrap(),
+        serde_json::json!([
+            {"index": 0, "reason": "address"}, {"index": 2, "reason": "license"}
+        ])
+    );
+    assert!(!serde_json::to_string(&report)
+        .unwrap()
+        .contains("private-value"));
+    assert!(state.catalog.get_catalog_item("acme/ok").is_some());
+    assert!(state.catalog.get_catalog_item("acme/other").is_none());
 }

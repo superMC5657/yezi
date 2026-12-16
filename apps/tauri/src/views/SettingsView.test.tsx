@@ -254,11 +254,41 @@ describe('SettingsView additional catalog sources', () => {
     expect(input(1).value).toBe(urlB);
   });
 
+  it('all-source failure uses an error and shows primary and extra rows without exposing addresses', async () => {
+    vi.spyOn(tauriApi, 'syncCatalog').mockResolvedValueOnce({
+      updated: false, count: 7, failed_sources: 2, all_failed: true, message: 'https://private.example/catalog',
+      failures: [{ index: 0, reason: 'address' }, { index: 1, reason: 'license' }],
+    });
+    renderSettings(baseSettings({ catalog_source_urls: JSON.stringify([urlA]) }));
+    click('立即同步');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(i18n.t('settings.catalog_sync_failed'));
+    expect(alert.textContent).toContain(i18n.t('settings.catalog_failure_primary'));
+    expect(alert.textContent).toContain(i18n.t('settings.catalog_failure_address'));
+    expect(alert.textContent).toContain(i18n.t('settings.catalog_failure_row', { index: 1 }));
+    expect(alert.textContent).toContain(i18n.t('settings.catalog_failure_license'));
+    expect(alert.textContent).not.toContain('https://');
+  });
+
+  it('the explicit corrupt sentinel can reset extras without exposing or changing the primary source', async () => {
+    const save = vi.spyOn(tauriApi, 'saveSetting');
+    const sync = vi.spyOn(tauriApi, 'syncCatalog');
+    renderSettings(baseSettings({ catalog_source_urls: 'null' }));
+    expandCustomSource();
+    await screen.findByText(i18n.t('settings.catalog_corrupt'));
+    expect(screen.queryByText('添加源')).toBeNull();
+    click(i18n.t('settings.catalog_recover'));
+    await screen.findByText('暂无额外源');
+    expect(save).toHaveBeenCalledExactlyOnceWith('catalog_source_urls', '[]');
+    expect(sync).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('does not allow a malformed settings payload to be overwritten as an empty list', async () => {
     renderSettings(baseSettings({ catalog_source_urls: 'bad data' }));
     expandCustomSource();
     expect(await screen.findByText(/暂时无法读取额外源/)).toBeTruthy();
     expect(screen.queryByText('保存并同步')).toBeNull();
+    expect(screen.queryByText(i18n.t('settings.catalog_recover'))).toBeNull();
   });
 
   it('allows switching interface language between zh-CN and en-US', () => {

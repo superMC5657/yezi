@@ -1,12 +1,18 @@
 /** 测试持久化设置与主题/字号 DOM 属性的绑定同步。 */
-import { describe, expect, it, vi, afterEach } from 'vitest';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+const ipc = vi.hoisted(() => ({
+  getSettings: vi.fn(),
+  getFavorites: vi.fn(),
+  saveSetting: vi.fn(),
+  syncCatalog: vi.fn(),
+}));
 
 vi.mock('./services/api', () => {
   const listMethods = new Set([
     'searchApps',
     'getInstalledApps',
-    'getFavorites',
     'getUpdateRules',
     'getRecentlyViewedApps',
     'getWatchedApps',
@@ -18,13 +24,7 @@ vi.mock('./services/api', () => {
     {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
-        if (prop === 'getSettings')
-          return async () => ({
-            theme: 'light',
-            font_size: '16',
-            ui_scale: '100',
-            update_frequency: 'manual',
-          });
+        if (prop in ipc) return ipc[prop as keyof typeof ipc];
         if (prop === 'getOAuthUser' || prop === 'getCliDeepLink') return async () => null;
         if (listMethods.has(prop)) return async () => [];
         if (prop.startsWith('on')) return async () => () => {};
@@ -54,6 +54,22 @@ import { App } from './App';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
+const startupSettings = {
+  theme: 'light',
+  font_size: '16',
+  ui_scale: '100',
+  update_frequency: 'manual',
+  language: 'zh-CN',
+  catalog_source_urls: '[]',
+};
+
+beforeEach(() => {
+  ipc.getSettings.mockReset().mockResolvedValue(startupSettings);
+  ipc.getFavorites.mockReset().mockResolvedValue([]);
+  ipc.saveSetting.mockReset().mockResolvedValue(true);
+  ipc.syncCatalog.mockReset().mockResolvedValue({ updated: true, count: 1 });
+});
+
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
@@ -70,5 +86,69 @@ describe('settings characterization (real App path)', () => {
     });
     expect(document.documentElement.getAttribute('data-font-size')).toBe('16');
     expect(document.documentElement.style.getPropertyValue('--font-scale')).toBe('1.14');
+  });
+  it('a late backup snapshot cannot replace a saved source or reset a new draft', async () => {
+    render(<App />);
+    await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
+
+    fireEvent.click(document.querySelector('[data-view-id="settings"]')!);
+    const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
+    fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
+    fireEvent.click(within(catalog).getByText('添加源'));
+
+    let resolveSettings!: (value: typeof startupSettings) => void;
+    let resolveFavorites!: (value: string[]) => void;
+    ipc.getSettings.mockImplementationOnce(() => new Promise((resolve) => { resolveSettings = resolve; }));
+    ipc.getFavorites.mockImplementationOnce(() => new Promise((resolve) => { resolveFavorites = resolve; }));
+    await act(async () => window.dispatchEvent(new Event('yezi:data-imported')));
+
+    const url = 'https://example.org/new.json';
+    fireEvent.change(within(catalog).getByLabelText('额外源地址 1'), { target: { value: url } });
+    fireEvent.click(within(catalog).getByText('保存并同步'));
+    fireEvent.click(within(catalog).getByText('确认保存'));
+    await waitFor(() => expect(ipc.syncCatalog).toHaveBeenCalledExactlyOnceWith(true));
+    expect(ipc.saveSetting).toHaveBeenCalledExactlyOnceWith('catalog_source_urls', JSON.stringify([url]));
+
+    fireEvent.click(within(catalog).getByText('添加源'));
+    const draft = 'https://example.org/draft.json';
+    fireEvent.change(within(catalog).getByLabelText('额外源地址 2'), { target: { value: draft } });
+    await act(async () => resolveSettings({
+      ...startupSettings, catalog_source_urls: '["https://example.org/import.json"]',
+    }));
+    await act(async () => resolveFavorites(['owner/test']));
+
+    expect(within(catalog).getByDisplayValue(url)).toBeTruthy();
+    expect(within(catalog).getByDisplayValue(draft)).toBeTruthy();
+    expect(within(catalog).queryByDisplayValue('https://example.org/import.json')).toBeNull();
+    fireEvent.click(within(catalog).getByText('取消'));
+    expect(within(catalog).getByDisplayValue(url)).toBeTruthy();
+    expect(within(catalog).queryByDisplayValue(draft)).toBeNull();
+  });
+  it('ignores the old sync result after import changes the source list but still refreshes the catalog', async () => {
+    ipc.getSettings.mockResolvedValue({ ...startupSettings, catalog_source_urls: '["https://example.org/a.json"]' });
+    let finish!: (result: { count: number }) => void;
+    ipc.syncCatalog.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<App />);
+    await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
+    fireEvent.click(document.querySelector('[data-view-id="settings"]')!);
+    const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
+    fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
+    await within(catalog).findByDisplayValue('https://example.org/a.json');
+    fireEvent.click(within(catalog).getByText('立即同步'));
+
+    ipc.getSettings.mockResolvedValueOnce({ ...startupSettings, catalog_source_urls: '["https://example.org/b.json"]' });
+    await act(async () => window.dispatchEvent(new Event('yezi:data-imported')));
+    await within(catalog).findByDisplayValue('https://example.org/b.json');
+
+    const refresh = vi.fn();
+    window.addEventListener('yezi:catalog-synced', refresh);
+    try {
+      await act(async () => finish({ count: 123 }));
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(within(catalog).queryByText(/同步完成/)).toBeNull();
+      expect(within(catalog).getByText('立即同步')).toBeTruthy();
+    } finally {
+      window.removeEventListener('yezi:catalog-synced', refresh);
+    }
   });
 });

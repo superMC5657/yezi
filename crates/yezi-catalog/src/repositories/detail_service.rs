@@ -233,6 +233,7 @@ async fn resolve_forge_detail(
     is_force: bool,
     start: std::time::Instant,
 ) -> Result<AppDetail, String> {
+    let generation = state.catalog().projection_generation();
     let token = host_token(state, &coord);
     let cached_detail = if is_force {
         None
@@ -347,15 +348,17 @@ async fn resolve_forge_detail(
 
     let mut db_ms: Option<u128> = None;
     if let Ok(db) = state.db() {
+        check_catalog_generation(state, generation)?;
+        state.catalog().stamp_detail(&mut detail);
         let start_db = std::time::Instant::now();
         if detail.core.icon.trim().is_empty() {
             restore_existing_cycle_icon(&db, clean_id, &mut detail);
         }
         persist_detail_and_sync_catalog(state, &db, clean_id, &detail, None, &[]);
         db_ms = Some(start_db.elapsed().as_millis());
+    } else {
+        state.catalog().stamp_detail(&mut detail);
     }
-
-    state.catalog().stamp_detail(&mut detail);
     let mut ev = crate::z_log::WideEvent::new("detail", "fetch ok").with_started(start);
     ev.field("id", clean_id)
         .field("via", &via)
@@ -409,6 +412,7 @@ async fn resolve_github_detail(
     is_force: bool,
     start: std::time::Instant,
 ) -> Result<AppDetail, String> {
+    let generation = state.catalog().projection_generation();
     let token = state.active_github_token();
     let coords = match state.catalog().get_repo_coordinates(clean_id) {
         Ok(c) => c,
@@ -495,13 +499,13 @@ async fn resolve_github_detail(
         out.icon_resolution.as_ref(),
         &out.etag_writes,
         now,
-    );
+        generation,
+    )?;
     out.diag.steps.push(if persisted {
         format!("db:{}ms", db_ms)
     } else {
         "db:skip(stale)".to_string()
     });
-    state.catalog().stamp_detail(&mut out.detail);
 
     let is_stale = out.detail.is_stale == Some(true);
     let via = if out.release_cache_written {
@@ -641,6 +645,13 @@ fn stage_detail_icon_cycle(
     Some(cycle)
 }
 
+fn check_catalog_generation(state: &dyn CatalogHost, generation: u64) -> Result<(), String> {
+    if state.catalog().projection_generation() != generation {
+        return Err("收录清单已更改，请重新打开应用详情".into());
+    }
+    Ok(())
+}
+
 /// GitHub 详情落库：空 `releases` 沿用旧行、平台补推、占位简介治愈、图标轮换归并，
 /// 同事务落盘后同步内存目录并后台预热确认图标；stale 结果仅落 ETag。返回 `(是否落盘, 耗时 ms)`。
 fn persist_github_detail(
@@ -650,11 +661,15 @@ fn persist_github_detail(
     icon_resolution: Option<&crate::icons::DetailIconResolution>,
     etag_writes: &[EtagWrite],
     now: i64,
-) -> (bool, u128) {
+    generation: u64,
+) -> Result<(bool, u128), String> {
     let start_db = std::time::Instant::now();
     let Ok(db) = state.db() else {
-        return (false, start_db.elapsed().as_millis());
+        state.catalog().stamp_detail(detail);
+        return Ok((false, start_db.elapsed().as_millis()));
     };
+    check_catalog_generation(state, generation)?;
+    state.catalog().stamp_detail(detail);
     if detail.releases.is_empty() {
         if let Ok(Some(old)) = db.get_app_detail(clean_id, None) {
             if !old.releases.is_empty()
@@ -674,7 +689,7 @@ fn persist_github_detail(
         for w in etag_writes {
             let _ = db.save_etag(&w.url, &w.etag, &w.payload, w.timestamp);
         }
-        return (false, start_db.elapsed().as_millis());
+        return Ok((false, start_db.elapsed().as_millis()));
     }
     if let Some(is_priv) =
         crate::repositories::detail_repo::repo_private_flag(&db, &detail.core, etag_writes)
@@ -710,7 +725,7 @@ fn persist_github_detail(
             }
         }
     }
-    (persisted, start_db.elapsed().as_millis())
+    Ok((persisted, start_db.elapsed().as_millis()))
 }
 
 /// 一次 `releases/latest` ETag 条件请求的完整上下文。
@@ -1007,6 +1022,7 @@ async fn platforms_lite_from_github(
     clean_id: &str,
     start: std::time::Instant,
 ) -> crate::AppResult<PlatformsLiteResult> {
+    let generation = state.catalog().projection_generation();
     let ctx = format!("op=platforms-lite id={}", clean_id);
     let probe = match probe_github_release(state, sources, clean_id, &ctx).await {
         Ok(p) => p,
@@ -1062,6 +1078,7 @@ async fn platforms_lite_from_github(
             let stale = rel.stale;
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
+                check_catalog_generation(state, generation)?;
                 let resolved_tag =
                     matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
                         .then_some(rel.tag.as_str())
@@ -1110,6 +1127,7 @@ async fn platforms_lite_from_github(
             // 已知存在的仓库在 `releases/latest` 返回确定性 404 = 零发布，确认 Other。
             if probe.diag.status == Some(404) {
                 if let Ok(db) = state.db() {
+                    check_catalog_generation(state, generation)?;
                     if repo_known_to_exist(state, &db, clean_id) {
                         write_back_lite_platforms(
                             state,
@@ -1203,6 +1221,7 @@ async fn github_latest_release_lightweight(
     sources: DetailSources<'_>,
     clean_id: &str,
 ) -> Result<LightweightRelease, String> {
+    let generation = state.catalog().projection_generation();
     let ctx = format!("op=check_updates app={}", clean_id);
     let probe = match probe_github_release(state, sources, clean_id, &ctx).await {
         Ok(p) => p,
@@ -1261,6 +1280,7 @@ async fn github_latest_release_lightweight(
         Ok(rel) => {
             let remote_confirmed = rel.remote_confirmed();
             if let Ok(db) = state.db() {
+                check_catalog_generation(state, generation)?;
                 let resolved_tag = remote_confirmed.then_some(rel.tag.as_str());
                 apply_release_cache_effects(
                     &db,

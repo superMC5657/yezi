@@ -141,7 +141,7 @@ impl CatalogService {
         self.fetch_http_catalog(url, cached_etag, mirror).await
     }
 
-    /// HTTP 清单拉取：经共享无令牌清单传输（[`crate::forge::http::fetch_manifest_with_mirror_fallback`]）；
+    /// HTTP 清单拉取：经共享无令牌清单传输（[`crate::forge::http::fetch_catalog_manifest`]）；
     /// 非 304 响应只做单次 JSON 解析，镜像通道额外执行严格结构校验，镜像侧 ETag 不落库。
     pub(crate) async fn fetch_http_catalog(
         &self,
@@ -149,8 +149,7 @@ impl CatalogService {
         cached_etag: Option<&str>,
         mirror_prefix: Option<&str>,
     ) -> Result<RemoteCatalogFetch, String> {
-        let fetched = crate::forge::http::fetch_manifest_with_mirror_fallback(
-            &crate::forge::http::manifest_client(),
+        let fetched = crate::forge::http::fetch_catalog_manifest(
             crate::forge::http::ManifestRequest {
                 url,
                 cached_etag,

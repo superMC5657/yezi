@@ -2,7 +2,8 @@ use super::*;
 use crate::test_support::wait_until;
 use gpui::{size, Modifiers, VisualTestContext};
 use gpui_component::Root;
-use yezi_core::runtime::BootstrapOptions;
+use yezi_core::models::CatalogSourceFailure;
+use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
 const A: &str = "https://first.example.org/catalog.json";
 const B: &str = "https://second.example.org/catalog.json";
@@ -28,6 +29,8 @@ fn report(failed_sources: usize) -> SyncCatalogResult {
         count: 42,
         message: String::new(),
         failed_sources,
+        all_failed: false,
+        failures: Vec::new(),
         graduated: vec!["acme/tool".into()],
     }
 }
@@ -38,10 +41,39 @@ fn sync_feedback_distinguishes_partial_failure_and_preserves_graduation() {
         let (text, tone) = sync_notice(locale, false, Ok(report(0)));
         assert_eq!(tone, NoticeTone::Success);
         assert!(text.contains("42") && text.contains("acme/tool"));
-        let (text, tone) = sync_notice(locale, true, Ok(report(3)));
+        let mut partial = report(3);
+        partial.failures = vec![
+            CatalogSourceFailure {
+                index: 0,
+                reason: CatalogSourceFailureReason::Address,
+            },
+            CatalogSourceFailure {
+                index: 1,
+                reason: CatalogSourceFailureReason::Manifest,
+            },
+            CatalogSourceFailure {
+                index: 2,
+                reason: CatalogSourceFailureReason::License,
+            },
+        ];
+        let (text, tone) = sync_notice(locale, true, Ok(partial.clone()));
+        let primary = t(locale, "settings.catalog_failure_primary");
+        let row = |index| t_args(locale, "settings.catalog_failure_row", &[("index", index)]);
         assert_eq!(tone, NoticeTone::Warning);
         assert!(text.starts_with(t(locale, "settings.catalog_saved")));
         assert!(text.contains("42") && text.contains('3') && text.contains("acme/tool"));
+        for (source, reason) in [
+            (primary.to_owned(), "settings.catalog_failure_address"),
+            (row("1"), "settings.catalog_failure_manifest"),
+            (row("2"), "settings.catalog_failure_license"),
+        ] {
+            assert!(text.contains(&format!("{source}: {}", t(locale, reason))));
+        }
+        partial.all_failed = true;
+        let (text, tone) = sync_notice(locale, false, Ok(partial));
+        assert_eq!(tone, NoticeTone::Error);
+        assert!(text.starts_with(t(locale, "settings.catalog_sync_failed")));
+        assert!(text.contains(primary) && text.contains(&row("2")));
         let (text, tone) = sync_notice(locale, true, Err(yezi_core::AppError::new("private-url")));
         assert_eq!(tone, NoticeTone::Error);
         assert!(text.starts_with(t(locale, "settings.catalog_saved")));
@@ -73,8 +105,15 @@ fn empty_sources_are_distinct_from_an_unreadable_list() {
     );
 }
 
-#[gpui::test]
-fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContext) {
+fn open_section(
+    cx: &mut gpui::TestAppContext,
+    sources: Option<&str>,
+) -> (
+    tempfile::TempDir,
+    Arc<CoreRuntime>,
+    Entity<NetworkAccountSection>,
+    VisualTestContext,
+) {
     cx.executor().allow_parking();
     let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -85,7 +124,13 @@ fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContex
     opts.register_protocol = false;
     let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
-    let persisted = || core.settings().get_settings().unwrap()["catalog_source_urls"].clone();
+    if let Some(raw) = sources {
+        core.state
+            .db()
+            .unwrap()
+            .set_setting("catalog_source_urls", raw)
+            .unwrap();
+    }
     let (section, handle) = cx.update(|cx| {
         gpui_component::init(cx);
         Locale::init(cx, Locale::ZhCn);
@@ -102,10 +147,18 @@ fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContex
             .unwrap();
         (slot.unwrap(), handle)
     });
-    let mut v = VisualTestContext::from_window(handle.into(), cx);
+    let v = VisualTestContext::from_window(handle.into(), cx);
     v.simulate_resize(size(px(1100.), px(900.)));
     let store = cx.read(|cx| section.read(cx).app_store.clone());
     wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+    (dir, core, section, v)
+}
+
+#[gpui::test]
+fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContext) {
+    let (_dir, core, section, mut v) = open_section(cx, None);
+    let store = cx.read(|cx| section.read(cx).app_store.clone());
+    let persisted = || core.settings().get_settings().unwrap()["catalog_source_urls"].clone();
     let refresh = Rc::new(Cell::new(0));
     let _events = cx.update(|cx| {
         let refresh = refresh.clone();
@@ -185,6 +238,26 @@ fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContex
         "mirror.draft"
     );
 
+    let formatted = A.replacen("https", "HTTPS", 1);
+    set(&mut v, 0, &format!("  {formatted}  "));
+    assert_eq!(draft(), [A, B]);
+    click(&mut v, "settings-save-catalog-source");
+    assert!(!cx.read(|cx| section.read(cx).catalog.confirmation.is_some()));
+    click(&mut v, "settings-cancel-catalog-source");
+    assert_eq!(
+        cx.read(|cx| section.read(cx).catalog.rows[0]
+            .input
+            .read(cx)
+            .value()
+            .to_string()),
+        A
+    );
+    set(&mut v, 1, &formatted);
+    assert_eq!(draft(), [A, A]);
+    click(&mut v, "settings-save-catalog-source");
+    assert!(!cx.read(|cx| section.read(cx).catalog.confirmation.is_some()));
+    click(&mut v, "settings-cancel-catalog-source");
+
     set(&mut v, 0, C);
     click(&mut v, "settings-save-catalog-source");
     assert!(cx.read(|cx| section.read(cx).catalog.confirmation.is_some()));
@@ -235,4 +308,89 @@ fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContex
     assert_eq!(draft(), [C]);
     assert_eq!(notice(), None);
     assert_eq!(refresh.get(), 4);
+}
+
+#[test]
+fn normalize_source_only_trims_and_lowercases_supported_schemes() {
+    assert_eq!(
+        normalize_source("  hTtPs://EXAMPLE.com/Catalog.JSON?Key=Value  "),
+        "https://EXAMPLE.com/Catalog.JSON?Key=Value"
+    );
+    assert_eq!(
+        normalize_source("FILE:///Path/Manifest.JSON"),
+        "file:///Path/Manifest.JSON"
+    );
+    assert_eq!(
+        normalize_source("FTP://Example.com/X"),
+        "FTP://Example.com/X"
+    );
+    assert_eq!(normalize_source("/Missed/Case.JSON"), "/Missed/Case.JSON");
+}
+
+#[gpui::test]
+fn only_confirmed_corrupt_state_offers_reset_and_recovery_syncs(cx: &mut gpui::TestAppContext) {
+    const BAD: &str = "{broken";
+    const RESET: &str = "settings-recover-catalog-sources";
+    let (_dir, core, section, mut v) = open_section(cx, Some(BAD));
+    let store = cx.read(|cx| section.read(cx).app_store.clone());
+    let persisted = || core.settings().get_settings().unwrap()["catalog_source_urls"].clone();
+    draw(&mut v);
+    assert!(v.debug_bounds(RESET).is_none());
+    click(&mut v, "settings-catalog-advanced-toggle");
+    assert!(v.debug_bounds(RESET).is_some());
+    assert!(v.debug_bounds("settings-add-source").is_none());
+
+    store.update(cx, |store, cx| {
+        store.library.settings.catalog_sources_invalid = false;
+        cx.notify();
+    });
+    draw(&mut v);
+    assert!(v.debug_bounds(RESET).is_none());
+    v.update(|window, cx| {
+        section.update(cx, |s, cx| {
+            s.run_catalog_action(CatalogAction::Recover, window, cx, async {
+                panic!("unavailable list cannot sync via reset")
+            });
+        });
+    });
+    assert!(!cx.read(|cx| store.read(cx).library.catalog_syncing));
+    assert_eq!(
+        core.state
+            .db()
+            .unwrap()
+            .get_setting("catalog_source_urls")
+            .unwrap()
+            .as_deref(),
+        Some(BAD)
+    );
+
+    store.update(cx, |store, cx| {
+        store.trigger_app_event(AppEvent::DataImported, cx)
+    });
+    draw(&mut v);
+    assert!(v.debug_bounds(RESET).is_some());
+    let (send, recv) = tokio::sync::oneshot::channel();
+    v.update(|window, cx| {
+        section.update(cx, |s, cx| {
+            s.run_catalog_action(CatalogAction::Recover, window, cx, async move {
+                recv.await.unwrap()
+            });
+        });
+    });
+    assert_eq!(persisted(), "[]");
+    assert_eq!(
+        core.state
+            .db()
+            .unwrap()
+            .get_setting("catalog_source_urls_recovery")
+            .unwrap()
+            .as_deref(),
+        Some(BAD)
+    );
+    assert!(cx.read(|cx| store.read(cx).library.catalog_syncing));
+    send.send(Ok(report(0))).unwrap();
+    wait_until(cx, |cx| !store.read(cx).library.catalog_syncing);
+    draw(&mut v);
+    assert!(v.debug_bounds(RESET).is_none());
+    assert!(v.debug_bounds("settings-add-source").is_some());
 }

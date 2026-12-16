@@ -990,8 +990,16 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
     let mut new_empty = detail("acme/tool", "acme", "tool");
     new_empty.core.latest_version = "v0.2.3".to_string();
     new_empty.releases = Vec::new();
-    let (persisted, _) =
-        persist_github_detail(&state, "acme/tool", &mut new_empty, None, &[], 2_000);
+    let (persisted, _) = persist_github_detail(
+        &state,
+        "acme/tool",
+        &mut new_empty,
+        None,
+        &[],
+        2_000,
+        state.catalog().projection_generation(),
+    )
+    .unwrap();
     assert!(persisted);
     assert!(
         new_empty.releases.is_empty(),
@@ -1012,8 +1020,16 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
     let mut same_empty = detail("acme/tool", "acme", "tool");
     same_empty.core.latest_version = "v0.2.1".to_string();
     same_empty.releases = Vec::new();
-    let (persisted_same, _) =
-        persist_github_detail(&state, "acme/tool", &mut same_empty, None, &[], 3_000);
+    let (persisted_same, _) = persist_github_detail(
+        &state,
+        "acme/tool",
+        &mut same_empty,
+        None,
+        &[],
+        3_000,
+        state.catalog().projection_generation(),
+    )
+    .unwrap();
     assert!(persisted_same);
     assert_eq!(same_empty.releases.len(), 1);
     assert_eq!(same_empty.releases[0].name, "app-0.2.1-setup.exe");
@@ -1348,5 +1364,58 @@ async fn resolve_github_detail_backfills_concurrent_readme_variants_and_rejects_
     assert!(
         bumped.readme_variants.is_none(),
         "pre-request memo from v1.0.0 must not be backfilled onto v2.0.0"
+    );
+}
+
+#[test]
+fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change() {
+    use crate::github::catalog_service::{CatalogSnapshot, CatalogVia};
+
+    let state = test_state();
+    let url = "https://example.test/catalog.json".to_string();
+    let mut source_item = catalog_item("acme/tool", &["windows"]);
+    source_item.name = "old owner".into();
+    let update = CatalogSnapshot {
+        url: url.clone(),
+        items: vec![source_item],
+        etag: None,
+        via: CatalogVia::Direct,
+    };
+    let apply = |sources: &[String], updates: &[CatalogSnapshot]| {
+        let db = state.db().unwrap();
+        let projection = db
+            .with_immediate_transaction(|| {
+                state
+                    .catalog()
+                    .reconcile_sources(&db, None, sources, updates)?;
+                state.catalog().read_projection(&db)
+            })
+            .unwrap();
+        state.catalog().publish_projection(projection);
+    };
+    apply(std::slice::from_ref(&url), std::slice::from_ref(&update));
+    let generation = state.catalog().projection_generation();
+    let mut delayed = detail("acme/tool", "acme", "tool");
+    delayed.core.name = "stale payload".into();
+    delayed.core.icon = "https://raw.githubusercontent.com/acme/tool/old.png".into();
+    apply(&[], &[]);
+    // A → 无源 → A 也不能让旧请求越过写入护栏。
+    apply(&[url], &[update]);
+    assert!(persist_github_detail(
+        &state,
+        "acme/tool",
+        &mut delayed,
+        None,
+        &[],
+        1_000,
+        generation
+    )
+    .is_err());
+    let db = state.db().unwrap();
+    assert!(db.get_app_detail("acme/tool", None).unwrap().is_none());
+    assert!(db.get_icon_cycle("acme/tool").unwrap().is_none());
+    assert_eq!(
+        state.catalog().get_catalog_item("acme/tool").unwrap().name,
+        "old owner"
     );
 }

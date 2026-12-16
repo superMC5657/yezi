@@ -17,6 +17,7 @@ interface SourceRow {
 }
 
 export function useCatalogEditor(raw: string, sync: CatalogSync) {
+  const corrupt = sync.loaded && raw === 'null';
   const saved = useMemo(() => parseSources(raw), [raw]);
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState<{ base: string; rows: SourceRow[]; confirming: boolean } | null>(null);
@@ -53,6 +54,10 @@ export function useCatalogEditor(raw: string, sync: CatalogSync) {
   return {
     expanded, setExpanded, sync, rows, pending, confirming, invalid, dirty, canCancel, save,
     readable: saved !== null && sync.loaded,
+    corrupt,
+    recover: () => {
+      if (corrupt && !pending) void sync.run([]);
+    },
     add: () => edit([...rows, { id: nextId.current--, value: '' }]),
     remove: (id: number) => edit(rows.filter((row) => row.id !== id)),
     change: (id: number, value: string) => edit(rows.map((row) => row.id === id ? { id, value } : row)),

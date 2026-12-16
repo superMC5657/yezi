@@ -98,7 +98,7 @@ export const App: React.FC = () => {
   const {
     theme,
     settings,
-    applyPersistedSettings,
+    captureSettingsSnapshot,
     handleToggleTheme,
     handleSetTheme,
     handleToggleLanguage,
@@ -146,6 +146,7 @@ export const App: React.FC = () => {
 
   const {
     searchQuery,
+    localResultSeqRef,
     currentSearchIdRef,
     isSearchingLocal,
     isSearchingOnline,
@@ -229,12 +230,13 @@ export const App: React.FC = () => {
     searchContext: {
       currentSearchIdRef,
       activeQuery: searchQuery.trim(),
+      localResultSeqRef,
     },
     localApps: resolvedLocalApps,
     library: {
       setFavoriteIds,
       setOAuthUser,
-      applyPersistedSettings,
+      captureSettingsSnapshot,
     },
     notify: { showToast, t },
   });

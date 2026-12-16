@@ -145,6 +145,25 @@ describe('useSearchState：本地搜索路由', () => {
     }
   });
 
+  it.each(['typing', 'submit'] as const)('目录刷新后丢弃迟到的 %s 本地结果，而不丢弃在线搜索', async (entry) => {
+    const { rendered, deps } = renderSearch();
+    let finish!: (rows: AppSummary[]) => void;
+    mocks.searchApps.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    mocks.searchAppsOnline.mockResolvedValueOnce({ rows: [makeApp('now/app')], sid: 'new' });
+    await act(async () => {
+      void (entry === 'typing'
+        ? rendered.result.current.handleSearchChange('query')
+        : rendered.result.current.handleSearchSubmit('query', { forceRefresh: true }));
+    });
+    await act(async () => {
+      ++rendered.result.current.localResultSeqRef.current;
+      finish([makeApp('removed/app')]);
+    });
+    expect(deps.setApps).not.toHaveBeenCalled();
+    expect(rendered.result.current.isSearchingLocal).toBe(false);
+    if (entry === 'submit') expect(rendered.result.current.onlineApps[0]?.id).toBe('now/app');
+  });
+
   it('stale 守卫：旧词迟到的本地回包不覆盖新词', async () => {
     const { rendered, deps } = renderSearch('home');
     let resolveA: ((rows: AppSummary[]) => void) | undefined;

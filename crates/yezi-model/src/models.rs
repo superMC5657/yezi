@@ -178,7 +178,26 @@ pub struct ReadmeVariantsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogSourceFailureReason {
+    Address,
+    Manifest,
+    License,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogSourceFailure {
+    /// 0 表示主清单，额外清单按设置列表从 1 开始编号，不回显用户地址。
+    pub index: usize,
+    pub reason: CatalogSourceFailureReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncCatalogResult {
+    #[serde(default)]
+    pub failures: Vec<CatalogSourceFailure>,
+    #[serde(default)]
+    pub all_failed: bool,
     #[serde(default)]
     pub failed_sources: usize,
     #[serde(default)]
