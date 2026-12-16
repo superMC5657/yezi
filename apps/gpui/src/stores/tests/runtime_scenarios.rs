@@ -1569,7 +1569,8 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                     scroll(&mut window, y);
                     click(&mut window, "row-log-acme/app500");
                     click(&mut window, "ver-edit-acme/app500");
-                    window.simulate_keystrokes("ctrl-a 9");
+                    window.simulate_keystrokes(crate::test_support::SELECT_ALL);
+                    window.simulate_keystrokes("9");
                     draw(&mut window);
                     let editor = list.read_with(&window, |v, _| v.editor().unwrap());
                     assert_eq!(
@@ -1597,7 +1598,8 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                     draw(&mut window);
                     assert_eq!(frame_trace::value("submit.version"), 1);
                     click(&mut window, "ver-edit-acme/app500");
-                    window.simulate_keystrokes("ctrl-a 8 escape");
+                    window.simulate_keystrokes(crate::test_support::SELECT_ALL);
+                    window.simulate_keystrokes("8 escape");
                     draw(&mut window);
                     assert!(list.read_with(&window, |v, _| v.editor().is_none()));
                     assert_eq!(frame_trace::value("submit.version"), 1);
