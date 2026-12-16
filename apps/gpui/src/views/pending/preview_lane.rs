@@ -91,12 +91,14 @@ pub fn render_pending_preview_lane(
             .ghost()
             .xsmall()
             .compact()
-            .icon(Icon::new(if collapsed {
-                YeziIcon::ChevronDown
-            } else {
-                YeziIcon::ChevronUp
-            })
-            .size(px(12.0)))
+            .icon(
+                Icon::new(if collapsed {
+                    YeziIcon::ChevronDown
+                } else {
+                    YeziIcon::ChevronUp
+                })
+                .size(px(12.0)),
+            )
             .label(if collapsed {
                 t(locale, "pending.preview.expand")
             } else {

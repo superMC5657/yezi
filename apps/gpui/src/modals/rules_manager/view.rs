@@ -82,7 +82,8 @@ impl Render for RulesManagerModal {
                 })
                 .unwrap_or_else(|| t(locale, "rules.form_custom_input_placeholder").to_string());
 
-            let mut target_items: Vec<FlyoutMenuItem> = Vec::with_capacity(installed_apps.len() + 2);
+            let mut target_items: Vec<FlyoutMenuItem> =
+                Vec::with_capacity(installed_apps.len() + 2);
             let weak_custom = weak_entity.clone();
             target_items.push(
                 FlyoutMenuItem::action(
@@ -192,21 +193,15 @@ impl Render for RulesManagerModal {
                                     .items_center()
                                     .gap(px(8.0))
                                     .when(!installed_apps.is_empty(), |row| {
-                                        row.child(
-                                            div()
-                                                .w(px(240.0))
-                                                .child(
-                                                    FlyoutMenu::new(target_trigger)
-                                                        .items(target_items),
-                                                ),
-                                        )
+                                        row.child(div().w(px(240.0)).child(
+                                            FlyoutMenu::new(target_trigger).items(target_items),
+                                        ))
                                     })
                                     .when(self.selected_installed_id.is_none(), |row| {
                                         row.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(Input::new(&self.custom_id_input).h(px(30.0))),
+                                            div().flex_1().min_w_0().child(
+                                                Input::new(&self.custom_id_input).h(px(30.0)),
+                                            ),
                                         )
                                     }),
                             ),
@@ -254,11 +249,9 @@ impl Render for RulesManagerModal {
                                         }),
                                     ))
                                     .when(self.rule_type == ManualRuleType::Skip, |row| {
-                                        row.child(
-                                            div().w(px(220.0)).child(
-                                                Input::new(&self.skip_version_input).h(px(30.0)),
-                                            ),
-                                        )
+                                        row.child(div().w(px(220.0)).child(
+                                            Input::new(&self.skip_version_input).h(px(30.0)),
+                                        ))
                                     }),
                             ),
                     )
@@ -340,13 +333,11 @@ impl Render for RulesManagerModal {
             )
             .child(
                 div().w(px(200.0)).child(
-                    Input::new(&self.search_input)
-                        .h(px(30.0))
-                        .prefix(
-                            Icon::new(YeziIcon::Search)
-                                .size(px(13.0))
-                                .text_color(palette.text_tertiary),
-                        ),
+                    Input::new(&self.search_input).h(px(30.0)).prefix(
+                        Icon::new(YeziIcon::Search)
+                            .size(px(13.0))
+                            .text_color(palette.text_tertiary),
+                    ),
                 ),
             );
 

@@ -333,7 +333,9 @@ impl RenderOnce for HeroBanner {
             .size(theme.space(96.0))
             .fit(ObjectFit::Contain)
             .radius(px(16.0))
-            .badge_font_size(px(36.0 * theme.ui_scale.factor() * theme.font_scale.factor()));
+            .badge_font_size(px(36.0
+                * theme.ui_scale.factor()
+                * theme.font_scale.factor()));
         if crate::stores::is_remote_http_url(icon_src) {
             hero_icon = hero_icon.remote_url_hint(icon_src.to_string());
         } else if !icon_src.is_empty() {

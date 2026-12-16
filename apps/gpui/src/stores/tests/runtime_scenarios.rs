@@ -1734,13 +1734,22 @@ fn view_shell_favorites_grid(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(&mut window);
-    let with_notice = window.debug_bounds("compact-row-acme/app0001").unwrap().top();
+    let with_notice = window
+        .debug_bounds("compact-row-acme/app0001")
+        .unwrap()
+        .top();
     store.update(&mut window, |s, cx| {
         s.library.watch_notifications.clear();
         cx.notify();
     });
     draw(&mut window);
-    assert!(window.debug_bounds("compact-row-acme/app0001").unwrap().top() < with_notice);
+    assert!(
+        window
+            .debug_bounds("compact-row-acme/app0001")
+            .unwrap()
+            .top()
+            < with_notice
+    );
     let key = crate::stores::self_query_key("Alice");
     feed.update(&mut window, |v, cx| {
         v.set_test_rows(

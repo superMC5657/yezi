@@ -1629,14 +1629,10 @@ impl RenderOnce for FeaturedCardGrid {
             .gap(gap)
             .child(probe)
             .children(rows.into_iter().map(|row| {
-                h_flex()
-                    .w_full()
-                    .items_stretch()
-                    .gap(gap)
-                    .children(
-                        row.into_iter()
-                            .map(|el| div().flex_1().min_w_0().child(el).into_any_element()),
-                    )
+                h_flex().w_full().items_stretch().gap(gap).children(
+                    row.into_iter()
+                        .map(|el| div().flex_1().min_w_0().child(el).into_any_element()),
+                )
             }))
     }
 }

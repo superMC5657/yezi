@@ -630,9 +630,9 @@ impl RenderOnce for AppIconFrame {
             .fit(ObjectFit::Contain)
             .inset_padding(theme.space(self.size.inset_px()))
             .radius(radius)
-            .badge_font_size(px(
-                self.size.badge_font_px() * theme.ui_scale.factor() * theme.font_scale.factor()
-            ))
+            .badge_font_size(px(self.size.badge_font_px()
+                * theme.ui_scale.factor()
+                * theme.font_scale.factor()))
             .force_badge(self.force_badge);
         if let Some(app_id) = self.app_id {
             icon = icon.app_id(app_id);

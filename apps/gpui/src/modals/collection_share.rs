@@ -580,13 +580,11 @@ impl Render for CollectionShareModal {
                                     .gap(px(6.0))
                                     .child(
                                         div().w(px(180.0)).child(
-                                            Input::new(&self.search_input)
-                                                .small()
-                                                .prefix(
-                                                    Icon::new(YeziIcon::Search)
-                                                        .size(px(13.0))
-                                                        .text_color(palette.text_tertiary),
-                                                ),
+                                            Input::new(&self.search_input).small().prefix(
+                                                Icon::new(YeziIcon::Search)
+                                                    .size(px(13.0))
+                                                    .text_color(palette.text_tertiary),
+                                            ),
                                         ),
                                     )
                                     .child(

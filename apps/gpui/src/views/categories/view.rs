@@ -235,10 +235,9 @@ impl Render for CategoriesView {
                                                     div()
                                                         .font_family(theme.mono_font_family.clone())
                                                         .text_color(palette.text_tertiary)
-                                                        .text_size(px(
-                                                            10.0 * theme.ui_scale.factor()
-                                                                * theme.font_scale.factor(),
-                                                        ))
+                                                        .text_size(px(10.0
+                                                            * theme.ui_scale.factor()
+                                                            * theme.font_scale.factor()))
                                                         .child(format!("/{cat_id}")),
                                                 ),
                                         ),
@@ -300,33 +299,35 @@ impl Render for CategoriesView {
                                         .flex_1()
                                         .min_w_0()
                                         .when(!stat.preview_apps.is_empty(), |this| {
-                                            this.child(
-                                                h_flex().items_center().children(
-                                                    stat.preview_apps.into_iter().enumerate().map(
-                                                        |(i, app)| {
-                                                            let src = app.core.icon.trim();
-                                                            let mut icon = crate::components::AppIcon::new(
+                                            this.child(h_flex().items_center().children(
+                                                stat.preview_apps.into_iter().enumerate().map(
+                                                    |(i, app)| {
+                                                        let src = app.core.icon.trim();
+                                                        let mut icon =
+                                                            crate::components::AppIcon::new(
                                                                 app.core.name.clone(),
                                                             )
                                                             .app_id(app.core.id.clone())
                                                             .size(px(22.0))
                                                             .radius(theme.radii.sm);
-                                                            if crate::stores::is_remote_http_url(src) {
-                                                                icon = icon.remote_url_hint(src.to_string());
-                                                            } else if !src.is_empty() {
-                                                                icon = icon.local_path(std::path::PathBuf::from(src));
-                                                            }
-                                                            div()
-                                                                .when(i > 0, |d| d.ml(px(-6.0)))
-                                                                .rounded(theme.radii.sm)
-                                                                .border_1()
-                                                                .border_color(palette.bg_card)
-                                                                .overflow_hidden()
-                                                                .child(icon)
-                                                        },
-                                                    ),
+                                                        if crate::stores::is_remote_http_url(src) {
+                                                            icon = icon
+                                                                .remote_url_hint(src.to_string());
+                                                        } else if !src.is_empty() {
+                                                            icon = icon.local_path(
+                                                                std::path::PathBuf::from(src),
+                                                            );
+                                                        }
+                                                        div()
+                                                            .when(i > 0, |d| d.ml(px(-6.0)))
+                                                            .rounded(theme.radii.sm)
+                                                            .border_1()
+                                                            .border_color(palette.bg_card)
+                                                            .overflow_hidden()
+                                                            .child(icon)
+                                                    },
                                                 ),
-                                            )
+                                            ))
                                             .child(
                                                 div()
                                                     .flex_1()
@@ -391,7 +392,8 @@ impl Render for CategoriesView {
                                 t(locale, "categories.no_apps_device_filter").to_string(),
                                 t(locale, "categories.reset_device_filter").to_string(),
                                 move |_, _, cx| {
-                                    store_reset_hall.update(cx, |s, cx| s.reset_platform_filter(cx));
+                                    store_reset_hall
+                                        .update(cx, |s, cx| s.reset_platform_filter(cx));
                                 },
                             )
                             .description(

@@ -11009,7 +11009,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -11077,14 +11077,14 @@ dependencies = [
 
 [[package]]
 name = "yezi-assets"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "yezi-model",
 ]
 
 [[package]]
 name = "yezi-catalog"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -11108,7 +11108,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-core"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "hex",
@@ -11138,7 +11138,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-db"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "log",
  "rusqlite",
@@ -11152,7 +11152,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-desktop"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -11189,7 +11189,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-gpui"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "gpui-component",
  "gpui-pre",
@@ -11210,7 +11210,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-model"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "hex",
  "semver",
@@ -11223,7 +11223,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-net"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -11247,7 +11247,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-recommend"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -11258,7 +11258,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-scanner"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -11271,7 +11271,7 @@ dependencies = [
 
 [[package]]
 name = "yezi-tauri"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "log",

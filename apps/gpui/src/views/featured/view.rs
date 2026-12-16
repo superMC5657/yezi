@@ -170,11 +170,11 @@ impl Render for FeaturedView {
                 .border_1()
                 .border_color(palette.border_subtle)
                 .bg(palette.bg_hero_banner)
-                .child(
-                    div()
-                        .mb(px(8.0))
-                        .child(skeleton_box(relative(0.38).into(), px(12.0).into(), cx)),
-                )
+                .child(div().mb(px(8.0)).child(skeleton_box(
+                    relative(0.38).into(),
+                    px(12.0).into(),
+                    cx,
+                )))
                 .child(skeleton_box(relative(0.78).into(), px(10.0).into(), cx))
         });
 
