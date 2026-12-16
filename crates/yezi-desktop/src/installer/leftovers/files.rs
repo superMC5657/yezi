@@ -477,15 +477,16 @@ mod tests {
         let backup = dir.path().join("backup");
         fs::write(&live, b"program").unwrap();
         deny_write_attributes(&live);
+        // Test the fixture's ACL without the backup semantics used for directory handles.
+        // Privileged Windows runners can otherwise override the denial.
         assert_eq!(
-            open(
-                &live,
-                false,
-                REMOVE | FILE_WRITE_ATTRIBUTES,
-                FILE_SHARE_READ
-            )
-            .unwrap_err()
-            .kind(),
+            File::options()
+                .access_mode(ACCESS | REMOVE | FILE_WRITE_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&live)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::PermissionDenied
         );
         let proof = file_proof(&live).unwrap();
