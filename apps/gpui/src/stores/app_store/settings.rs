@@ -31,6 +31,9 @@ impl AppStore {
         }
         if let Ok(map) = core.settings().get_settings() {
             self.library.apply_persisted_settings(&map);
+        } else if key == "catalog_source_urls" {
+            // 写入已经提交，回读暂时失败也不能让编辑器恢复成旧列表。
+            self.library.settings.catalog_source_urls = serde_json::from_str(value).ok();
         }
         self.sync_library_settings(window, cx);
         if key == "enable_local_affinity" || key == "enable_github_affinity" {

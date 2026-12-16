@@ -81,7 +81,7 @@ pub struct AppSettings {
     pub detail_cache_ttl_minutes: i64,
     pub asset_cache_max_mb: u64,
     pub asset_cache_max_files: usize,
-    pub catalog_source_url: String,
+    pub catalog_source_urls: Option<Vec<String>>,
     pub watch_notify_frequency: WatchNotifyFrequency,
     pub show_custom: bool,
     pub enable_local_affinity: bool,
@@ -107,7 +107,7 @@ impl Default for AppSettings {
             detail_cache_ttl_minutes: cfg.cache.detail_ttl_minutes,
             asset_cache_max_mb: cfg.cache.asset_max_mb,
             asset_cache_max_files: cfg.cache.asset_max_files,
-            catalog_source_url: cfg.catalog.default_source_url.clone(),
+            catalog_source_urls: None,
             watch_notify_frequency: WatchNotifyFrequency::Daily,
             show_custom: true,
             enable_local_affinity: true,
@@ -126,6 +126,11 @@ fn parse_bool(raw: Option<&String>, default: bool) -> bool {
 }
 
 impl AppSettings {
+    pub(super) fn catalog_sources(map: &HashMap<String, String>) -> Option<Vec<String>> {
+        map.get("catalog_source_urls")
+            .and_then(|v| serde_json::from_str(v).ok())
+    }
+
     /// 从 `get_settings()` 键值映射解析并按后端同口径回退默认值。
     pub fn from_persisted(map: &HashMap<String, String>) -> Self {
         let mut s = Self::default();
@@ -183,9 +188,7 @@ impl AppSettings {
                 }
             }
         }
-        if let Some(v) = map.get("catalog_source_url") {
-            s.catalog_source_url = v.clone();
-        }
+        s.catalog_source_urls = Self::catalog_sources(map);
         s.watch_notify_frequency = WatchNotifyFrequency::from_setting(
             map.get("watch_notify_frequency").map(String::as_str),
         );
@@ -313,6 +316,7 @@ pub struct LibraryStore {
     pub oauth_user: Option<OAuthUser>,
     pub host_quotas: HashMap<String, HostQuotaEvent>,
     pub settings: AppSettings,
+    pub catalog_syncing: bool,
 }
 
 impl LibraryStore {
