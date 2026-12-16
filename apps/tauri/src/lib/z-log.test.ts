@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/plugin-log', () => ({
   error: pluginLog.error,
 }));
 
-// 模块内 sid/去重窗/isInitialized 为进程级状态：每例重载，保证互不串扰。
+// 模块内去重窗（lastLine/lastAt）与 isInitialized 为进程级状态：每例重载，保证互不串扰。
 async function loadZLog(): Promise<typeof import('./z-log')> {
   return await import('./z-log');
 }
@@ -133,7 +133,7 @@ describe('z-log redact：邮箱与宽字符（与后端同源样例）', () => {
     expect(line).toContain('***@***');
     expect(line).toContain('Bearer ***');
     expect(line).not.toContain('user@test.com');
-    // 前缀 `[sid=..] ` 之后 CJK 串原样保留、行尾宽字符不断裂（合法 UTF-8 镜像后端的 chars 遍历断言）。
+    // CJK 串原样保留、行尾宽字符不断裂（合法 UTF-8 镜像后端的 chars 遍历断言）。
     expect(line).toContain('汉'.repeat(200));
     expect(line.endsWith('汉😀')).toBe(true);
   });

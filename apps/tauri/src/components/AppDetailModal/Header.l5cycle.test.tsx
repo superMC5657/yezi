@@ -177,7 +177,7 @@ describe('Header fail-closed：dev 猜分类 + iconCycle null 仍未收录可切
         onClose={() => {}}
       />,
     );
-    // MANUAL_ONLY 下 iconCycle 恒 null：显式位 false 即渲染切图按钮。
+    // category 为 'dev' 且 is_cataloged 显式为 false 时，仍判定为未收录并渲染可用切图按钮。
     const cycleBtn = await screen.findByTitle(/下一档/);
     expect(cycleBtn.hasAttribute('disabled')).toBe(false);
     await act(async () => {

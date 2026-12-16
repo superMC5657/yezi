@@ -31,7 +31,7 @@ fn pulse_targets(
     (targets, raw_by_id)
 }
 
-/// 单事务写入脉冲表、Star 状态与未收录富卡（源仓星数/版本变化时）。
+/// 单事务写入脉冲表与 Star 状态，并在源仓星数/版本变化时批量写入未收录富卡。
 fn persist_pulse(
     db: &Database,
     catalog: &crate::github::CatalogService,

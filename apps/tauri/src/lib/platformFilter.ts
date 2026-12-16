@@ -5,7 +5,7 @@
 
 export type PlatformId = 'windows' | 'macos' | 'linux' | 'ios' | 'android' | 'other';
 
-/** 渲染顺序即侧栏宫格顺序：5 端 + 其他（3+2 → 3+3 两排）。 */
+/** 渲染顺序即侧栏宫格顺序：5 端 + 其他（3+3 两排）。 */
 export const PLATFORM_IDS: readonly PlatformId[] = [
   'windows',
   'macos',

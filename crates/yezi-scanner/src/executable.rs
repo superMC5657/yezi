@@ -654,7 +654,7 @@ impl AppScanner {
             }
         }
 
-        // 5. 调用已有 resolve_executable_path（复用第 3 步的快捷方式枚举）
+        // 5. 解析可执行路径（复用第 3 步的快捷方式枚举）
         Self::resolve_executable_path_with(None, None, config, Some(&shortcuts))
     }
 
@@ -1204,7 +1204,7 @@ impl AppScanner {
         if let Some(found) = Self::resolve_linux_via_appimage(&bare) {
             return Some((found, "appimage"));
         }
-        // 4. desktop Exec 解析（7 目录，见 `linux_desktop_dirs`）
+        // 4. desktop Exec 解析（搜索目录见 `linux_desktop_dirs`）
         if let Some(found) = Self::resolve_linux_via_desktop(&bare) {
             return Some((found, "desktop"));
         }
@@ -1484,7 +1484,7 @@ impl AppScanner {
         let meta = std::fs::metadata(p).ok()?;
         let now = super::types::now_secs();
 
-        // 优先读取文件/目录自身的创建时间 (NTFS birthtime)
+        // 优先读取文件/目录自身的创建时间（如 NTFS birthtime）
         if let Ok(created) = meta.created() {
             if let Ok(dur) = created.duration_since(std::time::UNIX_EPOCH) {
                 let ts = dur.as_secs() as i64;
@@ -1494,7 +1494,6 @@ impl AppScanner {
             }
         }
 
-        // 回退读取文件/目录自身的最后修改时间
         if let Ok(modified) = meta.modified() {
             if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
                 let ts = dur.as_secs() as i64;
@@ -1564,7 +1563,6 @@ impl AppScanner {
                                 Self::registry_entry_matches_tokens(&disp_name, &key_name, &tokens);
 
                             if is_match {
-                                // 1. 优先读取 InstallDate 字符串
                                 if let Ok(date_str) = app_key.get_value::<String, _>("InstallDate")
                                 {
                                     if let Some(parsed) =
@@ -1573,7 +1571,6 @@ impl AppScanner {
                                         return Some(parsed);
                                     }
                                 }
-                                // 2. 备选注册表项本身的 LastWriteTime
                                 if candidate_reg_time.is_none() {
                                     candidate_reg_time =
                                         super::registry::get_reg_key_last_write_time(&app_key);
@@ -1589,7 +1586,6 @@ impl AppScanner {
             }
         }
 
-        // 3. 回退尝试从物理路径/可执行文件元数据获取创建时间
         Self::detect_path_installed_at(install_path)
     }
 }
@@ -1639,7 +1635,7 @@ mod path_resolution_tests {
 
     #[test]
     fn lnk_dir_predicates_match_expected_filenames() {
-        // shortcut_scan 风格：token 子串匹配（已小写）。
+        // 文件名子串匹配谓词（已小写）。
         let tokens = ["vlc".to_string()];
         let shortcut_pred = |fname: &str| tokens.iter().any(|t| fname.contains(t));
         assert!(shortcut_pred("vlc.lnk"));

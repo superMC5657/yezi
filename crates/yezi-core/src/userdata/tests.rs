@@ -35,7 +35,7 @@ fn test_parse_import_payload_merge_rules() {
         vec!["rustdesk/rustdesk".to_string(), "videolan/vlc".to_string()]
     );
     assert_eq!(plan.watched, vec!["localsend/localsend".to_string()]);
-    // 仅白名单设置项通过（除 github_token 外全量通过），数值/布尔转字符串
+    // 仅白名单设置项通过（evil_key 与 github_token 均被忽略），数值/布尔转字符串
     let mut keys: Vec<&str> = plan.settings.iter().map(|(k, _)| k.as_str()).collect();
     keys.sort_unstable();
     assert_eq!(
@@ -51,11 +51,8 @@ fn test_parse_import_payload_merge_rules() {
         .settings
         .contains(&("detail_cache_ttl_minutes".to_string(), "60".to_string())));
 
-    // 非法版本拒绝
     assert!(parse_import_payload(r#"{"version": 2}"#).is_err());
-    // 非 JSON 拒绝
     assert!(parse_import_payload("not json").is_err());
-    // 缺省字段视为空
     let minimal = parse_import_payload(r#"{"version": 1}"#).unwrap();
     assert!(minimal.favorites.is_empty());
     assert!(minimal.watched.is_empty());

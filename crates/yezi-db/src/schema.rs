@@ -249,7 +249,7 @@ impl Database {
             -- 默认关注通知频率：daily（仅缺失时填充）
             INSERT OR IGNORE INTO user_settings (key, value) VALUES ('watch_notify_frequency', 'daily');
 
-            -- 趋势榜缓存（纯透存，后端不判 TTL；board 列供双档清扫区分 daily/其余）
+            -- 趋势榜缓存（纯透存，后端不判 TTL）
             CREATE TABLE IF NOT EXISTS trend_board_cache (
                 cache_key TEXT PRIMARY KEY,
                 board TEXT NOT NULL,
@@ -444,7 +444,7 @@ impl Database {
             );
             "#,
         )?;
-        // 幂等补列：缺列时执行 `ADD COLUMN` 补齐 `is_cataloged`（默认 0 fail-closed，启动回填按目录校准），
+        // 幂等补列：缺列时按需执行 `ADD COLUMN`（`is_cataloged` 默认 0 fail-closed，启动回填按目录校准），
         // 列存在即跳过，保证任意版本启动均可自愈。
         self.ensure_column(
             "catalog_apps",

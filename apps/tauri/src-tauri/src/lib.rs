@@ -27,7 +27,7 @@ pub fn run() {
             let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone())
                 .with_channel(TAURI_CHANNEL);
             // Tauri 壳通过 `tauri-plugin-log` 接管全局日志与 WebView 转发，
-            // 在 `CoreRuntime::bootstrap` 完成目录迁移与旧日志清理后再按同一 `runtime.paths.log_dir` 挂载。
+            // 先由 `yezi_core::runtime::prepare_logging_dir` 完成目录迁移与旧日志清理并挂载插件，再启动 `CoreRuntime::bootstrap`。
             opts.init_logger = false;
             #[cfg(mobile)]
             {

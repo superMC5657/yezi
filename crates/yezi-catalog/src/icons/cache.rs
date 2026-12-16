@@ -390,7 +390,7 @@ pub(crate) fn write_icon_file(
 }
 
 /// 运行期图标配额节流：每 25 次写入或距上次淘汰超过 5 分钟放行一次全目录扫描
-/// （启动期另有一次全量淘汰，见 `lib.rs`）。
+/// （启动期另有一次全量淘汰，见 `yezi-core/src/runtime.rs`）。
 static ICON_QUOTA_THROTTLE: QuotaThrottle =
     QuotaThrottle::new(25, u64::MAX, Some(std::time::Duration::from_secs(300)));
 

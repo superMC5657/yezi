@@ -483,7 +483,6 @@ fn collect_strict_matches_submit_strict() {
     let mit = draft_item("o/r", "o", "r");
     assert!(validate_custom_item(&mit, ValidateMode::CollectStrict, &strict_gate()).is_ok());
     assert!(validate_custom_item(&mit, ValidateMode::SubmitStrict, &strict_gate()).is_ok());
-    // constants share the same value.
     assert_eq!(CUSTOM_APP_STATUS_COLLECTED, "collected");
 }
 
@@ -791,7 +790,7 @@ fn upsert_custom_app_payload_strips_added_at_from_disk_payload() {
 #[test]
 fn update_custom_app_from_detail_and_platforms_mirror_catalog_apps_rules() {
     let db = Database::open_in_memory().unwrap();
-    // 1. draft 与 archived 不受详情回写影响
+    // draft 不受详情回写影响
     let mut draft = draft_item("o/draft", "o", "draft");
     draft.stars = 1;
     draft.platforms = vec![];

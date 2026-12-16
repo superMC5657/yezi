@@ -60,7 +60,7 @@ pub fn is_app_bundle_tarball(name_lower: &str) -> bool {
         || name_lower.ends_with(".app.tar")
 }
 
-/// 是否为 tarball 扩展名（不含 `.tar.bz2` 等不支持解压的后缀时另由 kind 拦截）。
+/// 是否为 tarball 扩展名（包含 `.tar.bz2` 等不支持解压的后缀，后者另在 `classify_single` 中归为 `AssetKind::Other` 拦截）。
 pub(crate) fn is_tar_archive(name_lower: &str) -> bool {
     name_lower.ends_with(".tar.gz")
         || name_lower.ends_with(".tar.xz")

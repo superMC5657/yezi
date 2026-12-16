@@ -8,7 +8,7 @@ export const TRENDS_CACHE_MAX_ENTRIES = 200;
 
 const trendsCache = new Map<string, { timestamp: number; data: TrendRepo[] }>();
 
-/** 缓存键 = board + language + category（统一口径；三段归一 trim().toLowerCase()，读写同源）。 */
+/** 缓存键 = board + language + category（language 与 category 经 normalizeId 归一，读写同源）。 */
 export function buildTrendsCacheKey(board: TrendBoardId, opts: FetchTrendsOptions = {}): string {
   const language = normalizeId(opts.language);
   const category = normalizeId(opts.category);

@@ -574,7 +574,6 @@ mod tests {
             .iter()
             .any(|s| s.full_name == "supermc/new-fork" && s.relation == "forked"));
 
-        // 移除单条信号
         db.remove_user_repo_signal("RustDesk/RustDesk", "starred")
             .unwrap();
         let after_remove = db.get_user_repo_signals().unwrap();

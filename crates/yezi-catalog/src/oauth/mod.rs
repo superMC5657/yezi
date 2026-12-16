@@ -20,7 +20,7 @@ pub const OAUTH_CLIENT_ID_PLACEHOLDER: &str = "YOUR_CLIENT_ID_HERE";
 pub const SETTING_OAUTH_CLIENT_ID: &str = "github_oauth_client_id";
 /// 设置项键：持久化 OAuth 访问令牌。
 pub const SETTING_OAUTH_TOKEN: &str = "github_oauth_token";
-/// 设置项键：持久化 OAuth 登录用户（JSON：`{login, avatar_url}`）。
+/// 设置项键：持久化 OAuth 登录用户（[`OAuthUser`] JSON）。
 pub const SETTING_OAUTH_USER: &str = "github_oauth_user";
 /// Device Flow 申请的 scope（public_repo + user + read:org，支持 Star、GitHub Star List 管理与组织关注）。
 pub const OAUTH_SCOPE: &str = "public_repo user read:org";
@@ -180,7 +180,7 @@ pub struct StarRepoOutcome {
     pub warning: Option<String>,
 }
 
-/// 带认证通用请求：Star 三函数共用（send + rate_limit 上报收敛于此）。
+/// 带认证通用请求：Star 与 Follow 共用（send + rate_limit 上报收敛于此）。
 pub(crate) async fn authed_req(
     method: reqwest::Method,
     url: &str,
@@ -494,7 +494,7 @@ pub fn split_github_repo_id(app_id: &str) -> Result<(String, String), String> {
     Ok((owner.to_string(), repo.to_string()))
 }
 
-/// Star 本地写透：`user_stars` 缓存、取消时移除画像 Star 信号，实际翻转时通知画像刷新；
+/// Star 本地写透：更新 `user_stars` 缓存并在取消时移除画像 Star 信号；状态实际翻转时返回 `true`，
 /// `adjust_launchpad_delta` 为真时按翻转方向同步广场快照 Star 计数（±1）。
 pub fn apply_star_mutation(
     db: &crate::db::Database,

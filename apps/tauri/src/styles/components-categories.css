@@ -1,7 +1,6 @@
 /* components-categories.css · 分类浏览大厅（Bento 矩阵卡片 + 应用图标坞）。
  * 全部分类共用中性卡面与单一主色，分类之间以图标与名称区分。 */
 
-/* 顶部大厅标题栏 */
 .categories-view .categories-hall-header {
   display: flex;
   align-items: center;

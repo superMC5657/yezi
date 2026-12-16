@@ -124,7 +124,7 @@ fn eval_motrix_v2_5_2_multi_host_and_cache_heal() {
     );
     assert_eq!(recommended_name(&mac_x64), "Motrix-2.5.2-x64.dmg");
 
-    // Linux x86_64 / arm64
+    // Linux x86_64
     let lin_x64 = analyze_release(
         &raw,
         &chk,

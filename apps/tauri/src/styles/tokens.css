@@ -10,7 +10,6 @@
   --brand-primary: #5E6AD2;
   --brand-subtle: rgba(94, 106, 210, 0.08);
 
-  /* 语义化状态色彩 */
   /* 语义状态色：低饱和，只承担状态提示，不与主色抢焦点 */
   --status-success: #1F7A4D;
   --status-success-bg: rgba(31, 122, 77, 0.08);

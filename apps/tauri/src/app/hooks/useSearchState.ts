@@ -234,7 +234,6 @@ export function useSearchState({
     const forceRefresh = opts?.forceRefresh === true;
     const q = (queryToSubmit !== undefined ? queryToSubmit : searchQueryRef.current).trim();
     if (!q) return;
-    // 搜索列表缓存 sweep 过期。
     sweepExpiredSearchListCache();
 
     // 同一词的在线搜索正在进行中 → 直接返回，避免连点造成并发重复请求。
@@ -390,13 +389,11 @@ export function useSearchState({
     }
   };
 
-  // 在线结果翻页：追加下一页到在线段
   const handleOnlineLoadMore = useCallback(async () => {
     if (isLoadingOnlineMoreRef.current || isSearchingOnlineRef.current || isSearchingOnline) return;
     if (!isOnlineResultSetRef.current || !onlineHasMoreRef.current) return;
     const q = (onlineQueryRef.current || searchQuery.trim()).trim();
     if (!q) return;
-    // 搜索列表缓存 sweep 过期。
     sweepExpiredSearchListCache();
     const seq = searchSeqRef.current;
     const nextPage = onlinePageRef.current + 1;

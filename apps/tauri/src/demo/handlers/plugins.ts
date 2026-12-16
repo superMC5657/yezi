@@ -31,7 +31,7 @@ export function handlePluginCommand(cmd: string, a: InvokeArgs): { handled: bool
     return { handled: true, result: null };
   }
 
-  // 仅限桌面端插件的静默空操作存根（log/updater/window/webview/app/dialog）。
+  // 桌面端插件存根（log/updater/window/webview/app/dialog/process/resources/opener）：状态查询返回演示默认值，其余静默返回 null。
   if (cmd.startsWith('plugin:log|')) {
     return { handled: true, result: null };
   }

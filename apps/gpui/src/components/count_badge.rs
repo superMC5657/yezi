@@ -28,7 +28,7 @@ pub(crate) fn tabular_nums() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
-/// 数量角标（18px 高、最小 18px 宽、左右 5px 内边距、`radius_xs`、`tabular-nums`）。
+/// 数量角标（18px 高、最小 18px 宽、左右 4px 内边距、`radius_xs`、`tabular-nums`）。
 #[derive(IntoElement)]
 pub struct CountBadge {
     value: usize,

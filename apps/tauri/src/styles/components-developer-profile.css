@@ -180,7 +180,6 @@
   color: var(--status-danger);
 }
 
-/* 离线降级横条 */
 .dev-offline-bar {
   padding: 6px 8px;
   font-size: var(--font-xs);

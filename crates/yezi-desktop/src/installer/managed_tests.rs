@@ -245,7 +245,7 @@ fn set_installed_version_updates_editable_records_and_rebases_updates() {
     record_installed(&db, &app).unwrap();
     seed_update_row(&db, "o/macast", "192.168.1.20", "v0.8.0", false);
 
-    // 非法字符与自动识别源应拒绝
+    // 非法字符与无数字版本号应拒绝
     assert!(set_installed_version(&db, "o/macast", "bad version").is_err());
     assert!(set_installed_version(&db, "o/macast", "abc").is_err());
 

@@ -169,7 +169,7 @@ pub fn expected_canonical_id(
     .to_lowercase()
 }
 
-/// 从草稿 `id` 还原托管源与自定义宿主（GitHub 及默认宿主返回 `None`），供表单回显源站。
+/// 从草稿 `id` 还原托管源与自定义宿主（GitHub 及默认宿主返回 `None`），供表单保留源站信息并生成规范 `id`。
 pub fn forge_from_item_id(id: &str) -> (ForgeType, Option<String>) {
     let trimmed = id.trim();
     if trimmed.is_empty() {

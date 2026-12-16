@@ -11,7 +11,6 @@ pub fn set_app_skip_version(
     app_id: String,
     version: Option<String>,
 ) -> crate::AppResult<bool> {
-    // 归一化 app_id；未知标识直接拒绝，避免写入无效行。
     let app_id = crate::services::require_app_id(&app_id)?;
     let db = state.db()?;
     crate::installer::managed::set_app_skip_version(&db, &app_id, version.as_deref())?;
@@ -19,7 +18,6 @@ pub fn set_app_skip_version(
 }
 
 pub fn set_app_frozen(state: &AppState, app_id: String, is_frozen: bool) -> crate::AppResult<bool> {
-    // 归一化 app_id；未知标识直接拒绝，避免写入无效行。
     let app_id = crate::services::require_app_id(&app_id)?;
     let db = state.db()?;
     crate::installer::managed::set_app_frozen(&db, &app_id, is_frozen)?;
@@ -27,7 +25,6 @@ pub fn set_app_frozen(state: &AppState, app_id: String, is_frozen: bool) -> crat
 }
 
 pub fn set_app_hidden(state: &AppState, app_id: String, is_hidden: bool) -> crate::AppResult<bool> {
-    // 归一化 app_id；未知标识直接拒绝，避免写入无效行。
     let app_id = crate::services::require_app_id(&app_id)?;
     let db = state.db()?;
     crate::installer::managed::set_app_hidden(&db, &app_id, is_hidden)?;

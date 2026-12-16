@@ -138,7 +138,7 @@ pub fn is_install_action_disabled(kind: InstallActionKind) -> bool {
 type AppIdCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type MoveInCallback = Rc<dyn Fn(&AppSummary, &mut Window, &mut App)>;
 
-/// 紧凑主操作按钮（安装 / 启动 / 下载中进度百分比 / 卸载中 / 未纳管骨架占位）；点击阻止事件冒泡至卡片。
+/// 紧凑主操作按钮（获取 / 查看详情 / 已装 / 下载中进度百分比 / 卸载中 / 未纳管骨架占位）；点击阻止事件冒泡至卡片。
 #[derive(IntoElement)]
 pub struct InstallActionButton {
     id: ElementId,
@@ -844,7 +844,7 @@ impl RenderOnce for AppCard {
         let platform_badge = self.build_platform_badge(locale, cx);
         let row_group: SharedString = format!("app-row-{}", app_id).into();
 
-        // 对齐 Tauri `AppCard.tsx:176-178`：副标题仅显示 `{owner} · {displayCategory}`（不含版本号/协议）
+        // 对齐 Tauri `AppCard.tsx`：副标题仅显示 `{owner} · {displayCategory}`（不含版本号/协议）
         let trailing_meta = if display_category.trim().is_empty() {
             String::new()
         } else {

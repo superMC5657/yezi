@@ -158,7 +158,6 @@ describe('handleGetLatestCatalogApps (demo mock)', () => {
     expect(res.items.length).toBeLessThanOrEqual(20);
     expect(res.total).toBe(summaries.length);
     if (res.items.length >= 2) {
-      // 检查首项 added_at 是否大于等于次项
       const a = res.items[0].added_at || '';
       const b = res.items[1].added_at || '';
       expect(a.localeCompare(b)).toBeGreaterThanOrEqual(0);

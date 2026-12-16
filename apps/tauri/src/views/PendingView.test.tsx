@@ -655,7 +655,7 @@ describe('PendingView 逐框内联校验（submit 档即时标错，不 toast）
       entries: [draftEntry({ id: 'o/a' })],
     });
     fireEvent.click(screen.getByText('o/a'));
-    // 故意不传 onGetLicenseAllowlist：非 Tauri 单测默认拉取失败，快照为空按 disabled 口径
+    // 故意不传 gate：非 Tauri 单测默认拉取失败，快照为空按 disabled 口径
     const licenseInput = screen.getByDisplayValue('MIT') as HTMLInputElement;
     fireEvent.change(licenseInput, { target: { value: 'OpenSource' } });
     fireEvent.blur(licenseInput);

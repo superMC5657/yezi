@@ -87,7 +87,6 @@ describe('LatestView component', () => {
     // Initial call should be 30 days (default: 7~30d)
     expect(mockGetLatestCatalogApps).toHaveBeenCalledWith({ minDays: 7, maxDays: 30 }, 1, 20, ['demo/app1']);
 
-    // Header exists
     expect(screen.getByText('最新入库')).toBeDefined();
 
     // Time window options exist in 7 -> 30 -> 90 order, with no all-time tab
@@ -219,19 +218,16 @@ describe('LatestView component', () => {
       expect(screen.getByText('查看 90 天')).toBeDefined();
     });
 
-    // Switch to 90d tab
     await act(async () => {
       fireEvent.click(screen.getByText('90 天'));
     });
 
-    // Should show 90d specific upper-limit description
     await waitFor(() => {
       expect(
         screen.getByText('暂无新应用，可前往「分类」探索更多应用'),
       ).toBeDefined();
     });
 
-    // Should render explore categories button and trigger navigation
     const exploreBtn = screen.getByText('浏览分类');
     expect(exploreBtn).toBeDefined();
 

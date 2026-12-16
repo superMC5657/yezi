@@ -249,7 +249,7 @@ impl MirrorManager {
     }
 
     /// 解析测速目标 URL 与是否为镜像模式：`direct`/空 -> 官方 `https://github.com`，
-    /// `"ghproxy"` -> `DEFAULT_GH_PROXY`，自定义地址经 `validate_custom_proxy` 校验。
+    /// `"ghproxy"` -> `default_mirror_url()`，自定义地址经 `validate_custom_proxy` 校验。
     pub(crate) fn resolve_latency_test_url(
         proxy_url: Option<&str>,
     ) -> Result<(String, bool), String> {
@@ -336,21 +336,17 @@ mod tests {
         let mut mm = MirrorManager::new();
         let raw = "https://github.com/rustdesk/rustdesk/releases/download/1.2.6/rustdesk.msi";
 
-        // 默认状态下是官方直连
         let direct = mm.rewrite_installer_asset_url_resolved(raw).url;
         assert_eq!(direct, raw);
 
-        // 设置自定义代理
         mm.set_active_mirror("https://gh-proxy.com");
         let rewritten = mm.rewrite_installer_asset_url_resolved(raw).url;
         assert!(rewritten.starts_with("https://gh-proxy.com/https://github.com"));
 
-        // 切换回直连
         mm.set_active_mirror("direct");
         let direct2 = mm.rewrite_installer_asset_url_resolved(raw).url;
         assert_eq!(direct2, raw);
 
-        // 非 GitHub 域名直连验证
         let cb_url = "https://codeberg.org/attachments/a1b2c3d4-installer.exe";
         mm.set_active_mirror("https://gh-proxy.com");
         assert_eq!(mm.rewrite_installer_asset_url_resolved(cb_url).url, cb_url);

@@ -220,7 +220,7 @@ fn backfill_install_path(
     }
 }
 
-/// 盘点自愈产物：刷新后的列表、需回写的行、版本被更正的应用与幽灵应用。
+/// 盘点自愈产物：需回写的变更行、版本被更正的应用、幽灵应用与状态不确定的应用。
 struct InstalledRefresh {
     updated: Vec<InstalledApp>,
     /// 本地版本被更正的应用：(app_id, 新版本)，其判定行按新版本重算

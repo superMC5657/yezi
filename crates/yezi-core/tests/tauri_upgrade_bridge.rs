@@ -205,7 +205,7 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     assert_eq!(row_count(db, "view_history"), 2);
     assert_eq!(row_count(db, "catalog_apps"), 1);
 
-    // 9. Migration to v11 ensures both GPUI `ui_prefs` and `installed_apps.install_scope` exist and work
+    // 9. Migration to v12 ensures both GPUI `ui_prefs` and `installed_apps.install_scope` exist and work
     assert_eq!(user_version(db), GPUI_USER_VERSION);
     assert!(table_exists(db, "ui_prefs"));
     assert!(column_exists(db, "installed_apps", "install_scope"));

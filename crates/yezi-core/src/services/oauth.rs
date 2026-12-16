@@ -4,7 +4,7 @@ use crate::AppState;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 登录/登出 INFO 去重窗口（毫秒）。重复点击与重入调用只产生一行 INFO，
-/// 窗口内重复调用降级为 debug，行为本身（落盘 token / 清理）不受影响。
+/// 窗口内重复调用跳过日志记录，行为本身（落盘 token / 清理）不受影响。
 static LAST_LOGIN_INFO_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_LOGOUT_INFO_MS: AtomicU64 = AtomicU64::new(0);
 const LOGIN_DEDUP_WINDOW_MS: u64 = 5000;

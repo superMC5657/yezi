@@ -16,7 +16,7 @@ export interface AppSummary {
   is_verified: boolean;
   /** 收录态：`true` 表示远端精选或本地收录命中，`false` 未收录；缺席时按 `category !== 'external'` 兜底。 */
   is_cataloged?: boolean;
-  /** 目录来源：`remote`（远端精选）/ `local`（本地收录补位）；未收录时缺席。 */
+  /** 目录来源：`remote`（远端精选）/ `local`（本地收录补位）/ `custom`（自维护）；未收录时缺席。 */
   source?: 'remote' | 'local' | 'custom';
   /** 本地收录行状态（`collected` 系），仅徽标判定用；远端行缺席。 */
   status?: string;
@@ -79,7 +79,7 @@ export interface AppDetail {
   is_cataloged?: boolean;
   /** 是否为私有仓库（登出/401 时据此清理内存富卡池）。 */
   is_private?: boolean;
-  /** 目录来源：`remote`（远端精选）/ `local`（本地收录补位）；未收录缺席。 */
+  /** 目录来源：`remote`（远端精选）/ `local`（本地收录补位）/ `custom`（自维护）；未收录缺席。 */
   source?: 'remote' | 'local' | 'custom';
   /** 本地收录行状态（`collected` 系），仅徽标判定用；远端行缺席。 */
   status?: string;

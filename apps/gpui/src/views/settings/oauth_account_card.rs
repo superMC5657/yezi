@@ -1,7 +1,7 @@
 //! GitHub OAuth 账号管理卡片（`OAuthAccountCard`）：
-//! 1. 完整 5 态 Device Flow 状态机（Idle / Starting / Authorizing / ExpiredOrDenied / Authorized）；
+//! 1. 完整 Device Flow 状态机（`DeviceFlowState`: Idle / Starting / Authorizing / Error，授权成功后回到 Idle 并读取已登录账号）；
 //! 2. 取消授权或组件卸载（`Drop`）立即递增 `poll_gen` 并撤销 `poll_task`，零轮询泄漏；
-//! 3. 已授权态渲染登录态头像/用户名、Token 失效提醒、Scope 权限不足提醒、API 配额摘要与退出按钮。
+//! 3. 已授权态渲染登录态头像/用户名、Token 失效提醒、Scope 权限不足提醒与退出按钮。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
@@ -672,7 +672,6 @@ impl Render for OAuthAccountCard {
                     )
                 },
             )
-            // Error banner
             .when_some(
                 match &self.flow {
                     DeviceFlowState::Error { message } => Some(message.clone()),

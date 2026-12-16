@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn converged_waterline_locked() {
-    // 收敛水位线锁定：保留策略常量达标后锁定，防回退（零 prod 改动）。
+    // 保留策略常量锁定，防止意外回退。
     assert_eq!(KEEP_DAYS, 14);
     assert_eq!(MAX_TOTAL_BYTES, 25 * 1024 * 1024);
     assert_eq!(MAX_SINGLE_FILE_BYTES, 5 * 1024 * 1024);
@@ -204,7 +204,6 @@ fn test_prune_expired_and_oversize() {
     let twenty_days = std::time::Duration::from_secs(20 * 24 * 3600);
     let old_time = std::time::SystemTime::now() - twenty_days;
     let _ = set_mtime(&old, old_time);
-    // 新文件
     let fresh = dir.join("fresh.log");
     std::fs::write(&fresh, b"fresh").unwrap();
     prune_log_dir(&dir, KEEP_DAYS, MAX_TOTAL_BYTES);
@@ -253,10 +252,7 @@ fn test_write_log_bundle_zip_redacts_logs() {
 
 #[cfg(test)]
 fn set_mtime(path: &Path, t: std::time::SystemTime) -> std::io::Result<()> {
-    // 无额外依赖：用 filetime 思路退化为不改时间时跳过断言？此处通过 touch 循环等待不可靠，
-    // 改用直接覆写 atime/mtime 需要 libc；简化：若平台不支持则仅验证 prune 不误删新文件。
     let _ = (path, t);
-    // 尝试通过 `std::fs::File::set_modified`（Rust 1.75+ 稳定）
     let f = std::fs::File::options().write(true).open(path)?;
     f.set_modified(t)
 }

@@ -100,7 +100,7 @@ impl DisplayTrendItem {
 #[derive(Debug, Default)]
 pub struct TrendSessionState {
     pub opts: TrendOpts,
-    /// 单调代际计数：切榜 / 改过滤 / 手动刷新递增，丢弃所有过期响应。
+    /// 单调代际计数：切榜 / 手动刷新 / 离页或账号切换时递增，丢弃所有过期响应。
     pub board_gen: u64,
     pub loading: bool,
     pub refreshing: bool,

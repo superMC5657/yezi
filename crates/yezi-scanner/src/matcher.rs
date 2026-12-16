@@ -1,4 +1,4 @@
-//! 存量应用匹配引擎：构建倒排索引对系统应用召回候选并打分，按分数一对一指派。
+//! 存量应用匹配引擎：构建倒排索引对系统应用召回候选并打分，再按多源并存策略指派与归并。
 
 use super::types::{
     is_installer_asset_identifier, ConfidenceTier, MatchReason, MatchedSourceCandidate, SourceKind,
@@ -903,7 +903,7 @@ fn push_bucket(map: &mut HashMap<String, Vec<usize>>, key: String, idx: usize) {
 }
 
 impl<'a> CatalogMatchIndex<'a> {
-    /// 预归一化条目并建立四路倒排桶（使用当前编译目标平台的主程序标识）。
+    /// 预归一化条目并建立六路倒排桶（使用当前编译目标平台的主程序标识）。
     pub fn build(catalog: impl IntoIterator<Item = &'a CatalogItem>) -> Self {
         Self::build_for_platform(catalog, CatalogItem::current_platform_key())
     }
@@ -1197,7 +1197,7 @@ impl<'a> CatalogMatchIndex<'a> {
     }
 }
 
-/// 全局一对一指派前的合格候选对。
+/// 全局指派前的合格候选对。
 struct QualifiedPair {
     s_idx: usize,
     c_idx: usize,
@@ -1205,7 +1205,7 @@ struct QualifiedPair {
 }
 
 impl AppScanner {
-    /// 将已扫描的应用与收录库匹配打分，返回一对一指派后的结果（按置信度降序）。
+    /// 将已扫描的应用与收录库匹配打分，返回多源归并指派后的结果（按主来源置信度降序）。
     #[cfg(test)]
     pub fn match_apps(
         scanned_apps: &[ScannedRawApp],

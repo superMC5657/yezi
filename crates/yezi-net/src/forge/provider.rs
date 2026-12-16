@@ -125,6 +125,3 @@ pub trait ForgeProvider: Send + Sync {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>>;
 }
-
-// forge 本地 `AssetKind -> &str` 由 `installer::AssetKind::as_str()` 表驱动
-// （见 `installer/mod.rs`）。

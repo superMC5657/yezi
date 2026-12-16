@@ -264,7 +264,7 @@ fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// 去除 `-` / `_` / `.` / 空白后的紧凑小写形式，用于 `my-tool.app` 与 `mytoolapp` 的全等校验。
+/// 去除 `-` / `_` / `.` / 空格后的紧凑形式（调用方需先转为小写），用于 `my-tool.app` 与 `mytoolapp` 的全等校验。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn normalize_compact(s: &str) -> String {
     s.chars()
@@ -406,7 +406,7 @@ fn parent_dir_of_norm(norm: &str) -> Option<String> {
     }
 }
 
-/// 剥离 `DisplayIcon` 末尾 `,N` 索引并归一化路径。
+/// 剥离 `DisplayIcon` 末尾 `,N` 索引与外层引号。
 #[cfg(any(target_os = "windows", test))]
 fn display_icon_object(raw: &str) -> Option<&str> {
     let icon = match raw.trim().rsplit_once(',') {

@@ -1951,7 +1951,6 @@ mod tests {
             .contains("https://github.com/earendil-works/pi/blob/HEAD/CONTRIBUTING.md"));
         assert!(!hit.markdown.contains("javascript:"));
 
-        // 解析居中媒体块
         let first_block = hit.markdown.split("\n\n").next().unwrap();
         let parsed_logo = parse_centered_media_block(first_block).expect("centered logo block");
         assert_eq!(parsed_logo.rows.len(), 1);

@@ -1,4 +1,4 @@
-//! Linear 排版字体家族、字重标准（400/500/600）、字阶与 `ui_scale` / `font_size` 缩放体系。
+//! Linear 排版字体家族、字重标准（400/510/590）、字阶与 `ui_scale` / `font_size` 缩放体系。
 
 use gpui::{font, px, App, Font, FontFallbacks, FontWeight, Pixels, SharedString, Window};
 use yezi_core::window_size::ui_zoom_factor;

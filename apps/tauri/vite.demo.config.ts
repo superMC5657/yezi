@@ -23,7 +23,7 @@ export default defineConfig({
 
   base: process.env.VITE_BASE || './',
 
-  // 允许访问以 TAURI_ 开头的环境变量（与主配置保持一致）
+  // 允许访问以 VITE_ 或 TAURI_ENV_ 开头的环境变量（与主配置保持一致）
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
 
   // 确保无论外部终端环境如何，当前 bundle 中的 Demo 开关（main.tsx /

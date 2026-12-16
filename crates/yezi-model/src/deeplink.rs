@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-// 深链入站统一经 `forge::canonical_lookup_id` 归一化（执行层仍校验并拒绝未知标识）。
+// 深链入站统一经 `coord::canonical_lookup_id` 归一化（执行层仍校验并拒绝未知标识）。
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", content = "payload", rename_all = "snake_case")]
@@ -232,7 +232,6 @@ impl DeepLinkParser {
 
         let after_scheme = without_proto.trim_start_matches('/');
 
-        // 提取 query 参数 (例如 ?q=rustdesk)
         let (path_part, query_part) = match after_scheme.split_once('?') {
             Some((p, q)) => (p.trim_end_matches('/'), Some(q)),
             None => (after_scheme.trim_end_matches('/'), None),
@@ -478,7 +477,6 @@ mod tests {
 
     #[test]
     fn test_parse_encoded_and_utf8() {
-        // 中文 UTF-8 查询测试
         let res = DeepLinkParser::parse("yezi://search?q=%E6%92%AD%E6%94%BE%E5%99%A8").unwrap();
         assert_eq!(
             res,
@@ -487,7 +485,6 @@ mod tests {
             }
         );
 
-        // 编码斜杠应用 ID
         let res2 = DeepLinkParser::parse("yezi://app/localsend%2Flocalsend").unwrap();
         assert_eq!(
             res2,
@@ -545,7 +542,7 @@ mod tests {
 
     #[test]
     fn multibyte_at_prefix_boundary_does_not_panic() {
-        // 第 9 字节落在多字节 UTF-8 字符中间：按字节切片会 panic（畸形深链
+        // 第 7 字节落在多字节 UTF-8 字符中间：按字节切片会 panic（畸形深链
         // 即可崩进程），必须按不匹配拒绝。
         assert!(DeepLinkParser::parse("yezi:/é").is_none());
         assert!(DeepLinkParser::parse("YEZI:/é").is_none());

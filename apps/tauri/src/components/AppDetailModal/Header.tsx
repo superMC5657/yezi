@@ -124,7 +124,6 @@ export const Header: React.FC<HeaderProps> = ({
     onMoveIn && !moveInPending ? resolveMoveInState(app, isCustomExisting) : 'official';
   const isMovedIn = moveInState === 'moved_in';
 
-  // 图标轮换态（T3 刷新图标）
   const [iconCycle, setIconCycle] = useState<AppIconCycleResult | null>(null);
   const [isCyclingIcon, setIsCyclingIcon] = useState(false);
   const [shareBadgeOpen, setShareBadgeOpen] = useState(false);
@@ -150,12 +149,9 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, []);
 
-  // 图标写透 patch（与 useDetailCacheSync 的 iconPatch 同效）：
-  // Header 不直持四列表 setters，显式 patch 声明与 App 侧 `subscribeIconWrites` 扇出幂等，
-  // 实际四列表落定经扇出完成；此处传 patch 保证 `admitIconCycleResult→patch→扇出` 同 tick 可观测（L2/L3/L4/L5 即默认）。
-  const iconPatch = (_tid: string, _icon: string): void => {
-    // 无直写：四列表经 App 扇出 `patchAppIconList` 落定（与详情同步侧 iconPatch 同体同效，幂等）。
-  };
+  // 传递给 admitIconCycleResult 的空 patch 回调：
+  // Header 不直持列表 setters，列表由订阅侧经 subscribeIconWrites → patchAppIconList 扇出落定。
+  const iconPatch = (_tid: string, _icon: string): void => {};
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshSuccessNotice, setRefreshSuccessNotice] = useState(false);

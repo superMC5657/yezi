@@ -32,7 +32,7 @@ enum Commands {
     Bundle(bundle::BundleArgs),
     /// Generate latest*.json and latest*-cn.json updater/download manifests.
     LatestJson(latest_json::LatestJsonArgs),
-    /// Synchronize workspace version across Cargo.toml and Cargo.lock.
+    /// Synchronize version across package.json, Cargo.toml, Cargo.lock, and tauri.conf.json.
     Bump(bump::BumpArgs),
     /// Verify branch, clean tree, and CI status, then tag and push a release.
     Release(release::ReleaseArgs),

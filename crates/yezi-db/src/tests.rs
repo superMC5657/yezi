@@ -98,7 +98,6 @@ fn test_etag_cache() {
     let payload = db.get_cached_payload(ep).unwrap();
     assert!(payload.is_some());
 
-    // 测试更新 ETag
     db.save_etag(ep, "W/\"654321\"", "{\"tag_name\":\"v1.2.7\"}", 1700000100)
         .unwrap();
     assert_eq!(db.get_etag(ep).unwrap(), Some("W/\"654321\"".to_string()));
@@ -133,11 +132,9 @@ fn test_settings_and_favorites() {
 fn test_update_rules_crud() {
     let db = fixtures::test_db();
 
-    // 1. 初始状态：无规则
     assert!(db.get_rule("rustdesk").unwrap().is_none());
     assert_eq!(db.get_all_rules().unwrap().len(), 0);
 
-    // 2. 设置跳过版本
     db.set_skip_version("rustdesk", Some("v1.3.0")).unwrap();
     let rule = db.get_rule("rustdesk").unwrap().expect("rule exists");
     assert_eq!(rule.app_id, "rustdesk");
@@ -145,29 +142,26 @@ fn test_update_rules_crud() {
     assert!(!rule.is_frozen);
     assert!(!rule.is_hidden);
 
-    // 3. 锁定版本（锁定包含跳过，跳过版本被清掉）
+    // 锁定包含跳过，跳过版本被清掉
     db.set_frozen_status("rustdesk", true).unwrap();
     let rule = db.get_rule("rustdesk").unwrap().unwrap();
     assert!(rule.is_frozen);
     assert_eq!(rule.skipped_version, None);
 
-    // 4. 隐藏状态
     db.set_hidden_status("rustdesk", true).unwrap();
     let rule = db.get_rule("rustdesk").unwrap().unwrap();
     assert!(rule.is_hidden);
 
-    // 5. 添加第二款应用的规则
     db.set_skip_version("localsend", Some("v1.14.1")).unwrap();
     let all = db.get_all_rules().unwrap();
     assert_eq!(all.len(), 2);
 
-    // 6. 解锁（仍隐藏）
     db.set_frozen_status("rustdesk", false).unwrap();
     let rule = db.get_rule("rustdesk").unwrap().unwrap();
     assert!(!rule.is_frozen);
     assert!(rule.is_hidden);
 
-    // 7. 取消隐藏后不再有任何策略，规则被删除
+    // 取消隐藏后不再有任何策略，规则被删除
     db.set_hidden_status("rustdesk", false).unwrap();
     assert!(db.get_rule("rustdesk").unwrap().is_none());
     assert_eq!(db.get_all_rules().unwrap().len(), 1);
@@ -327,14 +321,12 @@ fn test_app_details_cache_crud() {
     let db = fixtures::test_db();
     db.clear_app_details().unwrap();
 
-    // 1. 初始状态：为空
     assert!(db.get_app_detail("rustdesk", None).unwrap().is_none());
     assert!(db
         .get_app_detail("github.com/rustdesk/rustdesk", None)
         .unwrap()
         .is_none());
 
-    // 2. 保存详情缓存
     let detail = AppDetail {
         core: AppCore {
             id: "rustdesk".to_string(),
@@ -373,7 +365,6 @@ fn test_app_details_cache_crud() {
 
     db.save_app_detail("rustdesk/rustdesk", &detail).unwrap();
 
-    // 3. 在 TTL 有效期内通过规范化 ID 命中缓存
     let cached_by_id = db
         .get_app_detail("rustdesk/rustdesk", Some(1800))
         .unwrap()
@@ -393,20 +384,17 @@ fn test_app_details_cache_crud() {
         .unwrap()
         .is_none());
 
-    // 5. 测试 TTL 过期机制
-    // 使用 ttl = 0 表示已过期 / 必须重新验证
+    // ttl = 0 表示已过期 / 必须重新验证
     assert!(db
         .get_app_detail("rustdesk/rustdesk", Some(0))
         .unwrap()
         .is_none());
-    // 不传 TTL 时返回已存储副本
     let fallback = db
         .get_app_detail("rustdesk/rustdesk", None)
         .unwrap()
         .expect("fallback hit");
     assert_eq!(fallback.core.name, "RustDesk");
 
-    // 6. 测试 touch_app_detail 刷新缓存时间
     let fresh_now = now_secs() + 100;
     db.touch_app_detail("rustdesk/rustdesk", fresh_now).unwrap();
     let touched = db
@@ -415,7 +403,6 @@ fn test_app_details_cache_crud() {
         .expect("touched hit");
     assert_eq!(touched.cached_at, Some(fresh_now));
 
-    // 7. 更新缓存
     let mut updated_detail = detail.clone();
     updated_detail.core.latest_version = "v1.3.2".to_string();
     db.save_app_detail("rustdesk/rustdesk", &updated_detail)
@@ -426,7 +413,6 @@ fn test_app_details_cache_crud() {
         .unwrap();
     assert_eq!(cached_updated.core.latest_version, "v1.3.2");
 
-    // 8. 清除缓存
     db.clear_app_details().unwrap();
     assert!(db
         .get_app_detail("rustdesk/rustdesk", None)
@@ -549,7 +535,6 @@ fn test_watched_apps_crud() {
         Some("v1.0.0")
     );
 
-    // 通知更新
     db.set_watch_notified("rustdesk/rustdesk", "v1.1.0", 1700000000)
         .unwrap();
     let w = db.get_watched_apps().unwrap()[0].clone();
@@ -801,7 +786,6 @@ fn test_icon_cache_meta_crud() {
         Some("https://raw.githubusercontent.com/agalwood/Motrix/HEAD/public/app-icon.png")
     );
 
-    // 删除单条缓存记录
     db.delete_icon_cache_url("agalwood_Motrix.png").unwrap();
     assert_eq!(
         db.get_icon_cache_record("agalwood_Motrix.png").unwrap(),
@@ -814,14 +798,12 @@ fn test_icon_cycle_crud() {
     let db = fixtures::test_db();
     let app_id = "rustdesk/rustdesk";
 
-    // 1. 初始状态：无记录
     assert!(db.get_icon_cycle(app_id).unwrap().is_none());
     assert!(db
         .get_icon_cycle_by_repo("rustdesk", "rustdesk")
         .unwrap()
         .is_none());
 
-    // 2. 插入新记录
     let cycle = AppIconCycle {
         app_id: app_id.to_string(),
         owner: "rustdesk".to_string(),
@@ -839,7 +821,6 @@ fn test_icon_cycle_crud() {
     };
     db.upsert_icon_cycle(&cycle).unwrap();
 
-    // 3. 按 app_id 查询
     let fetched = db.get_icon_cycle(app_id).unwrap().expect("cycle exists");
     assert_eq!(fetched.app_id, app_id);
     assert_eq!(fetched.owner, "rustdesk");
@@ -854,7 +835,6 @@ fn test_icon_cycle_crud() {
     assert_eq!(fetched.cache_file, "rustdesk_rustdesk_l1.png");
     assert_eq!(fetched.updated_at, 1700000000);
 
-    // 4. 按 (owner, repo) 索引查询
     let fetched_by_repo = db
         .get_icon_cycle_by_repo("rustdesk", "rustdesk")
         .unwrap()
@@ -916,7 +896,6 @@ fn test_icon_cycle_upsert_on_conflict() {
     assert_eq!(fetched2.cache_file, "motrix_2.png");
     assert_eq!(fetched2.updated_at, 2000);
 
-    // 确认表中只有 1 条记录，无重复
     let count: i64 = db
         .conn
         .query_row(

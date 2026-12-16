@@ -132,7 +132,6 @@ async fn check_for_updates_inner(
     // 写包时间戳单点：同轮同 `checked_at`，读侧按行比对过期 decisions 一致。
     let checked_at = crate::now_secs();
 
-    // 发送初始进度通知
     hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
         checked: 0,
         total,
@@ -243,7 +242,6 @@ async fn check_for_updates_inner(
         reconcile_update_results(&db, &observed, &mut updates, &mut write_rows, is_force)
     });
 
-    // 发送检查完成事件
     hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
         total_checked: total,
         total_found: if committed.is_ok() { updates.len() } else { 0 },

@@ -380,7 +380,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   return (
     <ModalShell onClose={onClose} ariaLabel={displayName}>
-      {/* 顶部概览横幅 */}
       <Header
         app={app}
         displayName={displayName}
@@ -406,9 +405,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         onOpenDeveloperProfile={onOpenDeveloperProfile}
       />
 
-      {/* 弹窗主体内容区 */}
       <div className="modal-body" ref={modalBodyRef}>
-        {/* 操作交互卡片 */}
         <InstallActions
           app={app}
           displayName={displayName}
@@ -459,7 +456,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onOpenExternal={handleOpenExternal}
         />
 
-        {/* 自述文档区块 */}
         <ReadmeSection
           app={app}
           displayDesc={displayDesc}
@@ -467,7 +463,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onRetry={onRetry}
         />
 
-        {/* 同赛道 / 相似开源项目推荐 */}
         <SimilarAppsSection
           app={app}
           onSelectApp={handleSelectSimilarApp}

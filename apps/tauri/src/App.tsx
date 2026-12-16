@@ -116,7 +116,6 @@ export const App: React.FC = () => {
   const { toasts, showToast, handleDismissToast } = useToasts();
   const { t } = useTranslation();
 
-  // 关注订阅域（Watch）
   const {
     watchedIds,
     watchNotifications,
@@ -130,7 +129,6 @@ export const App: React.FC = () => {
   // 详情弹窗几乎必开：首屏空闲时预取其分块，首次点卡片无需等待。
   useEffect(() => whenIdle(() => void AppDetailModal.preload().catch(() => undefined)), []);
 
-  // 收录草稿域
   const customAppsStore = useCustomApps();
   const { customApps, customAppEntries, customIds, localLibrarySummaries } = customAppsStore;
   const { isMovingIn: isDetailMovingIn, handleMoveIn: handleDetailMoveIn } = useMoveInToDraft();
@@ -172,8 +170,8 @@ export const App: React.FC = () => {
   const isHomeSearching = currentView === 'home' && searchQuery.trim() !== '';
   useViewScrollMemory(contentRef, isHomeSearching ? null : currentView);
 
-  // 合并后全量（含本地，远端优先去重语义不动）：收藏 join/详情标注/趋势/Star 共用此未裁剪全量口径，
-  // 本地行保留 source='local'/status 供黄标判定。
+  // 合并后全量（含本地，远端优先）：收藏 join/详情标注/趋势/Star 共用此未裁剪全量口径，
+  // 本地行保留 source='local'/status 供本地收录徽标判定。
   const catalogSourceApps = fullCatalogApps.length > 0 ? fullCatalogApps : apps;
   const mergedAppsForJoins = useMemo(
     () => selectMergedCatalogApps(catalogSourceApps, localLibrarySummaries, true),
@@ -192,7 +190,6 @@ export const App: React.FC = () => {
     },
   });
 
-  // 详情快照缓存与卡片列表同步
   const {
     activeDetailIdRef,
     handleOpenDetail,
@@ -205,7 +202,6 @@ export const App: React.FC = () => {
     localApps: customApps === null ? undefined : localLibrarySummaries,
   });
 
-  // 深链调度分发器
   const {
     stagedDeepLinkInstall,
     setStagedDeepLinkInstall,
@@ -224,7 +220,6 @@ export const App: React.FC = () => {
     showToast,
   });
 
-  // 应用级订阅总线
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
   const resolvedLocalApps = customApps === null ? undefined : localLibrarySummaries;
@@ -244,7 +239,6 @@ export const App: React.FC = () => {
     notify: { showToast, t },
   });
 
-  // 派生选择器（纯计算）
   const {
     catalogPlatformFilteredApps,
     fullMergedCatalogApps,
@@ -358,7 +352,6 @@ export const App: React.FC = () => {
     return added;
   }, []);
 
-  // 扫描系统已安装的开源应用
   const handleScanSystemApps = () => {
     setIsImportModalOpen(true);
   };
@@ -455,7 +448,6 @@ export const App: React.FC = () => {
       <React.Suspense fallback={null}>
         <ResizeHandles />
       </React.Suspense>
-      {/* 顶部标题栏 */}
       <TitleBar
         searchQuery={searchQuery}
         onSearchDraft={handleSearchDraft}
@@ -468,9 +460,7 @@ export const App: React.FC = () => {
         onToggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
       />
 
-      {/* 应用主体区域 */}
       <div className="app-body">
-        {/* 侧边导航栏 */}
         <Sidebar
           currentView={currentView}
           onSelectView={navigate}
@@ -485,7 +475,6 @@ export const App: React.FC = () => {
           pendingCount={pendingFilteredCount}
         />
 
-        {/* 主内容显示区域 */}
         <AppContextProvider
           library={library}
           actions={appActions}
@@ -706,7 +695,6 @@ export const App: React.FC = () => {
         </React.Suspense>
       )}
 
-      {/* 应用详情弹窗 */}
       {selectedApp && (
         <React.Suspense fallback={null}>
           <AppDetailModal
@@ -744,7 +732,6 @@ export const App: React.FC = () => {
         </React.Suspense>
       )}
 
-      {/* 开发者主页弹窗 */}
       {selectedDeveloper && (
         <React.Suspense fallback={null}>
           <DeveloperProfileModal
@@ -760,7 +747,6 @@ export const App: React.FC = () => {
         </React.Suspense>
       )}
 
-      {/* 系统已安装应用导入弹窗 */}
       {isImportModalOpen && (
         <React.Suspense fallback={null}>
           <AppImportModal
@@ -771,7 +757,6 @@ export const App: React.FC = () => {
         </React.Suspense>
       )}
 
-      {/* 更新规则管理弹窗 */}
       {isRulesModalOpen && (
         <React.Suspense fallback={null}>
           <RulesManagerModal
@@ -809,7 +794,6 @@ export const App: React.FC = () => {
           claim={myApps.claimReview}
         />
       )}
-      {/* 应用内通知 Toast */}
       <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
     </div>
     </ReviewContext.Provider>

@@ -97,7 +97,7 @@ struct DetailIdentity {
     catalog_item: Option<CatalogItem>,
 }
 
-/// 身份解析 seam：endpoints + 收录项一次取出（读锁一次）。
+/// 身份解析 seam：取出仓库坐标、基础元数据与可选收录项。
 fn resolve_detail_identity(svc: &CatalogService, id: &str) -> Result<DetailIdentity, String> {
     let coords = svc.get_repo_coordinates(id)?;
     let catalog_item = svc.get_catalog_item(id);
@@ -457,7 +457,6 @@ impl CatalogService {
         api_base: Option<&str>,
     ) -> Result<DetailFetchOutput, String> {
         let mut diag = DetailFetchDiag::default();
-        // 身份解析内部 seam：endpoints + 收录项一次取出。
         let DetailIdentity {
             owner,
             repo,
@@ -471,7 +470,6 @@ impl CatalogService {
         // 详情请求可能携带 Token，固定使用 API 连接池。
         let client = &crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
 
-        // header/client/log 经 github 内本地 helper。
         let base_headers = crate::github::http::token_headers(token);
 
         let release_url = crate::github::github_latest_release_endpoint(&owner, &repo);
@@ -502,7 +500,7 @@ impl CatalogService {
         diag.steps.push(repo_diag.step_label("repo"));
         diag.rate_summary = rel_diag.rate_summary.or(repo_diag.rate_summary);
 
-        // release 401 统一经 crate::check_auth_expired 通知；get_with_etag 已做限流上报。
+        // get_with_etag_diag 已做限流上报。
         let is_auth_unauthorized = matches!(release_outcome, EtagGetOutcome::Unauthorized);
         if is_auth_unauthorized {
             crate::notify_auth_expired();

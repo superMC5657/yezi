@@ -977,7 +977,7 @@ mod tests {
             assert_eq!(s.sidebar_updates_count(), 1);
         });
 
-        // Collapse and expand renders cleanly.
+        // Collapsed state renders cleanly.
         sidebar.update(&mut vcx, |sb, cx| {
             assert!(sb.toggle_collapsed(cx));
         });

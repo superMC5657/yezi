@@ -1,8 +1,7 @@
 //! 设置第 4 节：网络与账号（`NetworkAccountSection`）：
 //! 1. `#settings-account` 锚点容器内嵌 `OAuthAccountCard`；
-//! 2. 下载加速镜像 presets（直连 / 默认加速）+ 自定义镜像 + `test_proxy` 测速分级（`<400ms` 绿 / `>=400ms` 橙 / 失败红）；
-//! 3. 详情缓存保鲜期（0 / 10 / 60 / 360 / 1440 分钟）；
-//! 4. 收录清单源设置（自定义源风险警告 + 确认切换）与立即同步。
+//! 2. 下载加速镜像输入 + `test_proxy` 测速分级（`<400ms` 绿 / `>=400ms` 橙 / 失败红）；
+//! 3. 收录清单源设置（自定义源风险警告 + 确认切换）与立即同步。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;

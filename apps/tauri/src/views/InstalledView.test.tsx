@@ -140,7 +140,6 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.queryByRole('tab', { name: /已隐藏/ })).toBeNull();
     expect(screen.queryByText('AlphaTool')).toBeNull();
 
-    // 切换到「锁定」标签
     fireEvent.click(screen.getByRole('tab', { name: /锁定/ }));
     expect(screen.getByText('scrcpy')).toBeTruthy();
     expect(screen.queryByText('Neovim')).toBeNull();
@@ -190,7 +189,6 @@ describe('InstalledView redesigned workbench', () => {
     });
     expect(screen.getByText('已复制')).toBeTruthy();
 
-    // 打开更多菜单并点击「查看应用详情」
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByText('查看应用详情'));
     expect(onOpenDetail).toHaveBeenCalledWith('neovim/neovim');
