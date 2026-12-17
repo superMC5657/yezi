@@ -194,6 +194,38 @@ describe('InstalledView redesigned workbench', () => {
     expect(onOpenDetail).toHaveBeenCalledWith('neovim/neovim');
   });
 
+  it('keeps the actual Debian version and only enables an authoritative rebuilt release', async () => {
+    const app = {
+      ...INSTALLED_LIST[0], app_id: 'acme/review-ide', app_name: 'Review IDE', version: '1.5.0',
+      install_method: 'deb', install_path: '/usr/bin/review-ide', asset_name: 'review-ide_2.0.0_all.deb',
+    };
+    const onApplyUpdate = vi.fn(async () => {});
+    const installed = (updates: UpdateItem[]) => (
+      <InstalledView installedApps={[app]} updates={updates} onApplyUpdate={onApplyUpdate}
+        onLaunch={() => {}} onPreviewUninstall={() => {}} />
+    );
+    const { container, rerender } = render(installed([]));
+    const version = () => container.querySelector('.manage-version-chip.is-neutral')?.textContent;
+    expect(version()).toBe('1.5.0');
+    expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
+    expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
+
+    // The rebuilt 2.0.0 is genuinely updatable, but the check's current-version
+    // label must not overwrite the version verified in the installed row.
+    rerender(installed([{
+      app_id: app.app_id, app_name: app.app_name, current_version: '2.0.0',
+      latest_version: '2.0.0', changelog: 'Same tag, verified new archive',
+    }]));
+    expect(version()).toBe('1.5.0');
+    expect(screen.getByText('2.0.0')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '更新' }));
+    await waitFor(() => expect(onApplyUpdate).toHaveBeenCalledExactlyOnceWith(app.app_id));
+
+    rerender(installed([]));
+    expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
+    expect(version()).toBe('1.5.0');
+  });
+
   it('shows version diff, Update action and banner for rows with an available update', async () => {
     const onApplyUpdate = vi.fn(async () => {});
     const onBatchUpdateAll = vi.fn(async () => {});

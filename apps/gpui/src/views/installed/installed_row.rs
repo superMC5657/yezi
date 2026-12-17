@@ -73,7 +73,9 @@ pub fn render_version_chip(
     } else {
         (palette.bg_fill_control, palette.text_secondary)
     };
+    let text = text.into();
     h_flex()
+        .debug_selector(|| format!("installed-version-chip-{is_target}-{text}"))
         .flex_shrink_0()
         .h(px(20.0))
         .max_w(px(132.0))
@@ -88,7 +90,7 @@ pub fn render_version_chip(
         .text_size(theme.typography.xs)
         .font_weight(FONT_WEIGHT_MEDIUM)
         .text_color(fg)
-        .child(div().truncate().child(text.into()))
+        .child(div().truncate().child(text))
         .into_any_element()
 }
 
@@ -136,8 +138,10 @@ pub fn render_installed_row(
         .size(AppIconFrameSize::Md);
     icon_frame = icon_frame.icon_source(raw_icon);
 
+    // The installed Debian package version is not the GitHub label.
     let current_ver_str = props
         .update
+        .filter(|_| app.install_method != "deb")
         .map(|u| u.current_version.trim())
         .filter(|v| !v.is_empty())
         .or_else(|| {

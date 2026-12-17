@@ -1311,6 +1311,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deb_installed_row_keeps_package_version_when_release_build_changes(cx: &mut TestAppContext) {
+        let id = "acme/review-ide";
+        let mut app = sample_installed(id, "Review IDE");
+        app.version = "1.5.0".into();
+        app.install_path = "/usr/bin/review-ide".into();
+        app.install_method = "deb".into();
+        app.asset_name = "review-ide_2.0.0_all.deb".into();
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate(ViewType::Installed, cx);
+                    s.library.set_installed_apps(vec![app.clone()]);
+                    cx.notify();
+                });
+                let view = cx.new(|cx| InstalledView::new(store.clone(), window, cx));
+                (store, Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.), px(800.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(&mut vcx);
+        assert!(vcx
+            .debug_bounds("installed-version-chip-false-1.5.0")
+            .is_some());
+        assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
+
+        store.update(&mut vcx, |s, cx| {
+            s.handle_core_event(
+                &CoreEvent::UpdateItemFound(UpdateItem {
+                    app_id: id.into(),
+                    app_name: app.app_name,
+                    current_version: "2.0.0".into(),
+                    latest_version: "2.0.0".into(),
+                    changelog: "Same tag, verified new archive".into(),
+                    icon: None,
+                    icon_bg: None,
+                }),
+                cx,
+            );
+        });
+        draw(&mut vcx);
+        assert!(vcx
+            .debug_bounds("installed-version-chip-false-1.5.0")
+            .is_some());
+        assert!(vcx
+            .debug_bounds("installed-version-chip-true-2.0.0")
+            .is_some());
+        assert!(vcx.debug_bounds("row-log-acme/review-ide").is_some());
+    }
+
+    #[gpui::test]
     fn round_two_installed_clear_search_restores_focus_in_compact_header(cx: &mut TestAppContext) {
         use crate::components::app_card::press_card_key;
         let (view, handle) =
