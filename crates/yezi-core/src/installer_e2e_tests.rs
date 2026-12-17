@@ -4462,27 +4462,31 @@ mod isolated_deb_facade {
         };
         let reader = make("orca", "reader", "1.0");
         independent_dpkg(&sandbox, &["-i", "--", reader.to_str().unwrap()]);
-        let selected = |p: &str, pkg: &str| crate::scanner::ImportAppRequest {
-            deb_entry_choice: None,
-            app_id: id.to_string(),
-            app_name: "Orca".into(),
-            version: "1.0".into(),
-            install_path: Some(root.join(p).display().to_string()),
-            installed_at: None,
-            uninstall_command: None,
-            install_method: None,
-            package_name: Some(pkg.into()),
+        let wire = include_str!("../tests/fixtures/048_orca_import_requests.json");
+        let selected = |index: usize| {
+            let mut requests: Vec<crate::scanner::ImportAppRequest> =
+                serde_json::from_str(wire).unwrap();
+            let mut request = requests.swap_remove(index);
+            let relative = request
+                .install_path
+                .as_deref()
+                .unwrap()
+                .trim_start_matches('/');
+            request.install_path = Some(root.join(relative).display().to_string());
+            request
         };
         assert!(rt
             .scanner()
-            .import_matched_apps(vec![selected("usr/bin/orca", "orca:all")])
+            .import_matched_apps(vec![selected(2)])
             .await
             .is_err());
         let gui = make("atelier-editor", "gui", "1.0");
         independent_dpkg(&sandbox, &["-i", "--", gui.to_str().unwrap()]);
+        let dpkg_log = root.join("var/log/dpkg.log");
+        let before = fs::read_to_string(&dpkg_log).unwrap();
         assert_eq!(
             rt.scanner()
-                .import_matched_apps(vec![selected("usr/bin/orca-ide", "atelier-editor:all")])
+                .import_matched_apps(vec![selected(1)])
                 .await
                 .unwrap(),
             1
@@ -4525,7 +4529,7 @@ mod isolated_deb_facade {
         // reviewed removal, and recovery paths. Only atelier-editor may change.
         assert_eq!(
             rt.scanner()
-                .import_matched_apps(vec![selected("opt/atelier/editor", "atelier-editor:all")])
+                .import_matched_apps(vec![selected(0)])
                 .await
                 .unwrap(),
             1
@@ -4581,14 +4585,14 @@ mod isolated_deb_facade {
         assert!(!root.join("usr/bin/reader.called").exists());
         assert!(rt
             .scanner()
-            .import_matched_apps(vec![selected("usr/bin/orca", "orca:all")])
+            .import_matched_apps(vec![selected(2)])
             .await
             .is_err());
         let only = make("atelier-editor", "cli", "2.0");
         independent_dpkg(&sandbox, &["-i", "--", only.to_str().unwrap()]);
         assert_eq!(
             rt.scanner()
-                .import_matched_apps(vec![selected("usr/bin/orca-ide", "atelier-editor:all")])
+                .import_matched_apps(vec![selected(1)])
                 .await
                 .unwrap(),
             1
@@ -4598,6 +4602,14 @@ mod isolated_deb_facade {
             root.join("usr/bin/orca-ide").display().to_string()
         );
         assert!(root.join("usr/bin/orca").is_file());
+        let log = fs::read_to_string(dpkg_log).unwrap();
+        let actions = log.strip_prefix(&before).unwrap();
+        assert!(
+            !actions.lines().any(|line| line
+                .split_ascii_whitespace()
+                .any(|entry| entry == "orca:all")),
+            "{actions}"
+        );
     }
 
     #[tokio::test]

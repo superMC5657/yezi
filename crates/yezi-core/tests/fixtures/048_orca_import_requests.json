@@ -1,0 +1,26 @@
+[
+  {
+    "app_id": "stablyai/orca",
+    "app_name": "Orca",
+    "version": "1.0",
+    "install_path": "/opt/atelier/editor",
+    "package_name": "atelier-editor:all",
+    "installed_at": 1700000000
+  },
+  {
+    "app_id": "stablyai/orca",
+    "app_name": "Orca",
+    "version": "1.0",
+    "install_path": "/usr/bin/orca-ide",
+    "package_name": "atelier-editor:all",
+    "installed_at": 1700000000
+  },
+  {
+    "app_id": "stablyai/orca",
+    "app_name": "Orca",
+    "version": "1.0",
+    "install_path": "/usr/bin/orca",
+    "package_name": "orca:all",
+    "installed_at": 1700000000
+  }
+]

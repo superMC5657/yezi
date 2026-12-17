@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppMatchResult, CustomScanDirEntry, ImportAppRequest } from '../types';
 import i18n from '../i18n';
+import orcaRequests from '../../../../crates/yezi-core/tests/fixtures/048_orca_import_requests.json';
 
 const hooks = vi.hoisted(() => ({
   scan: vi.fn<() => Promise<AppMatchResult[]>>(),
@@ -258,6 +259,35 @@ describe('AppImportModal', () => {
       install_method: 'npm',
       package_name: 'opencode-ai',
     });
+  });
+
+  it.each([0, 1])('sends the selected Orca IDE package and exact program through the import bridge (%s)', async (index) => {
+    const [gui, cli, reader] = orcaRequests;
+    const detected = (row: typeof gui) => {
+      const item = match(row.app_id, row.app_name, row.app_name, 0.95, 'high', ['executable'], {
+        source_kind: 'desktop', package_name: row.package_name,
+        installed_at: row.installed_at, uninstall_string: 'unverified scanner command',
+      });
+      return { ...item, resolved_executable_path: row.install_path, local_version: row.version };
+    };
+    const candidate = { ...detected(gui), alternative_sources: [detected(cli)] };
+    hooks.importApps.mockResolvedValue(1);
+    await renderModal([candidate]);
+    const rowCheckbox = checkboxOf(gui.app_name);
+    expect(rowCheckbox.disabled).toBe(true);
+    const switcher = screen.getByLabelText(gui.app_name + ' ' + i18n.t('import_modal.source_switch_label'));
+    const programs = screen.getAllByRole('option').flatMap((opt) => opt.textContent?.split(' · ') ?? []);
+    expect(programs).toContain(gui.install_path);
+    expect(programs).toContain(cli.install_path);
+    expect(programs).not.toContain(reader.install_path);
+    fireEvent.change(switcher, { target: { value: String(index) } });
+    fireEvent.click(rowCheckbox);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(hooks.importApps).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(JSON.stringify(hooks.importApps.mock.calls[0][0]))).toEqual([orcaRequests[index]]);
+    const request = hooks.importApps.mock.calls[0][0][0];
+    expect(request.uninstall_command).toBeUndefined();
+    expect(request.install_method).toBeUndefined();
   });
 
   it('requires a named Debian program from the existing source switcher before importing', async () => {
