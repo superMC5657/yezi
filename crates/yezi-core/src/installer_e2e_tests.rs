@@ -5721,12 +5721,12 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
     // old SQLite receipt cannot suppress the already known upstream release.
     let tool = fixture().executable;
     let previous = scratch.join("yezi-048-cli-1.0.0-linux-x86_64.rpm");
-    assert!(std::process::Command::new(&tool)
+    assert!(std::process::Command::new(tool)
         .args(["-e", "--", "yezi-048-cli.x86_64"])
         .status()
         .unwrap()
         .success());
-    assert!(std::process::Command::new(&tool)
+    assert!(std::process::Command::new(tool)
         .args(["-U", "--"])
         .arg(previous)
         .status()
