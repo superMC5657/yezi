@@ -120,7 +120,7 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
     let old = fs::read(fixtures.join("v1/x64/windows.exe")).unwrap();
     let new = fs::read(fixtures.join("v2/x64/windows.exe")).unwrap();
     assert_ne!(old, new, "fixtures must be two independent linker products");
-    let cases = [
+    let mut cases = vec![
         (
             "Fixture-2.0.0-win-x64-Setup.exe",
             "gui",
@@ -146,6 +146,14 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
             InstallerSignature::None,
         ),
     ];
+    if fixtures.join("innosetup-6.5.4.exe").is_file() {
+        cases.push((
+            "Fixture-2.0.0-win-x86-Published-Inno-Setup.exe",
+            "published-inno",
+            AssetKind::SetupExe,
+            InstallerSignature::Inno,
+        ));
+    }
     for (name, flavor, kind, signature) in cases {
         let raw = match flavor {
             "gui" => new.clone(),
@@ -159,6 +167,7 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
                 bytes.extend_from_slice(b"Inno Setup Setup Data (6.2)");
                 bytes
             }),
+            "published-inno" => fs::read(fixtures.join("innosetup-6.5.4.exe")).unwrap(),
             "msi" => fs::read(fixtures.join("fixture.msi"))
                 .unwrap_or_else(|_| b"isolated Windows Installer provider fixture".to_vec()),
             _ => unreachable!(),
@@ -201,7 +210,7 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
             });
             let site = start_mock_github(MockReleaseSpec {
                 tag_name: "2.0.0",
-                assets: vec![(name, 5_000_000, raw.clone(), true)],
+                assets: vec![(name, (raw.len() as u64).max(5_000_000), raw.clone(), true)],
             })
             .await;
             let mut env = recording_env(win_host(), run_handoff);
