@@ -406,13 +406,28 @@ impl InstallEngine {
                 custom_scan_dirs,
             );
             ctx.host = host;
+            #[cfg(target_os = "linux")]
+            if host.os == yezi_assets::DetectedOs::Linux && ex.install_method == "system_import" {
+                let receipt = { super::managed::receipt(&*state.db()?, ex)? };
+                if receipt.is_none() {
+                    super::deb::guard_legacy_import(state, ex)?;
+                } else if receipt
+                    .as_deref()
+                    .is_some_and(|s| super::deb::Identity::parse(s).is_ok())
+                {
+                    // Route using the selected instance's bound package, not a
+                    // new path-only guess. deploy() rechecks the actual owner.
+                    ctx.system_import_owner = Some(Some(AssetKind::Deb));
+                }
+            }
             let ex_cloned = ex.clone();
             let package_probe = state.package_probe();
             super::run_blocking(move || {
-                if ex_cloned
-                    .install_method
-                    .trim()
-                    .eq_ignore_ascii_case("system_import")
+                if ctx.system_import_owner.is_none()
+                    && ex_cloned
+                        .install_method
+                        .trim()
+                        .eq_ignore_ascii_case("system_import")
                     && ex_cloned
                         .uninstall_command
                         .as_deref()

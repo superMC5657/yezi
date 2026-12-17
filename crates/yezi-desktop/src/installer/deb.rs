@@ -11,7 +11,7 @@ mod journal;
 pub(super) use journal::{reconcile as reconcile_install, Target};
 #[cfg(test)]
 mod lifecycle_tests;
-pub(super) use install::{deploy, launch, Identity};
+pub(super) use install::{deploy, guard_legacy_import, launch, Identity};
 mod policy;
 #[cfg(any(test, feature = "deb-fixture"))]
 pub(super) mod sandbox;
@@ -338,6 +338,9 @@ async fn prepare(
         super::managed::receipt(&db, app)
             .map_err(|_| "安装凭据已失配或不可读，请使用系统包管理器")?
     };
+    if receipt.is_none() {
+        guard_legacy_import(state, app)?;
+    }
     let sys = host(state)?;
     let (plan, direct) = super::run_blocking(move || {
         let path = install::logical_path(&*sys, &path)?;

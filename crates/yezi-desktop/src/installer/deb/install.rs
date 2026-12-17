@@ -531,6 +531,54 @@ pub fn import_evidence(
     }
     Ok(Some(id.attest(&*sys, &path)?))
 }
+/// Older imports can lack a receipt entirely. When a catalog explicitly names
+/// a Linux executable, never repair or act on a system path via its generic
+/// repo name without independently rechecking the *selected* package and entry.
+pub(in crate::installer) fn guard_legacy_import(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+) -> crate::AppResult<()> {
+    if app.install_method != "system_import" {
+        return Ok(());
+    }
+    let Some(c) = state.get_catalog_item(&app.app_id) else {
+        return Ok(());
+    };
+    if !c
+        .get_native_identifiers()
+        .iter()
+        .any(|n| !n.eq_ignore_ascii_case(&c.repo))
+    {
+        return Ok(());
+    }
+    if app.install_path.trim().is_empty() {
+        return Err("原系统入口缺失，请重新扫描并选择实际程序".into());
+    }
+    let sys = host(state)?;
+    let Ok(logical) = logical_path(&*sys, &app.install_path) else {
+        return Ok(());
+    };
+    if ![
+        "/usr/bin/",
+        "/usr/sbin/",
+        "/bin/",
+        "/sbin/",
+        "/usr/lib/",
+        "/usr/libexec/",
+        "/opt/",
+    ]
+    .iter()
+    .any(|root| logical.starts_with(root))
+        || logical.to_ascii_lowercase().ends_with(".appimage")
+    {
+        return Ok(());
+    }
+    if import_evidence(state, app, None)?.is_none() {
+        return Err("原系统入口无法核实，请重新扫描并选择实际程序".into());
+    }
+    Ok(())
+}
+
 pub(in crate::installer) fn launch(
     state: &dyn InstallerHost,
     app: &InstalledApp,
@@ -545,11 +593,34 @@ pub(in crate::installer) fn launch(
     if Identity::owner(&*sys, &old, false).as_ref() != Ok(&id) {
         return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
     }
-    let (p, entry) = id.choose(&*sys, &[old, app.app_name.clone()])?;
-    if p != app.install_path {
-        return Err("原 deb 的程序入口已变化，请刷新已安装列表".into());
-    }
-    let path = Path::new(&p);
+    let (p, mut entry) = id.choose(&*sys, &[old.clone(), app.app_name.clone()])?;
+    let path = if p == app.install_path {
+        Path::new(&p)
+    } else {
+        // Explicit, re-attested distro CLI wrapper, alongside a separately
+        // verified GUI entry in the same package. Preserve the user's choice,
+        // not hidden desktop arguments or a different package's binary.
+        let leaf = Path::new(&old)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let named = state.get_catalog_item(&app.app_id).is_some_and(|c| {
+            c.get_native_identifiers()
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(leaf) && !v.eq_ignore_ascii_case(&c.repo))
+        });
+        if app.install_method != "system_import"
+            || !named
+            || !old.starts_with("/usr/bin/")
+            || !Path::new(&app.install_path).is_file()
+            || !yezi_scanner::AppScanner::has_exec_permission(Path::new(&app.install_path))
+            || import_evidence(state, app, Some(&id.id()))?.as_deref() != Some(&rec)
+        {
+            return Err("原 deb 的程序入口已变化，请刷新已安装列表".into());
+        }
+        entry = super::entry::Entry::default();
+        Path::new(&app.install_path)
+    };
     std::process::Command::new(path)
         .args(entry.args)
         .envs(entry.env)
@@ -587,8 +658,14 @@ pub(in crate::installer) async fn deploy(
     let _slot = SLOT.acquire().await.map_err(|_| "安装已停止")?;
     let sys = host(state)?;
     let previous = if let Some(app) = existing {
-        let db = state.db()?;
-        Some((app.install_path.clone(), managed::receipt(&db, app)?))
+        let receipt = {
+            let db = state.db()?;
+            managed::receipt(&db, app)?
+        };
+        if receipt.is_none() {
+            guard_legacy_import(state, app)?;
+        }
+        Some((app.install_path.clone(), receipt))
     } else {
         None
     };

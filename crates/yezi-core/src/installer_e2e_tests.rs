@@ -3699,6 +3699,198 @@ mod isolated_deb_facade {
     }
 
     #[tokio::test]
+    async fn curated_gui_cli_hidden_launcher_and_legacy_reader_remain_separate() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        let id = "stablyai/orca";
+        if rt.state.catalog.get_catalog_item(id).is_none() {
+            let seed: Vec<yezi_model::CatalogItem> =
+                serde_json::from_str(include_str!("../../../assets/data/catalog.json")).unwrap();
+            rt.state
+                .catalog
+                .set_collected_items(seed.into_iter().filter(|c| c.id == id).collect());
+        }
+        let c = rt.state.catalog.get_catalog_item(id).unwrap();
+        assert!(c.get_native_identifiers().iter().any(|v| v == "orca-ide"));
+        let make = |pkg: &str, kind: &str, ver: &str| {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let src = tmp.path();
+            for d in ["DEBIAN", "usr/bin", "usr/share/applications", "opt/atelier"] {
+                fs::create_dir_all(src.join(d)).unwrap();
+            }
+            fs::write(src.join("DEBIAN/control"),format!("Package: {pkg}\nVersion: {ver}\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: Read-only fixture\n")).unwrap();
+            let bin = |rel: &str, key: &str| {
+                let p = src.join(rel);
+                fs::write(&p,format!("#!/bin/sh\nprintf ok > '{key}.tmp' && /usr/bin/mv '{key}.tmp' '{key}.called'\n")).unwrap();
+                fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            if kind == "reader" {
+                bin("usr/bin/orca", "reader");
+                fs::write(
+                    src.join("usr/share/applications/speech.desktop"),
+                    "[Desktop Entry]\nType=Application\nName=Orca\nExec=orca %U\n",
+                )
+                .unwrap();
+            } else {
+                bin("usr/bin/orca-ide", "cli");
+                if kind == "gui" {
+                    bin("opt/atelier/editor", "gui");
+                    fs::write(src.join("usr/share/applications/workshop.desktop"),"[Desktop Entry]\nType=Application\nName=Orca\nExec=/opt/atelier/editor %U\n").unwrap();
+                    fs::write(src.join("usr/share/applications/internal.desktop"),"[Desktop Entry]\nType=Application\nName=Internal\nNoDisplay=true\nExec=orca --hidden\n").unwrap();
+                }
+            }
+            let file = root.join(format!("{kind}-{ver}.deb"));
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src)
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success());
+            file
+        };
+        let reader = make("orca", "reader", "1.0");
+        independent_dpkg(&sandbox, &["-i", "--", reader.to_str().unwrap()]);
+        let selected = |p: &str, pkg: &str| crate::scanner::ImportAppRequest {
+            app_id: id.to_string(),
+            app_name: "Orca".into(),
+            version: "1.0".into(),
+            install_path: Some(root.join(p).display().to_string()),
+            installed_at: None,
+            uninstall_command: None,
+            install_method: None,
+            package_name: Some(pkg.into()),
+        };
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![selected("usr/bin/orca", "orca:all")])
+            .await
+            .is_err());
+        let gui = make("atelier-editor", "gui", "1.0");
+        independent_dpkg(&sandbox, &["-i", "--", gui.to_str().unwrap()]);
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selected("usr/bin/orca-ide", "atelier-editor:all")])
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        let cli = root.join("usr/bin/cli.called");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !cli.exists() {
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!root.join("usr/bin/reader.called").exists());
+        assert!(!root.join("opt/atelier/gui.called").exists());
+        let mut legacy = rt
+            .state
+            .db()
+            .unwrap()
+            .get_managed_record(id)
+            .unwrap()
+            .unwrap();
+        assert!(rt.installer().unmanage_app(id).unwrap());
+        // A genuine pre-receipt row may contain the generic repo path, even
+        // when the system reader has exactly the same displayed name.
+        legacy.install_path = root.join("usr/bin/orca").display().to_string();
+        {
+            let db = rt.state.db().unwrap();
+            crate::installer::managed::record_installed(&db, &legacy).unwrap();
+        }
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .is_err());
+        assert!(!root.join("usr/bin/reader.called").exists());
+        rt.installer().unmanage_app(id).unwrap();
+        // Restore the user's verified GUI and then exercise the real update,
+        // reviewed removal, and recovery paths. Only atelier-editor may change.
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selected("opt/atelier/editor", "atelier-editor:all")])
+                .await
+                .unwrap(),
+            1
+        );
+        let upgraded = make("atelier-editor", "gui", "2.0");
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![(
+                    "atelier-editor_2.0_all.deb",
+                    5_000_000,
+                    fs::read(&upgraded).unwrap(),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        let res = DEB_API
+            .scope(
+                site.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    InstallRequest {
+                        app_id: id.into(),
+                        asset_name: Some("atelier-editor_2.0_all.deb".into()),
+                        ..req(InstallMode::Update)
+                    },
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.version, "2.0");
+        let preview = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap();
+        let crate::services::UninstallOutcome::Confirm { token, .. } = preview else {
+            panic!("missing removal consent")
+        };
+        assert!(matches!(
+            rt.installer()
+                .uninstall_reviewed(id, Some(token), false)
+                .await
+                .unwrap(),
+            crate::services::UninstallOutcome::Done { .. }
+        ));
+        assert!(!root.join("opt/atelier/editor").exists());
+        assert!(root.join("usr/bin/orca").is_file());
+        assert!(!root.join("usr/bin/reader.called").exists());
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![selected("usr/bin/orca", "orca:all")])
+            .await
+            .is_err());
+        let only = make("atelier-editor", "cli", "2.0");
+        independent_dpkg(&sandbox, &["-i", "--", only.to_str().unwrap()]);
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selected("usr/bin/orca-ide", "atelier-editor:all")])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].install_path,
+            root.join("usr/bin/orca-ide").display().to_string()
+        );
+        assert!(root.join("usr/bin/orca").is_file());
+    }
+
+    #[tokio::test]
     async fn imported_ide_never_rebinds_to_another_package_with_the_repo_name() {
         let sandbox = DebSandbox::new().unwrap();
         let root = sandbox.root_path();
