@@ -140,8 +140,8 @@ fn fixture_overlay(
             expected: &expected,
             host: TargetHost::current(),
         },
-        |_, _| Ok(()), // This fixture exercises transaction mechanics with inert bytes.
-        |_| Ok(()),    // SQLite evidence is covered at the engine boundary.
+        |_, _, _| Ok(()), // This fixture exercises transaction mechanics with inert bytes.
+        |_| Ok(()),       // SQLite evidence is covered at the engine boundary.
         relocate,
     )
 }
@@ -268,7 +268,7 @@ fn overlay_respects_journal_failure_and_late_collisions() {
             expected: &expected,
             host: TargetHost::current(),
         },
-        |_, _| Ok(()),
+        |_, _, _| Ok(()),
         |_| Err("journal rejected fixture".into()),
         |_, _, _| panic!("must not mutate before durable intent"),
     )

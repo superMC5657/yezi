@@ -322,20 +322,25 @@ impl BinaryInspection {
 
 /// Check the executable itself; extensions and a CLI subsystem alone aren't evidence.
 pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<BinaryInspection, String> {
-    inspect_binary(path, host, false)
+    inspect_binary(path, host, None)
 }
 
 /// A full directory may carry private dependencies. The entry itself must
 /// still be a valid executable for this host, not a library or an installer.
-pub(super) fn validate_bundled_binary(path: &Path, host: TargetHost) -> Result<(), String> {
-    inspect_binary(path, host, true).map(|_| ())
+pub(super) fn validate_bundled_binary(
+    path: &Path,
+    root: &Path,
+    host: TargetHost,
+) -> Result<(), String> {
+    inspect_binary(path, host, Some(root)).map(|_| ())
 }
 
 fn inspect_binary(
     path: &Path,
     host: TargetHost,
-    bundled: bool,
+    bundle_root: Option<&Path>,
 ) -> Result<BinaryInspection, String> {
+    let bundled = bundle_root.is_some();
     use object::{
         Architecture as A, BinaryFormat as F, Object, ObjectKind, ObjectSection, ObjectSegment,
         SectionKind,
@@ -375,8 +380,8 @@ fn inspect_binary(
         return Err("程序系统或架构不匹配".into());
     }
     let has_pie = match &obj {
-        object::File::Elf32(file) => elf_runtime::inspect(file, host, bundled)?,
-        object::File::Elf64(file) => elf_runtime::inspect(file, host, bundled)?,
+        object::File::Elf32(file) => elf_runtime::inspect(file, host, path, bundle_root)?,
+        object::File::Elf64(file) => elf_runtime::inspect(file, host, path, bundle_root)?,
         _ => false,
     };
     if host.os == DetectedOs::Linux

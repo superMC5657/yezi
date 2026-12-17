@@ -416,7 +416,7 @@ fn overlay_external(
     archive_path: &Path,
     archive_kind: &AssetKind,
     options: Overlay<'_>,
-    validate: fn(&Path, TargetHost) -> Result<(), String>,
+    validate: fn(&Path, &Path, TargetHost) -> Result<(), String>,
     prepare: impl FnOnce(&Path) -> Result<(), String>,
     mut relocate: impl FnMut(&Path, &Path, &str) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
@@ -479,7 +479,7 @@ fn overlay_external(
         let src = staged.join(&rel);
         let checked = proof(&src)?;
         if rel == main_rel {
-            validate(&src, host)?;
+            validate(&src, &staged, host)?;
             verify_main(&src, &checked)?;
             main = Some(NewFile {
                 staged: src,

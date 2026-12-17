@@ -855,7 +855,7 @@ pub(super) struct StagingPolicy {
     pub shortcuts: ShortcutPolicy,
     pub destination: DirectoryDestination,
     pub journal: super::review::Previous,
-    pub validate: fn(&Path, yezi_assets::TargetHost) -> Result<(), String>,
+    pub validate: fn(&Path, &Path, yezi_assets::TargetHost) -> Result<(), String>,
 }
 
 #[derive(Debug)]
@@ -867,9 +867,10 @@ pub(super) struct PortableEntry {
 
 pub(super) fn validate_staged_program(
     path: &Path,
+    root: &Path,
     host: yezi_assets::TargetHost,
 ) -> Result<(), String> {
-    super::single_file::validate_bundled_binary(path, host)
+    super::single_file::validate_bundled_binary(path, root, host)
 }
 
 fn standalone_policy(shortcuts: ShortcutPolicy) -> StagingPolicy {
@@ -884,7 +885,7 @@ fn standalone_policy(shortcuts: ShortcutPolicy) -> StagingPolicy {
 }
 
 #[cfg(test)]
-fn fixture_validate(_: &Path, _: yezi_assets::TargetHost) -> Result<(), String> {
+fn fixture_validate(_: &Path, _: &Path, _: yezi_assets::TargetHost) -> Result<(), String> {
     // Archive plumbing fixtures intentionally contain short, inert bytes.
     Ok(())
 }
@@ -968,7 +969,7 @@ where
     {
         return Err("便携包主程序为空，未安装或替换现有应用".to_string());
     }
-    (policy.validate)(&staged_entry, policy.host)?;
+    (policy.validate)(&staged_entry, &promote_dir, policy.host)?;
     let relative = staged_entry
         .strip_prefix(&promote_dir)
         .map_err(|_| "便携程序入口不在暂存目录内")?;

@@ -41,3 +41,4 @@ Blocked by: 17, 21
 
 - Linux/x86_64 隔离生产入口：`cargo test -p yezi-desktop --lib program_headers_validate_sectionless`。用本地 cc 建立依赖私有 libsample048.so 的最小 PIE，去掉非运行所需的节头，再经真实 Tar 暂存、入口校验、清单、提交，临时目录中的原程序与部署程序均实际返回成功。单文件模式拒绝丢失私有库的部署。生产检查不启动下载物；PT_LOAD、PT_INTERP 和 PT_DYNAMIC 提供入口、加载器与依赖证据。
 - 本轮未覆盖非 x86_64 原生内核、全部 libc/挂载条件、两壳两次连续更新及 38 的发行版验收。系统库白名单仍不等于完整动态加载器模拟。
+- 补充：实际 C 编译器/链接器生成的无节头 PIE 与私有 SO，经生产 TAR 暂存、校验和发布入口验证三种归档：缺库、库在未声明搜索的子目录均未生成安装目录；按 $ORIGIN 放置的正确归档成功部署并运行。DT_RUNPATH 优先于 DT_RPATH，只承认可解析且仍在该包暂存根内的 ORIGIN 路径；不借宿主当前目录推测。此用例验证直接依赖，不声称覆盖全部 ELF 动态加载器行为。

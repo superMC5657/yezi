@@ -9,7 +9,8 @@ use yezi_assets::{DetectedOs, TargetHost};
 pub(super) fn inspect<E: FileHeader>(
     file: &ElfFile<'_, E>,
     host: TargetHost,
-    bundled: bool,
+    program: &Path,
+    bundle_root: Option<&Path>,
 ) -> Result<bool, String> {
     let endian = file.endian();
     let data = file.data();
@@ -52,6 +53,7 @@ pub(super) fn inspect<E: FileHeader>(
         }
         has_dynamic = true;
         let mut needed = Vec::new();
+        let (mut runpath, mut rpath) = (None, None);
         let (mut strtab, mut strsz) = (None, None);
         let mut terminated = false;
         for entry in entries {
@@ -63,6 +65,8 @@ pub(super) fn inspect<E: FileHeader>(
                 }
                 elf::DT_FLAGS_1 => pie |= elf::DynamicFlags1(val).contains(elf::DF_1_PIE),
                 elf::DT_NEEDED => needed.push(val),
+                elf::DT_RUNPATH => runpath = Some(val),
+                elf::DT_RPATH => rpath = Some(val),
                 elf::DT_STRTAB => strtab = Some(val),
                 elf::DT_STRSZ => strsz = Some(val),
                 _ => {}
@@ -86,20 +90,65 @@ pub(super) fn inspect<E: FileHeader>(
             }
         }
         let strings = strings.ok_or("ELF 依赖字符串表不在可加载段内")?;
-        for offset in needed {
-            let name = usize::try_from(offset)
+        let string = |offset| {
+            usize::try_from(offset)
                 .ok()
                 .and_then(|off| strings.get(off..))
                 .and_then(|tail| std::ffi::CStr::from_bytes_until_nul(tail).ok())
                 .and_then(|n| n.to_str().ok())
                 .filter(|s| !s.is_empty())
-                .ok_or("ELF 库名无效")?;
-            if !bundled && !super::system_library(DetectedOs::Linux, name) {
+                .ok_or("ELF 动态字符串无效")
+        };
+        let search = runpath.or(rpath).map(string).transpose()?.unwrap_or("");
+        for offset in needed {
+            let name = string(offset)?;
+            if super::system_library(DetectedOs::Linux, name) {
+                continue;
+            }
+            let Some(root) = bundle_root else {
                 return Err(format!("程序需要 {name}，请保留完整目录"));
+            };
+            if !private_library_present(program, root, search, name) {
+                return Err(format!("无法在程序声明的包内加载路径找到 {name}"));
             }
         }
     }
     Ok(pie || has_interpreter)
+}
+
+/// Only $ORIGIN-relative search entries prove the library is carried by this
+/// particular package. cwd, environment variables and global search paths do not.
+fn private_library_present(program: &Path, root: &Path, search: &str, name: &str) -> bool {
+    if !matches!(
+        Path::new(name).components().collect::<Vec<_>>().as_slice(),
+        [Component::Normal(_)]
+    ) || name.contains('/')
+    {
+        return false;
+    }
+    let Some(origin) = program.parent() else {
+        return false;
+    };
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    search
+        .split(':')
+        .filter_map(|entry| {
+            let suffix = entry
+                .strip_prefix("${ORIGIN}")
+                .or_else(|| entry.strip_prefix("$ORIGIN"))?;
+            let sub = if suffix.is_empty() {
+                ""
+            } else {
+                suffix.strip_prefix('/')?
+            };
+            if sub.contains('$') || Path::new(sub).is_absolute() {
+                return None;
+            }
+            origin.join(sub).join(name).canonicalize().ok()
+        })
+        .any(|lib| lib.starts_with(&root) && lib.is_file())
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -152,7 +201,7 @@ mod tests {
         fs::write(&tool, contents).unwrap();
         let host = yezi_assets::TargetHost::current();
         assert!(super::super::validate_binary(&tool, host).is_err());
-        super::super::validate_bundled_binary(&tool, host).unwrap();
+        super::super::validate_bundled_binary(&tool, here, host).unwrap();
         assert!(Command::new(&tool)
             .current_dir(here)
             .status()
@@ -160,43 +209,58 @@ mod tests {
             .success());
         // Exercise the real staged installer in a private temporary root.
         use crate::installer::{portable as p, review, AssetKind};
-        let tar_file = here.join("sample.tar");
-        let mut archive = tar::Builder::new(fs::File::create(&tar_file).unwrap());
-        for name in ["tool", "libsample048.so"] {
-            let bytes = fs::read(here.join(name)).unwrap();
-            let mut h = tar::Header::new_gnu();
-            h.set_mode(if name == "tool" { 0o755 } else { 0o644 });
-            h.set_size(bytes.len() as u64);
-            h.set_cksum();
-            archive
-                .append_data(&mut h, format!("release/{name}"), bytes.as_slice())
-                .unwrap();
+        for location in [
+            None,
+            Some("not-searched/libsample048.so"),
+            Some("libsample048.so"),
+        ] {
+            let tar_file = here.join("sample.tar");
+            let mut archive = tar::Builder::new(fs::File::create(&tar_file).unwrap());
+            let mut names = vec![("tool", "tool")];
+            if let Some(location) = location {
+                names.push(("libsample048.so", location));
+            }
+            for (name, stored) in names {
+                let bytes = fs::read(here.join(name)).unwrap();
+                let mut h = tar::Header::new_gnu();
+                h.set_mode(if name == "tool" { 0o755 } else { 0o644 });
+                h.set_size(bytes.len() as u64);
+                h.set_cksum();
+                archive
+                    .append_data(&mut h, format!("release/{stored}"), bytes.as_slice())
+                    .unwrap();
+            }
+            archive.finish().unwrap();
+            drop(archive);
+            let dest = here.join("deployed");
+            let output = p::install_portable_archive_entry(
+                &tar_file,
+                &AssetKind::PortableTarball,
+                "tool",
+                "fixture/tool",
+                &dest,
+                p::DEFAULT_EXTRACT_LIMITS,
+                p::StagingPolicy {
+                    host,
+                    shortcuts: p::ShortcutPolicy::Never,
+                    destination: p::DirectoryDestination::Fresh,
+                    journal: review::Previous::fixture(),
+                    validate: p::validate_staged_program,
+                },
+            );
+            if location != Some("libsample048.so") {
+                assert!(output.unwrap_err().contains("libsample048.so"));
+                assert!(!dest.exists());
+                continue;
+            }
+            let output = output.unwrap();
+            assert_eq!(output.main, dest.join("tool"));
+            assert!(dest.join("libsample048.so").is_file());
+            assert!(Command::new(output.main)
+                .current_dir(dest)
+                .status()
+                .unwrap()
+                .success());
         }
-        archive.finish().unwrap();
-        drop(archive);
-        let dest = here.join("deployed");
-        let output = p::install_portable_archive_entry(
-            &tar_file,
-            &AssetKind::PortableTarball,
-            "tool",
-            "fixture/tool",
-            &dest,
-            p::DEFAULT_EXTRACT_LIMITS,
-            p::StagingPolicy {
-                host,
-                shortcuts: p::ShortcutPolicy::Never,
-                destination: p::DirectoryDestination::Fresh,
-                journal: review::Previous::fixture(),
-                validate: p::validate_staged_program,
-            },
-        )
-        .unwrap();
-        assert_eq!(output.main, dest.join("tool"));
-        assert!(dest.join("libsample048.so").is_file());
-        assert!(Command::new(output.main)
-            .current_dir(dest)
-            .status()
-            .unwrap()
-            .success());
     }
 }
