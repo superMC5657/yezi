@@ -187,7 +187,7 @@ impl InventoryBinding {
             // Prefer the exact already bound entry; otherwise permit only one
             // usable, directly attributed executable. An empty or ambiguous
             // list means installed without a usable entry, not removed.
-            let candidate = candidates.iter().find(|p| p.as_path() == old).or_else(|| {
+            let candidate = candidates.iter().find(|p| p.as_path() == old).or({
                 match candidates.as_slice() {
                     [one] => Some(one),
                     _ => None,
