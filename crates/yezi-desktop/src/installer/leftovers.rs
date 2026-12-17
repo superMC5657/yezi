@@ -195,6 +195,8 @@ pub fn history_page(
                             | "restoring"
                             | "deleting"
                             | "deleted"
+                            | "restart_required"
+                            | "install_needs_verification"
                             | "needs_review"
                             | "exported"
                             | "quarantine_pending"

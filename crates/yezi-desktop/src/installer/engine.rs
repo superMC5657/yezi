@@ -862,7 +862,7 @@ impl InstallEngine {
                 dest_path,
                 &install_plan,
                 ExecutionOptions {
-                    #[cfg(target_os = "linux")]
+                    revision,
                     sha256: &actual_sha256,
                     before_static_ver: before_static_ver.as_deref(),
                     custom_install_dir: req.custom_install_dir.as_deref(),
@@ -997,6 +997,7 @@ impl InstallEngine {
             let db = state.db()?;
             db.durable(|| {
                 if db.installation_revision(&installed_app.app_id)?!=revision { return Err(rusqlite::Error::InvalidQuery); }
+                if matches!(install_plan.strategy,InstallStrategy::ExternalInstaller{..}) { super::external_check::complete(&db,&installed_app.app_id, revision)?; }
                 if let Some(backup)=&exec_res.backup {journal.finish(&db,backup)?;}
                 if existing.is_some() && install_plan.mode==InstallMode::Update {
                     managed::record_upgrade(&db, &installed_app)?;
@@ -1073,7 +1074,7 @@ impl InstallEngine {
         options: ExecutionOptions<'_>,
     ) -> AppResult<StrategyExecutionResult> {
         let ExecutionOptions {
-            #[cfg(target_os = "linux")]
+            revision,
             sha256,
             before_static_ver,
             custom_install_dir,
@@ -1401,11 +1402,33 @@ impl InstallEngine {
                 } else {
                     None
                 };
-                (env.run_external_installer)(dest_path, kind, &app_id).await?;
+                let (mut check, replay) = super::external_check::Receipt::prepare(
+                    state,
+                    &app_id,
+                    &app_name,
+                    &detail.core.latest_version,
+                    bound,
+                    old_content,
+                    sha256,
+                    revision,
+                )?;
+                // A pending (possibly interrupted) run is observed again, never relaunched.
+                // Without an original path or a product-specific receipt, do not guess a fresh target.
+                if replay && bound.is_none() {
+                    return Err(check.pending_error());
+                }
+                if !replay {
+                    if let Err(error) = (env.run_external_installer)(dest_path, kind, &app_id).await
+                    {
+                        check.returned(state, &error)?;
+                        return Err(error);
+                    }
+                }
+                let old_content = &check.observed;
                 let mut probed = None;
                 if let Some(path) = bound {
-                    let Some((original_entry, expected)) = &old_content else {
-                        return Err(crate::AppError::InstallNeedsVerification);
+                    let Some((original_entry, expected)) = old_content else {
+                        return Err(check.pending_error());
                     };
                     // Confirmation is conservative. Only a replacement of the
                     // bound program, not an unrelated registry/PATH hit or mtime,
@@ -1426,7 +1449,7 @@ impl InstallEngine {
                         }
                     }
                     if probed.is_none() {
-                        return Err(crate::AppError::InstallNeedsVerification);
+                        return Err(check.pending_error());
                     }
                 } else {
                     for poll in 0..=5 {
@@ -1466,6 +1489,14 @@ impl InstallEngine {
                     observed_version = after_static;
                 }
 
+                if replay
+                    && !observed_version.as_deref().is_some_and(|v| {
+                        v.trim_start_matches('v')
+                            == detail.core.latest_version.trim_start_matches('v')
+                    })
+                {
+                    return Err(crate::AppError::InstallNeedsVerification);
+                }
                 Ok(StrategyExecutionResult {
                     image_proof: None,
                     backup: None,
@@ -1497,7 +1528,7 @@ struct PlanContext<'a> {
 }
 
 struct ExecutionOptions<'a> {
-    #[cfg(target_os = "linux")]
+    revision: i64,
     sha256: &'a str,
     before_static_ver: Option<&'a str>,
     custom_install_dir: Option<&'a str>,

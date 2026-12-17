@@ -1078,6 +1078,8 @@
     }
   },
   "uninstall_review": {
+    "restart_required": "Restart required; recheck before retrying",
+    "install_needs_verification": "Installer returned; verify the installed application",
     "deb": "Check this Ubuntu package. Administrator approval is required and maintainer scripts run with package-manager privileges.",
     "purge": "Purge package-managed configuration",
     "remove": "Remove package",

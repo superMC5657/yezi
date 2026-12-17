@@ -226,7 +226,7 @@ export interface UninstallHistory {
   target: string;
   created: number;
   status: 'scan' | 'exported' | 'removed' | 'restored' | 'corrupt' | 'quarantined'
-    | 'quarantine_pending' | 'deleting' | 'deleted' | 'restoring' | 'completed' | 'cancelled' | 'pending' | 'needs_review';
+    | 'install_needs_verification' | 'restart_required' | 'quarantine_pending' | 'deleting' | 'deleted' | 'restoring' | 'completed' | 'cancelled' | 'pending' | 'needs_review';
   backup: string | null;
   size_bytes: number | null;
 }

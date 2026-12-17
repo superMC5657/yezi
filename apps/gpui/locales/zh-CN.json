@@ -1078,6 +1078,8 @@
     }
   },
   "uninstall_review": {
+    "restart_required": "安装器要求重启，重启后请重新核对",
+    "install_needs_verification": "安装器已返回，请核对实际安装结果",
     "deb": "请核对 Ubuntu 软件包。系统将请求管理员授权，维护脚本会以包管理器权限运行。",
     "purge": "同时清除软件包管理的配置",
     "remove": "卸载软件包",

@@ -1842,12 +1842,13 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
 /// 且不在 YeZi 便携目录落盘任何副本。
 #[tokio::test]
 async fn e2e_external_installer_update_must_change_the_recorded_program() {
-    external_installer_update_case(false).await;
-    external_installer_update_case(true).await;
+    external_installer_update_case(false, false).await;
+    external_installer_update_case(true, false).await;
+    external_installer_update_case(false, true).await;
 }
 static EXTERNAL_UPDATE_FIXTURE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
-async fn external_installer_update_case(mutate: bool) {
+async fn external_installer_update_case(mutate: bool, reboot: bool) {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
@@ -1891,7 +1892,7 @@ async fn external_installer_update_case(mutate: bool) {
 
     EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
     *EXTERNAL_UPDATE_FIXTURE.lock().unwrap() = mutate.then(|| main_exe.clone());
-    let env = recording_env(win_host(), |path, kind, _app_id| {
+    let mut env = recording_env(win_host(), |path, kind, _app_id| {
         // Isolated downloads are retired after the runner returns. Check the
         // actual input while the installer owns it, not a stale cache path.
         assert!(
@@ -1912,6 +1913,15 @@ async fn external_installer_update_case(mutate: bool) {
         Box::pin(async { Ok(()) })
     });
 
+    if reboot {
+        env.run_external_installer = |path, kind, _| {
+            EXTERNAL_INSTALLER_CALLS
+                .lock()
+                .unwrap()
+                .push((path.to_owned(), kind.clone()));
+            Box::pin(async { Err(crate::AppError::RestartRequired(3010)) })
+        };
+    }
     let updated = install_or_update_with_sources(
         None,
         &state,
@@ -1933,6 +1943,53 @@ async fn external_installer_update_case(mutate: bool) {
     assert_eq!(calls[0].1, AssetKind::SetupExe);
     assert!(!calls[0].0.exists(), "must retire isolated staging files");
 
+    if reboot {
+        assert!(matches!(
+            updated,
+            Err(crate::AppError::RestartRequired(3010))
+        ));
+        drop(state);
+        let (reopened, _, _) = setup_state(tmp.path());
+        let history = crate::installer::leftovers::history(&reopened).unwrap();
+        let row = history
+            .iter()
+            .find(|r| r.app_id == "e2eowner/e2eexttool")
+            .unwrap();
+        assert_eq!(row.status, "restart_required");
+        assert!(!row.can_restore && !row.can_rescan && !row.can_delete);
+        let recheck = install_or_update_with_sources(
+            None,
+            &reopened,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/e2eexttool".into(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            recording_env(win_host(), |_, _, _| {
+                panic!("a reboot recheck must never invoke the installer")
+            }),
+        )
+        .await;
+        assert!(
+            matches!(recheck, Err(crate::AppError::RestartRequired(3010))),
+            "{recheck:?}"
+        );
+        assert_eq!(
+            reopened
+                .db()
+                .unwrap()
+                .get_installed_app("e2eowner/e2eexttool")
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+        return;
+    }
     if !mutate {
         assert!(updated.is_err(), "a no-op process cannot prove an update");
         let old = state

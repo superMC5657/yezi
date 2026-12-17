@@ -1025,6 +1025,8 @@
     }
   },
   "uninstall_review": {
+    "restart_required": "Restart required; recheck before retrying",
+    "install_needs_verification": "Installer returned; verify the installed application",
     "deb": "Check the Ubuntu package, architecture and version. Either mode can run package maintainer scripts and request system authorization.",
     "purge": "Also purge package-managed configuration",
     "remove": "Remove package",

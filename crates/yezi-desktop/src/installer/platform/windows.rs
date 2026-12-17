@@ -35,7 +35,7 @@ impl Drop for OwnedProcessHandle {
 pub(crate) async fn shell_execute_open_wait(
     file: &str,
     action_label: &str,
-) -> Result<std::process::ExitStatus, String> {
+) -> crate::AppResult<std::process::ExitStatus> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::ExitStatusExt;
     use std::sync::Arc;
@@ -72,13 +72,14 @@ pub(crate) async fn shell_execute_open_wait(
             return Err(format!(
                 "调起{}失败 (Windows 错误码 {}): {}",
                 action_label, err, file
-            ));
+            )
+            .into());
         }
         Arc::new(OwnedProcessHandle(info.hProcess))
     };
 
     if launched.raw().is_null() {
-        return Err(format!("无法跟踪{action_label}进程，请核对结果"));
+        return Err(crate::AppError::InstallNeedsVerification);
     }
 
     loop {
@@ -94,12 +95,10 @@ pub(crate) async fn shell_execute_open_wait(
             (wa, err)
         })
         .await
-        .map_err(|e| format!("等待{}进程失败: {}", action_label, e))?;
+        .map_err(|_| crate::AppError::InstallNeedsVerification)?;
         if wa == WAIT_FAILED {
-            return Err(format!(
-                "等待{}进程失败 (Windows 错误码 {})",
-                action_label, err
-            ));
+            log::warn!("等待{}进程失败 (Windows 错误码 {})", action_label, err);
+            return Err(crate::AppError::InstallNeedsVerification);
         }
         if wa != WAIT_TIMEOUT {
             break;
@@ -110,7 +109,7 @@ pub(crate) async fn shell_execute_open_wait(
     // SAFETY: handle 有效且已收到退出信号。
     let got_code = unsafe { GetExitCodeProcess(launched.raw(), &mut exit_code) };
     if got_code == 0 {
-        return Err(format!("获取{}进程退出码失败", action_label));
+        return Err(crate::AppError::InstallNeedsVerification);
     }
     Ok(std::process::ExitStatus::from_raw(exit_code))
 }
@@ -139,7 +138,7 @@ fn msi_restart_is_a_success_not_a_wizard_retry() {
 
 /// Windows MSI 安装体。
 #[cfg(target_os = "windows")]
-pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResult<InstallOutcome> {
+pub async fn install_msi(installer_path: &Path, _app_id: &str) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
     let silent_status = tokio::process::Command::new("msiexec.exe")
         .env("MSIFASTINSTALL", "7")
@@ -161,35 +160,12 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResul
         return Err(crate::AppError::cancelled("用户取消了 MSI 安装向导"));
     }
 
-    let mut ev = yezi_net::z_log::WideEvent::new("installer", "msi silent fallback");
-    ev.field("id", app_id)
-        .field("code", code)
-        .dev("mode", "interactive_wizard");
-    ev.warn();
-
-    let mut fallback = tokio::process::Command::new("msiexec.exe")
-        .env("MSIFASTINSTALL", "7")
-        .arg("/i")
-        .arg(installer_path)
-        .spawn()
-        .map_err(|e| format!("静默安装被拒绝且拉起 MSI 向导失败: {}", e))?;
-
-    let fallback_status = fallback
-        .wait()
-        .await
-        .map_err(|e| format!("MSI 向导进程异常: {}", e))?;
-
-    if msi_completed(fallback_status.code())? {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        Ok(InstallOutcome::Installed("MSI 安装已完成".to_string()))
-    } else {
-        let fb_code = fallback_status.code().unwrap_or(-1);
-        if fb_code == 1602 {
-            Err(crate::AppError::cancelled("用户取消了 MSI 安装向导"))
-        } else {
-            Err(format!("MSI 安装未能成功完成 (退出代码: {})", fb_code).into())
-        }
+    // A nonzero exit does not prove the first process made no changes.
+    // Never launch a second copy of the same package on that assumption.
+    if code == 1223 {
+        return Err(crate::AppError::AuthorizationCancelled);
     }
+    Err(format!("MSI 安装未能成功完成 (退出代码: {code})").into())
 }
 
 #[cfg(any(test, windows))]
@@ -226,7 +202,7 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
         Ok(mut child) => child
             .wait()
             .await
-            .map_err(|e| format!("安装程序运行异常: {e}"))?,
+            .map_err(|_| crate::AppError::InstallNeedsVerification)?,
         // ERROR_ELEVATION_REQUIRED: CreateProcess did not start the installer.
         // Let Windows present UAC through the registered shell verb.
         Err(e) if e.raw_os_error() == Some(740) && silent_args.is_empty() => {

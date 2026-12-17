@@ -154,6 +154,8 @@ impl StorageSection {
             for (i, r) in rows.iter().enumerate() {
                 let status = match r.status.as_str() {
                     "pending" => "uninstall_review.pending",
+                    "restart_required" => "uninstall_review.restart_required",
+                    "install_needs_verification" => "uninstall_review.install_needs_verification",
                     "needs_review" => "uninstall_review.uncertain",
                     "restored" => "uninstall_review.restored",
                     "corrupt" => "uninstall_review.corrupt",
