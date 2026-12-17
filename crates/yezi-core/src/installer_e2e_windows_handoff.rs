@@ -213,7 +213,14 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
                 assets: vec![(name, (raw.len() as u64).max(5_000_000), raw.clone(), true)],
             })
             .await;
-            let mut env = recording_env(win_host(), run_handoff);
+            // The published Inno launcher is PE32. Exercise it on a projected
+            // x64 Windows host that explicitly reported x86 compatibility.
+            let host = if flavor == "published-inno" {
+                win_host().with_confirmed_guest(DetectedArch::X86)
+            } else {
+                win_host()
+            };
+            let mut env = recording_env(host, run_handoff);
             env.external_evidence = ExternalEvidenceReader {
                 installer: installer_observation,
                 candidates: |_| Some(Vec::new()),
