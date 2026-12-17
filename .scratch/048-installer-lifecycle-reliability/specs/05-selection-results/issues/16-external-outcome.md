@@ -52,3 +52,5 @@ Blocked by: none
 
 - [x] 独立复审修复：绑定更新只有另有同一产品身份，才允许使用实际路径及内容变化确认；正常返回且确证同一产品但无静态版本时保留旧版本。重启或无句柄重新核对必须观察到目标版本。新装启动前持久记录来源产品及候选；重新打开 SQLite 后排除原候选，只有唯一新增且身份与目标版本明确的程序才能完成，拒绝同路径异产品及多候选，且原安装器只启动一次。
 - Linux Core 的 external_ 定向 12/12，含上述主链路和旧记录、更新缓存、下载状态断言。Windows 产品信息来自 PE 资源和 MSI 的只读 ProductCode/注册项；这些生产平台适配及实际重启未在原生 Windows 验证。Windows 缺可靠元数据时保留待核对；真实 MSIX 无句柄后恢复仍没有足够独立产品观察。macOS 与 RPM 证据见对应格式工单。
+
+集成候选 c3b50c85 的 GPUI 真队列已执行 batch_preserves_two_pending_receipts_without_retry（含两个不同终态断言），通过。Linux 组件运行不代表 Windows、macOS 原生验证。

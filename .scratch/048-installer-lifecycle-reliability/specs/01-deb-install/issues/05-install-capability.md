@@ -46,3 +46,5 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 - 两壳资产行现有元信息显示本机安装能力的具体原因，卸载助手缺失仅注明“卸载需使用系统包管理器”。Tauri DOM 用例实际切换中英文，并在释放工具后只保留卸载提示：资产和详情 61/61。GPUI 上一集成的 422 项实测包含卡片门控；本次新增原因文案与资产抽屉绘制核对，在固定集成路径单独复验。
 
 - [x] 分项核验：定向 Core 实测拒绝不兼容安装且不下载；两壳保留可用卡片动作。Tauri 实测按资产显示安装或移除的不同原因。新增 GPUI 资产行渲染断言留给集成复核。
+
+集成候选 c3b50c85 已实际执行 asset_drawer_projects_local_block_only_on_affected_rows 和 local_asset_reason_copy_separates_installation_from_removal_in_both_locales，均通过；浏览器 Demo 对没有宿主事实返回未知，命令对齐 4/4。
