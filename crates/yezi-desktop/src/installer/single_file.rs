@@ -1,5 +1,6 @@
 //! A single-file install owns a specific object, not its containing directory.
 mod elf_runtime;
+mod macos_libraries;
 mod macos_slices;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
@@ -452,6 +453,9 @@ fn inspect_binary(
             }))
     {
         return Err("无法确认有效可执行入口".into());
+    }
+    if let Some(root) = bundle_root.filter(|_| host.os == DetectedOs::MacOS) {
+        macos_libraries::check(&obj, path, root, host.arch)?;
     }
     let mut vc_imports = BTreeSet::new();
     let mut bundled_dlls: Option<BTreeSet<String>> = None;

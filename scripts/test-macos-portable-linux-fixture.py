@@ -30,6 +30,12 @@ def build(tmp):
         assert not fn("LLVMTargetMachineEmitToFile",I,P,P,S,I,C.POINTER(S))(tm,mod,str(obj).encode(),1,C.byref(err)),err.value
         out=tmp/("tool-"+arch)
         subprocess.run([ll,"-flavor","darwin","-arch",arch,"-platform_version","macos","11.0","11.0","-e","_main","-o",out,obj],check=True)
+        libs=tmp/("lib-"+arch)
+        libs.mkdir()
+        dep=libs/"libz048.dylib"
+        base=[ll,"-flavor","darwin","-arch",arch,"-platform_version","macos","11.0","11.0"]
+        subprocess.run([*base,"-dylib","-install_name","@rpath/libz048.dylib","-o",dep,obj],check=True)
+        subprocess.run([*base,"-e","_main","-rpath","@executable_path/"+libs.name,"-needed_library",dep,"-o",tmp/("private-"+arch),obj],check=True)
         bins.append((cpu,sub,out.read_bytes()))
     offset=16384; body=bytearray(offset); struct.pack_into(">II",body,0,0xcafebabe,2)
     for i,(cpu,sub,b) in enumerate(bins):

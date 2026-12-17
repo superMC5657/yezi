@@ -86,6 +86,25 @@ mod tests {
             validate_binary(&root.join(name), host).unwrap();
             assert!(validate_binary(&root.join(name), TargetHost::new(O::MacOS, other)).is_err());
             assert_eq!(validate_binary(&fat, host).unwrap().sha256, expected);
+            // A real platform loader command refers to a private library via LC_RPATH.
+            let temp = yezi_net::test_support::private_tempdir();
+            let sample = temp.path().join("bin");
+            let root_sub = name.strip_prefix("tool-").unwrap();
+            std::fs::copy(root.join(format!("private-{root_sub}")), &sample).unwrap();
+            assert!(validate_binary(&sample, host).is_err());
+            assert!(super::super::validate_bundled_binary(&sample, temp.path(), host).is_err());
+            let relative = format!("lib-{root_sub}/libz048.dylib");
+            let lib = temp.path().join(&relative);
+            std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+            let wrong = if root_sub == "arm64" {
+                "x86_64"
+            } else {
+                "arm64"
+            };
+            std::fs::copy(root.join(format!("lib-{wrong}/libz048.dylib")), &lib).unwrap();
+            assert!(super::super::validate_bundled_binary(&sample, temp.path(), host).is_err());
+            std::fs::copy(root.join(relative), lib).unwrap();
+            super::super::validate_bundled_binary(&sample, temp.path(), host).unwrap();
         }
     }
 }

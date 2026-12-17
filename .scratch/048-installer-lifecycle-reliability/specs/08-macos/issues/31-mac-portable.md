@@ -43,3 +43,5 @@ Blocked by: 17, 21
 - 在隔离 Mac 执行 `scripts/test-macos-portable-fixture.sh` 可用 Apple clang/lipo 生成同类样本再现这一检查。真实启动、Gatekeeper/签名、转译、跨重启更新仍归 37 原生验收。
 
 - scripts/test-macos-portable-linux-fixture.py 用系统 LLVM 和 Darwin 链接器实际生成 x86_64、arm64 及 FAT 可执行夹具。程序检查本机切片、声明不含本机、薄程序架构错误、截断 FAT 和整个文件摘要。Mac 准备脚本也提供可用主机上的原生/已安装转译运行步骤（Linux 未运行它们）。
+
+- [x] 真实 Darwin 链接器生成两种 CPU 的普通程序及带 @rpath 安装名的 dylib。完整目录的 @executable_path 搜索命中实际同架构文件，独立文件、缺库、同名错误 CPU 的库均拒绝。生产静态检查按每个 Mach-O 自身 LC_RPATH、@loader_path 等读取包内依赖，设有数量/读取上限，只校验本布局，不用系统全局目录猜测、不执行下载物。Linux 执行 python3 scripts/test-macos-portable-linux-fixture.py 通过；原生脚本在 Mac 上才会实际执行此私有库 CLI，未在云端运行。
