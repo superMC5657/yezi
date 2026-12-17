@@ -580,6 +580,40 @@ mod app_bundle_tests {
             0
         );
     }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "run scripts/test-macos-framework-archive.sh on macOS"]
+    async fn publish_signed_framework_for_native_signature_and_loader_checks() {
+        let root = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_FRAMEWORK_ROOT").unwrap());
+        for (extension, kind, destination) in [
+            ("zip", AssetKind::PortableZip, "published-zip"),
+            ("tar.gz", AssetKind::PortableTarball, "published-tar"),
+        ] {
+            let bundle = install_app_archive_into(
+                &root.join(format!("Sample.app.{extension}")),
+                &kind,
+                &root.join(destination),
+                Placement::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(bundle.detected_version.as_deref(), Some("1.0"));
+            let framework = bundle.bundle_path.join("Contents/Frameworks/Kit.framework");
+            assert_eq!(
+                std::fs::read_link(framework.join("Kit")).unwrap(),
+                Path::new("Versions/Current/Kit")
+            );
+            assert_eq!(
+                std::fs::read_link(framework.join("Versions/Current")).unwrap(),
+                Path::new("A")
+            );
+            assert_eq!(
+                std::fs::read_link(framework.join("Resources")).unwrap(),
+                Path::new("Versions/Current/Resources")
+            );
+        }
+    }
+
     #[tokio::test]
     async fn archive_collision_retains_old_bundle_and_fresh_install_reads_version() {
         let dir = yezi_net::test_support::private_tempdir();
