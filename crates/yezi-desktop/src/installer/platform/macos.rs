@@ -286,21 +286,28 @@ where
 /// link components individually: never follow a chain outside the staged app.
 #[cfg(unix)]
 fn validate_staged_bundle_links(root: &Path) -> Result<(), String> {
-    use std::{collections::VecDeque, ffi::OsString, fs, path::Component};
+    use std::{collections::VecDeque, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::Component};
     const INVALID: &str = "应用包链接终点不明确或不在包内";
     fn relative(target: &Path) -> Result<VecDeque<OsString>, String> {
         if target.as_os_str().is_empty() {
             return Err(INVALID.into());
         }
-        target
+        let mut parts = target
             .components()
             .map(|p| match p {
                 Component::Normal(s) => Ok(s.to_owned()),
                 Component::CurDir => Ok(".".into()),
                 Component::ParentDir => Ok("..".into()),
-                _ => Err(INVALID.into()),
+                _ => Err(INVALID.to_owned()),
             })
-            .collect()
+            .collect::<Result<VecDeque<_>, _>>()?;
+        // Path::components elides trailing separators/dots, but the system
+        // requires a directory. Carry that condition through every link hop.
+        let raw = target.as_os_str().as_bytes();
+        if raw.ends_with(b"/") || raw.ends_with(b"/.") {
+            parts.push_back(".".into());
+        }
+        Ok(parts)
     }
     fn resolve(root: &Path, link: &Path, target: &Path) -> Result<(), String> {
         let parent = link.parent().ok_or(INVALID)?;
@@ -954,25 +961,28 @@ mod app_bundle_tests {
             }
         };
         // Substitute only the finished ditto tree; use the real publication
-        // path. An ordinary missing resource cannot produce a deployed record.
-        let bad = super::stage_and_swap_app_bundle(
-            Path::new("fixture"),
-            &apps,
-            app,
-            super::Placement::default(),
-            stage("Omitted"),
-        )
-        .await
-        .unwrap_err();
-        assert!(bad.contains("链接"), "{bad}");
-        assert!(!apps.join(app).exists());
-        assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+        // path. An omitted resource and a regular file where the copied link
+        // promises a directory must both fail without publishing anything.
+        for target in ["Omitted", "A/Kit/", "A/Kit/."] {
+            let bad = super::stage_and_swap_app_bundle(
+                Path::new("fixture"),
+                &apps,
+                app,
+                super::Placement::default(),
+                stage(target),
+            )
+            .await
+            .unwrap_err();
+            assert!(bad.contains("链接"), "{target}: {bad}");
+            assert!(!apps.join(app).exists());
+            assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+        }
         let (installed, _, _) = super::stage_and_swap_app_bundle(
             Path::new("fixture"),
             &apps,
             app,
             super::Placement::default(),
-            stage("A"),
+            stage("A/."),
         )
         .await
         .unwrap();
@@ -982,8 +992,10 @@ mod app_bundle_tests {
             Path::new("Versions/Current/Kit")
         );
         assert_eq!(
-            fs::read_link(fw.join("Versions/Current")).unwrap(),
-            Path::new("A")
+            fs::read_link(fw.join("Versions/Current"))
+                .unwrap()
+                .as_os_str(),
+            "A/."
         );
         assert_eq!(
             fs::read(fw.join("Kit")).unwrap(),
