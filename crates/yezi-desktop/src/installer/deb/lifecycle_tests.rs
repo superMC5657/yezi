@@ -493,6 +493,79 @@ async fn temporary_package_owner_lookup_errors_preserve_the_last_inventory_resul
 }
 
 #[tokio::test]
+async fn same_version_interruption_is_not_ownership_and_cannot_replace_a_newer_management_generation(
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = super::sandbox::DebSandbox::new().unwrap();
+    let file = tmp.path().join("legacy.db");
+    // Open an on-disk, valid pre-lifecycle schema using the real migrations,
+    // not an in-memory table already populated with the new journal format.
+    let legacy = rusqlite::Connection::open(&file).unwrap();
+    legacy.execute_batch("CREATE TABLE user_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); INSERT INTO user_settings VALUES ('legacy_marker','kept'); PRAGMA user_version=4;").unwrap();
+    drop(legacy);
+    let mut state = TestInstallerHost::new(yezi_db::Database::open(file.clone()).unwrap());
+    state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        sandbox.root_path().into(),
+    )));
+    let bytes = deb(tmp.path(), "review-ide", "1.0", "all", "");
+    let initial = run(&state, InstallMode::Install, bytes.clone(), true)
+        .await
+        .unwrap();
+    let notice = std::sync::Arc::new(tokio::sync::Notify::new());
+    {
+        let op = STOP_AT.scope(
+            (true, notice.clone()),
+            run(&state, InstallMode::Update, bytes, true),
+        );
+        tokio::pin!(op);
+        tokio::select! {r=&mut op=>panic!("expected post-dpkg boundary, got {r:?}"),()=notice.notified()=>()}
+    }
+    state.db = std::sync::Arc::new(std::sync::Mutex::new(
+        yezi_db::Database::open(file.clone()).unwrap(),
+    ));
+    super::journal::reconcile(&state).unwrap();
+    {
+        let db = state.db().unwrap();
+        assert_eq!(
+            db.get_setting("legacy_marker").unwrap().as_deref(),
+            Some("kept")
+        );
+        let pending = db.deb_pending_intents().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].3, "deb_unattributed");
+        // The old task cannot adopt a new association even if both instances
+        // have exactly the same raw and displayed versions and package id.
+        let mut newer = initial.clone();
+        newer.app_name = "Explicit newer association".into();
+        newer.installed_at += 7;
+        managed::record_installed(&db, &newer).unwrap();
+        assert!(managed::receipt(&db, &newer).unwrap().is_none());
+    }
+    let log = fs::read(sandbox.root_path().join("dpkg.log")).unwrap();
+    for _ in 0..2 {
+        state.db = std::sync::Arc::new(std::sync::Mutex::new(
+            yezi_db::Database::open(file.clone()).unwrap(),
+        ));
+        super::journal::reconcile(&state).unwrap();
+        let db = state.db().unwrap();
+        let new = db.get_managed_record(APP).unwrap().unwrap();
+        assert_eq!(new.app_name, "Explicit newer association");
+        assert_eq!(new.version, initial.version);
+        assert!(managed::receipt(&db, &new).unwrap().is_none());
+        assert!(db.deb_pending_intents().unwrap().is_empty());
+        assert_eq!(
+            db.query_scalar_opt::<i64, _>(
+                "SELECT count(*) FROM lifecycle_operations WHERE status='deb_superseded'",
+                []
+            )
+            .unwrap(),
+            Some(1)
+        );
+    }
+    assert_eq!(fs::read(sandbox.root_path().join("dpkg.log")).unwrap(), log);
+}
+
+#[tokio::test]
 async fn interrupted_authorization_or_post_dpkg_never_invents_an_installation_receipt() {
     let tmp = tempfile::tempdir().unwrap();
     let sandbox = super::sandbox::DebSandbox::new().unwrap();

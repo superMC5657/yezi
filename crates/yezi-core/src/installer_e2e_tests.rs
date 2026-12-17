@@ -4629,6 +4629,26 @@ mod isolated_deb_facade {
                 Some(1)
             );
             assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), logs);
+            drop(db);
+            let backup_path = data.path().join("backup.json");
+            rt.social().export_backup_to(&backup_path).unwrap();
+            let raw = fs::read_to_string(backup_path).unwrap();
+            assert!(
+                !raw.contains("lifecycle_operations")
+                    && !raw.contains("installer_evidence")
+                    && !raw.contains("receipt_bindings")
+            );
+            let proof = rt
+                .state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT receipt FROM installer_evidence WHERE app_id='acme/review-ide'",
+                    [],
+                )
+                .unwrap()
+                .unwrap();
+            assert!(!raw.contains(&proof));
         }
     }
     #[tokio::test]
