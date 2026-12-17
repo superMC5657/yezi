@@ -51,3 +51,5 @@ Blocked by: 17, 24
 
 - 回环 Release 的实际 Core 安装进入含空格和中文的改名单文件，三代 PE、二次更新、SQLite 拒写回滚、重开和用户配置保留已在 Debian 实测。公开卸载预览按实际主机再次验 PE，Linux 不能代 Windows 授权，确已验证拒绝且文件不变；Windows 原生占用、快捷方式及移除恢复仍交 36。
 - `scripts/test-windows-portable-linker.py` 用 LLVM/LLD 生成 x86/x64/ARM64 GUI、CLI 和两级同目录 DLL；六套头部/依赖/归档发布经生产部署检查，不在 Linux 加载 Windows DLL。
+
+- [隔离 Release 部署用例](../../../../../crates/yezi-core/src/installer_e2e_windows_handoff.rs) 为三 CPU 生成真实裸 CUI 与两级私有 DLL 的目录归档，从环回下载进入原入口，覆盖自动/明确选择、中文和空格改名、相邻文件保持、完整布局和禁止误交接系统安装器，等待固定候选复验。Linux 不运行 PE，不把 POSIX 文件锁/重命名等同于 Windows 文件占用、重解析点、快捷方式或真实卸载恢复；原生验收仍留 36。
