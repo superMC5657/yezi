@@ -129,6 +129,34 @@ describe('ipc args naming (camelCase)', () => {
     expect(captured).toHaveLength(1);
   });
 
+  it('keeps concurrent apps and a later retry separate while the first cancellation receipt is delayed', async () => {
+    const commands = new Map<string, { id: unknown; finish: () => void }>();
+    const clicks: unknown[] = [];
+    let releaseClick!: () => void;
+    vi.spyOn(clientModule, 'tauriInvoke').mockImplementation(async (cmd, args = {}) => {
+      const app = String(args.appId).toLowerCase();
+      if (cmd === 'cancel_download') {
+        clicks.push([app, args.attemptId]);
+        if (clicks.length === 1) await new Promise<void>(r => { releaseClick = r; });
+        return true as never;
+      }
+      return new Promise<never>(r => commands.set(app, {
+        id: args.attemptId, finish: () => r(undefined as never),
+      }));
+    });
+    const a = installer.downloadAsset('acme/A'), b = installer.downloadAsset('acme/B');
+    const first = commands.get('acme/a')!, other = commands.get('acme/b')!;
+    const pendingClick = installer.cancelDownload('ACME/a');
+    first.finish(); await a;
+    const retry = installer.downloadAsset('acme/a'), next = commands.get('acme/a')!;
+    await installer.cancelDownload('acme/b');
+    releaseClick(); await pendingClick;
+    await installer.cancelDownload('acme/a');
+    expect(new Set([first.id, other.id, next.id]).size).toBe(3);
+    expect(clicks).toEqual([['acme/a', first.id], ['acme/b', other.id], ['acme/a', next.id]]);
+    other.finish(); next.finish(); await Promise.all([b, retry]);
+  });
+
   it('opens a leftover by its scan ticket and candidate id without a path', async () => {
     await installer.openLeftoverDirectory('scan-ticket', 7);
     expect(captured).toEqual([{ cmd: 'open_leftover_directory', args: { token: 'scan-ticket', id: 7 } }]);
