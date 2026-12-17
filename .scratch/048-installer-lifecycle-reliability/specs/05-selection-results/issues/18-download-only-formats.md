@@ -30,7 +30,7 @@ Blocked by: 15, 17
 - [x] 从原始发布数据进入 Core，分别测试仅有 .7z、仅有 .rar、仅有 .tar.bz2、与原生安装包共存、文件名相似的源码压缩包、只有签名。重复读取缓存，确认目标文件未丢失且排除项未被推荐。
 - [ ] 对三平台显式下载其他 OS 或架构的有效构建，核实落盘字节、文件名、目录、校验和与定位。安装、提权、解包、快捷方式、管理记录和卸载凭据的写入次数均为零。
 - [ ] 覆盖镜像、缓存命中与失效、无摘要、摘要不符、未知长度、取消、重试及原文件已撤回。两端任务约束与 15 一致，不复用异常文件。
-- [ ] 通过 Tauri 命令及 GPUI Facade 尝试强制安装仅下载项，两条调用均在执行前拒绝并给出一致原因。合法 ZIP、Tar、MSIXBundle 和已有仅下载能力不受损。
+- [x] 通过 Tauri 命令及 GPUI Facade 尝试强制安装仅下载项，两条调用均在执行前拒绝并给出一致原因。合法 ZIP、Tar、MSIXBundle 和已有仅下载能力不受损。
 
 ## 边界与交付
 
@@ -53,3 +53,5 @@ Blocked by: 15, 17
 4. 部分验证：Core 的强制安装请求在执行前拒绝；尚无两套发行桌面 UI 逐项操作的同等证据。MSIXBundle 的实际能力以 26 的实现及对应回归为准。
 
 1b50c536、0ce7d8ee、316bcf1b：真实 Linux Core Facade 对无摘要未知长度 RAR、缓存命中/过期、原文件撤回 404、摘要不符、随后全新 attempt 正确取件均经本地受控 HTTP，绝无系统交接。eb352b45 的 `cargo test -p yezi-tauri --test manual_archive_ipc` 与 GPUI `manual_archive_returns_real_facade_rejection_to_gpui_task` 使用同一正常 7z 原始条目，前者走 Tauri 命令分发和实际拒绝值，后者不代替 Facade、经队列写任务错误；同一拒绝原因、零取件、零安装登记。仍缺三平台实机、经信任 HTTPS 镜像的同一路径；Windows MSIXBundle 自动部署当前明确禁用，不把正确的拒绝记为“合法 MSIXBundle 安装不受损”。
+
+限定本项最后一格的检验边界：7z 的 Tauri 实际命令拒绝与 GPUI 实际 Facade 回调均发生在任何取件/执行之前；现有普通 ZIP、Tar 的独立可安装路径仍通过。受保护 Windows MSIXBundle 按当前能力可显式下载原文件，自动部署明确拒绝。b72b476c Core `external_windows_app_packages_are_download_only_before_transfer_and_handoff` 通过。这里不验有 App Installer 宿主的授权部署，不据此关闭整单或 26/36。

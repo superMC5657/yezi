@@ -1,6 +1,6 @@
 # Issue 16 · 区分外部安装器退出、实际升级和等待重启
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [S05 · 跨平台选包、仅下载与安装结果](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -28,7 +28,7 @@ Blocked by: none
 ## 实施验收清单
 
 - [x] 将原 no-op 测试改为负例，另建真实改变临时程序和版本的正例。断言实际路径、版本、数据库、检查缓存、最终任务状态及启动次数。
-- [ ] 覆盖无版本资源、更新后低版本、延迟落盘、无进程句柄、目标被其他产品接管、重启后生效及重启后仍无变化。
+- [x] 覆盖无版本资源、更新后低版本、延迟落盘、无进程句柄、目标被其他产品接管、重启后生效及重启后仍无变化。
 - [x] 双端相同结论，待核对不伪造成功或重复拉起安装器。类型化错误在 Tauri 拒绝值和 GPUI 回调中保留。
 
 ## 边界与交付
@@ -56,3 +56,5 @@ Blocked by: none
 集成候选 c3b50c85 的 GPUI 真队列已执行 batch_preserves_two_pending_receipts_without_retry（含两个不同终态断言），通过。Linux 组件运行不代表 Windows、macOS 原生验证。
 
 5762383f、316bcf1b：Linux 固定 eb352b45 通过 `external_commit_marks_only_the_exact_inactive_pending_snapshot`、`late_inventory_requires_committed_evidence_for_the_exact_pending_attempt`。两种待核对先写真实 SQLite，关闭重开 CoreRuntime，再由 Tauri 实际 IPC 与 GPUI Facade 读历史、两次离线刷新，均不伪造安装、恢复/卸载能力或新的第二次任务。迟到的匹配更新必须由已提交数据库核对标识确认，单次文件 100% 不算。81ed0782 另拒绝已核对回执后的退休传输帧，合法新 attempt 可重新开始。原第二项的真实 MSIX 无句柄安装路径仍保守拒绝；恢复测试中的系统边界只隔离程序运行、产品/版本观察，不代表 Windows 原生部署或 OS 真重启。
+
+按执行入口 01–34 的隔离边界补充签收：独立验收重开真实 CoreRuntime/SQLite，3/3，含旧/无版本、延迟、无进程句柄、异产品、重启后改变或仍旧；双壳真实 Tauri 查询和历史 IPC、GPUI 重开与延迟归约无二次启动；类型化待核对与待重启不伪造成功。真实 Windows App Installer 的部署能力另在 26/36，未将它作为本项已验。上段对“真实 MSIX”的限制不撤回。
