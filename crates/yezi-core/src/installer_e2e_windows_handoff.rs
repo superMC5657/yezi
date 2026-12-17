@@ -267,6 +267,16 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
 #[tokio::test]
 #[ignore = "scripts/test-windows-setup-lifecycle.py generates the actual PE files"]
 async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_handoff() {
+    exercise_real_linked_windows_portable_forms(PeSubsystem::Cui).await;
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-windows-setup-lifecycle.py generates the actual PE files"]
+async fn real_linked_windows_gui_portable_forms_keep_entry_directory_and_uninstall_boundary() {
+    exercise_real_linked_windows_portable_forms(PeSubsystem::Gui).await;
+}
+
+async fn exercise_real_linked_windows_portable_forms(subsystem: PeSubsystem) {
     let fixtures = PathBuf::from(std::env::var_os("YEZI_TEST_WINDOWS_SETUP").unwrap());
     for (folder, arch, label) in [
         ("x86", DetectedArch::X86, "x86"),
@@ -275,8 +285,13 @@ async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_ha
     ] {
         let bins = fixtures.join("v1").join(folder);
         let target = TargetHost::new(DetectedOs::Windows, arch);
-        let standalone = fs::read(bins.join("standalone.exe")).unwrap();
-        let tool = fs::read(bins.join("console.exe")).unwrap();
+        let (standalone_name, linked_name) = if subsystem == PeSubsystem::Gui {
+            ("standalone-gui.exe", "windows.exe")
+        } else {
+            ("standalone.exe", "console.exe")
+        };
+        let standalone = fs::read(bins.join(standalone_name)).unwrap();
+        let tool = fs::read(bins.join(linked_name)).unwrap();
         let middle = fs::read(bins.join("middle.dll")).unwrap();
         let leaf = fs::read(bins.join("leaf.dll")).unwrap();
         let zip = make_zip_bytes(&[
@@ -286,12 +301,24 @@ async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_ha
             ("tools/readme.txt", b"ordinary packaged resource"),
         ]);
         for (kind, data) in [("exe", standalone), ("zip", zip)] {
-            let name = format!("tool-1.0.0-windows-{label}.{kind}");
+            // A portable edition marker, not an installer keyword, makes a
+            // normal bare GUI build distinct from an ambiguous Setup asset.
+            let suffix = if subsystem == PeSubsystem::Gui {
+                "-portable"
+            } else {
+                ""
+            };
+            let name = format!("tool-1.0.0-windows-{label}{suffix}.{kind}");
             for explicit in [false, true] {
                 let tmp = yezi_net::test_support::private_tempdir();
                 let (state, _, _) = setup_state(tmp.path());
                 let dir = tmp.path().join("用户 工具");
                 fs::create_dir(&dir).unwrap();
+                state
+                    .db()
+                    .unwrap()
+                    .set_setting("portable_dir", &dir.to_string_lossy())
+                    .unwrap();
                 let adjacent = dir.join("settings.txt");
                 fs::write(&adjacent, b"keep neighbor").unwrap();
                 let site = start_mock_github(MockReleaseSpec {
@@ -321,7 +348,13 @@ async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_ha
                 .await
                 .unwrap_or_else(|error| panic!("{folder} {kind} explicit={explicit}: {error}"));
                 let main = Path::new(&installed.install_path);
-                assert_eq!(inspect_exe_file(main).subsystem, PeSubsystem::Cui);
+                assert_eq!(inspect_exe_file(main).subsystem, subsystem);
+                assert_eq!(installed.install_scope, Some(InstallScope::YeziPortable));
+                assert!(main.starts_with(&dir));
+                let launch = crate::installer::managed::direct_executable_command(main);
+                assert_eq!(launch.get_program(), main.as_os_str());
+                assert_eq!(launch.get_current_dir(), main.parent());
+                assert_eq!(launch.get_args().count(), 0);
                 assert_eq!(fs::read(&adjacent).unwrap(), b"keep neighbor");
                 if kind == "exe" {
                     assert_eq!(main, dir.join("用户 tool.exe"));
@@ -341,6 +374,30 @@ async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_ha
                     .iter()
                     .any(|r| r.contains(&format!("/dl/{name}"))));
                 assert_eq!(installed.asset_name, name);
+                if subsystem == PeSubsystem::Gui {
+                    // Read-only preview goes through the public inventory facade.
+                    // Linux cannot grant native PE single-file removal authority.
+                    let preview = crate::services::uninstall_reviewed(
+                        Arc::new(state),
+                        "acme/tool".into(),
+                        None,
+                        false,
+                    )
+                    .await;
+                    if kind == "exe" {
+                        let error = preview.unwrap_err();
+                        assert!(
+                            error.to_string().contains("程序系统或架构不匹配"),
+                            "{error}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(preview, Ok(crate::services::UninstallOutcome::Confirm { target, .. }) if Path::new(&target) == main)
+                        );
+                    }
+                    assert!(main.is_file());
+                    assert_eq!(fs::read(&adjacent).unwrap(), b"keep neighbor");
+                }
             }
         }
     }

@@ -45,7 +45,8 @@ def build(root, edition=0):
             assert not fn("LLVMTargetMachineEmitToFile", i, p, p, s, i, C.POINTER(s))(tm, mod, os.fsencode(out/(name+".obj")), 1, C.byref(err)), err.value
             args = [linker, "-flavor", "link", "/machine:"+machine, "/nodefaultlib", "/safeseh:no", name+".obj"]
             if name == "standalone":
-                subprocess.run([*args, "/entry:main", "/subsystem:console", "/out:standalone.exe"], cwd=out, check=True)
+                for subsystem, executable in [("console", "standalone.exe"), ("windows", "standalone-gui.exe")]:
+                    subprocess.run([*args, "/entry:main", "/subsystem:"+subsystem, "/out:"+executable], cwd=out, check=True)
             elif name != "tool":
                 subprocess.run([*args, "/dll", "/noentry", "/out:"+name+".dll", *(["leaf.lib"] if name=="middle" else [])], cwd=out, check=True)
             else:

@@ -1048,12 +1048,20 @@ pub(crate) fn is_temp_installer_path(path: &str) -> bool {
         .any(|suffix| lower.ends_with(suffix))
 }
 
-fn spawn_in_parent_dir(exe_path: &std::path::Path, err_ctx: &str) -> Result<(), String> {
-    let parent = exe_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    std::process::Command::new(exe_path)
-        .current_dir(parent)
+/// Direct portable programs resolve sibling resources from their own directory.
+pub fn direct_executable_command(exe_path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(exe_path);
+    command.current_dir(
+        exe_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+    );
+    command
+}
+
+fn spawn_in_parent_dir(exe_path: &Path, err_ctx: &str) -> Result<(), String> {
+    direct_executable_command(exe_path)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("{}: {}", err_ctx, e))
