@@ -403,13 +403,13 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     ? selectedPackage.choice : undefined;
   const requestSelectedPackageUpdate = selectedPackageChoice && onObservedPackageUpdate && primaryAsset
     ? async () => {
-        if (currentChoiceRef.current !== choiceKey || effectiveIsBusy) return;
+        if (currentChoiceRef.current.revision !== choiceRevision || effectiveIsBusy) return;
         setInstallError(null);
         try {
           setIsInstalling(true);
           await onObservedPackageUpdate(app.id, primaryAsset.name, selectedPackageChoice);
         } catch (e) {
-          if (currentChoiceRef.current === choiceKey && !cancellationStage(e)) {
+          if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
             showInstallErrorForApp(normalizeId(app.id), installErrorMessage(e, t('install_confirm.unverified_source')));
           }
         } finally {

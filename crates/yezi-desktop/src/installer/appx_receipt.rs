@@ -115,8 +115,7 @@ pub(super) fn chosen_release(
         && detail.is_stale != Some(true)
         && super::capabilities::is_windows_app_package(std::path::Path::new(&asset.name)))
     .then_some(())?;
-    let source =
-        super::download::source_token(&detail.core.latest_version, detail.cached_at, asset)?;
+    let source = super::download::source_token(&detail.core.latest_version, asset)?;
     let fields = serde_json::to_vec(&(
         &row.app_id,
         revision,
