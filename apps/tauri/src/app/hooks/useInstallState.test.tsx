@@ -213,26 +213,38 @@ describe('useInstallState：安装流', () => {
     }
   });
 
-  it.each(['download', 'install', 'update'] as const)('%s 成功时，只有被遮挡的详情需要全局通知', async (mode) => {
-    const { rendered, deps } = renderInstall();
-    render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
-    const finish = async () => {
-      if (mode === 'download') {
-        mocks.downloadAsset.mockResolvedValueOnce({ file_path: '/tmp/tool', file_name: 'tool', dir: '/tmp', sha256: '', verified: false });
-        await act(async () => { await rendered.result.current.handleDownloadAsset('org/tool'); });
-      } else {
-        mocks.installApp.mockResolvedValueOnce(makeInstalled('org/tool'));
-        await act(async () => {
-          if (mode === 'install') await rendered.result.current.handleInstallApp('org/tool');
-          else await rendered.result.current.handleUpdateApp('org/tool');
-        });
-      }
-    };
-    await finish();
-    expect(deps.showToast).not.toHaveBeenCalled();
-    render(<ModalShell layer="confirm">Review</ModalShell>);
-    await finish();
-    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'success');
+  it.each(['download', 'install', 'update'] as const)('%s non-cancelled results respect current visibility and do not replay', async mode => {
+    for (const succeeds of [true, false]) for (const place of ['inline', 'covered', 'closed', 'other']) {
+      const { rendered, deps } = renderInstall();
+      const app = 'org/tool';
+      const detail = render(<ModalShell detailAppId={app}>Tool</ModalShell>);
+      let settle!: () => void;
+      const failure = { kind:'package_command',stage:'system_handoff',reason_code:'process_exit',operation:mode,
+        tool:'dpkg',exit_code:2,diagnostic:'vendor dependency missing (1602)',message:'dpkg: vendor dependency missing (1602)' };
+      (mode === 'download' ? mocks.downloadAsset : mocks.installApp).mockImplementationOnce(() =>
+        new Promise((resolve, reject) => { settle = () => succeeds ? resolve(mode === 'download' ?
+          {file_path:'/tmp/tool',file_name:'tool',dir:'/tmp',sha256:'',verified:false} : makeInstalled(app)) : reject(failure); }));
+      let pending!: Promise<unknown>;
+      act(() => { pending = mode === 'download' ? rendered.result.current.handleDownloadAsset(app)
+        : mode === 'install' ? rendered.result.current.handleInstallApp(app) : rendered.result.current.handleUpdateApp(app); });
+      await waitFor(() => expect(settle).toEqual(expect.any(Function)));
+      const cover = place === 'covered' ? render(<ModalShell layer="confirm">Cover</ModalShell>) : null;
+      if (place === 'closed') detail.unmount();
+      if (place === 'other') detail.rerender(<ModalShell detailAppId="org/other">Other</ModalShell>);
+      await act(async () => { settle(); await pending.catch(() => undefined); });
+      const count = Number(place !== 'inline');
+      expect(deps.showToast).toHaveBeenCalledTimes(count);
+      if (count) expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(
+        succeeds ? expect.any(String) : expect.stringContaining(failure.message), succeeds ? 'success' : 'error');
+      if (!succeeds) expect(rendered.result.current.downloadTasksById.get(app)?.message).toBe(failure.message);
+      cover?.unmount();
+      if (place !== 'closed') detail.unmount();
+      const reopened = render(<ModalShell detailAppId={app}>Tool again</ModalShell>);
+      act(() => { mocks.progressCb?.({task_id:app,state:'error',downloaded_bytes:0,total_bytes:0,speed_bytes_per_sec:0}); });
+      expect(deps.showToast).toHaveBeenCalledTimes(count);
+      reopened.unmount();
+      rendered.unmount();
+    }
   });
 
   it.each(['download', 'install'] as const)('%s 迟到响应头超时保持原因，下一次正确下载清掉旧失败', async (mode) => {

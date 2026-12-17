@@ -166,6 +166,23 @@ fn only_background_install_failures_need_a_toast(cx: &mut TestAppContext) {
 fn cancellation_toast_follows_focus_for_download_authorization_and_installer_stages(
     cx: &mut TestAppContext,
 ) {
+    run_visibility_matrix(cx, MatrixReceipt::Cancelled);
+}
+
+#[gpui::test]
+fn noncancelled_receipts_follow_actual_visible_detail_and_do_not_repeat(cx: &mut TestAppContext) {
+    run_visibility_matrix(cx, MatrixReceipt::Succeeded);
+    run_visibility_matrix(cx, MatrixReceipt::Failed);
+}
+
+#[derive(Clone, Copy)]
+enum MatrixReceipt {
+    Cancelled,
+    Succeeded,
+    Failed,
+}
+
+fn run_visibility_matrix(cx: &mut TestAppContext, receipt: MatrixReceipt) {
     use crate::stores::library_store::{ReviewPlan, UninstallReview};
     for (mode, stage, notice) in [
         (
@@ -236,26 +253,91 @@ fn cancellation_toast_follows_focus_for_download_authorization_and_installer_sta
                     placement == "inline",
                     "{mode:?} {placement}"
                 );
-                let error = match stage {
-                    CancellationStage::Download => {
-                        AppError::cancelled("download-cancelled: stopped")
-                    }
-                    CancellationStage::Authorization => AppError::AuthorizationCancelled,
-                    CancellationStage::Installer => AppError::cancelled("installer closed"),
+                let error = match receipt {
+                    MatrixReceipt::Succeeded => None,
+                    MatrixReceipt::Failed => Some(AppError::PackageCommand {
+                        tool: "dpkg".into(),
+                        exit_code: Some(2),
+                        diagnostic: "vendor missing dependency (1602)".into(),
+                    }),
+                    MatrixReceipt::Cancelled => Some(match stage {
+                        CancellationStage::Download => {
+                            AppError::cancelled("download-cancelled: stopped")
+                        }
+                        CancellationStage::Authorization => AppError::AuthorizationCancelled,
+                        CancellationStage::Installer => AppError::cancelled("installer closed"),
+                    }),
                 };
                 if let Some(job) = job {
-                    s.receive_install(job, Err(error.into()), cx);
+                    s.receive_install(
+                        job,
+                        error.map_or_else(|| Ok(make_installed(id, "zip")), |e| Err(e.into())),
+                        cx,
+                    );
                 } else {
-                    s.receive_download(id, Err(error), cx);
+                    s.receive_download(
+                        id,
+                        error.map_or_else(
+                            || {
+                                Ok(DownloadAssetResult {
+                                    file_path: "/cache/tool".into(),
+                                    file_name: "tool".into(),
+                                    dir: "/cache".into(),
+                                    sha256: "a".repeat(64),
+                                    verified: true,
+                                })
+                            },
+                            Err,
+                        ),
+                        cx,
+                    );
                 }
                 let task = s.downloads.get(id).unwrap();
-                assert_eq!(task.status, DownloadTaskStatus::Cancelled, "{placement}");
-                assert_eq!(task.cancellation_stage, Some(stage), "{placement}");
+                match receipt {
+                    MatrixReceipt::Cancelled => {
+                        assert_eq!(task.status, DownloadTaskStatus::Cancelled, "{placement}");
+                        assert_eq!(task.cancellation_stage, Some(stage), "{placement}");
+                    }
+                    MatrixReceipt::Succeeded => {
+                        assert_eq!(task.status, DownloadTaskStatus::Completed)
+                    }
+                    MatrixReceipt::Failed => {
+                        assert_eq!(task.status, DownloadTaskStatus::Error);
+                        assert!(task.package_failure.is_some());
+                        assert_eq!(
+                            task.message
+                                .as_deref()
+                                .unwrap()
+                                .matches("vendor missing dependency")
+                                .count(),
+                            1
+                        );
+                    }
+                }
                 let expected_id = (placement != "inline").then_some(1);
                 let queued_id = |cx: &gpui::App| toast_store.read(cx).current().map(|item| item.id);
                 assert_eq!(queued_id(cx), expected_id, "{mode:?} {placement}");
                 if placement != "inline" {
-                    summary(s, cx, NoticeTone::Info, t(Locale::EnUs, notice));
+                    let messages = toast_store.read(cx).toasts();
+                    assert_eq!(messages.len(), 1);
+                    match receipt {
+                        MatrixReceipt::Cancelled => {
+                            summary(s, cx, NoticeTone::Info, t(Locale::EnUs, notice))
+                        }
+                        MatrixReceipt::Succeeded => {
+                            assert_eq!(messages[0].tone, NoticeTone::Success)
+                        }
+                        MatrixReceipt::Failed => {
+                            assert_eq!(messages[0].tone, NoticeTone::Error);
+                            assert_eq!(
+                                messages[0]
+                                    .text
+                                    .matches("vendor missing dependency")
+                                    .count(),
+                                1
+                            );
+                        }
+                    }
                 }
                 // Deduplication can hide a repeated show() at a fixed length,
                 // but it cannot hide the new ID it allocates.
