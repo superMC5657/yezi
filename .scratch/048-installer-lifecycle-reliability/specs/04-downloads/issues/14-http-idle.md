@@ -26,7 +26,7 @@ Blocked by: none
 ## 实施验收清单
 
 - [x] 使用本地 HTTP 可控屏障覆盖连接后无响应、延迟后成功、拒绝连接、卡在响应体、持续慢速出块和重定向。使用测试配置控制时长，避免易波动的精确秒数断言。
-- [ ] 无头响应能自行进入失败，主动取消能及时进入取消，正常慢速大文件不会被误杀。重试成功后不残留旧状态。
+- [x] 无头响应能自行进入失败，主动取消能及时进入取消，正常慢速大文件不会被误杀。重试成功后不残留旧状态。
 - [ ] 通过 Core 的仅下载和安装两条入口验证失败快照、两端提示及未调用安装器。
 
 ## 边界与交付
@@ -39,3 +39,5 @@ Blocked by: none
 
 基线 f55ee5d5；d5bd69be / f32fc241。独立 Linux target 运行 `cargo test --locked -p yezi-desktop --lib -- installer::download`（33 通过）、`cargo test --locked -p yezi-core --lib -- services::installer_`（7 通过）。环回 TCP 已读请求而无头、延迟头成功、连续慢速小块、重定向、正文停顿、拒连使用真实请求；“无头超时”靠测试时钟而非等待生产超时。失败不覆盖已有文件，临时文件清理。
 Core 的仅下载和安装都实测：取消 → Cancelled；等待响应头超时 → Error；无文件、无已安装记录。两壳的规范化提示与同一次超时后的成功重试尚需合并验收，本条不冒充原生通过。
+
+补验：真实同一监听地址、相同 Release、相同下载路径、同一个 InstallerFacade，安装尝试 34 等响应头超时；仅下载重试 35 实收 1 MiB，校验摘要、磁盘内容、Verified 快照和新 attempt 均正确，未写入安装记录，迟到取消 34 返回 false。独立 Core 定向通过 1/1；由重定向延迟发头、持续慢速发送 2.5 MiB（总体时长超过单次空闲期限）、后续响应体停顿仍保留旧完整文件的 Linux desktop 下载组通过 33/33。Tauri 安装 Hook 的两条超时原因、Toast、新下载成功回执都通过（全组 59/59；tsc 通过）。GPUI 对应生产队列回调测试 `header_timeout_feedback_in_both_command_paths_yields_to_a_fresh_download` 待集成运行；未将该行计作完成。

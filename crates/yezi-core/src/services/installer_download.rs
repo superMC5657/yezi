@@ -272,6 +272,41 @@ mod lifecycle_tests {
                 .unwrap());
             assert!(installer.get_installed_apps().await.unwrap().is_empty());
             assert_eq!(downloads.path().read_dir().unwrap().count(), 0);
+            if attempt == 34 {
+                // Retry through the same facade, cached release and socket address. Only
+                // the server's behaviour changes; the old attempt must remain retired.
+                let retry = installer.download_asset_attempt(id, Some(name), Some(35));
+                let respond = async {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 2048];
+                    assert!(sock.read(&mut request).await.unwrap() > 0);
+                    assert!(request.starts_with(b"GET /waiting "));
+                    sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {FIXTURE_BYTES}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                    sock.write_all(&vec![b'a'; FIXTURE_BYTES]).await.unwrap();
+                };
+                let (result, ()) =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                        tokio::join!(retry, respond)
+                    })
+                    .await
+                    .unwrap();
+                let result = result.unwrap();
+                assert!(result.verified);
+                assert_eq!(
+                    std::fs::read(result.file_path).unwrap(),
+                    vec![b'a'; FIXTURE_BYTES]
+                );
+                let snapshot = installer.downloads_snapshot();
+                assert_eq!(snapshot[0].state, DownloadState::Verified);
+                assert_eq!(snapshot[0].attempt_id, Some(35));
+                assert!(!snapshot[0]
+                    .message
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("超时"));
+                assert!(!installer.cancel_download_attempt(id, Some(34)).unwrap());
+                assert!(installer.get_installed_apps().await.unwrap().is_empty());
+            }
         }
     }
 }

@@ -1454,6 +1454,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use yezi_model::models::DownloadState;
 
+        const BLOCK: usize = 256 * 1024;
+        const COUNT: usize = 10;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (release_body, mut hold_body) = tokio::sync::oneshot::channel::<()>();
@@ -1471,10 +1473,15 @@ mod tests {
                     }
                     "/slow" => {
                         tokio::time::sleep(Duration::from_millis(120)).await;
-                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").await.unwrap();
-                        for _ in 0..10 {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            BLOCK * COUNT
+                        );
+                        socket.write_all(header.as_bytes()).await.unwrap();
+                        let block = vec![b'x'; BLOCK];
+                        for _ in 0..COUNT {
                             tokio::time::sleep(Duration::from_millis(100)).await;
-                            socket.write_all(b"x").await.unwrap();
+                            socket.write_all(&block).await.unwrap();
                         }
                     }
                     _ => {
@@ -1505,7 +1512,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"xxxxxxxxxx");
+        assert_eq!(std::fs::read(&path).unwrap(), vec![b'x'; BLOCK * COUNT]);
         let url2 = format!("http://{addr}/stalled-body");
         let err = super::download_with_idle_timeout(
             request(&url2),
@@ -1520,7 +1527,7 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(terminal, Some(DownloadState::Error));
-        assert_eq!(std::fs::read(&path).unwrap(), b"xxxxxxxxxx");
+        assert_eq!(std::fs::read(&path).unwrap(), vec![b'x'; BLOCK * COUNT]);
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         release_body.send(()).unwrap();
         server.await.unwrap();

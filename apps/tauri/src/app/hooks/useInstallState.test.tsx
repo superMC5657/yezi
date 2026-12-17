@@ -203,6 +203,23 @@ describe('useInstallState：安装流', () => {
     expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'success');
   });
 
+  it.each(['download', 'install'] as const)('%s 迟到响应头超时保持原因，下一次正确下载清掉旧失败', async (mode) => {
+    const { rendered, deps } = renderInstall();
+    const reason = '等待响应头超时';
+    if (mode === 'download') mocks.downloadAsset.mockRejectedValueOnce(reason);
+    else mocks.installApp.mockRejectedValueOnce(reason);
+    await act(async () => { await expect(mode === 'download'
+      ? rendered.result.current.handleDownloadAsset('org/tool')
+      : rendered.result.current.handleInstallApp('org/tool')).rejects.toBe(reason); });
+    expect(rendered.result.current.downloadTasksById.get('org/tool')).toMatchObject({ status: 'error', message: reason });
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason), 'error');
+    mocks.downloadAsset.mockResolvedValueOnce({ file_path: '/cache/tool', file_name: 'tool', dir: '/cache', sha256: 'a'.repeat(64), verified: true });
+    await act(async () => { await rendered.result.current.handleDownloadAsset('org/tool'); });
+    const next = rendered.result.current.downloadTasksById.get('org/tool');
+    expect(next).toMatchObject({status: 'completed', downloadResult: { verified: true }, filePath: '/cache/tool'});
+    expect(next?.message).not.toBe(reason);
+  });
+
   it('保留工具退出信息，下载/安装/更新的公共摘要不嵌套', async () => {
     const { rendered, deps } = renderInstall();
     const failure = { kind: 'package_command', stage: 'system_handoff', reason_code: 'process_exit',

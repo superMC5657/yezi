@@ -175,6 +175,68 @@ fn authorization_and_background_download_use_the_visible_modal(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn header_timeout_feedback_in_both_command_paths_yields_to_a_fresh_download(
+    cx: &mut TestAppContext,
+) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        for (id, install) in [("acme/tool", true), ("acme/other", false)] {
+            let reason = "等待响应头超时";
+            if install {
+                s.quick_install(id, cx);
+                let job = Recorder::take(cx, id, InstallMode::Install, None);
+                s.receive_install(job, Err(AppError::new(reason).into()), cx);
+            } else {
+                s.downloads.begin_command(
+                    id,
+                    DownloadTaskMode::DownloadOnly,
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                );
+                s.receive_download(id, Err(AppError::new(reason)), cx);
+            }
+            let failed = s.downloads.get(id).unwrap();
+            assert_eq!(failed.status, DownloadTaskStatus::Error);
+            assert_eq!(failed.message.as_deref(), Some(reason));
+            assert!(s
+                .toast_store()
+                .unwrap()
+                .read(cx)
+                .toasts()
+                .iter()
+                .any(|toast| toast.text.contains(reason)));
+            let old_attempt = failed.attempt_id;
+            s.downloads.begin_command(
+                id,
+                DownloadTaskMode::DownloadOnly,
+                None,
+                None,
+                None,
+                Default::default(),
+            );
+            s.receive_download(
+                id,
+                Ok(DownloadAssetResult {
+                    file_path: "/cache/tool".into(),
+                    file_name: "tool".into(),
+                    dir: "/cache".into(),
+                    sha256: "a".repeat(64),
+                    verified: true,
+                }),
+                cx,
+            );
+            let fresh = s.downloads.get(id).unwrap();
+            assert_ne!(fresh.attempt_id, old_attempt);
+            assert_eq!(fresh.status, DownloadTaskStatus::Completed);
+            assert_eq!(fresh.verified, Some(true));
+            assert!(fresh.message.is_none());
+        }
+    });
+}
+
+#[gpui::test]
 fn package_error_in_real_queue_retains_diagnostics_without_nested_operation_summary(
     cx: &mut TestAppContext,
 ) {
