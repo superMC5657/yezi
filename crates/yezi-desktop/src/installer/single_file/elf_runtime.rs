@@ -12,6 +12,20 @@ pub(super) fn inspect<E: FileHeader>(
     program: &Path,
     bundle_root: Option<&Path>,
 ) -> Result<bool, String> {
+    walk(file, host, program, bundle_root, &mut Graph::default())
+}
+#[derive(Default)]
+struct Graph {
+    seen: std::collections::HashSet<std::path::PathBuf>,
+    bytes: u64,
+}
+fn walk<E: FileHeader>(
+    file: &ElfFile<'_, E>,
+    host: TargetHost,
+    program: &Path,
+    bundle_root: Option<&Path>,
+    graph: &mut Graph,
+) -> Result<bool, String> {
     let endian = file.endian();
     let data = file.data();
     let segments = file.elf_program_headers();
@@ -108,8 +122,46 @@ pub(super) fn inspect<E: FileHeader>(
             let Some(root) = bundle_root else {
                 return Err(format!("程序需要 {name}，请保留完整目录"));
             };
-            if !private_library_present(program, root, search, name) {
-                return Err(format!("无法在程序声明的包内加载路径找到 {name}"));
+            let lib = private_library_path(program, root, search, name)
+                .ok_or_else(|| format!("无法在程序声明的包内加载路径找到 {name}"))?;
+            if graph.seen.insert(lib.clone()) {
+                // A bounded dependency graph: no production code is loaded or executed.
+                use std::io::Read;
+                let input = std::fs::File::open(&lib).map_err(super::reason)?;
+                let size = input.metadata().map_err(super::reason)?.len();
+                graph.bytes = graph.bytes.checked_add(size).ok_or("ELF 依赖过大")?;
+                if graph.seen.len() > 64
+                    || size > 64 * 1024 * 1024
+                    || graph.bytes > 128 * 1024 * 1024
+                {
+                    return Err("无法在检查上限内验证 ELF 依赖".into());
+                }
+                let mut raw = Vec::new();
+                input
+                    .take(size + 1)
+                    .read_to_end(&mut raw)
+                    .map_err(super::reason)?;
+                if raw.len() as u64 != size || raw.get(4..6) != data.get(4..6) {
+                    return Err(format!("ELF 程序与库 {name} 的格式不匹配"));
+                }
+                let machine = file.elf_header().e_machine(endian);
+                macro_rules! child {
+                    ($inner:expr) => {{
+                        let inner = $inner;
+                        let e = inner.endian();
+                        if inner.elf_header().e_type(e) != elf::ET_DYN
+                            || inner.elf_header().e_machine(e) != machine
+                        {
+                            return Err(format!("不兼容的 ELF 库 {name}"));
+                        }
+                        walk(&inner, host, &lib, Some(root), graph)?;
+                    }};
+                }
+                match object::File::parse(raw.as_slice()).map_err(super::reason)? {
+                    object::File::Elf32(inner) => child!(inner),
+                    object::File::Elf64(inner) => child!(inner),
+                    _ => return Err(format!("{name} 不是兼容的 ELF 动态库")),
+                }
             }
         }
     }
@@ -118,20 +170,21 @@ pub(super) fn inspect<E: FileHeader>(
 
 /// Only $ORIGIN-relative search entries prove the library is carried by this
 /// particular package. cwd, environment variables and global search paths do not.
-fn private_library_present(program: &Path, root: &Path, search: &str, name: &str) -> bool {
+fn private_library_path(
+    program: &Path,
+    root: &Path,
+    search: &str,
+    name: &str,
+) -> Option<std::path::PathBuf> {
     if !matches!(
         Path::new(name).components().collect::<Vec<_>>().as_slice(),
         [Component::Normal(_)]
     ) || name.contains('/')
     {
-        return false;
+        return None;
     }
-    let Some(origin) = program.parent() else {
-        return false;
-    };
-    let Ok(root) = root.canonicalize() else {
-        return false;
-    };
+    let origin = program.parent()?;
+    let root = root.canonicalize().ok()?;
     search
         .split(':')
         .filter_map(|entry| {
@@ -148,7 +201,7 @@ fn private_library_present(program: &Path, root: &Path, search: &str, name: &str
             }
             origin.join(sub).join(name).canonicalize().ok()
         })
-        .any(|lib| lib.starts_with(&root) && lib.is_file())
+        .find(|lib| lib.starts_with(&root) && lib.is_file())
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -160,7 +213,12 @@ mod tests {
     fn program_headers_validate_sectionless_private_pie_before_deployment() {
         let root = yezi_net::test_support::private_tempdir();
         let here = root.path();
-        fs::write(here.join("private.c"), "int answer(void) {return 42;}").unwrap();
+        fs::write(here.join("leaf.c"), "int sample_leaf(void) {return 42;}").unwrap();
+        fs::write(
+            here.join("private.c"),
+            "extern int sample_leaf(void); int answer(void) {return sample_leaf();}",
+        )
+        .unwrap();
         fs::write(
             here.join("tool.c"),
             r#"#include <stdio.h>
@@ -172,7 +230,18 @@ extern int answer(void); int main(int n,char** a) {if(answer()!=42)return 1; if(
             vec![
                 "-shared",
                 "-fPIC",
+                "leaf.c",
+                "-Wl,-soname,libleaf048.so",
+                "-o",
+                "libleaf048.so",
+            ],
+            vec![
+                "-shared",
+                "-fPIC",
                 "private.c",
+                "-L.",
+                "-lleaf048",
+                "-Wl,-rpath,$ORIGIN",
                 "-Wl,-soname,libsample048.so",
                 "-o",
                 "libsample048.so",
@@ -224,14 +293,18 @@ extern int answer(void); int main(int n,char** a) {if(answer()!=42)return 1; if(
             .success());
         // Exercise the real staged installer in a private temporary root.
         use crate::installer::{portable as p, review, AssetKind};
-        for location in [
-            None,
-            Some("not-searched/libsample048.so"),
-            Some("libsample048.so"),
+        for (location, leaf) in [
+            (None, true),
+            (Some("not-searched/libsample048.so"), true),
+            (Some("libsample048.so"), false),
+            (Some("libsample048.so"), true),
         ] {
             let tar_file = here.join("sample.tar");
             let mut archive = tar::Builder::new(fs::File::create(&tar_file).unwrap());
             let mut names = vec![("tool", "tool")];
+            if leaf {
+                names.push(("libleaf048.so", "libleaf048.so"));
+            }
             if let Some(location) = location {
                 names.push(("libsample048.so", location));
             }
@@ -263,8 +336,12 @@ extern int answer(void); int main(int n,char** a) {if(answer()!=42)return 1; if(
                     validate: p::validate_staged_program,
                 },
             );
-            if location != Some("libsample048.so") {
-                assert!(output.unwrap_err().contains("libsample048.so"));
+            if location != Some("libsample048.so") || !leaf {
+                assert!(output.unwrap_err().contains(if leaf {
+                    "libsample048.so"
+                } else {
+                    "libleaf048.so"
+                }));
                 assert!(!dest.exists());
                 continue;
             }
@@ -294,7 +371,7 @@ extern int answer(void); int main(int n,char** a) {if(answer()!=42)return 1; if(
             fs::write(here.join(name), data).unwrap();
         }
         let mut zip = zip::ZipWriter::new(fs::File::create(here.join("sample.zip")).unwrap());
-        for n in ["tool", "libsample048.so"] {
+        for n in ["tool", "libsample048.so", "libleaf048.so"] {
             zip.start_file(
                 format!("release/{n}"),
                 zip::write::SimpleFileOptions::default().unix_permissions(if n == "tool" {
