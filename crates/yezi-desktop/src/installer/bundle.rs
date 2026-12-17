@@ -383,22 +383,29 @@ fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]
     Ok(())
 }
 
-/// Publish a privately staged .app without replacing unrelated live objects.
-// codesign is read-only here. For an Apple-issued signing identity, both the
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Signer {
+    Unsigned,
+    AdHoc,
+    Team(String),
+}
+
+fn verify_publisher_continuity(prior: &Signer, next: &Signer) -> AppResult<()> {
+    match (prior, next) {
+        (Signer::Team(a), Signer::Team(b)) if a == b => Ok(()),
+        (Signer::Unsigned, _) | (Signer::AdHoc, Signer::AdHoc | Signer::Team(_)) => Ok(()),
+        _ => Err("新旧应用的签名发布者不同或签名已丢失，未替换原件".into()),
+    }
+}
+
+// Read-only system observation. For an Apple-issued signing identity, both the
 // declared identifier and the signing team must satisfy an OS-verified requirement.
-#[cfg(any(target_os = "macos", test))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn verify_publisher_continuity(old: &Path, new: &Path, id: &str) -> AppResult<()> {
+#[cfg(target_os = "macos")]
+fn observe_signer(path: &Path, id: &str) -> AppResult<Signer> {
     use std::{
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
-    #[derive(Debug, PartialEq, Eq)]
-    enum Signer {
-        Unsigned,
-        AdHoc,
-        Team(String),
-    }
     fn inspect(path: &Path, args: &[&str]) -> AppResult<(bool, String)> {
         use std::io::{Seek, SeekFrom};
         let mut log = tempfile::tempfile()?;
@@ -432,58 +439,49 @@ fn verify_publisher_continuity(old: &Path, new: &Path, id: &str) -> AppResult<()
         }
         Ok((status.success(), text))
     }
-    fn signer(path: &Path, id: &str) -> AppResult<Signer> {
-        let (signed, report) = inspect(path, &["--display", "--verbose=4"])?;
-        if !signed {
-            return if report
-                .trim_end()
-                .ends_with(": code object is not signed at all")
-            {
-                Ok(Signer::Unsigned)
-            } else {
-                Err("不能读取应用的原生签名标识".into())
-            };
-        }
-        if report.lines().any(|l| l == "Signature=adhoc") {
-            return if inspect(path, &["--verify", "--strict", "--all-architectures"])?.0 {
-                Ok(Signer::AdHoc)
-            } else {
-                Err("临时签名校验失败".into())
-            };
-        }
-        let team = report
-            .lines()
-            .find_map(|l| l.strip_prefix("TeamIdentifier="))
-            .filter(|v| {
-                v.len() == 10
-                    && v.bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            })
-            .ok_or("无法核实发布者团队，请手动核对")?;
-        let requirement=format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{id}\"");
-        if !inspect(
-            path,
-            &[
-                "--verify",
-                "--strict",
-                "--all-architectures",
-                "-R",
-                &requirement,
-            ],
-        )?
-        .0
+    let (signed, report) = inspect(path, &["--display", "--verbose=4"])?;
+    if !signed {
+        return if report
+            .trim_end()
+            .ends_with(": code object is not signed at all")
         {
-            return Err("签名无效或签名身份与描述不符".into());
-        }
-        Ok(Signer::Team(team.into()))
+            Ok(Signer::Unsigned)
+        } else {
+            Err("不能读取应用的原生签名标识".into())
+        };
     }
-    let prior = signer(old, id)?;
-    let next = signer(new, id)?;
-    match (&prior, &next) {
-        (Signer::Team(a), Signer::Team(b)) if a == b => Ok(()),
-        (Signer::Unsigned, _) | (Signer::AdHoc, Signer::AdHoc | Signer::Team(_)) => Ok(()),
-        _ => Err("新旧应用的签名发布者不同或签名已丢失，未替换原件".into()),
+    if report.lines().any(|l| l == "Signature=adhoc") {
+        return if inspect(path, &["--verify", "--strict", "--all-architectures"])?.0 {
+            Ok(Signer::AdHoc)
+        } else {
+            Err("临时签名校验失败".into())
+        };
     }
+    let team = report
+        .lines()
+        .find_map(|l| l.strip_prefix("TeamIdentifier="))
+        .filter(|v| {
+            v.len() == 10
+                && v.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+        .ok_or("无法核实发布者团队，请手动核对")?;
+    let requirement=format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{id}\"");
+    if !inspect(
+        path,
+        &[
+            "--verify",
+            "--strict",
+            "--all-architectures",
+            "-R",
+            &requirement,
+        ],
+    )?
+    .0
+    {
+        return Err("签名无效或签名身份与描述不符".into());
+    }
+    Ok(Signer::Team(team.into()))
 }
 
 /// Only a trusted app root with a verifiable new bundle returns ownership proof.
@@ -533,6 +531,39 @@ fn publish_in(
     roots: &[PathBuf],
     journal: &super::review::Previous,
     before_commit: impl FnOnce() -> AppResult<()>,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    publish_with_hooks(
+        staged,
+        dest,
+        upgrade,
+        app_id,
+        roots,
+        journal,
+        PublishHooks {
+            #[cfg(target_os = "macos")]
+            observe_signer: Some(&observe_signer),
+            #[cfg(not(target_os = "macos"))]
+            observe_signer: None,
+            before_commit,
+        },
+    )
+}
+
+type SignerObserver<'a> = dyn Fn(&Path, &str) -> AppResult<Signer> + 'a;
+
+struct PublishHooks<'a, F> {
+    observe_signer: Option<&'a SignerObserver<'a>>,
+    before_commit: F,
+}
+
+fn publish_with_hooks(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    roots: &[PathBuf],
+    journal: &super::review::Previous,
+    hooks: PublishHooks<'_, impl FnOnce() -> AppResult<()>>,
 ) -> AppResult<(Option<PathBuf>, Option<String>)> {
     let staged_name = bundle_name(staged)?;
     let dest_name = bundle_name(dest)?;
@@ -599,8 +630,11 @@ fn publish_in(
         if incoming.product.as_deref() != Some(id) || prior.entry != incoming.entry {
             return Err("新旧应用的 Bundle Identifier 或主程序不同，未替换原件".into());
         }
-        #[cfg(target_os = "macos")]
-        verify_publisher_continuity(src, staged, id)?;
+        if let Some(observe) = hooks.observe_signer {
+            let old = observe(src, id)?;
+            let new = observe(staged, id)?;
+            verify_publisher_continuity(&old, &new)?;
+        }
         let dir = crate::installer::protected::private_builder()
             .prefix(".yezi-bundle-recovery-")
             .tempdir_in(root_path)?
@@ -646,7 +680,7 @@ fn publish_in(
         Err(reason)
     };
     let install = (|| -> AppResult<()> {
-        before_commit()?;
+        (hooks.before_commit)()?;
         if Object::opened(&walk(root_path)?)? != root_id
             || !same_dir(&root, name, &stage_id)?
             || !same_dir(&stage, staged_name, &pending_id)?
@@ -924,6 +958,134 @@ mod tests {
             b"never run fixture"
         );
         assert_eq!(proof.unwrap(), prove_in(&fx.app, &roots).unwrap());
+    }
+
+    #[test]
+    fn staged_bundle_publisher_observations_preserve_original_and_ledger_on_refusal() {
+        use crate::installer::{managed, review, InstallerHost, TestInstallerHost};
+        use std::cell::Cell;
+        let team = || Signer::Team("FIXTURE001".into());
+        let other = || Signer::Team("FIXTURE002".into());
+        let cases = [
+            ("same-verified-team", Some(team()), Some(team()), None, 2),
+            (
+                "unsigned",
+                Some(Signer::Unsigned),
+                Some(Signer::Unsigned),
+                None,
+                2,
+            ),
+            ("ad-hoc", Some(Signer::AdHoc), Some(Signer::AdHoc), None, 2),
+            (
+                "different-team",
+                Some(team()),
+                Some(other()),
+                Some("签名发布者不同"),
+                2,
+            ),
+            (
+                "lost-signature",
+                Some(team()),
+                Some(Signer::Unsigned),
+                Some("签名已丢失"),
+                2,
+            ),
+            ("invalid-old", None, Some(team()), Some("签名无效"), 1),
+            ("invalid-new", Some(team()), None, Some("签名无效"), 2),
+            ("stale", Some(team()), Some(team()), Some("升级凭据不符"), 0),
+            (
+                "wrong-product",
+                Some(team()),
+                Some(team()),
+                Some("Bundle Identifier"),
+                0,
+            ),
+        ];
+        for (case, old_signer, new_signer, denial, expected_observations) in cases {
+            let mut f = fixture();
+            let dest = f.root.join("我的 编辑器.app");
+            std::fs::rename(&f.app.install_path, &dest).unwrap();
+            f.app.install_path = dest.to_str().unwrap().to_owned();
+            let neighbor = f.root.join("用户配置.txt");
+            fs::write(&neighbor, b"leave neighbor").unwrap();
+            let roots = [f.root.clone()];
+            let proof = prove_in(&f.app, &roots).unwrap();
+            let stage = new_stage(&f.root);
+            let entry = "Contents/MacOS/Fixture";
+            if case == "stale" {
+                fs::write(dest.join(entry), b"new local bytes after preview").unwrap();
+            } else if case == "wrong-product" {
+                let info = stage.join("Contents/Info.plist");
+                let xml = fs::read_to_string(&info).unwrap();
+                fs::write(
+                    info,
+                    xml.replace("org.example.fixture", "org.example.different"),
+                )
+                .unwrap();
+            }
+            let old_bytes = fs::read(dest.join(entry)).unwrap();
+            let stage_bytes = fs::read(stage.join(entry)).unwrap();
+            let db_path = f._temp.path().join("publisher.sqlite");
+            let host = TestInstallerHost::new(yezi_db::Database::open(&db_path).unwrap());
+            managed::record_installed(&host.db().unwrap(), &f.app).unwrap();
+            let before = host.db().unwrap().installation(&f.app.app_id).unwrap();
+            let journal = review::Previous::new(&host, Some(&f.app)).unwrap();
+            let observed = Cell::new(0);
+            let observe = |path: &Path, id: &str| {
+                assert_eq!(id, "org.example.fixture");
+                let step = observed.get();
+                observed.set(step + 1);
+                let signer = match step {
+                    0 => {
+                        assert_eq!(path, dest);
+                        &old_signer
+                    }
+                    1 => {
+                        assert_eq!(path, stage);
+                        &new_signer
+                    }
+                    _ => panic!("unexpected OS observation"),
+                };
+                signer
+                    .clone()
+                    .ok_or_else(|| "签名无效或签名身份与描述不符".into())
+            };
+            let result = publish_with_hooks(
+                &stage,
+                &dest,
+                Some((&f.app, &proof)),
+                &f.app.app_id,
+                &roots,
+                &journal,
+                PublishHooks {
+                    observe_signer: Some(&observe),
+                    before_commit: || Ok(()),
+                },
+            );
+            assert_eq!(observed.get(), expected_observations, "{case}");
+            drop(journal);
+            drop(host);
+            let db = yezi_db::Database::open(&db_path).unwrap();
+            assert_eq!(fs::read(&neighbor).unwrap(), b"leave neighbor");
+            let history = db.installation_history_page(0, 10).unwrap();
+            if let Some(reason) = denial {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(reason), "{case}: {error}");
+                assert_eq!(fs::read(dest.join(entry)).unwrap(), old_bytes);
+                assert_eq!(fs::read(stage.join(entry)).unwrap(), stage_bytes);
+                assert_eq!(db.installation(&f.app.app_id).unwrap(), before);
+                let row = db.get_installed_app(&f.app.app_id).unwrap().unwrap();
+                assert_eq!(row.version, f.app.version);
+                assert_eq!(row.install_path, f.app.install_path);
+                assert!(history.is_empty(), "{case} opened a replacement journal");
+            } else {
+                let (backup, receipt) = result.unwrap();
+                assert_eq!(fs::read(dest.join(entry)).unwrap(), stage_bytes);
+                assert_eq!(fs::read(backup.unwrap().join(entry)).unwrap(), old_bytes);
+                assert_eq!(receipt.unwrap(), prove_in(&f.app, &roots).unwrap());
+                assert_eq!(history.len(), 1, "{case} keeps its old copy in recovery");
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
