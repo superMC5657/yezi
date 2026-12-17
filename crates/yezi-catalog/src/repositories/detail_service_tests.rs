@@ -893,6 +893,138 @@ async fn lightweight_update_check_expires_stale_detail_and_304_rebuilds_new_vers
 }
 
 #[tokio::test]
+async fn same_tag_lightweight_advance_then_full_304_reprojects_every_asset_identity_field() {
+    let state = test_state();
+    let tag = "v1.0.0";
+    let rel_ep = crate::github::github_latest_release_endpoint("acme", "tool");
+    let mut old = detail("acme/tool", "acme", "tool");
+    old.releases.clear();
+    let mut assets = Vec::new();
+    let mut expected = Vec::new();
+    for (i, name) in [
+        "studio.msixbundle",
+        "portable.zip",
+        "studio-arm64.zip",
+        "studio-x64.msixbundle",
+        "studio-macos.zip",
+        "stable.zip",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut prev = asset(
+            name,
+            &format!("https://github.com/acme/tool/releases/download/{tag}/{name}"),
+        );
+        prev.upstream_id = Some((101 + i).to_string());
+        prev.sha256 = Some("ab".repeat(32));
+        let mut next = prev.clone();
+        match i {
+            0 => next.upstream_id = Some("804".into()),
+            1 => next.download_url.push_str("?replacement"),
+            2 => next.size_bytes += 83,
+            3 => next.sha256 = Some("cd".repeat(32)),
+            4 => next.sha256 = None,
+            _ => {}
+        }
+        assets.push(
+            serde_json::json!({"id": next.upstream_id.as_deref().unwrap().parse::<u64>().unwrap(),
+            "name":name,"size":next.size_bytes,"browser_download_url":next.download_url,
+            "digest":next.sha256.as_ref().map(|d|format!("sha256:{d}"))}),
+        );
+        old.releases.push(prev);
+        expected.push(next);
+    }
+    let body = serde_json::json!({"tag_name":tag,"body":"same tag, new files","assets":assets})
+        .to_string();
+    state
+        .db()
+        .unwrap()
+        .save_app_detail("acme/tool", &old)
+        .unwrap();
+    let srv = serve(move |req| {
+        if req
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .contains("/releases/latest")
+        {
+            if req
+                .to_ascii_lowercase()
+                .contains("if-none-match: \"changed\"")
+            {
+                Reply::status("304 Not Modified")
+            } else {
+                Reply::ok(body.clone()).header("etag", "\"changed\"")
+            }
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    let light = resolve_latest_release_lightweight(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(light.tag, tag);
+    assert_eq!(
+        state.db().unwrap().get_etag(&rel_ep).unwrap().as_deref(),
+        Some("\"changed\"")
+    );
+    // Lightweight advanced only raw ETag; same-tag old full row is still present.
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_app_detail("acme/tool", None)
+            .unwrap()
+            .unwrap()
+            .releases[0]
+            .upstream_id,
+        old.releases[0].upstream_id
+    );
+    let full = resolve_app_detail(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    assert_eq!(full.releases.len(), expected.len());
+    let stored = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/tool", None)
+        .unwrap()
+        .unwrap();
+    for next in expected {
+        for row in [&full, &stored] {
+            let actual = row.releases.iter().find(|a| a.name == next.name).unwrap();
+            assert_eq!(
+                (
+                    &actual.upstream_id,
+                    &actual.download_url,
+                    actual.size_bytes,
+                    &actual.sha256
+                ),
+                (
+                    &next.upstream_id,
+                    &next.download_url,
+                    next.size_bytes,
+                    &next.sha256
+                ),
+                "{}",
+                next.name
+            );
+        }
+    }
+    let checks: Vec<_> = srv
+        .requests()
+        .into_iter()
+        .filter(|r| r.lines().next().unwrap().contains("/releases/latest"))
+        .collect();
+    assert_eq!(checks.len(), 2);
+    assert!(checks[1]
+        .to_ascii_lowercase()
+        .contains("if-none-match: \"changed\""));
+}
+
+#[tokio::test]
 async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
     let srv = serve(|_| Reply::status("304 Not Modified")).await;
 

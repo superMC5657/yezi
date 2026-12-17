@@ -181,6 +181,20 @@ describe('AppDetailModal in-place app switch', () => {
     expect(view.container.querySelector('.install-asset-name')?.textContent).toBe('new.rar');
   });
 
+  it('keeps a completed unsigned callback without source evidence out of the current chooser', async () => {
+    const name = 'tool.rar';
+    const asset = makeAsset({name, os:'macos', kind:'other', sha256:undefined,
+      actions:{install:'wrong_platform',update:'wrong_platform',download:'available',uninstall:'requires_inspection'}});
+    const result = {file_name:name,file_path:'/tmp/tool.rar',dir:'/tmp',sha256:'ab'.repeat(32),verified:false};
+    const download = vi.fn(async () => result);
+    const view = render(<AppDetailModal app={makeApp('Org/Tool','Tool',[asset])} isInstalled={false}
+      platformLoading={false} onInstall={vi.fn()} onClose={()=>{}} onLaunch={()=>{}} onDownloadAsset={download} />);
+    await act(async () => fireEvent.click(view.container.querySelector('.install-action-buttons .btn-primary')!));
+    expect(download).toHaveBeenCalledWith('Org/Tool', name);
+    expect(screen.queryByRole('button',{name:/^(目录|Folder)$/i})).toBeNull();
+    expect(view.container.querySelector('.install-action-buttons .btn-primary')).not.toBeNull();
+  });
+
   it('reopens only the completed task whose digest and source generation still belong to this release', async () => {
     expect(createHash('sha256').update(JSON.stringify(originWire.fields)).digest('hex')).toBe(originWire.sha256);
     const crypto = vi.spyOn(globalThis,'crypto','get').mockReturnValue(webcrypto as unknown as Crypto);

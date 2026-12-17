@@ -411,6 +411,8 @@ pub struct GitHubReleaseResponse {
 pub struct GitHubAssetResponse {
     #[serde(default)]
     pub id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     pub name: String,
     pub size: u64,
     pub browser_download_url: String,

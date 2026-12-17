@@ -341,8 +341,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const declared = primaryAsset?.sha256?.trim();
   const sameSource = Boolean(receipt?.source_token && receipt.source_token === currentOrigin);
   const sameContent = Boolean(declared && /^[0-9a-f]{64}$/i.test(declared) && receipt?.verified && receipt.sha256.toLowerCase() === declared.toLowerCase());
-  const localLegacy = downloadedFile?.choice === choiceRevision && !receipt?.source_token;
-  const effectiveDownloadedFile = receipt && (declared ? sameContent : sameSource || localLegacy)
+  const effectiveDownloadedFile = receipt && (declared ? sameContent : sameSource)
     ? receipt : null;
   useEffect(() => { setInstallError(null); }, [choiceKey]);
 

@@ -228,30 +228,7 @@ fn reuse_304_cached(
     {
         return None;
     }
-    // A lightweight checker may advance the ETag before this complete detail
-    // was rebuilt, including when a publisher re-uploaded under the same tag.
-    let deb = |name: &str| name.to_ascii_lowercase().ends_with(".deb");
-    let mut local = HashMap::new();
-    for a in existing.releases.iter().filter(|a| deb(&a.name)) {
-        if local.insert(a.name.as_str(), a).is_some() {
-            return None;
-        }
-    }
-    let digests = crate::repositories::detail_service::release_digests(Some(raw), tag);
-    for r in payload.assets.iter().filter(|r| deb(&r.name)) {
-        let a = local.remove(r.name.as_str())?;
-        if a.size_bytes != r.size
-            || a.download_url != r.browser_download_url
-            || digests.get(&r.name).is_some_and(|d| {
-                a.sha256
-                    .as_ref()
-                    .is_none_or(|old| !d.eq_ignore_ascii_case(old))
-            })
-        {
-            return None;
-        }
-    }
-    if !local.is_empty() {
+    if !release_projection_matches(existing, &payload) {
         return None;
     }
     let mut detail = existing.clone();
@@ -376,15 +353,77 @@ async fn probe_repo_icon(
 
 /// release 资产组装 seam：交由 `release_assets::analyze_release` 对完整原始资产列表执行
 /// 集合上下文消歧、有效性门禁过滤、sha 匹配与宿主打分排序。
+/// Compare the *visible* release (not metadata/signature attachments) against
+/// the raw response belonging to the current conditional request. The tag and
+/// local cache timestamp alone cannot identify a same-tag re-upload.
+pub(crate) fn release_projection_matches(
+    existing: &AppDetail,
+    release: &crate::github::models::GitHubReleaseResponse,
+) -> bool {
+    let has_manifest = release.assets.iter().any(|asset| {
+        crate::release_assets::is_checksum_manifest_asset(&asset.name.to_ascii_lowercase())
+    });
+    let prior_manifest = existing
+        .releases
+        .iter()
+        .filter_map(|asset| {
+            has_manifest.then_some(())?;
+            Some((asset.name.clone(), asset.sha256.clone()?))
+        })
+        .collect();
+    let projected = build_release_assets(&release.assets, &prior_manifest, &existing.core.repo);
+    let indexed: HashMap<_, _> = existing.releases.iter().map(|a| (&a.name, a)).collect();
+    existing.core.latest_version.trim() == release.tag_name.trim()
+        && indexed.len() == existing.releases.len()
+        && indexed.len() == projected.assets.len()
+        && projected.assets.iter().all(|a| {
+            indexed.get(&a.name).is_some_and(|old| {
+                old.upstream_id == a.upstream_id
+                    && old.download_url == a.download_url
+                    && old.size_bytes == a.size_bytes
+                    && match (&old.sha256, &a.sha256) {
+                        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+        })
+}
+
 fn build_release_assets(
     assets: &[GitHubAssetResponse],
     checksums: &HashMap<String, String>,
     repo: &str,
 ) -> crate::release_assets::AnalyzedRelease {
-    let raw = crate::release_assets::RawAsset::from_github_assets(assets);
+    let mut evidence = checksums.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut ambiguous = std::collections::HashSet::new();
+    for asset in assets {
+        if !seen.insert(asset.name.as_str()) {
+            ambiguous.insert(asset.name.as_str());
+        }
+        if let Some(sha) = asset
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            if evidence
+                .get(&asset.name)
+                .is_some_and(|other| !sha.eq_ignore_ascii_case(other))
+            {
+                ambiguous.insert(asset.name.as_str());
+            }
+            evidence.insert(asset.name.clone(), sha.to_ascii_lowercase());
+        }
+    }
+    // Conflicting published digests or duplicate asset names must not become
+    // an unverified or differently selected download when the list is ranked.
+    let mut raw = crate::release_assets::RawAsset::from_github_assets(assets);
+    raw.retain(|a| !ambiguous.contains(a.name));
     crate::release_assets::analyze_release(
         &raw,
-        checksums,
+        &evidence,
         repo,
         crate::release_assets::TargetHost::current(),
         crate::release_assets::SizeGate::Strict,
@@ -635,7 +674,10 @@ impl CatalogService {
         let has_token = token.map(|t| !t.trim().is_empty()).unwrap_or(false);
         let now_secs = crate::github::http::now_secs();
         let skip_checksum =
-            should_skip_checksum_fetch(cached_detail.as_ref(), version_changed, now_secs);
+            should_skip_checksum_fetch(cached_detail.as_ref(), version_changed, now_secs)
+                && cached_detail
+                    .as_ref()
+                    .is_some_and(|old| release_projection_matches(old, &release_resp));
         let checksum_candidates: Vec<(&str, &str)> = release_resp
             .assets
             .iter()

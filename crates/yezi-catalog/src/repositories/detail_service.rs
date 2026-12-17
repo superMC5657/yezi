@@ -162,7 +162,14 @@ fn is_cached_detail_behind_local_truth(
             let rel_ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
             if let Ok(Some(payload)) = db.get_cached_payload(&rel_ep) {
                 if let Some(etag_tag) = extract_release_tag(&payload) {
-                    if etag_tag != cached_ver {
+                    if etag_tag != cached_ver
+                        || serde_json::from_str::<crate::github::models::GitHubReleaseResponse>(
+                            &payload,
+                        )
+                        .is_ok_and(|raw| {
+                            !crate::github::detail_fetch::release_projection_matches(detail, &raw)
+                        })
+                    {
                         return true;
                     }
                 }
