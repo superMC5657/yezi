@@ -1437,6 +1437,22 @@ impl InstallEngine {
                     sha256,
                     revision,
                 )?;
+                if !replay && native_package {
+                    let expected = check.fresh_before.as_ref().map(|b| &b.expected);
+                    if !expected.is_some_and(|e| {
+                        e.native_stamp.is_some()
+                            && (bound.is_none()
+                                || check.bound_before.as_ref().is_some_and(|old| {
+                                    old.native_stamp.is_some() && e.matches(&old.identity)
+                                }))
+                    }) {
+                        let err = crate::AppError::new(
+                            "安装包与现有程序的系统身份无法匹配，未启动安装器".to_string(),
+                        );
+                        check.returned(state, &err)?;
+                        return Err(err);
+                    }
+                }
                 if !replay {
                     #[cfg(windows)]
                     let _wizard_pins = if matches!(kind, AssetKind::SetupExe | AssetKind::Msi) {
@@ -1477,23 +1493,24 @@ impl InstallEngine {
                         if let Some(after) =
                             observe_program(path.to_owned(), &app_name, &app_id, reader).await?
                         {
-                            if (!native_package
-                                || check.fresh_before.as_ref().is_some_and(|b| {
-                                    b.expected.matches(&after.identity)
-                                        && b.expected.native_stamp.is_some()
-                                        && b.expected.native_stamp == after.native_stamp
-                                }))
-                                && original.entry == after.entry
-                                && original.sha256 != after.sha256
+                            let proves_change = if native_package {
+                                check.fresh_before.as_ref().is_some_and(|b| {
+                                    after.confirms_native(&b.expected, Some(original))
+                                })
+                            } else {
+                                original.sha256 != after.sha256
+                                    && (matches_release(after.version.as_deref(), release)
+                                        || (!replay && after.version.is_none()))
+                                    && super::platform::verify_external_installer_upgrade(
+                                        original.version.as_deref(),
+                                        after.version.as_deref(),
+                                        release,
+                                    )
+                                    .is_ok()
+                            };
+                            if original.entry == after.entry
                                 && original.identity == after.identity
-                                && (matches_release(after.version.as_deref(), release)
-                                    || (!replay && after.version.is_none()))
-                                && super::platform::verify_external_installer_upgrade(
-                                    original.version.as_deref(),
-                                    after.version.as_deref(),
-                                    release,
-                                )
-                                .is_ok()
+                                && proves_change
                             {
                                 confirmed = Some(after);
                             }
@@ -1514,17 +1531,19 @@ impl InstallEngine {
                                     }
                                     // Unreadable matching candidates are ambiguous, not absent.
                                     let proof = program_evidence(&entry, reader)?;
-                                    if expected.matches(&proof.identity)
-                                        && expected.native_stamp.as_ref().is_none_or(|want| {
-                                            proof.native_stamp.as_ref() == Some(want)
-                                        })
+                                    if (expected.native_stamp.is_some()
+                                        && proof.confirms_native(&expected, None))
+                                        || (expected.native_stamp.is_none()
+                                            && expected.matches(&proof.identity))
                                     {
                                         matches.push(proof);
                                     }
                                 }
                                 let [only]: [super::external_check::Program; 1] =
                                     matches.try_into().ok()?;
-                                matches_release(only.version.as_deref(), &release).then_some(only)
+                                (expected.native_stamp.is_some()
+                                    || matches_release(only.version.as_deref(), &release))
+                                .then_some(only)
                             })
                             .await?;
                         }

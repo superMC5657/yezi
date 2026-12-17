@@ -24,6 +24,26 @@ pub(super) struct Program {
     pub version: Option<String>,
 }
 
+impl Program {
+    /// Native packaging proves release/epoch-only changes independently of a
+    /// GitHub tag or executable byte change. A previously bound instance must
+    /// keep the same path, native product/arch, and component identity.
+    pub(super) fn confirms_native(
+        &self,
+        expected: &ExpectedProduct,
+        original: Option<&Self>,
+    ) -> bool {
+        expected.native_stamp.is_some()
+            && expected.native_stamp == self.native_stamp
+            && expected.matches(&self.identity)
+            && original.is_none_or(|old| {
+                old.entry == self.entry
+                    && old.identity == self.identity
+                    && (old.native_stamp != self.native_stamp || old.sha256 != self.sha256)
+            })
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct FreshBaseline {
     pub expected: ExpectedProduct,
