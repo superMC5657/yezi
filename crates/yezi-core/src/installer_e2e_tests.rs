@@ -7358,7 +7358,7 @@ async fn isolated_rpm_writes() {
     let old = fixture().owner(&entry).unwrap();
     assert!(std::process::Command::new(tool)
         .args(["-U", "--replacepkgs", "--"])
-        .arg(same)
+        .arg(&same)
         .status()
         .unwrap()
         .success());
