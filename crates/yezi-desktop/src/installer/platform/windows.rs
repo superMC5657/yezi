@@ -1,5 +1,7 @@
 #[cfg(windows)]
 pub(in crate::installer) mod app_package;
+#[cfg(windows)]
+pub(in crate::installer) mod appx_native;
 #[cfg(target_os = "windows")]
 use super::InstallOutcome;
 #[cfg(target_os = "windows")]

@@ -1,0 +1,290 @@
+//! Microsoft Appx packaging/WinRT APIs. Only current-user, main applications
+//! with one manifest-declared executable are supported. No registry guesses.
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::{Component, Path, PathBuf},
+};
+use windows::{
+    core::{w, HSTRING, PCWSTR, PWSTR},
+    ApplicationModel::{Package, PackageSignatureKind},
+    Foundation::{Metadata::ApiInformation, Uri},
+    Management::Deployment::{DeploymentOptions, PackageManager, PackageTypes},
+    Win32::{
+        Storage::Packaging::Appx::*,
+        System::{Com::*, WinRT::*},
+        UI::Shell::SHCreateStreamOnFileEx,
+    },
+};
+
+pub(in crate::installer) struct Member {
+    pub full: String,
+    pub aumid: String,
+    pub executable: PathBuf,
+}
+pub(in crate::installer) struct Manifest {
+    pub family: String,
+    pub publisher: String,
+    pub members: Vec<Member>,
+}
+pub(in crate::installer) struct Registered {
+    pub family: String,
+    pub publisher: String,
+    pub full: String,
+    pub aumid: String,
+    pub entry: PathBuf,
+    pub version: String,
+}
+
+struct Apartment;
+impl Apartment {
+    fn open() -> Option<Self> {
+        // Called on blocking workers. Do not change a preexisting STA.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
+        Some(Self)
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() };
+    }
+}
+
+pub(in crate::installer) fn available() -> bool {
+    let Some(_apt) = Apartment::open() else {
+        return false;
+    };
+    ApiInformation::IsMethodPresent(
+        &HSTRING::from("Windows.Management.Deployment.PackageManager"),
+        &HSTRING::from("RequestAddPackageAsync"),
+    )
+    .unwrap_or(false)
+        && PackageManager::new().is_ok()
+}
+
+fn text(s: PWSTR) -> Option<String> {
+    if s.is_null() {
+        return None;
+    }
+    // Appx manifest Get* string outputs are NUL-terminated CoTaskMem allocations.
+    let value = unsafe { s.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(s.0.cast())) };
+    value.filter(|v| !v.is_empty() && v.len() <= 2048)
+}
+fn stream(path: &Path) -> Option<IStream> {
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        SHCreateStreamOnFileEx(
+            PCWSTR(path.as_ptr()),
+            STGM_SHARE_DENY_WRITE.0,
+            0,
+            false,
+            None,
+        )
+    }
+    .ok()
+}
+fn ordinary_exe(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    if name.contains([':', '$', '%'])
+        || !p.extension()?.eq_ignore_ascii_case("exe")
+        || !p.components().all(|v| matches!(v, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(p.to_owned())
+}
+unsafe fn read_member(reader: &IAppxManifestReader) -> Option<(String, String, Member)> {
+    let id = reader.GetPackageId().ok()?;
+    let family = text(id.GetPackageFamilyName().ok()?)?;
+    let publisher = text(id.GetPublisher().ok()?)?;
+    let full = text(id.GetPackageFullName().ok()?)?;
+    let apps = reader.GetApplications().ok()?;
+    if !apps.GetHasCurrent().ok()?.as_bool() {
+        return None;
+    }
+    let app = apps.GetCurrent().ok()?;
+    if apps.MoveNext().ok()?.as_bool() {
+        return None;
+    }
+    let aumid = text(app.GetAppUserModelId().ok()?)?;
+    let executable = ordinary_exe(&text(app.GetStringValue(w!("Executable")).ok()?)?)?;
+    Some((
+        family,
+        publisher,
+        Member {
+            full,
+            aumid,
+            executable,
+        },
+    ))
+}
+
+pub(in crate::installer) fn inspect(path: &Path) -> Option<Manifest> {
+    let _apt = Apartment::open()?;
+    let input = stream(path)?;
+    // All reader interfaces below are created by the Windows COM runtime.
+    // Nothing from a package is installed or loaded by manifest inspection.
+    unsafe {
+        let factory: IAppxFactory =
+            CoCreateInstance(&AppxFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let bundle = path
+            .extension()?
+            .to_str()?
+            .to_ascii_lowercase()
+            .ends_with("bundle");
+        if !bundle {
+            let package = factory.CreatePackageReader(&input).ok()?;
+            package
+                .GetFootprintFile(APPX_FOOTPRINT_FILE_TYPE_SIGNATURE)
+                .ok()?;
+            let (family, publisher, member) = read_member(&package.GetManifest().ok()?)?;
+            return Some(Manifest {
+                family,
+                publisher,
+                members: vec![member],
+            });
+        }
+        let bf: IAppxBundleFactory =
+            CoCreateInstance(&AppxBundleFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let b = bf.CreateBundleReader(&input).ok()?;
+        b.GetFootprintFile(APPX_BUNDLE_FOOTPRINT_FILE_TYPE_SIGNATURE)
+            .ok()?;
+        let manifest = b.GetManifest().ok()?;
+        let id = manifest.GetPackageId().ok()?;
+        let family = text(id.GetPackageFamilyName().ok()?)?;
+        let publisher = text(id.GetPublisher().ok()?)?;
+        let list = manifest.GetPackageInfoItems().ok()?;
+        let mut members = vec![];
+        let mut count = 0;
+        while list.GetHasCurrent().ok()?.as_bool() {
+            count += 1;
+            if count > 128 {
+                return None;
+            }
+            let info = list.GetCurrent().ok()?;
+            // Flat bundles pointing to separate files are not a sealed download.
+            let name = HSTRING::from(text(info.GetFileName().ok()?)?);
+            let payload = b.GetPayloadPackage(&name).ok()?;
+            if info.GetPackageType().ok()? == APPX_BUNDLE_PAYLOAD_PACKAGE_TYPE_APPLICATION {
+                let p = factory
+                    .CreatePackageReader(&payload.GetStream().ok()?)
+                    .ok()?;
+                let (f, p, m) = read_member(&p.GetManifest().ok()?)?;
+                let listed = text(info.GetPackageId().ok()?.GetPackageFullName().ok()?)?;
+                if f != family
+                    || p != publisher
+                    || m.full != listed
+                    || members.iter().any(|old: &Member| old.full == m.full)
+                {
+                    return None;
+                }
+                members.push(m);
+            }
+            let _ = list.MoveNext().ok()?;
+        }
+        (!members.is_empty()).then_some(Manifest {
+            family,
+            publisher,
+            members,
+        })
+    }
+}
+
+fn registered(package: &Package) -> Option<Registered> {
+    if package.IsDevelopmentMode().ok()?
+        || package.SignatureKind().ok()? == PackageSignatureKind::None
+        || !package.Status().ok()?.VerifyIsOK().ok()?
+        || package.IsFramework().ok()?
+        || package.IsResourcePackage().ok()?
+        || package.IsBundle().ok()?
+    {
+        return None;
+    }
+    let id = package.Id().ok()?;
+    let root = PathBuf::from(
+        package
+            .InstalledLocation()
+            .ok()?
+            .Path()
+            .ok()?
+            .to_os_string(),
+    )
+    .canonicalize()
+    .ok()?;
+    let manifest = root.join("AppxManifest.xml");
+    let (family, publisher, member) = unsafe {
+        let factory: IAppxFactory =
+            CoCreateInstance(&AppxFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        read_member(&factory.CreateManifestReader(&stream(&manifest)?).ok()?)?
+    };
+    if id.FullName().ok()?.to_string() != member.full
+        || id.FamilyName().ok()?.to_string() != family
+        || id.Publisher().ok()?.to_string() != publisher
+    {
+        return None;
+    }
+    let entry = root.join(member.executable).canonicalize().ok()?;
+    if !entry.starts_with(&root) || !entry.is_file() {
+        return None;
+    }
+    let v = id.Version().ok()?;
+    Some(Registered {
+        family,
+        publisher,
+        full: member.full,
+        aumid: member.aumid,
+        entry,
+        version: format!("{}.{}.{}.{}", v.Major, v.Minor, v.Build, v.Revision),
+    })
+}
+
+pub(in crate::installer) fn current(family: &str) -> Option<Vec<Registered>> {
+    let _apt = Apartment::open()?;
+    let rows = PackageManager::new()
+        .ok()?
+        .FindPackagesByUserSecurityIdPackageFamilyNameWithPackageTypes(
+            &HSTRING::new(),
+            &HSTRING::from(family),
+            PackageTypes::Main,
+        )
+        .ok()?;
+    let iter = rows.First().ok()?;
+    let mut result = vec![];
+    while iter.HasCurrent().ok()? {
+        if result.len() >= 16 {
+            return None;
+        }
+        let p = registered(&iter.Current().ok()?)?;
+        if p.family != family {
+            return None;
+        }
+        result.push(p);
+        iter.MoveNext().ok()?;
+    }
+    Some(result)
+}
+
+/// No optional, remote, development, force-update, trust or shutdown switches.
+/// The caller holds download/path pins through the SmartScreen prompt and result.
+pub(in crate::installer) fn request(uri: &str) -> Result<(), String> {
+    let _apt = Apartment::open().ok_or("Windows 包服务不可用")?;
+    let result = (|| -> windows::core::Result<()> {
+        let uri = Uri::CreateUri(&HSTRING::from(uri))?;
+        let op = PackageManager::new()?.RequestAddPackageAsync(
+            &uri,
+            None,
+            DeploymentOptions::None,
+            None,
+            None,
+            None,
+        )?;
+        let result = op.get()?;
+        result.ExtendedErrorCode()?.ok()
+    })();
+    result.map_err(|e| {
+        format!(
+            "Windows 未确认应用包部署（0x{:08X}）；请检查系统包安装结果",
+            e.code().0 as u32
+        )
+    })
+}
