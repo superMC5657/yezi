@@ -38,3 +38,6 @@ Blocked by: 16, 17, 24
 先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
 
 ## Comments
+
+- MSI 使用 Windows 系统目录中的 msiexec；UAC 在启动前返回取消与向导已经执行后返回 1602/1223 分开，后者保持待复核。NSIS/Inno 已知取消也不证明文件已回滚；1641/3010 传递重启状态。Linux 状态映射回归 `windows_exit_after_launch_is_not_a_prelaunch_uac_denial` 1/1，不代替原生注册表、包族、UAC 和 Installer 运行。
+- 尚未验收 MSI 大版本产品码变更、完整 MSIX 身份与各注册表作用域；36 应在同名多实例环境复核安装后实际身份，不能凭展示名或进程退出作为证据。

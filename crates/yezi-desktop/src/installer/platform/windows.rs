@@ -67,7 +67,7 @@ pub(crate) async fn shell_execute_open_wait(
         if unsafe { ShellExecuteExW(&mut info) } == 0 {
             let err = unsafe { GetLastError() };
             if err == 1223 {
-                return Ok(std::process::ExitStatus::from_raw(err));
+                return Err(crate::AppError::AuthorizationCancelled);
             }
             return Err(format!(
                 "调起{}失败 (Windows 错误码 {}): {}",
@@ -136,11 +136,42 @@ fn msi_restart_is_a_success_not_a_wizard_retry() {
     }
 }
 
+// A process has already run. These values do not prove rollback; leave a
+// durable pending/restart receipt rather than making the action retryable.
+#[cfg(any(test, windows))]
+fn postlaunch(code: Option<i32>, wizard_cancelled: bool) -> crate::AppResult<()> {
+    match code {
+        Some(n @ (1641 | 3010)) => Err(crate::AppError::RestartRequired(n)),
+        None | Some(1602 | 1223) => Err(crate::AppError::InstallNeedsVerification),
+        _ if wizard_cancelled => Err(crate::AppError::InstallNeedsVerification),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn windows_exit_after_launch_is_not_a_prelaunch_uac_denial() {
+    for code in [None, Some(1602), Some(1223)] {
+        assert!(matches!(
+            postlaunch(code, false),
+            Err(crate::AppError::InstallNeedsVerification)
+        ));
+    }
+    assert!(matches!(
+        postlaunch(Some(2), true),
+        Err(crate::AppError::InstallNeedsVerification)
+    ));
+    assert!(matches!(
+        postlaunch(Some(3010), false),
+        Err(crate::AppError::RestartRequired(3010))
+    ));
+    assert!(postlaunch(Some(0), false).is_ok());
+}
+
 /// Windows MSI 安装体。
 #[cfg(target_os = "windows")]
 pub async fn install_msi(installer_path: &Path, _app_id: &str) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
-    let silent_status = tokio::process::Command::new("msiexec.exe")
+    let silent_status = tokio::process::Command::new(system_dir()?.join("msiexec.exe"))
         .env("MSIFASTINSTALL", "7")
         .arg("/i")
         .arg(installer_path)
@@ -155,16 +186,8 @@ pub async fn install_msi(installer_path: &Path, _app_id: &str) -> crate::AppResu
         return Ok(InstallOutcome::Installed("MSI 静默安装已完成".to_string()));
     }
 
+    postlaunch(silent_status.code(), false)?;
     let code = silent_status.code().unwrap_or(-1);
-    if code == 1602 {
-        return Err(crate::AppError::cancelled("用户取消了 MSI 安装向导"));
-    }
-
-    // A nonzero exit does not prove the first process made no changes.
-    // Never launch a second copy of the same package on that assumption.
-    if code == 1223 {
-        return Err(crate::AppError::AuthorizationCancelled);
-    }
     Err(format!("MSI 安装未能成功完成 (退出代码: {code})").into())
 }
 
@@ -220,17 +243,8 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
         Ok(InstallOutcome::Installed("安装程序已完成".to_string()))
     } else {
         let code = status.code().unwrap_or(-1);
-        if code == 1223 {
-            return Err(crate::AppError::AuthorizationCancelled);
-        }
-        if setup_cancelled(setup_kind, code) {
-            Err(crate::AppError::cancelled(format!(
-                "用户取消了安装向导或安装已中止 (退出代码: {})",
-                code
-            )))
-        } else {
-            Err(format!("安装程序未能成功完成 (退出代码: {})", code).into())
-        }
+        postlaunch(status.code(), setup_cancelled(setup_kind, code))?;
+        Err(format!("安装程序未能成功完成 (退出代码: {})", code).into())
     }
 }
 
@@ -254,17 +268,8 @@ pub async fn install_msix(installer_path: &Path) -> crate::AppResult<InstallOutc
         Ok(InstallOutcome::Installed("MSIX 安装已完成".to_string()))
     } else {
         let code = status.code().unwrap_or(-1);
-        if code == 1223 {
-            return Err(crate::AppError::AuthorizationCancelled);
-        }
-        if code == 1602 {
-            Err(crate::AppError::cancelled(format!(
-                "用户取消了 MSIX 安装或安装已中止 (退出代码: {})",
-                code
-            )))
-        } else {
-            Err(format!("MSIX 安装未能成功完成 (退出代码: {})", code).into())
-        }
+        postlaunch(status.code(), false)?;
+        Err(format!("MSIX 安装未能成功完成 (退出代码: {})", code).into())
     }
 }
 
