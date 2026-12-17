@@ -637,7 +637,8 @@ async fn download_only_verifies_the_exact_sidecar_after_same_release_guest_enabl
         )
         .await
         .unwrap();
-    assert_eq!(verified.file_name, x86);
+    // The public receipt uses the on-disk, repository-prefixed name.
+    assert_eq!(verified.file_name, format!("acmestudio_{x86}"));
     assert!(verified.verified);
     assert_eq!(verified.sha256, digest);
     assert_eq!(std::fs::read(&verified.file_path).unwrap(), bytes);
