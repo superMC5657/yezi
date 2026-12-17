@@ -148,6 +148,9 @@ struct Snapshot {
     contents: Object,
     macos: Object,
     entry: String,
+    // The exact Info.plist digest is already bound in v1 receipts.
+    #[serde(skip)]
+    product: Option<String>,
     info: Regular,
     executable: Regular,
     info_sha256: String,
@@ -214,9 +217,8 @@ fn source<'a>(app: &'a InstalledApp, roots: &[PathBuf]) -> AppResult<(&'a Path, 
     Ok((path, dir, id))
 }
 
-fn executable_name(input: &[u8]) -> Option<String> {
-    let meta = yezi_scanner::macos::parse_info_plist(input)?;
-    yezi_scanner::macos::verified_main_name(&meta)
+fn entry_from_meta(meta: &yezi_scanner::macos::MacBundleMeta) -> Option<String> {
+    yezi_scanner::macos::verified_main_name(meta)
         .filter(|n| super::single_file::safe_component(n))
         .map(str::to_owned)
 }
@@ -252,7 +254,8 @@ fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
     if bytes.len() as u64 != info_id.bytes {
         return Err("应用程序包描述文件已变化".into());
     }
-    let entry = executable_name(&bytes).ok_or("应用程序包缺少可核实的主程序描述")?;
+    let meta = yezi_scanner::macos::parse_info_plist(&bytes).ok_or("应用程序包描述无效")?;
+    let entry = entry_from_meta(&meta).ok_or("应用程序包缺少可核实的主程序描述")?;
     let main = file(&macos, OsStr::new(&entry))?;
     let main_id = Regular::read(&main, MAX_EXECUTABLE, true)?;
     let mut hash = Sha256::new();
@@ -283,6 +286,7 @@ fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
         contents: contents_id,
         macos: macos_id,
         entry,
+        product: meta.identifier,
         info: info_id,
         executable: main_id,
         info_sha256: hex::encode(Sha256::digest(&bytes)),
@@ -348,6 +352,108 @@ fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]
 }
 
 /// Publish a privately staged .app without replacing unrelated live objects.
+// codesign is read-only here. For an Apple-issued signing identity, both the
+// declared identifier and the signing team must satisfy an OS-verified requirement.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn verify_publisher_continuity(old: &Path, new: &Path, id: &str) -> AppResult<()> {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    #[derive(Debug, PartialEq, Eq)]
+    enum Signer {
+        Unsigned,
+        AdHoc,
+        Team(String),
+    }
+    fn inspect(path: &Path, args: &[&str]) -> AppResult<(bool, String)> {
+        use std::io::{Seek, SeekFrom};
+        let mut log = tempfile::tempfile()?;
+        let mut child = Command::new("/usr/bin/codesign")
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin:/bin")
+            .args(args)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log.try_clone()?)
+            .spawn()?;
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if started.elapsed() > Duration::from_secs(25) || log.metadata()?.len() > 262144 {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("原生代码签名检查超时或输出过大，未替换".into());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        log.seek(SeekFrom::Start(0))?;
+        let mut text = String::new();
+        log.take(262145).read_to_string(&mut text)?;
+        if text.len() > 262144 {
+            return Err("原生签名信息超出上限".into());
+        }
+        Ok((status.success(), text))
+    }
+    fn signer(path: &Path, id: &str) -> AppResult<Signer> {
+        let (signed, report) = inspect(path, &["--display", "--verbose=4"])?;
+        if !signed {
+            return if report
+                .trim_end()
+                .ends_with(": code object is not signed at all")
+            {
+                Ok(Signer::Unsigned)
+            } else {
+                Err("不能读取应用的原生签名标识".into())
+            };
+        }
+        if report.lines().any(|l| l == "Signature=adhoc") {
+            return if inspect(path, &["--verify", "--strict", "--all-architectures"])?.0 {
+                Ok(Signer::AdHoc)
+            } else {
+                Err("临时签名校验失败".into())
+            };
+        }
+        let team = report
+            .lines()
+            .find_map(|l| l.strip_prefix("TeamIdentifier="))
+            .filter(|v| {
+                v.len() == 10
+                    && v.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            })
+            .ok_or("无法核实发布者团队，请手动核对")?;
+        let requirement=format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{id}\"");
+        if !inspect(
+            path,
+            &[
+                "--verify",
+                "--strict",
+                "--all-architectures",
+                "-R",
+                &requirement,
+            ],
+        )?
+        .0
+        {
+            return Err("签名无效或签名身份与描述不符".into());
+        }
+        Ok(Signer::Team(team.into()))
+    }
+    let prior = signer(old, id)?;
+    let next = signer(new, id)?;
+    match (&prior, &next) {
+        (Signer::Team(a), Signer::Team(b)) if a == b => Ok(()),
+        (Signer::Unsigned, _) | (Signer::AdHoc, Signer::AdHoc | Signer::Team(_)) => Ok(()),
+        _ => Err("新旧应用的签名发布者不同或签名已丢失，未替换原件".into()),
+    }
+}
+
 /// Only a trusted app root with a verifiable new bundle returns ownership proof.
 pub(super) fn publish(
     staged: &Path,
@@ -401,7 +507,7 @@ fn publish_in(
             Ok(snapshot) if snapshot.bundle == pending_id => Some(snapshot),
             Ok(_) => return Err("暂存应用程序包已变化".into()),
             Err(error) if upgrade.is_some() => return Err(error),
-            Err(_) => None, // E.g. binary plist on first install: publish, don't grant rights.
+            Err(_) => None, // Unattested first install: never grant removal rights.
         }
     } else {
         None
@@ -426,6 +532,23 @@ fn publish_in(
         if src_id != root_id || receipt(app, &src_id, &prior)? != expected {
             return Err("原应用程序包与升级凭据不符，未替换".into());
         }
+        let incoming = new_snapshot.as_ref().ok_or("新版应用程序包无法核实")?;
+        let id = prior
+            .product
+            .as_deref()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 255
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            })
+            .ok_or("旧应用缺少可核实的 Bundle Identifier，请手动核对")?;
+        if incoming.product.as_deref() != Some(id) || prior.entry != incoming.entry {
+            return Err("新旧应用的 Bundle Identifier 或主程序不同，未替换原件".into());
+        }
+        #[cfg(target_os = "macos")]
+        verify_publisher_continuity(src, staged, id)?;
         let dir = crate::installer::protected::private_builder()
             .prefix(".yezi-bundle-recovery-")
             .tempdir_in(root_path)?
@@ -555,7 +678,7 @@ mod tests {
         fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
         fs::write(
             path.join("Contents/Info.plist"),
-            "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+            "<plist><dict><key>CFBundleIdentifier</key><string>org.example.fixture</string><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
         )
         .unwrap();
         fs::set_permissions(
@@ -648,7 +771,7 @@ mod tests {
         fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
         fs::write(
             bundle.join("Contents/Info.plist"),
-            "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+            "<plist><dict><key>CFBundleIdentifier</key><string>org.example.fixture</string><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
         )
         .unwrap();
         fs::set_permissions(
@@ -685,6 +808,37 @@ mod tests {
         assert!(stage.is_dir());
     }
 
+    #[test]
+    fn a_different_product_is_not_an_update_of_the_installed_app() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        let path = stage.join("Contents/Info.plist");
+        let xml = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            xml.replace("org.example.fixture", "org.example.viewer"),
+        )
+        .unwrap();
+        let dest = Path::new(&fx.app.install_path);
+        let err = publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Bundle Identifier"), "{err}");
+        assert_eq!(prove_in(&fx.app, &roots).unwrap(), old);
+        assert_eq!(
+            fs::read(dest.join("Contents/MacOS/Fixture")).unwrap(),
+            b"never run fixture"
+        );
+    }
     #[test]
     fn publish_upgrade_preserves_original_bundle_and_returns_new_receipt() {
         let fx = fixture();
@@ -811,7 +965,7 @@ mod tests {
 
     #[test]
     fn package_executable_must_be_unambiguous_and_top_level() {
-        let name = |s: &str| executable_name(s.as_bytes());
+        let name = |s: &str| entry_from_meta(&yezi_scanner::macos::parse_info_plist(s.as_bytes())?);
         let key = "<key>CFBundleExecutable</key><string>Fixture</string>";
         assert_eq!(
             name(&format!(

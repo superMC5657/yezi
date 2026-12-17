@@ -189,12 +189,21 @@ async fn stage_and_swap_app_bundle<F, Fut>(
     app_name: &std::ffi::OsStr,
     placement: Placement,
     copy_fn: F,
-) -> Result<(Option<PathBuf>, Option<String>), String>
+) -> Result<(PathBuf, Option<PathBuf>, Option<String>), String>
 where
     F: FnOnce(PathBuf, PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
-    let dest_app = apps_dir.join(app_name);
+    // Preserve the installed name, including a directory renamed by the owner.
+    // Bundle identity, not the archive directory name, is checked before exchange.
+    if Path::new(app_name).file_name() != Some(app_name) {
+        return Err("无效的暂存应用包名称".into());
+    }
+    let dest_app = placement
+        .old
+        .as_ref()
+        .map(|(app, _)| PathBuf::from(&app.install_path))
+        .unwrap_or_else(|| apps_dir.join(app_name));
     if dest_app.parent() != Some(apps_dir)
         || !dest_app
             .extension()
@@ -203,7 +212,7 @@ where
         return Err("无效应用包目标".into());
     }
     if let Some((app, _)) = &placement.old {
-        if app.app_id != placement.app_id || Path::new(&app.install_path) != dest_app {
+        if app.app_id != placement.app_id {
             return Err("升级包的原安装位置或名称不同，未替换原应用".into());
         }
     }
@@ -235,6 +244,7 @@ where
                 &placement.app_id,
                 &placement.journal,
             )
+            .map(|(backup, proof)| (dest_app, backup, proof))
             .map_err(|e| e.to_string())
         }
         #[cfg(not(unix))]
@@ -242,7 +252,7 @@ where
             // Only compiled for cross-platform fixture tests, never for a native macOS installation.
             crate::installer::portable::move_directory_without_replacement(&staged, &dest_app)
                 .map_err(|e| e.to_string())?;
-            Ok((None, None))
+            Ok((dest_app, None, None))
         }
     })
     .await
@@ -309,7 +319,7 @@ pub(in crate::installer) async fn try_install_app_archive_into(
     crate::installer::single_file::ensure_dir(target_parent_dir)?;
     preflight_parent_writable(target_parent_dir)?;
 
-    let (backup, proof) = stage_and_swap_app_bundle(
+    let (dest_bundle, backup, proof) = stage_and_swap_app_bundle(
         &src_app,
         target_parent_dir,
         &app_name,
@@ -322,7 +332,6 @@ pub(in crate::installer) async fn try_install_app_archive_into(
     )
     .await?;
 
-    let dest_bundle = target_parent_dir.join(&app_name);
     let detected_version = read_macos_bundle_version(&dest_bundle);
 
     Ok(Some(InstalledBundleResult {
@@ -437,9 +446,8 @@ pub(in crate::installer) async fn install_dmg_into(
     .await;
 
     mount.detach().await;
-    let (backup, proof) = install_res?;
+    let (dest_bundle, backup, proof) = install_res?;
 
-    let dest_bundle = dest_parent.join(&app_name);
     let detected_version = read_macos_bundle_version(&dest_bundle);
 
     Ok(InstalledBundleResult {
