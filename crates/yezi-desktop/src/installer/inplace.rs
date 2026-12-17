@@ -74,7 +74,7 @@ fn validate_safe_local_path(path: &Path) -> Result<(), String> {
 pub(super) fn executable_destination(dir: &Path, host: TargetHost) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if host.os == yezi_assets::DetectedOs::Linux {
-        use rustix::fs::{statvfs, StatVfsMountFlags};
+        use rustix::fs::{accessat, statvfs, Access, AtFlags, StatVfsMountFlags, CWD};
         validate_safe_local_path(dir)?;
         let mut existing = dir;
         loop {
@@ -95,6 +95,16 @@ pub(super) fn executable_destination(dir: &Path, host: TargetHost) -> Result<(),
         }
         if mount.f_flag.contains(StatVfsMountFlags::RDONLY) {
             return Err("安装目录位于只读挂载点，请另选可写的安装位置；不影响仅下载".into());
+        }
+        if accessat(
+            CWD,
+            existing,
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )
+        .is_err()
+        {
+            return Err("安装位置没有写入或目录进入权限，请另选位置；不影响仅下载".into());
         }
     }
     #[cfg(not(target_os = "linux"))]

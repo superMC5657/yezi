@@ -7410,6 +7410,47 @@ async fn exercise_reopened_portable_releases(
             ..Default::default()
         };
         if version == "2.0.0" {
+            if target == TargetHost::current() {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = shared.metadata().unwrap().permissions();
+                fs::set_permissions(&shared, fs::Permissions::from_mode(0o500)).unwrap();
+                // Privileged runners can write despite the mode; the product
+                // should reflect effective permissions, not assume rw bits.
+                let probe = shared.join("root-only-permission-probe");
+                if fs::write(&probe, b"fixture").is_err() {
+                    let denied = install_or_update_with_sources(
+                        None,
+                        &state,
+                        sources,
+                        request.clone(),
+                        target,
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(denied.to_string().contains("没有写入"), "{denied}");
+                    assert_eq!(
+                        shared.metadata().unwrap().permissions().mode() & 0o777,
+                        0o500
+                    );
+                    assert_eq!(fs::read(&path).unwrap(), previous);
+                    assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+                    assert_eq!(registry_state(&state, ID), Some(DownloadState::Error));
+                    assert_eq!(
+                        state
+                            .db()
+                            .unwrap()
+                            .get_managed_record(ID)
+                            .unwrap()
+                            .unwrap()
+                            .version,
+                        "1.0.0"
+                    );
+                } else {
+                    fs::remove_file(probe).unwrap();
+                }
+                fs::set_permissions(&shared, mode).unwrap();
+            }
+
             state.db().unwrap().conn().execute_batch("CREATE TEMP TRIGGER stop_fixture BEFORE UPDATE ON installed_apps BEGIN SELECT RAISE(ABORT,'fixture ledger unavailable'); END;").unwrap();
             let err =
                 install_or_update_with_sources(None, &state, sources, request.clone(), target)
