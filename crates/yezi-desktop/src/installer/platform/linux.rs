@@ -547,7 +547,7 @@ fn place_appimage_with(
 }
 
 #[cfg(target_os = "linux")]
-async fn run_pkexec_package_installer(
+pub(in crate::installer) async fn run_pkexec_package_installer(
     argv: &[String],
     tool_label: &str,
     pkg_kind: &str,

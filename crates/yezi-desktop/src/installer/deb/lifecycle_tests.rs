@@ -15,6 +15,53 @@ use yezi_net::test_support::{serve, Reply};
 tokio::task_local! {static ROOT: PathBuf;}
 tokio::task_local! {static INDEPENDENT_PACKAGE_UPDATE: PathBuf;}
 tokio::task_local! {static STOP_AT: (bool, std::sync::Arc<tokio::sync::Notify>);}
+#[derive(Clone)]
+struct HandoffProbe {
+    action: &'static str,
+    fd: std::sync::Arc<std::sync::Mutex<Option<(PathBuf, u64, u64)>>>,
+    seen: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    pause: bool,
+}
+impl HandoffProbe {
+    fn new(action: &'static str, pause: bool) -> Self {
+        Self {
+            action,
+            pause,
+            fd: Default::default(),
+            seen: Default::default(),
+            release: Default::default(),
+        }
+    }
+    async fn fixture(&self, path: &Path) -> crate::AppResult<()> {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(path)?;
+        *self.fd.lock().unwrap() = Some((path.into(), m.dev(), m.ino()));
+        self.seen.notify_one();
+        if self.pause {
+            self.release.notified().await;
+        }
+        let argv = match self.action {
+            "missing" => vec!["/nonexistent-yezi-handoff-test".to_string()],
+            "signal" => vec!["/bin/sh".into(), "-c".into(), "kill -TERM $$".into()],
+            n => vec!["/bin/sh".into(), "-c".into(), format!("exit {n}")],
+        };
+        super::super::platform::linux::run_pkexec_package_installer(&argv, "dpkg", "deb").await?;
+        Ok(())
+    }
+    fn closed(&self) {
+        use std::os::unix::fs::MetadataExt;
+        let f = self.fd.lock().unwrap();
+        let (p, dev, ino) = f.as_ref().expect("handoff witnessed");
+        assert!(
+            fs::metadata(p).map_or(true, |m| m.dev() != *dev || m.ino() != *ino),
+            "{} stale descriptor {}",
+            self.action,
+            p.display()
+        );
+    }
+}
+tokio::task_local! {static HANDOFF_PROBE: HandoffProbe;}
 async fn controlled_pause(after: bool) {
     if let Ok((point, notice)) = STOP_AT.try_with(Clone::clone) {
         if point == after {
@@ -125,10 +172,19 @@ async fn run(
     bytes: Vec<u8>,
     expect_runner: bool,
 ) -> crate::AppResult<yezi_model::models::InstalledApp> {
+    run_for(host, mode, bytes, expect_runner, APP).await
+}
+async fn run_for(
+    host: &TestInstallerHost,
+    mode: InstallMode,
+    bytes: Vec<u8>,
+    expect_runner: bool,
+    app_id: &str,
+) -> crate::AppResult<yezi_model::models::InstalledApp> {
     let digest = yezi_model::sha256_digest_hex(&bytes);
     let server = serve(move |_| Reply::ok(bytes.clone())).await;
     let mut detail: AppDetail = serde_json::from_value(serde_json::json!({
-        "id":APP,"name":"Orca","repo":"orca","owner":"acme","icon":"","icon_bg":"","description":"",
+        "id":app_id,"name":"Orca","repo":"orca","owner":"acme","icon":"","icon_bg":"","description":"",
         "stars":0,"forks":0,"license":"MIT","category":"","category_name":"","platforms":["linux"],
         "latest_version":"2.0.0","is_verified":true,"readme_markdown":"","changelog":"",
         "releases":[{"name":"review-ide_2.0.0_all.deb","download_url":format!("{}/pkg.deb",server.base),
@@ -141,7 +197,7 @@ async fn run(
         other.sha256 = Some("0".repeat(64));
         detail.releases.insert(0, other);
     }
-    host.db().unwrap().save_app_detail(APP, &detail).unwrap();
+    host.db().unwrap().save_app_detail(app_id, &detail).unwrap();
     let env = EngineEnv {
         run_external_installer: if expect_runner {
             |path, _, _| {
@@ -149,6 +205,9 @@ async fn run(
                     assert!(path.starts_with("/proc"));
                     tokio::task::yield_now().await;
                     assert!(fs::write(path, b"changed").is_err());
+                    if let Ok(probe) = HANDOFF_PROBE.try_with(Clone::clone) {
+                        probe.fixture(path).await?;
+                    }
                     controlled_pause(false).await;
                     let root = ROOT.with(Clone::clone);
                     if let Ok(newer) = INDEPENDENT_PACKAGE_UPDATE.try_with(Clone::clone) {
@@ -184,7 +243,7 @@ async fn run(
             None,
             host,
             InstallRequest {
-                app_id: APP.into(),
+                app_id: app_id.into(),
                 mode,
                 ..Default::default()
             },
@@ -848,14 +907,23 @@ async fn external_install_and_change_during_consent_never_downgrade() {
     // Simulate a second legitimate package manager finishing an upgrade while
     // the regular installer waits for consent. The final guard is dpkg's own.
     fs::write(dir.path().join("four.deb"), pkg("1:4.0-1")).unwrap();
-    let err = INDEPENDENT_PACKAGE_UPDATE
+    let probe = HandoffProbe::new("0", false);
+    let err = HANDOFF_PROBE
         .scope(
-            dir.path().join("four.deb"),
-            run(&state, InstallMode::Install, pkg("1:3.0-2"), true),
+            probe.clone(),
+            INDEPENDENT_PACKAGE_UPDATE.scope(
+                dir.path().join("four.deb"),
+                run(&state, InstallMode::Install, pkg("1:3.0-2"), true),
+            ),
         )
         .await
         .unwrap_err();
     assert!(err.to_string().contains("版本与 deb 归档不符"), "{err}");
+    probe.closed();
+    assert_eq!(state.downloads().snapshot()[0].state, DownloadState::Error);
+    let lease = state.install_locks.try_acquire(APP).unwrap();
+    lease.lock_package("review-ide:all").unwrap();
+    drop(lease);
     let actual = super::System::query(
         &*system,
         super::policy::QUERY,
@@ -925,4 +993,116 @@ fn non_debian_import_launches_the_selected_program_without_a_dpkg_database() {
         std::thread::yield_now();
     }
     assert!(!bins.join("orca.called").exists());
+}
+
+#[tokio::test]
+async fn every_handoff_exit_releases_archive_locks_and_publishes_a_terminal_state() {
+    for (mode, want) in [
+        ("126", DownloadState::Cancelled),
+        ("127", DownloadState::Error),
+        ("1", DownloadState::Error),
+        ("signal", DownloadState::Error),
+        ("missing", DownloadState::Error),
+        ("0", DownloadState::Verified),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = super::sandbox::DebSandbox::new().unwrap();
+        let mut h =
+            TestInstallerHost::new(yezi_db::Database::open(dir.path().join("app.db")).unwrap());
+        h.data_dir = Some(dir.path().into());
+        h.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+            s.root_path().into(),
+        )));
+        let probe = HandoffProbe::new(mode, false);
+        let res = HANDOFF_PROBE
+            .scope(
+                probe.clone(),
+                run(
+                    &h,
+                    InstallMode::Install,
+                    deb(dir.path(), "review-ide", "1.0", "all", ""),
+                    true,
+                ),
+            )
+            .await;
+        assert_eq!(res.is_ok(), mode == "0", "{mode}: {res:?}");
+        assert_eq!(h.downloads().snapshot()[0].state, want, "{mode}");
+        let g = h.install_locks.try_acquire(APP).unwrap();
+        g.lock_package("review-ide:all").unwrap();
+        probe.closed();
+        assert_eq!(
+            h.db().unwrap().get_installed_app(APP).unwrap().is_some(),
+            mode == "0"
+        );
+    }
+}
+
+#[tokio::test]
+async fn another_application_finishes_its_download_while_the_package_handoff_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = super::sandbox::DebSandbox::new().unwrap();
+    let mut h = TestInstallerHost::new(yezi_db::Database::open(dir.path().join("app.db")).unwrap());
+    h.data_dir = Some(dir.path().into());
+    h.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        s.root_path().into(),
+    )));
+    let h = std::sync::Arc::new(h);
+    let a = HandoffProbe::new("126", true);
+    let b = HandoffProbe::new("0", false);
+    let payload = deb(dir.path(), "review-ide", "1.0", "all", "");
+    let one = {
+        let (h, a, p) = (h.clone(), a.clone(), payload.clone());
+        tokio::spawn(async move {
+            HANDOFF_PROBE
+                .scope(a, run(&h, InstallMode::Install, p, true))
+                .await
+        })
+    };
+    a.seen.notified().await;
+    let probe_lock = h.install_locks.try_acquire("test/probe").unwrap();
+    assert!(probe_lock.lock_package("review-ide:all").is_err());
+    drop(probe_lock);
+    let two = {
+        let (h, b) = (h.clone(), b.clone());
+        tokio::spawn(async move {
+            HANDOFF_PROBE
+                .scope(
+                    b,
+                    run_for(
+                        &h,
+                        InstallMode::Install,
+                        payload,
+                        true,
+                        "another/review-ide",
+                    ),
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !h
+            .downloads()
+            .snapshot()
+            .iter()
+            .any(|t| t.task_id == "another/review-ide" && t.state == DownloadState::Installing)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("second HTTP transfer did not complete");
+    assert!(
+        b.fd.lock().unwrap().is_none(),
+        "the second package handoff ran during the first"
+    );
+    assert!(h
+        .downloads()
+        .snapshot()
+        .iter()
+        .any(|t| t.task_id == APP && t.state == DownloadState::Installing));
+    a.release.notify_one();
+    assert!(one.await.unwrap().unwrap_err().is_cancelled());
+    assert!(two.await.unwrap().is_ok());
+    a.closed();
+    b.closed();
 }
