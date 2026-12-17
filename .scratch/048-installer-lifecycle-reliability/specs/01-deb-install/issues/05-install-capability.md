@@ -1,6 +1,6 @@
 # Issue 05 · 由共享核心给两个壳提供安装能力和可用动作
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [S01 · deb 选包、封存与系统授权](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -30,7 +30,7 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 
 - [x] 在可控工具环境覆盖仅 dpkg、仅 rpm、两者并存、两者皆无、缺 pkexec、缺 helper、未知架构和明确错误架构。可预判的不兼容操作不发起无用下载。
 - [x] 两壳同一输入得到相同动作和原因。迟到探测不能覆盖已切换应用，运行时新安装工具后可恢复能力。
-- [ ] 测试实际后端执行结果与前端入口一致。无关便携版、MSIX 及跨 OS 的仅下载能力无损。
+- [x] 测试实际后端执行结果与前端入口一致。无关便携版、MSIX 及跨 OS 的仅下载能力无损。
 
 ## 边界与交付
 
@@ -61,3 +61,5 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 | 跨系统资产 | host_capability_blocks_cross_platform_install_but_not_explicit_download 在 Linux 模拟 Windows 构建：安装前返回错平台且无正文 GET；原显式下载入口落相同字节，无安装记录，已实测。 |
 | Windows MSIX / MSIXBundle 的明确仅下载 | external_windows_app_packages_are_download_only_before_transfer_and_handoff 验证在 Windows 视角自动与手选均不触发安装器。加入的正例从本地 HTTP 通过同一显式下载入口核对两个格式的 SHA 和字节，等待固定集成复验。 |
 | MSIX 安装或注册、Linux/Windows/macOS 原生应用交互 | MSIX 在 26 是交给 Windows 应用安装程序的明确手动能力，不属于下载验收；原生注册、UAC、图形交互保留给 35–38。 |
+
+独立验收：已实跑真实 Core 安装能力与私有 HTTP 下载矩阵。两种 Windows 包仅下载得到与源相同的字节，明确拒绝的安装无无用传输或回执。两壳实际控件、迟到回执和重新探测已验证；系统注册及原生机器矩阵归 35–38。

@@ -1,6 +1,6 @@
 # Issue 08 · 从多桌面入口选择正确主程序并保留必要参数
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 06
 
 [S02 · deb 入口、安装记账与失败恢复](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -50,3 +50,5 @@ Editor 指向 real-editor，Preferences 指向 abc-tool。两个入口同分时�
 
 
 - 同绝对路径的两条真实 Desktop Entry 现在有独立可选标签；两壳提交的是不含参数的选择键，Core 从本机重新核实程序和参数。固定集成 e0fb3eae 实测 Tauri 原弹窗、GPUI 实际选择回调及真实私有 dpkg/SQLite：先拒绝只给路径和错误键，再启动显式选中的 argv；重启、升级仍保留选择，删除该 Desktop Entry 后不能偷偷换成同程序的另一组参数，可在原导入入口重新选择。选择本身不授予卸载权。未当成发行版原生发布验收。
+
+独立验收：真实私有 dpkg 安装、升级与 SQLite 重开后，实测再次选择同一路径的不同 Desktop Entry 和 argv；只有明确验证的候选恢复启动，失效不重绑。双壳原选择回调只传选择键，Core 持锁重新核对；不提升卸载权。见 scanner_selects_same_executable_with_distinct_desktop_argv_across_upgrade_and_restart。

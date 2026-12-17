@@ -1,6 +1,6 @@
 # Issue 12 · 让导入的 Orca IDE 与 GNOME Orca 保持独立
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 11
 
 [S03 · deb 版本、外部盘点与 Orca 身份](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -28,7 +28,7 @@ stablyai/orca 通过 system_import 纳管后失去原入口，按仓库名修复
 
 ## 实施验收清单
 
-- [ ] 隔离 PATH 与包数据库，同时安装两个合成包。通过双端实际导入参数进入 Core，移走 IDE 后执行盘点、启动、尝试更新和卸载预览。对 GNOME 入口的启动、安装和移除调用均为零。
+- [x] 隔离 PATH 与包数据库，同时安装两个合成包。通过双端实际导入参数进入 Core，移走 IDE 后执行盘点、启动、尝试更新和卸载预览。对 GNOME 入口的启动、安装和移除调用均为零。
 - [x] 恢复 IDE 后只能重新关联正确包，正常升级和移除不影响 GNOME。再测只有 GNOME、仅有 CLI、旧版无凭据和同名不同包。
 - [x] 增加另一组仓库名、应用名、包名、可执行文件名各不相同的正常样本，避免将规则做成 Orca 特例。
 
@@ -48,3 +48,5 @@ stablyai/orca 通过 system_import 纳管后失去原入口，按仓库名修复
 
 
 - Tauri 原导入弹窗已验证两个合法选项的确切 wire 参数：同一 stablyai/orca 和 atelier-editor:all，可分别明确选 GUI 与 CLI，不提交来自扫描器的卸载命令或 GNOME 入口。两个壳、Core 共用此 JSON 用例；GPUI 选择和扩展后 Core 私有 dpkg 操作日志等待同一固定候选复验。原生 35 不等同于这里的导入参数契约。
+
+独立验收：两个界面真实选择回调生成相同的既有 RPC 数据，不包含卸载命令；同一 wire 样例通过实际 Core 与私有 dpkg/SQLite。两包并存、IDE 消失/恢复/更新/移除、只剩读屏器、CLI/隐藏项、无凭据旧记录均有实际覆盖，包括 curated_gui_cli_hidden_launcher_and_legacy_reader_remain_separate。不代表发行版原生交互已验。
