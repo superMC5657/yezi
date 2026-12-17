@@ -1,7 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 /** 打开中的模态弹窗栈，用于确保 Esc、Tab 焦点陷阱与视觉层叠顺序一致。 */
-const openModalStack: symbol[] = [];
+const openModalStack: RefObject<string | undefined>[] = [];
+
+/** Only a mounted detail at the top of the modal stack can own an inline result. */
+export function visibleDetailAppId(): string | undefined {
+  return openModalStack[openModalStack.length - 1]?.current;
+}
 const stackListeners = new Set<() => void>();
 
 function notifyStackListeners(): void {
@@ -29,6 +34,7 @@ function focusableWithin(container: HTMLElement): HTMLElement[] {
 }
 
 interface ModalA11yOptions {
+  detailAppId?: string;
   /** 弹窗是否打开；常驻挂载、靠 `isOpen` 控制显隐的弹窗必须传入。 */
   open?: boolean;
   /** 栈顶时按 Esc 调用；不传则 Esc 不关闭（如导入进行中）。 */
@@ -41,8 +47,10 @@ interface ModalA11yOptions {
  */
 export function useModalA11y(
   containerRef: RefObject<HTMLElement | null>,
-  { open = true, onEscape }: ModalA11yOptions = {},
+  { open = true, onEscape, detailAppId }: ModalA11yOptions = {},
 ): number {
+  const token = useRef(detailAppId);
+  useIsomorphicLayoutEffect(() => { token.current = detailAppId; }, [detailAppId]);
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
   const [stackIndex, setStackIndex] = useState<number>(() => (open ? openModalStack.length : -1));
@@ -52,7 +60,6 @@ export function useModalA11y(
       setStackIndex(-1);
       return;
     }
-    const token = Symbol('modal');
     const syncIndex = () => {
       setStackIndex(openModalStack.indexOf(token));
     };

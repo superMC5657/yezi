@@ -33,6 +33,22 @@ pub fn is_verifying_phase(task: &DownloadTaskItem) -> bool {
                 && task.verified.is_none()))
 }
 
+fn failure_text(task: &DownloadTaskItem, locale: Locale) -> (&str, bool) {
+    let tampered = task.last_core_state == Some(yezi_core::models::DownloadState::Tampered);
+    let fallback = if tampered {
+        t(locale, "installed.download_status_tampered")
+    } else {
+        t(locale, "installed.download_status_failed")
+    };
+    let text = task
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(fallback);
+    (text, tampered && text != fallback)
+}
+
 pub fn render_download_task_row(
     task: &DownloadTaskItem,
     catalog_icon: Option<&str>,
@@ -42,22 +58,13 @@ pub fn render_download_task_row(
     theme: &YeziTheme,
 ) -> AnyElement {
     let palette = &theme.palette;
-    let is_downloading = task.status == DownloadTaskStatus::Downloading;
+    let is_downloading = task.status == DownloadTaskStatus::Downloading && !task.is_tampered();
     let is_installing = task.status == DownloadTaskStatus::Installing;
     let is_completed = task.status == DownloadTaskStatus::Completed;
     crate::frame_trace::count("build.task");
     let is_cancelled = task.status == DownloadTaskStatus::Cancelled;
-    let is_error = task.status == DownloadTaskStatus::Error;
-    let is_tampered =
-        is_error && task.last_core_state == Some(yezi_core::models::DownloadState::Tampered);
-
-    let progress_pct: f32 = if task.total_bytes > 0 {
-        ((task.downloaded_bytes as f64 / task.total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
-    } else if is_completed || is_installing {
-        100.0
-    } else {
-        0.0
-    };
+    let is_error = task.status == DownloadTaskStatus::Error || task.is_tampered();
+    let mut show_tampered_badge = false;
 
     let speed_mb = (task.speed_bytes_per_sec as f64) / (1024.0 * 1024.0);
     let summary_text = if is_downloading {
@@ -94,17 +101,13 @@ pub fn render_download_task_row(
         };
         t(locale, key).to_string()
     } else if is_cancelled {
-        t(locale, "installed.download_status_cancelled").to_string()
-    } else if is_tampered {
         task.message
             .clone()
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| t(locale, "installed.download_status_tampered").to_string())
+            .unwrap_or_else(|| t(locale, "installed.download_status_cancelled").to_string())
     } else {
-        task.message
-            .clone()
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| t(locale, "installed.download_status_failed").to_string())
+        let (text, show_badge) = failure_text(task, locale);
+        show_tampered_badge = show_badge;
+        text.to_owned()
     };
 
     let raw_icon = task
@@ -204,7 +207,7 @@ pub fn render_download_task_row(
                                         }),
                                     )
                                 })
-                                .when(is_tampered, |this| {
+                                .when(show_tampered_badge, |this| {
                                     this.child(
                                         StatusTag::new(t(
                                             locale,
@@ -222,7 +225,14 @@ pub fn render_download_task_row(
                                 .when(
                                     is_downloading || is_installing || is_completed || is_error,
                                     |this| {
-                                        this.child(render_download_status_icon(task.status, theme))
+                                        this.child(render_download_status_icon(
+                                            if is_error {
+                                                DownloadTaskStatus::Error
+                                            } else {
+                                                task.status
+                                            },
+                                            theme,
+                                        ))
                                     },
                                 )
                                 .child(
@@ -238,23 +248,26 @@ pub fn render_download_task_row(
                                         .child(summary_text),
                                 ),
                         )
-                        .when(is_downloading || is_installing, |this| {
-                            this.child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(360.0))
-                                    .h(px(4.0))
-                                    .rounded(px(2.0))
-                                    .bg(palette.border_subtle)
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(progress_pct / 100.0))
-                                            .bg(palette.brand_primary),
-                                    ),
-                            )
-                        }),
+                        .when_some(
+                            task.transfer_fraction().filter(|_| task.status.is_active()),
+                            |this, fraction| {
+                                this.child(
+                                    div()
+                                        .w_full()
+                                        .max_w(px(360.0))
+                                        .h(px(4.0))
+                                        .rounded(px(2.0))
+                                        .bg(palette.border_subtle)
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(fraction))
+                                                .bg(palette.brand_primary),
+                                        ),
+                                )
+                            },
+                        ),
                 ),
         )
         .child(
@@ -328,23 +341,26 @@ pub fn render_download_task_row(
                             }),
                     )
                 })
-                .when(is_cancelled || is_error, |this| {
-                    this.child(
-                        Button::new(SharedString::from(format!("dl-retry-{}", task.app_id)))
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
-                            .label(t(locale, "installed.retry_download"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                store_retry.update(cx, |s, cx| {
-                                    s.retry_download_task(retry_task.clone(), cx);
-                                });
-                            }),
-                    )
-                })
-                .when(!is_downloading && !is_installing, |this| {
+                .when(
+                    is_cancelled || task.status == DownloadTaskStatus::Error,
+                    |this| {
+                        this.child(
+                            Button::new(SharedString::from(format!("dl-retry-{}", task.app_id)))
+                                .secondary()
+                                .xsmall()
+                                .compact()
+                                .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
+                                .label(t(locale, "installed.retry_download"))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    store_retry.update(cx, |s, cx| {
+                                        s.retry_download_task(retry_task.clone(), cx);
+                                    });
+                                }),
+                        )
+                    },
+                )
+                .when(!task.status.is_active(), |this| {
                     this.child(
                         Button::new(SharedString::from(format!("dl-dismiss-{}", task.app_id)))
                             .ghost()
@@ -416,6 +432,20 @@ mod tests {
             command_finished: false,
             attempt_id: None,
         }
+    }
+
+    #[test]
+    fn tamper_badge_only_accompanies_a_distinct_reason() {
+        let mut item = task(100, 100, None);
+        item.status = DownloadTaskStatus::Error;
+        item.last_core_state = Some(yezi_core::models::DownloadState::Tampered);
+        let locale = Locale::EnUs;
+        let summary = t(locale, "installed.download_status_tampered");
+        assert_eq!(failure_text(&item, locale), (summary, false));
+        item.message = Some(summary.to_owned());
+        assert_eq!(failure_text(&item, locale), (summary, false));
+        item.message = Some("SHA-256 mismatch".into());
+        assert_eq!(failure_text(&item, locale), ("SHA-256 mismatch", true));
     }
 
     #[test]

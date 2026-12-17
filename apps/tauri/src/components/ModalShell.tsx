@@ -24,6 +24,7 @@ const LAYER_Z_RANGE: Record<ModalLayer, { base: number; maxOffset: number }> = {
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
 
 interface ModalShellProps {
+  detailAppId?: string;
   layer?: ModalLayer;
   /** 宽度档，默认 `lg`。 */
   size?: ModalSize;
@@ -56,6 +57,7 @@ function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
 
 /** 全站模态弹窗外壳：Portal 至 `.app-window`，提供层级控制、遮罩关闭与无障碍焦点管理。 */
 export const ModalShell: React.FC<ModalShellProps> = ({
+  detailAppId,
   layer = 'base',
   size = 'lg',
   closeOnBackdrop = true,
@@ -79,7 +81,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
     assignRef(panelRefRef.current, node);
   }, []);
 
-  const stackIndex = useModalA11y(internalRef, { open: true, onEscape: onEscape ?? onClose });
+  const stackIndex = useModalA11y(internalRef, { open: true, onEscape: onEscape ?? onClose, detailAppId });
   const { base: layerBaseZ, maxOffset: layerMaxOffset } = LAYER_Z_RANGE[layer];
   const backdropZIndex = layerBaseZ + Math.min(Math.max(stackIndex, 0), layerMaxOffset);
 

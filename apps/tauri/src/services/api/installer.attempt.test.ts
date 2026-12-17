@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { DownloadProgressPayload } from '../../types';
-import { downloadAsset, onDownloadProgress } from './installer';
+import { cancellationStage, downloadAsset, installApp, onDownloadProgress } from './installer';
 
 const transport = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -8,7 +8,15 @@ const transport = vi.hoisted(() => ({
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: transport.listen }));
 vi.mock('./client', () => ({ isTauri: true, tauriInvoke: transport.invoke }));
-vi.mock('../api', () => ({ CMD: { downloadAsset: 'download_asset' } }));
+vi.mock('../api', () => ({ CMD: { downloadAsset: 'download_asset', installApp: 'install_app' } }));
+
+it('preserves typed cancellations through the install bridge and releases the app for retry', async () => {
+  const receipt = { kind: 'cancelled', stage: 'authorization' };
+  transport.invoke.mockRejectedValueOnce(receipt).mockRejectedValueOnce('取消纳管或检查软件包');
+  expect(await installApp('Y/App').catch(cancellationStage)).toBe('authorization');
+  expect(await installApp('y/app').catch(cancellationStage)).toBeUndefined();
+  transport.invoke.mockClear();
+});
 
 it('drops late events after completion and during a retry of the same app', async () => {
   const render = vi.fn();

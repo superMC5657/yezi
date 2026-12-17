@@ -2,6 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, CheckCircle2, FolderOpen, RotateCcw, X } from 'lucide-react';
 import type { AppSummary, DownloadTaskItem } from '../../types';
+import { DownloadProgressBar } from '../../components/DownloadProgressBar';
 import { AppIconFrame } from '../../components/AppIconFrame';
 import { formatBytes, resolveAppIconInfo } from '../../utils/appHelper';
 import { rowClickHandler } from '../manage/rowClick';
@@ -33,18 +34,11 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
 }) => {
   const { t } = useTranslation();
   const iconInfo = resolveAppIconInfo(task.rawAppId, apps, task.icon);
-  const isDownloading = task.status === 'downloading';
+  const isDownloading = task.status === 'downloading' && !task.isTampered;
   const isInstalling = task.status === 'installing';
   const isCompleted = task.status === 'completed';
   const isCancelled = task.status === 'cancelled';
-  const isError = task.status === 'error';
-
-  const progressPct =
-    task.totalBytes > 0
-      ? Math.min(100, Math.round((task.downloadedBytes / task.totalBytes) * 100))
-      : isCompleted || isInstalling
-        ? 100
-        : 65;
+  const isError = task.status === 'error' || task.isTampered;
 
   const progressSummary = isDownloading
     ? task.isCancelling
@@ -61,7 +55,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
       : isCompleted
         ? t('installed.download_status_completed')
         : isCancelled
-          ? t('installed.download_status_cancelled')
+          ? task.message || t('installed.download_status_cancelled')
           : task.message || t('installed.download_status_failed');
 
   return (
@@ -111,17 +105,18 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
                 {isInstalling && <RotateCcw size={11} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />}
                 {isCompleted && <CheckCircle2 size={11} strokeWidth={1.5} className="download-task-status-icon-success" aria-hidden="true" />}
                 {isError && <AlertTriangle size={11} strokeWidth={1.5} aria-hidden="true" />}
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span title={progressSummary} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {progressSummary}
                 </span>
               </div>
               {(isDownloading || isInstalling) && (
-                <div className="install-progress-bar-container" style={{ marginTop: 0, maxWidth: '360px' }}>
-                  <div
-                    className="install-progress-bar"
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
+                <DownloadProgressBar
+                  downloaded={task.downloadedBytes}
+                  total={task.totalBytes}
+                  transferComplete={isInstalling || Boolean(task.isVerifying && task.totalBytes)}
+                  label={t('detail.install.download') + ' ' + task.appName}
+                  style={{ marginTop: 0, maxWidth: '360px' }}
+                />
               )}
             </div>
           </div>
@@ -165,7 +160,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
               </button>
             )}
 
-            {(isCancelled || isError) && onRetry && (
+            {(isCancelled || task.status === 'error') && onRetry && (
               <button
                 type="button"
                 className="btn-fluent btn-compact btn-secondary"
@@ -176,7 +171,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
               </button>
             )}
 
-            {!isDownloading && !isInstalling && onDismiss && (
+            {task.status !== 'downloading' && !isInstalling && onDismiss && (
               <button
                 type="button"
                 className="btn-fluent btn-compact btn-ghost btn-icon-only"

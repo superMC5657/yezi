@@ -1,6 +1,7 @@
 /** 测试 `useInstallState` 的安装/卸载、无校验资产确认门禁与加载错误状态。 */
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModalShell } from '../../components/ModalShell';
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadAssetResult, DownloadProgressPayload, InstalledApp } from '../../types';
 import { DOWNLOAD_CANCELLED_MARKER, UNVERIFIED_ASSET_MARKER } from '../../services/api';
 
@@ -95,12 +96,78 @@ function renderInstall(currentView = 'home') {
   return { rendered, deps: spies };
 }
 
+afterEach(cleanup);
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getInstalledApps.mockResolvedValue([]);
 });
 
 describe('useInstallState：安装流', () => {
+  it('失败只在当前详情中提示，切换应用后到达的失败仍发通知', async () => {
+    const { rendered, deps } = renderInstall();
+    const detail = render(<ModalShell detailAppId="ACME/Tool">Tool</ModalShell>);
+    mocks.installApp.mockRejectedValueOnce('setup failed');
+    await act(async () => {
+      await expect(rendered.result.current.handleInstallApp('acme/tool')).rejects.toBe('setup failed');
+    });
+    expect(rendered.result.current.downloadTasksById.get('acme/tool')?.message).toBe('setup failed');
+    expect(deps.showToast).not.toHaveBeenCalled();
+
+    let reject!: (reason: string) => void;
+    mocks.installApp.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    let retry!: Promise<void>;
+    act(() => { retry = rendered.result.current.handleInstallApp('acme/tool'); });
+    detail.rerender(<ModalShell detailAppId="acme/other">Other</ModalShell>);
+    await act(async () => {
+      reject('late failure');
+      await expect(retry).rejects.toBe('late failure');
+    });
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('late failure'), 'error');
+  });
+
+  it('详情被遮盖或关闭时，后台仅下载失败仍提示一次，重开后由详情提示', async () => {
+    const { rendered, deps } = renderInstall();
+    const detail = render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);
+    const overlay = render(<ModalShell>Developer</ModalShell>);
+    const fail = async () => {
+      mocks.downloadAsset.mockRejectedValueOnce('connection lost');
+      await act(async () => {
+        await expect(rendered.result.current.handleDownloadAsset('acme/tool')).rejects.toBe('connection lost');
+      });
+    };
+    await fail();
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('connection lost'), 'error');
+    overlay.unmount();
+    await fail();
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.downloadTasks[0].message).toBe('connection lost');
+    detail.unmount();
+    await fail();
+    expect(deps.showToast).toHaveBeenCalledTimes(2);
+  });
+
+  it('授权取消只在详情显示，包含取消字样的安装错误仍计入批量失败', async () => {
+    const { rendered, deps } = renderInstall();
+    render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);
+    const cancelled = { kind: 'cancelled', stage: 'authorization' };
+    mocks.installApp.mockRejectedValueOnce(cancelled);
+    await act(async () => {
+      await expect(rendered.result.current.handleInstallApp('acme/tool')).rejects.toBe(cancelled);
+    });
+    expect(rendered.result.current.downloadTasks[0]).toMatchObject({
+      status: 'cancelled', message: 'toast.authorization_cancelled',
+    });
+    const failure = '无法核实安装结果，请取消纳管后重试';
+    mocks.installApp.mockRejectedValueOnce(failure).mockRejectedValueOnce(cancelled);
+    await act(async () => {
+      await expect(rendered.result.current.handleBatchInstallApp('acme/tool')).rejects.toBe(failure);
+      await expect(rendered.result.current.handleBatchInstallApp('acme/other')).resolves.toBe('cancelled');
+    });
+    expect(rendered.result.current.downloadTasksById.get('acme/tool')).toMatchObject({ status: 'error', message: failure });
+    expect(deps.showToast).not.toHaveBeenCalled();
+  });
+
   it('共享目录重试校验确认时保留原目标文件名', async () => {
     const { rendered } = renderInstall();
     mocks.installApp.mockRejectedValueOnce(new Error(gateError)).mockResolvedValueOnce(makeInstalled('acme/tool'));
@@ -177,11 +244,12 @@ describe('useInstallState：安装流', () => {
     expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
   });
 
-  it('用户取消（取消/中止/1602）：info 提示；其余失败 error 提示并 rethrow', async () => {
+  it('安装器明确取消：info 提示；其余失败 error 提示并 rethrow', async () => {
     const { rendered, deps } = renderInstall();
-    mocks.installApp.mockRejectedValueOnce('用户取消');
+    const cancelled = { kind: 'cancelled', stage: 'installer' };
+    mocks.installApp.mockRejectedValueOnce(cancelled);
     await act(async () => {
-      await expect(rendered.result.current.handleInstallApp('acme/atlas')).rejects.toBe('用户取消');
+      await expect(rendered.result.current.handleInstallApp('acme/atlas')).rejects.toBe(cancelled);
     });
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_cancelled'), 'info');
 
@@ -689,6 +757,12 @@ describe('useInstallState：全局下载任务与协同取消', () => {
         file_name: 'tabby-setup.exe',
       });
     });
+    act(() => {
+      mocks.progressCb?.({
+        task_id: 'eugeny/tabby', downloaded_bytes: 128, total_bytes: 1024,
+        speed_bytes_per_sec: 128, state: 'downloading',
+      });
+    });
     expect(rendered.result.current.downloadTasks[0].downloadedBytes).toBe(512);
     expect(rendered.result.current.downloadTasks[0].speedBytesPerSec).toBe(256);
 
@@ -818,7 +892,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
 
     expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
     expect(rendered.result.current.installingAppIds.size).toBe(0);
-    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_cancelled'), 'info');
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.download_cancelled'), 'info');
 
     act(() => {
       rendered.result.current.handleClearFinishedDownloads();
@@ -852,7 +926,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     });
 
     expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
-    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_cancelled'), 'info');
+    expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.download_cancelled'), 'info');
   });
 
   it('安装或更新成功后派发 yezi:detail-cache-invalidate 驱逐对应详情内存缓存', async () => {

@@ -9,10 +9,15 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { installErrorMessage, readInstallApproval } from '../../services/api/installer';
+import { cancellationStage, installErrorMessage, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
+import { visibleDetailAppId } from '../../components/useModalA11y';
+
+function hasInlineFeedback(key: string) {
+  return normalizeId(visibleDetailAppId() ?? '') === key;
+}
 
 export type BatchInstallOutcome = 'installed' | 'cancelled' | 'skipped';
 
@@ -44,7 +49,6 @@ interface InstallRunOptions {
   approval?: string;
   batch?: boolean;
   onSuccessToast?: (installed: InstalledApp) => void;
-  onCancelled?: (errStr: string) => void;
   onError?: (errStr: string) => void;
   rethrowOnFailure?: boolean;
 }
@@ -200,15 +204,19 @@ export function useInstallState({
           removeDownloadTask(key);
           return { status: 'unverified', approval: gate.token, assetFileName: gate.assetFileName };
         }
-        const errStr = installErrorMessage(err, t('install_confirm.unverified_source'));
-        if (!gate && isCancelledDownloadError(errStr)) {
-          markTaskCancelled(key);
-          opts.onCancelled?.(errStr);
+        const cancelled = !gate && cancellationStage(err);
+        if (cancelled) {
+          const message = t(cancelled === 'download' ? 'toast.download_cancelled'
+            : cancelled === 'authorization' ? 'toast.authorization_cancelled' : 'toast.install_cancelled');
+          markTaskCancelled(key, message);
+          if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'info');
           if (opts.rethrowOnFailure) throw err;
           return { status: 'cancelled' };
         }
+        const errStr = installErrorMessage(err, t('install_confirm.unverified_source'));
         markTaskError(key, errStr);
-        opts.onError?.(errStr);
+        // 详情已展示当前任务的错误，离开该应用后才需要全局通知。
+        if (!hasInlineFeedback(key)) opts.onError?.(errStr);
         if (opts.rethrowOnFailure) {
           if (errStr !== String(err)) throw new Error(errStr);
           throw err;
@@ -226,6 +234,7 @@ export function useInstallState({
       markTaskCancelled,
       markTaskError,
       onAppInstalled,
+      showToast,
       removeDownloadTask,
       removeInstallingId,
       setInstalledApps,
@@ -258,7 +267,6 @@ export function useInstallState({
         customInstallDir,
         singleFileName,
         onSuccessToast: (installed) => showToast(t('toast.install_success', { name: installed.app_name }), 'success'),
-        onCancelled: (errStr) => showToast(t('toast.install_cancelled', { error: errStr }), 'info'),
         onError: (errStr) => showToast(t('toast.install_failed', { error: errStr }), 'error'),
         rethrowOnFailure: true,
       }),
@@ -270,7 +278,6 @@ export function useInstallState({
       runSingle(id, {
         mode: 'update',
         onSuccessToast: (updated) => showToast(t('toast.update_success', { name: updated.app_name || id }), 'success'),
-        onCancelled: (errStr) => showToast(t('toast.install_cancelled', { error: errStr }), 'info'),
         onError: (errStr) => showToast(t('toast.update_failed', { error: errStr }), 'error'),
       }),
     [runSingle, showToast, t],
@@ -290,10 +297,12 @@ export function useInstallState({
         return res;
       } catch (err) {
         if (isCancelledDownloadError(err)) {
-          markTaskCancelled(key);
-          showToast(t('toast.download_cancelled'), 'info');
+          const message = t('toast.download_cancelled');
+          markTaskCancelled(key, message);
+          if (!hasInlineFeedback(key)) showToast(message, 'info');
         } else {
           markTaskError(key, String(err));
+          if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: String(err) }), 'error');
         }
         throw err;
       } finally {

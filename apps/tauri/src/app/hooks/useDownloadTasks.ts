@@ -130,7 +130,7 @@ export function useDownloadTasks({
   );
 
   const markTaskCancelled = useCallback(
-    (key: string) => {
+    (key: string, message: string) => {
       upsertTask(key, (cur) =>
         cur
           ? {
@@ -139,7 +139,7 @@ export function useDownloadTasks({
               speedBytesPerSec: 0,
               isCancelling: false,
               isVerifying: false,
-              message: cur.isTampered ? cur.message : undefined,
+              message: cur.isTampered ? cur.message : message,
               finishedAt: Date.now(),
             }
           : null,
@@ -206,6 +206,8 @@ export function useDownloadTasks({
         }
         if (cur.status === 'installing') return cur;
         if (payload.state === 'downloading' || payload.state === 'verifying') {
+          if (payload.downloaded_bytes < cur.downloadedBytes ||
+            (cur.isVerifying && cur.totalBytes > 0 && payload.state === 'downloading')) return cur;
           return {
             ...cur,
             assetName,

@@ -141,8 +141,38 @@ pub async fn select_download_asset_with_plan(
     host: TargetHost,
 ) -> Result<(AppDetail, ReleaseAsset), String> {
     let detail = fetch_detail_for_install(state, clean_id, explicit_asset_name).await?;
+    let releases = &detail.releases;
+    #[cfg(target_os = "linux")]
+    let preferred = if explicit_asset_name.is_none()
+        && mode == InstallMode::Update
+        && matches!(
+            layout,
+            InstalledLayout::SystemInstaller {
+                kind_hint: Some(super::AssetKind::Deb),
+                ..
+            }
+        ) {
+        let db = state.db()?;
+        db.get_installed_app(clean_id)
+            .ok()
+            .flatten()
+            .and_then(|app| super::managed::receipt(&db, &app).ok().flatten())
+            .and_then(|receipt| super::deb::Identity::parse(&receipt).ok())
+            .map(|identity| {
+                releases
+                    .iter()
+                    .filter(|a| identity.matches_asset(a))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|candidates| !candidates.is_empty())
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let releases = preferred.as_ref().unwrap_or(releases);
     let asset = select_asset_for_plan(
-        &detail.releases,
+        releases,
         &detail.core.repo,
         host,
         mode,

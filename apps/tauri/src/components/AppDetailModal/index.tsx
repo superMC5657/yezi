@@ -113,7 +113,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     isInstallingGlobal ||
     Boolean(activeDownloadTask && activeDownloadTask.mode !== 'download_only' && (isTaskDownloading || isTaskInstalling));
   const effectiveIsBusy = effectiveIsInstalling || effectiveIsDownloadingOnly;
-  const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading);
+  const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading && !activeDownloadTask?.isTampered);
   const isCancellingDownload = Boolean(activeDownloadTask?.isCancelling);
   const effectiveDownloadedFile =
     downloadedFile ??
@@ -379,7 +379,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   };
 
   return (
-    <ModalShell onClose={onClose} ariaLabel={displayName}>
+    <ModalShell detailAppId={app.id} onClose={onClose} ariaLabel={displayName}>
       <Header
         app={app}
         displayName={displayName}

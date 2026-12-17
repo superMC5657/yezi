@@ -22,8 +22,8 @@ impl InstallOutcome {
     }
 }
 
-/// argv 统一执行入口：deb/rpm/pkg/dmg 共用，防空 argv 索引越界 panic。
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// macOS 安装命令共用入口。
+#[cfg(target_os = "macos")]
 pub(crate) async fn run_argv(argv: &[String]) -> Result<std::process::ExitStatus, String> {
     let (prog, args) = argv
         .split_first()
@@ -51,8 +51,8 @@ pub fn verify_external_installer_upgrade(
     if yezi_scanner::version::same_version(before, after)
         && crate::installer::managed::is_version_newer(after, target_release_ver)
     {
-        return Err(crate::AppError::cancelled(format!(
-            "外部安装程序已退出，但系统检测到的本地版本仍停留在 {}（未升级至 {}），可能已被取消或未完成升级",
+        return Err(crate::AppError::new(format!(
+            "外部安装程序已退出，但系统检测到的本地版本仍停留在 {}（未升级至 {}），请核对安装结果",
             after, target_release_ver
         )));
     }
@@ -85,7 +85,7 @@ mod tests {
         // 静态版本未变且低于目标版本 -> 报错防假成功
         let err =
             verify_external_installer_upgrade(Some("1.0.0"), Some("1.0.0"), "2.0.0").unwrap_err();
-        assert!(err.is_cancelled());
+        assert!(!err.is_cancelled());
         let msg = err.to_string();
         assert!(msg.contains("1.0.0") && msg.contains("2.0.0"));
 

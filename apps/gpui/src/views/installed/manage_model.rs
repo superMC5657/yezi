@@ -302,7 +302,7 @@ pub fn filter_and_sort_download_tasks(
 ) -> Vec<String> {
     let mut out: Vec<_> = tasks
         .iter()
-        .filter(|t| matches_download_task_search(t, search_query))
+        .filter(|t| t.visible_in_downloads() && matches_download_task_search(t, search_query))
         .collect();
     out.sort_by(|a, b| {
         let a_active = a.status.is_active();

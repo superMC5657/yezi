@@ -511,10 +511,6 @@ impl InstallEngine {
         )
         .await?;
 
-        #[cfg(target_os = "linux")]
-        if AssetKind::from_str_opt(&asset.kind) == Some(AssetKind::Deb) {
-            return Err(super::deb::INSTALL_UNAVAILABLE.into());
-        }
         let custom_download_dir = download::resolve_download_dir(state);
         attempt.check(
             &state.install_locks().approvals,
@@ -748,7 +744,10 @@ impl InstallEngine {
                     verify_static_version: true,
                     ..
                 },
-            ) if ex.version_source == VersionSource::Auto && !ex.version.trim().is_empty() => {
+            ) if *kind != AssetKind::Deb
+                && ex.version_source == VersionSource::Auto
+                && !ex.version.trim().is_empty() =>
+            {
                 let path = ex.install_path.clone();
                 let pkg_names = linux_package_candidates(
                     state,
@@ -767,19 +766,6 @@ impl InstallEngine {
             _ => None,
         };
 
-        #[cfg(target_os = "linux")]
-        let receipt = if install_plan.target_method.eq_ignore_ascii_case("deb") {
-            let archive = dest_path.to_owned();
-            let identity =
-                super::run_blocking(move || super::deb::archive_identity(&archive)).await??;
-            super::deb::lock_archive(
-                &super::coordination::current_guard().ok_or("缺少安装锁")?,
-                &identity,
-            )?;
-            Some(identity)
-        } else {
-            None
-        };
         #[cfg(windows)]
         let (before, previous) = if state.windows_discovery() {
             let name = detail.core.name.clone();
@@ -826,22 +812,64 @@ impl InstallEngine {
             None
         };
         let journal = super::review::Previous::new(state, existing)?;
-        let exec_res = Self::execute_plan(
-            state,
-            env,
-            detail,
-            dest_path,
-            &install_plan,
-            ExecutionOptions {
-                #[cfg(target_os = "linux")]
-                sha256: &actual_sha256,
-                before_static_ver: before_static_ver.as_deref(),
-                custom_install_dir: req.custom_install_dir.as_deref(),
-                portable_upgrade,
-                journal: journal.clone(),
-            },
-        )
-        .await?;
+        #[cfg(target_os = "linux")]
+        let (deb_result, receipt) = if matches!(
+            &install_plan.strategy,
+            InstallStrategy::ExternalInstaller {
+                kind: AssetKind::Deb,
+                ..
+            }
+        ) {
+            let mut hints = state
+                .get_catalog_item(&detail.core.id)
+                .map(|c| c.get_native_identifiers())
+                .unwrap_or_default();
+            hints.push(detail.core.name.clone());
+            let result = super::deb::deploy(
+                state,
+                env.run_external_installer,
+                dest_path,
+                &actual_sha256,
+                &detail.core.id,
+                hints,
+                existing,
+            )
+            .await?;
+            (
+                Some(StrategyExecutionResult {
+                    install_path: result.path,
+                    override_version: Some(result.version),
+                    override_scope: None,
+                    image_proof: None,
+                    backup: None,
+                }),
+                Some(result.receipt),
+            )
+        } else {
+            (None, None)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let deb_result: Option<StrategyExecutionResult> = None;
+        let exec_res = if let Some(result) = deb_result {
+            result
+        } else {
+            Self::execute_plan(
+                state,
+                env,
+                detail,
+                dest_path,
+                &install_plan,
+                ExecutionOptions {
+                    #[cfg(target_os = "linux")]
+                    sha256: &actual_sha256,
+                    before_static_ver: before_static_ver.as_deref(),
+                    custom_install_dir: req.custom_install_dir.as_deref(),
+                    portable_upgrade,
+                    journal: journal.clone(),
+                },
+            )
+            .await?
+        };
 
         let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
         let uninstall_command = if final_scope == InstallScope::ExternalInplace {
@@ -892,13 +920,6 @@ impl InstallEngine {
                 },
             )
             .await??;
-        #[cfg(target_os = "linux")]
-        let receipt = if let Some(raw) = receipt {
-            let app = installed_app.clone();
-            Some(super::run_blocking(move || super::deb::attest(&app, &raw)).await??)
-        } else {
-            None
-        };
         #[cfg(windows)]
         let receipt = if state.windows_discovery() {
             let app = installed_app.clone();
@@ -910,7 +931,13 @@ impl InstallEngine {
             "[]".to_owned()
         };
         #[cfg(target_os = "macos")]
-        let bundle_proof = if final_scope == InstallScope::MacosApp {
+        let is_bundle = final_scope == InstallScope::MacosApp
+            || matches!(
+                install_plan.strategy,
+                InstallStrategy::MacAppBundleSwap { .. }
+            );
+        #[cfg(target_os = "macos")]
+        let bundle_proof = if is_bundle {
             let expected = exec_res.image_proof.clone();
             if let Some(seal) = &expected {
                 if super::bundle::prove(&installed_app)? != *seal {
@@ -924,7 +951,12 @@ impl InstallEngine {
         let appimage_proof = exec_res
             .image_proof
             .as_ref()
-            .filter(|_| final_scope != InstallScope::MacosApp && directory.is_none())
+            .filter(|_| {
+                matches!(
+                    install_plan.strategy,
+                    InstallStrategy::LinuxAppImagePlace { .. }
+                )
+            })
             .cloned();
         if let Some(expected) = &appimage_proof {
             if single_file::proof(Path::new(&installed_app.install_path))? != *expected {
@@ -967,8 +999,8 @@ impl InstallEngine {
                     db.exec_write("UPDATE installation_instances SET layout='appimage',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id,if final_scope==InstallScope::YeziPortable{"yezi"}else{"external"}])?;
                 }
                 #[cfg(target_os="macos")]
-                if final_scope==InstallScope::MacosApp {
-                    db.exec_write("UPDATE installation_instances SET layout='bundle',ownership='yezi',file_proof=?1 WHERE app_id=?2",rusqlite::params![bundle_proof,installed_app.app_id])?;
+                if is_bundle {
+                    db.exec_write("UPDATE installation_instances SET layout='bundle',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![bundle_proof,installed_app.app_id,if final_scope==InstallScope::MacosApp{"yezi"}else{"external"}])?;
                 }
                 if let Some(proof)=&portable_proof {
                     db.exec_write("UPDATE installation_instances SET layout='directory',ownership='yezi',file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id])?;
@@ -1205,11 +1237,15 @@ impl InstallEngine {
                         let db = state.db()?;
                         let app = db.get_installed_app(&app_id)?.ok_or("缺少原应用包记录")?;
                         let instance = db.installation(&app_id)?;
-                        if instance.ownership != "yezi"
+                        let bound = matches!(
+                            (instance.ownership.as_str(), install_plan.target_scope),
+                            ("yezi", InstallScope::MacosApp)
+                                | ("external", InstallScope::ExternalInplace)
+                        );
+                        if !bound
                             || instance.layout != "bundle"
                             || Path::new(&app.install_path) != path
                             || install_plan.mode != InstallMode::Update
-                            || install_plan.target_scope != InstallScope::MacosApp
                         {
                             return Err("无法确认原应用所有权，拒绝自动更新".into());
                         }
@@ -1274,6 +1310,13 @@ impl InstallEngine {
                         let db = state.db()?;
                         let instance = db.installation(&app_id)?;
                         let old = db.get_installed_app(&app_id)?.ok_or("缺少原安装")?;
+                        if install_plan.target_scope == InstallScope::ExternalInplace {
+                            if instance.ownership != "external" {
+                                return Err("请先核对原 AppImage 的更新位置".into());
+                            }
+                            drop(db);
+                            super::tools::reject_package_entry(state, &old)?;
+                        }
                         if instance.layout != "appimage" || Path::new(&old.install_path) != dst {
                             return Err("无法核实原 AppImage 身份，请手动更新".into());
                         }

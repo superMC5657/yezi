@@ -1,0 +1,337 @@
+//! Debian installation and launch identity. Removal has its own, stricter policy.
+use super::{
+    host,
+    policy::{self, DPKG, QUERY},
+    Archive, Host, InstallerHost,
+};
+use crate::installer::{
+    coordination, engine::ExternalInstallerRunner, managed, run_blocking, AssetKind,
+};
+use std::{path::Path, sync::Arc};
+use yezi_model::models::InstalledApp;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::installer) struct Identity {
+    name: String,
+    arch: String,
+    version: String,
+}
+
+const FIELDS: &str = "-f=${Package}|${Architecture}|${Version}|${db:Status-Status}";
+
+fn partial(status: &str) -> bool {
+    matches!(status, "unpacked" | "half-configured" | "half-installed")
+}
+
+impl Identity {
+    pub(super) fn new(name: String, arch: String, version: String) -> Result<Self, String> {
+        if !policy::valid(&format!("{name}:{arch}"), &version) {
+            return Err("无效的 deb 软件包身份".into());
+        }
+        Ok(Self {
+            name,
+            arch,
+            version,
+        })
+    }
+
+    pub(in crate::installer) fn parse(raw: &str) -> Result<Self, String> {
+        let mut fields = raw.split('|');
+        let mut next = || fields.next().unwrap_or_default().to_owned();
+        Self::new(next(), next(), next())
+    }
+
+    // Used only for ranking. The sealed control fields are authoritative.
+    pub(in crate::installer) fn matches_asset(
+        &self,
+        asset: &yezi_model::models::ReleaseAsset,
+    ) -> bool {
+        use yezi_assets::DetectedArch;
+        if asset.kind != "deb" {
+            return false;
+        }
+        let name = asset.name.to_ascii_lowercase();
+        let Some(tail) = name.strip_prefix(&self.name) else {
+            return false;
+        };
+        let named = tail.starts_with(['_', '.'])
+            || tail.strip_prefix('-').is_some_and(|v| {
+                v.trim_start_matches('v')
+                    .starts_with(|c: char| c.is_ascii_digit())
+            });
+        let compatible = match (
+            DetectedArch::parse_alias(&self.arch),
+            DetectedArch::parse_alias(&asset.arch),
+        ) {
+            (Some(a), Some(b)) => a == b || b == DetectedArch::Universal,
+            _ => true,
+        };
+        named && compatible
+    }
+
+    fn id(&self) -> String {
+        format!("{}:{}", self.name, self.arch)
+    }
+
+    fn query(sys: &dyn Host, package: &str, allow_repair: bool) -> Result<Self, String> {
+        let row = sys
+            .query(QUERY, &["-W", FIELDS, "--", package])
+            .map_err(|_| format!("无法读取已安装的 deb 软件包 {package}"))?;
+        let (identity, status) = row
+            .trim_end()
+            .rsplit_once('|')
+            .ok_or("无法读取 deb 安装状态")?;
+        if status != "installed" && !(allow_repair && partial(status)) {
+            return Err(format!(
+                "{package} 尚未配置完成（{status}），请检查软件包依赖"
+            ));
+        }
+        let current = Self::parse(identity)?;
+        if package != current.id() && package != current.name {
+            return Err("deb 软件包名称或架构不匹配".into());
+        }
+        Ok(current)
+    }
+
+    fn owner(sys: &dyn Host, path: &str, allow_repair: bool) -> Result<Self, String> {
+        let owner =
+            policy::owner(sys, path).map_err(|_| format!("无法确认 {path} 所属的 deb 软件包"))?;
+        Self::query(sys, &owner, allow_repair)
+    }
+
+    pub(super) fn attest(&self, sys: &dyn Host, path: &str) -> Result<String, String> {
+        if Self::owner(sys, path, false)? != *self {
+            return Err("deb 归档与已安装软件包不匹配，请核对安装结果".into());
+        }
+        // A missing file stamp must never grant removal rights after a later change.
+        let stamp = sys.stamp(path).unwrap_or_else(|_| "unbound".into());
+        Ok(format!(
+            "{}|{}|{}|{stamp}",
+            self.name, self.arch, self.version
+        ))
+    }
+
+    fn check_target(
+        &self,
+        sys: &dyn Host,
+        previous: Option<(String, Option<String>)>,
+    ) -> Result<(), String> {
+        let native = sys.query(DPKG, &["--print-architecture"])?;
+        if self.arch != "all"
+            && self.arch != native.trim()
+            && !sys
+                .query(DPKG, &["--print-foreign-architectures"])?
+                .lines()
+                .any(|a| a == self.arch)
+        {
+            return Err(format!(
+                "deb 架构 {} 与系统 {} 不兼容",
+                self.arch,
+                native.trim()
+            ));
+        }
+        if let Some((path, receipt)) = previous {
+            let current = Self::owner(sys, &logical_path(sys, &path)?, true)?;
+            if current.id() != self.id()
+                || receipt
+                    .as_deref()
+                    .map(Self::parse)
+                    .transpose()?
+                    .is_some_and(|old| old.id() != current.id())
+            {
+                return Err(format!(
+                    "原软件包 {} 与更新包 {} 不匹配，未执行安装",
+                    current.id(),
+                    self.id()
+                ));
+            }
+            let comparison = super::system::query_output(
+                DPKG,
+                &["--compare-versions", &self.version, "ge", &current.version],
+            )?;
+            if comparison.code == Some(1) {
+                return Err(format!(
+                    "更新包版本 {} 低于已安装的 {}，未执行降级",
+                    self.version, current.version
+                ));
+            }
+            if comparison.code != Some(0) {
+                return Err("无法比较 deb 软件包版本，请检查 dpkg".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn locate(&self, sys: &dyn Host, hints: &[String]) -> Result<String, String> {
+        let list = sys.query(QUERY, &["-L", "--", &self.id()])?;
+        let paths: std::collections::HashSet<_> = list
+            .lines()
+            .filter(|p| p.starts_with('/') && !p.contains("/../"))
+            .collect();
+        let mut desktop = Vec::new();
+        for path in paths
+            .iter()
+            .filter(|p| p.starts_with("/usr/share/applications/") && p.ends_with(".desktop"))
+        {
+            if let Ok(text) = sys.desktop(path) {
+                if let Some(bin) = yezi_scanner::linux::parse_desktop_entry_content(path, &text)
+                    .and_then(|e| e.exec_bin)
+                {
+                    desktop.push(bin);
+                }
+            }
+        }
+        let mut candidates = Vec::new();
+        for &path in &paths {
+            let p = Path::new(path);
+            let Some(file) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let bin = matches!(
+                p.parent().and_then(|d| d.to_str()),
+                Some(
+                    "/usr/bin"
+                        | "/usr/local/bin"
+                        | "/usr/games"
+                        | "/bin"
+                        | "/usr/sbin"
+                        | "/usr/local/sbin"
+                )
+            );
+            let rank = if desktop.iter().any(|e| e == path) {
+                0
+            } else if bin && desktop.iter().any(|e| e == file) {
+                1
+            } else if file == self.name {
+                2
+            } else if hints.iter().any(|n| file.eq_ignore_ascii_case(n)) {
+                3
+            } else if bin {
+                4
+            } else if (p.starts_with("/opt")
+                || p.starts_with("/usr/libexec")
+                || p.starts_with("/usr/lib"))
+                && !file.contains(".so")
+                && !file.ends_with(".node")
+            {
+                5
+            } else {
+                continue;
+            };
+            let real = sys.root().join(&path[1..]);
+            if real.is_file() && yezi_scanner::AppScanner::has_exec_permission(&real) {
+                candidates.push((rank, !bin, path));
+            }
+        }
+        // A sole executable can be a CLI with a name unrelated to the package.
+        // Don't guess among multiple helpers in a private directory.
+        if candidates.iter().filter(|(rank, _, _)| *rank == 5).count() > 1 {
+            candidates.retain(|(rank, _, _)| *rank != 5);
+        }
+        candidates.sort_unstable();
+        for (_, _, path) in candidates {
+            let actual = sys.root().join(&path[1..]);
+            let Ok(canonical) = actual.canonicalize() else {
+                continue;
+            };
+            let Ok(logical) = logical_path(sys, &canonical.to_string_lossy()) else {
+                continue;
+            };
+            // Merged /usr distributions may list a real file as /bin/foo even
+            // though its parent directory resolves to /usr/bin.
+            let entry = if paths.contains(logical.as_str()) {
+                canonical
+            } else if !actual.is_symlink() {
+                actual
+            } else {
+                continue;
+            };
+            let real = entry.to_string_lossy();
+            if let Ok(path) = logical_path(sys, &real) {
+                if Self::owner(sys, &path, false).as_ref() == Ok(self) {
+                    return Ok(real.into_owned());
+                }
+            }
+        }
+        Err(format!("{} 已安装，未能定位包内的程序入口", self.name))
+    }
+}
+
+pub(super) fn logical_path(sys: &dyn Host, path: &str) -> Result<String, String> {
+    let relative = Path::new(path)
+        .strip_prefix(sys.root())
+        .map_err(|_| "无效的 deb 安装路径")?;
+    Ok(format!("/{}", relative.display()))
+}
+
+pub(in crate::installer) struct Deployment {
+    pub path: String,
+    pub version: String,
+    pub receipt: String,
+}
+
+pub(in crate::installer) async fn deploy(
+    state: &dyn InstallerHost,
+    runner: ExternalInstallerRunner,
+    source: &Path,
+    digest: &str,
+    id: &str,
+    mut hints: Vec<String>,
+    existing: Option<&InstalledApp>,
+) -> crate::AppResult<Deployment> {
+    // Limit aggregate shmem usage, including while the system authorization agent is open.
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _slot = SLOT.acquire().await.map_err(|_| "安装已停止")?;
+    let sys = host(state)?;
+    let previous = if let Some(app) = existing {
+        let db = state.db()?;
+        Some((app.install_path.clone(), managed::receipt(&db, app)?))
+    } else {
+        None
+    };
+    let source = source.to_owned();
+    let digest = digest.to_owned();
+    let guard = coordination::current_guard().ok_or("缺少安装锁")?;
+    let check = Arc::clone(&sys);
+    let archive = run_blocking(move || -> crate::AppResult<Archive> {
+        let file = Archive::prepare(&source, &digest)?;
+        guard.lock_package(&file.identity.id())?;
+        file.identity.check_target(&*check, previous)?;
+        guard.invalidate()?;
+        Ok(file)
+    })
+    .await??;
+    let outcome = runner(&archive.path, &AssetKind::Deb, id).await;
+    let identity = archive.identity;
+    drop(archive._file);
+    if let Err(error) = outcome {
+        if error.is_cancelled() {
+            return Err(error);
+        }
+        let status =
+            run_blocking(move || sys.query(QUERY, &["-W", FIELDS, "--", &identity.id()])).await?;
+        if status.is_ok_and(|s| {
+            s.trim_end()
+                .rsplit_once('|')
+                .is_some_and(|(_, s)| partial(s))
+        }) {
+            return Err(format!("软件包已部分安装，尚未完成配置。{error}").into());
+        }
+        return Err(error);
+    }
+    hints.push(id.rsplit('/').next().unwrap_or(id).to_owned());
+    run_blocking(move || -> crate::AppResult<Deployment> {
+        let live = Identity::query(&*sys, &identity.id(), false)?;
+        if live != identity {
+            return Err("系统安装的软件包版本与 deb 归档不符".into());
+        }
+        let path = live.locate(&*sys, &hints)?;
+        let receipt = live.attest(&*sys, &logical_path(&*sys, &path)?)?;
+        Ok(Deployment {
+            path,
+            version: yezi_scanner::linux::clean_distro_package_version(&live.version),
+            receipt,
+        })
+    })
+    .await?
+}

@@ -124,15 +124,20 @@ export function installErrorMessage(error: unknown, unverifiedMessage: string): 
 /** 后端主动取消下载的机器可读错误前缀。 */
 export const DOWNLOAD_CANCELLED_MARKER = 'download-cancelled:';
 
-/** 识别用户主动取消下载/安装造成的错误（兼容 Error 实例、字符串前缀及原生安装取消）。 */
+export type CancellationStage = 'download' | 'authorization' | 'installer';
+
+export function cancellationStage(error: unknown): CancellationStage | undefined {
+  if (error && typeof error === 'object' && 'kind' in error && error.kind === 'cancelled' && 'stage' in error) {
+    const stage = error.stage;
+    if (stage === 'download' || stage === 'authorization' || stage === 'installer') return stage;
+  }
+  // The download-only command and Demo use the legacy machine prefix.
+  const message = error instanceof Error ? error.message : String(error);
+  return message.startsWith(DOWNLOAD_CANCELLED_MARKER) ? 'download' : undefined;
+}
+
 export function isCancelledDownloadError(err: unknown): boolean {
-  const errStr = err instanceof Error ? err.message : String(err);
-  return (
-    errStr.includes(DOWNLOAD_CANCELLED_MARKER) ||
-    errStr.includes('取消') ||
-    errStr.includes('中止') ||
-    /\b1602\b/.test(errStr)
-  );
+  return cancellationStage(err) !== undefined;
 }
 
 export async function downloadAsset(

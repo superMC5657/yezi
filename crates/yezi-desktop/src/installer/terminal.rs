@@ -691,9 +691,11 @@ mod tests {
         use rusqlite::params;
         use std::{fs, os::unix::fs::MetadataExt};
         let temp = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let home = temp.path().canonicalize().unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
         let bin = home.join("bin");
-        fs::create_dir(&bin).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&bin).unwrap();
         let target = home.join("app");
         fs::write(&target, b"program").unwrap();
         let entry = bin.join("app");
@@ -774,11 +776,14 @@ mod tests {
         use crate::installer::TestInstallerHost;
         use std::fs;
         let temp = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let home = temp.path().canonicalize().unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
         let bin = home.join(".local/bin");
         let second = home.join("other");
-        fs::create_dir_all(&bin).unwrap();
-        fs::create_dir(&second).unwrap();
+        let mut dirs = fs::DirBuilder::new();
+        dirs.recursive(true).mode(0o700).create(&bin).unwrap();
+        dirs.create(&second).unwrap();
         let host = TestInstallerHost::new(yezi_db::Database::open(home.join("db")).unwrap());
         let mut env = commands::Environment {
             home: home.clone(),
