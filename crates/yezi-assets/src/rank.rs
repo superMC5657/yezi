@@ -225,9 +225,14 @@ fn build_line(name: &str) -> (String, &'static str) {
     let channel = channels
         .iter()
         .copied()
-        .find(|s| vocab::contains_word(stem, s))
+        .find(|s| {
+            stem.split(['-', '_', '.']).any(|part| {
+                part.strip_prefix(s)
+                    .is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
         .unwrap_or("stable");
-    let mut product = stem
+    let prefix = stem
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
         .take_while(|s| {
@@ -241,7 +246,9 @@ fn build_line(name: &str) -> (String, &'static str) {
                     "stable" | "setup" | "installer" | "portable" | "universal" | "release"
                 )
         })
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .join("-");
+    let mut product = alnum_lower(&prefix);
     // Version and target tokens end the product prefix, not the identity of a
     // named companion (e.g. Tool-2.0-win-x64-cli). Keep its role regardless
     // of placement. Treat a compound role as one token across -/_ spellings.
@@ -249,7 +256,7 @@ fn build_line(name: &str) -> (String, &'static str) {
     for role in vocab::companion_roles() {
         if vocab::contains_word(&role_stem, role) {
             let key = alnum_lower(role);
-            if !product.ends_with(&key) {
+            if !vocab::contains_word(&prefix, role) {
                 product.push_str(&key);
             }
         }

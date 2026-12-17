@@ -343,6 +343,114 @@ async fn start_mock_github_retirable(
     .await
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn same_default_asset_survives_304_cache_healing_and_refresh_before_download() {
+    const ID: &str = "acme/studio";
+    const MAIN: &str = "studio-2.0-linux-x64.zip";
+    for reversed in [false, true] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(tmp.path());
+        let expected_bytes = b"release fixture for the stable main product";
+        let expected_hash = sha256_hex(expected_bytes);
+        let mut assets = vec![
+            (MAIN, 8_000_000, expected_bytes.to_vec(), true),
+            (
+                "studio-2.0-linux-x64-cli.AppImage",
+                8_000_000,
+                b"other role".to_vec(),
+                true,
+            ),
+            (
+                "studio-canary-2.0-linux-x64.AppImage",
+                8_000_000,
+                b"other channel".to_vec(),
+                true,
+            ),
+            (
+                "viewer-2.0-linux-x64.AppImage",
+                8_000_000,
+                b"other product".to_vec(),
+                true,
+            ),
+        ];
+        if reversed {
+            assets.reverse();
+        }
+        let log = RequestLog::default();
+        let server = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets,
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        let sources = DetailSources {
+            github_api_base: Some(&server.base),
+            forge: None,
+        };
+        let host = SourcesHost {
+            state: &state,
+            sources,
+            system_tools: true,
+        };
+        let assert_default = |detail: &crate::models::AppDetail| {
+            let defaults: Vec<_> = detail.releases.iter().filter(|a| a.recommended).collect();
+            assert_eq!(defaults.len(), 1, "{:?}", detail.releases);
+            assert_eq!(defaults[0].name, MAIN);
+            assert_eq!(defaults[0].sha256.as_deref(), Some(expected_hash.as_str()));
+        };
+        let mut fresh = host.resolve_detail(ID, false).await.unwrap();
+        assert_default(&fresh);
+        // Old cache projection: the filename, URL and digest are release facts;
+        // recommendation, type and platform reconstructed on this host are not.
+        for a in &mut fresh.releases {
+            a.recommended = a.name.starts_with("viewer");
+            a.kind = "other".into();
+            a.os = "windows".into();
+        }
+        fresh.releases.reverse();
+        state.db().unwrap().save_app_detail(ID, &fresh).unwrap();
+        let before = server.hits();
+        assert_default(&host.resolve_detail(ID, false).await.unwrap());
+        assert_eq!(server.hits(), before);
+        assert_default(&host.resolve_detail(ID, true).await.unwrap());
+        assert!(log.lock().unwrap().iter().any(|r| r == "→304"));
+        let forced =
+            crate::repositories::detail_service::resolve_app_detail(&state, sources, ID, true)
+                .await
+                .unwrap();
+        assert_default(&forced);
+        let (_, planned) = crate::installer::download::select_download_asset_with_plan(
+            &host,
+            ID,
+            InstallMode::Install,
+            &InstalledLayout::None,
+            None,
+            TargetHost::current(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(planned.name, MAIN);
+        let hub = EventHub::new(16);
+        let got = crate::installer::download::download_only(&hub, &host, ID, None)
+            .await
+            .unwrap();
+        assert!(got.verified);
+        assert_eq!(got.sha256, expected_hash);
+        assert_eq!(std::fs::read(got.file_path).unwrap(), expected_bytes);
+        let calls = log.lock().unwrap();
+        let payloads = calls
+            .iter()
+            .filter_map(|s| s.lines().next()?.split_whitespace().nth(1))
+            .filter(|path| path.starts_with("/dl/") && *path != "/dl/SHA256SUMS")
+            .collect::<Vec<_>>();
+        assert_eq!(payloads, [format!("/dl/{MAIN}")]);
+    }
+}
+
 // Hold a real Release response open before any asset URL can be selected.
 #[tokio::test]
 async fn cancelling_real_release_request_releases_both_command_paths() {

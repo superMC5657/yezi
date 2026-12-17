@@ -1029,6 +1029,14 @@ fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tieb
         "Studio-win-x64.zip"
     ));
     assert!(!rank::same_build_line("Viewer-v1.0.msi", "Studio-v1.1.msi"));
+    assert!(!rank::same_build_line(
+        "Studio-1.0-win-x64.zip",
+        "Studio-2.0-rc1-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line(
+        "Anacli-1.0-win-x64.zip",
+        "Anacli-2.0-win-x64-cli.zip"
+    ));
     // A version or target triple before the product suffix must not erase the suffix.
     assert_eq!(
         run(
