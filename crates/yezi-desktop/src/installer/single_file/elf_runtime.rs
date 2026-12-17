@@ -16,6 +16,7 @@ pub(super) fn inspect<E: FileHeader>(
 }
 #[derive(Default)]
 struct Graph {
+    musl: bool,
     seen: std::collections::HashSet<std::path::PathBuf>,
     bytes: u64,
 }
@@ -59,6 +60,26 @@ fn walk<E: FileHeader>(
                 return Err(format!("缺少此构建所需的系统加载器：{}", path.display()));
             }
         }
+    }
+    // musl's loader also supplies the unversioned libc.so. This applies to
+    // the main executable and its private libraries, not to every Linux ELF.
+    if graph.seen.is_empty() {
+        use yezi_assets::DetectedArch::*;
+        let musl = match host.arch {
+            X86_64 => "/lib/ld-musl-x86_64.so.1",
+            X86 => "/lib/ld-musl-i386.so.1",
+            Aarch64 => "/lib/ld-musl-aarch64.so.1",
+            Riscv64 => "/lib/ld-musl-riscv64.so.1",
+            Ppc64le => "/lib/ld-musl-powerpc64le.so.1",
+            S390x => "/lib/ld-musl-s390x.so.1",
+            _ => "",
+        };
+        graph.musl = !musl.is_empty()
+            && segments
+                .iter()
+                .any(|h| h.interpreter(endian, data).ok().flatten() == Some(musl.as_bytes()));
+    }
+    for header in segments {
         let Some(entries) = header.dynamic(endian, data).map_err(super::reason)? else {
             continue;
         };
@@ -116,7 +137,7 @@ fn walk<E: FileHeader>(
         let search = runpath.or(rpath).map(string).transpose()?.unwrap_or("");
         for offset in needed {
             let name = string(offset)?;
-            if super::system_library(DetectedOs::Linux, name) {
+            if super::system_library(DetectedOs::Linux, name) || (graph.musl && name == "libc.so") {
                 continue;
             }
             let Some(root) = bundle_root else {
@@ -209,6 +230,25 @@ mod tests {
     // Build and run only code written inline in this test; never launch a
     // downloaded program during production inspection.
     use std::{fs, process::Command};
+    #[test]
+    #[ignore = "run scripts/test-linux-musl-layouts.sh with a musl toolchain"]
+    fn real_musl_dynamic_and_static_binaries_follow_the_local_loader() {
+        let root = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_MUSL_SAMPLES").unwrap());
+        let host = yezi_assets::TargetHost::current();
+        let loader = std::path::Path::new("/lib/ld-musl-x86_64.so.1");
+        for (sample, needs_loader) in [("static", false), ("dynamic", true), ("glibc", false)] {
+            let path = root.join(sample);
+            let result = super::super::validate_binary(&path, host);
+            if needs_loader && !loader.is_file() {
+                assert!(result.unwrap_err().contains("系统加载器"));
+            } else {
+                result.unwrap();
+                let run = Command::new(&path).arg("--version").output().unwrap();
+                assert!(run.status.success());
+                assert_eq!(run.stdout, b"layout-048\n");
+            }
+        }
+    }
     #[test]
     fn program_headers_validate_sectionless_private_pie_before_deployment() {
         let root = yezi_net::test_support::private_tempdir();

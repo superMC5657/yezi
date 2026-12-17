@@ -458,6 +458,14 @@ fn inspect_binary(
     if let Some(root) = bundle_root.filter(|_| host.os == DetectedOs::MacOS) {
         macos_libraries::check(&obj, path, root, host.arch)?;
     }
+    // ELF dynamic dependencies were already checked against loader-visible
+    // program headers (including when the file has no section table).
+    if host.os == DetectedOs::Linux {
+        return Ok(BinaryInspection {
+            sha256: hex::encode(Sha256::digest(&bytes)),
+            vc_imports: BTreeSet::new(),
+        });
+    }
     let mut vc_imports = BTreeSet::new();
     if bundled && host.os == DetectedOs::Windows {
         windows_libraries::check(&obj, path, host)?;
