@@ -6,14 +6,16 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 
-def build(tmp):
+def build(tmp, version="1.0.0"):
     lib = C.CDLL(ctypes.util.find_library("LLVM-19") or ctypes.util.find_library("LLVM-17"))
     V, P, S, I = None, C.c_void_p, C.c_char_p, C.c_int
     def fn(name, ret, *args):
         f = getattr(lib, name); f.argtypes = args; f.restype = ret; return f
-    ir=b"define i32 @main() { ret i32 0 }"
+    assert version in ("1.0.0", "2.0.0", "3.0.0")
+    ir = ('@fixture_version = constant [6 x i8] c"' + version + r'\00"' + "\ndefine i32 @main() { ret i32 0 }").encode()
     ll = next(Path(subprocess.check_output(["rustc","--print","sysroot"], text=True).strip()).glob("lib/rustlib/*/bin/rust-lld"))
     bins=[]
     for family,arch,cpu,sub in [("X86","x86_64",0x01000007,3),("AArch64","arm64",0x0100000C,0)]:
@@ -42,7 +44,21 @@ def build(tmp):
         struct.pack_into(">IIIII",body,8+i*20,cpu,sub,offset,len(b),14)
         body.extend(b); offset=(len(body)+16383)&~16383; body.extend(bytes(offset-len(body)))
     (tmp/"tool-universal").write_bytes(body)
+def build_releases(root):
+    for version in ("1.0.0", "2.0.0", "3.0.0"):
+        release = root/version
+        release.mkdir()
+        build(release, version)
+    assert len({(root/v/"tool-x86_64").read_bytes() for v in ("1.0.0", "2.0.0", "3.0.0")}) == 3
+
 if __name__=="__main__":
-    with tempfile.TemporaryDirectory() as p:
-        build(Path(p))
-        subprocess.run(["cargo","test","--locked","--offline","-p","yezi-desktop","--lib","native_and_universal_linker_products_are_inspected_without_launching","--","--ignored"],check=True,env={**os.environ,"YEZI_TEST_MACHO_SAMPLES":p})
+    if len(sys.argv) == 3 and sys.argv[1] == "--generate-releases":
+        root = Path(sys.argv[2])
+        root.mkdir()
+        build_releases(root)
+    else:
+        with tempfile.TemporaryDirectory() as p:
+            build(Path(p))
+            subprocess.run(["cargo","test","--locked","--offline","-p","yezi-desktop","--lib","native_and_universal_linker_products_are_inspected_without_launching","--","--ignored"],check=True,env={**os.environ,"YEZI_TEST_MACHO_SAMPLES":p})
+            build_releases(Path(p))
+            subprocess.run(["cargo","test","--locked","--offline","-p","yezi-core","--lib","linked_macos_releases_reopen_update_recover_and_preserve_their_neighbors","--","--ignored"],check=True,env={**os.environ,"YEZI_TEST_MACHO_RELEASES":p})
