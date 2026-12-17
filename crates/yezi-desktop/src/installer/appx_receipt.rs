@@ -162,8 +162,21 @@ impl Binding {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "deb-fixture"))]
 impl Binding {
+    #[cfg(any(windows, feature = "deb-fixture"))]
+    pub fn observe(
+        &self,
+        reader: super::engine::ExternalEvidenceReader,
+    ) -> Option<Option<Program>> {
+        let entries = (reader.candidates)(&self.expected)?;
+        match entries.as_slice() {
+            [] => Some(None),
+            [entry] => super::engine::program_evidence(entry, reader).map(Some),
+            _ => None,
+        }
+    }
+
     // Only a unique trusted current-user registration may reach this conversion.
     // A family or a display name alone does not identify the original application.
     pub fn external_successor(

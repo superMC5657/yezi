@@ -222,7 +222,7 @@ fn backfill_install_path(
 
 /// 盘点自愈产物：需回写的变更行、版本被更正的应用、幽灵应用与状态不确定的应用。
 struct InstalledRefresh {
-    #[cfg(windows)]
+    #[cfg(any(windows, feature = "deb-fixture"))]
     appx_observations: BTreeMap<String, super::appx_receipt::Binding>,
     #[cfg(target_os = "linux")]
     deb_proofs: BTreeMap<String, String>,
@@ -236,20 +236,47 @@ struct InstalledRefresh {
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）：
 /// 短锁读库 → 阻塞线程池做注册表枚举与文件系统探测 → 有变更时再取短锁回写。
 pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<InstalledApp>> {
+    #[cfg(windows)]
+    let appx = Some(super::engine::ExternalEvidenceReader::default());
+    #[cfg(not(windows))]
+    let appx = None;
+    load_inventory(state, appx).await
+}
+
+/// Test seam accepts a substitute current-user package reader, not arbitrary
+/// paths, and runs the same inventory and SQLite commit as native Windows.
+#[cfg(feature = "deb-fixture")]
+#[doc(hidden)]
+pub async fn load_inventory_with_appx_fixture(
+    state: &dyn InstallerHost,
+    reader: super::engine::ExternalEvidenceReader,
+) -> AppResult<Vec<InstalledApp>> {
+    load_inventory(state, Some(reader)).await
+}
+
+async fn load_inventory(
+    state: &dyn InstallerHost,
+    appx: Option<super::engine::ExternalEvidenceReader>,
+) -> AppResult<Vec<InstalledApp>> {
     // A transient lease conflict or a concurrent commit can invalidate a
     // projection. Retry with a new snapshot, never while holding a DB/OS lock.
     // Inconclusive file evidence alone is not a reason to rescan.
     for delay in [2, 8, 20] {
-        let (visible, retry) = inventory_attempt(state).await?;
+        let (visible, retry) = inventory_attempt(state, appx).await?;
         if !retry {
             return Ok(visible);
         }
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
-    Ok(inventory_attempt(state).await?.0)
+    Ok(inventory_attempt(state, appx).await?.0)
 }
 
-async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<InstalledApp>, bool)> {
+async fn inventory_attempt(
+    state: &dyn InstallerHost,
+    #[cfg_attr(not(any(windows, feature = "deb-fixture")), allow(unused_variables))] appx: Option<
+        super::engine::ExternalEvidenceReader,
+    >,
+) -> AppResult<(Vec<InstalledApp>, bool)> {
     let (revision, apps, expected, hidden, pending_external) = {
         let db = state.db()?;
         db.in_write_scope(|| {
@@ -281,13 +308,15 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
             })
             .collect::<BTreeMap<_, _>>()
     };
-    #[cfg(windows)]
-    let packages = {
+    #[cfg(any(windows, feature = "deb-fixture"))]
+    let packages = if appx.is_some() {
         let db = state.db()?;
         apps.iter()
             .filter(|a| super::appx_receipt::is_installed(a))
             .map(|a| (a.app_id.clone(), super::appx_receipt::Binding::load(&db, a)))
             .collect::<BTreeMap<_, _>>()
+    } else {
+        BTreeMap::new()
     };
     #[cfg(target_os = "linux")]
     let deb_src = (!evidence.is_empty())
@@ -338,39 +367,32 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 }
             }
         }
-        #[cfg(windows)]
-        for (id, binding) in &packages {
-            let Some((row, _)) = snapshots.get(id) else {
-                continue;
-            };
-            let Some(binding) = binding else { continue };
-            let Some(family) = binding.expected.product.strip_prefix("appx:") else {
-                continue;
-            };
-            let Some(rows) = super::platform::windows::appx_native::current(family) else {
-                continue;
-            };
-            if rows.is_empty() {
-                refresh.uncertain.retain(|v| v != id);
-                refresh.ghost_app_ids.push(id.clone());
-            } else if rows.len() == 1
-                && rows[0].full == binding.full
-                && rows[0].publisher == binding.expected.publisher
-                && rows[0].entry == Path::new(&row.install_path)
-                && binding.aumid().as_deref() == Some(rows[0].aumid.as_str())
-            {
-                refresh.uncertain.retain(|v| v != id);
-            } else if let [unique] = rows.as_slice() {
-                // Reopen the exact OS-reported entry and get its full identity/current-user scope again.
-                let reader = super::engine::ExternalEvidenceReader::default();
-                if let Some(current) = super::engine::program_evidence(&unique.entry, reader) {
-                    if current.native_stamp.as_deref() == Some(unique.full.as_str()) {
+        #[cfg(any(windows, feature = "deb-fixture"))]
+        if let Some(reader) = appx {
+            for (id, binding) in &packages {
+                let Some((row, _)) = snapshots.get(id) else {
+                    continue;
+                };
+                if !refresh.uncertain.contains(id) {
+                    refresh.uncertain.push(id.clone());
+                }
+                let Some(binding) = binding else { continue };
+                match binding.observe(reader) {
+                    Some(None) => {
+                        refresh.uncertain.retain(|v| v != id);
+                        refresh.ghost_app_ids.push(id.clone());
+                    }
+                    Some(Some(current)) if binding.is_current(&current) => {
+                        refresh.uncertain.retain(|v| v != id);
+                    }
+                    Some(Some(current)) => {
                         if let Some((new, observed)) = binding.external_successor(row, &current) {
                             refresh.uncertain.retain(|v| v != id);
                             refresh.updated.push(new);
                             refresh.appx_observations.insert(id.clone(), observed);
                         }
                     }
+                    None => {}
                 }
             }
         }
@@ -386,14 +408,13 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 }
                 if let Some(new) = updated {
                     guard.lock_installed(new)?;
-                    #[cfg(windows)]
+                    #[cfg(any(windows, feature = "deb-fixture"))]
                     if let Some(binding) = refresh.appx_observations.get(&id) {
-                        let current = binding.expected.product.strip_prefix("appx:")
-                            .and_then(super::platform::windows::appx_native::current);
-                        if !current.as_deref().is_some_and(|rows| matches!(rows, [r]
-                            if r.full == binding.full && r.publisher == binding.expected.publisher &&
-                            r.entry == Path::new(&new.install_path) && r.version == new.version &&
-                            binding.aumid().as_deref() == Some(r.aumid.as_str()))) {
+                        let current = appx.and_then(|reader| binding.observe(reader)).flatten();
+                        if !current.is_some_and(|r| {
+                            binding.is_current(&r)
+                                && r.version.as_deref() == Some(new.version.as_str())
+                        }) {
                             return Err("系统应用包的登记在盘点期间已改变".into());
                         }
                     }
@@ -465,7 +486,7 @@ fn commit_inventory(
 fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) -> rusqlite::Result<()> {
     for updated in &refresh.updated {
         db.save_installed_app(updated)?;
-        #[cfg(windows)]
+        #[cfg(any(windows, feature = "deb-fixture"))]
         if let Some(binding) = refresh.appx_observations.get(&updated.app_id) {
             binding.save_observed(db, updated)?;
         }
@@ -892,7 +913,7 @@ fn refresh_installed_apps_with(
     }
 
     InstalledRefresh {
-        #[cfg(windows)]
+        #[cfg(any(windows, feature = "deb-fixture"))]
         appx_observations: Default::default(),
         #[cfg(target_os = "linux")]
         deb_proofs: Default::default(),

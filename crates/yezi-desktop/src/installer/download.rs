@@ -293,11 +293,10 @@ pub async fn select_download_asset_with_plan(
             }
             if let Some(app) = &previous {
                 if host.os == yezi_assets::DetectedOs::Windows
-                    && super::capabilities::is_windows_app_package(std::path::Path::new(
-                        &app.asset_name,
-                    )) != super::capabilities::is_windows_app_package(std::path::Path::new(
-                        &a.name,
-                    ))
+                    && super::appx_receipt::is_installed(app)
+                        != super::capabilities::is_windows_app_package(std::path::Path::new(
+                            &a.name,
+                        ))
                 {
                     return false;
                 }

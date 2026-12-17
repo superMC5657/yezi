@@ -7658,7 +7658,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     env.external_evidence = evidence;
     let id = "acme/fixture";
     let name = "Fixture.msixbundle";
-    for (i, version) in ["1.0.0.0", "2.0.0.0"].into_iter().enumerate() {
+    for (i, version) in ["1.0.0.0", "1.1.0.0"].into_iter().enumerate() {
         let zip = make_zip_bytes(&[
             ("fixture-version", version.as_bytes()),
             ("AppxMetadata/AppxBundleManifest.xml", b"<Bundle/>"),
@@ -7740,10 +7740,10 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
             env.run_external_installer = |_, _, _| {
                 Box::pin(async {
                     HANDOFFS.fetch_add(1, Ordering::SeqCst);
-                    let path = app("2.0.0.0");
+                    let path = app("1.1.0.0");
                     fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    fs::write(&path, synthetic_pe(2, b"2.0.0.0")).unwrap();
-                    register("2.0.0.0", "x86", "CN=Fixture", AUMID);
+                    fs::write(&path, synthetic_pe(2, b"1.1.0.0")).unwrap();
+                    register("1.1.0.0", "x86", "CN=Fixture", AUMID);
                     Err(crate::AppError::invalid_input("系统拒绝了此次部署"))
                 })
             };
@@ -7824,23 +7824,131 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         assert!(db.pending_external_installations().unwrap().is_empty());
         assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
     }
-    // A completed request, unlike an ambiguous return, can register in the
-    // invoking transaction. The identified path still changes with the full name.
+    // Upgrade from Windows outside YeZi, then let the shared inventory adopt
+    // the new registration before any new asset is allowed to be selected.
+    let external_version = "2.0.0.0";
+    let external_entry = app(external_version);
+    fs::create_dir_all(external_entry.parent().unwrap()).unwrap();
+    fs::write(
+        &external_entry,
+        synthetic_pe(2, external_version.as_bytes()),
+    )
+    .unwrap();
+    let (state, _, _) = setup_state(tmp.path());
+    let old_generation = state.db().unwrap().installation(id).unwrap().generation;
+    for (owner, aid) in [("CN=Other", AUMID), ("CN=Fixture", "Other!App")] {
+        register(external_version, "x64", owner, aid);
+        crate::installer::managed::load_inventory_with_appx_fixture(&state, evidence)
+            .await
+            .unwrap();
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_managed_record(id)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.1.0.0"
+        );
+        assert_eq!(
+            state.db().unwrap().installation(id).unwrap().generation,
+            old_generation
+        );
+    }
+    register(external_version, "x64", "CN=Fixture", AUMID);
+    let observed = crate::installer::managed::load_inventory_with_appx_fixture(&state, evidence)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.app_id == id)
+        .unwrap();
+    assert_eq!(observed.version, external_version);
+    assert_eq!(Path::new(&observed.install_path), external_entry);
+    assert!(observed.asset_name.is_empty() && observed.asset_sha256.is_empty());
+    assert!(observed.uninstall_command.is_none());
+    drop(state);
+
     let version = "3.0.0.0";
-    let released = start_mock_github(MockReleaseSpec {
-        tag_name: "v3",
-        assets: vec![(
-            name,
-            2_000_000,
-            make_zip_bytes(&[
-                ("fixture-version", version.as_bytes()),
-                ("AppxMetadata/AppxBundleManifest.xml", b"<Bundle/>"),
-            ]),
-            true,
-        )],
-    })
+    let msi = "Fixture-x64.msi";
+    let setup = "Fixture-setup-x64.exe";
+    let requests = RequestLog::default();
+    let released = start_mock_github_logged(
+        MockReleaseSpec {
+            tag_name: "v3",
+            assets: vec![
+                (
+                    name,
+                    2_000_000,
+                    make_zip_bytes(&[
+                        ("fixture-version", version.as_bytes()),
+                        ("AppxMetadata/AppxBundleManifest.xml", b"<Bundle/>"),
+                    ]),
+                    true,
+                ),
+                (
+                    msi,
+                    2_000_000,
+                    b"dummy MSI (must not download)".to_vec(),
+                    true,
+                ),
+                (
+                    setup,
+                    2_000_000,
+                    synthetic_pe(2, b"dummy EXE (must not download)"),
+                    true,
+                ),
+            ],
+        },
+        Some(requests.clone()),
+        false,
+    )
     .await;
     let (state, _, _) = setup_state(tmp.path());
+    let reread = state.db().unwrap().get_managed_record(id).unwrap().unwrap();
+    assert_eq!(reread.install_method, "appx_observed");
+    assert!(reread.asset_sha256.is_empty());
+    let binding = state.db().unwrap().installation(id).unwrap();
+    assert!(binding.generation > old_generation && binding.removal_grant.is_none());
+    let sources = DetailSources {
+        github_api_base: Some(&released.base),
+        forge: None,
+    };
+    for choose in [None, Some(msi), Some(setup)] {
+        let failure = FIXTURE_APPX_DEPLOYMENT
+            .scope(
+                true,
+                install_or_update_with_sources(
+                    None,
+                    &state,
+                    sources,
+                    InstallRequest {
+                        app_id: id.into(),
+                        mode: InstallMode::Update,
+                        asset_name: choose.map(str::to_owned),
+                        ..Default::default()
+                    },
+                    env,
+                ),
+            )
+            .await
+            .unwrap_err();
+        if choose.is_none() {
+            assert!(failure.to_string().contains("在 YeZi 之外更新"));
+        }
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 2);
+        assert!(state
+            .db()
+            .unwrap()
+            .pending_external_installations()
+            .unwrap()
+            .is_empty());
+    }
+    assert!(!requests.lock().unwrap().iter().any(|entry| [msi, setup]
+        .iter()
+        .any(|filename| entry.starts_with(&format!("GET /dl/{filename} ")))));
+    // Only a new, explicit selection sends this package to Windows. The
+    // deployment completes immediately and must bind the new release digest.
     env.run_external_installer = |_, _, _| {
         Box::pin(async {
             HANDOFFS.fetch_add(1, Ordering::SeqCst);
@@ -7864,6 +7972,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
                 InstallRequest {
                     app_id: id.into(),
                     mode: InstallMode::Update,
+                    asset_name: Some(name.into()),
                     ..Default::default()
                 },
                 env,
