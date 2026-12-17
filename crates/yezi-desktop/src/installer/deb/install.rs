@@ -54,10 +54,13 @@ pub(super) fn missing_plain_dependencies(sys: &dyn Host, id: &Identity) -> Optio
         else {
             return None;
         };
-        if name == id.name && arch == id.arch && version == id.version && partial(status) {
-            if required.replace([pre, deps]).is_some() {
-                return None;
-            }
+        if name == id.name
+            && arch == id.arch
+            && version == id.version
+            && partial(status)
+            && required.replace([pre, deps]).is_some()
+        {
+            return None;
         }
         if name == "dpkg" && status == "installed" {
             anchor = true;
