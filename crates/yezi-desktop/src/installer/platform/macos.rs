@@ -669,6 +669,70 @@ mod app_bundle_tests {
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn malformed_framework_tar_preserves_published_bundle_and_neighbor() {
+        let temp = yezi_net::test_support::private_tempdir();
+        let root = temp.path().join("Applications");
+        let original = root.join("Foo.app/Contents/MacOS/Foo");
+        let neighbor = root.join("unrelated.txt");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"existing app bytes").unwrap();
+        std::fs::write(&neighbor, b"user's unchanged file").unwrap();
+
+        for (name, links, reason) in [
+            (
+                "wrong-version-alias.tar.gz",
+                [("Current", "B"), ("B", "Current")],
+                "无法还原的链接链",
+            ),
+            (
+                "duplicate-version-alias.tar.gz",
+                [("Current", "A"), ("Current", "B")],
+                "链接与其他项目冲突",
+            ),
+        ] {
+            let archive = temp.path().join(name);
+            let out = flate2::write::GzEncoder::new(
+                std::fs::File::create(&archive).unwrap(),
+                flate2::Compression::default(),
+            );
+            let mut tar = tar::Builder::new(out);
+            let versions = "Foo.app/Contents/Frameworks/Kit.framework/Versions";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(3);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("{versions}/A/Kit"), &b"lib"[..])
+                .unwrap();
+            tar.append_data(&mut header, "Foo.app/Contents/MacOS/Foo", &b"new"[..])
+                .unwrap();
+            for (leaf, target) in links {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_mode(0o777);
+                header.set_size(0);
+                tar.append_link(&mut header, format!("{versions}/{leaf}"), target)
+                    .unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+            // An extraction diagnostic, not a destination-name collision,
+            // must prevent either broken input from reaching publication.
+            let err = install_app_archive_into(
+                &archive,
+                &AssetKind::PortableTarball,
+                &root,
+                Placement::default(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.contains(reason), "{name}: {err}");
+            assert_eq!(std::fs::read(&original).unwrap(), b"existing app bytes");
+            assert_eq!(std::fs::read(&neighbor).unwrap(), b"user's unchanged file");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        }
+    }
+
     #[tokio::test]
     async fn archive_collision_retains_old_bundle_and_fresh_install_reads_version() {
         let dir = yezi_net::test_support::private_tempdir();
