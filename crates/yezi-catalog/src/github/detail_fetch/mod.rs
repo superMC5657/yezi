@@ -637,9 +637,12 @@ impl CatalogService {
         }
 
         if matches!(release_outcome, EtagGetOutcome::NotModified) {
-            if let Some(mut detail) =
-                reuse_304_cached(cached_detail.as_ref(), catalog_item.as_ref(), &prefetch)
-            {
+            if let Some(mut detail) = reuse_304_cached(
+                cached_detail.as_ref(),
+                catalog_item.as_ref(),
+                &prefetch,
+                &checksum_host,
+            ) {
                 if let Some(ref ri) = repo_info {
                     apply_304_repo_refresh(&mut detail, ri, catalog_item.as_ref(), &owner, &repo);
                 }
