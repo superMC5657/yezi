@@ -7747,7 +7747,12 @@ async fn six_real_elf_runtime_and_architecture_assets_follow_release_selection()
                     result.unwrap_err().to_string().contains("没有唯一适合"),
                     "foreign {cpu} preview must not guess its runtime"
                 );
-                assert!(state.db().unwrap().get_managed_record("acme/tool").unwrap().is_none());
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .get_managed_record("acme/tool")
+                    .unwrap()
+                    .is_none());
                 continue;
             }
             if cpu == "x86_64"
@@ -7763,7 +7768,8 @@ async fn six_real_elf_runtime_and_architecture_assets_follow_release_selection()
                     .is_none());
                 continue;
             }
-            let installed = result.unwrap_or_else(|e| panic!("CPU={cpu}; explicit={explicit:?}: {e}"));
+            let installed =
+                result.unwrap_or_else(|e| panic!("CPU={cpu}; explicit={explicit:?}: {e}"));
             if let Some(chosen) = chosen {
                 assert_eq!(installed.asset_name, chosen);
             }
