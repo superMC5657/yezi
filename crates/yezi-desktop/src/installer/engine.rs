@@ -647,6 +647,14 @@ impl InstallEngine {
             portable_dir,
         } = ctx;
 
+        if let Some(old) = existing {
+            let is_package =
+                |name: &str| super::capabilities::is_windows_app_package(Path::new(name));
+            if is_package(&old.asset_name) != is_package(&asset.name) {
+                return Err("已有应用与更新包使用不同的 Windows 注册方式，未启动安装器".into());
+            }
+        }
+
         // Windows .exe 下载后执行 PE 签名与 CUI 子系统嗅探
         let exe_disposition = if host.os == DetectedOs::Windows
             && dest_path
@@ -897,7 +905,10 @@ impl InstallEngine {
         };
 
         let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
-        let uninstall_command = if final_scope == InstallScope::ExternalInplace {
+        let appx = super::capabilities::is_windows_app_package(Path::new(&asset.name));
+        let uninstall_command = if appx {
+            None
+        } else if final_scope == InstallScope::ExternalInplace {
             existing.and_then(|ex| ex.uninstall_command.clone())
         } else if final_scope == InstallScope::YeziPortable || final_scope == InstallScope::MacosApp
         {
@@ -972,7 +983,7 @@ impl InstallEngine {
             )
             .await??;
         #[cfg(windows)]
-        let receipt = if state.windows_discovery() {
+        let receipt = if !appx && state.windows_discovery() {
             let app = installed_app.clone();
             super::run_blocking(move || {
                 super::leftovers::attest(&before, &app, previous.as_deref())
@@ -1015,7 +1026,7 @@ impl InstallEngine {
             }
         }
         #[cfg(windows)]
-        let official = if final_scope == InstallScope::SystemInstaller {
+        let official = if !appx && final_scope == InstallScope::SystemInstaller {
             uninstall::official_proof(state, &installed_app)
         } else {
             None
@@ -1437,8 +1448,24 @@ impl InstallEngine {
                 use super::external_check::{FreshBaseline, Receipt};
                 // Explicitly selecting an asset may make the planner call this
                 // an Install. A previously recorded native product remains bound.
+                let appx = super::capabilities::is_windows_app_package(Path::new(asset_name));
+                if appx != super::capabilities::is_windows_app_package(dest_path)
+                    || (appx && *kind != AssetKind::SetupExe)
+                {
+                    return Err("Windows 包类型与本地下载不一致，未启动安装器".into());
+                }
+                if appx
+                    && state.db()?.get_installed_app(&app_id)?.is_some_and(|old| {
+                        old.install_scope != Some(InstallScope::SystemInstaller)
+                            || !super::capabilities::is_windows_app_package(Path::new(
+                                &old.asset_name,
+                            ))
+                    })
+                {
+                    return Err("现有记录不是可核对的 Windows 应用包，未启动安装器".into());
+                }
                 let stored = if existing_install_path.is_none()
-                    && matches!(kind, AssetKind::Pkg | AssetKind::Rpm | AssetKind::Msi)
+                    && (appx || matches!(kind, AssetKind::Pkg | AssetKind::Rpm | AssetKind::Msi))
                 {
                     state
                         .db()?
@@ -1455,7 +1482,7 @@ impl InstallEngine {
                 let reader = env.external_evidence;
 
                 #[cfg(windows)]
-                let _msi_pin = if *kind == AssetKind::Msi {
+                let _native_pin = if appx || *kind == AssetKind::Msi {
                     let (source, digest) = (dest_path.to_owned(), sha256.to_owned());
                     Some(
                         super::run_blocking(move || {
@@ -1479,7 +1506,7 @@ impl InstallEngine {
                 };
                 #[cfg(target_os = "linux")]
                 let dest_path = sealed_rpm.as_ref().map_or(dest_path, |(_, p)| p.as_path());
-                let native_package = matches!(kind, AssetKind::Pkg | AssetKind::Rpm);
+                let native_package = appx || matches!(kind, AssetKind::Pkg | AssetKind::Rpm);
                 // Snapshot before launch (the first durable receipt owns this evidence).
                 let bound_before = if let Some(path) = bound {
                     observe_program(path.to_owned(), &app_name, &app_id, reader).await?
@@ -1517,6 +1544,28 @@ impl InstallEngine {
                     },
                     revision,
                 )?;
+                if appx && !replay {
+                    let approved = check.fresh_before.as_ref().is_some_and(|base| {
+                        super::appx_receipt::Intent::read(&base.expected).is_some_and(|intent| {
+                            if bound.is_none() {
+                                base.entries.is_empty()
+                            } else {
+                                check.bound_before.as_ref().is_some_and(|old| {
+                                    base.entries.as_slice() == std::slice::from_ref(&old.entry)
+                                        && intent.successor(&base.expected, old)
+                                        && !intent.registered(&base.expected, old)
+                                })
+                            }
+                        })
+                    });
+                    if !approved {
+                        let error = AppError::new(
+                            "未能将 Windows 应用包清单与当前用户唯一的应用实例对应；未启动部署",
+                        );
+                        check.returned(state, &error)?;
+                        return Err(error);
+                    }
+                }
                 if !replay
                     && *kind == AssetKind::Msi
                     && bound.is_some()
@@ -1553,7 +1602,7 @@ impl InstallEngine {
                 }
                 if !replay {
                     #[cfg(windows)]
-                    let _wizard_pins = if *kind == AssetKind::SetupExe {
+                    let _wizard_pins = if !appx && *kind == AssetKind::SetupExe {
                         let source = dest_path.to_path_buf();
                         let digest = sha256.to_owned();
                         match super::run_blocking(move || {
@@ -1594,6 +1643,7 @@ impl InstallEngine {
                 }
                 let verified = confirmed.ok_or_else(|| check.pending_error())?;
                 let install_path = bound
+                    .filter(|_| !appx)
                     .unwrap_or(&verified.entry)
                     .to_string_lossy()
                     .into_owned();
@@ -1788,6 +1838,24 @@ async fn run_external_installer(
     app_id: &str,
 ) -> AppResult<()> {
     if super::capabilities::is_windows_app_package(installer_path) {
+        #[cfg(windows)]
+        if kind == &AssetKind::SetupExe
+            && installer_path.is_absolute()
+            && super::leftovers::is_local_path(installer_path.to_str().unwrap_or(""))
+        {
+            let url = reqwest::Url::from_file_path(installer_path)
+                .map_err(|_| AppError::new("无法生成本地 Windows 应用包地址"))?;
+            if url.scheme() == "file" && url.host().is_none() {
+                return super::run_blocking(move || {
+                    platform::windows::appx_native::request(url.as_str())
+                })
+                .await?
+                .map_err(|e| {
+                    log::warn!("{e}");
+                    AppError::InstallNeedsVerification
+                });
+            }
+        }
         return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
     }
     let outcome = match kind {

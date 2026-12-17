@@ -35,6 +35,33 @@ pub(in crate::installer) struct Registered {
     pub version: String,
 }
 
+fn standard_user() -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    // Read the current token only; this code never changes it or requests elevation.
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0;
+        let expected = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            expected,
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && size == expected && elevation.TokenIsElevated == 0
+    }
+}
 struct Apartment;
 impl Apartment {
     fn open() -> Option<Self> {
@@ -53,11 +80,12 @@ pub(in crate::installer) fn available() -> bool {
     let Some(_apt) = Apartment::open() else {
         return false;
     };
-    ApiInformation::IsMethodPresent(
-        &HSTRING::from("Windows.Management.Deployment.PackageManager"),
-        &HSTRING::from("RequestAddPackageAsync"),
-    )
-    .unwrap_or(false)
+    standard_user()
+        && ApiInformation::IsMethodPresent(
+            &HSTRING::from("Windows.Management.Deployment.PackageManager"),
+            &HSTRING::from("RequestAddPackageAsync"),
+        )
+        .unwrap_or(false)
         && PackageManager::new().is_ok()
 }
 
@@ -164,6 +192,11 @@ pub(in crate::installer) fn inspect(path: &Path) -> Option<Manifest> {
             let info = list.GetCurrent().ok()?;
             // Flat bundles pointing to separate files are not a sealed download.
             let name = HSTRING::from(text(info.GetFileName().ok()?)?);
+            let offset = info.GetOffset().ok()?;
+            let size = info.GetSize().ok()?;
+            if size == 0 || offset == 0 || offset.checked_add(size)? > path.metadata().ok()?.len() {
+                return None;
+            }
             let payload = b.GetPayloadPackage(&name).ok()?;
             if info.GetPackageType().ok()? == APPX_BUNDLE_PAYLOAD_PACKAGE_TYPE_APPLICATION {
                 let p = factory
@@ -267,6 +300,9 @@ pub(in crate::installer) fn current(family: &str) -> Option<Vec<Registered>> {
 /// No optional, remote, development, force-update, trust or shutdown switches.
 /// The caller holds download/path pins through the SmartScreen prompt and result.
 pub(in crate::installer) fn request(uri: &str) -> Result<(), String> {
+    if !standard_user() {
+        return Err("请以普通用户身份使用 Windows 应用包部署".into());
+    }
     let _apt = Apartment::open().ok_or("Windows 包服务不可用")?;
     let result = (|| -> windows::core::Result<()> {
         let uri = Uri::CreateUri(&HSTRING::from(uri))?;

@@ -181,6 +181,11 @@ impl Receipt {
         .into();
         self.persist(&*host.db()?)
     }
+    pub fn is_appx(&self) -> bool {
+        self.asset
+            .as_ref()
+            .is_some_and(|a| super::capabilities::is_windows_app_package(Path::new(&a.name)))
+    }
     pub fn pending_error(&self) -> AppError {
         match self.restart_code {
             Some(code @ (1641 | 3010)) => AppError::RestartRequired(code),
@@ -197,6 +202,38 @@ pub(super) async fn observe(
     let Some(release) = check.row.version.as_deref() else {
         return Ok(None);
     };
+    if check.is_appx() {
+        let Some(baseline) = &check.fresh_before else {
+            return Ok(None);
+        };
+        let Some(intent) = super::appx_receipt::Intent::read(&baseline.expected) else {
+            return Ok(None);
+        };
+        let (expected, name, id) = (
+            baseline.expected.clone(),
+            check.row.name.clone(),
+            check.row.app_id.clone(),
+        );
+        let expected_lookup = expected.clone();
+        let after = super::run_blocking(move || {
+            let entries = candidate_entries(reader, &expected_lookup, &name, &id)?;
+            let [entry]: [PathBuf; 1] = entries.try_into().ok()?;
+            program_evidence(&entry, reader)
+        })
+        .await?;
+        let Some(after) = after else { return Ok(None) };
+        let allowed = if check.row.target.is_empty() {
+            baseline.entries.is_empty() && check.bound_before.is_none()
+        } else {
+            check.bound_before.as_ref().is_some_and(|old| {
+                baseline.entries.as_slice() == std::slice::from_ref(&old.entry)
+                    && intent.successor(&expected, old)
+                    && old.identity == after.identity
+                    && old.native_stamp != after.native_stamp
+            })
+        };
+        return Ok((allowed && intent.registered(&expected, &after)).then_some(after));
+    }
     let native = check
         .asset
         .as_ref()
@@ -385,6 +422,7 @@ async fn reconcile_one(
     };
     let path = old
         .as_ref()
+        .filter(|_| !check.is_appx())
         .map(|a| a.install_path.clone())
         .or_else(|| evidence.entry.to_str().map(str::to_owned));
     let Some(path) = path else {

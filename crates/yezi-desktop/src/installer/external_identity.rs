@@ -207,6 +207,9 @@ mod win {
     }
 
     pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
+        if let Some(package) = crate::installer::appx_receipt::program(path) {
+            return Some(package);
+        }
         let fields = version_strings(path, &["ProductName", "CompanyName", "InternalName"])?;
         Some(ProgramEvidence {
             msi_registration: registration(path, &fields[0], &fields[1]),
@@ -318,6 +321,9 @@ mod win {
     pub(super) fn installer_product(path: &Path, kind: &AssetKind) -> Option<ExpectedProduct> {
         match kind {
             AssetKind::Msi => msi_properties(path),
+            AssetKind::SetupExe if crate::installer::capabilities::is_windows_app_package(path) => {
+                crate::installer::appx_receipt::archive(path)
+            }
             AssetKind::SetupExe => {
                 let fields = version_strings(path, &["ProductName", "CompanyName"])?;
                 Some(ExpectedProduct {
@@ -333,6 +339,9 @@ mod win {
     }
 
     pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
+        if crate::installer::appx_receipt::Intent::read(expected).is_some() {
+            return crate::installer::appx_receipt::candidates(expected);
+        }
         Some(
             registry_rows(expected)?
                 .into_iter()

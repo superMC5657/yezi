@@ -6,6 +6,7 @@ use yezi_model::AssetKind;
 
 #[derive(Debug, Default)]
 pub struct InstallEnvironment {
+    pub windows_app_deployment: bool,
     pub deb_tools: bool,
     pub rpm_tool: bool,
     pub pkexec: bool,
@@ -74,6 +75,7 @@ impl InstallEnvironment {
                 .map(str::to_owned)
                 .collect();
             Self {
+                windows_app_deployment: false,
                 deb_tools: ["/usr/bin/dpkg", "/usr/bin/dpkg-deb", "/usr/bin/dpkg-query"]
                     .into_iter()
                     .all(tool),
@@ -84,7 +86,14 @@ impl InstallEnvironment {
                 foreign_deb_arches,
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            Self {
+                windows_app_deployment: super::platform::windows::appx_native::available(),
+                ..Self::default()
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         Self::default()
     }
 
@@ -105,9 +114,13 @@ impl InstallEnvironment {
                     .iter()
                     .any(|s| DetectedArch::parse_alias(s) == Some(a))
             });
+        let app_package = os == DetectedOs::Windows && advertised_windows_app_package(a);
+        let package_name = is_windows_app_package(std::path::Path::new(&a.name));
         let install = if !os.is_desktop() || (a.os != "all" && a.os != os.as_str()) {
             A::WrongPlatform
-        } else if os == DetectedOs::Windows && advertised_windows_app_package(a) {
+        } else if app_package
+            && (!self.windows_app_deployment || !package_name || kind != Some(SetupExe))
+        {
             // The ordinary Setup EXE receipt cannot attest a user-specific
             // package registration, even when the OS shell exits successfully.
             A::RequiresWindowsAppInstaller
@@ -130,7 +143,8 @@ impl InstallEnvironment {
             A::MissingPackageTool
         } else if matches!(kind, Some(Deb | Rpm)) && !self.pkexec {
             A::MissingAuthorizationTool
-        } else if arch.is_none()
+        } else if app_package
+            || arch.is_none()
             || host.arch == DetectedArch::Universal
             || matches!(kind, Some(Deb | Rpm))
         {
@@ -145,7 +159,7 @@ impl InstallEnvironment {
         } else {
             install
         };
-        let uninstall = if install == A::RequiresWindowsAppInstaller {
+        let uninstall = if app_package {
             A::RequiresWindowsAppInstaller
         } else if matches!(kind, Some(Deb)) && os == DetectedOs::Linux {
             if !self.deb_tools {
@@ -206,6 +220,19 @@ mod tests {
             assert_eq!(action.uninstall, action.install);
             assert_eq!(action.download, A::Available);
         }
+        let capable = InstallEnvironment {
+            windows_app_deployment: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            capable.actions(&item, host).install,
+            A::RequiresWindowsAppInstaller
+        );
+        item.name = "Example.msixbundle".into();
+        let supported = capable.actions(&item, host);
+        assert_eq!(supported.install, A::RequiresInspection);
+        assert_eq!(supported.update, A::RequiresInspection);
+        assert_eq!(supported.uninstall, A::RequiresWindowsAppInstaller);
         item.name = "Example-x64.exe".into();
         item.download_url = "https://example.invalid/Example-x64.exe".into();
         assert!(env.actions(&item, host).install.can_attempt());

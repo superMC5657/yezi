@@ -14,6 +14,7 @@ pub use deb::{
     import_evidence as deb_import_evidence, prepare_entry_selection as prepare_deb_entry_selection,
     scanner_choices as deb_scanner_choices,
 };
+mod appx_receipt;
 pub mod download;
 pub mod downloader_http;
 pub mod downloader_progress;
