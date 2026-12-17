@@ -6867,7 +6867,7 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
     assert_ne!(old.rpm_instance, new.rpm_instance);
     let installed = state.db().unwrap().get_installed_app(id).unwrap().unwrap();
     let receipt =
-        crate::installer::rpm_deployment::RpmReleaseProof::load(&*state.db().unwrap(), &installed)
+        crate::installer::rpm_deployment::RpmReleaseProof::load(&state.db().unwrap(), &installed)
             .unwrap()
             .unwrap();
     assert!(receipt.confirmed_release(env.external_evidence).is_none());
