@@ -1104,6 +1104,152 @@ async fn unchanged_asset_with_replaced_manifest_requires_current_full_projection
 }
 
 #[tokio::test]
+async fn same_etag_rechecks_newly_eligible_sidecar_without_repeating_stable_plan() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+    const ID: &str = "acme/studio";
+    const GUEST: &str = "studio-win-x86.msi";
+    const NATIVE: &str = "studio-win-x64.msi";
+    const PAYLOAD: &str = "legitimate isolated x86 fixture";
+    let digest = yezi_model::sha256_digest_hex(PAYLOAD.as_bytes());
+    for manifest in [false, true] {
+        let state = test_state();
+        let native = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+        *state.asset_host.lock().unwrap() = native;
+        let changed = Arc::new(AtomicBool::new(false));
+        let phase = changed.clone();
+        let sidecar = digest.clone();
+        let srv=serve(move |req| {
+            let path=req.lines().next().and_then(|r|r.split_ascii_whitespace().nth(1)).unwrap();
+            match path {
+                "/repos/acme/studio/releases/latest" => {
+                    if req.to_ascii_lowercase().contains("if-none-match: \"same-release\"") {return Reply::status("304 Not Modified");}
+                    let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+                    let mut assets=vec![
+                        serde_json::json!({"name":GUEST,"size":2_000_000,"id":41,"browser_download_url":format!("http://{host}/guest.msi")}),
+                        serde_json::json!({"name":NATIVE,"size":2_000_000,"id":42,"browser_download_url":format!("http://{host}/native.msi")}),
+                        serde_json::json!({"name":format!("{GUEST}.sha256"),"size":65,"id":43,"browser_download_url":format!("http://{host}/guest.sha256")}),
+                    ];
+                    if manifest {
+                        assets.push(serde_json::json!({"name":"SHA256SUMS","size":90,"id":44,"browser_download_url":format!("http://{host}/sums")}));
+                    }
+                    Reply::ok(serde_json::json!({"tag_name":"v1","body":"same bytes","assets":assets}).to_string()).header("etag","\"same-release\"")
+                }
+                "/sums" if !phase.load(Ordering::SeqCst) => Reply::ok(format!("{}  {NATIVE}\n","ab".repeat(32))),
+                "/sums" => Reply::status("503 Service Unavailable"),
+                "/guest.sha256" => Reply::ok(format!("{sidecar}\n")),
+                "/guest.msi" => Reply::ok(PAYLOAD),
+                "/repos/acme/studio/readme" => Reply::ok("# Studio"),
+                _ => Reply::ok(r#"{"name":"studio","default_branch":"main"}"#),
+            }
+        }).await;
+        let first = resolve_app_detail(&state, github(&srv.base), ID, false)
+            .await
+            .unwrap();
+        let sha = |detail: &AppDetail, name: &str| {
+            detail
+                .releases
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap()
+                .sha256
+                .clone()
+        };
+        let count = |target: &str| {
+            srv.requests()
+                .iter()
+                .filter(|req| {
+                    req.lines()
+                        .next()
+                        .and_then(|r| r.split_ascii_whitespace().nth(1))
+                        == Some(target)
+                })
+                .count()
+        };
+        assert_eq!(sha(&first, GUEST), None);
+        assert_eq!(sha(&first, NATIVE), manifest.then(|| "ab".repeat(32)));
+        assert_eq!(
+            count("/guest.sha256"),
+            0,
+            "unsupported guests must not expand initial network work"
+        );
+        assert_eq!(count("/repos/acme/studio/releases/latest"), 1);
+        assert!(sha(
+            &resolve_app_detail_revalidated(&state, github(&srv.base), ID)
+                .await
+                .unwrap(),
+            GUEST
+        )
+        .is_none());
+        assert_eq!(count("/guest.sha256"), 0);
+        changed.store(true, Ordering::SeqCst);
+        *state.asset_host.lock().unwrap() = native.with_confirmed_guest(DetectedArch::X86);
+        // The ordinary (non-forced) detail path used for exact file choice must
+        // bypass its fresh TTL despite receiving the same validator.
+        let picked = resolve_app_detail(&state, github(&srv.base), ID, false)
+            .await
+            .unwrap();
+        assert_eq!(count("/repos/acme/studio/releases/latest"), 3);
+        assert_eq!(count("/guest.sha256"), 1);
+        assert_eq!(sha(&picked, GUEST), Some(digest.clone()));
+        assert_eq!(
+            sha(&picked, NATIVE),
+            sha(&first, NATIVE),
+            "same publication retains existing evidence when the manifest is briefly unavailable"
+        );
+        let exact = picked.releases.iter().find(|a| a.name == GUEST).unwrap();
+        let body = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&exact.download_url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(Some(yezi_model::sha256_digest_hex(&body)), exact.sha256);
+        assert_eq!(count("/guest.msi"), 1);
+        let current = resolve_app_detail(&state, github(&srv.base), ID, false)
+            .await
+            .unwrap();
+        assert_eq!(sha(&current, GUEST), Some(digest.clone()));
+        assert_eq!(
+            count("/repos/acme/studio/releases/latest"),
+            3,
+            "TTL reuses same policy"
+        );
+        let current = resolve_app_detail_revalidated(&state, github(&srv.base), ID)
+            .await
+            .unwrap();
+        assert_eq!(sha(&current, GUEST), Some(digest.clone()));
+        assert_eq!(count("/repos/acme/studio/releases/latest"), 4);
+        assert_eq!(
+            count("/guest.sha256"),
+            1,
+            "same-policy 304 must not get the sidecar again"
+        );
+        assert_eq!(count("/sums"), if manifest { 2 } else { 0 });
+        assert_eq!(count("/native.msi"), 0);
+        assert_eq!(
+            srv.requests()
+                .iter()
+                .filter(|r| r
+                    .to_ascii_lowercase()
+                    .contains("if-none-match: \"same-release\""))
+                .count(),
+            3
+        );
+    }
+}
+
+#[tokio::test]
 async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
     let srv = serve(|_| Reply::status("304 Not Modified")).await;
 

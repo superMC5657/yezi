@@ -116,6 +116,7 @@ pub(crate) struct TestCatalogHost {
     pub github_token: Mutex<Option<String>>,
     pub data_dir: PathBuf,
     pub signals: RuntimeSignals,
+    pub asset_host: Mutex<yezi_assets::TargetHost>,
 }
 
 #[cfg(test)]
@@ -135,12 +136,17 @@ impl TestCatalogHost {
             github_token: Mutex::new(None),
             data_dir,
             signals,
+            asset_host: Mutex::new(yezi_assets::TargetHost::current()),
         }
     }
 }
 
 #[cfg(test)]
 impl CatalogHost for TestCatalogHost {
+    fn asset_target_host(&self) -> yezi_assets::TargetHost {
+        *self.asset_host.lock().unwrap()
+    }
+
     fn db_handle(&self) -> &Arc<Mutex<Database>> {
         &self.db
     }

@@ -153,6 +153,10 @@ fn known_newer_non_node_update(
     yezi_model::is_version_newer(current_version.trim(), &known_latest).then_some(known_latest)
 }
 
+fn forge_checksum_key(app_id: &str) -> String {
+    format!("yezi:forge-checksum-projection:{app_id}")
+}
+
 /// 读侧版本漂移兜底：若 `api_etag_cache` 或 `update_results` 已记录更新的版本（存量脏库），
 /// 即使 `app_details` 仍在 TTL 内也不再命中，交由条件请求/重拉自愈。
 fn is_cached_detail_behind_local_truth(
@@ -174,12 +178,19 @@ fn is_cached_detail_behind_local_truth(
                         .ok()
                         .map(|raw| (etag, raw))
                 }) {
-                    let marker = rows.get(&marker_ep).map(|(etag, _)| etag.as_str());
+                    let projected = rows.get(&marker_ep);
                     if raw.tag_name.trim() != cached_ver
                         || !crate::github::detail_fetch::permits_cached_projection(
                             &raw,
                             Some(&etag),
-                            marker,
+                            projected.map(|(e, _)| e.as_str()),
+                        )
+                        || !crate::github::detail_fetch::permits_cached_checksum_host(
+                            &raw,
+                            projected.map(|(_, policy)| policy.as_str()),
+                            &crate::github::detail_fetch::checksum_host_stamp(
+                                state.asset_target_host(),
+                            ),
                         )
                         || !crate::github::detail_fetch::release_projection_matches(detail, &raw)
                     {
@@ -188,6 +199,17 @@ fn is_cached_detail_behind_local_truth(
                 }
             }
         }
+    }
+    if non_github_coord(clean_id).is_some()
+        && db
+            .get_etag(&forge_checksum_key(clean_id))
+            .ok()
+            .flatten()
+            .is_some_and(|host| {
+                host != crate::github::detail_fetch::checksum_host_stamp(state.asset_target_host())
+            })
+    {
+        return true;
     }
     known_newer_non_node_update(db, clean_id, cached_ver).is_some()
 }
@@ -280,13 +302,42 @@ async fn resolve_forge_detail(
         .as_ref()
         .map(|c| c.core.latest_version != release_info.tag_name)
         .unwrap_or(true);
-    let skip_checksum = crate::github::detail_fetch::should_skip_checksum_fetch(
-        cached_detail.as_ref(),
-        version_changed,
-        now,
-    );
-    let client = crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
     let host = state.asset_target_host();
+    let checksum_host = crate::github::detail_fetch::checksum_host_stamp(host);
+    let checksum_key = forge_checksum_key(clean_id);
+    // A repeated release with the same tag can still change its attached
+    // manifests; bind a negative result to the same inputs as well as host.
+    let mut assets = release_info
+        .assets
+        .iter()
+        .map(|a| {
+            (
+                &a.name,
+                &a.download_url,
+                a.size_bytes,
+                &a.sha256,
+                &a.upstream_id,
+            )
+        })
+        .collect::<Vec<_>>();
+    assets.sort_unstable();
+    let fingerprint = yezi_model::sha256_digest_hex(
+        &serde_json::to_vec(&(&release_info.tag_name, assets)).map_err(|e| e.to_string())?,
+    );
+    let same_checksum_plan = state
+        .db()
+        .ok()
+        .and_then(|db| db.get_etag_and_payload(&checksum_key).ok().flatten())
+        .is_some_and(|(prior_host, prior_assets)| {
+            prior_host == checksum_host && prior_assets == fingerprint
+        });
+    let skip_checksum = same_checksum_plan
+        && crate::github::detail_fetch::should_skip_checksum_fetch(
+            cached_detail.as_ref(),
+            version_changed,
+            now,
+        );
+    let client = crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
     let (chk_step, chk_why) = crate::github::detail_fetch::fill_release_checksums(
         &mut release_info.assets,
         &client,
@@ -378,7 +429,13 @@ async fn resolve_forge_detail(
         if detail.core.icon.trim().is_empty() {
             restore_existing_cycle_icon(&db, clean_id, &mut detail);
         }
-        persist_detail_and_sync_catalog(state, &db, clean_id, &detail, None, &[], version)?;
+        let marker = EtagWrite {
+            url: checksum_key,
+            etag: checksum_host,
+            payload: fingerprint,
+            timestamp: now,
+        };
+        persist_detail_and_sync_catalog(state, &db, clean_id, &detail, None, &[marker], version)?;
         db_ms = Some(start_db.elapsed().as_millis());
     } else {
         state.catalog().stamp_detail(&mut detail);
@@ -419,10 +476,12 @@ fn prefetch_detail_etags(
     let (release_etag, release_payload) = take(&release_ep);
     let (repo_etag, repo_payload) = take(&repo_ep);
     let (readme_etag, readme_payload) = take(&readme_ep);
+    let (projected_release_etag, projected_checksum_host) = take(&projection_ep);
     crate::github::detail_fetch::DetailEtagPrefetch {
         release_etag,
         release_payload,
-        projected_release_etag: take(&projection_ep).0,
+        projected_release_etag,
+        projected_checksum_host,
         repo_etag,
         repo_payload,
         readme_etag,
