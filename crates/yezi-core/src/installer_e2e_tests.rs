@@ -1382,13 +1382,11 @@ async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_e
             assert_eq!(row.asset_sha256, sha256_hex(&bytes));
             assert_eq!(Path::new(&row.install_path), program);
             assert_eq!(row.install_scope, Some(InstallScope::ExternalInplace));
-            let db = state.db().unwrap();
-            let current = db.installation(ID).unwrap();
+            let current = state.db().unwrap().installation(ID).unwrap();
             assert_eq!(current.layout, "appimage");
             assert_eq!(current.ownership, "external");
             assert_eq!(current.installation_id, original_id);
             assert!(current.removal_grant.is_none());
-            drop(db);
             assert_eq!(fs::read(&program).unwrap(), bytes);
             assert_eq!(
                 program.metadata().unwrap().permissions().mode() & 0o7777,
