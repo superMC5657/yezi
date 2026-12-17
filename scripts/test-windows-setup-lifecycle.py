@@ -26,6 +26,7 @@ def main():
         root = Path(work)
         build(root / "v1", 1)
         build(root / "v2", 2)
+        build(root / "v3", 3)
         for supplied, name in [(args.nsis, "nsis.exe"), (args.inno, "inno.exe"), (args.msi, "fixture.msi")]:
             if supplied is not None:
                 shutil.copyfile(supplied, root / name)

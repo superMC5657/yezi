@@ -33,6 +33,10 @@ def build(root, edition=0):
             ("standalone", "define i32 @main() { ret i32 " + str(edition) + " }"),
             ("tool", "declare dllimport i32 @middle()\ndefine i32 @main() { %r = call i32 @middle() %version = add i32 %r, " + str(edition) + " ret i32 %version }"),
         ]:
+            if name in ("leaf", "middle"):
+                # Keep the harmless linked code stable while each library has
+                # an independently distinguishable edition in its data.
+                source += f"\n@fixture_edition = dllexport constant i32 {edition}\n"
             ir = source.encode()
             ctx = fn("LLVMContextCreate", p)()
             buf = fn("LLVMCreateMemoryBufferWithMemoryRangeCopy", p, s, C.c_size_t, s)(ir, len(ir), b"fixture")
