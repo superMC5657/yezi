@@ -181,6 +181,28 @@ describe('useInstallState：安装流', () => {
     }
   });
 
+  it.each(['download', 'install', 'update'] as const)('%s 成功时，只有被遮挡的详情需要全局通知', async (mode) => {
+    const { rendered, deps } = renderInstall();
+    render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
+    const finish = async () => {
+      if (mode === 'download') {
+        mocks.downloadAsset.mockResolvedValueOnce({ file_path: '/tmp/tool', file_name: 'tool', dir: '/tmp', sha256: '', verified: false });
+        await act(async () => { await rendered.result.current.handleDownloadAsset('org/tool'); });
+      } else {
+        mocks.installApp.mockResolvedValueOnce(makeInstalled('org/tool'));
+        await act(async () => {
+          if (mode === 'install') await rendered.result.current.handleInstallApp('org/tool');
+          else await rendered.result.current.handleUpdateApp('org/tool');
+        });
+      }
+    };
+    await finish();
+    expect(deps.showToast).not.toHaveBeenCalled();
+    render(<ModalShell layer="confirm">Review</ModalShell>);
+    await finish();
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'success');
+  });
+
   it('授权取消只在详情显示，包含取消字样的安装错误仍计入批量失败', async () => {
     const { rendered, deps } = renderInstall();
     render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);

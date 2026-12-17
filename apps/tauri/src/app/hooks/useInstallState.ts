@@ -189,7 +189,7 @@ export function useInstallState({
         invalidateDetailMemoryCache([id, installed.app_id]);
         onAppInstalled?.(id, installed);
         removeDownloadTask(key);
-        opts.onSuccessToast?.(installed);
+        if (!hasInlineFeedback(key)) opts.onSuccessToast?.(installed);
         return { status: 'installed', app: installed };
       } catch (err) {
         if (bindingToken) revokeUnused(bindingToken);
@@ -293,7 +293,10 @@ export function useInstallState({
       beginDownloadTask(key, id, 'download_only', assetName);
       try {
         const res = await tauriApi.downloadAsset(id, assetName);
-        markTaskCompleted(key, res);
+        if (mounted.current) {
+          markTaskCompleted(key, res);
+          if (!hasInlineFeedback(key)) showToast(t('detail.install.download_complete_saved'), 'success');
+        }
         return res;
       } catch (err) {
         if (isCancelledDownloadError(err)) {

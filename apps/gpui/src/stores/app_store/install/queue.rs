@@ -497,7 +497,9 @@ impl AppStore {
                         "toast.install_success"
                     };
                     let msg = t_args(locale, key, &[("name", &self.installed_display_name(id))]);
-                    self.emit_toast(msg, NoticeTone::Success, cx);
+                    if !self.detail_visible(id) {
+                        self.emit_toast(msg, NoticeTone::Success, cx);
+                    }
                 }
                 Outcome::Success
             }

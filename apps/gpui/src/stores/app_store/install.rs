@@ -128,7 +128,25 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(dl) => self.downloads.mark_completed(id, &dl),
+            Ok(dl) => {
+                self.downloads.mark_completed(id, &dl);
+                if !self.detail_visible(id)
+                    && self
+                        .downloads
+                        .get(id)
+                        .is_some_and(|t| t.status == crate::stores::DownloadTaskStatus::Completed)
+                {
+                    self.emit_toast(
+                        t(
+                            Locale::current(cx),
+                            "detail.install.download_complete_saved",
+                        )
+                        .to_owned(),
+                        NoticeTone::Success,
+                        cx,
+                    );
+                }
+            }
             Err(err) => {
                 if let Some(stage) = cancellation_stage(&err) {
                     self.finish_cancellation(id, stage, false, cx);
