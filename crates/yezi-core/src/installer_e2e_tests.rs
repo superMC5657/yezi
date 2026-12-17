@@ -5587,12 +5587,32 @@ mod isolated_deb_facade {
             github_api_base: Some(&next.base),
             forge: None,
         };
+        let mut events = rt.state.events.subscribe();
         let rows = crate::services::updates_check::check_for_updates_inner(&rt.state, true, src)
             .await
             .unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].latest_version, "2.0.0");
-        assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
+        let wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/deb_rebuild_update.json"
+        ))
+        .unwrap();
+        let check_wire = |u: &yezi_model::models::UpdateItem| {
+            assert_eq!(u.app_id, wire["app_id"].as_str().unwrap());
+            assert_eq!(u.current_version, wire["current_version"].as_str().unwrap());
+            assert_eq!(u.latest_version, wire["latest_version"].as_str().unwrap());
+        };
+        check_wire(&rows[0]);
+        let mut emitted = 0;
+        while let Ok(event) = events.try_recv() {
+            if let yezi_net::events::CoreEvent::UpdateItemFound(item) = event {
+                check_wire(&item);
+                emitted += 1;
+            }
+        }
+        assert_eq!(emitted, 1);
+        let cached = rt.updates().get_cached_updates().unwrap();
+        assert_eq!(cached.len(), 1);
+        check_wire(&cached[0]);
     }
     #[tokio::test]
     async fn scanner_selects_same_executable_with_distinct_desktop_argv_across_upgrade_and_restart()

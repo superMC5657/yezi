@@ -9,6 +9,7 @@ import { handleBuildCollectionDeepLink as build } from '../demo/handlers/collect
 import { ReviewContext, useReviewQueue } from '../app/hooks/useReviewQueue';
 import { UninstallReviewDialog } from '../app/UninstallReviewDialog';
 import { InstalledView } from './InstalledView';
+import debRebuildReceipt from '../../../../tests/fixtures/deb_rebuild_update.json';
 // 预热懒加载的分享弹窗模块：全量并行跑时首次动态 import 的转换耗时可能超过 findBy 默认 1s。
 import '../components/CollectionShareModal';
 import type { InstalledApp, UpdateItem, UpdateRule } from '../types';
@@ -210,11 +211,9 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
     expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
 
-    // The rebuilt 2.0.0 is genuinely updatable, but the check's current-version
-    // label must not overwrite the version verified in the installed row.
+    // The same typed fields are asserted at the real Core event and cache boundaries.
     rerender(installed([{
-      app_id: app.app_id, app_name: app.app_name, current_version: '2.0.0',
-      latest_version: '2.0.0', changelog: 'Same tag, verified new archive',
+      ...debRebuildReceipt, app_name: app.app_name, changelog: 'Same tag, verified new archive',
     }]));
     expect(version()).toBe('1.5.0');
     expect(screen.getByText('2.0.0')).toBeTruthy();

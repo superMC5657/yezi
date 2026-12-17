@@ -1352,19 +1352,33 @@ mod tests {
             .is_some());
         assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
 
+        let wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/deb_rebuild_update.json"
+        ))
+        .unwrap();
+        let item = UpdateItem {
+            app_id: wire["app_id"].as_str().unwrap().into(),
+            app_name: app.app_name,
+            current_version: wire["current_version"].as_str().unwrap().into(),
+            latest_version: wire["latest_version"].as_str().unwrap().into(),
+            changelog: "Same tag, verified new archive".into(),
+            icon: None,
+            icon_bg: None,
+        };
+        // A retired check for an installation whose *local* version was 2.0.0
+        // cannot update this 1.5.0 row. Do not weaken that stale-event guard.
+        let mut stale = item.clone();
+        stale.current_version.clone_from(&item.latest_version);
         store.update(&mut vcx, |s, cx| {
-            s.handle_core_event(
-                &CoreEvent::UpdateItemFound(UpdateItem {
-                    app_id: id.into(),
-                    app_name: app.app_name,
-                    current_version: "2.0.0".into(),
-                    latest_version: "2.0.0".into(),
-                    changelog: "Same tag, verified new archive".into(),
-                    icon: None,
-                    icon_bg: None,
-                }),
-                cx,
-            );
+            s.handle_core_event(&CoreEvent::UpdateItemFound(stale), cx)
+        });
+        draw(&mut vcx);
+        assert!(vcx
+            .debug_bounds("installed-version-chip-true-2.0.0")
+            .is_none());
+        assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
+        store.update(&mut vcx, |s, cx| {
+            s.handle_core_event(&CoreEvent::UpdateItemFound(item), cx)
         });
         draw(&mut vcx);
         assert!(vcx
