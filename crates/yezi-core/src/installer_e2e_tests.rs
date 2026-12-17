@@ -564,18 +564,31 @@ async fn download_only_verifies_the_exact_sidecar_after_same_release_guest_enabl
     let bytes = b"isolated publisher installer receipt";
     let digest = sha256_hex(bytes);
     let log = RequestLog::default();
-    let server = start_mock_github_logged(
-        MockReleaseSpec {
-            tag_name: "1.0",
-            assets: vec![
-                (x86, 2_000_000, bytes.to_vec(), false),
-                (sidecar, 65, format!("{digest}\n").into_bytes(), false),
-            ],
-        },
-        Some(log.clone()),
-        false,
-    )
-    .await;
+    let requests = log.clone();
+    let manifest = digest.clone();
+    // No release-level digest and no SHA256SUMS: exactly one publisher sidecar.
+    let server=serve(move |req| {
+        requests.lock().unwrap().push(req.to_owned());
+        let path=req.lines().next().and_then(|r|r.split_ascii_whitespace().nth(1)).unwrap();
+        if path.ends_with("/releases/latest") {
+            if req.to_ascii_lowercase().contains("if-none-match: \"original\"") {
+                requests.lock().unwrap().push("→304".into());
+                return Reply::status("304 Not Modified");
+            }
+            let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+            return Reply::ok(serde_json::json!({"tag_name":"1.0","body":"fixture","assets":[
+                {"name":x86,"id":31,"size":2_000_000,"browser_download_url":format!("http://{host}/dl/{x86}")},
+                {"name":sidecar,"id":32,"size":65,"browser_download_url":format!("http://{host}/dl/{sidecar}")}
+            ]}).to_string()).header("etag","\"original\"");
+        }
+        match path.strip_prefix("/dl/") {
+            Some(name) if name==x86=>Reply::ok(bytes.to_vec()),
+            Some(name) if name==sidecar=>Reply::ok(format!("{manifest}\n")),
+            Some(_)=>Reply::status("404 Not Found"),
+            _ if path.ends_with("/readme")=>Reply::ok("# Studio"),
+            _=>Reply::ok(r#"{"name":"studio","default_branch":"main"}"#),
+        }
+    }).await;
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, _) = setup_state(tmp.path());
     let host = SourcesHost {

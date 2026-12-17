@@ -401,7 +401,7 @@ fn prefetch_reads_all_three_detail_etags() {
     let readme = crate::github::github_readme_endpoint("o", "r");
     db.save_etag(&rel, "e1", "p1", 1).unwrap();
     db.save_etag(&readme, "e3", "p3", 1).unwrap();
-    let got = prefetch_detail_etags(&db, "o", "r");
+    let got = prefetch_detail_etags(&db, "o", "r").unwrap();
     assert_eq!(got.release_etag.as_deref(), Some("e1"));
     assert_eq!(got.release_payload.as_deref(), Some("p1"));
     assert_eq!(got.repo_etag, None);
@@ -1249,6 +1249,125 @@ async fn same_etag_rechecks_newly_eligible_sidecar_without_repeating_stable_plan
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_304_and_200_cannot_replace_current_manifest_across_sqlite_connections() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+    use std::time::Duration;
+    const ID: &str = "acme/studio";
+    const PRIMARY: &str = "studio-win-x64.msi";
+    for late_304 in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let dbpath = temp.path().join("release-race.sqlite3");
+        let a = crate::TestCatalogHost::test_with(
+            Database::open(&dbpath).unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        let b = crate::TestCatalogHost::test_with(
+            Database::open(&dbpath).unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let delayed = entered.clone();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let phase = counter.clone();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let resume = Mutex::new(resume);
+        let server=serve(move |req| {
+            let path=req.lines().next().and_then(|r|r.split_ascii_whitespace().nth(1)).unwrap();
+            match path {
+                "/repos/acme/studio/releases/latest"=>{
+                    let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+                    let payload=|validator:&str,manifest:&str,sum_id:u64| Reply::ok(serde_json::json!({
+                        "tag_name":"v1","body":"same tag","assets":[
+                            {"name":PRIMARY,"size":2_000_000,"id":51,"browser_download_url":format!("http://{host}/studio.msi")},
+                            {"name":"SHA256SUMS","size":100,"id":sum_id,"browser_download_url":format!("http://{host}/{manifest}")}
+                        ]
+                    }).to_string()).header("etag",validator);
+                    match phase.fetch_add(1,Ordering::SeqCst) {
+                        0=>payload("\"old\"","old-sums",52),
+                        1=>{
+                            assert!(req.to_ascii_lowercase().contains("if-none-match: \"old\""));
+                            delayed.notify_one();
+                            resume.lock().unwrap().recv_timeout(Duration::from_secs(12)).unwrap();
+                            if late_304 {Reply::status("304 Not Modified")}
+                            else {payload("\"interim\"","old-sums",53)}
+                        }
+                        2=>payload("\"win\"","new-sums",54),
+                        _=>{
+                            assert!(req.to_ascii_lowercase().contains("if-none-match: \"win\""));
+                            Reply::status("304 Not Modified")
+                        }
+                    }
+                }
+                "/old-sums"=>Reply::ok(format!("{}  {PRIMARY}\n","ab".repeat(32))),
+                "/new-sums"=>Reply::ok(format!("{}  {PRIMARY}\n","cd".repeat(32))),
+                "/repos/acme/studio/readme"=>Reply::ok("# Studio"),
+                _=>Reply::ok(r#"{"name":"studio","default_branch":"main"}"#),
+            }
+        }).await;
+        let sha = |row: &AppDetail| {
+            row.releases
+                .iter()
+                .find(|r| r.name == PRIMARY)
+                .unwrap()
+                .sha256
+                .clone()
+                .unwrap()
+        };
+        let got = resolve_app_detail(&a, github(&server.base), ID, false)
+            .await
+            .unwrap();
+        assert_eq!(sha(&got), "ab".repeat(32));
+        let lag = async {
+            resolve_app_detail_revalidated(&a, github(&server.base), ID)
+                .await
+                .unwrap()
+        };
+        let win = async {
+            tokio::time::timeout(Duration::from_secs(6), entered.notified())
+                .await
+                .unwrap();
+            let fresh = resolve_app_detail_revalidated(&b, github(&server.base), ID)
+                .await
+                .unwrap();
+            release.send(()).unwrap();
+            fresh
+        };
+        let (late, winner) = tokio::join!(lag, win);
+        assert_eq!(sha(&winner), "cd".repeat(32));
+        assert_eq!(
+            sha(&late),
+            sha(&winner),
+            "late {} must return the winner",
+            if late_304 { 304 } else { 200 }
+        );
+        for state in [&a, &b] {
+            let db = state.db().unwrap();
+            let raw = crate::github::github_latest_release_endpoint("acme", "studio");
+            let marker = crate::github::detail_fetch::projection_etag_key(&raw);
+            assert_eq!(db.get_etag(&raw).unwrap().as_deref(), Some("\"win\""));
+            let (validator, host) = db.get_etag_and_payload(&marker).unwrap().unwrap();
+            assert_eq!(validator, "\"win\"");
+            assert_eq!(
+                host,
+                crate::github::detail_fetch::checksum_host_stamp(state.asset_target_host())
+            );
+            assert_eq!(
+                sha(&db.get_app_detail(ID, None).unwrap().unwrap()),
+                sha(&winner)
+            );
+        }
+        let reopened = resolve_app_detail_revalidated(&b, github(&server.base), ID)
+            .await
+            .unwrap();
+        assert_eq!(sha(&reopened), sha(&winner));
+        assert_eq!(counter.load(Ordering::SeqCst), 4);
+    }
+}
+
 #[tokio::test]
 async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
     let srv = serve(|_| Reply::status("304 Not Modified")).await;
@@ -1334,7 +1453,7 @@ async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
 }
 
 #[test]
-fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
+fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
     let state = test_state();
     {
         let db = state.db().unwrap();
@@ -1357,8 +1476,12 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         &mut new_empty,
         None,
         &[],
-        2_000,
-        state.catalog().projection_version(),
+        GithubPersist {
+            now: 2_000,
+            version: state.catalog().projection_version(),
+            watch: None,
+            clear_validators: false,
+        },
     )
     .unwrap();
     assert!(persisted);
@@ -1367,7 +1490,7 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         "must not borrow v0.2.1 assets into v0.2.3"
     );
 
-    // 还原旧版本 v0.2.1 行后，同版本空 releases 仍可沿用缓存资产。
+    // The same tag with a genuinely empty Release is not proof of old assets.
     {
         let db = state.db().unwrap();
         let mut old = detail("acme/tool", "acme", "tool");
@@ -1387,13 +1510,24 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         &mut same_empty,
         None,
         &[],
-        3_000,
-        state.catalog().projection_version(),
+        GithubPersist {
+            now: 3_000,
+            version: state.catalog().projection_version(),
+            watch: None,
+            clear_validators: false,
+        },
     )
     .unwrap();
     assert!(persisted_same);
-    assert_eq!(same_empty.releases.len(), 1);
-    assert_eq!(same_empty.releases[0].name, "app-0.2.1-setup.exe");
+    assert!(same_empty.releases.is_empty());
+    assert!(state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/tool", None)
+        .unwrap()
+        .unwrap()
+        .releases
+        .is_empty());
 }
 
 #[tokio::test]
@@ -1768,8 +1902,12 @@ fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change(
         &mut delayed,
         None,
         &[],
-        1_000,
-        generation
+        GithubPersist {
+            now: 1_000,
+            version: generation,
+            watch: None,
+            clear_validators: false
+        }
     )
     .is_err());
     let db = state.db().unwrap();
@@ -1838,8 +1976,20 @@ fn other_connection_cannot_restore_removed_catalog_metadata_from_delayed_detail(
     let mut delayed = detail("acme/tool", "acme", "tool");
     delayed.core.icon = "https://raw.githubusercontent.com/acme/tool/old.png".into();
     assert_eq!(
-        persist_github_detail(&state, "acme/tool", &mut delayed, None, &[], 1000, version)
-            .unwrap_err(),
+        persist_github_detail(
+            &state,
+            "acme/tool",
+            &mut delayed,
+            None,
+            &[],
+            GithubPersist {
+                now: 1000,
+                version,
+                watch: None,
+                clear_validators: false
+            }
+        )
+        .unwrap_err(),
         CATALOG_CHANGED,
     );
     assert!(other.get_app_detail("acme/tool", None).unwrap().is_none());

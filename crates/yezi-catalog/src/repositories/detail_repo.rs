@@ -38,7 +38,7 @@ impl DetailRepository {
         etag_writes: &[EtagWrite],
         expected_revision: Option<u64>,
     ) -> Result<bool> {
-        db.with_immediate_transaction(|| {
+        db.in_write_scope(|| {
             if let Some(expected) = expected_revision {
                 if db.catalog_projection_revision()? != expected {
                     return Ok(false);

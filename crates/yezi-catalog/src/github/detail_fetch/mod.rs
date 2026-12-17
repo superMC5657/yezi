@@ -41,6 +41,7 @@ pub struct DetailFetchOutput {
     pub detail: AppDetail,
     pub etag_writes: Vec<EtagWrite>,
     pub release_cache_written: bool,
+    pub(crate) release_without_validator: bool,
     pub icon_resolution: Option<crate::icons::DetailIconResolution>,
     pub diag: DetailFetchDiag,
 }
@@ -651,6 +652,7 @@ impl CatalogService {
                     detail,
                     etag_writes,
                     release_cache_written: false,
+                    release_without_validator: false,
                     icon_resolution: None,
                     diag,
                 });
@@ -679,6 +681,7 @@ impl CatalogService {
                     detail: *existing,
                     etag_writes,
                     release_cache_written: false,
+                    release_without_validator: false,
                     icon_resolution: None,
                     diag,
                 });
@@ -711,6 +714,8 @@ impl CatalogService {
             });
         }
         let release_cache_written = new_cache.is_some();
+        let release_without_validator =
+            matches!(&release_outcome, EtagGetOutcome::Fresh { etag: None, .. });
         if let Some((rel_etag, rel_payload)) = new_cache {
             etag_writes.push(EtagWrite {
                 url: release_url.clone(),
@@ -830,9 +835,18 @@ impl CatalogService {
         // A change in eligibility is not a new release. Preserve trusted
         // hashes for the exact same assets from the same validator; freshly
         // returned manifests still go through normal digest agreement.
-        if same_asset_projection && !same_checksum_host {
+        if same_asset_projection
+            && !same_checksum_host
+            && matches!(&release_outcome, EtagGetOutcome::NotModified)
+        {
             for asset in cached_detail.iter().flat_map(|d| &d.releases) {
-                if let Some(sha) = &asset.sha256 {
+                if let Some(sha) = asset.sha256.as_ref().filter(|_| {
+                    asset
+                        .upstream_id
+                        .as_deref()
+                        .and_then(|id| id.parse::<std::num::NonZeroU64>().ok())
+                        .is_some()
+                }) {
                     checksums
                         .entry(asset.name.clone())
                         .or_insert_with(|| sha.clone());
@@ -923,6 +937,7 @@ impl CatalogService {
             detail,
             etag_writes,
             release_cache_written,
+            release_without_validator,
             icon_resolution: Some(icon_resolution),
             diag,
         })
