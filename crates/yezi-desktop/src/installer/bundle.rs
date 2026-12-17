@@ -33,6 +33,27 @@ pub(super) fn prove(app: &InstalledApp) -> AppResult<String> {
     prove_in(app, &update_roots(Some(app)))
 }
 
+/// The preview checks permission without creating a probe file. The actual
+/// installer separately rechecks permissions at the place where it writes.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn check_update_parent(path: &Path) -> AppResult<()> {
+    use rustix::fs::{accessat, Access};
+    let parent = path.parent().ok_or("缺少应用程序安装目录")?;
+    let dir = walk(parent)?;
+    if dir.metadata()?.mode() & 0o222 == 0
+        || accessat(
+            &dir,
+            ".",
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )
+        .is_err()
+    {
+        return Err(format!("原应用程序包的父目录不可写：{}", parent.display()).into());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn isolate(app: &InstalledApp, expected: &str, dest: &Path) -> AppResult<()> {
     isolate_in(app, expected, dest, &allowed_roots())
@@ -872,6 +893,118 @@ mod tests {
             b"never run fixture"
         );
         assert_eq!(proof.unwrap(), prove_in(&fx.app, &roots).unwrap());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn renamed_external_bundle_is_bound_for_two_updates_without_removal_rights() {
+        use crate::installer::{managed, review::Previous, InstallerHost, TestInstallerHost};
+        use yezi_db::Database;
+        use yezi_model::models::InstallScope;
+
+        let mut f = fixture();
+        let home = f.root.parent().unwrap();
+        let custom = home.join("User Apps");
+        fs::create_dir(&custom).unwrap();
+        let dest = custom.join("My Editor.app");
+        fs::rename(&f.app.install_path, &dest).unwrap();
+        f.app.install_path = dest.to_string_lossy().into_owned();
+        f.app.install_method = "system_import".into();
+        f.app.install_scope = Some(InstallScope::ExternalInplace);
+        let neighbor = f.root.join("My Editor.app");
+        fs::create_dir_all(&neighbor).unwrap();
+        fs::write(neighbor.join("neighbor.txt"), b"not this installation").unwrap();
+
+        let binary = "Contents/MacOS/Fixture";
+        let brew = home.join("Caskroom/editor/Fixture.app");
+        fs::create_dir_all(&brew).unwrap();
+        let mut brew_app = f.app.clone();
+        brew_app.install_path = brew.to_string_lossy().into_owned();
+        assert!(user_update_root(&brew_app, home).is_none());
+        assert!(prove_in(&brew_app, &[brew.parent().unwrap().to_path_buf()]).is_err());
+        assert!(brew.is_dir());
+
+        assert_eq!(user_update_root(&f.app, home), Some(custom.clone()));
+        let entries_before = fs::read_dir(&custom).unwrap().count();
+        fs::set_permissions(&custom, fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = check_update_parent(&dest).unwrap_err();
+        assert!(blocked.to_string().contains("父目录不可写"), "{blocked}");
+        assert_eq!(fs::read_dir(&custom).unwrap().count(), entries_before);
+        fs::set_permissions(&custom, fs::Permissions::from_mode(0o700)).unwrap();
+        check_update_parent(&dest).unwrap();
+        assert_eq!(fs::read_dir(&custom).unwrap().count(), entries_before);
+
+        let roots = [custom.clone()];
+        let ledger = home.join("ledger.sqlite");
+        {
+            let db = Database::open(ledger.clone()).unwrap();
+            managed::record_installed(&db, &f.app).unwrap();
+            let proof = prove_in(&f.app, &roots).unwrap();
+            db.exec_write(
+                "UPDATE installation_instances SET layout='bundle',ownership='external',file_proof=?1 WHERE app_id=?2",
+                rusqlite::params![proof, f.app.app_id],
+            ).unwrap();
+        }
+        for (previous, version, previous_bytes) in [
+            ("1", "2", b"never run fixture".as_slice()),
+            ("2", "3", b"2".as_slice()),
+        ] {
+            let host = TestInstallerHost::new(Database::open(ledger.clone()).unwrap());
+            let (app, instance) = {
+                let db = host.db().unwrap();
+                (
+                    db.get_managed_record(&f.app.app_id).unwrap().unwrap(),
+                    db.installation(&f.app.app_id).unwrap(),
+                )
+            };
+            assert_eq!(app.version, previous);
+            assert!(instance.removal_grant.is_none());
+            let journal = Previous::new(&host, Some(&app)).unwrap();
+            let stage = new_stage(&custom);
+            fs::write(stage.join(binary), version).unwrap();
+            let (backup, new_proof) = publish_in(
+                &stage,
+                &dest,
+                Some((&app, instance.file_proof.as_deref().unwrap())),
+                &app.app_id,
+                &roots,
+                &journal,
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(fs::read(dest.join(binary)).unwrap(), version.as_bytes());
+            let backup = backup.unwrap();
+            assert_eq!(fs::read(backup.join(binary)).unwrap(), previous_bytes);
+            let mut updated = app;
+            updated.version = version.into();
+            let db = host.db().unwrap();
+            db.durable(|| {
+                journal.finish(&db, &backup)?;
+                managed::record_upgrade(&db, &updated)?;
+                db.exec_write(
+                    "UPDATE installation_instances SET layout='bundle',ownership='external',file_proof=?1 WHERE app_id=?2",
+                    rusqlite::params![new_proof, updated.app_id],
+                )?;
+                Ok(())
+            }).unwrap();
+            let next = db.installation(&updated.app_id).unwrap();
+            assert_eq!(
+                next.file_proof.as_deref(),
+                Some(prove_in(&updated, &roots).unwrap().as_str())
+            );
+            assert_eq!(next.ownership, "external");
+            assert!(next.removal_grant.is_none());
+            assert!(db
+                .uninstall_history()
+                .unwrap()
+                .iter()
+                .any(|row| row.contains("available")));
+        }
+        assert_eq!(
+            fs::read(neighbor.join("neighbor.txt")).unwrap(),
+            b"not this installation"
+        );
+        assert!(!custom.join("Fixture.app").exists());
     }
 
     #[test]

@@ -31,20 +31,26 @@ fn locked_installation(
     revoke: bool,
     guard: InstallLockGuard,
 ) -> AppResult<(InstallLockGuard, InstalledApp, Installation)> {
-    let (app, instance) = {
-        let db = state.db()?;
-        (
-            (if revoke {
-                db.get_managed_record(id)?
-            } else {
-                db.get_installed_app(id)?
-            })
-            .ok_or("请刷新已安装列表")?,
-            db.installation(id)?,
-        )
-    };
+    let (app, instance) = read_installation(state, id, revoke)?;
     guard.lock_installed(&app)?;
     Ok((guard, app, instance))
+}
+
+fn read_installation(
+    state: &dyn InstallerHost,
+    id: &str,
+    revoke: bool,
+) -> AppResult<(InstalledApp, Installation)> {
+    let db = state.db()?;
+    Ok((
+        (if revoke {
+            db.get_managed_record(id)?
+        } else {
+            db.get_installed_app(id)?
+        })
+        .ok_or("请刷新已安装列表")?,
+        db.installation(id)?,
+    ))
 }
 
 pub(super) fn reject_package_entry(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<()> {
@@ -301,6 +307,47 @@ fn image_layout(app: &InstalledApp, instance: &Installation) -> Option<&'static 
     (instance.layout == "unknown" || instance.layout == layout).then_some(layout)
 }
 
+/// Older scanner versions stored Contents/MacOS/<main> rather than the
+/// bundle root. Resolve that exact main entry only for an unbound external
+/// macOS app; defer database changes to the ordinary confirmed update.
+fn binding_record(
+    state: &dyn InstallerHost,
+    guard: &InstallLockGuard,
+    app: &InstalledApp,
+    instance: &Installation,
+    action: LifecycleAction,
+) -> AppResult<Option<InstalledApp>> {
+    if cfg!(target_os = "macos")
+        && action == BindFile
+        && app.install_method == "system_import"
+        && app.install_scope == Some(InstallScope::ExternalInplace)
+        && instance.layout == "unknown"
+        && instance.ownership == "unknown"
+        && instance.file_proof.is_none()
+        && instance.removal_grant.is_none()
+        && app.uninstall_command.as_deref().is_none_or(str::is_empty)
+    {
+        let path = Path::new(&app.install_path);
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+            && path.ancestors().any(|p| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+            })
+        {
+            reject_package_entry(state, app)?;
+            let bundle = yezi_scanner::macos::verified_scanned_bundle(path)
+                .ok_or("原路径不是应用包中声明的主程序，请重新核对")?;
+            guard.lock_path(&bundle)?;
+            let mut bound = app.clone();
+            bound.install_path = bundle.to_str().ok_or("应用包路径不能用于绑定")?.to_owned();
+            return Ok(Some(bound));
+        }
+    }
+    Ok(None)
+}
+
 /// A removal grant still requires a separate uninstall preview and confirmation.
 pub fn preview_file_consent(
     state: &dyn InstallerHost,
@@ -310,8 +357,12 @@ pub fn preview_file_consent(
     if !matches!(action, BindFile | AllowRemoval) {
         return Err("无效的文件授权请求".into());
     }
-    let (guard, app, instance) = current(state, &id, false)?;
-    let image = action == BindFile && image_layout(&app, &instance).is_some();
+    let guard = state.install_locks().try_acquire(&id)?;
+    let (app, instance) = read_installation(state, &id, false)?;
+    let rebound = binding_record(state, &guard, &app, &instance, action)?;
+    guard.lock_installed(&app)?;
+    let binding = rebound.as_ref().unwrap_or(&app);
+    let image = action == BindFile && image_layout(binding, &instance).is_some();
     if (!image && !external_file(&app, &instance))
         || yezi_scanner::NodePm::from_method(&app.install_method).is_some()
     {
@@ -328,7 +379,7 @@ pub fn preview_file_consent(
     {
         return Ok(None);
     }
-    let (target, detail, proof) = match review_file(state, &app, &instance, action) {
+    let (target, detail, proof) = match review_file(state, binding, &instance, action) {
         // Package-owned imports stay with the system planner. A failed file
         // check must not fall through to installer discovery by display name.
         Err(_)
@@ -393,7 +444,11 @@ fn review_file(
             proof
         };
         #[cfg(target_os = "macos")]
-        let proof = super::bundle::prove(app)?;
+        let proof = {
+            let proof = super::bundle::prove(app)?;
+            super::bundle::check_update_parent(path)?;
+            proof
+        };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         return Ok((
             app.install_path.clone(),
@@ -492,13 +547,15 @@ pub(super) fn apply_locked(
     expected: &str,
     guard: InstallLockGuard,
 ) -> AppResult<()> {
-    let (guard, app, instance) = locked_installation(
+    let (app, instance) = read_installation(
         state,
         id,
         matches!(action, RevokeRemoval | LifecycleAction::PathRemove),
-        guard,
     )?;
-    let (_, _, proof) = review_file(state, &app, &instance, action)?;
+    let rebound = binding_record(state, &guard, &app, &instance, action)?;
+    guard.lock_installed(&app)?;
+    let binding = rebound.as_ref().unwrap_or(&app);
+    let (_, _, proof) = review_file(state, binding, &instance, action)?;
     if identity(&guard, &app, &instance, &proof)? != expected {
         return Err("程序、权限或安装记录已变化，请重新确认".into());
     }
@@ -518,6 +575,15 @@ pub(super) fn apply_locked(
     let db = state.db()?;
     db.durable(|| {
         db.advance_preview(&instance)?;
+        if let Some(bound) = rebound.as_ref() {
+            let live = db
+                .get_installed_app(id)?
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            if live.install_path != app.install_path || live.install_method != app.install_method {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            db.save_installed_app(bound)?;
+        }
         // The grant carries its own proof. It never changes the upgrade target.
         let count = if action == BindFile {
             db.exec_write(
@@ -526,7 +592,7 @@ pub(super) fn apply_locked(
                 params![
                     proof,
                     instance.installation_id,
-                    image_layout(&app, &instance).unwrap_or("single_file")
+                    image_layout(binding, &instance).unwrap_or("single_file")
                 ],
             )?
         } else {
