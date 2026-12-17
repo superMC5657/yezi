@@ -329,6 +329,93 @@ async fn start_mock_github_logged(
     .await
 }
 
+// Hold a real Release response open before any asset URL can be selected.
+#[tokio::test]
+async fn cancelling_real_release_request_releases_both_command_paths() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for install in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, downloads, _) = setup_state(directory.path());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let release_seen = Arc::new(tokio::sync::Notify::new());
+        let observed = Arc::clone(&release_seen);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let observed = Arc::clone(&observed);
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut chunk = [0u8; 512];
+                    while head.len() < 8192 && !head.windows(4).any(|c| c == b"\r\n\r\n") {
+                        let n = socket.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        head.extend_from_slice(&chunk[..n]);
+                    }
+                    let req = String::from_utf8_lossy(&head);
+                    if req.lines().next().unwrap_or("").contains("/releases") {
+                        observed.notify_one();
+                        // Do not send headers. Closing the client on cancel releases this reader.
+                        let _ = socket.read(&mut chunk).await;
+                    } else {
+                        let body = r#"{"name":"tool","default_branch":"main","stargazers_count":0,"forks_count":0}"#;
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = socket.write_all(reply.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        let id = "acme/tool";
+        let host = SourcesHost {
+            state: &state,
+            sources: DetailSources {
+                github_api_base: Some(&base),
+                forge: None,
+            },
+        };
+        let events = EventHub::new(16);
+        let work = crate::installer::with_download_attempt(Some(44), async {
+            if install {
+                InstallEngine::install_or_update_with_env(
+                    Some(&events),
+                    &host,
+                    InstallRequest {
+                        app_id: id.into(),
+                        ..Default::default()
+                    },
+                    win_host(),
+                )
+                .await
+                .map(|_| ())
+            } else {
+                crate::installer::download::download_only(&events, &host, id, None)
+                    .await
+                    .map(|_| ())
+            }
+        });
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(work, async {
+                release_seen.notified().await;
+                assert!(state.downloads.cancel_attempt(id, Some(44)));
+            })
+        })
+        .await
+        .expect("local Release barrier");
+        server.abort();
+        assert!(result.unwrap_err().is_cancelled());
+        assert_eq!(
+            state.downloads.snapshot().first().unwrap().state,
+            DownloadState::Cancelled
+        );
+        assert!(state.install_locks.try_acquire(id).is_ok());
+        assert!(!state.downloads.cancel_attempt(id, Some(44)));
+        assert_eq!(downloads.read_dir().unwrap().count(), 0);
+    }
+}
+
 fn setup_state(temp: &Path) -> (AppState, PathBuf, PathBuf) {
     let dl_dir = temp.join("downloads");
     let portable_dir = temp.join("yezi-portable");
