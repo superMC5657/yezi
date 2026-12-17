@@ -1094,13 +1094,44 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
     );
     assert!(install().unwrap_err().contains("private.dll"));
     assert!(!target.exists());
+    let library = |import| {
+        let mut file = media_tool_pe(import);
+        file[0x96..0x98].copy_from_slice(&0x2022u16.to_le_bytes());
+        file
+    };
+    let leaf = library("kernel32.dll");
+    let middle = library("leaf.dll");
+    let mut wrong = leaf.clone();
+    wrong[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+    for rejected in [
+        None,
+        Some(&b"inert"[..]),
+        Some(wrong.as_slice()),
+        Some(plain.as_slice()),
+    ] {
+        let mut members = vec![
+            ("Media.exe", plain.as_slice()),
+            ("Private.DLL", middle.as_slice()),
+        ];
+        if let Some(file) = rejected {
+            members.push(("LEAF.DLL", file));
+        }
+        write_zip(&archive, &members);
+        assert!(install().unwrap_err().contains("leaf.dll"));
+        assert!(!target.exists());
+    }
     write_zip(
         &archive,
-        &[("Media.exe", &plain), ("private.dll", b"inert")],
+        &[
+            ("Media.exe", &plain),
+            ("Private.DLL", &middle),
+            ("LEAF.DLL", &leaf),
+        ],
     );
     let entry = install().unwrap();
     assert_eq!(std::fs::read(&entry.main).unwrap(), plain);
-    assert_eq!(std::fs::read(target.join("private.dll")).unwrap(), b"inert");
+    assert_eq!(std::fs::read(target.join("Private.DLL")).unwrap(), middle);
+    assert_eq!(std::fs::read(target.join("LEAF.DLL")).unwrap(), leaf);
     assert!(
         super::super::single_file::validate_binary(&entry.main, windows)
             .unwrap_err()
