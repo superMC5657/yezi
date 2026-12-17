@@ -170,6 +170,14 @@ pub async fn get_platforms_lite(
 }
 
 #[tauri::command]
+pub async fn cached_card_actions(
+    rt: Rt<'_>,
+    ids: Vec<String>,
+) -> AppResult<HashMap<String, yezi_core::models::ActionAvailability>> {
+    rt.installer().cached_card_actions(ids).await
+}
+
+#[tauri::command]
 pub async fn get_cached_app_details_batch(
     rt: Rt<'_>,
     ids: Vec<String>,

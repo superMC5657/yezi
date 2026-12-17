@@ -328,6 +328,13 @@ pub struct InstallerFacade {
 }
 
 impl InstallerFacade {
+    pub async fn cached_card_actions(
+        &self,
+        ids: Vec<String>,
+    ) -> AppResult<std::collections::HashMap<String, crate::models::ActionAvailability>> {
+        super::installer_query::cached_card_actions(self.state.clone(), ids).await
+    }
+
     pub async fn installed_inventory_json(&self) -> AppResult<Option<String>> {
         super::installer_query::installed_inventory_json(&self.state).await
     }

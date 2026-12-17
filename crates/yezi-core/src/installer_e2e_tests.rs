@@ -3543,3 +3543,80 @@ async fn host_capability_prevents_an_unusable_download_and_tracks_refresh() {
     .unwrap();
     assert_eq!(asset.name, name);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn visible_card_batch_uses_only_fresh_public_rows_and_current_machine_facts() {
+    use crate::models::ActionAvailability;
+    use crate::services::installer_query::cached_card_actions;
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let state = Arc::new(state);
+    let id = "acme/demo";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0",
+        assets: vec![("demo-win64-setup.exe", 5_000_000, vec![0; 128], true)],
+    })
+    .await;
+    let mut detail = {
+        let source = SourcesHost {
+            state: &state,
+            system_tools: false,
+            sources: DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+        };
+        source.resolve_detail(id, false).await.unwrap()
+    };
+    drop(srv);
+    let asset = detail.releases.first_mut().unwrap();
+    asset.os = "windows".into();
+    asset.kind = "setup_exe".into();
+    asset.arch = "x86_64".into();
+    // Never trust action flags persisted by a previous machine.
+    asset.actions = Some(crate::models::ReleaseActions {
+        install: ActionAvailability::Available,
+        download: ActionAvailability::Available,
+        update: ActionAvailability::Available,
+        uninstall: ActionAvailability::Available,
+    });
+    detail.releases.truncate(1);
+    {
+        let db = state.db().unwrap();
+        db.set_setting("detail_cache_ttl_minutes", "60").unwrap();
+        db.save_app_detail(id, &detail).unwrap();
+        let mut private = detail.clone();
+        private.is_private = true;
+        db.save_app_detail("acme/private", &private).unwrap();
+    }
+    let rows = cached_card_actions(
+        state.clone(),
+        vec![id.into(), "acme/private".into(), "acme/uncached".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.get(id), Some(&ActionAvailability::WrongPlatform));
+    let a = &mut detail.releases[0];
+    a.name = "demo-x86_64.AppImage".into();
+    a.os = "linux".into();
+    a.kind = "appimage".into();
+    state.db().unwrap().save_app_detail(id, &detail).unwrap();
+    assert!(cached_card_actions(state.clone(), vec![id.into()])
+        .await
+        .unwrap()[id]
+        .can_attempt());
+    state
+        .db()
+        .unwrap()
+        .set_setting("detail_cache_ttl_minutes", "0")
+        .unwrap();
+    assert!(cached_card_actions(state.clone(), vec![id.into()])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(cached_card_actions(state, vec![id.into(); 129])
+        .await
+        .is_err());
+}

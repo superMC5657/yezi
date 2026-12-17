@@ -3,8 +3,8 @@
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    card_description, resolve_install_action, skeleton_box, AppIcon, InstallActionKind, StarTag,
-    VerifiedBadge, VerifiedBadgeSize,
+    card_description, skeleton_box, AppIcon, InstallActionKind, StarTag, VerifiedBadge,
+    VerifiedBadgeSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
@@ -96,6 +96,7 @@ impl HeroBanner {
 
 impl RenderOnce for HeroBanner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let capability = crate::components::card_capability::available(&self.app.core.id, cx);
         let initial_wide = should_show_hero_visual(f32::from(window.viewport_size().width));
         let show_visual_state =
             window.use_keyed_state("featured-hero-visual-visible", cx, |_, _| initial_wide);
@@ -149,7 +150,11 @@ impl RenderOnce for HeroBanner {
 
         let id_card = app_id.clone();
         let install_action_id = format!("hero-action-{}", app_id);
-        let action_kind = resolve_install_action(&self.app.core.platforms, install_status);
+        let action_kind = crate::components::app_card::projected_install_action(
+            &self.app.core.platforms,
+            install_status,
+            capability,
+        );
         let action_app_id = app_id.clone();
         let hero_action_btn: gpui::AnyElement = match action_kind {
             InstallActionKind::Unknown => div()

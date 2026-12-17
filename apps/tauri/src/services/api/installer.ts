@@ -14,6 +14,10 @@ import { CMD } from '../api';
 import { normalizeId } from '../normalizeId';
 import { isTauri, tauriInvoke } from './client';
 
+export async function cachedCardActions(ids: string[]): Promise<Record<string, string>> {
+  return isTauri ? tauriInvoke(CMD.cachedCardActions, {ids}) : {};
+}
+
 export async function installedInventoryJson(): Promise<string | null> {
   return tauriInvoke<string | null>(CMD.installedInventoryJson);
 }

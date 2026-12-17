@@ -76,6 +76,7 @@ pub fn run() {
             commands::build_collection_deeplink,
             commands::resolve_collection_apps,
             commands::get_platforms_lite,
+            commands::cached_card_actions,
             commands::get_cached_app_details_batch,
             commands::get_confirmed_icons_batch,
             commands::get_readme_variants,

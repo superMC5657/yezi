@@ -1,4 +1,5 @@
 import React from 'react';
+import { useCardInstallAction } from '../../services/cardInstallActions';
 import { useTranslation } from 'react-i18next';
 import { Award, Eye, History, Play, ThumbsDown, Zap } from 'lucide-react';
 import { AppIcon } from '../../components/AppIcon';
@@ -40,7 +41,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const badge = resolveVerifiedBadgeVariant(app);
   const category = categoryName(t, app.category);
   const openDetailAction = t('installed.open_app_detail');
-  const action = resolveInstallAction(app, install);
+  const action = resolveInstallAction(app, install, useCardInstallAction(app.id));
   const { onOpenDetail } = actions;
   const spinner = (label: string) => (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>

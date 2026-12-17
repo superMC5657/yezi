@@ -42,3 +42,4 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 
 - 基线 f55ee5d5，Linux：Release 详情从当前宿主一次读取工具能力，投影按资产返回安装、更新、仅下载和卸载状态。远端和持久化详情中的能力声明会被丢弃。安装/更新在请求资产正文前重验；卸载助手缺失不阻止 deb 安装，未知桌面授权会话仍可尝试。两壳详情主动作读取这一投影；未加载详情的卡片、重试、批量受共用执行入口保护。
 - 隔离回归：`cargo test --locked -p yezi-desktop -p yezi-core --lib capabilit`，本地 HTTP Release、临时 SQLite 和下载目录、可控工具能力：Core 1/1、Desktop 2/2。覆盖矩阵、刷新和远端禁写。Tauri `vitest run src/utils/appHelper.assets.test.ts src/components/AppDetailModal/AppDetailModal.i18n.test.tsx`：60/60。未在此处实跑 GPUI 原生控件、卡片外观和双壳迟到切换，不将这些项计为通过。
+- 卡片（含首页精选与广场）在既有按钮上批读本地 SQLite，不发起详情请求；已知不可安装改进详情，未查到或失败时保持原入口，执行前另行复核。只显示当前键；聚合每批 ≤128，不逐卡起进程，回到 Tauri 窗口会刷新。Core SQLite/本地 HTTP 种子用例 1/1，包含禁用→恢复、私有/缺失或过期不返回。Tauri 卡片、首页、广场 137/137，包含切换时旧回执与刷新恢复；类型检查通过。GPUI 同用门面，原生操作仍由独立平台验收。

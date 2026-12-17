@@ -126,6 +126,17 @@ pub fn resolve_install_action(platforms: &[String], status: InstallStatus) -> In
     InstallActionKind::Get
 }
 
+pub(crate) fn projected_install_action(
+    platforms: &[String],
+    status: InstallStatus,
+    available: Option<bool>,
+) -> InstallActionKind {
+    match resolve_install_action(platforms, status) {
+        InstallActionKind::Get if available == Some(false) => InstallActionKind::Detail,
+        other => other,
+    }
+}
+
 pub fn is_install_action_disabled(kind: InstallActionKind) -> bool {
     matches!(
         kind,
@@ -202,10 +213,11 @@ impl InstallActionButton {
 
 impl RenderOnce for InstallActionButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let capability = super::card_capability::available(&self.app_id, cx);
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let kind = resolve_install_action(&self.platforms, self.status);
+        let kind = projected_install_action(&self.platforms, self.status, capability);
         let is_en = locale == Locale::EnUs;
         let btn_min_w = px((40.0 + 24.0 * theme.font_scale.factor()) * theme.ui_scale.factor());
         let btn_px = px(if is_en { 5.0 } else { 8.0 });
