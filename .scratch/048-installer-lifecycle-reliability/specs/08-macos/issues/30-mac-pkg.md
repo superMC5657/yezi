@@ -28,8 +28,7 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 
 - [ ] 用隔离目录与包凭据样例覆盖首次安装到 /Applications、用户 Applications、仅 CLI 以及外部旧版升级都有可观测结果，验证安装后重启盘点。
 - [ ] 无变化退出、取消、另一个同名应用、延迟出现和安装失败均不得写入虚假新版。
-- [x] Tauri 实际安装 hook、GPUI 实际队列和事件消费对 GUI/CLI 给出同样结果：取消、失败、待核对及同一次迟到已提交；重新读清单时拒绝未提交或其他代的回执。
-- [ ] 通过 37 核验 Installer.app／pkgutil 及原生交互后，两端实际显示和可用操作。
+- [ ] 两端显示同一结果及可用动作。记录系统交接替代点，将真实 Installer.app 交互交给 37。
 
 ## 边界与交付
 
@@ -51,3 +50,8 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 - XAR 元数据也识别标准 Distribution 内唯一、嵌入且身份/版本一致的组件；不执行 Distribution 脚本，不从网络获取引用。不把多个可选组件或身份有歧义的 PKG 当作已确认。
 
 - 374bcb02 的 [CLI 原生清单适配回归](../../../../../crates/yezi-desktop/src/installer/platform/macos/pkg.rs#L395) 实测：临时根下仅有 CLI 时完成首次已证安装，重启后相同版本未记成功，其他软件包拥有者即使报告目标版本也未记成功；正确包回执补齐后重启得到实际版本，保留系统包归属且无移除许可。[GUI 延迟与错误所有者隔离回归](../../../../../crates/yezi-desktop/src/installer/platform/macos/pkg.rs#L292) 独立覆盖 GUI 迟到出现及错误所有者。这里是同一真实回执解析/SQLite 核对上的文件和原生文本替代，并非运行 pkgutil 或 Installer.app；真实向导取消、授权和双壳原生命令继续由 37 验证。
+
+### 分项证据与目标机复测（不改变上方原始验收项）
+
+- [x] Tauri 实际安装 hook、GPUI 实际队列和事件消费对 GUI/CLI 给出同样结果：取消、失败、待核对及同一次迟到已提交；重新读清单时拒绝未提交或其他代的回执。
+- [ ] 通过 37 核验 Installer.app／pkgutil 及原生交互后，两端实际显示和可用操作。
