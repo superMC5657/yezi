@@ -40,6 +40,7 @@ pub struct DebSandbox {
     _temp: tempfile::TempDir,
     root: PathBuf,
     inventories: std::sync::atomic::AtomicUsize,
+    entry_read_fault: std::sync::atomic::AtomicU8,
 }
 
 impl DebSandbox {
@@ -81,11 +82,19 @@ impl DebSandbox {
             _temp: temp,
             root,
             inventories: Default::default(),
+            entry_read_fault: Default::default(),
         }))
     }
     #[cfg(feature = "deb-fixture")]
     pub fn inventory_reads(&self) -> usize {
         self.inventories.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(feature = "deb-fixture")]
+    pub fn set_entry_read_fault(&self, list: bool, owner: bool) {
+        self.entry_read_fault.store(
+            u8::from(list) | (u8::from(owner) << 1),
+            std::sync::atomic::Ordering::SeqCst,
+        );
     }
     pub fn root_path(&self) -> &Path {
         &self.root
@@ -210,6 +219,16 @@ impl Host for DebSandbox {
         {
             self.inventories
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        if tool == QUERY {
+            let fault = self
+                .entry_read_fault
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if matches!(args.first(), Some(&"-L")) && fault & 1 != 0
+                || matches!(args.first(), Some(&"-S")) && fault & 2 != 0
+            {
+                return Err("temporary private dpkg query failure".into());
+            }
         }
         system::bounded(&mut query_command(&self.root, tool, args)?)
     }

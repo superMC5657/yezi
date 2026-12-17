@@ -195,6 +195,12 @@ impl Identity {
         }
         Ok(found)
     }
+    pub(super) fn current_installed(&self, sys: &dyn Host) -> Result<Option<Self>, String> {
+        self.state(sys)?
+            .and_then(|row| row.strip_suffix("|installed").map(Self::parse))
+            .transpose()
+    }
+
     pub(super) fn id(&self) -> String {
         format!("{}:{}", self.name, self.arch)
     }
@@ -382,25 +388,54 @@ impl Identity {
         let Some(selector) = selector else {
             return self.choose(sys, hints);
         };
-        let mut matching = self
-            .ranked_entries(sys, hints)?
-            .into_iter()
-            .filter(|(path, entry)| {
-                logical_path(sys, path).is_ok_and(|logical| entry.selector(&logical) == selector)
-            });
-        let (path, entry) = matching
-            .next()
-            .ok_or("所选 deb 启动入口已变化，请重新扫描")?;
-        if matching.next().is_some() {
-            return Err("所选 deb 启动入口不唯一，请重新扫描".into());
-        }
-        Ok((path, entry))
+        self.inspect_explicit(sys, hints, selector)?
+            .ok_or_else(|| "所选 deb 启动入口已变化或不唯一，请重新扫描".into())
+    }
+
+    /// An empty result is evidence from a complete package lookup; a failed
+    /// dpkg or filesystem lookup must not withdraw an existing selection.
+    pub(super) fn inspect_explicit(
+        &self,
+        sys: &dyn Host,
+        hints: &[String],
+        selector: &str,
+    ) -> Result<Option<(String, super::entry::Entry)>, String> {
+        let mut matching =
+            self.ranked_entries_checked(sys, hints)?
+                .into_iter()
+                .filter(|(path, entry)| {
+                    logical_path(sys, path)
+                        .is_ok_and(|logical| entry.selector(&logical) == selector)
+                });
+        let first = matching.next();
+        Ok(if matching.next().is_some() {
+            None
+        } else {
+            first
+        })
     }
 
     pub(super) fn ranked_entries(
         &self,
         sys: &dyn Host,
         hints: &[String],
+    ) -> Result<Vec<(String, super::entry::Entry)>, String> {
+        self.rank_entries(sys, hints, false)
+    }
+
+    pub(super) fn ranked_entries_checked(
+        &self,
+        sys: &dyn Host,
+        hints: &[String],
+    ) -> Result<Vec<(String, super::entry::Entry)>, String> {
+        self.rank_entries(sys, hints, true)
+    }
+
+    fn rank_entries(
+        &self,
+        sys: &dyn Host,
+        hints: &[String],
+        checked: bool,
     ) -> Result<Vec<(String, super::entry::Entry)>, String> {
         let list = sys.query(QUERY, &["-L", "--", &self.id()])?;
         let paths: std::collections::HashSet<_> = list
@@ -414,10 +449,16 @@ impl Identity {
             .filter(|p| p.starts_with("/usr/share/applications/") && p.ends_with(".desktop"))
         {
             declares_desktop = true;
-            if let Ok(text) = sys.desktop(path) {
-                if let Some(entry) = super::entry::parse(path, &text) {
-                    desktop.push(entry);
+            match sys.desktop(path) {
+                Ok(text) => {
+                    if let Some(entry) = super::entry::parse(path, &text) {
+                        desktop.push(entry);
+                    }
                 }
+                Err(error) if checked && !file_confirmed_missing(&sys.root().join(&path[1..])) => {
+                    return Err(error);
+                }
+                Err(_) => {}
             }
         }
         let mut candidates = Vec::new();
@@ -490,7 +531,14 @@ impl Identity {
                 continue;
             };
             let real = sys.root().join(&path[1..]);
-            if real.is_file() && yezi_scanner::AppScanner::has_exec_permission(&real) {
+            let is_file = match real.metadata() {
+                Ok(meta) => meta.is_file(),
+                Err(error) if checked && error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.to_string());
+                }
+                Err(_) => false,
+            };
+            if is_file && yezi_scanner::AppScanner::has_exec_permission(&real) {
                 if ranks.is_empty() {
                     if declares_desktop {
                         continue;
@@ -510,8 +558,12 @@ impl Identity {
                 break;
             }
             let actual = sys.root().join(&path[1..]);
-            let Ok(canonical) = actual.canonicalize() else {
-                continue;
+            let canonical = match actual.canonicalize() {
+                Ok(path) => path,
+                Err(error) if checked && error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.to_string());
+                }
+                Err(_) => continue,
             };
             let Ok(logical) = logical_path(sys, &canonical.to_string_lossy()) else {
                 continue;
@@ -527,7 +579,12 @@ impl Identity {
             };
             let real = entry.to_string_lossy();
             if let Ok(path) = logical_path(sys, &real) {
-                if Self::owner(sys, &path, false).as_ref() == Ok(self) {
+                let owned = match Self::owner(sys, &path, false) {
+                    Ok(owner) => &owner == self,
+                    Err(error) if checked => return Err(error),
+                    Err(_) => false,
+                };
+                if owned {
                     best = Some(r);
                     let repeated = winners
                         .iter()
@@ -542,6 +599,10 @@ impl Identity {
         }
         Ok(winners)
     }
+}
+
+fn file_confirmed_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Preserve the package selected by the user, not a package guessed from its

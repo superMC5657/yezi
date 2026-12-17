@@ -5652,6 +5652,11 @@ printf %s "$1" > './argument.tmp' && /usr/bin/mv './argument.tmp' './argument.ca
             .unwrap();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
             for variant in ["plain", "review"] {
+                let argv = if version == "3.0" {
+                    format!("external-{variant}")
+                } else {
+                    variant.to_owned()
+                };
                 fs::write(
                     src.path()
                         .join("usr/share/applications")
@@ -5660,7 +5665,7 @@ printf %s "$1" > './argument.tmp' && /usr/bin/mv './argument.tmp' './argument.ca
                         "[Desktop Entry]
 Type=Application
 Name=Review IDE
-Exec=/usr/bin/picked-editor --{variant}
+Exec=/usr/bin/picked-editor --{argv}
 "
                     ),
                 )
@@ -5795,6 +5800,36 @@ Exec=/usr/bin/picked-editor --{variant}
         .unwrap();
         assert_eq!(fs::read(&marker).unwrap(), b"--review");
         fs::remove_file(&marker).unwrap();
+
+        // Fail only selected read operations. Actual file ownership, package
+        // database and SQLite survive; neither transient fault may hide the
+        // row, offer another choice, or change its release binding on restart.
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        for (list, owner) in [(true, false), (false, true)] {
+            sandbox.set_entry_read_fault(list, owner);
+            let entries = rt.installer().get_installed_apps().await.unwrap();
+            let visible = entries.iter().find(|app| app.app_id == id).unwrap();
+            assert_eq!(visible.version, "2.0");
+            assert_eq!(visible.asset_sha256, upgraded.asset_sha256);
+            assert!(!rt
+                .scanner()
+                .scan_and_match_local_apps()
+                .await
+                .unwrap()
+                .iter()
+                .any(|item| item.catalog_id == id));
+            assert!(rt.installer().launch_app(id).await.is_err());
+            assert!(!marker.exists());
+        }
+        sandbox.set_entry_read_fault(false, false);
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|app| app.app_id == id));
         // Leaving the executable unchanged cannot silently select other argv.
         fs::remove_file(root.join("usr/share/applications/review.desktop")).unwrap();
         assert!(rt.installer().launch_app(id).await.is_err());
@@ -5849,6 +5884,82 @@ Exec=/usr/bin/picked-editor --{variant}
         .await
         .unwrap();
         assert_eq!(fs::read(&marker).unwrap(), b"--plain");
+        fs::remove_file(&marker).unwrap();
+
+        // Upgrade the same Deb package outside YeZi. Its program path remains
+        // the same while the real desktop argv changes. No fallback execution,
+        // archive witness or removal grant can cross that installation boundary.
+        build("3.0");
+        independent_dpkg(
+            &sandbox,
+            &["-i", "--", root.join("fixtures-3.0.deb").to_str().unwrap()],
+        );
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(!marker.exists());
+        let external = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.catalog_id == id)
+            .expect("fresh choices from the current package");
+        let choices = collect(external);
+        assert_eq!(choices.len(), 2);
+        let review = choices
+            .iter()
+            .find(|c| c.scanned.display_name.ends_with("(review.desktop)"))
+            .unwrap();
+        assert_eq!(
+            review.scanned.package_name.as_deref(),
+            Some("multi-argv:all")
+        );
+        assert_eq!(review.local_version, "3.0");
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|app| app.app_id == id));
+        for old in [None, only.deb_entry_choice.clone()] {
+            assert!(rt
+                .scanner()
+                .import_matched_apps(vec![request(review, old)])
+                .await
+                .is_err());
+        }
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![request(review, review.deb_entry_choice.clone())])
+                .await
+                .unwrap(),
+            1
+        );
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        let rows = rt.installer().get_installed_apps().await.unwrap();
+        let selected = rows.iter().find(|row| row.app_id == id).unwrap();
+        assert_eq!(selected.version, "3.0");
+        assert!(selected.asset_name.is_empty());
+        assert!(selected.asset_sha256.is_empty());
+        assert!(selected.uninstall_command.is_none());
+        {
+            let db = rt.state.db().unwrap();
+            assert!(db.deployed_deb_release(selected).unwrap().is_none());
+            assert!(db.installation(id).unwrap().removal_grant.is_none());
+        }
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--external-review");
     }
 
     #[tokio::test]

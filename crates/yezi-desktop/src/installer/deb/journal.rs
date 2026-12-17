@@ -246,6 +246,32 @@ impl Intent {
     }
 }
 
+fn wire_selection(ident: &Identity, selection: &str, external_change: bool) -> String {
+    if external_change {
+        // The same executable/argv in a different native version must not
+        // accept a stale scanner selection made against the earlier version.
+        super::policy::hash(&format!("deb-entry:{}:{selection}", ident.label()))
+    } else {
+        selection.to_owned()
+    }
+}
+
+fn existing_entry_valid(
+    sys: &dyn super::Host,
+    ident: &Identity,
+    app: &InstalledApp,
+    prior: Option<&str>,
+) -> AppResult<bool> {
+    let old = logical_path(sys, &app.install_path)?;
+    if let Some(key) = prior.and_then(selected_entry_key) {
+        return Ok(ident
+            .inspect_explicit(sys, &[old], key)?
+            .is_some_and(|(path, _)| path == app.install_path));
+    }
+    let entries = ident.ranked_entries_checked(sys, &[old])?;
+    Ok(matches!(entries.as_slice(), [(path, _)] if path == &app.install_path))
+}
+
 pub fn scanner_choices(
     state: &dyn InstallerHost,
     id: &str,
@@ -270,28 +296,35 @@ pub fn scanner_choices(
     {
         return Ok(None);
     }
-    let ident = Identity::parse(&intent.package)?;
+    let intended = Identity::parse(&intent.package)?;
     let sys = super::host(state)?;
-    if ident.state(&*sys)?.as_deref() != Some(&format!("{}|installed", ident.label())) {
+    let Some(ident) = intended.current_installed(&*sys)? else {
         return Ok(None);
-    }
-    if phase != "deb_unattributed" {
+    };
+    let external_change = ident != intended;
+    if phase == "deb_unattributed" {
+        if external_change {
+            return Ok(None);
+        }
+    } else {
         let db = state.db()?;
         let Some(app) = db.get_managed_record(id)? else {
             return Ok(None);
         };
         let prior = managed::receipt(&db, &app)?;
         drop(db);
-        let old = logical_path(&*sys, &app.install_path)?;
-        if ident
-            .choose_explicit(&*sys, &[old], prior.as_deref().and_then(selected_entry_key))
-            .is_ok_and(|(path, _)| path == app.install_path)
+        if external_change
+            && (prior.as_deref().map(Identity::parse).transpose()?.as_ref() != Some(&intended)
+                || prior.as_deref().and_then(selected_entry_key).is_none())
         {
+            return Ok(None);
+        }
+        if !external_change && existing_entry_valid(&*sys, &ident, &app, prior.as_deref())? {
             return Ok(None);
         }
     }
     let mut rows = ident
-        .ranked_entries(&*sys, &intent.hints)?
+        .ranked_entries_checked(&*sys, &intent.hints)?
         .into_iter()
         .filter_map(|(path, entry)| {
             let logical = logical_path(&*sys, &path).ok()?;
@@ -305,7 +338,11 @@ pub fn scanner_choices(
                     .to_owned()
             };
             Some(MatchedSourceCandidate {
-                deb_entry_choice: Some(entry.selector(&logical)),
+                deb_entry_choice: Some(wire_selection(
+                    &ident,
+                    &entry.selector(&logical),
+                    external_change,
+                )),
                 local_version: ident.display_version(),
                 scanned: ScannedRawApp {
                     display_name,
@@ -357,11 +394,12 @@ pub struct DebEntrySelection {
     snapshot: String,
     phase: String,
     updated_snapshot: String,
+    preserve_witnessed_deployment: bool,
 }
 impl DebEntrySelection {
     pub fn finish(&self, db: &Database) -> rusqlite::Result<()> {
         let current = db.installation(&self.intent.app)?;
-        let next = if self.phase == "deb_done" {
+        let next = if self.preserve_witnessed_deployment {
             "deb_done"
         } else {
             "deb_entry_selected"
@@ -406,36 +444,38 @@ pub fn prepare_entry_selection(
     {
         return Err("待选择的软件包安装实例已变化，请重新扫描".into());
     }
-    let ident = Identity::parse(&intent.package)?;
-    if selected_package.is_some_and(|p| !p.is_empty() && p != ident.id() && p != ident.name()) {
+    let intended = Identity::parse(&intent.package)?;
+    if selected_package.is_some_and(|p| !p.is_empty() && p != intended.id() && p != intended.name())
+    {
         return Err("所选扫描项不是等待核对的软件包".into());
     }
-    guard.lock_package(&ident.id())?;
+    guard.lock_package(&intended.id())?;
     let sys = super::host(state)?;
-    if ident.state(&*sys)?.as_deref() != Some(&format!("{}|installed", ident.label())) {
-        return Err("此 deb 安装实例已变化，请重新核对".into());
-    }
+    let ident = intended
+        .current_installed(&*sys)?
+        .ok_or("此 deb 安装实例已变化，请重新核对")?;
+    let external_change = ident != intended;
     let previous = if phase != "deb_unattributed" {
-        // The DB query bound the earlier choice to the live generation. Keep
-        // that choice until its actual entry goes away or ceases to be valid.
         let db = state.db()?;
         let old = db
             .get_managed_record(&app.app_id)?
             .ok_or("旧入口记录已消失，请重新扫描")?;
         let prior = managed::receipt(&db, &old)?;
         drop(db);
-        let logical = logical_path(&*sys, &old.install_path)?;
-        if ident
-            .choose_explicit(
-                &*sys,
-                &[logical],
-                prior.as_deref().and_then(selected_entry_key),
-            )
-            .is_ok_and(|(path, _)| path == old.install_path)
-        {
+        if external_change {
+            if selector.is_none()
+                || selected_package != Some(ident.id().as_str())
+                || prior.as_deref().map(Identity::parse).transpose()?.as_ref() != Some(&intended)
+                || prior.as_deref().and_then(selected_entry_key).is_none()
+            {
+                return Err("软件包已由外部更新，请重新扫描并明确选择当前入口".into());
+            }
+        } else if existing_entry_valid(&*sys, &ident, &old, prior.as_deref())? {
             return Err("这个安装实例已有有效的所选入口".into());
         }
         Some(old)
+    } else if external_change {
+        return Err("此待核对 deb 安装已被外部替换，请刷新".into());
     } else {
         None
     };
@@ -443,10 +483,13 @@ pub fn prepare_entry_selection(
     // Re-enumeration is authoritative. Older clients may send a path only
     // where one verified command exists; ambiguous argv requires the selector.
     let mut matching = ident
-        .ranked_entries(&*sys, &intent.hints)?
+        .ranked_entries_checked(&*sys, &intent.hints)?
         .into_iter()
         .filter(|(path, entry)| {
-            path == &app.install_path && selector.is_none_or(|key| entry.selector(&logical) == key)
+            path == &app.install_path
+                && selector.is_none_or(|key| {
+                    wire_selection(&ident, &entry.selector(&logical), external_change) == key
+                })
         });
     let (_, entry) = matching.next().ok_or("所选路径不是这个软件包的有效入口")?;
     if matching.next().is_some() {
@@ -459,7 +502,8 @@ pub fn prepare_entry_selection(
     app.version_source = VersionSource::Auto;
     app.app_name = intent.name.clone();
     app.installed_at = intent.created;
-    if let Some(old) = previous.filter(|_| phase == "deb_done") {
+    let preserve_witnessed_deployment = phase == "deb_done" && !external_change;
+    if let Some(old) = previous.filter(|_| preserve_witnessed_deployment) {
         // This entry choice is not permission for removal, nor evidence for
         // new Release bytes. Retain only the already witnessed deployment.
         app.asset_name = old.asset_name;
@@ -469,6 +513,15 @@ pub fn prepare_entry_selection(
     } else {
         app.asset_name.clear();
         app.asset_sha256.clear();
+        if external_change {
+            intent.package = ident.label();
+            intent.asset.clear();
+            intent.digest.clear();
+            intent.release.clear();
+            intent.before = None;
+            intent.archive_observed = Some(false);
+            intent.observed = Some((app.install_path.clone(), proof.clone()));
+        }
     }
     app.uninstall_command = None;
     let updated_snapshot = serde_json::to_string(&intent)?;
@@ -478,6 +531,7 @@ pub fn prepare_entry_selection(
             snapshot,
             phase,
             updated_snapshot,
+            preserve_witnessed_deployment,
         },
         proof,
     )))
