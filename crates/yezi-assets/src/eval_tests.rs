@@ -912,6 +912,9 @@ fn manual_archives_survive_fresh_and_cached_details_without_becoming_installable
     let gate = SizeGate::Strict;
     let size = 8_000_000;
     let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let only_signature = mk_raw(&[("Studio-linux-x64.tar.bz2.sig", size)]);
+    let signature = analyze_release(&only_signature, &HashMap::new(), "Studio", host, gate);
+    assert!(signature.assets.is_empty() && signature.platforms.is_empty());
     for name in [
         "Studio-linux-x64.7z",
         "Studio-Windows-x64.rar",
