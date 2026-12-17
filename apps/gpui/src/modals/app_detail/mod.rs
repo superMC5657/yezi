@@ -1939,6 +1939,51 @@ mod tests {
         assert!(vcx.debug_bounds("detail-asset-host-reason").is_none());
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn asset_capability_refresh_and_switch_keep_only_the_current_host_decision(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        let actions = |install| ReleaseActions {
+            install,
+            update: install,
+            download: A::Available,
+            uninstall: A::RequiresInspection,
+        };
+        let (old, mut ready) = modal.update(&mut vcx, |m, cx| {
+            let mut detail = m.detail().unwrap().clone();
+            detail.releases.truncate(1);
+            detail.releases[0].actions = Some(actions(A::MissingPackageTool));
+            let old = m.req_seq();
+            assert!(m.apply_loaded_detail(old, detail.clone(), cx));
+            m.toggle_show_all_assets(cx);
+            (old, detail)
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_some());
+        ready.releases[0].actions = Some(actions(A::Available));
+        modal.update(&mut vcx, |m, cx| {
+            let blocked = m.detail().unwrap().clone();
+            m.force_refresh(cx);
+            assert_ne!(m.req_seq(), old);
+            assert!(m.apply_loaded_detail(m.req_seq(), ready.clone(), cx));
+            assert!(!m.apply_loaded_detail(old, blocked.clone(), cx));
+
+            let last_app = m.req_seq();
+            m.reset_for_app("acme/next-host-decision".into(), false, cx);
+            ready.core.id = "acme/next-host-decision".into();
+            assert!(m.apply_loaded_detail(m.req_seq(), ready, cx));
+            assert!(!m.apply_loaded_detail(last_app, blocked, cx));
+            assert_eq!(m.detail().unwrap().core.id, "acme/next-host-decision");
+            m.toggle_show_all_assets(cx);
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-primary-action-btn").is_some());
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_none());
+    }
+
     #[gpui::test]
     fn detail_modal_body_and_asset_drawer_scroll_with_wheel(cx: &mut TestAppContext) {
         use gpui::{ScrollDelta, ScrollEvent};

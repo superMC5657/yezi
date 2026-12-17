@@ -6028,6 +6028,68 @@ async fn host_capability_prevents_an_unusable_download_and_tracks_refresh() {
     assert_eq!(asset.name, name);
 }
 
+#[tokio::test]
+async fn host_capability_blocks_cross_platform_install_but_not_explicit_download() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let name = "demo-win64-setup.exe";
+    let bytes = synthetic_pe(2, b"not executed");
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0",
+        assets: vec![(name, 5_000_000, bytes.clone(), true)],
+    })
+    .await;
+    let source = SourcesHost {
+        state: &state,
+        system_tools: false,
+        sources: DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+    };
+    let target = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let id = "acme/demo";
+    let mut details = source.resolve_detail(id, false).await.unwrap();
+    source.install_environment().project(&mut details, target);
+    let projected = details
+        .releases
+        .iter()
+        .find(|a| a.name == name)
+        .unwrap()
+        .actions
+        .unwrap();
+    assert_eq!(
+        projected.install,
+        crate::models::ActionAvailability::WrongPlatform
+    );
+    assert_eq!(
+        projected.download,
+        crate::models::ActionAvailability::Available
+    );
+    let error = crate::installer::download::select_download_asset_with_plan(
+        &source,
+        id,
+        InstallMode::Install,
+        &InstalledLayout::None,
+        Some(name),
+        target,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("wrong_platform"));
+    assert!(!srv
+        .requests()
+        .iter()
+        .any(|r| r.contains(&format!("/dl/{name}"))));
+    let events = yezi_net::events::EventHub::new(16);
+    let downloaded = crate::installer::download::download_only(&events, &source, id, Some(name))
+        .await
+        .unwrap();
+    assert_eq!(downloaded.file_name, name);
+    assert_eq!(std::fs::read(downloaded.file_path).unwrap(), bytes);
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
 async fn visible_card_batch_uses_only_fresh_public_rows_and_current_machine_facts() {

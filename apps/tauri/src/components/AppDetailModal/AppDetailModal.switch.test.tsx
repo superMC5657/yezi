@@ -213,6 +213,30 @@ describe('AppDetailModal in-place app switch', () => {
     expect(screen.queryByText(/App A boom/)).toBeNull();
   });
 
+  it('uses the refreshed host capability and ignores the old app refresh completion', async () => {
+    let finishOld!: () => void;
+    const onRefresh = vi.fn(() => new Promise<void>(resolve => { finishOld = resolve; }));
+    const onInstall = vi.fn();
+    const blocked = makeAsset({ actions: { install: 'missing_package_tool', update: 'missing_package_tool', download: 'available', uninstall: 'requires_inspection' } });
+    const ready = makeAsset({ actions: { ...blocked.actions!, install: 'available', update: 'requires_inspection' } });
+    const appA = makeApp('org/old-capability', 'Old capability', [blocked]);
+    const appB = makeApp('org/live-capability', 'Current capability', [blocked]);
+    const modal = (app: ReturnType<typeof makeApp>) => <AppDetailModal
+      app={app} isInstalled={false} platformLoading={false}
+      onClose={() => {}} onRefresh={onRefresh} onInstall={onInstall} onLaunch={() => {}} />;
+    const { rerender, container } = render(modal(appA));
+    expect(screen.queryByRole('button', { name: /^安装$|^Install$/i })).toBeNull();
+    fireEvent.click(container.querySelector('.modal-actions-header button') as HTMLButtonElement);
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledWith(appA.id));
+    rerender(modal(appB));
+    expect(screen.queryByRole('button', { name: /^安装$|^Install$/i })).toBeNull();
+    rerender(modal({ ...appB, releases: [ready] }));
+    await act(async () => finishOld());
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
+    expect(onInstall).toHaveBeenCalledTimes(1);
+    expect(onInstall).toHaveBeenCalledWith(appB.id, ready.name, undefined);
+  });
+
   it('discards stale downloadAsset result and refresh notice after switching apps', async () => {
     let resolveDownloadA!: (v: { file_path: string; file_name: string }) => void;
     hooks.downloadAsset.mockImplementationOnce(
