@@ -471,3 +471,27 @@ fn linux_executable_destination_distinguishes_actual_mount_options_without_writi
         .unwrap_err()
         .contains("noexec"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn executable_destination_distinguishes_private_exec_and_real_noexec_mount() {
+    use rustix::fs::{statvfs, StatVfsMountFlags};
+    let t = tempfile::tempdir().unwrap();
+    let host = yezi_assets::TargetHost::current();
+    let normal = t.path().canonicalize().unwrap();
+    let flags = statvfs(&normal).unwrap().f_flag;
+    if !flags.intersects(StatVfsMountFlags::NOEXEC | StatVfsMountFlags::RDONLY) {
+        super::executable_destination(&normal, host).unwrap();
+    }
+    let noexec = ["/proc", "/sys", "/dev/shm"]
+        .into_iter()
+        .map(std::path::Path::new)
+        .find(|p| statvfs(p).is_ok_and(|m| m.f_flag.contains(StatVfsMountFlags::NOEXEC)));
+    if let Some(dir) = noexec {
+        // Pure inspection: never create files or call any installer here.
+        let err = super::executable_destination(dir, host).unwrap_err();
+        assert!(err.contains("noexec") && err.contains("仅下载"), "{err}");
+    } else {
+        eprintln!("no native noexec mount visible; mount evidence is not available");
+    }
+}
