@@ -6857,8 +6857,9 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
             let probe = fixture();
             let copy = tempfile::NamedTempFile::new_in(probe.root.parent().unwrap())?;
             std::fs::copy(sealed, copy.path())?;
+            let flag = probe.install_flag(copy.path())?;
             let result = std::process::Command::new(probe.executable)
-                .args(["-U", "--"])
+                .args([flag, "--"])
                 .arg(copy.path())
                 .output()?;
             assert!(
@@ -7603,4 +7604,84 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     assert!(db.pending_external_installations().unwrap().is_empty());
     let stamp:String=db.query_scalar_opt("SELECT json_extract(o.snapshot,'$.full') FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) WHERE i.app_id=?1 AND o.kind='appx_deploy'",[id]).unwrap().unwrap();
     assert_eq!(stamp, full(version, "x64"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "scripts/test-rpm-coinstall-retry.sh supplies an unprivileged privately mounted RPM database"]
+fn real_rpm_multilib_guard_and_missing_dependency_retry() {
+    use crate::installer::platform::linux::rpm_fixture::Probe;
+    use std::{fs, process::Command};
+    const PACKAGE: &str = "yezi-048-multi";
+    let dir = PathBuf::from(std::env::var_os("YEZI_MULTI_ROOT").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(dir.starts_with(std::env::temp_dir()));
+    let root = dir.join("root");
+    let exe = dir.join("query");
+    let probe = Probe {
+        root: &root,
+        executable: &exe,
+    };
+    let archive = |name: &str, arch: &str, v: &str| {
+        dir.join(format!("build/RPMS/{arch}/{name}-{v}-1.{arch}.rpm"))
+    };
+    let run = |args: &[&str]| Command::new(&exe).args(args).output().unwrap();
+    let read = |arch: &str| {
+        let q = run(&[
+            "-q",
+            "--qf",
+            "%{NEVRA}|%{DBINSTANCE}|%{INSTALLTID}",
+            "--",
+            &format!("{PACKAGE}.{arch}"),
+        ]);
+        assert!(q.status.success());
+        (
+            q.stdout,
+            fs::read(root.join(format!("opt/{PACKAGE}/{arch}/version"))).unwrap(),
+        )
+    };
+    let update = archive(PACKAGE, "x86_64", "2");
+    let old_x64 = read("x86_64");
+    let old_i686 = read("i686");
+    assert!(probe.install_flag(&update).unwrap_err().contains("架构"));
+    assert!(probe
+        .install_flag(&archive("yezi-048-replaces", "x86_64", "1"))
+        .unwrap_err()
+        .contains("替换"));
+    assert_eq!(old_x64, read("x86_64"));
+    assert_eq!(old_i686, read("i686"));
+    // The fixture owner explicitly removes only its own known disposable i686
+    // instance. This is deliberately not a YeZi install/remove decision.
+    assert!(run(&["-e", "--", &format!("{PACKAGE}.i686")])
+        .status
+        .success());
+    let update_args = [
+        probe.install_flag(&update).unwrap(),
+        "--",
+        update.to_str().unwrap(),
+    ];
+    assert_eq!(update_args[0], "-U");
+    let failed = run(&update_args);
+    assert!(
+        !failed.status.success()
+            && String::from_utf8_lossy(&failed.stderr).contains("yezi-048-runtime-data")
+    );
+    assert_eq!(old_x64, read("x86_64"));
+    let dependency = archive("yezi-048-runtime-data", "x86_64", "1");
+    let fresh = probe.install_flag(&dependency).unwrap();
+    assert_eq!(fresh, "-i");
+    assert!(run(&[fresh, "--", dependency.to_str().unwrap()])
+        .status
+        .success());
+    assert!(run(&[
+        probe.install_flag(&update).unwrap(),
+        "--",
+        update.to_str().unwrap()
+    ])
+    .status
+    .success());
+    let new = read("x86_64");
+    assert_ne!(old_x64.0, new.0);
+    assert_eq!(new.1, b"x86_64-2\n");
 }
