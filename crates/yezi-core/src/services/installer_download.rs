@@ -97,7 +97,7 @@ mod lifecycle_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/asset", listener.local_addr().unwrap());
         let serve = tokio::spawn(async move {
-            for byte in [b'b', b'b', b'a'] {
+            for byte in *b"bba" {
                 let content = vec![byte; FIXTURE_BYTES];
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut request = [0; 2048];
