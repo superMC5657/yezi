@@ -181,5 +181,9 @@ SPEC
   sed 's/^Name: yezi-048-cli$/Name: yezi-048-other/' "$t/cli.spec" > "$t/other.spec"
   "$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/other.spec" > "$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }
   cp "$t/build/RPMS/x86_64/yezi-048-other-2.0.0-3.x86_64.rpm" "$t/wrong.rpm"
-  cargo test --locked --offline -p yezi-core --lib isolated_rpm_engine_records_owned_cli -- --ignored
+  if [ -n "${YEZI_RPM_TEST_BINARY:-}" ]; then
+    "$YEZI_RPM_TEST_BINARY" isolated_rpm_engine_records_owned_cli --ignored
+  else
+    cargo test --locked --offline -p yezi-core --lib isolated_rpm_engine_records_owned_cli -- --ignored
+  fi
 fi
