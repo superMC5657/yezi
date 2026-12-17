@@ -298,9 +298,10 @@ export function useInstallState({
   );
 
   const handleUpdateApp = useCallback(
-    (id: string) =>
+    (id: string, assetName?: string) =>
       runSingle(id, {
         mode: 'update',
+        assetName,
         onSuccessToast: (updated) => showToast(t('toast.update_success', { name: updated.app_name || id }), 'success'),
         onError: (errStr) => showToast(t('toast.update_failed', { error: errStr }), 'error'),
       }),
@@ -638,7 +639,7 @@ export function useInstallState({
       if (task.mode === 'download_only') {
         void handleDownloadAsset(task.rawAppId, task.requestedAsset).catch(() => undefined);
       } else if (task.mode === 'update') {
-        void handleUpdateApp(task.rawAppId);
+        void handleUpdateApp(task.rawAppId, task.requestedAsset);
       } else {
         void handleInstallApp(
           task.rawAppId,
