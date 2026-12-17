@@ -1,0 +1,51 @@
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+#[path = "../../../../tests/fixtures/installer_shell.rs"]
+mod fixture;
+
+#[test]
+fn manual_archive_returns_the_real_ipc_rejection_without_fetch_or_registration() {
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
+    let dir = tempfile::tempdir().unwrap();
+    let downloads = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut opts = BootstrapOptions::new(runtime.handle().clone());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    opts.register_protocol = false;
+    opts.data_dir = Some(dir.path().into());
+    let core = runtime.block_on(async { CoreRuntime::bootstrap(opts).unwrap() });
+    let listener = fixture::seed(&core, downloads.path());
+    let app = mock_builder()
+        .manage(core.clone())
+        .invoke_handler(tauri::generate_handler![yezi_lib::commands::install_app])
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let response = get_ipc_response(
+        &webview,
+        tauri::webview::InvokeRequest {
+            cmd: "install_app".into(),
+            callback: tauri::ipc::CallbackFn(0),
+            error: tauri::ipc::CallbackFn(1),
+            url: "tauri://localhost".parse().unwrap(),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+            body: tauri::ipc::InvokeBody::Json(
+                serde_json::json!({"appId": fixture::APP, "assetName":fixture::ASSET, "attemptId":48}),
+            ),
+        },
+    );
+    let value = response.err().expect("an IPC rejection");
+    fixture::assert_rejection(value.as_str().unwrap(), &listener, downloads.path());
+    assert!(core
+        .state
+        .db()
+        .unwrap()
+        .get_installed_app(fixture::APP)
+        .unwrap()
+        .is_none());
+}

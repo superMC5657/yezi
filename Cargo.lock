@@ -10821,6 +10821,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-log",
  "tauri-plugin-updater",
+ "tempfile",
  "time",
  "tokio",
  "yezi-core",

@@ -1135,3 +1135,50 @@ fn batch_preserves_two_pending_receipts_without_retry(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[gpui::test]
+async fn manual_archive_returns_real_facade_rejection_to_gpui_task(cx: &mut TestAppContext) {
+    mod fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/installer_shell.rs"
+        ));
+    }
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let downloads = tempfile::tempdir().unwrap();
+    let (runtime, core) = make_test_core(dir.path());
+    let listener = fixture::seed(&core, downloads.path());
+    let store = cx.update(|cx| {
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, core.clone(), runtime);
+        cx.new(|cx| AppStore::new(cx))
+    });
+    store.update(cx, |s, cx| {
+        s.install_app_with_options(fixture::APP, Some(fixture::ASSET.into()), None, false, cx)
+    });
+    cx.condition(&store, |s, _| {
+        s.downloads
+            .get(fixture::APP)
+            .is_some_and(|t| t.status == DownloadTaskStatus::Error)
+    })
+    .await;
+    store.update(cx, |s, _| {
+        let task = s.downloads.get(fixture::APP).unwrap();
+        fixture::assert_rejection(
+            task.message.as_deref().unwrap(),
+            &listener,
+            downloads.path(),
+        );
+        assert!(!s.library.is_installed(fixture::APP));
+        assert!(s.library.installing_app_ids.is_empty());
+    });
+    assert!(core
+        .state
+        .db()
+        .unwrap()
+        .get_installed_app(fixture::APP)
+        .unwrap()
+        .is_none());
+}
