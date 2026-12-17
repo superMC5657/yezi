@@ -499,6 +499,15 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
             icon_bg: None,
         };
         for entry in ["home", "list", "batch"] {
+            // Each user entry represents a fresh download. Keep its on-disk cache
+            // separate while preserving the same release and installed identity.
+            let destination = tmp.path().join("downloads").join(entry);
+            std::fs::create_dir_all(&destination).unwrap();
+            state
+                .db()
+                .unwrap()
+                .set_setting("download_dir", &destination.to_string_lossy())
+                .unwrap();
             let intent = &fixture["intents"][entry];
             let mode = match intent["mode"].as_str().unwrap() {
                 "install" => InstallMode::Install,
