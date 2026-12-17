@@ -234,27 +234,22 @@ fn test_unix_real_impl_argv_locked() {
             "/tmp/pkg.deb"
         ]
     );
-    for (fresh, flag) in [(true, "-i"), (false, "-U")] {
-        let rpm = platform::linux::rpm_install_argv(
-            Path::new("/tmp/pkg.rpm"),
-            Path::new("/var/lib/rpm"),
-            fresh,
-        );
-        assert_eq!(
-            rpm,
-            vec![
-                "/usr/bin/pkexec",
-                "/usr/bin/rpm",
-                "--root",
-                "/",
-                "--dbpath",
-                "/var/lib/rpm",
-                flag,
-                "--",
-                "/tmp/pkg.rpm"
-            ]
-        );
-    }
+    let rpm =
+        platform::linux::rpm_install_argv(Path::new("/tmp/pkg.rpm"), Path::new("/var/lib/rpm"));
+    assert_eq!(
+        rpm,
+        vec![
+            "/usr/bin/pkexec",
+            "/usr/bin/rpm",
+            "--root",
+            "/",
+            "--dbpath",
+            "/var/lib/rpm",
+            "-i",
+            "--",
+            "/tmp/pkg.rpm"
+        ]
+    );
     let chmod = platform::linux::appimage_chmod_argv(Path::new("/home/user/app.AppImage"));
     assert_eq!(chmod, vec!["chmod", "+x", "/home/user/app.AppImage"]);
     let launch = platform::linux::appimage_launch_argv(Path::new("/home/user/app.AppImage"));

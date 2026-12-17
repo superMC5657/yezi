@@ -18,8 +18,8 @@ pub fn deb_install_argv(path: &Path) -> Vec<String> {
     ]
 }
 
-/// 首装用 -i（不授予替换授权），唯一同架构旧实例才可使用 -U。
-pub(in crate::installer) fn rpm_install_argv(path: &Path, db: &Path, fresh: bool) -> Vec<String> {
+/// 生产只交接首装，不可生成升级/替换命令。
+pub(in crate::installer) fn rpm_install_argv(path: &Path, db: &Path) -> Vec<String> {
     vec![
         "/usr/bin/pkexec".to_string(),
         "/usr/bin/rpm".to_string(),
@@ -27,7 +27,7 @@ pub(in crate::installer) fn rpm_install_argv(path: &Path, db: &Path, fresh: bool
         "/".into(),
         "--dbpath".into(),
         db.to_string_lossy().into_owned(),
-        if fresh { "-i" } else { "-U" }.into(),
+        "-i".into(),
         "--".into(),
         path.to_string_lossy().to_string(),
     ]
@@ -718,14 +718,15 @@ pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutco
     use crate::installer::run_blocking;
     use rpm_native::FORMAT;
     let target = installer_path.to_owned();
-    let (db, identity, fresh) = run_blocking(move || -> Result<_, String> {
+    let (db, identity) = run_blocking(move || -> Result<_, String> {
         let db = rpm_native::database()?;
         let id = rpm_native::archive(&db, &target).ok_or("无法读取唯一的 RPM 包身份")?;
         let action = rpm_native::install_mode(&db, &target, &id)?;
-        Ok((db, id, action == rpm_native::InstallMode::Fresh))
+        action.require_fresh_handoff()?;
+        Ok((db, id))
     })
     .await??;
-    let argv = rpm_install_argv(installer_path, &db, fresh);
+    let argv = rpm_install_argv(installer_path, &db);
     let outcome = run_pkexec_package_installer(&argv, "rpm", "rpm").await?;
     let confirmed = run_blocking(move || {
         let name_arch = format!("{}.{}", identity.name, identity.arch);
@@ -826,9 +827,9 @@ mod tests {
     }
 
     #[test]
-    fn rpm_uses_upgrade_flag_and_query_argvs_match() {
+    fn rpm_never_hands_upgrade_to_pkexec_and_query_argvs_match() {
         assert_eq!(
-            rpm_install_argv(Path::new("/tmp/app.rpm"), Path::new("/var/lib/rpm"), false),
+            rpm_install_argv(Path::new("/tmp/app.rpm"), Path::new("/var/lib/rpm")),
             vec![
                 "/usr/bin/pkexec",
                 "/usr/bin/rpm",
@@ -836,7 +837,7 @@ mod tests {
                 "/",
                 "--dbpath",
                 "/var/lib/rpm",
-                "-U",
+                "-i",
                 "--",
                 "/tmp/app.rpm"
             ]

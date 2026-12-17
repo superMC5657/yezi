@@ -73,6 +73,13 @@ pub(super) enum InstallMode {
     Upgrade,
 }
 impl InstallMode {
+    pub(super) fn require_fresh_handoff(&self) -> Result<(), String> {
+        match self {
+            Self::Fresh => Ok(()),
+            Self::Upgrade => Err("请用系统包管理器更新此 RPM；你可以先下载。YeZi 无法在授权后的同一事务中核实要替换的已安装实例".into()),
+        }
+    }
+
     #[cfg(feature = "deb-fixture")]
     pub(super) fn flag(&self) -> &'static str {
         match self {
@@ -81,6 +88,15 @@ impl InstallMode {
         }
     }
 }
+#[test]
+fn only_fresh_installation_can_be_handed_to_a_separate_authorization_process() {
+    assert!(InstallMode::Fresh.require_fresh_handoff().is_ok());
+    assert!(InstallMode::Upgrade
+        .require_fresh_handoff()
+        .unwrap_err()
+        .contains("系统包管理器更新"));
+}
+
 fn mode_with(
     path: &Path,
     id: &RpmIdentity,
