@@ -863,6 +863,11 @@ impl InstallEngine {
                 ExecutionOptions {
                     revision,
                     sha256: &actual_sha256,
+                    asset_name: &asset.name,
+                    verifies_download: asset
+                        .sha256
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty()),
                     custom_install_dir: req.custom_install_dir.as_deref(),
                     portable_upgrade,
                     journal: journal.clone(),
@@ -1094,6 +1099,8 @@ impl InstallEngine {
         let ExecutionOptions {
             revision,
             sha256,
+            asset_name,
+            verifies_download,
             custom_install_dir,
             portable_upgrade,
             journal,
@@ -1449,6 +1456,12 @@ impl InstallEngine {
                     bound_before,
                     fresh_before,
                     sha256,
+                    super::external_check::ExternalAsset {
+                        name: asset_name.to_owned(),
+                        method: install_plan.target_method.clone(),
+                        verifies_download,
+                        attempt: super::downloader_http::attempt_id(),
+                    },
                     revision,
                 )?;
                 if !replay && native_package {
@@ -1460,11 +1473,10 @@ impl InstallEngine {
                                     old.native_stamp.is_some() && e.matches(&old.identity)
                                 }))
                     }) {
-                        let err = crate::AppError::new(
-                            "安装包与现有程序的系统身份无法匹配，未启动安装器".to_string(),
-                        );
-                        check.returned(state, &err)?;
-                        return Err(err);
+                        let error =
+                            AppError::new("安装包与现有程序的系统身份无法匹配，未启动安装器");
+                        check.returned(state, &error)?;
+                        return Err(error);
                     }
                 }
                 if !replay {
@@ -1503,65 +1515,7 @@ impl InstallEngine {
                     if delay != 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                     }
-                    if let (Some(path), Some(original)) = (bound, check.bound_before.as_ref()) {
-                        if let Some(after) =
-                            observe_program(path.to_owned(), &app_name, &app_id, reader).await?
-                        {
-                            let proves_change = if native_package {
-                                check.fresh_before.as_ref().is_some_and(|b| {
-                                    after.confirms_native(&b.expected, Some(original))
-                                })
-                            } else {
-                                original.sha256 != after.sha256
-                                    && (matches_release(after.version.as_deref(), release)
-                                        || (!replay && after.version.is_none()))
-                                    && super::platform::verify_external_installer_upgrade(
-                                        original.version.as_deref(),
-                                        after.version.as_deref(),
-                                        release,
-                                    )
-                                    .is_ok()
-                            };
-                            if original.entry == after.entry
-                                && original.identity == after.identity
-                                && proves_change
-                            {
-                                confirmed = Some(after);
-                            }
-                        }
-                    } else if bound.is_none() {
-                        if let Some(baseline) = &check.fresh_before {
-                            let name = app_name.clone();
-                            let id = app_id.clone();
-                            let expected = baseline.expected.clone();
-                            let excluded = baseline.entries.clone();
-                            let release = release.clone();
-                            confirmed = super::run_blocking(move || {
-                                let entries = candidate_entries(reader, &expected, &name, &id)?;
-                                let mut matches = Vec::new();
-                                for entry in entries {
-                                    if excluded.contains(&entry) {
-                                        continue;
-                                    }
-                                    // Unreadable matching candidates are ambiguous, not absent.
-                                    let proof = program_evidence(&entry, reader)?;
-                                    if (expected.native_stamp.is_some()
-                                        && proof.confirms_native(&expected, None))
-                                        || (expected.native_stamp.is_none()
-                                            && expected.matches(&proof.identity))
-                                    {
-                                        matches.push(proof);
-                                    }
-                                }
-                                let [only]: [super::external_check::Program; 1] =
-                                    matches.try_into().ok()?;
-                                (expected.native_stamp.is_some()
-                                    || matches_release(only.version.as_deref(), &release))
-                                .then_some(only)
-                            })
-                            .await?;
-                        }
-                    }
+                    confirmed = super::external_check::observe(&check, reader, !replay).await?;
                     if confirmed.is_some() {
                         break;
                     }
@@ -1581,6 +1535,15 @@ impl InstallEngine {
             }
         }
     }
+}
+
+/// Recheck pending system installs locally before projecting the installed list.
+#[doc(hidden)]
+pub async fn recheck_pending_external(
+    state: &dyn InstallerHost,
+    reader: ExternalEvidenceReader,
+) -> AppResult<()> {
+    super::external_check::reconcile(state, reader).await
 }
 
 /// 已下载并通过完整性校验的资产及其来源详情。
@@ -1604,6 +1567,8 @@ struct PlanContext<'a> {
 struct ExecutionOptions<'a> {
     revision: i64,
     sha256: &'a str,
+    asset_name: &'a str,
+    verifies_download: bool,
     custom_install_dir: Option<&'a str>,
     portable_upgrade: Option<super::protected::Files>,
     journal: super::review::Previous,
@@ -1617,7 +1582,7 @@ struct StrategyExecutionResult {
     override_scope: Option<InstallScope>,
 }
 
-fn matches_release(version: Option<&str>, release: &str) -> bool {
+pub(super) fn matches_release(version: Option<&str>, release: &str) -> bool {
     fn numeric(raw: &str) -> Option<Vec<u16>> {
         let raw = raw.trim();
         let raw = raw.strip_prefix(['v', 'V']).unwrap_or(raw);
@@ -1654,7 +1619,7 @@ fn program_entry(path: &Path, name: &str, id: &str) -> Option<PathBuf> {
     entry.canonicalize().ok()
 }
 
-fn program_evidence(
+pub(super) fn program_evidence(
     entry: &Path,
     reader: ExternalEvidenceReader,
 ) -> Option<super::external_check::Program> {
@@ -1680,7 +1645,7 @@ fn program_evidence(
         })
 }
 
-async fn observe_program(
+pub(super) async fn observe_program(
     path: PathBuf,
     name: &str,
     id: &str,
@@ -1694,7 +1659,7 @@ async fn observe_program(
     .await
 }
 
-fn candidate_entries(
+pub(super) fn candidate_entries(
     reader: ExternalEvidenceReader,
     expected: &ExpectedProduct,
     name: &str,

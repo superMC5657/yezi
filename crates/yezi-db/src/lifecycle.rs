@@ -117,6 +117,19 @@ impl Database {
         result
     }
 
+    /// A corrupt or unrelated history entry must not suppress other pending observations.
+    pub fn pending_external_installations(&self) -> Result<Vec<(String, String)>> {
+        self.query_vec(
+            "SELECT id,detail FROM uninstall_history
+             WHERE kind='external_install_check'
+               AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.status') END
+                   IN ('install_needs_verification','restart_required')
+             ORDER BY created,id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
     pub fn installation_history_page(
         &self,
         offset: u32,

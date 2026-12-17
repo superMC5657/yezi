@@ -1,5 +1,8 @@
 //! Read-only rechecks survive app/process restarts. A platform exit that requests
 //! a reboot must never be interpreted as permission to launch the runner again.
+use super::engine::{
+    candidate_entries, matches_release, observe_program, program_evidence, ExternalEvidenceReader,
+};
 use super::{
     external_identity::{ExpectedProduct, ProductIdentity},
     leftovers::History,
@@ -11,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use yezi_db::Database;
+use yezi_model::models::{InstallScope, InstalledApp, VersionSource};
 
 const KIND: &str = "external_install_check";
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Program {
     #[serde(default)]
     pub native_stamp: Option<String>,
@@ -49,6 +53,14 @@ pub(super) struct FreshBaseline {
     pub expected: ExpectedProduct,
     pub entries: Vec<PathBuf>,
 }
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct ExternalAsset {
+    pub name: String,
+    pub method: String,
+    pub verifies_download: bool,
+    #[serde(default)]
+    pub attempt: Option<u64>,
+}
 #[derive(Serialize, Deserialize)]
 pub(super) struct Receipt {
     #[serde(flatten)]
@@ -60,6 +72,8 @@ pub(super) struct Receipt {
     #[serde(default)]
     pub fresh_before: Option<FreshBaseline>,
     asset_sha256: String,
+    #[serde(default)]
+    pub asset: Option<ExternalAsset>,
     revision: i64,
     pub restart_code: Option<i32>,
 }
@@ -82,6 +96,7 @@ impl Receipt {
         bound_before: Option<Program>,
         fresh_before: Option<FreshBaseline>,
         asset_sha256: &str,
+        asset: ExternalAsset,
         revision: i64,
     ) -> AppResult<(Self, bool)> {
         let db = host.db()?;
@@ -107,6 +122,11 @@ impl Receipt {
                 return Ok((prior, true));
             }
         }
+        let original_instance = if target.is_empty() {
+            None
+        } else {
+            Some(db.installation(app_id)?.installation_id)
+        };
         let receipt = Self {
             row: History {
                 id,
@@ -117,7 +137,7 @@ impl Receipt {
                 backup: None,
                 status: "install_needs_verification".into(),
                 digest: None,
-                installation_id: None,
+                installation_id: original_instance,
                 version: Some(release.into()),
                 size_bytes: None,
                 can_restore: false,
@@ -127,6 +147,7 @@ impl Receipt {
             bound_before,
             fresh_before,
             asset_sha256: asset_sha256.into(),
+            asset: Some(asset),
             revision,
             restart_code: None,
         };
@@ -162,6 +183,237 @@ impl Receipt {
             _ => AppError::InstallNeedsVerification,
         }
     }
+}
+
+pub(super) async fn observe(
+    check: &Receipt,
+    reader: ExternalEvidenceReader,
+    allow_versionless: bool,
+) -> AppResult<Option<Program>> {
+    let Some(release) = check.row.version.as_deref() else {
+        return Ok(None);
+    };
+    let native = check
+        .asset
+        .as_ref()
+        .is_some_and(|a| matches!(a.method.as_str(), "pkg" | "rpm"))
+        || check
+            .fresh_before
+            .as_ref()
+            .is_some_and(|b| b.expected.native_stamp.is_some());
+    if !check.row.target.is_empty() {
+        let Some(before) = &check.bound_before else {
+            return Ok(None);
+        };
+        let Some(after) = observe_program(
+            PathBuf::from(&check.row.target),
+            &check.row.name,
+            &check.row.app_id,
+            reader,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        if before.entry != after.entry || before.identity != after.identity {
+            return Ok(None);
+        }
+        let valid = if native {
+            check
+                .fresh_before
+                .as_ref()
+                .is_some_and(|b| after.confirms_native(&b.expected, Some(before)))
+                && after.version.as_ref().is_some_and(|v| !v.trim().is_empty())
+        } else {
+            before.sha256 != after.sha256
+                && (matches_release(after.version.as_deref(), release)
+                    || (allow_versionless && after.version.is_none()))
+                && super::platform::verify_external_installer_upgrade(
+                    before.version.as_deref(),
+                    after.version.as_deref(),
+                    release,
+                )
+                .is_ok()
+        };
+        return Ok(valid.then_some(after));
+    }
+
+    let Some(baseline) = &check.fresh_before else {
+        return Ok(None);
+    };
+    let (name, id, release) = (
+        check.row.name.clone(),
+        check.row.app_id.clone(),
+        release.to_owned(),
+    );
+    let expected = baseline.expected.clone();
+    let excluded = baseline.entries.clone();
+    super::run_blocking(move || {
+        let entries = candidate_entries(reader, &expected, &name, &id)?;
+        let mut matching = Vec::new();
+        for entry in entries {
+            if excluded.contains(&entry) {
+                continue;
+            }
+            // Matching but unreadable registry/receipt candidates are ambiguous.
+            let proof = program_evidence(&entry, reader)?;
+            if (native && proof.confirms_native(&expected, None))
+                || (!native && expected.matches(&proof.identity))
+            {
+                matching.push(proof);
+            }
+        }
+        let [only]: [Program; 1] = matching.try_into().ok()?;
+        (if native {
+            expected.native_stamp.is_some()
+                && only.version.as_ref().is_some_and(|v| !v.trim().is_empty())
+        } else {
+            matches_release(only.version.as_deref(), &release)
+        })
+        .then_some(only)
+    })
+    .await
+}
+
+pub(super) async fn reconcile(
+    state: &dyn InstallerHost,
+    reader: ExternalEvidenceReader,
+) -> AppResult<()> {
+    use futures_util::{stream, StreamExt};
+    let rows = state.db()?.pending_external_installations()?;
+    stream::iter(rows)
+        .for_each_concurrent(4, |(key, raw)| async move {
+            if let Ok(check) = serde_json::from_str::<Receipt>(&raw) {
+                if check.row.id == key && key == self::key(&check.row.app_id, check.revision) {
+                    if let Err(err) = reconcile_one(state, check, &raw, reader).await {
+                        log::debug!("保留待核对安装收据：{err}");
+                    }
+                }
+            }
+        })
+        .await;
+    Ok(())
+}
+
+async fn reconcile_one(
+    state: &dyn InstallerHost,
+    check: Receipt,
+    raw: &str,
+    reader: ExternalEvidenceReader,
+) -> AppResult<()> {
+    let Some(asset) = &check.asset else {
+        return Ok(()); // pre-metadata receipts have no original asset name; do not guess.
+    };
+    let id = &check.row.app_id;
+    let guard = state.install_locks().try_acquire(id)?;
+    let old = {
+        let db = state.db()?;
+        if db.installation_revision(id)? != check.revision {
+            return Ok(());
+        }
+        let old = db.get_managed_record(id)?;
+        match (&old, &check.row.installation_id) {
+            (Some(old), Some(instance))
+                if !check.row.target.is_empty()
+                    && old.install_path == check.row.target
+                    && old.install_scope == Some(InstallScope::SystemInstaller)
+                    && db.installation(id)?.installation_id == *instance =>
+            {
+                ()
+            }
+            (None, None) if check.row.target.is_empty() => (),
+            _ => return Ok(()),
+        }
+        old
+    };
+    if let Some(old) = &old {
+        guard.lock_installed(old)?;
+    }
+    let Some(evidence) = observe(&check, reader, false).await? else {
+        return Ok(());
+    };
+    guard.lock_path(&evidence.entry)?;
+    super::protected::owned(state, id, &evidence.entry)?;
+    // Repeat the exact evidence after taking the path lease; do not commit a
+    // vanished, replaced, or newly ambiguous candidate.
+    if observe(&check, reader, false).await?.as_ref() != Some(&evidence) {
+        return Ok(());
+    }
+    let Some(version) = evidence.version else {
+        return Ok(());
+    };
+    let path = old
+        .as_ref()
+        .map(|a| a.install_path.clone())
+        .or_else(|| evidence.entry.to_str().map(str::to_owned));
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let app = InstalledApp {
+        app_id: id.clone(),
+        app_name: check.row.name.clone(),
+        version,
+        version_source: VersionSource::Auto,
+        installed_at: yezi_model::now_secs(),
+        install_method: asset.method.clone(),
+        install_scope: Some(InstallScope::SystemInstaller),
+        install_path: path,
+        asset_name: asset.name.clone(),
+        asset_sha256: check.asset_sha256.clone(),
+        // A read-only recheck cannot acquire new destructive permissions.
+        uninstall_command: None,
+        icon: old.as_ref().and_then(|a| a.icon.clone()),
+        icon_bg: old.as_ref().and_then(|a| a.icon_bg.clone()),
+    };
+    guard.invalidate()?;
+    {
+        let db = state.db()?;
+        db.durable(|| {
+            if db.installation_revision(id)? != check.revision
+                || db.uninstall_detail(&check.row.id, KIND)?.as_deref() != Some(raw)
+                || check.row.installation_id.as_ref().is_some_and(|expected| {
+                    !db.installation(id).is_ok_and(|row| &row.installation_id == expected)
+                })
+            {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            let no_path_collision = db.get_managed_records()?.into_iter().all(|other| {
+                other.app_id == app.app_id || {
+                    let path = Path::new(other.install_path.trim_matches('"'));
+                    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+                    let test = &evidence.entry;
+                    if cfg!(windows) {
+                        let left = PathBuf::from(path.to_string_lossy().to_lowercase());
+                        let right = PathBuf::from(test.to_string_lossy().to_lowercase());
+                        !left.starts_with(&right) && !right.starts_with(&left)
+                    } else {
+                        !path.starts_with(test) && !test.starts_with(path)
+                    }
+                }
+            });
+            if !no_path_collision {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            if old.is_some() {
+                super::managed::record_upgrade(&db, &app)?;
+            } else {
+                super::managed::record_installed(&db, &app)?;
+            }
+            db.exec_write(
+                "UPDATE installation_instances SET file_proof=NULL,removal_grant=NULL WHERE app_id=?1",
+                [id],
+            )?;
+            complete(&db, id, check.revision)?;
+            Ok(())
+        })?;
+    }
+    state.downloads().settle_external_check(
+        id,
+        &asset.name,
+        asset.attempt,
+        asset.verifies_download,
+    );
+    Ok(())
 }
 
 // Called in the same transaction as normal install registration. Never stamp

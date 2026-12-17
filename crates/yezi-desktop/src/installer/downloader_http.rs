@@ -179,6 +179,39 @@ impl DownloadRegistry {
         }
     }
 
+    /// Settle only the original, inactive pending attempt, never a newer transfer.
+    pub(super) fn settle_external_check(
+        &self,
+        app: &str,
+        asset: &str,
+        attempt: Option<u64>,
+        verified: bool,
+    ) {
+        use yezi_model::models::DownloadState;
+        let key = yezi_net::forge::coord::canonical_lookup_id(app);
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if inner.tasks.contains_key(&key) {
+            return;
+        }
+        if let Some(task) = inner.snapshots.get_mut(&key) {
+            if task.attempt_id == attempt
+                && task.file_name.as_deref() == Some(asset)
+                && matches!(
+                    task.state,
+                    DownloadState::InstallNeedsVerification | DownloadState::RestartRequired
+                )
+            {
+                task.progress.state = if verified {
+                    DownloadState::Verified
+                } else {
+                    DownloadState::CompletedUnverified
+                };
+                task.progress.message = Some("安装完成".to_owned());
+                task.updated_at = yezi_model::now_secs();
+            }
+        }
+    }
+
     /// 返回当前全部下载任务快照（同时包含进行中与已终结任务），按 `task_id` 稳定排序。
     pub fn snapshot(&self) -> Vec<DownloadTask> {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());

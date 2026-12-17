@@ -62,7 +62,17 @@ pub async fn cached_card_actions(
 
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）。
 pub async fn get_installed_apps(state: &AppState) -> AppResult<Vec<InstalledApp>> {
+    get_installed_apps_with_external_evidence(state, Default::default()).await
+}
+
+pub(crate) async fn get_installed_apps_with_external_evidence(
+    state: &AppState,
+    reader: crate::installer::engine::ExternalEvidenceReader,
+) -> AppResult<Vec<InstalledApp>> {
     let _guard = state.inventory_scan.lock().await;
+    if let Err(err) = crate::installer::engine::recheck_pending_external(state, reader).await {
+        log::warn!("读取待核对安装记录失败：{err}");
+    }
     crate::installer::managed::load_installed_apps(state).await
 }
 

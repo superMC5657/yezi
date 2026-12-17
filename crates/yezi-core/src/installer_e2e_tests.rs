@@ -216,6 +216,15 @@ async fn start_mock_github_logged(
     log: Option<RequestLog>,
     damaged_payload: bool,
 ) -> TestServer {
+    start_mock_github_retirable(spec, log, damaged_payload, None).await
+}
+
+async fn start_mock_github_retirable(
+    spec: MockReleaseSpec<'_>,
+    log: Option<RequestLog>,
+    damaged_payload: bool,
+    retired: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> TestServer {
     let tag = spec.tag_name.to_string();
     let mut checksums = String::new();
     let mut payloads: HashMap<String, Vec<u8>> = HashMap::new();
@@ -238,6 +247,9 @@ async fn start_mock_github_logged(
     serve(move |req| {
         if let Some(log) = &log {
             log.lock().unwrap().push(req.to_string());
+        }
+        if retired.as_ref().is_some_and(|r| r.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Reply::status("410 Gone");
         }
         let first_line = req.lines().next().unwrap_or("");
         let path = first_line.split_whitespace().nth(1).unwrap_or("");
@@ -1941,15 +1953,21 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         })
         .unwrap();
 
-    let srv = start_mock_github(MockReleaseSpec {
-        tag_name: "2.0.0",
-        assets: vec![(
-            "E2eExtTool-2.0.0-Setup.exe",
-            5_000_000,
-            synthetic_pe(2, b"NullsoftInst"),
-            true,
-        )],
-    })
+    let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let srv = start_mock_github_retirable(
+        MockReleaseSpec {
+            tag_name: "2.0.0",
+            assets: vec![(
+                "E2eExtTool-2.0.0-Setup.exe",
+                5_000_000,
+                synthetic_pe(2, b"NullsoftInst"),
+                true,
+            )],
+        },
+        None,
+        false,
+        Some(retired.clone()),
+    )
     .await;
 
     EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
@@ -2061,25 +2079,25 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         });
         observe.external_evidence.program = product_evidence;
         std::fs::write(&main_exe, synthetic_pe(2, b"same-version-other-product")).unwrap();
-        let still_pending = install_or_update_with_sources(
-            None,
-            &reopened,
-            DetailSources {
-                github_api_base: Some(&srv.base),
-                forge: None,
-            },
-            InstallRequest {
-                app_id: "e2eowner/e2eexttool".into(),
-                mode: InstallMode::Update,
-                ..Default::default()
-            },
-            observe,
-        )
-        .await;
-        assert!(matches!(
-            still_pending,
-            Err(crate::AppError::RestartRequired(3010))
-        ));
+        retired.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hits = srv.hits();
+        let instance = reopened
+            .db()
+            .unwrap()
+            .installation("e2eowner/e2eexttool")
+            .unwrap()
+            .installation_id;
+        let recheck = || {
+            crate::services::installer_query::get_installed_apps_with_external_evidence(
+                &reopened,
+                observe.external_evidence,
+            )
+        };
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .all(|app| app.app_id != "e2eowner/e2eexttool" || app.version == "1.0.0"));
         assert_eq!(
             reopened
                 .db()
@@ -2093,22 +2111,22 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         // Only the native resource reader is substituted. Independent product
         // evidence, changed installed bytes and the target version must agree.
         std::fs::write(&main_exe, synthetic_pe(2, b"updated-tool")).unwrap();
-        let confirmed = install_or_update_with_sources(
-            None,
-            &reopened,
-            DetailSources {
-                github_api_base: Some(&srv.base),
-                forge: None,
-            },
-            InstallRequest {
-                app_id: "e2eowner/e2eexttool".into(),
-                mode: InstallMode::Update,
-                ..Default::default()
-            },
-            observe,
-        )
-        .await
-        .expect("changed original program plus the exact observed target version");
+        let confirmed = recheck()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|app| app.app_id == "e2eowner/e2eexttool")
+            .expect("changed original program plus the exact observed target version");
+        assert_eq!(srv.hits(), hits, "bound recheck stays offline");
+        assert_eq!(
+            reopened
+                .db()
+                .unwrap()
+                .installation("e2eowner/e2eexttool")
+                .unwrap()
+                .installation_id,
+            instance
+        );
         assert_eq!(confirmed.version, "2.0.0");
         assert_eq!(Path::new(&confirmed.install_path), main_exe);
         let db = reopened.db().unwrap();
@@ -2206,20 +2224,6 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
     let other = tmp.path().join("another-freshtool.exe");
     let wrong = tmp.path().join("different-product.exe");
     std::fs::write(&existing, synthetic_pe(2, b"updated-tool")).unwrap();
-    let srv = start_mock_github(MockReleaseSpec {
-        tag_name: "2.0.0",
-        assets: vec![(
-            "FreshTool-2.0.0-Setup.exe",
-            5_000_000,
-            synthetic_pe(2, b"NullsoftInst"),
-            true,
-        )],
-    })
-    .await;
-    let sources = || DetailSources {
-        github_api_base: Some(&srv.base),
-        forge: None,
-    };
     let request = || InstallRequest {
         app_id: id.to_owned(),
         ..Default::default()
@@ -2237,6 +2241,26 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
         program: product_evidence,
     };
     for restart in [true, false] {
+        let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let srv = start_mock_github_retirable(
+            MockReleaseSpec {
+                tag_name: "2.0.0",
+                assets: vec![(
+                    "FreshTool-2.0.0-Setup.exe",
+                    5_000_000,
+                    synthetic_pe(2, b"NullsoftInst"),
+                    true,
+                )],
+            },
+            None,
+            false,
+            Some(retired.clone()),
+        )
+        .await;
+        let sources = || DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        };
         let fixture = yezi_net::test_support::private_tempdir();
         *FRESH_EXTERNAL_PATHS.lock().unwrap() = vec![existing.clone()];
         FRESH_EXTERNAL_LAUNCHES.store(0, Ordering::SeqCst);
@@ -2267,12 +2291,34 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
         };
         pending(install_or_update_with_sources(None, &state, sources(), request(), env).await);
         drop(state);
+        retired.store(true, Ordering::SeqCst);
+        let gone = reqwest::get(format!(
+            "{}/repos/e2eowner/freshtool/releases/latest",
+            srv.base
+        ))
+        .await
+        .unwrap();
+        assert_eq!(gone.status(), reqwest::StatusCode::GONE);
+        let hits = srv.hits();
         let (reopened, _, _) = setup_state(fixture.path());
-        env.run_external_installer = |_, _, _| panic!("fresh recheck must not run the installer");
+        let recheck = || {
+            crate::services::installer_query::get_installed_apps_with_external_evidence(
+                &reopened, evidence,
+            )
+        };
+        reopened
+            .db()
+            .unwrap()
+            .save_uninstall_history("broken", "external_install_check", "{")
+            .unwrap();
         // Same released version at a new path, but from a different product.
         std::fs::write(&wrong, synthetic_pe(2, b"same-version-other-product")).unwrap();
         FRESH_EXTERNAL_PATHS.lock().unwrap().push(wrong.clone());
-        pending(install_or_update_with_sources(None, &reopened, sources(), request(), env).await);
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.app_id != id));
 
         // Independent discovery is ambiguous until exactly one new, proven candidate remains.
         std::fs::write(&other, synthetic_pe(2, b"updated-tool")).unwrap();
@@ -2281,7 +2327,11 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
             .lock()
             .unwrap()
             .extend([new.clone(), other.clone()]);
-        pending(install_or_update_with_sources(None, &reopened, sources(), request(), env).await);
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.app_id != id));
         assert!(reopened
             .db()
             .unwrap()
@@ -2290,12 +2340,40 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
             .is_none());
 
         FRESH_EXTERNAL_PATHS.lock().unwrap().retain(|p| p != &other);
-        let result = install_or_update_with_sources(None, &reopened, sources(), request(), env)
+        let result = recheck()
             .await
-            .unwrap();
+            .unwrap()
+            .into_iter()
+            .find(|item| item.app_id == id)
+            .expect("unique correct system product should settle locally");
         assert_eq!(result.version, "2.0.0");
         assert_eq!(Path::new(&result.install_path), new);
-        assert_eq!(registry_state(&reopened, id), Some(DownloadState::Verified));
+        assert_eq!(result.asset_name, "FreshTool-2.0.0-Setup.exe");
+        assert_eq!(
+            result.asset_sha256,
+            sha256_hex(&synthetic_pe(2, b"NullsoftInst"))
+        );
+        assert_eq!(result.uninstall_command, None);
+        assert_eq!(
+            srv.hits(),
+            hits,
+            "offline recheck must not request a release or installer asset"
+        );
+        let rows = crate::installer::leftovers::history(&reopened).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.app_id == id && row.status == "completed"));
+        // A second read is a no-op, not another installation generation.
+        let rev = reopened.db().unwrap().installation_revision(id).unwrap();
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .any(|item| item.app_id == id));
+        assert_eq!(
+            reopened.db().unwrap().installation_revision(id).unwrap(),
+            rev
+        );
         assert_eq!(FRESH_EXTERNAL_LAUNCHES.load(Ordering::SeqCst), 1);
     }
 }
