@@ -150,6 +150,13 @@ fn cancellation_toast_follows_focus_for_download_authorization_and_installer_sta
         ),
     ] {
         for placement in ["inline", "covered", "closed", "other"] {
+            // AppStore normally reuses the app-wide ToastStore. Give each
+            // independent row of the matrix its own queue and ID sequence.
+            cx.update(|cx| {
+                use crate::components::ToastStore;
+                let toasts = cx.new(|_| ToastStore::new());
+                ToastStore::install_global(cx, toasts);
+            });
             let store = setup(cx);
             store.update(cx, |s, cx| {
                 let id = "acme/tool";
@@ -184,6 +191,16 @@ fn cancellation_toast_follows_focus_for_download_authorization_and_installer_sta
                     "other" => s.replace_or_open_app_detail("acme/other".into(), false, cx),
                     _ => {}
                 }
+                let toast_store = s.toast_store().unwrap();
+                assert!(
+                    toast_store.read(cx).toasts().is_empty(),
+                    "{mode:?} {placement}"
+                );
+                assert_eq!(
+                    s.detail_visible(id),
+                    placement == "inline",
+                    "{mode:?} {placement}"
+                );
                 let error = match stage {
                     CancellationStage::Download => {
                         AppError::cancelled("download-cancelled: stopped")
@@ -199,16 +216,24 @@ fn cancellation_toast_follows_focus_for_download_authorization_and_installer_sta
                 let task = s.downloads.get(id).unwrap();
                 assert_eq!(task.status, DownloadTaskStatus::Cancelled, "{placement}");
                 assert_eq!(task.cancellation_stage, Some(stage), "{placement}");
-                let toasts = s.toast_store().unwrap().read(cx).toasts();
-                if placement == "inline" {
-                    assert!(toasts.is_empty());
-                } else {
+                let expected_id = (placement != "inline").then_some(1);
+                let queued_id = |cx: &gpui::App| toast_store.read(cx).current().map(|item| item.id);
+                assert_eq!(queued_id(cx), expected_id, "{mode:?} {placement}");
+                if placement != "inline" {
                     summary(s, cx, NoticeTone::Info, t(Locale::EnUs, notice));
                 }
+                // Deduplication can hide a repeated show() at a fixed length,
+                // but it cannot hide the new ID it allocates.
+                if placement == "covered" {
+                    s.respond_uninstall(false, cx);
+                }
+                s.close_top_modal(cx);
                 s.replace_or_open_app_detail(id.into(), false, cx);
+                assert!(s.detail_visible(id), "{mode:?} {placement}");
                 assert_eq!(
-                    s.toast_store().unwrap().read(cx).toasts().len(),
-                    usize::from(placement != "inline")
+                    queued_id(cx),
+                    expected_id,
+                    "{mode:?} {placement}: reopening generated feedback"
                 );
             });
         }
