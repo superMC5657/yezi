@@ -1,6 +1,6 @@
 # Issue 33 · 统一错误原因与操作摘要，消除重复前缀
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15, 16, 32
 
 [S09 · 双壳反馈、错误分类与可访问性](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -54,3 +54,5 @@ Linux 独立 target：Core 安装服务组 8/8；`package_runner_preserves_the_s
 更新绑定预检与下载失败复用既有用户错误投影，不给后台提示附加 Error: 或原始机器批准前缀；保留原操作名、原因和应用归属。Linux Tauri 安装 Hook、批量状态 Hook、IPC 尝试归属三套 92/92，tsc 通过。GPUI 预检改走共享脱敏，集成复验见 32。
 
 9442a52c、27add128，Linux eb352b45：同一结构化 system_handoff/process_exit/受限诊断契约实测 Tauri Rust 命令序列化、真实 TS IPC 客户端、Hook/详情与后台 Toast、GPUI 实际队列；按下载/安装/升级/批次分别核对，非零和含“取消纳管/中止/1602”的普通错误仍是失败，三种来源明确的取消另行投影。无摘要批准仍由受限机器通道校验，含 `public_logs_never_keep_an_approval_ticket` 和已执行的双壳公开投影检查。三项原始行为验收有证；按执行入口，状态仍待直接前置 15/16 完成并独立复验，不将原生安装器授权窗口当作已跑。
+
+前置 15、16、32 已验收。b89fa663、7d34149c：相同结构化拒绝结果保留动作及来源，不从数字 127 或自然语言推断取消；Tauri 真实 IPC、详情、单项及批次 Hook/Toast 定向 101/101。GPUI 真实队列验证三种动作的标题和原因，5e911482 的 `checksum_gate_window_uses_public_copy_but_retries_the_private_ticket` 验证实际绘制的校验弹窗标题/正文、任务/Toast 均不暴露批准令牌，确认后原机器凭据仍能重试。873727c6 的 `actual_shell_diagnostic_log_and_export_keep_the_reason_but_not_the_approval` 同时检验两壳日志目标的实际文件和导出 ZIP；不声称在真实系统授权弹窗执行。

@@ -1,6 +1,6 @@
 # Issue 15 · 统一完整性失败、任务终态和快照重同步
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 13
 
 [S04 · 下载取消、超时与完整性终态](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -29,7 +29,7 @@ Blocked by: 13
 
 ## 实施验收清单
 
-- [ ] 使用同一组事件序列检查核心、真实 Tauri 错误序列化和 GPUI 队列。包含回执先到、迟到、重复、重排、丢帧、重同步、同应用重试与不同应用并发。
+- [x] 使用同一组事件序列检查核心、真实 Tauri 错误序列化和 GPUI 队列。包含回执先到、迟到、重复、重排、丢帧、重同步、同应用重试与不同应用并发。
 - [x] 列表、详情、应用卡片和首页状态一致。已知长度按实际字节，未知总量不伪造数值，失效缓存从零重新传输。文件达到 100% 后安装失败仍是失败。
 - [x] tampered 无论到达顺序都不可继续现有文件操作。新下载重新验证，成功后不复用旧异常。取消请求和晚到普通错误不能冲掉校验失败。
 
@@ -57,3 +57,5 @@ Tauri 的实际快照 IPC 按匹配的活跃 attempt 序列化；前端订阅先
 ec3d74b3、82ac35f3：双端分开文件回执与操作结果；三种可见面（卡片、首页、列表/详情）不把文件传完等同于安装成功。11 条共用输入见 `tests/fixtures/card_task_phases.json`：Tauri HeroBanner、紧凑主按钮与任务行定向 27/27、tsc 通过；GPUI 卡片和首页共享 `InstallStatus::task_label`，运行 `card_and_featured_status_share_an_actual_byte_phase_and_inspect_terminal_failure` 交叉核对。遇拦截或失败点击既有卡片操作进入详情，不会自动重用旧文件。Linux eb352b45 的 Core 真实 SHA 错误清理、实际 Tauri IPC 错误与快照、GPUI 实际回调及不同 attempt 通过；取消、普通迟到错误不能冲掉 tampered。各层时序/场景测试不是同一个全链路原生录制。
 
 b72b476c、941a73ac 的 GPUI 实际 task→card/首页步骤均通过，与 Tauri 使用完全相同 11 条输入、真进度及检查后操作；旧终态不可覆盖重试。定向既有证据含无总量、缓存坏后从零、安装失败的不同入口。
+
+5e911482：同一份 `tests/fixtures/download_order.json` 的 16 步跨应用交错，包括迟到/重复、先回执、丢帧后快照及淘汰旧 attempt。Core 任务表和 Tauri Rust 命令实测 `interleaved_command_order_retains_the_correct_core_snapshot_and_ipc_rejection`，前端真实 IPC 事件订阅、快照过滤和重订阅（6/6）；GPUI 实际命令队列和事件泵 `interleaved_command_order_through_real_gpui_receipts_and_event_pump` 通过。前置 13 已验收。以上是共享时序的逐层实测，不是原生窗口端到端录制。
