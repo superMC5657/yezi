@@ -24,6 +24,8 @@ use yezi_net::test_support::{serve, Reply, TestServer};
 #[cfg(target_os = "linux")]
 tokio::task_local! {pub(crate) static DEB_API: String;}
 
+tokio::task_local! { static FIXTURE_APPX_DEPLOYMENT: bool; }
+
 struct SourcesHost<'a> {
     state: &'a AppState,
     sources: DetailSources<'a>,
@@ -33,6 +35,9 @@ struct SourcesHost<'a> {
 impl InstallerHost for SourcesHost<'_> {
     fn install_environment(&self) -> crate::installer::capabilities::InstallEnvironment {
         crate::installer::capabilities::InstallEnvironment {
+            windows_app_deployment: FIXTURE_APPX_DEPLOYMENT
+                .try_with(|allowed| *allowed)
+                .unwrap_or(false),
             deb_tools: self.system_tools,
             rpm_tool: self.system_tools,
             pkexec: self.system_tools,
@@ -7173,5 +7178,171 @@ async fn real_architecture_selects_the_local_release_and_preserves_the_old_elf_o
                 "1.0.0"
             );
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn current_user_appx_release_requires_the_exact_registered_member_across_two_reopens() {
+    use crate::installer::engine::{
+        ExpectedProduct, ExternalEvidenceReader, ProductIdentity, ProgramEvidence,
+    };
+    use std::{
+        fs,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            OnceLock,
+        },
+    };
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    static HANDOFFS: AtomicUsize = AtomicUsize::new(0);
+    const FAMILY: &str = "YeziFixture_1234567890abc";
+    const AUMID: &str = "YeziFixture_1234567890abc!Main";
+    fn full(version: &str, arch: &str) -> String {
+        format!("YeziFixture_{version}_{arch}__1234567890abc")
+    }
+    fn app(v: &str) -> PathBuf {
+        ROOT.get().unwrap().join(full(v, "x64")).join("Fixture.exe")
+    }
+    fn register(v: &str, arch: &str, owner: &str, id: &str) {
+        fs::write(
+            ROOT.get().unwrap().join("registration"),
+            format!("{v}\n{arch}\n{owner}\n{id}"),
+        )
+        .unwrap();
+    }
+    let tmp = yezi_net::test_support::private_tempdir();
+    ROOT.set(tmp.path().canonicalize().unwrap()).unwrap();
+    let evidence = ExternalEvidenceReader {
+        installer: |p, _| {
+            let zip = fs::File::open(p).ok()?;
+            let mut archive = zip::ZipArchive::new(zip).ok()?;
+            let mut version = String::new();
+            std::io::Read::read_to_string(
+                &mut archive.by_name("fixture-version").ok()?,
+                &mut version,
+            )
+            .ok()?;
+            Some(ExpectedProduct {
+                product: format!("appx:{FAMILY}"),
+                publisher: "CN=Fixture".into(),
+                msi_code: None,
+                msi_related: vec![],
+                native_stamp: Some(format!(
+                    "appx.v1:{}",
+                    serde_json::json!({"members":[[full(&version,"x64"),AUMID],[full(&version,"arm64"),AUMID]]})
+                )),
+            })
+        },
+        candidates: |_| {
+            let file = ROOT.get()?.join("registration");
+            if !file.exists() {
+                return Some(vec![]);
+            }
+            let s = fs::read_to_string(file).ok()?;
+            Some(vec![app(s.lines().next()?)])
+        },
+        program: |entry| {
+            let s = fs::read_to_string(ROOT.get()?.join("registration")).ok()?;
+            let v: Vec<_> = s.lines().collect();
+            if v.len() != 4 || app(v[0]) != entry {
+                return None;
+            }
+            Some(ProgramEvidence {
+                msi_registration: None,
+                rpm_instance: None,
+                native_stamp: Some(full(v[0], v[1])),
+                identity: ProductIdentity {
+                    product: format!("appx:{FAMILY}"),
+                    publisher: v[2].into(),
+                    component: v[3].into(),
+                },
+                version: Some(v[0].into()),
+            })
+        },
+    };
+    let mut env = recording_env(win_host(), |_, _, _| {
+        HANDOFFS.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(crate::AppError::InstallNeedsVerification) })
+    });
+    env.external_evidence = evidence;
+    let id = "acme/fixture";
+    let name = "Fixture.msixbundle";
+    for (i, version) in ["1.0.0.0", "2.0.0.0"].into_iter().enumerate() {
+        let zip = make_zip_bytes(&[
+            ("fixture-version", version.as_bytes()),
+            ("AppxMetadata/AppxBundleManifest.xml", b"<Bundle/>"),
+        ]);
+        let release = start_mock_github(MockReleaseSpec {
+            tag_name: if i == 0 { "v1" } else { "v2" },
+            assets: vec![(name, 2_000_000, zip, true)],
+        })
+        .await;
+        let (state, _, _) = setup_state(tmp.path());
+        let req = InstallRequest {
+            app_id: id.into(),
+            mode: if i == 0 {
+                InstallMode::Install
+            } else {
+                InstallMode::Update
+            },
+            ..Default::default()
+        };
+        let pending = FIXTURE_APPX_DEPLOYMENT
+            .scope(
+                true,
+                install_or_update_with_sources(
+                    None,
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(&release.base),
+                        forge: None,
+                    },
+                    req,
+                    env,
+                ),
+            )
+            .await;
+        assert!(
+            matches!(pending, Err(crate::AppError::InstallNeedsVerification)),
+            "{pending:?}"
+        );
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
+        drop(state);
+        drop(release);
+        let path = app(version);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, synthetic_pe(2, version.as_bytes())).unwrap();
+        for (arch, owner, aid) in [
+            ("x86", "CN=Fixture", AUMID),
+            ("x64", "CN=Other", AUMID),
+            ("x64", "CN=Fixture", "Other!App"),
+        ] {
+            register(version, arch, owner, aid);
+            let (state, _, _) = setup_state(tmp.path());
+            crate::installer::engine::recheck_pending_external(&state, evidence)
+                .await
+                .unwrap();
+            let old = state.db().unwrap().get_managed_record(id).unwrap();
+            assert_eq!(
+                old.as_ref().map(|a| a.version.as_str()),
+                if i == 0 { None } else { Some("1.0.0.0") }
+            );
+        }
+        register(version, "x64", "CN=Fixture", AUMID);
+        let (state, _, _) = setup_state(tmp.path());
+        crate::installer::engine::recheck_pending_external(&state, evidence)
+            .await
+            .unwrap();
+        drop(state);
+        let (state, _, _) = setup_state(tmp.path());
+        let db = state.db().unwrap();
+        let installed = db.get_managed_record(id).unwrap().unwrap();
+        assert_eq!(Path::new(&installed.install_path), path);
+        assert_eq!(installed.version, version);
+        assert!(installed.uninstall_command.is_none());
+        assert!(db.installation(id).unwrap().removal_grant.is_none());
+        assert!(db.pending_external_installations().unwrap().is_empty());
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
     }
 }
