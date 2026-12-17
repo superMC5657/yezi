@@ -521,6 +521,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           showAllAssets={showAllAssets}
           releases={releases}
           primaryAsset={primaryAsset}
+          observedSelection={selectedPackageChoice ? primaryAsset?.name : undefined}
           currentOs={currentOs}
           currentArch={currentArch}
           effectiveIsBusy={effectiveIsBusy}

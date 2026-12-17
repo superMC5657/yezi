@@ -7,6 +7,7 @@ interface AssetListProps {
   showAllAssets: boolean;
   releases: ReleaseAsset[];
   primaryAsset?: ReleaseAsset;
+  observedSelection?: string;
   currentOs: string;
   currentArch: string;
   effectiveIsBusy: boolean;
@@ -18,6 +19,7 @@ export const AssetList: React.FC<AssetListProps> = ({
   showAllAssets,
   releases,
   primaryAsset,
+  observedSelection,
   currentOs,
   currentArch,
   effectiveIsBusy,
@@ -37,7 +39,8 @@ export const AssetList: React.FC<AssetListProps> = ({
       </div>
       <div className="asset-list-scroll">
         {releases.map((asset) => {
-          const isSelected = asset.name === primaryAsset?.name;
+          const isSelected = asset.actions?.observed_package_choice
+            ? asset.name === observedSelection : asset.name === primaryAsset?.name;
           const actions = asset.actions;
           const reasons = [];
           if (actions && actions.install !== 'available') reasons.push(t(`detail.asset_reason.${actions.install}`));

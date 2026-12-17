@@ -161,6 +161,7 @@ pub fn render_asset_list(
     sorted: &SortedAssetsResult,
     show_all_assets: bool,
     is_busy: bool,
+    observed_selection: Option<&str>,
     scroll_handle: &ScrollHandle,
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
@@ -186,7 +187,14 @@ pub fn render_asset_list(
         .iter()
         .enumerate()
         .map(|(ix, asset)| {
-            let is_selected = asset.name == primary_name;
+            let is_selected = if asset
+                .actions
+                .is_some_and(|a| a.observed_package_choice.is_some())
+            {
+                observed_selection == Some(asset.name.as_str())
+            } else {
+                asset.name == primary_name
+            };
             let name_for_select = asset.name.clone();
             let direct_url = asset.download_url.clone();
             let sha_prefix: Option<(String, String)> = asset

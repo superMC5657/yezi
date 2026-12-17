@@ -951,6 +951,7 @@ impl Render for AppDetailModal {
             &sorted_assets,
             self.show_all_assets,
             is_busy_for_assets,
+            self.selected_observed_package().map(|(name, _)| name),
             &self.asset_scroll_handle,
             cx,
         );
