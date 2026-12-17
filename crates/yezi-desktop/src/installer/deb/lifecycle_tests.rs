@@ -13,6 +13,7 @@ use yezi_model::models::{AppDetail, DownloadState};
 use yezi_net::test_support::{serve, Reply};
 
 tokio::task_local! {static ROOT: PathBuf;}
+tokio::task_local! {static INDEPENDENT_PACKAGE_UPDATE: PathBuf;}
 const APP: &str = "acme/orca";
 
 pub(super) fn sandbox_dpkg(root: &Path) -> Command {
@@ -87,9 +88,17 @@ async fn run(
                     tokio::task::yield_now().await;
                     assert!(fs::write(path, b"changed").is_err());
                     let root = ROOT.with(Clone::clone);
+                    if let Ok(newer) = INDEPENDENT_PACKAGE_UPDATE.try_with(Clone::clone) {
+                        assert!(sandbox_dpkg(&root)
+                            .args(["-i", "--"])
+                            .arg(newer)
+                            .status()
+                            .unwrap()
+                            .success());
+                    }
                     let result = sandbox_dpkg(&root)
                         .stderr(std::process::Stdio::piped())
-                        .args(["-i", "--"])
+                        .args(["--refuse-downgrade", "-i", "--"])
                         .arg(path)
                         .output()
                         .unwrap();
@@ -271,4 +280,56 @@ fn sealed_archive_survives_source_replacement_until_handoff_ends() {
     assert!(fs::write(&handle, b"changed").is_err());
     drop(archive);
     assert_ne!(fs::metadata(handle).ok().map(|m| m.ino()), Some(inode));
+}
+
+#[tokio::test]
+async fn external_install_and_change_during_consent_never_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = super::sandbox::DebSandbox::new().unwrap();
+    let root = system.root_path();
+    let mut state =
+        TestInstallerHost::new(yezi_db::Database::open(dir.path().join("app.db")).unwrap());
+    state.data_dir = Some(dir.path().into());
+    state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        root.into(),
+    )));
+    let pkg = |v| deb(dir.path(), "review-ide", v, "all", "");
+    let install_file = |path: &Path| {
+        assert!(sandbox_dpkg(root)
+            .args(["-i", "--"])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success());
+    };
+    fs::write(dir.path().join("three.deb"), pkg("1:3.0-1")).unwrap();
+    install_file(&dir.path().join("three.deb"));
+    let err = run(&state, InstallMode::Install, pkg("1:3.0~rc1-1"), false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("降级"), "{err}");
+    // Simulate a second legitimate package manager finishing an upgrade while
+    // the regular installer waits for consent. The final guard is dpkg's own.
+    fs::write(dir.path().join("four.deb"), pkg("1:4.0-1")).unwrap();
+    let err = INDEPENDENT_PACKAGE_UPDATE
+        .scope(
+            dir.path().join("four.deb"),
+            run(&state, InstallMode::Install, pkg("1:3.0-2"), true),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("版本与 deb 归档不符"), "{err}");
+    let actual = super::System::query(
+        &*system,
+        super::policy::QUERY,
+        &["-W", "-f=${Version}", "--", "review-ide"],
+    )
+    .unwrap();
+    assert_eq!(actual, "1:4.0-1");
+    assert!(state
+        .db()
+        .unwrap()
+        .get_installed_app(APP)
+        .unwrap()
+        .is_none());
 }

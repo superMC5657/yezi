@@ -37,3 +37,6 @@ Blocked by: 01
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+- 所有 deb 部署在授权前读取同一根的 dpkg 状态、独立于管理记录，原生 `dpkg --compare-versions` 比较完整版本。最终安装启用 `--refuse-downgrade`，并复核实际包身份；可见旧入口仍另行验证。
+- `external_install_and_change_during_consent_never_downgrade` 在隔离 dpkg 实际通过：1:3.0-1 对 RC 版本在 runner 之前拒绝；独立更新到 1:4.0-1 后，较旧 1:3.0-2 被 dpkg 跳过、不写管理记录。已有隔离安装/重装/异架构/部分安装和修复场景继续通过。真实系统授权仍留给 35。

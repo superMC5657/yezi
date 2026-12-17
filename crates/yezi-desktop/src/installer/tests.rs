@@ -228,6 +228,7 @@ fn test_unix_real_impl_argv_locked() {
             "/usr/bin/dpkg",
             "--root=/",
             "--admindir=/var/lib/dpkg",
+            "--refuse-downgrade",
             "-i",
             "--",
             "/tmp/pkg.deb"

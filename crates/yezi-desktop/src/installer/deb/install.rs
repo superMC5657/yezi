@@ -111,6 +111,67 @@ impl Identity {
         ))
     }
 
+    /// A hidden, missing, or imported YeZi row says nothing about what dpkg
+    /// installed. Inspect the real database before asking for authorization.
+    fn check_system_version(&self, sys: &dyn Host) -> Result<(), String> {
+        let format = format!("{FIELDS}\n");
+        let rows = sys.query(QUERY, &["-W", &format])?;
+        let mut sentinel = false;
+        let mut exact = None;
+        let mut other_arch = false;
+        for line in rows.lines() {
+            let mut f = line.split('|');
+            let (Some(name), Some(arch), Some(version), Some(status), None) =
+                (f.next(), f.next(), f.next(), f.next(), f.next())
+            else {
+                return Err("无法核实系统 deb 包清单，未执行安装".into());
+            };
+            if name == "dpkg" && status == "installed" {
+                sentinel = true;
+            }
+            if name != self.name || matches!(status, "not-installed" | "config-files") {
+                continue;
+            }
+            if !matches!(
+                status,
+                "installed" | "triggers-awaited" | "triggers-pending"
+            ) && !partial(status)
+            {
+                return Err(format!("软件包 {name} 状态未知（{status}），未执行安装"));
+            }
+            let found = Self::new(name.into(), arch.into(), version.into())?;
+            if found.arch == self.arch {
+                if exact.replace(found).is_some() {
+                    return Err("系统 deb 包身份不唯一".into());
+                }
+            } else {
+                other_arch = true;
+            }
+        }
+        if !sentinel {
+            return Err("无法核实系统 dpkg 数据库，未执行安装".into());
+        }
+        if let Some(old) = exact {
+            let result = sys.output(
+                DPKG,
+                &["--compare-versions", &self.version, "ge", &old.version],
+            )?;
+            match result.code {
+                Some(0) if result.stderr.is_empty() => {}
+                Some(1) if result.stderr.is_empty() => {
+                    return Err(format!(
+                        "候选版本 {} 低于已安装的 {}，未执行降级",
+                        self.version, old.version
+                    ))
+                }
+                _ => return Err("无法比较 deb 软件包版本，请检查 dpkg".into()),
+            }
+        } else if other_arch {
+            return Err("已安装的同名软件包架构不匹配，未执行安装".into());
+        }
+        Ok(())
+    }
+
     fn check_target(
         &self,
         sys: &dyn Host,
@@ -145,21 +206,8 @@ impl Identity {
                     self.id()
                 ));
             }
-            let comparison = sys.output(
-                DPKG,
-                &["--compare-versions", &self.version, "ge", &current.version],
-            )?;
-            if comparison.code == Some(1) {
-                return Err(format!(
-                    "更新包版本 {} 低于已安装的 {}，未执行降级",
-                    self.version, current.version
-                ));
-            }
-            if comparison.code != Some(0) {
-                return Err("无法比较 deb 软件包版本，请检查 dpkg".into());
-            }
         }
-        Ok(())
+        self.check_system_version(sys)
     }
 
     fn locate(&self, sys: &dyn Host, hints: &[String]) -> Result<String, String> {

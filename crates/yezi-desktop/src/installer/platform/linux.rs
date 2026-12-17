@@ -11,6 +11,7 @@ pub fn deb_install_argv(path: &Path) -> Vec<String> {
         "/usr/bin/dpkg".to_string(),
         "--root=/".to_string(),
         "--admindir=/var/lib/dpkg".to_string(),
+        "--refuse-downgrade".to_string(),
         "-i".to_string(),
         "--".to_string(),
         path.to_string_lossy().to_string(),
