@@ -1682,10 +1682,17 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
     modal.update(&mut vcx, |m, cx| {
         assert!(m.apply_loaded_detail(m.req_seq(), detail, cx));
     });
+    // The real retry entry requires a live facade even when the last dispatch
+    // boundary is recorded. Attach it after injecting the initial loaded page:
+    // the UI must never contact a real repository for this test.
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, core) = make_test_core(dir.path());
+    vcx.update(|_, cx| YeziGlobal::init(cx, core, runtime));
     for expected in [None, Some(b.name.as_str())] {
         if let Some(selected) = expected {
             modal.update(&mut vcx, |m, cx| m.select_asset(selected.into(), cx));
         }
+        vcx.run_until_parked();
         vcx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -1694,7 +1701,12 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
             .debug_bounds("detail-primary-action-btn")
             .expect("existing install button");
         vcx.simulate_click(button.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
         store.update(&mut vcx, |s, cx| {
+            assert!(
+                cx.global::<Recorder>().attempt.borrow().is_some(),
+                "rendered install action must dispatch {expected:?}"
+            );
             let job = Recorder::take(cx, id, InstallMode::Install, None);
             assert_eq!(job.request.asset_name.as_deref(), expected);
             s.receive_install(
@@ -1704,6 +1716,10 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
             );
             let task = s.downloads.get(id).unwrap().clone();
             s.retry_download_task(task, cx);
+            assert!(
+                cx.global::<Recorder>().attempt.borrow().is_some(),
+                "failed-row retry must dispatch {expected:?}"
+            );
             let retry = Recorder::take(cx, id, InstallMode::Install, None);
             assert_eq!(retry.request.asset_name.as_deref(), expected);
             s.receive_install(
