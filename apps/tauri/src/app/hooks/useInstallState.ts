@@ -9,7 +9,7 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { cancellationStage, installErrorMessage, integrityFailureMessage, readInstallApproval } from '../../services/api/installer';
+import { cancellationStage, installErrorMessage, integrityFailureMessage, packageCommandReport, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -214,7 +214,7 @@ export function useInstallState({
           return { status: 'cancelled' };
         }
         const errStr = installErrorMessage(err, t('install_confirm.unverified_source'));
-        markTaskError(key, errStr, integrityFailureMessage(err) !== undefined);
+        markTaskError(key, errStr, integrityFailureMessage(err) !== undefined, packageCommandReport(err));
         // 详情已展示当前任务的错误，离开该应用后才需要全局通知。
         if (!hasInlineFeedback(key)) opts.onError?.(errStr);
         if (opts.rethrowOnFailure) {
@@ -305,8 +305,8 @@ export function useInstallState({
           if (!hasInlineFeedback(key)) showToast(message, 'info');
         } else {
           const integrity = integrityFailureMessage(err);
-          const message = integrity ?? String(err);
-          markTaskError(key, message, integrity !== undefined);
+          const message = integrity ?? packageCommandReport(err)?.message ?? String(err);
+          markTaskError(key, message, integrity !== undefined, packageCommandReport(err));
           if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: message }), 'error');
         }
         throw err;

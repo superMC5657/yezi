@@ -627,7 +627,7 @@ pub async fn download_asset(
 ) -> Result<DownloadAssetResult, serde_json::Value> {
     services::download_asset_attempt(&rt.state, app_id, asset_name, attempt_id)
         .await
-        .map_err(|error| install_failure_payload(error.into()))
+        .map_err(|error| installer_receipt(error.into(), services::InstallerOperation::Download))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -668,9 +668,24 @@ pub async fn install_app(
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };
+    let operation = if req.mode == InstallMode::Update {
+        services::InstallerOperation::Update
+    } else {
+        services::InstallerOperation::Install
+    };
     services::install_app_attempt(&rt.state, req, approval, attempt_id)
         .await
-        .map_err(install_failure_payload)
+        .map_err(|failure| installer_receipt(failure, operation))
+}
+
+fn installer_receipt(
+    failure: yezi_core::installer::InstallFailure,
+    operation: services::InstallerOperation,
+) -> serde_json::Value {
+    if let Some(report) = services::package_command_report(&failure.error, operation) {
+        return serde_json::json!(report);
+    }
+    install_failure_payload(failure)
 }
 
 fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> serde_json::Value {
@@ -696,7 +711,26 @@ fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> ser
             failure.error
         ));
     }
-    serde_json::Value::String(failure.error.to_string())
+    serde_json::Value::String(yezi_core::services::user_error_detail(&failure.error))
+}
+
+#[test]
+fn package_command_ipc_keeps_public_fields_separate_from_the_diagnostic() {
+    let payload = installer_receipt(
+        AppError::PackageCommand {
+            tool: "dpkg".into(),
+            exit_code: Some(2),
+            diagnostic: "missing dependency\ninstall-approval:test-secret".into(),
+        }
+        .into(),
+        services::InstallerOperation::Update,
+    );
+    assert_eq!(payload["kind"], "package_command");
+    assert_eq!(payload["operation"], "update");
+    assert_eq!(payload["tool"], "dpkg");
+    assert_eq!(payload["exit_code"], 2);
+    assert_eq!(payload["diagnostic"], "missing dependency");
+    assert!(!payload.to_string().contains("test-secret"));
 }
 
 #[test]

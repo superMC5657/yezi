@@ -144,6 +144,43 @@ pub fn short_reason(msg: &str) -> String {
     }
 }
 
+/// Public diagnostics are separate from the authenticated approval channel.
+/// Preserve vendor text, not transport-only fields and terminal formatting.
+pub fn installer_diagnostic(raw: &str) -> String {
+    let text = crate::z_log::redact(raw);
+    let mut clean = String::new();
+    for line in text.lines() {
+        let end = ["install-asset:", "install-approval:"]
+            .iter()
+            .filter_map(|marker| line.find(marker))
+            .min()
+            .unwrap_or(line.len());
+        let mut chars = line[..end].trim().chars();
+        let mut row = String::new();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.as_str().starts_with('[') {
+                chars.next();
+                for code in chars.by_ref() {
+                    if ('@'..='~').contains(&code) {
+                        break;
+                    }
+                }
+            } else if !ch.is_control()
+                && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                row.push(ch);
+            }
+        }
+        if !row.trim().is_empty() {
+            if !clean.is_empty() {
+                clean.push('\n');
+            }
+            clean.push_str(row.trim());
+        }
+    }
+    clean.chars().take(4096).collect()
+}
+
 /// 只取 basename（支持 `/` 与 `\`）；为空时回退 `package.bin`。
 pub fn file_base(p: &str) -> String {
     let normalized = p.replace('\\', "/");

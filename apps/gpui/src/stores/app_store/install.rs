@@ -146,7 +146,7 @@ impl AppStore {
                 if let Some(stage) = cancellation_stage(&err) {
                     self.finish_cancellation(id, stage, false, cx);
                 } else {
-                    let message = err.to_string();
+                    let message = yezi_core::services::user_error_detail(&err);
                     self.downloads.mark_command_error(id, &err);
                     if !self.detail_visible(id) {
                         self.emit_toast(

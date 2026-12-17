@@ -628,3 +628,11 @@ fn test_export_readme_uses_runtime_logging_config() {
     assert!(readme.contains(&format!("keep_days={keep_days}")));
     assert!(readme.contains(&format!("max_total_bytes={max_total_bytes}")));
 }
+
+#[test]
+fn public_logs_never_keep_an_approval_ticket() {
+    let msg = "phase detail\ninstall-approval: value-not-for-output\nuseful cause";
+    let shown = super::redact(msg);
+    assert!(shown.contains("phase detail") && shown.contains("useful cause"));
+    assert!(!shown.contains("install-approval") && !shown.contains("value-not-for-output"));
+}

@@ -531,7 +531,7 @@ impl AppStore {
                 return;
             }
             Err(err) => {
-                let message = err.error.to_string();
+                let message = yezi_core::services::user_error_detail(&err.error);
                 if let Some(stage) = yezi_core::services::cancellation_stage(&err.error) {
                     self.finish_cancellation(id, stage, job.in_batch, cx);
                     Outcome::Skipped

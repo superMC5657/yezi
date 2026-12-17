@@ -176,7 +176,14 @@ export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'c
 
 export type CancellationStage = 'download' | 'authorization' | 'installer';
 
+export interface PackageCommandReport {
+  kind: 'package_command'; operation: 'install' | 'update' | 'download'; stage: 'system_handoff';
+  reason_code: 'authorization_or_start' | 'process_exit'; tool: string;
+  exit_code: number | null; diagnostic: string; message: string;
+}
+
 export interface DownloadTaskItem {
+  packageFailure?: PackageCommandReport;
   cancellationStage?: CancellationStage;
   /** Distinguishes delayed UI acknowledgements, including same-millisecond retries. */
   commandGeneration?: number;

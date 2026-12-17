@@ -203,6 +203,18 @@ describe('useInstallState：安装流', () => {
     expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'success');
   });
 
+  it('保留工具退出信息，下载/安装/更新的公共摘要不嵌套', async () => {
+    const { rendered, deps } = renderInstall();
+    const failure = { kind: 'package_command', stage: 'system_handoff', reason_code: 'process_exit',
+      operation: 'update', tool: 'dpkg', exit_code: 1, diagnostic: 'dependency missing',
+      message: 'dpkg (exit 1): dependency missing' };
+    mocks.installApp.mockRejectedValueOnce(failure);
+    await act(async () => { await rendered.result.current.handleUpdateApp('org/tool'); });
+    expect(rendered.result.current.downloadTasks[0]).toMatchObject({status: 'error', packageFailure: failure, message: failure.message});
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('toast.update_failed'), 'error');
+    expect(deps.showToast.mock.calls[0][0].split('dependency missing')).toHaveLength(2);
+  });
+
   it('授权取消只在详情显示，包含取消字样的安装错误仍计入批量失败', async () => {
     const { rendered, deps } = renderInstall();
     render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);

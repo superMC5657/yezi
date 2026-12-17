@@ -77,6 +77,7 @@ pub struct DownloadTaskItem {
     pub total_bytes: u64,
     pub speed_bytes_per_sec: u64,
     pub message: Option<String>,
+    pub package_failure: Option<yezi_core::services::PackageCommandReport>,
     pub cancellation_stage: Option<yezi_core::services::CancellationStage>,
     pub is_cancelling: bool,
     pub custom_install_dir: Option<PathBuf>,
@@ -288,6 +289,7 @@ impl DownloadStore {
             total_bytes: 0,
             speed_bytes_per_sec: 0,
             message: None,
+            package_failure: None,
             cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir,
@@ -390,6 +392,20 @@ impl DownloadStore {
         id: &str,
         error: &yezi_core::AppError,
     ) -> TaskFailureOutcome {
+        let key = canonical_lookup_id(id);
+        if let Some(&idx) = self.index_by_id.get(&key) {
+            let item = &mut self.tasks[idx];
+            if !item.is_tampered() {
+                use yezi_core::services::InstallerOperation;
+                let operation = match item.mode {
+                    DownloadTaskMode::Install => InstallerOperation::Install,
+                    DownloadTaskMode::Update => InstallerOperation::Update,
+                    DownloadTaskMode::DownloadOnly => InstallerOperation::Download,
+                };
+                item.package_failure =
+                    yezi_core::services::package_command_report(error, operation);
+            }
+        }
         if matches!(error, yezi_core::AppError::IntegrityMismatch(_)) {
             let key = canonical_lookup_id(id);
             if let Some(&idx) = self.index_by_id.get(&key) {
@@ -397,10 +413,10 @@ impl DownloadStore {
                 item.last_core_state = Some(DownloadState::Tampered);
                 item.is_cancelling = false;
                 item.status = DownloadTaskStatus::Error;
-                item.message = Some(error.to_string());
+                item.message = Some(yezi_core::services::user_error_detail(error));
             }
         }
-        self.mark_error(id, error.to_string())
+        self.mark_error(id, yezi_core::services::user_error_detail(error))
     }
 
     pub fn mark_error(&mut self, id: &str, message: impl Into<String>) -> TaskFailureOutcome {
@@ -694,6 +710,7 @@ impl DownloadStore {
                     .message
                     .clone()
                     .or_else(|| existing.as_ref().and_then(|e| e.message.clone())),
+                package_failure: existing.as_ref().and_then(|e| e.package_failure.clone()),
                 cancellation_stage: existing.as_ref().and_then(|e| e.cancellation_stage),
                 is_cancelling: false,
                 single_file_name: existing.as_ref().and_then(|e| e.single_file_name.clone()),

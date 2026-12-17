@@ -4,6 +4,7 @@ import type {
   DownloadAssetResult,
   DownloadProgressPayload,
   InstallMode,
+  PackageCommandReport,
   InstalledApp,
   UpdateCheckProgressPayload,
   UpdateItem,
@@ -95,6 +96,10 @@ function normalizeInstallError(error: unknown): unknown {
       'message' in error && typeof error.message === 'string') {
     return Object.assign(new Error(error.message), {kind: error.kind});
   }
+  if (error && typeof error === 'object' && 'kind' in error && error.kind === 'package_command'
+    && 'message' in error && typeof error.message === 'string') {
+    return error instanceof Error ? error : Object.assign(new Error(error.message), error);
+  }
   const message = error instanceof Error ? error.message : String(error);
   if (!message.startsWith(UNVERIFIED_ASSET_MARKER)) return error;
 
@@ -122,6 +127,17 @@ export function readInstallApproval(error: unknown): InstallApproval | undefined
 }
 
 /** 用户可见错误禁止包含确认令牌、机器前缀或未经检查的文件名。 */
+export function packageCommandReport(error: unknown): PackageCommandReport | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const r = error as Partial<PackageCommandReport>;
+  if (r.kind === 'package_command' && r.stage === 'system_handoff' && typeof r.tool === 'string'
+    && (r.operation === 'install' || r.operation === 'update' || r.operation === 'download')
+    && (r.reason_code === 'process_exit' || r.reason_code === 'authorization_or_start')
+    && (r.exit_code === null || Number.isSafeInteger(r.exit_code))
+    && typeof r.diagnostic === 'string' && typeof r.message === 'string') return r as PackageCommandReport;
+  return undefined;
+}
+
 export function integrityFailureMessage(error: unknown): string | undefined {
   if (error && typeof error === 'object' && 'kind' in error && error.kind === 'integrity_mismatch' &&
       'message' in error && typeof error.message === 'string') return error.message;
@@ -132,7 +148,7 @@ export function installErrorMessage(error: unknown, unverifiedMessage: string): 
   const integrity = integrityFailureMessage(error);
   if (integrity !== undefined) return integrity;
   const normalized = normalizeInstallError(error);
-  return normalized instanceof UnverifiedInstallError ? unverifiedMessage : String(normalized);
+  return normalized instanceof UnverifiedInstallError ? unverifiedMessage : normalized instanceof Error ? normalized.message : String(normalized);
 }
 
 /** 后端主动取消下载的机器可读错误前缀。 */

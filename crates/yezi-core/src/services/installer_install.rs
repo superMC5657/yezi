@@ -13,6 +13,60 @@ pub enum CancellationStage {
     Installer,
 }
 
+/// Human-readable detail, without the transport-only approval fields. Typed gate
+/// data continues to go exclusively through the separate approval path.
+pub fn user_error_detail(error: &crate::AppError) -> String {
+    yezi_net::log_support::installer_diagnostic(&error.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerOperation {
+    Download,
+    Install,
+    Update,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PackageCommandReport {
+    pub kind: crate::AppErrorKind,
+    pub operation: InstallerOperation,
+    pub stage: &'static str,
+    pub reason_code: &'static str,
+    pub tool: String,
+    pub exit_code: Option<i32>,
+    pub diagnostic: String,
+    pub message: String,
+}
+
+pub fn package_command_report(
+    error: &crate::AppError,
+    operation: InstallerOperation,
+) -> Option<PackageCommandReport> {
+    let crate::AppError::PackageCommand {
+        tool,
+        exit_code,
+        diagnostic,
+    } = error
+    else {
+        return None;
+    };
+    Some(PackageCommandReport {
+        kind: error.kind(),
+        operation,
+        stage: "system_handoff",
+        reason_code: if *exit_code == Some(127) {
+            "authorization_or_start"
+        } else {
+            "process_exit"
+        },
+        tool: tool.clone(),
+        exit_code: *exit_code,
+        diagnostic: yezi_net::log_support::installer_diagnostic(diagnostic),
+        message: user_error_detail(error),
+    })
+}
+
 pub fn cancellation_stage(error: &crate::AppError) -> Option<CancellationStage> {
     match error {
         crate::AppError::AuthorizationCancelled => Some(CancellationStage::Authorization),
@@ -74,6 +128,26 @@ pub async fn install_app_attempt(
 
 #[cfg(test)]
 mod unverified_gate_tests {
+    #[test]
+    fn package_process_evidence_keeps_exit_code_while_scrubbing_transport_fields() {
+        use super::*;
+        let e = crate::AppError::PackageCommand {tool: "dpkg".into(), exit_code: Some(127),
+            diagnostic: "vendor 1602; 取消纳管不会修复依赖\ninstall-approval:fixture-private\nBearer vendor-secret\n\x1b[31mwhy\x1b[0m".into()};
+        let report = package_command_report(&e, InstallerOperation::Update).unwrap();
+        assert_eq!(report.reason_code, "authorization_or_start");
+        assert_eq!(report.stage, "system_handoff");
+        assert_eq!(report.exit_code, Some(127));
+        assert!(cancellation_stage(&e).is_none());
+        for s in [&report.diagnostic, &report.message] {
+            assert!(s.contains("1602") && s.contains("why"));
+            assert!(
+                !s.contains("fixture-private")
+                    && !s.contains("vendor-secret")
+                    && !s.contains('\x1b')
+            );
+        }
+    }
+
     #[tokio::test]
     async fn install_app_returns_unverified_checksum_when_manifest_missing() {
         let dir = tempfile::tempdir().unwrap();

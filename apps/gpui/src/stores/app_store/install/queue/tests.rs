@@ -175,6 +175,41 @@ fn authorization_and_background_download_use_the_visible_modal(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn package_error_in_real_queue_retains_diagnostics_without_nested_operation_summary(
+    cx: &mut TestAppContext,
+) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        let id = "acme/tool";
+        s.quick_install(id, cx);
+        let job = Recorder::take(cx, id, InstallMode::Install, None);
+        s.receive_install(
+            job,
+            Err(AppError::PackageCommand {
+                tool: "dpkg".into(),
+                exit_code: Some(2),
+                diagnostic: "vendor 1602; missing dependency\ninstall-approval:test-private".into(),
+            }
+            .into()),
+            cx,
+        );
+        let task = s.downloads.get(id).unwrap();
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        let report = task.package_failure.as_ref().unwrap();
+        assert_eq!(
+            report.operation,
+            yezi_core::services::InstallerOperation::Install
+        );
+        assert_eq!(report.exit_code, Some(2));
+        assert!(report.diagnostic.contains("1602") && !report.message.contains("test-private"));
+        let toasts = s.toast_store().unwrap().read(cx).toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].text.matches("Install failed").count(), 1);
+        assert!(!toasts[0].text.contains("test-private"));
+    });
+}
+
+#[gpui::test]
 fn separate_review_layer_keeps_the_covered_detail_failure_visible(cx: &mut TestAppContext) {
     use crate::stores::library_store::{ReviewPlan, UninstallReview};
     let store = setup(cx);

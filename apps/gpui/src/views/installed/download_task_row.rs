@@ -425,6 +425,7 @@ mod tests {
             total_bytes: total,
             speed_bytes_per_sec: 0,
             message: None,
+            package_failure: None,
             cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir: None,

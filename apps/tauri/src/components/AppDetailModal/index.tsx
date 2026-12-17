@@ -328,7 +328,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       if (res) setDownloadedFile(res);
     } catch (e) {
       if (!isCancelledDownloadError(e)) {
-        showInstallErrorForApp(reqAppId, String(e));
+        showInstallErrorForApp(reqAppId, e instanceof Error ? e.message : String(e));
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
@@ -345,7 +345,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     try {
       await tauriApi.showFileInFolder(filePath);
     } catch (e) {
-      showInstallErrorForApp(reqAppId, String(e));
+      showInstallErrorForApp(reqAppId, e instanceof Error ? e.message : String(e));
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsRevealingFolder(false);
@@ -371,7 +371,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
       if (!isCancelledDownloadError(e)) {
-        showInstallErrorForApp(reqAppId, String(e));
+        showInstallErrorForApp(reqAppId, e instanceof Error ? e.message : String(e));
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {

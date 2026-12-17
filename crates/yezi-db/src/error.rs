@@ -12,6 +12,7 @@ pub enum AppErrorKind {
     DraftIdConflict,
     Cancelled,
     InvalidInput,
+    PackageCommand,
     Database,
     Io,
     Json,
@@ -50,6 +51,15 @@ pub enum AppError {
 
     #[error("{0}")]
     InvalidInput(String),
+
+    /// Status returned by the system package handoff. 127 is intentionally
+    /// ambiguous: authorization denial and a missing executable both use it.
+    #[error("{tool}{}: {diagnostic}", exit_code.map(|c| format!(" (exit {c})")).unwrap_or_default())]
+    PackageCommand {
+        tool: String,
+        exit_code: Option<i32>,
+        diagnostic: String,
+    },
 
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
@@ -97,6 +107,7 @@ impl AppError {
             Self::InstallNeedsVerification => AppErrorKind::InstallNeedsVerification,
             Self::RestartRequired(_) => AppErrorKind::RestartRequired,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
+            Self::PackageCommand { .. } => AppErrorKind::PackageCommand,
             Self::Database(_) => AppErrorKind::Database,
             Self::Io(_) => AppErrorKind::Io,
             Self::Json(_) => AppErrorKind::Json,

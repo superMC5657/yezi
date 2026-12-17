@@ -575,14 +575,12 @@ async fn run_pkexec_package_installer(
     } else {
         child.wait().await?
     };
-    let result = package_result(status.code(), tool_label, pkg_kind);
-    if let Err(error) = &result {
-        let text = String::from_utf8_lossy(&detail);
-        if !error.is_cancelled() && !text.trim().is_empty() {
-            let reason = text.lines().take(6).collect::<Vec<_>>().join(" ");
-            return Err(
-                format!("{error}。{}", reason.chars().take(600).collect::<String>()).into(),
-            );
+    let mut result = package_result(status.code(), tool_label, pkg_kind);
+    if let Err(crate::AppError::PackageCommand { diagnostic, .. }) = &mut result {
+        let reason = yezi_net::log_support::installer_diagnostic(&String::from_utf8_lossy(&detail));
+        if !reason.is_empty() {
+            diagnostic.push('\n');
+            diagnostic.push_str(&reason);
         }
     }
     result
@@ -593,12 +591,16 @@ fn package_result(code: Option<i32>, tool: &str, kind: &str) -> crate::AppResult
     match code {
         Some(0) => Ok(InstallOutcome::Installed(format!("{kind} 包安装已完成"))),
         Some(126) => Err(crate::AppError::AuthorizationCancelled),
-        Some(127) => Err(format!("系统未授予安装权限或无法启动 {tool}，请检查系统授权服务").into()),
-        Some(code) => Err(format!(
-            "{tool} 安装失败（退出码 {code}），请用系统包管理器检查依赖和安装状态"
-        )
-        .into()),
-        None => Err(format!("{tool} 意外退出，请检查安装状态").into()),
+        code => Err(crate::AppError::PackageCommand {
+            tool: tool.to_owned(),
+            exit_code: code,
+            diagnostic: match code {
+                Some(127) => "系统未授予权限或无法启动工具，请检查系统授权服务",
+                Some(_) => "请用系统包管理器检查依赖和安装状态",
+                None => "进程未报告退出码，请检查安装状态",
+            }
+            .to_owned(),
+        }),
     }
 }
 

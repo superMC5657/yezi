@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import type {
   AppSummary,
   CancellationStage,
+  PackageCommandReport,
   DownloadAssetResult,
   DownloadProgressPayload,
   DownloadTaskItem,
@@ -153,7 +154,7 @@ export function useDownloadTasks({
   );
 
   const markTaskError = useCallback(
-    (key: string, message: string, tampered = false) => {
+    (key: string, message: string, tampered = false, report?: PackageCommandReport) => {
       upsertTask(key, (cur) =>
         cur
           ? {
@@ -163,6 +164,7 @@ export function useDownloadTasks({
               isCancelling: false,
               isVerifying: false,
               isTampered: cur.isTampered || tampered,
+              packageFailure: cur.isTampered || tampered ? undefined : report,
               message: cur.isTampered ? cur.message || message : message,
               finishedAt: Date.now(),
             }

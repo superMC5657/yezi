@@ -666,7 +666,24 @@ pub fn log_startup_banner(banner: &StartupBanner<'_>) {
 /// 脱敏：遮蔽常见 token / Authorization 头 / 邮箱 / code / api_key，避免密钥落盘。
 /// 无正则（no-regex），全分支字符边界安全，永不 panic。
 pub fn redact(msg: &str) -> String {
-    let mut out = redact_after_marker(msg, "Bearer ");
+    // Approval tickets are transport data, never log/display diagnostics.
+    let msg = if msg.contains("install-approval:") {
+        std::borrow::Cow::Owned(
+            msg.split_inclusive('\n')
+                .map(|line| {
+                    line.split_once("install-approval:").map_or_else(
+                        || line.to_owned(),
+                        |(prefix, _)| {
+                            format!("{prefix}{}", if line.ends_with('\n') { "\n" } else { "" })
+                        },
+                    )
+                })
+                .collect::<String>(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(msg)
+    };
+    let mut out = redact_after_marker(&msg, "Bearer ");
     out = redact_after_marker(&out, "bearer ");
     out = redact_after_marker(&out, "Token ");
     out = redact_after_marker(&out, "token ");

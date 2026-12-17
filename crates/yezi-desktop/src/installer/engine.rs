@@ -98,7 +98,7 @@ pub fn record_install_outcome<T>(
         Err(e) if e.is_cancelled() => (DownloadState::Cancelled, "安装已取消".to_string()),
         Err(e) => (
             DownloadState::Error,
-            yezi_net::log_support::short_reason(&e.to_string()),
+            yezi_net::log_support::installer_diagnostic(&e.to_string()),
         ),
     };
     state.downloads().record_progress(&DownloadProgressPayload {
