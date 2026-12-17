@@ -660,3 +660,264 @@ async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layout
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "generate locally linked PE and Darwin releases before running"]
+async fn linked_portable_directories_keep_complete_versions_and_recovery_after_reopen() {
+    use std::os::unix::fs::PermissionsExt;
+    const APP: &str = "acme/tool";
+    const CONFIG: &str = "配置/user settings.txt";
+    const SETUP: &str = "用户系统 配置";
+    let win = PathBuf::from(std::env::var_os("YEZI_TEST_WINDOWS_DIR_RELEASES").unwrap());
+    let mac = PathBuf::from(std::env::var_os("YEZI_TEST_MACHO_RELEASES").unwrap());
+    for (os, platform, program) in [
+        (DetectedOs::Windows, "windows", "tool.exe"),
+        (DetectedOs::MacOS, "macos", "tool"),
+    ] {
+        let host = TargetHost::new(os, DetectedArch::X86_64);
+        let files = |i| {
+            let gen = if os == DetectedOs::Windows {
+                win.join(format!("v{i}/x64"))
+            } else {
+                mac.join(format!("{i}.0.0"))
+            };
+            let authored = if os == DetectedOs::Windows {
+                vec![
+                    (program, "console.exe"),
+                    ("middle.dll", "middle.dll"),
+                    ("leaf.dll", "leaf.dll"),
+                ]
+            } else {
+                vec![
+                    (program, "private-x86_64"),
+                    ("lib-x86_64/libz048.dylib", "lib-x86_64/libz048.dylib"),
+                ]
+            };
+            authored
+                .into_iter()
+                .map(|(entry, p)| (entry, fs::read(gen.join(p)).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        for relative in files(1).iter().map(|(name, _)| *name) {
+            let versions = (1..=3)
+                .map(|i| {
+                    files(i)
+                        .into_iter()
+                        .find(|(p, _)| *p == relative)
+                        .unwrap()
+                        .1
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                versions.len(),
+                3,
+                "{relative} must contain a different linked image in each release"
+            );
+        }
+        let assert_complete = |path: &Path, i| {
+            for (name, contents) in files(i) {
+                assert_eq!(
+                    fs::read(path.join(name)).unwrap(),
+                    contents,
+                    "{platform} {i} {name}"
+                );
+            }
+            assert_eq!(
+                fs::read(path.join(format!("resources/release-{i}.txt"))).unwrap(),
+                i.to_string().as_bytes()
+            );
+            for previous_or_later in (1..=3).filter(|other| *other != i) {
+                assert!(!path
+                    .join(format!("resources/release-{previous_or_later}.txt"))
+                    .exists());
+            }
+            assert_eq!(fs::read_to_string(path.join(CONFIG)).unwrap(), SETUP);
+            assert_eq!(
+                path.join(CONFIG).metadata().unwrap().permissions().mode() & 0o700,
+                0o600
+            );
+        };
+        for fail_last_write in [false, true] {
+            let temp = yezi_net::test_support::private_tempdir();
+            let parent = temp.path().join("我的 应用");
+            fs::create_dir(&parent).unwrap();
+            let neighbor = parent.join("user neighboring files");
+            fs::write(&neighbor, b"leave alone").unwrap();
+            let prepare = || {
+                let (state, _, _) = setup_state(temp.path());
+                state
+                    .db()
+                    .unwrap()
+                    .set_setting("portable_dir", &parent.to_string_lossy())
+                    .unwrap();
+                state
+            };
+            let mut location: Option<PathBuf> = None;
+            for i in 1..=if fail_last_write { 2 } else { 3 } {
+                let official = files(i);
+                let data = i.to_string();
+                let resource = format!("resources/release-{i}.txt");
+                let mut entries = official
+                    .iter()
+                    .map(|(entry, raw)| (*entry, raw.as_slice()))
+                    .collect::<Vec<_>>();
+                entries.push((&resource, data.as_bytes()));
+                let zip = portable_zip(&entries, Some(program));
+                let version = format!("{i}.0.0");
+                let asset = format!("tool-{version}-{platform}-x86_64.zip");
+                let server = start_mock_github(MockReleaseSpec {
+                    tag_name: &version,
+                    assets: vec![(&asset, 5_000_000, zip, true)],
+                })
+                .await;
+                let sources = DetailSources {
+                    github_api_base: Some(&server.base),
+                    forge: None,
+                };
+                let request = InstallRequest {
+                    app_id: APP.into(),
+                    mode: if i == 1 {
+                        InstallMode::Install
+                    } else {
+                        InstallMode::Update
+                    },
+                    ..Default::default()
+                };
+                let env = || {
+                    recording_env(host, |_, _, _| {
+                        panic!("portable directory is not a system installer")
+                    })
+                };
+                let state = prepare();
+                if let Some(dir) = &location {
+                    // A new SQLite connection must return the exact previously published generation.
+                    let row = crate::services::get_installed_apps(&state)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .find(|row| row.app_id == APP)
+                        .unwrap();
+                    assert_eq!(row.version, format!("{}.0.0", i - 1));
+                    assert_eq!(Path::new(&row.install_path), dir.join(program));
+                }
+                if fail_last_write && i == 2 {
+                    let dir = location.as_ref().unwrap();
+                    let mode = parent.metadata().unwrap().permissions();
+                    fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+                    let probe = parent.join(".fixture-permission-check");
+                    if fs::write(&probe, b"effective permissions").is_err() {
+                        let blocked = install_or_update_with_sources(
+                            None,
+                            &state,
+                            sources,
+                            request.clone(),
+                            env(),
+                        )
+                        .await
+                        .unwrap_err();
+                        let reason = blocked.to_string();
+                        assert!(
+                            reason.contains("权限") || reason.contains("Permission denied"),
+                            "{reason}"
+                        );
+                        assert_complete(dir, 1);
+                        let row = state.db().unwrap().get_installed_app(APP).unwrap().unwrap();
+                        assert_eq!(row.version, "1.0.0");
+                    } else {
+                        fs::remove_file(probe).unwrap();
+                    }
+                    fs::set_permissions(&parent, mode).unwrap();
+
+                    let inst = state.db().unwrap().installation(APP).unwrap();
+                    state.db().unwrap().conn().execute_batch(
+                        "CREATE TEMP TRIGGER stop_fixture BEFORE UPDATE ON installed_apps BEGIN SELECT RAISE(ABORT,'fixture ledger unavailable'); END;"
+                    ).unwrap();
+                    let interrupted =
+                        install_or_update_with_sources(None, &state, sources, request, env())
+                            .await
+                            .unwrap_err();
+                    assert!(
+                        interrupted
+                            .to_string()
+                            .contains("fixture ledger unavailable"),
+                        "{interrupted}"
+                    );
+                    drop(state);
+                    let reopened = prepare();
+                    let row = reopened
+                        .db()
+                        .unwrap()
+                        .get_installed_app(APP)
+                        .unwrap()
+                        .unwrap();
+                    let current = reopened.db().unwrap().installation(APP).unwrap();
+                    assert_eq!(row.version, "1.0.0");
+                    assert_eq!(current.installation_id, inst.installation_id);
+                    assert_eq!(current.generation, inst.generation);
+                    let history =
+                        crate::services::uninstall_history_page(&reopened, 0, 20).unwrap();
+                    let recovery = history
+                        .iter()
+                        .find(|h| h.app_id == APP && h.status == "needs_review")
+                        .unwrap();
+                    assert_eq!(
+                        recovery.installation_id.as_deref(),
+                        Some(inst.installation_id.as_str())
+                    );
+                    assert_eq!(recovery.version.as_deref(), Some("1.0.0"));
+                    assert!(!recovery.can_delete);
+                    assert_complete(Path::new(recovery.backup.as_ref().unwrap()), 1);
+                    // Publication happened before the durable DB write, so
+                    // both complete versions survive with different dispositions,
+                    // but the failed version is never displayed as confirmed.
+                    assert_complete(dir, 2);
+                    let apps = crate::services::get_installed_apps(&reopened)
+                        .await
+                        .unwrap();
+                    assert!(apps
+                        .iter()
+                        .all(|row| row.app_id != APP || row.version == "1.0.0"));
+                    assert_eq!(fs::read(&neighbor).unwrap(), b"leave alone");
+                    continue;
+                }
+                let installed =
+                    install_or_update_with_sources(None, &state, sources, request, env())
+                        .await
+                        .unwrap_or_else(|err| panic!("{platform} {version}: {err}"));
+                assert_eq!(installed.version, version);
+                assert_eq!(installed.install_scope, Some(InstallScope::YeziPortable));
+                let exe = Path::new(&installed.install_path);
+                let dir = exe.parent().unwrap();
+                assert!(dir.starts_with(&parent));
+                if let Some(old) = &location {
+                    assert_eq!(old, dir);
+                } else {
+                    location = Some(dir.to_owned());
+                    let config = dir.join(CONFIG);
+                    fs::create_dir(config.parent().unwrap()).unwrap();
+                    fs::write(&config, SETUP).unwrap();
+                    fs::set_permissions(config, fs::Permissions::from_mode(0o600)).unwrap();
+                }
+                assert_complete(dir, i);
+                let inst = state.db().unwrap().installation(APP).unwrap();
+                assert_eq!(inst.ownership, "yezi");
+                assert_eq!(inst.layout, "directory");
+                assert_eq!(fs::read(&neighbor).unwrap(), b"leave alone");
+            }
+            if !fail_last_write {
+                let last = prepare();
+                let row = crate::services::get_installed_apps(&last)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.app_id == APP)
+                    .unwrap();
+                assert_eq!(row.version, "3.0.0");
+                assert_eq!(
+                    Path::new(&row.install_path),
+                    location.unwrap().join(program)
+                );
+            }
+        }
+    }
+}
