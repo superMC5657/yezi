@@ -129,7 +129,9 @@ impl DownloadTaskItem {
             return None;
         }
         match self.status {
-            DownloadTaskStatus::Cancelled | DownloadTaskStatus::Error => None,
+            DownloadTaskStatus::Cancelled
+            | DownloadTaskStatus::Error
+            | DownloadTaskStatus::Pending => None,
             DownloadTaskStatus::Installing | DownloadTaskStatus::Completed => Some(1.0),
             DownloadTaskStatus::Downloading => match self.last_core_state {
                 Some(DownloadState::Verifying) if self.total_bytes == 0 => Some(0.0),
