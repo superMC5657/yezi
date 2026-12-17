@@ -1,0 +1,40 @@
+# Issue 22 · 验证 Linux 独立 ELF、便携目录和运行时兼容性
+
+Status: ready-for-agent
+Blocked by: 17, 21
+
+[S06 · Linux AppImage、便携版与 RPM](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+兼容性专项 · Linux 便携版。直接前置为 [17](../../05-selection-results/issues/17-asset-compatibility.md)、[21](21-unix-permissions.md)。直接后续为 [38](../../10-native/issues/38-linux-formats.md)。原生验证见 [38](../../10-native/issues/38-linux-formats.md)。
+
+## 用户目标
+
+让用户能在 glibc、musl 或静态发布的程序中选到可运行构建，区分裸 ELF、需要配套文件的便携应用和 AppImage。
+
+## 生产入口
+
+- `crates/yezi-desktop/src/installer/{single_file,plan,portable,inplace,platform/linux}.rs`
+- `crates/yezi-desktop/src/installer/{terminal,managed,tools,uninstall,recovery}.rs`
+- `crates/yezi-scanner/src/{linux,executable}.rs`
+
+## 共享核心的实施范围
+
+1. 在 17 的选包之后用文件内容复核 ELF 类别、机器类型、入口、程序头、动态加载器和可判断的本地依赖。涵盖普通可执行程序、PIE、静态程序和去除节区信息的有效样本，不能只看后缀或某个节名。
+2. 根据实际解释器及库可用性处理 glibc、musl、静态构建和合法兼容环境。检查阶段不执行刚下载的程序。将需要相对共享库、资源或启动脚本的构建保留为完整目录，避免拆散依赖。
+3. 识别 AppImage 后交给 19、20。系统包或外部包管理器的入口不进入普通文件替换。对不可执行挂载点、目录权限及未满足的运行条件给出原因和可用动作。
+4. 打通自管目录、已绑定的外部单文件、改名、终端启动及工作目录。保留用户配置和邻居，替换失败可恢复，卸载以独立权限与实例凭据为准。
+
+## 实施验收清单
+
+- [ ] 通过本地 Release 提供 x86_64、aarch64、多种 libc、静态程序及错误标注的文件。自动选择和下载后的判断一致，明确不兼容时不覆盖旧版。未标注 ABI 的正常文件仍能使用。
+- [ ] 独立 ELF、ZIP、.tar、.tar.gz、.tgz 和 .tar.xz 的有效样本经实际解压，至少用一个依赖私有 .so 的可运行应用核实目录布局、启动参数、执行位和运行版本。
+- [ ] 覆盖普通和不可执行目录、缺解释器、缺本地库、只读位置、文件替换冲突、更新中断及自然 umask 002/022。确认旧件可恢复、没有越权改权限、没有残留虚假任务。
+- [ ] 通过双壳重启盘点后再更新，测试自管卸载与恢复、外部绑定无移除权和 PATH 冲突。deb、RPM、AppImage 不走这条独立程序流程。
+
+## 边界与交付
+
+与 21 共享权限和用户命令判断。不得通过试运行未知第三方资产来猜测依赖，原生测试只启动预制的无副作用样本。
+
+先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
+
+## Comments

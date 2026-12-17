@@ -1,0 +1,40 @@
+# Issue 16 · 区分外部安装器退出、实际升级和等待重启
+
+Status: ready-for-agent
+Blocked by: none
+
+[S05 · 跨平台选包、仅下载与安装结果](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+本轮审查主责 **P1-12**。没有直接前置。直接后续为 [23](../../06-linux-formats/issues/23-rpm-lifecycle.md)、[26](../../07-windows/issues/26-windows-system-install.md)、[30](../../08-macos/issues/30-mac-pkg.md)、[33](../../09-feedback/issues/33-error-summary.md)、[36](../../10-native/issues/36-windows-native.md)、[38](../../10-native/issues/38-linux-formats.md)。原生验证见 [36](../../10-native/issues/36-windows-native.md)、[37](../../10-native/issues/37-mac-native.md)、[38](../../10-native/issues/38-linux-formats.md)。
+
+## 目标与复现输入
+
+原 E2E 的 runner 只返回 Ok，旧文件未变化且静态版本缺失，记录却变成 2.0.0 和 Verified。
+
+## 生产入口
+
+- `installer/{engine.rs:1368,engine.rs:894,engine.rs:1656,platform/mod.rs:40,platform/windows.rs:133}`
+- `crates/yezi-core/src/{installer_e2e_tests.rs:1681,services/installer_install.rs}`
+
+上文 `installer/` 指 `crates/yezi-desktop/src/installer/`。行号按 `74d569ed` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. 保留平台执行结果和重启需求，使用同一产品的安装前后证据核实变更。静态版本、安装记录、文件对象或平台凭据应共同说明效果。无变化、待重启和效果不明均有可重新检查的结果。
+2. 普通成功仍走现有已安装应用契约。无可靠实际版本时不凭标签覆盖旧版。原路径仍在、无版本资源但可信变化可确认时保留正常成功路径。
+3. MSI 3010/1641 不二次启动，必要时跨重启复核。1602、授权取消、失败和部分结果分别处理。MSIX、Setup、RPM 保留各自证据，非零和信号退出不能凭旧文件报成功。
+4. 两端接通状态和后续检查，批量分开统计。避免将 deb 的专用包验证退回通用路径。
+
+## 实施验收清单
+
+- [ ] 将原 no-op 测试改为负例，另建真实改变临时程序和版本的正例。断言实际路径、版本、数据库、检查缓存、最终任务状态及启动次数。
+- [ ] 覆盖无版本资源、更新后低版本、延迟落盘、无进程句柄、目标被其他产品接管、重启后生效及重启后仍无变化。
+- [ ] 双端相同结论，待核对不伪造成功或重复拉起安装器。类型化错误在 Tauri 拒绝值和 GPUI 回调中保留。
+
+## 边界与交付
+
+16 负责共用结果及 Windows 的重启语义。PKG 平台证据由 30 补齐，真实 Windows/RPM 交接由 36、38 验收。
+
+以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
+
+## Comments

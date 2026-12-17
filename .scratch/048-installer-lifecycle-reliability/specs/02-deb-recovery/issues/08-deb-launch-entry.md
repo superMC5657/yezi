@@ -1,0 +1,39 @@
+# Issue 08 · 从多桌面入口选择正确主程序并保留必要参数
+
+Status: ready-for-agent
+Blocked by: 06
+
+[S02 · deb 入口、安装记账与失败恢复](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+本轮审查主责 **P2-01**。直接前置为 [06](06-deb-file-evidence.md)。直接后续为 [09](09-deb-repair.md)。原生验证见 [35](../../10-native/issues/35-deb-release-acceptance.md)。
+
+## 目标与复现输入
+
+Editor 指向 real-editor，Preferences 指向 abc-tool。两个入口同分时字典序选了 abc-tool。
+
+## 生产入口
+
+- `installer/{deb/install.rs:171,managed.rs:877}`
+- `crates/yezi-scanner/src/{linux.rs,executable.rs:684}`
+
+上文 `installer/` 指 `crates/yezi-desktop/src/installer/`。行号按 `74d569ed` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. 扫描器解析 Desktop Entry 的 Name、Exec、TryExec、隐藏标记与合法字段码。安装引擎综合已核实的旧入口、多端应用标识符、应用名、包内主程序与桌面项。
+2. 使用经过校验的程序和参数数组，区分 GUI、CLI、辅助程序及必要的 env 包装。不可把原始 Exec 拼入 shell，也不由共享宿主推导卸载权。
+3. 保留唯一 CLI 的直接启动。多个确实等价的入口才要求一次选择，记住该安装实例的选择，入口消失后重新核对。
+
+## 实施验收清单
+
+- [ ] 给 Editor 增加名称更靠前的 Preferences，重排 -L 输出后仍选 real-editor。覆盖不同仓库名、显示名、包名和实际可执行文件名。
+- [ ] 在隔离根启动无副作用的参数记录工具，验证关键 argv、空格和字段码。证明没有运行辅助工具或外部同名程序。
+- [ ] 首次安装、再次更新、重启及入口失效的行为一致。只有一个无 desktop 的 CLI 仍可用，歧义时返回已安装但入口待核对的结果。
+
+## 边界与交付
+
+不以直接执行真实第三方程序作为自动测试。安装后无法定位的持久化恢复由 07 承接。
+
+以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
+
+## Comments

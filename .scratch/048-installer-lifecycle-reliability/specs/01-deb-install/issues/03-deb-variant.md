@@ -1,0 +1,39 @@
+# Issue 03 · 自动更新保留已安装的发行版和构建变体
+
+Status: ready-for-agent
+Blocked by: 01
+
+[S01 · deb 选包、封存与系统授权](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+本轮审查主责 **P1-02**。直接前置为 [01](01-deb-integration.md)。直接后续为 [10](../../03-deb-inventory/issues/10-deb-release-version.md)、[17](../../05-selection-results/issues/17-asset-compatibility.md)。原生验证见 [35](../../10-native/issues/35-deb-release-acceptance.md)。
+
+## 目标与复现输入
+
+已装 Ubuntu 22.04 amd64 构建。新 Release 同时发布 Debian 12 与多个 Ubuntu 构建，默认排序曾选中 Debian 12。
+
+## 生产入口
+
+- `installer/{download.rs:145,deb/install.rs:45,plan.rs:982}`
+- `crates/yezi-assets/src/{single.rs,rank.rs}`
+
+上文 `installer/` 指 `crates/yezi-desktop/src/installer/`。行号按 `74d569ed` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. 构建资产的文件名解析和兼容度放在 yezi-assets，宿主环境与安装实例的选择规则留在安装引擎。用旧 asset_name、已核实的包身份、宿主发行版及架构共同判断。
+2. 优先兼容的原变体，区分发行版、发行版版本、频道与架构。明确不兼容时排除，未知字段不得造成唯一合理资产被一概拒绝。避免按文件名字典序决定产品。
+3. 仅当仍有多个不等价的合理候选时提供已有选包交互，批量任务跳过并说明原因。显式选择要经过下载后的控制字段核对。
+
+## 实施验收清单
+
+- [ ] 固定 WezTerm 多发行版和同名 stable/canary 输入，打乱 Release 顺序，验证最终 HTTP 实际请求文件。
+- [ ] 验证仓库名、deb 包名、资产前缀不同，只有一个通用包，旧资产消失，以及 all、amd64、arm64 并存。
+- [ ] 缺少变体信息的单一正常包可安装。存在真实冲突时无错误自动安装，错误包或架构在授权前停止。
+
+## 边界与交付
+
+仅使用可离线复现的真实命名样例及合成包。不要维护所有发行版的推测映射表。
+
+以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
+
+## Comments

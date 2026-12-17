@@ -1,0 +1,42 @@
+# Issue 15 · 统一完整性失败、任务终态和快照重同步
+
+Status: ready-for-agent
+Blocked by: 13
+
+[S04 · 下载取消、超时与完整性终态](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+本轮审查主责 **P2-10**。直接前置为 [13](13-early-cancel.md)。直接后续为 [18](../../05-selection-results/issues/18-download-only-formats.md)、[33](../../09-feedback/issues/33-error-summary.md)。原生验证见 [35](../../10-native/issues/35-deb-release-acceptance.md)、[36](../../10-native/issues/36-windows-native.md)、[37](../../10-native/issues/37-mac-native.md)、[38](../../10-native/issues/38-linux-formats.md)。
+
+## 目标与复现输入
+
+下载校验异常被压成普通错误。命令先返回、事件后到时 Tauri 会过滤迟到事件，GPUI 仍可能保留 tampered。
+
+## 生产入口
+
+- `installer/{download.rs:50,downloader_http.rs:347,engine.rs:88}`
+- `crates/yezi-core/src/{runtime.rs,services/installer_download.rs,services/installer_install.rs}`
+- `apps/tauri/src/{services/api/installer.ts:330,app/hooks/useDownloadTasks.ts:180}`
+- `apps/gpui/src/stores/download_store.rs:167`
+
+上文 `installer/` 指 `crates/yezi-desktop/src/installer/`。行号按 `74d569ed` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. 让校验异常作为安装和仅下载的最终结构化结果贯穿共享错误、任务快照、事件和两端回执。核心统一阶段推进、终态和允许动作。沿用 attempt_id，按需增加可比较的顺序证据。
+2. 命令与事件任意顺序均得到相同结果。文件已校验只表示传输结果，安装必须等待执行和落库。新 attempt 与已关闭任务隔离，快照不能复活已丢弃的旧任务。
+3. 异常文件清理后禁用安装、取消、打开及普通重试。允许用户明确发起全新下载并重新校验。无官方清单的确认流程和官方摘要不符严格区分。
+4. 在两端所有入口验证准备、未知长度、缓存检查、重新下载、真实百分比、验证、等待、失败及终态。不把 65%、75% 或整个安装完成当作初始占位。
+
+## 实施验收清单
+
+- [ ] 使用同一组事件序列检查核心、真实 Tauri 错误序列化和 GPUI 队列。包含回执先到、迟到、重复、重排、丢帧、重同步、同应用重试与不同应用并发。
+- [ ] 列表、详情、应用卡片和首页状态一致。已知长度按实际字节，未知总量不伪造数值，失效缓存从零重新传输。文件达到 100% 后安装失败仍是失败。
+- [ ] tampered 无论到达顺序都不可继续现有文件操作。新下载重新验证，成功后不复用旧异常。取消请求和晚到普通错误不能冲掉校验失败。
+
+## 边界与交付
+
+使用核心事实和双壳契约测试，事件渲染与视图生命周期留在各壳。
+
+以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
+
+## Comments

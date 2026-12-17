@@ -1,0 +1,41 @@
+# Issue 05 · 由共享核心给两个壳提供安装能力和可用动作
+
+Status: ready-for-agent
+Blocked by: none
+
+[S01 · deb 选包、封存与系统授权](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+本轮审查主责 **P2-06**。没有直接前置。直接后续为 [17](../../05-selection-results/issues/17-asset-compatibility.md)、[35](../../10-native/issues/35-deb-release-acceptance.md)、[36](../../10-native/issues/36-windows-native.md)、[37](../../10-native/issues/37-mac-native.md)、[38](../../10-native/issues/38-linux-formats.md)。原生验证见 [35](../../10-native/issues/35-deb-release-acceptance.md)、[36](../../10-native/issues/36-windows-native.md)、[37](../../10-native/issues/37-mac-native.md)、[38](../../10-native/issues/38-linux-formats.md)。
+
+## 目标与复现输入
+
+Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能没有工具或资产架构不兼容。
+
+## 生产入口
+
+- `installer/{plan.rs:982,platform/linux.rs,tools.rs}`
+- `crates/yezi-core/src/services/{facades.rs,installer_query.rs}`
+- `apps/tauri/src/utils/appHelper.ts:203`
+- `apps/gpui/src/utils/app_helper.rs:121`
+
+上文 `installer/` 指 `crates/yezi-desktop/src/installer/`。行号按 `74d569ed` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. 从现有规划与宿主探测复用只读、无提权的能力判断。分别表达安装、原位更新、仅下载及可否卸载。提供原因码和未知状态，避免只用发行版名称或静态扩展名判断。
+2. 通过 Core 和两个壳接入主按钮、构建资产列表、卡片、首页、重试及批量入口。避免逐卡启动进程，宿主环境变化后允许刷新。最终执行仍由规划器复核。
+3. 缺少卸载 helper 只影响该卸载能力，无授权代理探测结果不确定时允许真实系统授权尝试。保留其他平台和跨平台仅下载。
+
+## 实施验收清单
+
+- [ ] 在可控工具环境覆盖仅 dpkg、仅 rpm、两者并存、两者皆无、缺 pkexec、缺 helper、未知架构和明确错误架构。可预判的不兼容操作不发起无用下载。
+- [ ] 两壳同一输入得到相同动作和原因。迟到探测不能覆盖已切换应用，运行时新安装工具后可恢复能力。
+- [ ] 测试实际后端执行结果与前端入口一致。无关便携版、MSIX 及跨 OS 的仅下载能力无损。
+
+## 边界与交付
+
+不为每个平台创建第二套前端规则。已知架构做前置筛选，实际文件交给对应安装器核验。
+
+以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
+
+## Comments

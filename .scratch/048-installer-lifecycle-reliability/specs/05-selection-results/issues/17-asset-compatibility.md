@@ -1,0 +1,40 @@
+# Issue 17 · 统一三平台构建资产的兼容性与自动选择
+
+Status: ready-for-agent
+Blocked by: 03, 05
+
+[S05 · 跨平台选包、仅下载与安装结果](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+兼容性专项 · 共享选包。直接前置为 [03](../../01-deb-install/issues/03-deb-variant.md)、[05](../../01-deb-install/issues/05-install-capability.md)。直接后续为 [18](18-download-only-formats.md)、[22](../../06-linux-formats/issues/22-linux-portable.md)、[23](../../06-linux-formats/issues/23-rpm-lifecycle.md)、[25](../../07-windows/issues/25-windows-portable.md)、[26](../../07-windows/issues/26-windows-system-install.md)、[31](../../08-macos/issues/31-mac-portable.md)。原生验证见 [35](../../10-native/issues/35-deb-release-acceptance.md)、[36](../../10-native/issues/36-windows-native.md)、[37](../../10-native/issues/37-mac-native.md)、[38](../../10-native/issues/38-linux-formats.md)。
+
+## 用户目标
+
+同一 Release 同时提供不同产品、架构、运行环境和安装形式。用户从首页、详情或批量更新发起操作时，应取得与设备和原安装兼容的同一构建。允许用户单独下载其他构建。
+
+## 生产入口
+
+- `crates/yezi-assets/src/{single,context,rank,checksum,lib}.rs`
+- `crates/yezi-catalog/src/{github/detail_fetch/mod,github/detail_assets,repositories/detail_service}.rs`
+- `crates/yezi-desktop/src/installer/{download,plan,engine}.rs`
+
+## 共享核心的实施范围
+
+1. 从原始 Release 走 analyze_release 和缓存重分类 heal_release_assets_with_gate。让 yezi-assets 在相同宿主事实和操作上下文下给出可比较的候选。系统能力由桌面层提供，复用 03 的 deb 变体和 05 的动作判断。区分产品、频道、OS、CPU、ABI、安装布局及是否有对应校验项。
+2. 先排除明确不兼容项，再按原有产品和布局、可用的本机构建、通用构建与已证实可运行的兼容构建排序。未知架构不等同于确认支持所有架构。保留唯一合理候选进入文件核验的机会，不能仅按名字典序、大小或下载量跨产品切换。
+3. 区分新装、已有实例更新、用户显式选包与仅下载。重试保留原选择意图，显式文件消失时不换包。多个不等价候选无法区分时，单项提供选包，批量记录待选择并继续。计划执行前用真实文件和布局再核实。
+4. 两壳使用 Core 返回的首选项、候选操作和原因。展示排序不改变默认选择。缓存可以保存资产事实，不得把另一设备或旧安装实例的推荐当作当前安装决定。
+
+## 实施验收清单
+
+- [ ] 本地 HTTP 提供同仓库多产品、stable 与 canary、主程序与辅助工具。打乱顺序，分别走首次请求、304、旧缓存重分类、强制刷新。记录实际请求文件、官方摘要与最终规划，三者一致。
+- [ ] 覆盖 Windows x86、x64、ARM64 及可用兼容模式，macOS Intel、Apple Silicon、Universal，Linux x86_64、aarch64、glibc、musl、静态程序和多发行版包。分别验证原生首选、唯一合法备选、明确不兼容和信息不足。
+- [ ] 同一应用分别已有 MSI、独立文件、应用包、deb、rpm 和 AppImage 时验证原位更新不跨布局，只有其他产品或不匹配架构时不启动安装器。校验摘要必须属于最终选中的文件。
+- [ ] 两壳首页、详情、列表、批量及重试在相同模式下选中同一资产。变更系统能力、实例或选择时旧异步结果不能覆盖新选择。重跑 03 的 deb 选包场景，与 02 集成后复测防降级。
+
+## 边界与交付
+
+17 负责可复用的候选判断和默认选择。格式专属内容核验留在 20、22–26、31。03 与 05 不依赖本项。35 可提前执行 deb 专项，最终验收需复测本项。
+
+先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
+
+## Comments

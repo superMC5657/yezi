@@ -1,0 +1,41 @@
+# Issue 13 · 让准备阶段的第一次取消生效
+
+Status: ready-for-agent
+Blocked by: none
+
+[S04 · 下载取消、超时与完整性终态](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+本轮审查主责 **P2-08**。没有直接前置。直接后续为 [15](15-task-terminal.md)。原生验证见 [35](../../10-native/issues/35-deb-release-acceptance.md)、[36](../../10-native/issues/36-windows-native.md)、[37](../../10-native/issues/37-mac-native.md)、[38](../../10-native/issues/38-linux-formats.md)。
+
+## 目标与复现输入
+
+详情请求尚未结束时点击取消，界面已有任务，后端尚未 register，第一次取消被丢弃。
+
+## 生产入口
+
+- `installer/{engine.rs:504,download.rs:74,downloader_http.rs:73}`
+- `crates/yezi-core/src/services/{installer_download.rs,installer_install.rs}`
+- `apps/tauri/src/app/hooks/useDownloadTasks.ts:245`
+- `apps/gpui/src/stores/app_store/install/queue.rs:441`
+
+上文 `installer/` 指 `crates/yezi-desktop/src/installer/`。行号按 `74d569ed` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. 把取消作用域提前到开始有关任务时，贯穿详情、选包、缓存校验和传输。已存在的审批、绑定和下载锁必须正确释放。注册和清理对应同一 attempt，避免重复注册重置取消信号。
+2. 处理先于后端登记的取消请求。用户点击后到确认前保留正在取消状态，进入不可安全中断的系统阶段后撤销下载取消动作。仅请求取消不能把真实错误改成已取消。
+3. 覆盖安装、更新、仅下载和批量入口。旧取消回复不能影响同应用重试，不影响其他应用。
+
+## 实施验收清单
+
+- [ ] 本地 HTTP 用屏障暂停 Release、首个响应头、缓存校验、文件提交前等阶段，各只点击一次。可取消阶段收敛为下载取消，安装器调用次数为零。
+- [ ] 取消与最后一帧、校验失败、安装开始竞态，保留真实结果。每次结束后锁、任务登记和临时文件均可核对。
+- [ ] Tauri Hook 和 GPUI 队列分别运行延迟回执、连续重试、切换详情和跨应用并发，提交的 attempt 可追踪。
+
+## 边界与交付
+
+不增加对已开始的 dpkg 或其他系统安装进程的强制中止能力。
+
+以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
+
+## Comments

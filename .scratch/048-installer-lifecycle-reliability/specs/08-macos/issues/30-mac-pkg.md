@@ -1,0 +1,39 @@
+# Issue 30 · 使用 macOS 原生安装证据核对 PKG 结果
+
+Status: ready-for-agent
+Blocked by: 16, 27
+
+[S08 · macOS 应用包、PKG 与独立程序](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+本轮审查主责 **P2-04**。直接前置为 [16](../../05-selection-results/issues/16-external-outcome.md)、[27](27-mac-import.md)。直接后续为 [37](../../10-native/issues/37-mac-native.md)。原生验证见 [37](../../10-native/issues/37-mac-native.md)。
+
+## 目标与复现输入
+
+PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安装的应用，也可能沿用不变的旧路径。
+
+## 生产入口
+
+- `installer/{platform/macos.rs:467,engine.rs:1498,engine.rs:911}`
+- `crates/yezi-scanner/src/{macos.rs,executable.rs:592}`
+
+上文 `installer/` 指 `crates/yezi-desktop/src/installer/`。行号按 `74d569ed` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. 安装前后读取适用的系统包凭据、标准 Applications 目录、已知用户目录和 Bundle 身份，使用 16 的结果契约处理延迟完成。
+2. 区分启动失败、可证实取消、拒绝授权、安装成功、已安装但无图形入口和待确认。只凭 open 退出或同名旧程序无法确定结果时提供重新检查。
+3. 更新时复用可核实的现有应用，保留 PKG 的系统管理归属，禁止把包管理安装误转成可由 YeZi 移除的自管 Bundle。
+
+## 实施验收清单
+
+- [ ] 用隔离目录与包凭据样例覆盖首次安装到 /Applications、用户 Applications、仅 CLI 以及外部旧版升级都有可观测结果，验证安装后重启盘点。
+- [ ] 无变化退出、取消、另一个同名应用、延迟出现和安装失败均不得写入虚假新版。
+- [ ] 两端显示同一结果及可用动作。记录系统交接替代点，将真实 Installer.app 交互交给 37。
+
+## 边界与交付
+
+真实系统安装必须在一次性 macOS 环境中验收，见 37。
+
+以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
+
+## Comments

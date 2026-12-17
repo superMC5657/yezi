@@ -1,0 +1,40 @@
+# Issue 31 · 支持 macOS 独立命令和普通便携归档的完整生命周期
+
+Status: ready-for-agent
+Blocked by: 17, 21
+
+[S08 · macOS 应用包、PKG 与独立程序](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
+
+兼容性专项 · macOS 便携版。直接前置为 [17](../../05-selection-results/issues/17-asset-compatibility.md)、[21](../../06-linux-formats/issues/21-unix-permissions.md)。直接后续为 [37](../../10-native/issues/37-mac-native.md)。原生验证见 [37](../../10-native/issues/37-mac-native.md)。
+
+## 用户目标
+
+独立 Mach-O、Universal 二进制和带相对动态库的 CLI 都能按原布局安装与更新。把识别出的 .app 交回应用包流程。
+
+## 生产入口
+
+- `crates/yezi-desktop/src/installer/{plan,single_file,portable,inplace,terminal}.rs`
+- `crates/yezi-desktop/src/installer/{platform/macos,bundle,managed,tools,recovery}.rs`
+- `crates/yezi-scanner/src/{macos,executable}.rs`
+
+## 共享核心的实施范围
+
+1. 对无后缀工具、ZIP 和支持的 Tar 归档检查实际 Mach-O 主程序和可执行架构切片。区分 Intel、Apple Silicon 和 Universal。兼容执行能力可验证时允许使用，不能从文件名推断已具备转译环境。
+2. 区分可独立运行的程序、需要相对 dylib 或资源的目录、嵌套的 .app 及 PKG。按对应布局完整部署。不要把应用包内部的命令或动态库当成独立应用。
+3. 核实执行位、父目录权限、适用的代码签名及系统隔离结果。尊重系统安全提示，不自动移除隔离属性或改签程序。系统阻止首次启动时说明具体状态并允许解决后重试。
+4. 保留用户重命名、工作目录、参数及已绑定路径。沿用同卷备份和恢复，终端入口与移除权限分离。自管、外部独立文件与 Homebrew 等外部包管理器分别沿用对应规则。
+
+## 实施验收清单
+
+- [ ] 用最小真实 Mach-O 和 Universal 文件分别核实本机切片、缺失本机切片、错误架构和损坏文件。为 37 交付原生和兼容启动样例。
+- [ ] 裸 CLI、单文件归档、含私有动态库的归档经隔离下载、安装、盘点、启动规划、两次更新和卸载预览。核对私有依赖的相对路径和工作目录，.app 仍走应用包核验。
+- [ ] 用系统检查结果样例及临时文件覆盖受系统隔离、签名异常、只读父目录、无执行位和备份后失败，未绕过系统保护，也未以错误更新替换可用旧件。重启核实恢复与实际版本。
+- [ ] 改名后的外部程序保持位置和授权范围，用户 PATH 文件及同目录邻居保持不变。两个壳均能显示实际允许的启动、恢复和移除动作。
+
+## 边界与交付
+
+27–30 负责应用包和 PKG。此项只接入对应分流与回归，不重复维护另一套 Bundle 安装器。
+
+先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
+
+## Comments
