@@ -385,7 +385,7 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
         .unwrap()
         .is_empty());
     let err = managed::launch_installed_app(&host, APP).unwrap_err();
-    assert!(err.to_string().contains("原 deb"), "{err}");
+    assert!(err.to_string().contains("程序入口已失效"), "{err}");
     fs::rename(&moved, &exe).unwrap();
     assert_eq!(managed::load_installed_apps(&host).await.unwrap().len(), 1);
     let Outcome::Confirm { token, .. } = InstallEngine::uninstall_reviewed(&host, APP, None, false)
