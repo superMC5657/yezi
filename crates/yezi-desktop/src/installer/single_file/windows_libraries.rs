@@ -36,7 +36,7 @@ pub(super) fn check(
         .then(super::super::platform::windows::system_dir)
         .and_then(Result::ok);
     #[cfg(not(windows))]
-    let system = {
+    let system: Option<PathBuf> = {
         let _ = host;
         None
     };
