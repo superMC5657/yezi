@@ -3384,12 +3384,22 @@ mod isolated_deb_facade {
         build_at(root, version, "review-ide", "review-ide", "Review IDE")
     }
     fn build_at(root: &Path, version: &str, pkg: &str, exe: &str, title: &str) -> Vec<u8> {
+        build_for_arch(root, version, pkg, exe, title, "all")
+    }
+    fn build_for_arch(
+        root: &Path,
+        version: &str,
+        pkg: &str,
+        exe: &str,
+        title: &str,
+        arch: &str,
+    ) -> Vec<u8> {
         let tmp = yezi_net::test_support::private_tempdir();
         let src = tmp.path();
         for dir in ["DEBIAN", "usr/sbin", "usr/share/applications"] {
             fs::create_dir_all(src.join(dir)).unwrap();
         }
-        fs::write(src.join("DEBIAN/control"),format!("Package: {pkg}\nVersion: {version}\nArchitecture: all\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
+        fs::write(src.join("DEBIAN/control"),format!("Package: {pkg}\nVersion: {version}\nArchitecture: {arch}\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
         fs::write(src.join("usr/sbin").join(exe), version).unwrap();
         fs::set_permissions(
             src.join("usr/sbin").join(exe),
@@ -3542,6 +3552,207 @@ mod isolated_deb_facade {
             .unwrap()
             .iter()
             .any(|r| r.app_id == id && r.install_path.ends_with("/orca-ide")));
+    }
+    #[tokio::test]
+    async fn registered_foreign_deb_keeps_its_identity_across_a_renamed_release_asset() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let native = String::from_utf8(
+            Command::new("/usr/bin/dpkg")
+                .arg("--print-architecture")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let native = native.trim();
+        let foreign = if native == "arm64" { "amd64" } else { "arm64" };
+        independent_dpkg(&sandbox, &["--add-architecture", foreign]);
+        let log = RequestLog::default();
+        let rt = boot(data.path(), &sandbox).await;
+        // An architecture-neutral asset filename can contain a registered foreign package.
+        // On every later update the original package control architecture is authoritative.
+        let first = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "OldBrand_1.0_all.deb",
+                    5000000,
+                    build_for_arch(
+                        root,
+                        "1.0",
+                        "review-ide",
+                        "review-ide",
+                        "Review IDE",
+                        foreign,
+                    ),
+                    true,
+                )],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        DEB_API
+            .scope(
+                first.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap();
+        let wanted = format!("NewBrand_2.0_{foreign}.deb");
+        let wrong = format!("NewBrand_2.0_{native}.deb");
+        let second = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![
+                    (
+                        wrong.as_str(),
+                        5000000,
+                        build_for_arch(
+                            root,
+                            "2.0",
+                            "review-ide",
+                            "review-ide",
+                            "Review IDE",
+                            native,
+                        ),
+                        true,
+                    ),
+                    (
+                        wanted.as_str(),
+                        5000000,
+                        build_for_arch(
+                            root,
+                            "2.0",
+                            "review-ide",
+                            "review-ide",
+                            "Review IDE",
+                            foreign,
+                        ),
+                        true,
+                    ),
+                ],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        DEB_API
+            .scope(
+                second.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with(&format!("GET /dl/{wanted} "))));
+        assert!(!log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with(&format!("GET /dl/{wrong} "))));
+        let snapshot = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        let maybe = format!("AnotherName_3.0_{foreign}.deb");
+        let other = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "3.0",
+                assets: vec![(
+                    maybe.as_str(),
+                    5000000,
+                    build_for_arch(
+                        root,
+                        "3.0",
+                        "different-product",
+                        "other",
+                        "Other Product",
+                        foreign,
+                    ),
+                    true,
+                )],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        let result = DEB_API
+            .scope(
+                other.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(3),
+                )),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with(&format!("GET /dl/{maybe} "))));
+        assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), snapshot);
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].version,
+            "2.0"
+        );
+        // After the brand changed once, do not guess between unrelated new brands,
+        // nor silently switch an established product to a different edition.
+        for (attempt, names) in [
+            (
+                4,
+                vec![
+                    format!("BrandA_4.0_{foreign}.deb"),
+                    format!("BrandB_4.0_{foreign}.deb"),
+                ],
+            ),
+            (5, vec![format!("NewBrand-enterprise_5.0_{foreign}.deb")]),
+        ] {
+            let releases = names
+                .iter()
+                .map(|n| (n.as_str(), 5_000_000, vec![], true))
+                .collect();
+            let gh = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: "5.0",
+                    assets: releases,
+                },
+                Some(log.clone()),
+                false,
+            )
+            .await;
+            let r = DEB_API
+                .scope(
+                    gh.base.clone(),
+                    sandbox.scope(rt.installer().install_app_attempt(
+                        req(InstallMode::Update),
+                        None,
+                        Some(attempt),
+                    )),
+                )
+                .await;
+            assert!(r.is_err(), "{names:?}");
+            for n in &names {
+                assert!(!log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.starts_with(&format!("GET /dl/{n} "))));
+            }
+            assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), snapshot);
+        }
     }
     #[tokio::test]
     async fn inventory_tracks_external_package_upgrade_entry_change_and_removal() {

@@ -65,11 +65,18 @@ pub trait InstallerHost: Sync {
 
     fn install_environment(&self) -> capabilities::InstallEnvironment {
         #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
-        if self.deb_test_system().is_some() {
+        if let Some(sandbox) = self.deb_test_system() {
             return capabilities::InstallEnvironment {
                 deb_tools: true,
                 pkexec: true,
                 deb_removal_helper: true,
+                foreign_deb_arches: std::fs::read_to_string(
+                    sandbox.root_path().join("var/lib/dpkg/arch"),
+                )
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect(),
                 ..Default::default()
             };
         }

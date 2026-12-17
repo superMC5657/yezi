@@ -206,13 +206,35 @@ pub async fn select_download_asset_with_plan(
             }
         }
     }
+    // Release display names can change without changing the installed Debian
+    // package. Only an instance-bound receipt permits that fallback; archive
+    // control name and architecture are still checked before system consent.
     let previous = if mode == InstallMode::Update && explicit_asset_name.is_none() {
         state
             .db()?
             .get_installed_app(clean_id)
-            .map_err(|err| err.to_string())?
-            .map(|app| app.asset_name)
-            .filter(|name| !name.is_empty())
+            .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let deb = if matches!(
+        layout,
+        InstalledLayout::SystemInstaller {
+            kind_hint: Some(super::AssetKind::Deb),
+            ..
+        }
+    ) {
+        if let Some(app) = &previous {
+            let db = state.db()?;
+            super::managed::receipt(&db, app)
+                .map_err(|_| "无法核实原 deb 安装凭据，请重新选择安装包")?
+                .as_deref()
+                .map(super::deb::Identity::parse)
+                .transpose()?
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -221,45 +243,37 @@ pub async fn select_download_asset_with_plan(
         .iter()
         .filter(|a| environment.actions(a, host).install.can_attempt())
         .filter(|a| {
-            previous
-                .as_deref()
-                .is_none_or(|old| yezi_assets::rank::same_build_line(old, &a.name))
+            #[cfg(target_os = "linux")]
+            if deb.is_some() && a.kind == "deb" {
+                return true;
+            }
+            previous.as_ref().is_none_or(|p| {
+                p.asset_name.is_empty()
+                    || yezi_assets::rank::same_build_line(&p.asset_name, &a.name)
+            })
         })
         .cloned()
         .collect();
-    let releases = &eligible;
     #[cfg(target_os = "linux")]
-    let preferred = if explicit_asset_name.is_none()
-        && mode == InstallMode::Update
-        && matches!(
+    let preferred = if let Some(app) = previous.as_ref().filter(|_| {
+        matches!(
             layout,
             InstalledLayout::SystemInstaller {
                 kind_hint: Some(super::AssetKind::Deb),
                 ..
             }
-        ) {
-        let db = state.db()?;
-        let previous = db.get_installed_app(clean_id).map_err(|e| e.to_string())?;
-        if let Some(app) = previous {
-            let proof = super::managed::receipt(&db, &app)
-                .map_err(|_| "无法核实原 deb 安装凭据，请重新选择安装包")?;
-            let identity = proof
-                .as_deref()
-                .map(super::deb::Identity::parse)
-                .transpose()?;
-            drop(db);
-            Some(select_deb_build(
-                releases,
-                &app.asset_name,
-                identity.as_ref(),
-                host,
-            )?)
-        } else {
-            None
-        }
+        )
+    }) {
+        Some(select_deb_build(
+            &eligible,
+            &app.asset_name,
+            deb.as_ref(),
+            host,
+        )?)
     } else {
         None
     };
+    let releases = &eligible;
     #[cfg(target_os = "linux")]
     let releases = preferred.as_ref().unwrap_or(releases);
     let asset = select_asset_for_plan(
@@ -299,14 +313,46 @@ fn select_deb_build(
         .as_ref()
         .map(|(family, v)| (*family, v.as_str()))
         .or(current);
+    let required_arch = identity
+        .and_then(|id| id.architecture())
+        .filter(|a| *a != DetectedArch::Universal)
+        .unwrap_or(host.arch);
+    let editions = |name: &str| {
+        name.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "pro"
+                        | "enterprise"
+                        | "community"
+                        | "client"
+                        | "server"
+                        | "minimal"
+                        | "full"
+                        | "lite"
+                        | "oss"
+                        | "ce"
+                        | "ee"
+                )
+            })
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let old_editions = editions(previous);
+    let old_companion = yezi_assets::vocab::is_companion_asset(&previous.to_ascii_lowercase(), "");
     let mut candidates = Vec::new();
     for asset in releases.iter().filter(|a| a.kind == "deb") {
         let arch = DetectedArch::parse_alias(&asset.arch);
-        if arch.is_some_and(|a| a != DetectedArch::Universal && a != host.arch) {
+        if arch.is_some_and(|a| a != DetectedArch::Universal && a != required_arch) {
             continue;
         }
         let v = DebVariant::parse(&asset.name);
-        if old.channel.unwrap_or("stable") != v.channel.unwrap_or("stable") {
+        if editions(&asset.name) != old_editions
+            || yezi_assets::vocab::is_companion_asset(&asset.name.to_ascii_lowercase(), "")
+                != old_companion
+            || old.channel.unwrap_or("stable") != v.channel.unwrap_or("stable")
+        {
             continue;
         }
         let Some(distro) = v.distribution_score(wanted) else {
@@ -314,17 +360,31 @@ fn select_deb_build(
         };
         let family = !old.family.is_empty() && v.family == old.family;
         let matches = identity.is_some_and(|id| id.matches_asset(asset));
-        candidates.push(((family || matches, distro, arch == Some(host.arch)), asset));
+        candidates.push((
+            (family || matches, distro, arch == Some(required_arch)),
+            asset,
+            v.family,
+        ));
+    }
+    if !candidates.iter().any(|(score, _, _)| score.0)
+        && candidates
+            .iter()
+            .map(|(_, _, family)| family)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            > 1
+    {
+        return Err("多个产品的 deb 构建可能匹配，请明确选择安装包".into());
     }
     let best = candidates
         .iter()
-        .map(|(score, _)| *score)
+        .map(|(score, _, _)| *score)
         .max()
         .ok_or("未找到兼容原发行版或频道的 deb，请明确选择安装包")?;
     let winners = candidates
         .into_iter()
-        .filter(|(score, _)| *score == best)
-        .map(|(_, a)| a.clone())
+        .filter(|(score, _, _)| *score == best)
+        .map(|(_, a, _)| a.clone())
         .collect::<Vec<_>>();
     if winners.len() != 1 {
         return Err("多个 deb 构建均可能匹配，请明确选择安装包".into());

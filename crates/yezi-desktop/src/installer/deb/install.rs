@@ -41,6 +41,13 @@ impl Identity {
         Self::new(next(), next(), next())
     }
 
+    pub(in crate::installer) fn architecture(&self) -> Option<yezi_assets::DetectedArch> {
+        if self.arch == "all" {
+            Some(yezi_assets::DetectedArch::Universal)
+        } else {
+            yezi_assets::DetectedArch::parse_alias(&self.arch)
+        }
+    }
     // Used only for ranking. The sealed control fields are authoritative.
     pub(in crate::installer) fn matches_asset(
         &self,
