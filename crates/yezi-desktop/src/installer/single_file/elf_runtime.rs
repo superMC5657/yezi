@@ -163,7 +163,9 @@ mod tests {
         fs::write(here.join("private.c"), "int answer(void) {return 42;}").unwrap();
         fs::write(
             here.join("tool.c"),
-            "extern int answer(void); int main(void) {return answer()==42?0:1;}",
+            r#"#include <stdio.h>
+#include <string.h>
+extern int answer(void); int main(int n,char** a) {if(answer()!=42)return 1; if(n==1)return 0; if(n==2 && strcmp(a[1],"--version")==0){puts("fixture-v42");return 0;}return 2;}"#,
         )
         .unwrap();
         for args in [
@@ -193,6 +195,19 @@ mod tests {
                 .unwrap()
                 .success());
         }
+        fs::write(here.join("standalone.c"), "int main(void){return 0;}").unwrap();
+        assert!(Command::new("cc")
+            .args(["standalone.c", "-o", "standalone"])
+            .current_dir(here)
+            .status()
+            .unwrap()
+            .success());
+        super::super::validate_binary(&here.join("standalone"), yezi_assets::TargetHost::current())
+            .unwrap();
+        assert!(Command::new(here.join("standalone"))
+            .status()
+            .unwrap()
+            .success());
         let tool = here.join("tool");
         let mut contents = fs::read(&tool).unwrap();
         assert_eq!(&contents[..5], b"\x7fELF\x02");
@@ -261,6 +276,67 @@ mod tests {
                 .status()
                 .unwrap()
                 .success());
+        }
+        // Each supported transport is actually decoded by the production
+        // installer, rather than asserting an extension or inspecting bytes only.
+        use std::io::Write;
+        let tar = fs::read(here.join("sample.tar")).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar).unwrap();
+        let gz = gz.finish().unwrap();
+        let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
+        xz.write_all(&tar).unwrap();
+        for (name, data) in [
+            ("sample.tar.gz", gz.clone()),
+            ("sample.tgz", gz),
+            ("sample.tar.xz", xz.finish().unwrap()),
+        ] {
+            fs::write(here.join(name), data).unwrap();
+        }
+        let mut zip = zip::ZipWriter::new(fs::File::create(here.join("sample.zip")).unwrap());
+        for n in ["tool", "libsample048.so"] {
+            zip.start_file(
+                format!("release/{n}"),
+                zip::write::SimpleFileOptions::default().unix_permissions(if n == "tool" {
+                    0o755
+                } else {
+                    0o644
+                }),
+            )
+            .unwrap();
+            zip.write_all(&fs::read(here.join(n)).unwrap()).unwrap();
+        }
+        zip.finish().unwrap();
+        for name in ["sample.zip", "sample.tar.gz", "sample.tgz", "sample.tar.xz"] {
+            let dest = here.join(format!("installed-{name}"));
+            let kind = if name.ends_with(".zip") {
+                AssetKind::PortableZip
+            } else {
+                AssetKind::PortableTarball
+            };
+            let out = p::install_portable_archive_entry(
+                &here.join(name),
+                &kind,
+                "tool",
+                "fixture/tool",
+                &dest,
+                p::DEFAULT_EXTRACT_LIMITS,
+                p::StagingPolicy {
+                    host,
+                    shortcuts: p::ShortcutPolicy::Never,
+                    destination: p::DirectoryDestination::Fresh,
+                    journal: review::Previous::fixture(),
+                    validate: p::validate_staged_program,
+                },
+            )
+            .unwrap();
+            let found = Command::new(out.main)
+                .arg("--version")
+                .current_dir(&dest)
+                .output()
+                .unwrap();
+            assert!(found.status.success(), "{name}");
+            assert_eq!(found.stdout, b"fixture-v42\n");
         }
     }
 }
