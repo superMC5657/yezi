@@ -18,7 +18,9 @@ pub fn publish(core: &CoreRuntime, root: &Path, version: &str) -> thread::JoinHa
     let zip = context.path().join("release.zip");
     fs::write(
         &c,
-        format!("#include <stdio.h>\nint main(void) {{puts(\"{version}\");return 0;}}"),
+        // Keep the real single-file release above the ordinary 500 KiB asset gate.
+        // The read-only table is linked into the ELF; Content-Length and SHA remain truthful.
+        format!("#include <stdio.h>\nconst char fixture_help[600*1024] = \"self-contained sample\";\nint main(void) {{puts(\"{version}\");return 0;}}"),
     )
     .unwrap();
     assert!(Command::new("cc")

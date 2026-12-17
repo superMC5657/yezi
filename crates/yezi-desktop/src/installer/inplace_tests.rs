@@ -486,7 +486,7 @@ fn executable_destination_distinguishes_private_exec_and_real_noexec_mount() {
     let noexec = ["/proc", "/sys", "/dev/shm"]
         .into_iter()
         .map(std::path::Path::new)
-        .find(|p| statvfs(p).is_ok_and(|m| m.f_flag.contains(StatVfsMountFlags::NOEXEC)));
+        .find(|p| statvfs(*p).is_ok_and(|m| m.f_flag.contains(StatVfsMountFlags::NOEXEC)));
     if let Some(dir) = noexec {
         // Pure inspection: never create files or call any installer here.
         let err = super::executable_destination(dir, host).unwrap_err();
