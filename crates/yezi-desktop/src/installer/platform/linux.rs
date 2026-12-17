@@ -228,25 +228,127 @@ pub fn appimage_launch_argv(path: &Path) -> Vec<String> {
 
 #[cfg(target_os = "linux")]
 pub(in crate::installer) fn check_appimage_header(
-    input: &mut impl std::io::Read,
+    input: &mut (impl std::io::Read + std::io::Seek),
 ) -> Result<(), String> {
+    appimage_header_for(input, yezi_assets::TargetHost::current().arch)
+}
+
+#[cfg(target_os = "linux")]
+fn appimage_header_for(
+    input: &mut (impl std::io::Read + std::io::Seek),
+    arch: yezi_assets::DetectedArch,
+) -> Result<(), String> {
+    use std::io::SeekFrom;
+    use yezi_assets::DetectedArch::*;
+    let msg = "文件缺少有效的 AppImage 可执行文件头";
+    let err = |_: std::io::Error| msg.to_owned();
+    let len = input.seek(SeekFrom::End(0)).map_err(err)?;
+    input.rewind().map_err(err)?;
     let mut header = [0u8; 64];
-    input.read_exact(&mut header).map_err(|e| e.to_string())?;
-    let kind = match header[5] {
-        1 => u16::from_le_bytes([header[16], header[17]]),
-        2 => u16::from_be_bytes([header[16], header[17]]),
-        _ => 0,
-    };
+    input.read_exact(&mut header[..52]).map_err(err)?;
+    let class = header[4];
+    let le = header[5] == 1;
     if &header[..4] != b"\x7fELF"
-        || !matches!(header[4], 1 | 2)
+        || !matches!(class, 1 | 2)
+        || !matches!(header[5], 1 | 2)
         || header[6] != 1
         || &header[8..10] != b"AI"
         || !matches!(header[10], 1 | 2)
-        || !matches!(kind, 2 | 3)
     {
-        return Err("文件缺少有效的 AppImage 可执行文件头".into());
+        return Err(msg.into());
     }
-    Ok(())
+    if class == 2 {
+        input.read_exact(&mut header[52..]).map_err(err)?;
+    }
+    let u16_at = |b: &[u8], i: usize| {
+        if le {
+            u16::from_le_bytes([b[i], b[i + 1]])
+        } else {
+            u16::from_be_bytes([b[i], b[i + 1]])
+        }
+    };
+    let uint = |b: &[u8]| {
+        b.iter().enumerate().fold(0u64, |n, (i, &x)| {
+            n | ((x as u64) << (8 * if le { i } else { b.len() - i - 1 }))
+        })
+    };
+    let fmt = match arch {
+        X86_64 => (2, 62, true),
+        X86 => (1, 3, true),
+        Aarch64 => (2, 183, cfg!(target_endian = "little")),
+        Armv6 | Armv7 => (1, 40, cfg!(target_endian = "little")),
+        Riscv64 => (2, 243, true),
+        Ppc64le => (2, 21, true),
+        S390x => (2, 22, false),
+        Loongarch64 => (2, 258, true),
+        Mips64 => (2, 8, cfg!(target_endian = "little")),
+        Universal => return Err("无法核实本机 AppImage 架构".into()),
+    };
+    if (class, u16_at(&header, 18), le) != fmt {
+        return Err(format!("AppImage 文件实际架构与 {} 不匹配", arch.as_str()));
+    }
+    let (sizepos, phoff, phsize) = if class == 2 {
+        (52, uint(&header[32..40]), 56)
+    } else {
+        (40, uint(&header[28..32]), 32)
+    };
+    let entries = u16_at(&header, sizepos + 4);
+    let eh = if class == 2 { 64 } else { 52 };
+    if !matches!(u16_at(&header, 16), 2 | 3)
+        || uint(&header[20..24]) != 1
+        || u16_at(&header, sizepos) != eh
+        || u16_at(&header, sizepos + 2) != phsize
+        || !(1..=1024).contains(&entries)
+        || phoff < u64::from(eh)
+        || phoff
+            .checked_add(u64::from(phsize) * u64::from(entries))
+            .is_none_or(|end| end > len)
+    {
+        return Err(msg.into());
+    }
+    input.seek(SeekFrom::Start(phoff)).map_err(err)?;
+    let mut entry = [0u8; 56];
+    for _ in 0..entries {
+        input
+            .read_exact(&mut entry[..usize::from(phsize)])
+            .map_err(err)?;
+        if uint(&entry[..4]) != 1 {
+            continue;
+        }
+        let (off, size, mem, flags) = if class == 2 {
+            (
+                uint(&entry[8..16]),
+                uint(&entry[32..40]),
+                uint(&entry[40..48]),
+                uint(&entry[4..8]),
+            )
+        } else {
+            (
+                uint(&entry[4..8]),
+                uint(&entry[16..20]),
+                uint(&entry[20..24]),
+                uint(&entry[24..28]),
+            )
+        };
+        if flags & 1 != 0
+            && size > 0
+            && mem >= size
+            && off.checked_add(size).is_some_and(|end| end <= len)
+        {
+            return Ok(());
+        }
+    }
+    Err(msg.into())
+}
+
+// A real, host-native ELF image with the AppImage marker and an inert payload.
+// Tests read or place these bytes; they never execute the fixture.
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::installer) fn image_fixture(payload: u8) -> Vec<u8> {
+    let mut bytes = std::fs::read("/bin/true").expect("Linux coreutils fixture");
+    bytes[8..11].copy_from_slice(b"AI\x02");
+    bytes.push(payload);
+    bytes
 }
 
 /// Place a downloaded AppImage without touching any unbound target. Keep the
@@ -296,6 +398,19 @@ pub(in crate::installer) fn place_appimage(
         None => Err("AppImage 目标已存在或无法核实，未替换".into()),
     };
     check_target()?;
+    // 045 promises executable mode 0755 for new managed images. Updates
+    // preserve discretionary read/execute access but never propagate write or privilege bits.
+    let executable_mode = if expected.is_some() {
+        0o700
+            | (dst
+                .symlink_metadata()
+                .map_err(failure)?
+                .permissions()
+                .mode()
+                & 0o055)
+    } else {
+        0o755
+    };
     let mut input = File::options()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
@@ -370,7 +485,7 @@ pub(in crate::installer) fn place_appimage(
         return Err("AppImage 下载内容与校验值不符，未替换".into());
     }
     output
-        .set_permissions(fs::Permissions::from_mode(0o700))
+        .set_permissions(fs::Permissions::from_mode(executable_mode))
         .map_err(failure)?;
     output.sync_all().map_err(failure)?;
     drop(output);
@@ -593,13 +708,29 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn image(path: &Path, payload: u8) -> String {
         use sha2::{Digest, Sha256};
-        let mut bytes = [0u8; 65];
-        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-        bytes[8..11].copy_from_slice(b"AI\x02");
-        bytes[16] = 3;
-        bytes[64] = payload;
-        std::fs::write(path, bytes).unwrap();
+        let bytes = image_fixture(payload);
+        std::fs::write(path, &bytes).unwrap();
         hex::encode(Sha256::digest(bytes))
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn appimage_checks_program_headers_and_target_on_both_64_bit_architectures() {
+        use std::io::Cursor;
+        use yezi_assets::DetectedArch::{Aarch64, X86_64};
+        let mut elf = image_fixture(0);
+        for (host, machine, other) in [(X86_64, 62u16, Aarch64), (Aarch64, 183, X86_64)] {
+            elf[18..20].copy_from_slice(&machine.to_le_bytes());
+            assert!(appimage_header_for(&mut Cursor::new(&elf), host).is_ok());
+            assert!(appimage_header_for(&mut Cursor::new(&elf), other).is_err());
+            assert!(appimage_header_for(&mut Cursor::new(&elf[..64]), host).is_err());
+            let mut wrong_endian = elf.clone();
+            wrong_endian[5] = 2;
+            assert!(appimage_header_for(&mut Cursor::new(wrong_endian), host).is_err());
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -664,7 +795,7 @@ mod tests {
         let src = dir.path().join("Obsidian-1.7.AppImage");
         let dst = dir.path().join("installed/Obsidian.AppImage");
         let sha = image(&src, 1);
-        let (proof, backup) = place_appimage(
+        let (_, backup) = place_appimage(
             &src,
             &dst,
             None,
@@ -674,7 +805,9 @@ mod tests {
         .unwrap();
         assert!(backup.is_none());
         let mode = dst.metadata().unwrap().permissions().mode();
-        assert_ne!(mode & 0o111, 0);
+        assert_eq!(mode & 0o777, 0o755);
+        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let proof = crate::installer::single_file::proof(&dst).unwrap();
         let sha2 = image(&src, 2);
         assert!(place_appimage(
             &src,
@@ -684,7 +817,7 @@ mod tests {
             &crate::installer::review::Previous::fixture()
         )
         .is_err());
-        assert_eq!(std::fs::read(&dst).unwrap()[64], 1);
+        assert_eq!(*std::fs::read(&dst).unwrap().last().unwrap(), 1);
         let (proof2, backup) = place_appimage(
             &src,
             &dst,
@@ -694,8 +827,9 @@ mod tests {
         )
         .unwrap();
         assert_ne!(proof2, proof);
-        assert_eq!(std::fs::read(&dst).unwrap()[64], 2);
-        assert_eq!(std::fs::read(backup.unwrap()).unwrap()[64], 1);
+        assert_eq!(dst.metadata().unwrap().permissions().mode() & 0o7777, 0o750);
+        assert_eq!(*std::fs::read(&dst).unwrap().last().unwrap(), 2);
+        assert_eq!(*std::fs::read(backup.unwrap()).unwrap().last().unwrap(), 1);
     }
     #[cfg(target_os = "linux")]
     use crate::installer::{

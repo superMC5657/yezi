@@ -655,11 +655,9 @@ mod tests {
         use yezi_net::test_support::{serve, Reply};
         let dir = tempfile::tempdir().unwrap();
         let host = fixture(dir.path());
-        let path = dir.path().join("bin/My.AppImage");
-        let mut image = vec![0u8; 65];
-        image[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-        image[8..11].copy_from_slice(b"AI\x02");
-        image[16] = 3;
+        let bin = dir.path().join("bin");
+        let path = bin.join("My.AppImage");
+        let mut image = crate::installer::platform::linux::image_fixture(0);
         fs::write(&path, &image).unwrap();
         let mut app = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
         app.install_path = path.to_string_lossy().into_owned();
@@ -667,14 +665,14 @@ mod tests {
         let stale = preview_file_consent(&host, ID.into(), BindFile)
             .unwrap()
             .unwrap();
-        image[64] = 1;
+        *image.last_mut().unwrap() = 1;
         fs::write(&path, &image).unwrap();
         assert!(actions::apply(&host, stale.token).await.is_err());
         let plan = preview_file_consent(&host, ID.into(), BindFile)
             .unwrap()
             .unwrap();
         assert_eq!(Path::new(&plan.target), path);
-        image[64] = 2;
+        *image.last_mut().unwrap() = 2;
         let sha = yezi_model::sha256_digest_hex(&image);
         let payload = image.clone();
         let server = serve(move |_| Reply::ok(payload.clone())).await;
@@ -706,6 +704,26 @@ mod tests {
         assert!(preview_file_consent(&host, ID.into(), BindFile)
             .unwrap()
             .is_none());
+        let confirmed = host.db().unwrap().installation(ID).unwrap();
+        assert_eq!(confirmed.ownership, "external");
+        assert!(confirmed.removal_grant.is_none());
+        // A normal subsequent update needs no new consent for the same bound file.
+        InstallEngine::install_or_update_with_env(
+            None,
+            &host,
+            InstallRequest {
+                app_id: ID.into(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            yezi_assets::TargetHost::current(),
+        )
+        .await
+        .unwrap();
+        let observed = host.db().unwrap().installation(ID).unwrap();
+        assert_eq!(observed.ownership, "external");
+        assert_eq!(observed.installation_id, confirmed.installation_id);
+        assert!(observed.removal_grant.is_none());
         assert!(remove(&host, None).await.is_err());
         assert!(path.is_file());
         assert_eq!(fs::read(dir.path().join("bin/rg")).unwrap(), b"original");

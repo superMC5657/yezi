@@ -700,8 +700,8 @@ pub fn inspect_existing_layout(
     }
 
     if !raw_path.is_empty() && raw_path.to_ascii_lowercase().ends_with(".appimage") {
-        let is_yezi_managed = existing.install_scope == Some(InstallScope::YeziPortable)
-            || find_yezi_owned_app_dir(&path, ctx).is_some();
+        // Location only discovers candidates; a directory name is never ownership.
+        let is_yezi_managed = existing.install_scope == Some(InstallScope::YeziPortable);
         return InstalledLayout::LinuxAppImage {
             file_path: path,
             is_yezi_managed,

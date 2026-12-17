@@ -1312,16 +1312,30 @@ impl InstallEngine {
                         let db = state.db()?;
                         let instance = db.installation(&app_id)?;
                         let old = db.get_installed_app(&app_id)?.ok_or("缺少原安装")?;
-                        if install_plan.target_scope == InstallScope::ExternalInplace {
-                            if instance.ownership != "external" {
-                                return Err("请先核对原 AppImage 的更新位置".into());
-                            }
-                            drop(db);
-                            super::tools::reject_package_entry(state, &old)?;
+                        let bound = matches!(
+                            (
+                                old.install_scope,
+                                instance.ownership.as_str(),
+                                install_plan.target_scope
+                            ),
+                            (
+                                Some(InstallScope::ExternalInplace),
+                                "external",
+                                InstallScope::ExternalInplace
+                            ) | (
+                                Some(InstallScope::YeziPortable),
+                                "yezi",
+                                InstallScope::YeziPortable
+                            )
+                        );
+                        if !bound
+                            || instance.layout != "appimage"
+                            || Path::new(&old.install_path) != dst
+                        {
+                            return Err("无法核实原 AppImage 的归属和位置，请重新核对".into());
                         }
-                        if instance.layout != "appimage" || Path::new(&old.install_path) != dst {
-                            return Err("无法核实原 AppImage 身份，请手动更新".into());
-                        }
+                        drop(db);
+                        super::tools::reject_package_entry(state, &old)?;
                         Some(instance.file_proof.ok_or("缺少旧文件凭据")?)
                     } else {
                         None

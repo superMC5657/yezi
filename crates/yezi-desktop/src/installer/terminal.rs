@@ -408,6 +408,7 @@ mod commands {
             // Withdrawal only targets the recorded link. A different PATH order or
             // additional command cannot authorize removal of another entry.
             let mut chosen = None;
+            let mut unavailable = Vec::new();
             if remove {
                 let saved_path = Path::new(saved.as_deref().ok_or("不存在原始入口")?);
                 let parent = saved_path.parent().ok_or("未找到命令目录")?;
@@ -440,7 +441,10 @@ mod commands {
                 if dir == &self.home.join(".local/bin") || dir == &self.home.join("bin") {
                     let path = dir.join(name);
                     if chosen.is_none() && saved.as_ref().is_none_or(|s| Path::new(s) == path) {
-                        chosen = Some((i + 1, path, directory(&self.home, dir)?));
+                        match directory(&self.home, dir) {
+                            Ok(directory) => chosen = Some((i + 1, path, directory)),
+                            Err(err) => unavailable.push(format!("{}：{err}", dir.display())),
+                        }
                     }
                 }
                 for file in fs::read_dir(dir)? {
@@ -468,7 +472,10 @@ mod commands {
                     }
                 }
             }
-            let (priority,entry,dir)=chosen.ok_or("请手动将自己的 ~/.local/bin 或 ~/bin 添加到 PATH，重开 YeZi 后重试；程序仍可按完整路径启动")?;
+            let (priority,entry,dir)=chosen.ok_or_else(|| {
+                let remedy="请将自己独占、可写的 ~/.local/bin 或 ~/bin 添加到 PATH，重开 YeZi 后重试；程序仍可按完整路径启动";
+                if unavailable.is_empty() { remedy.to_owned() } else { format!("{}。{remedy}",unavailable.join("；")) }
+            })?;
             let mut plan = Plan {
                 entry,
                 priority,
@@ -769,6 +776,78 @@ mod tests {
         assert!(proof().is_none());
         assert_eq!(fs::read(&target).unwrap(), b"program");
         assert_eq!(bin.join("manually-saved").read_link().unwrap(), target);
+    }
+
+    #[test]
+    fn natural_umask_path_selection_uses_only_an_existing_private_target() {
+        use crate::installer::TestInstallerHost;
+        use std::{
+            fs,
+            os::unix::fs::{DirBuilderExt, PermissionsExt},
+            process::Command,
+        };
+        const CHILD: &str = "YEZI_TEST_NATURAL_UMASK_CHILD";
+        let Ok(mask) = std::env::var(CHILD) else {
+            for mask in ["002", "022"] {
+                let status=Command::new("/bin/sh").args(["-c","umask \"$1\"; exec \"$2\" --exact \"$3\"","test",mask])
+                    .arg(std::env::current_exe().unwrap())
+                    .arg("installer::terminal::tests::natural_umask_path_selection_uses_only_an_existing_private_target")
+                    .env(CHILD,mask).status().unwrap();
+                assert!(status.success());
+            }
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        let first = home.join(".local/bin");
+        let safe = home.join("bin");
+        fs::create_dir_all(&first).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&safe).unwrap();
+        let scope = commands::Environment {
+            home: home.clone(),
+            dirs: vec![first.clone(), safe.clone()],
+        };
+        let host = TestInstallerHost::new(yezi_db::Database::open(home.join("db")).unwrap());
+        let instance = Installation {
+            installation_id: "owned-test".into(),
+            generation: 1,
+            preview_epoch: 0,
+            layout: "single".into(),
+            ownership: "self".into(),
+            file_proof: None,
+            removal_grant: None,
+        };
+        let path = home.join("hello");
+        fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let before = first.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(before, if mask == "002" { 0o775 } else { 0o755 });
+        let entry = if mask == "002" { &safe } else { &first };
+        for remove in [false, true] {
+            let proof = {
+                let lock = commands::lock(&host).unwrap();
+                scope
+                    .plan(&host, &instance, &path, remove)
+                    .unwrap()
+                    .proof(&scope, &instance, remove, &lock)
+                    .unwrap()
+            };
+            scope
+                .commit(&host, &instance, &path, remove, &proof)
+                .unwrap();
+            if !remove {
+                assert!(Command::new(entry.join("hello"))
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        }
+        assert!(!entry.join("hello").exists());
+        assert_eq!(
+            first.metadata().unwrap().permissions().mode() & 0o777,
+            before
+        );
     }
 
     #[test]
