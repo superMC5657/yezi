@@ -105,6 +105,50 @@ function makeApp(id: string, name: string, releases: ReleaseAsset[]): AppDetailV
 }
 
 describe('AppDetailModal in-place app switch', () => {
+  it('requires an actual file choice after ambiguity or removal without losing the existing single-row chooser', async () => {
+    const onInstall = vi.fn(async () => {});
+    const actions: ReleaseAsset['actions'] = { install: 'available', update: 'available', download: 'available', uninstall: 'requires_inspection' };
+    const a = makeAsset({ name: 'demo-alpha-setup.exe', actions });
+    const b = makeAsset({ name: 'demo-beta-setup.exe', actions });
+    const dialog = (assets: ReleaseAsset[]) => <AppDetailModal app={makeApp('Org/Tool', 'Tool', assets)}
+      isInstalled={false} platformLoading={false} onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />;
+    const view = render(dialog([b, a]));
+    const choose = () => screen.getByRole('button', { name: /请选择文件|Select a file/i }) as HTMLButtonElement;
+    expect(choose().disabled).toBe(true);
+    fireEvent.click(view.container.querySelector('.install-action-buttons button')!);
+    const pick = (name: string) => {
+      const row = [...view.container.querySelectorAll('.asset-list-scroll .settings-row')].find(r => r.textContent?.includes(name));
+      expect(row).toBeTruthy();
+      fireEvent.click(row!.querySelector('button')!);
+    };
+    pick(a.name);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
+    expect(onInstall).toHaveBeenLastCalledWith('Org/Tool', a.name, undefined);
+    view.rerender(dialog([{ ...b, recommended: true }]));
+    expect(choose().disabled).toBe(true);
+    expect(onInstall).toHaveBeenCalledTimes(1);
+    // Just one other package remains; it can still be explicitly selected.
+    pick(b.name);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
+    expect(onInstall).toHaveBeenLastCalledWith('Org/Tool', b.name, undefined);
+  });
+
+  it('does not publish a completed download from the previous choice in the same app', async () => {
+    let complete!: (result: { file_path:string; file_name:string; dir:string; sha256:string; verified:boolean }) => void;
+    const download = vi.fn(() => new Promise<Parameters<typeof complete>[0]>(resolve => { complete = resolve; }));
+    const foreign = (name:string) => makeAsset({ name, os:'macos', kind:'other',
+      actions:{install:'wrong_platform',update:'wrong_platform',download:'available',uninstall:'requires_inspection'} });
+    const renderFile = (name:string) => <AppDetailModal app={makeApp('Org/Tool', 'Tool', [foreign(name)])}
+      isInstalled={false} platformLoading={false} onClose={() => {}} onInstall={vi.fn()} onLaunch={vi.fn()} onDownloadAsset={download} />;
+    const view = render(renderFile('old.rar'));
+    fireEvent.click(view.container.querySelector('.install-action-buttons .btn-primary')!);
+    expect(download).toHaveBeenCalledWith('Org/Tool','old.rar');
+    view.rerender(renderFile('new.rar'));
+    await act(async () => complete({ file_path:'/tmp/old.rar', file_name:'old.rar', dir:'/tmp',sha256:'a',verified:false }));
+    expect(screen.queryByRole('button',{name:/打开文件夹|Open folder/i})).toBeNull();
+    expect(view.container.querySelector('.install-asset-name')?.textContent).toBe('new.rar');
+  });
+
   it('installs a setup executable directly without a location button', async () => {
     const onInstall = vi.fn();
     const app = makeApp('Org/Tool', 'Tool', [makeAsset()]);

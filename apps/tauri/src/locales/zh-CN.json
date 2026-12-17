@@ -971,6 +971,7 @@
     "install": {
       "fetching_releases": "正在获取版本...",
       "credentials_expired": "凭据已失效，请重新登录",
+      "choose_asset": "请选择文件",
       "no_matching_asset": "暂无匹配安装包",
       "status_installed": "已安装",
       "confirming_status": "正在确认安装状态…",

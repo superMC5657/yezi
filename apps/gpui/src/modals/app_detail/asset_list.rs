@@ -35,9 +35,7 @@ fn select_primary_asset(
     arch: &str,
 ) -> Option<ReleaseAsset> {
     if let Some(sel) = selected_asset_name {
-        if let Some(found) = all_sorted.iter().find(|a| a.name == sel) {
-            return Some(found.clone());
-        }
+        return all_sorted.iter().find(|a| a.name == sel).cloned();
     }
     // 0. 后端选出的宿主推荐资产
     if let Some(found) = all_sorted
@@ -45,6 +43,20 @@ fn select_primary_asset(
         .find(|a| a.recommended && asset_matches_host_os(a, os))
     {
         return Some(found.clone());
+    }
+    // The core explicitly withheld a default. Keep the existing chooser; the
+    // only automatic fallback here is a sole file, using its actual allowed action.
+    if all_sorted.iter().any(|a| a.actions.is_some()) {
+        return match all_sorted {
+            [single]
+                if single
+                    .actions
+                    .is_some_and(|actions| actions.download.can_attempt()) =>
+            {
+                Some(single.clone())
+            }
+            _ => None,
+        };
     }
     // 1. 宿主系统 + 精准架构
     if let Some(found) = all_sorted
@@ -446,6 +458,42 @@ mod tests {
         assert_eq!(
             capability_reasons(&item, Locale::ZhCn),
             ["卸载需使用系统包管理器"]
+        );
+    }
+
+    #[test]
+    fn authoritative_default_ambiguity_removal_and_fresh_explicit_choice() {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let mut alpha = asset("demo-alpha-setup.exe", "windows", "x86_64", false);
+        alpha.actions = Some(ReleaseActions {
+            install: A::Available,
+            update: A::Available,
+            download: A::Available,
+            uninstall: A::RequiresInspection,
+        });
+        let mut beta = alpha.clone();
+        beta.name = "demo-beta-setup.exe".into();
+        let files = [beta.clone(), alpha.clone()];
+        assert!(
+            prepare_sorted_assets_for_host(&files, Some("demo"), None, "windows", "x86_64")
+                .primary
+                .is_none()
+        );
+        let choose = |items: &[ReleaseAsset], file: &str| {
+            prepare_sorted_assets_for_host(items, Some("demo"), Some(file), "windows", "x86_64")
+                .primary
+                .map(|asset| asset.name)
+        };
+        assert_eq!(
+            choose(&files, &alpha.name).as_deref(),
+            Some(alpha.name.as_str())
+        );
+        beta.recommended = true;
+        let remaining = std::slice::from_ref(&beta);
+        assert_eq!(choose(remaining, &alpha.name), None);
+        assert_eq!(
+            choose(remaining, &beta.name).as_deref(),
+            Some(beta.name.as_str())
         );
     }
 

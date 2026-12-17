@@ -359,7 +359,9 @@ pub fn render_install_actions(
         .filter(|t| {
             t.mode == DownloadTaskMode::DownloadOnly
                 && t.status == DownloadTaskStatus::Completed
-                && selected_asset_name.is_none_or(|name| t.requested_asset.as_deref() == Some(name))
+                && primary_asset.is_some_and(|asset| {
+                    t.requested_asset.as_deref().unwrap_or(&t.asset_name) == asset.name
+                })
         })
         .and_then(|t| t.file_path.clone());
 
@@ -375,6 +377,8 @@ pub fn render_install_actions(
         t(locale, "detail.install.fetching_releases").to_string()
     } else if is_auth_expired {
         t(locale, "detail.install.credentials_expired").to_string()
+    } else if primary_asset.is_none() && !is_installed && total_assets_count > 0 {
+        t(locale, "detail.install.choose_asset").to_string()
     } else if primary_asset.is_none() && !is_installed {
         t(locale, "detail.install.no_matching_asset").to_string()
     } else if is_installed {
@@ -487,37 +491,40 @@ pub fn render_install_actions(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(6.0))
-                .when(total_assets_count > 1, |row| {
-                    let mut btn = Button::new("detail-toggle-all-assets")
-                        .debug_selector(|| "detail-toggle-all-assets".into())
-                        .secondary()
-                        .small()
-                        .h(theme.control(28.0))
-                        .min_w(theme.control(56.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_show_all_assets(cx);
-                        }));
-                    if show_all_assets {
-                        btn = btn.label(SharedString::from(t(
-                            locale,
-                            "detail.install.collapse_assets",
-                        )));
-                    } else {
-                        btn = btn
-                            .tooltip(SharedString::from(t(
+                .when(
+                    total_assets_count > 1 || (total_assets_count > 0 && primary_asset.is_none()),
+                    |row| {
+                        let mut btn = Button::new("detail-toggle-all-assets")
+                            .debug_selector(|| "detail-toggle-all-assets".into())
+                            .secondary()
+                            .small()
+                            .h(theme.control(28.0))
+                            .min_w(theme.control(56.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_show_all_assets(cx);
+                            }));
+                        if show_all_assets {
+                            btn = btn.label(SharedString::from(t(
                                 locale,
-                                "detail.install.all_assets_title",
-                            )))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(t(locale, "detail.install.all_assets"))
-                                    .child(CountBadge::new(total_assets_count)),
-                            );
-                    }
-                    row.child(btn)
-                })
+                                "detail.install.collapse_assets",
+                            )));
+                        } else {
+                            btn = btn
+                                .tooltip(SharedString::from(t(
+                                    locale,
+                                    "detail.install.all_assets_title",
+                                )))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(t(locale, "detail.install.all_assets"))
+                                        .child(CountBadge::new(total_assets_count)),
+                                );
+                        }
+                        row.child(btn)
+                    },
+                )
                 .when_some(completed_download_path.clone(), |r, path| {
                     r.child(
                         Button::new("detail-reveal-download")
@@ -639,7 +646,15 @@ pub fn render_install_actions(
                     } else if is_loading && !has_asset {
                         t(locale, "detail.install.inspecting_version").into()
                     } else if is_unavailable {
-                        t(locale, "detail.install.no_assets_available").into()
+                        t(
+                            locale,
+                            if total_assets_count > 0 {
+                                "detail.install.choose_asset"
+                            } else {
+                                "detail.install.no_assets_available"
+                            },
+                        )
+                        .into()
                     } else if has_completed_download && action_kind == AssetActionKind::DownloadOnly
                     {
                         t(locale, "detail.install.redownload").into()

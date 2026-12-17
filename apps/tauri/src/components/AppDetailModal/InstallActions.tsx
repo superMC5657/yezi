@@ -99,6 +99,8 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       ? t('detail.install.fetching_releases')
       : hasNoReleases && isAuthExpired
       ? t('detail.install.credentials_expired')
+      : !hasNoReleases && !primaryAsset && !isInstalled
+      ? t('detail.install.choose_asset')
       : hasNoReleases
       ? t('detail.install.no_matching_asset')
       : isInstalled
@@ -263,7 +265,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       </div>
 
       <div className="install-action-buttons">
-        {releases && releases.length > 1 && (
+        {releases && (releases.length > 1 || (releases.length === 1 && !primaryAsset)) && (
           <button
             type="button"
             className="btn-fluent btn-compact btn-secondary"
@@ -321,7 +323,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               {t('app.launch')}
             </button>
           </>
-        ) : hasNoReleases && !app.isLoading ? (
+        ) : !primaryAsset && !app.isLoading ? (
           isAuthExpired && onOpenAccountSettings ? (
             <button
               type="button"
@@ -342,7 +344,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               title={t('detail.install.no_matching_asset')}
               style={{ opacity: 0.6 }}
             >
-              {t('detail.install.no_assets_available')}
+              {t(hasNoReleases ? 'detail.install.no_assets_available' : 'detail.install.choose_asset')}
             </button>
           )
         ) : !canInstallPrimary && primaryAsset ? (

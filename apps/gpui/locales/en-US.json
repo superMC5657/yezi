@@ -1024,6 +1024,7 @@
     "install": {
       "fetching_releases": "Fetching release...",
       "credentials_expired": "Credentials expired · Please sign in",
+      "choose_asset": "Select a file",
       "no_matching_asset": "No matching package",
       "status_installed": "Installed",
       "confirming_status": "Checking install status…",
