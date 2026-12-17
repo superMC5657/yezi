@@ -1596,6 +1596,7 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
             "kind":kind,"os":os,"arch":"universal","recommended":recommended,"upstream_id":"42"})).unwrap();
         use yezi_core::models::{ActionAvailability as A, ReleaseActions};
         asset.actions = Some(ReleaseActions {
+            observed_package_choice: None,
             install: A::Available,
             update: A::Available,
             download: A::Available,
