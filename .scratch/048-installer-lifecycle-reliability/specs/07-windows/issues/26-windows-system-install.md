@@ -41,3 +41,4 @@ Blocked by: 16, 17, 24
 
 - MSI 使用 Windows 系统目录中的 msiexec；UAC 在启动前返回取消与向导已经执行后返回 1602/1223 分开，后者保持待复核。NSIS/Inno 已知取消也不证明文件已回滚；1641/3010 传递重启状态。Linux 状态映射回归 `windows_exit_after_launch_is_not_a_prelaunch_uac_denial` 1/1，不代替原生注册表、包族、UAC 和 Installer 运行。
 - 尚未验收 MSI 大版本产品码变更、完整 MSIX 身份与各注册表作用域；36 应在同名多实例环境复核安装后实际身份，不能凭展示名或进程退出作为证据。
+- Windows 修订：同一个已校验下载在 OS 交接前及交接过程中保持路径与字节固定（父目录不能更名、文件不能改写或替换）。仅 CreateProcess 启动前返回 740 才通过系统 runas 请求用户授权，保留应用定义的参数；已返回的向导退出码不会触发第二次启动。当前 NSIS/Inno 保持原有交互式无参数策略。Linux 侧仅运行决策/参数与退出分类回归；Windows 真实授权、撤销和分离子进程待 native。

@@ -36,6 +36,54 @@ pub(crate) async fn shell_execute_open_wait(
     file: &str,
     action_label: &str,
 ) -> crate::AppResult<std::process::ExitStatus> {
+    shell_execute_wait(file, "open", "", action_label).await
+}
+
+/// Only pre-spawn ERROR_ELEVATION_REQUIRED is eligible for the interactive
+/// system verb. A returned exit code never enters this branch.
+#[cfg(any(test, windows))]
+fn setup_handoff_parameters(error: Option<i32>, args: &[String]) -> Option<String> {
+    if error != Some(740) {
+        return None;
+    }
+    // The application's known installer switches are single ASCII arguments.
+    // Reject unknown syntax rather than reinterpreting it in the shell.
+    args.iter()
+        .all(|arg| {
+            !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_-".contains(&b))
+        })
+        .then(|| args.join(" "))
+}
+
+#[test]
+fn windows_elevation_only_after_createprocess_refusal_preserves_arguments() {
+    let args = vec!["/NORESTART".to_string()];
+    assert_eq!(
+        setup_handoff_parameters(Some(740), &args).as_deref(),
+        Some("/NORESTART")
+    );
+    assert_eq!(
+        setup_handoff_parameters(Some(740), &[]).as_deref(),
+        Some("")
+    );
+    assert_eq!(setup_handoff_parameters(Some(1223), &args), None);
+    assert_eq!(setup_handoff_parameters(None, &args), None);
+    assert_eq!(
+        setup_handoff_parameters(Some(740), &["not a fixed switch".into()]),
+        None
+    );
+}
+
+#[cfg(target_os = "windows")]
+async fn shell_execute_wait(
+    file: &str,
+    verb: &str,
+    params: &str,
+    action_label: &str,
+) -> crate::AppResult<std::process::ExitStatus> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::ExitStatusExt;
     use std::sync::Arc;
@@ -54,13 +102,17 @@ pub(crate) async fn shell_execute_open_wait(
 
     let launched: Arc<OwnedProcessHandle> = {
         let file_w = to_wide(file);
-        let verb_w = to_wide("open");
+        let verb_w = to_wide(verb);
+        let params_w = to_wide(params);
         // SAFETY: 全零值对 SHELLEXECUTEINFOW 合法（指针字段为 null）。
         let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
         info.fMask = SEE_MASK_NOCLOSEPROCESS;
         info.lpVerb = verb_w.as_ptr();
         info.lpFile = file_w.as_ptr();
+        if !params.is_empty() {
+            info.lpParameters = params_w.as_ptr();
+        }
         info.nShow = 1; // SW_SHOWNORMAL
 
         // SAFETY: info 已初始化，宽字符串缓冲存活到本次调用结束。
@@ -228,8 +280,16 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
             .map_err(|_| crate::AppError::InstallNeedsVerification)?,
         // ERROR_ELEVATION_REQUIRED: CreateProcess did not start the installer.
         // Let Windows present UAC through the registered shell verb.
-        Err(e) if e.raw_os_error() == Some(740) && silent_args.is_empty() => {
-            shell_execute_open_wait(&installer_path.to_string_lossy(), "安装向导").await?
+        Err(e) if e.raw_os_error() == Some(740) => {
+            let params = setup_handoff_parameters(e.raw_os_error(), &silent_args)
+                .ok_or("无法安全保留原安装参数，请手动打开安装程序")?;
+            shell_execute_wait(
+                &installer_path.to_string_lossy(),
+                "runas",
+                &params,
+                "安装向导",
+            )
+            .await?
         }
         Err(e) if e.raw_os_error() == Some(1223) => {
             return Err(crate::AppError::AuthorizationCancelled)

@@ -1439,6 +1439,26 @@ impl InstallEngine {
                     return Err(check.pending_error());
                 }
                 if !replay {
+                    #[cfg(windows)]
+                    let _wizard_pins =
+                        if matches!(kind, AssetKind::SetupExe | AssetKind::Msi) {
+                            let source = dest_path.to_path_buf();
+                            let digest = sha256.to_owned();
+                            match super::run_blocking(move || {
+                                super::leftovers::pin_downloaded(&source, &digest)
+                            })
+                            .await?
+                            {
+                                Ok(hold) => Some(hold),
+                                Err(err) => {
+                                    let err = crate::AppError::from(err);
+                                    check.returned(state, &err)?;
+                                    return Err(err);
+                                }
+                            }
+                        } else {
+                            None
+                        };
                     #[cfg(target_os = "linux")]
                     let sealed_rpm = if *kind == AssetKind::Rpm {
                         let source = dest_path.to_path_buf();
