@@ -118,6 +118,61 @@ fn busy(s: &AppStore, cx: &App) {
 }
 
 #[gpui::test]
+fn deb_dependency_details_retry_sends_only_the_current_read_only_choice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, core) = make_test_core(dir.path());
+    let store = setup(cx);
+    cx.update(|cx| YeziGlobal::init(cx, core, runtime));
+    let id = "acme/editor";
+    let choice = format!("deb-repair-details:{}", "ab".repeat(32));
+    store.update(cx, |s, cx| {
+        s.install_app_with_options(id, Some("editor.deb".into()), None, false, cx);
+        let job = Recorder::take(cx, id, InstallMode::Install, None);
+        s.receive_install(
+            job,
+            Err(AppError::DebRepairDetails {
+                message: "Missing dependency".into(),
+                choice: choice.clone(),
+            }
+            .into()),
+            cx,
+        );
+        let offer = s.downloads.get(id).unwrap().clone();
+        assert_eq!(
+            offer
+                .package_failure
+                .as_ref()
+                .unwrap()
+                .repair_details
+                .as_deref(),
+            Some(choice.as_str())
+        );
+        assert!(!s.library.is_installed(id));
+        Recorder::idle(cx);
+        s.retry_download_task(offer.clone(), cx);
+        let recheck = Recorder::take(cx, id, InstallMode::Install, None);
+        assert_eq!(
+            recheck.request.binding_token.as_deref(),
+            Some(choice.as_str())
+        );
+        assert_eq!(recheck.request.asset_name.as_deref(), Some("editor.deb"));
+        s.receive_install(
+            recheck,
+            Err(AppError::new("Requested details only; no transaction").into()),
+            cx,
+        );
+        s.retry_download_task(offer, cx);
+        Recorder::idle(cx);
+        let latest = s.downloads.get(id).unwrap().clone();
+        s.retry_download_task(latest, cx);
+        let ordinary = Recorder::take(cx, id, InstallMode::Install, None);
+        assert!(ordinary.request.binding_token.is_none());
+        assert_eq!(ordinary.request.asset_name.as_deref(), Some("editor.deb"));
+        assert!(!s.library.is_installed(id));
+    });
+}
+
+#[gpui::test]
 fn partial_deb_shows_missing_package_and_only_retries_original_selector_on_click(
     cx: &mut TestAppContext,
 ) {

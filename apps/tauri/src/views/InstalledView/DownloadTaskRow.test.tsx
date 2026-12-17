@@ -101,3 +101,19 @@ it('rerenders the same verifying task in English and Chinese before the cancella
     expect(screen.getByText(i18n.t('toast.authorization_cancelled'))).toBeTruthy();
   } finally {await act(async()=>{await i18n.changeLanguage(language);});}
 });
+
+it('reuses Retry as an explicit read-only dependency action, then restores ordinary Retry', async () => {
+  await i18n.changeLanguage('en-US');
+  const run = vi.fn();
+  const pending: DownloadTaskItem = { ...task, assetName:'tool.deb', requestedAsset:'tool.deb', status:'error',
+    packageFailure:{kind:'package_command', operation:'install', stage:'system_handoff', tool:'gnome-software',
+      reason_code:'dependency_details', exit_code:null, diagnostic:'Missing repair-addon',message:'Missing repair-addon',
+      repair_details:'deb-repair-details:' + 'ab'.repeat(32)}};
+  const view=render(<DownloadTaskRow task={pending} apps={[]} onRetry={run}/>);
+  expect(screen.queryByRole('button',{name:'Retry'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'View missing dependency'}));
+  expect(run).toHaveBeenCalledExactlyOnceWith(pending);
+  view.rerender(<DownloadTaskRow task={{...pending,packageFailure:undefined,message:'Only requested dependency details'}} apps={[]} onRetry={run}/>);
+  expect(screen.queryByRole('button',{name:'View missing dependency'})).toBeNull();
+  expect(screen.getByRole('button',{name:'Retry'})).toBeTruthy();
+});
