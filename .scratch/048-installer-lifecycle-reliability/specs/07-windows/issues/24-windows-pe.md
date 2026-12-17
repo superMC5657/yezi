@@ -44,4 +44,4 @@ Linux 使用合成 PE 和模拟发行，在 CoreRuntime 的实际下载和规划
 - PE 正、负样例还包括真实链接的 3 CPU GUI/CUI，ZIP/Bundle 伪装在解包前拦截；完整系统安装器 UI、UAC 及原生加载不记为 Debian 实测。
 
 - [安装器样例源](../../../../../scripts/build-windows-installer-fixtures.py) 从本地链接程序生成实验室自有 NSIS 与 MSI。已在 Debian 13 验签快照的 NSIS 3.11、wixl 0.106 实际构建；静态识别 NSIS GUI 和 X64 MSI，msiinfo 核对 ProductCode、UpgradeCode 和 2.0.0。都未在 Linux 启动。另生成 .iss 留给 36 整体编译/运行；Linux 的 Inno 只是链接 PE 加嗅探标志。
-- [同一实际下载与类型规划用例](../../../../../crates/yezi-core/src/installer_e2e_windows_handoff.rs) 把 GUI、NSIS、Inno 识别夹具、MSI 分别从本地 Release 带到自动与手选的精确字节及受控 Product 交接，待固定候选复验；系统弹窗和注册/卸载影响留 36。MSIX 依靠原生已签注册契约，不能把 Linux 文件类型核对当成 Windows 签名/授权已通过。
+- [同一实际下载与类型规划用例](../../../../../crates/yezi-core/src/installer_e2e_windows_handoff.rs) 把 GUI、NSIS、Inno 识别夹具、MSI 分别从本地 Release 带到自动与手选的精确字节及受控 Product 交接，固定 713b38b0 实测通过（真实 NSIS/MSI、Inno 嗅探夹具）。Windows 的真正 Inno 编译/交接、系统弹窗及安装/注销回执留 36。MSIX 源包与 bundle 的下载/资产选择、可信收据才能成功分别留在 26；Linux 类型/回执夹具不代替 Windows 原生签名和安装授权。

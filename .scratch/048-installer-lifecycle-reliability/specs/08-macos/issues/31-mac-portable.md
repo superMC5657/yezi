@@ -53,4 +53,4 @@ Blocked by: 17, 21
 3. 未整体验证：未在 Mac 验证 Gatekeeper、签名、系统隔离及跨重启恢复；不会将 Linux 的 Mach-O 解析记为这些机制已通过。
 4. 部分通过：三个真正独立链接、不同摘要的 Mach-O 由本地 Release 进入同一 Core 安装/更新入口；中文改名、两次更新、数据库失败后原样恢复、SQLite 重开行和邻接配置已在 Debian 实测。Linux 实际主机拒绝对该 Mach-O 发放移除授权；不替代 Mac 已绑定外部路径、原生激活、双壳可见动作或 PATH 的复核。
 
-- [实际 Release 双布局用例](../../../../../crates/yezi-core/src/installer_e2e_windows_handoff.rs) 用 Darwin 链接器生成三代真正 Mach-O 及相对 dylib，分别从本地 Release 交付独立命令和含库归档，检查原位路径、实际库/程序字节、同级文件及版本，等待固定候选复验。未执行 Mach-O，也不模拟已通过 Gatekeeper、代码签名、动态加载、本机 PATH 或双壳原生移除，仍由 37 验收。
+- [实际 Release 双布局用例](../../../../../crates/yezi-core/src/installer_e2e_windows_handoff.rs) 用 Darwin 链接器生成三代真正 Mach-O 及相对 dylib，分别从本地 Release 交付独立命令和含库归档，检查原位路径、实际库/程序字节、同级文件及版本。显式选择来自重新验证后的实际详情，不从过期缓存猜测新资产；此双布局用例等待固定候选复验，已有裸程序两次更新通过。未执行 Mach-O，也不模拟已通过 Gatekeeper、代码签名、动态加载、本机 PATH 或双壳原生移除，仍由 37 验收。

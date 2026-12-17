@@ -37,7 +37,7 @@ Blocked by: 27
 
 ## Comments
 
-Linux 隔离目录走真实 staging/publish：新旧包同名但产品 ID 不同时在移动前拒绝，旧收据及程序字节保持不变；校验主程序和过期凭据，发布时沿用原登记路径并向上层返回同一路径。两种包源共享身份门。macOS 分支另外调用系统 codesign 校验签名及团队连续性；Linux 仅编译该分支，未验证真实签名、DMG、系统授权或 macOS 原生 UI。安装器 bundle 定向 12/12、platform::macos 10/10。本单原生签名验收开放。
+Linux 隔离目录走真实 staging/publish：新旧包同名但产品 ID 不同时在移动前拒绝，旧收据及程序字节保持不变；校验主程序和过期凭据，发布时沿用原登记路径并向上层返回同一路径。两种包源共享身份门。macOS 分支另外调用系统 codesign 校验签名及团队连续性；Linux 运行共享身份、暂存和可控复制边界；不编译或调用仅在 macOS 构建的 codesign、hdiutil 系统分支，未验证真实签名、挂载、授权或原生 UI。安装器 bundle 定向 12/12、platform::macos 10/10。本单原生签名验收开放。
 
 - [x] 分项核验：隔离替换拒绝同名不同 bundle ID，旧程序字节和数据库收据保持原样；发布者及签名验证的真实 macOS 行为待验。
 

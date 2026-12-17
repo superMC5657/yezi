@@ -35,4 +35,17 @@
 - **完成条件**　逐单通过实施验收。经真实扫描导入的临时应用包能原位更新，同名不同产品无法覆盖。归档保留合法链接，PKG 不写入虚假新版本，命令和私有依赖的布局正确。实际加载、签名与 Installer.app 交互交给 37。外部应用不因更新获得移除权。
 - **交接内容**　向 S10 的 37 交付应用包、签名和实际加载样本，注明哪些行为只通过了文件结构检查。
 
+### 跨平台验证停线（24 / 25 / 28–31）
+
+以下分别记录 Linux 上真实走过的生产路径、尚可离线核验的入口，以及只能在目标系统确认的行为；原生终点由 [36](../10-native/issues/36-windows-native.md) 与 [37](../10-native/issues/37-mac-native.md) 验收。
+
+| 工单 | Linux 真路径与覆盖边界 | 目标系统才能验证 |
+|---|---|---|
+| [24](../07-windows/issues/24-windows-pe.md) | 环回下载、实际 PE 类型与精确交接：通用 GUI、真实构建 NSIS/MSI、仅 Inno 嗅探夹具，自动与显式均通过；CUI 进入便携，[26](../07-windows/issues/26-windows-system-install.md) 为 MSIX/bundle 维护单独身份与回执证据。 | 官方 Inno 产物在原生环境编译执行，系统安装器/UAC/信任提示，MSIX 签名与真实注册。 |
+| [25](../07-windows/issues/25-windows-portable.md) | 三 CPU 链接真程序、两级真实 DLL，环回下载的裸 CUI 与目录包保留准确文件；裸程序改名、两次更新、SQLite 失败恢复和邻接文件已在隔离树通过。 | Windows 动态链接、文件真实占用/共享锁、重解析点、快捷方式和原生移除/恢复。 |
+| [28](issues/28-mac-product.md) | 正常改名同产品原位换代、同名异产品拒绝、已绑定实例更换/恢复、DMG 暂存复制失败可用独立文件树演练；不证明签名。 | codesign 的有效团队连续性、失效/换签和 AdHoc，真实挂载/系统权限。 |
+| [29](issues/29-mac-framework-links.md) | 真 ZIP、tar.gz 的合法 Framework 链与缺成员归档；正常包内循环/重复版本入口也可用实际 tar 发布回归核验。 | 原生 Framework 动态加载与验签、真实 DMG 只读挂载与复制。 |
+| [30](issues/30-mac-pkg.md) | 本地 PKG 元数据、系统/用户目录、CLI/GUI 合法归属和迟到回执；未变/非唯一/同名异产品不提交，两壳待核实与后续相符回执可走实际控制层。受控回执不等同于 Installer.app 成功。 | Installer.app 授权、取消、拒绝、系统 pkgutil 实际读回和安装到账。 |
+| [31](issues/31-mac-portable.md) | 真实薄/Universal Mach-O、真实私有库的相对位置和缺库/错架构；实际 Release 与 SQLite 重开验证原位更新，裸程序和归档布局分别跟踪。 | dyld 真实加载、Rosetta 是否可用、Gatekeeper/签名与隔离、本机 PATH 和两壳原生移除/恢复。 |
+
 将结果和未验证项写入相应工单的 `## Comments`。按 048 总计划执行时，记录后直接进入 [S09 · 双壳反馈、错误分类与可访问性](../09-feedback/spec.md)。

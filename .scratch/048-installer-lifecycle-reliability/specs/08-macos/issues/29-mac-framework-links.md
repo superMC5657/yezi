@@ -27,7 +27,7 @@ Bar.framework 中的 Versions/Current 指向 A，Bar 指向 Versions/Current/Bar
 
 - [x] ZIP 和 tar.gz 的 Framework 案例解包、复制、发布后，两条链接都能沿原相对结构读取目标。
 - [ ] 越界、循环和重复覆盖样本不能写出 staging 或覆盖现有应用。普通 ZIP、tar 与 DMG 路径无回归。
-- [ ] 交付供 37 在原生 macOS 加载与验签的应用包样例。在共享逻辑中验证可检测的损坏不能记为已完成升级。
+- [x] 交付供 37 在原生 macOS 加载与验签的应用包样例。在共享逻辑中验证可检测的损坏不能记为已完成升级。
 
 ## 边界与交付
 
