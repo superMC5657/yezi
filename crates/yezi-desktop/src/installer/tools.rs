@@ -650,6 +650,22 @@ mod tests {
         host
     }
     #[tokio::test]
+    async fn rpm_import_and_ambiguous_owners_never_begin_a_debian_or_file_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = fixture(dir.path());
+        let original = fs::read(dir.path().join("bin/jbgit")).unwrap();
+        let before = host.db().unwrap().installation(ID).unwrap();
+        host.package_probe = |_| Some(Some(crate::installer::AssetKind::Rpm));
+        let error = remove(&host, None).await.unwrap_err();
+        assert!(error.to_string().contains("RPM"), "{error}");
+        host.package_probe = |_| Some(None);
+        let error = remove(&host, None).await.unwrap_err();
+        assert!(error.to_string().contains("归属不明确"), "{error}");
+        assert_eq!(before, host.db().unwrap().installation(ID).unwrap());
+        assert_eq!(fs::read(dir.path().join("bin/jbgit")).unwrap(), original);
+    }
+
+    #[tokio::test]
     async fn imported_appimage_binds_updates_in_place_and_never_grants_removal() {
         use crate::installer::{managed, InstallMode, InstallRequest};
         use yezi_net::test_support::{serve, Reply};

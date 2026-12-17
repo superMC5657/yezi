@@ -614,6 +614,30 @@ pub(super) async fn uninstall_app_by_scope(
         },
     );
     #[cfg(target_os = "linux")]
+    if matches!(
+        scope,
+        InstallScope::ExternalInplace | InstallScope::SystemInstaller
+    ) {
+        let imported = app.install_method.eq_ignore_ascii_case("system_import");
+        let owner = if imported {
+            let probe = state.package_probe();
+            let path = app.install_path.clone();
+            super::run_blocking(move || probe(&path)).await?
+        } else {
+            None
+        };
+        if app.install_method.eq_ignore_ascii_case("rpm")
+            || matches!(owner, Some(Some(super::AssetKind::Rpm)))
+        {
+            // No native distribution policy has verified an erase. Never issue a
+            // deb confirmation, or present the unrelated generic removal form.
+            return Err("此程序由 RPM 管理，YeZi 尚无法核实发行版的卸载保护策略。请使用系统软件包管理器，或仅从列表移除。".into());
+        }
+        if owner == Some(None) {
+            return Err("系统包管理器归属不明确，请在原系统软件包管理器中核对。".into());
+        }
+    }
+    #[cfg(target_os = "linux")]
     let deb = single.is_none()
         && matches!(
             scope,
