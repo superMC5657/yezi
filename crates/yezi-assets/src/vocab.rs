@@ -398,9 +398,7 @@ fn is_version_like_token(tok: &str) -> bool {
 
 const COMPANION_PHRASES: &[&str] = &[
     "remote-server",
-    "remote_server",
     "native-host",
-    "native_host",
     "helper",
     "daemon",
     "agent",
@@ -413,13 +411,17 @@ const COMPANION_PHRASES: &[&str] = &[
     "updater",
 ];
 
+pub(crate) fn companion_roles() -> impl Iterator<Item = &'static str> {
+    COMPANION_PHRASES.iter().copied()
+}
+
 /// 判断资产是否为配套工具/子组件（例如 `zed-remote-server-*`、`LocalSend-CLI-*`）。
 /// 若仓库名自身已包含该词（如某个专门的 CLI 工具仓），则不视为配套组件。
 pub fn is_companion_asset(name_lower: &str, repo_lower: &str) -> bool {
-    for &tok in COMPANION_PHRASES {
-        if contains_word(name_lower, tok)
-            && (repo_lower.is_empty() || !contains_word(repo_lower, tok))
-        {
+    let name = name_lower.replace('_', "-");
+    let repo = repo_lower.replace('_', "-");
+    for tok in companion_roles() {
+        if contains_word(&name, tok) && (repo_lower.is_empty() || !contains_word(&repo, tok)) {
             return true;
         }
     }

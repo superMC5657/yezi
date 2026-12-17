@@ -1029,4 +1029,25 @@ fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tieb
         "Studio-win-x64.zip"
     ));
     assert!(!rank::same_build_line("Viewer-v1.0.msi", "Studio-v1.1.msi"));
+    // A version or target triple before the product suffix must not erase the suffix.
+    assert_eq!(
+        run(
+            &["Studio-2.0-win-x64-cli.msi", "Studio-2.0-win-x64.zip"],
+            "studio"
+        )
+        .as_deref(),
+        Some("Studio-2.0-win-x64.zip")
+    );
+    assert!(!rank::same_build_line(
+        "Studio-1.0-win-x64.zip",
+        "Studio-2.0-cli-win-x64.zip"
+    ));
+    assert!(rank::same_build_line(
+        "Studio-cli-1.0-win-x64.zip",
+        "Studio-2.0-cli-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line(
+        "Studio-1.0-win-x64.zip",
+        "Studio-2.0-rc.1-win-x64.zip"
+    ));
 }

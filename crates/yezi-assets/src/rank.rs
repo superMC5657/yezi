@@ -221,13 +221,13 @@ pub fn score_asset_for_repo(a: &ReleaseAsset, repo: &str) -> i32 {
 fn build_line(name: &str) -> (String, &'static str) {
     let lower = name.to_ascii_lowercase();
     let (stem, _) = vocab::strip_asset_extension(&lower);
-    let channels = ["nightly", "canary", "alpha", "beta", "preview", "dev"];
+    let channels = ["nightly", "canary", "alpha", "beta", "preview", "dev", "rc"];
     let channel = channels
         .iter()
         .copied()
         .find(|s| vocab::contains_word(stem, s))
         .unwrap_or("stable");
-    let product = stem
+    let mut product = stem
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
         .take_while(|s| {
@@ -242,6 +242,18 @@ fn build_line(name: &str) -> (String, &'static str) {
                 )
         })
         .collect::<String>();
+    // Version and target tokens end the product prefix, not the identity of a
+    // named companion (e.g. Tool-2.0-win-x64-cli). Keep its role regardless
+    // of placement. Treat a compound role as one token across -/_ spellings.
+    let role_stem = stem.replace('_', "-");
+    for role in vocab::companion_roles() {
+        if vocab::contains_word(&role_stem, role) {
+            let key = alnum_lower(role);
+            if !product.ends_with(&key) {
+                product.push_str(&key);
+            }
+        }
+    }
     (product, channel)
 }
 
