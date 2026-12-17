@@ -1289,3 +1289,14 @@ pub fn set_app_frozen(rt: Rt<'_>, app_id: String, is_frozen: bool) -> AppResult<
 pub fn set_app_hidden(rt: Rt<'_>, app_id: String, is_hidden: bool) -> AppResult<bool> {
     services::set_app_hidden(&rt.state, app_id, is_hidden)
 }
+
+#[test]
+fn icon_cycle_commands_keep_small_futures() {
+    // IPC 多层包装会放大 Future 的栈占用，给 Windows 默认 1 MiB 栈留出余量。
+    fn check<F>(name: &str, _: impl FnOnce(Rt<'static>, String) -> F) {
+        let size = std::mem::size_of::<F>();
+        assert!(size < 16 * 1024, "{name} future uses {size} bytes");
+    }
+    check("cycle_app_icon", cycle_app_icon);
+    check("restore_or_fetch_icon_cycle", restore_or_fetch_icon_cycle);
+}
