@@ -103,10 +103,62 @@ fn memory_estimate_includes_swap_and_requires_both_fields() {
     assert_eq!(available_shmem("MemAvailable: 8 kB\n"), None);
 }
 
+fn create_archive_fd<T>(
+    mut create: impl FnMut(rustix::fs::MemfdFlags) -> rustix::io::Result<T>,
+) -> rustix::io::Result<T> {
+    use rustix::fs::MemfdFlags;
+    let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
+    create(flags | MemfdFlags::NOEXEC_SEAL).or_else(|e| match e {
+        rustix::io::Errno::INVAL => create(flags),
+        _ => Err(e),
+    })
+}
+fn ensure_capacity(
+    len: u64,
+    hard_limit: Option<u64>,
+    available: Option<u64>,
+) -> crate::AppResult<()> {
+    if hard_limit.is_some_and(|n| len > n) || available.is_some_and(|n| len > n) {
+        Err("可用内存和交换空间不足以封存安装包，请释放内存后重试".into())
+    } else {
+        Ok(())
+    }
+}
+#[test]
+fn memfd_compatibility_only_retries_einval_and_memory_preflight_is_non_destructive() {
+    use rustix::{fs::MemfdFlags, io::Errno};
+    let mut seen = Vec::new();
+    create_archive_fd(|f| {
+        seen.push(f);
+        if f.contains(MemfdFlags::NOEXEC_SEAL) {
+            Err(Errno::INVAL)
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].contains(MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING));
+    assert!(!seen[1].contains(MemfdFlags::NOEXEC_SEAL));
+    let mut calls = 0;
+    assert_eq!(
+        create_archive_fd::<()>(|_| {
+            calls += 1;
+            Err(Errno::NOMEM)
+        }),
+        Err(Errno::NOMEM)
+    );
+    assert_eq!(calls, 1);
+    let tmp = tempfile::tempfile().unwrap();
+    tmp.set_len(2u64 << 30).unwrap();
+    assert!(ensure_capacity(tmp.metadata().unwrap().len(), Some(64 << 20), None).is_err());
+    assert!(ensure_capacity(16 << 10, None, None).is_ok());
+}
+
 /// Keep a verified immutable snapshot alive through metadata inspection and
 /// the interactive system handoff for either Debian or RPM packages.
 pub(super) fn sealed_package(source: &Path, sha256: &str) -> crate::AppResult<(File, PathBuf)> {
-    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    use rustix::fs::{fcntl_add_seals, memfd_create, SealFlags};
     use std::io::Read;
 
     let input = File::open(source)?;
@@ -114,20 +166,14 @@ pub(super) fn sealed_package(source: &Path, sha256: &str) -> crate::AppResult<(F
     let limit = std::fs::read_to_string("/proc/self/cgroup")
         .ok()
         .and_then(|s| cgroup_ceiling(Path::new("/sys/fs/cgroup"), &s));
-    if limit.is_some_and(|max| len > max)
-        || std::fs::read_to_string("/proc/meminfo")
+    ensure_capacity(
+        len,
+        limit,
+        std::fs::read_to_string("/proc/meminfo")
             .ok()
-            .and_then(|info| available_shmem(&info))
-            .is_some_and(|available| len > available)
-    {
-        return Err("可用内存和交换空间不足以封存安装包，请释放内存后重试".into());
-    }
-    let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
-    let fd = memfd_create("yezi-package", flags | MemfdFlags::NOEXEC_SEAL)
-        .or_else(|err| match err {
-            rustix::io::Errno::INVAL => memfd_create("yezi-package", flags),
-            _ => Err(err),
-        })
+            .and_then(|s| available_shmem(&s)),
+    )?;
+    let fd = create_archive_fd(|flags| memfd_create("yezi-package", flags))
         .map_err(|e| format!("无法创建软件包封存文件，请检查系统内存或内核支持：{e}"))?;
     let mut file = File::from(fd);
     std::io::copy(&mut input.take(len), &mut file)

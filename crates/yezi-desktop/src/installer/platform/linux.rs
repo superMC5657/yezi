@@ -772,6 +772,23 @@ mod tests {
             invoke(126).await,
             Err(crate::AppError::AuthorizationCancelled)
         ));
+        assert!(invoke(0).await.is_ok());
+        let missing = run_pkexec_package_installer(
+            &["/nonexistent-yezi-test-authorization".into()],
+            "dpkg",
+            "deb",
+        )
+        .await
+        .unwrap_err();
+        assert!(!missing.is_cancelled());
+        let signaled = run_pkexec_package_installer(
+            &["/bin/sh".into(), "-c".into(), "kill -TERM $$".into()],
+            "dpkg",
+            "deb",
+        )
+        .await
+        .unwrap_err();
+        assert!(signaled.to_string().contains("意外退出"));
         for code in [1, 2, 127] {
             let err = invoke(code).await.unwrap_err();
             assert!(!err.is_cancelled());
