@@ -115,7 +115,7 @@ describe('AppDetailModal in-place app switch', () => {
       actions: {install:'requires_inspection', update:'requires_inspection', download:'available',
         uninstall:'requires_windows_app_installer', observed_package_choice:Array(32).fill(n)}});
     const jsx = (n: number, id = 'Org/Tool') => <AppDetailModal
-       app={makeApp(id, 'Tool', [asset(n)])} isInstalled isManaged onClose={() => {}}
+       app={makeApp(id, 'Tool', [asset(n)])} isInstalled isManaged platformLoading={false} onClose={() => {}}
        onInstall={install} onLaunch={launch} onObservedPackageUpdate={update}/>;
     const view = render(jsx(1));
     const main = () => view.container.querySelector('.install-action-buttons .btn-primary')!;
