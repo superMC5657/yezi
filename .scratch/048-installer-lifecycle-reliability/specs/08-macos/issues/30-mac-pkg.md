@@ -1,6 +1,6 @@
 # Issue 30 · 使用 macOS 原生安装证据核对 PKG 结果
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 16, 27
 
 [S08 · macOS 应用包、PKG 与独立程序](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -26,9 +26,9 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 
 ## 实施验收清单
 
-- [ ] 用隔离目录与包凭据样例覆盖首次安装到 /Applications、用户 Applications、仅 CLI 以及外部旧版升级都有可观测结果，验证安装后重启盘点。
-- [ ] 无变化退出、取消、另一个同名应用、延迟出现和安装失败均不得写入虚假新版。
-- [ ] 两端显示同一结果及可用动作。记录系统交接替代点，将真实 Installer.app 交互交给 37。
+- [x] 用隔离目录与包凭据样例覆盖首次安装到 /Applications、用户 Applications、仅 CLI 以及外部旧版升级都有可观测结果，验证安装后重启盘点。
+- [x] 无变化退出、取消、另一个同名应用、延迟出现和安装失败均不得写入虚假新版。
+- [x] 两端显示同一结果及可用动作。记录系统交接替代点，将真实 Installer.app 交互交给 37。
 
 ## 边界与交付
 
@@ -55,3 +55,5 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 
 - [x] Tauri 实际安装 hook、GPUI 实际队列和事件消费对 GUI/CLI 给出同样结果：取消、失败、待核对及同一次迟到已提交；重新读清单时拒绝未提交或其他代的回执。
 - [ ] 通过 37 核验 Installer.app／pkgutil 及原生交互后，两端实际显示和可用操作。
+
+- 固定 b8e0f9ce 的 Desktop 公开生命周期适配（reopened_delayed_pkg_install_checks_the_current_owner_before_registering、cli_pkg_recheck_requires_changed_exact_receipt_and_preserves_system_ownership、pkg_open_only_reports_handoff_and_an_unambiguous_spawn_failure）全过：分别在隔离系统与用户 Applications 加上 CLI 用真实文件/SQLite 关闭再打开；错所有者、相同展示名、未改旧版本、交接失败或交接后等待都不会登记假新版，正确的迟到凭据才完成。Tauri 实际 hook 的同场景证据和 GPUI 真实队列在前记录。仅替代 Installer.app 命令结果与 pkgutil 的本机回执；关闭向导/非零不独立构成用户取消证据。原生签名、真实系统交互和权限归 37。

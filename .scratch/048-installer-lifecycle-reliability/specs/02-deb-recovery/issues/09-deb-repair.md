@@ -1,6 +1,6 @@
 # Issue 09 · 修复缺依赖、已解包及改名后的应用
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 07, 08
 
 [S02 · deb 入口、安装记账与失败恢复](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -49,3 +49,5 @@ Linux 隔离根下真实 dpkg 在缺依赖时将主程序从 real-editor 改名�
 - 可证的修复前置：只从可信 dpkg 的本机清单读取仍处部分安装的精确包身份与简单直接依赖，已安装的虚拟提供者不误报；版本条件、备选或架构公式交由包管理器。缺项记入原有任务和操作历史；重启后明确仍缺依赖时，沿原有重试触发的核对在 Release 请求、下载或启动前返回。条件满足后仍只接受原摘要的包。ea8b3fcc 真实私有 dpkg/SQLite/本地 HTTP 的修复回归已通过，确认已知缺项的点击不增加模拟 Release 请求和 dpkg 日志，补齐后仍只有一次实际配置。两壳新回执用例待固定集成复验。云宿主未发现可信的软件中心包详情入口；通用链接分发器不能证实接收程序或授权范围，因此不代发交易、不改变原重试动作。原生管理器手动补齐后再核对，保持原验收未覆盖的原生交接范围。
 
 - 增加可选系统详情交接：只在受信 Ubuntu 软件中心实际通告 --details-pkg=PKGNAME、当前普通用户本地会话可证、且仅一个简单精确依赖时，既有任务「重试」显示「查看缺失依赖」。点击再次核对 deb 修复意图、局部状态及同一缺项。只交只读详情，不安装、不清除待修复状态，不调用通用 URI handler；补齐后由用户再次重试原归档。隔离接收器核对参数、拒绝及过期选择；真实软件中心桌面由 35 验收。官方参数说明：https://manpages.ubuntu.com/manpages/resolute/man1/gnome-software.1.html
+
+- 固定 b8e0f9ce 的实际 GPUI 任务行选择只把当前只读缺项交给接收端（deb_dependency_details_retry_sends_only_the_current_read_only_choice）；Tauri 的同一安装 hook、精准原任务重试及 82 项 hook 回归通过。fc58c84b 的 Core 及 9a6d5cd7 的 Desktop 共享服务、合法参数和旧请求拒绝也通过；既有私有 dpkg 真实重开与复原覆盖上述三个原格。没有调用宿主软件中心，更没有替用户安装依赖；确认目标 Ubuntu 图形桌面另归 35。
