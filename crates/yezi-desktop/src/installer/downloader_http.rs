@@ -385,6 +385,24 @@ fn log_download_fail(meta: DownloadTraceMeta<'_>, reason: &str) {
     ev.error();
 }
 
+// Only the fixture process trusts its private CA and substitutes DNS. All
+// installer session, routing, transfer, cache and hash code remains unchanged.
+#[cfg(test)]
+pub(super) fn use_local_tls_fixture(host: &str, address: std::net::SocketAddr, ca: &[u8]) {
+    let snap = yezi_net::proxy::current_proxy_snapshot();
+    let bypass = [host.to_string()];
+    let client = download_client_builder(&snap, &bypass)
+        .resolve(host, address)
+        .add_root_certificate(reqwest::Certificate::from_pem(ca).unwrap())
+        .build()
+        .unwrap();
+    DOWNLOAD_CLIENTS
+        .get_or_init(|| Mutex::new(LruPool::new(DOWNLOAD_CLIENT_POOL_CAP)))
+        .lock()
+        .unwrap()
+        .insert(download_pool_key(&snap, &bypass), client);
+}
+
 /// 单次安装包下载请求参数包。
 pub struct DownloadRequest<'a> {
     pub task_id: &'a str,

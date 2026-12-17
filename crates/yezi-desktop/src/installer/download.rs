@@ -598,6 +598,7 @@ mod tests {
     }
 
     struct SelectionHost {
+        selected_mirror: Option<Mutex<MirrorManager>>,
         locks: crate::installer::InstallLockRegistry,
         releases: Vec<ReleaseAsset>,
         revalidations: Mutex<Vec<bool>>,
@@ -610,7 +611,7 @@ mod tests {
             panic!("unexpected download directory lookup")
         }
         fn mirror(&self) -> &Mutex<MirrorManager> {
-            panic!("unexpected download")
+            self.selected_mirror.as_ref().expect("unexpected download")
         }
         fn downloads(&self) -> &crate::installer::DownloadRegistry {
             &self.downloads
@@ -644,6 +645,76 @@ mod tests {
                 .unwrap())
             })
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "script provisions an isolated HTTPS mirror, CA and ephemeral port"]
+    async fn actual_manual_archive_through_trusted_https_mirror() {
+        use crate::installer::downloader_http::{use_local_tls_fixture, DownloadFailure};
+        use sha2::{Digest, Sha256};
+        const DNS: &str = "mirror.fixture.invalid";
+        let port: u16 = std::env::var("YEZI_FIXTURE_TLS_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let ca = std::fs::read(std::env::var_os("YEZI_FIXTURE_TLS_CA").unwrap()).unwrap();
+        let socket = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        use_local_tls_fixture(DNS, socket, &ca);
+        let mut mirror = MirrorManager::new();
+        assert!(mirror.set_active_mirror(&format!("https://{DNS}:{port}")));
+        let host = SelectionHost {
+            selected_mirror: Some(Mutex::new(mirror)),
+            locks: Default::default(),
+            releases: vec![],
+            revalidations: Default::default(),
+            pause: None,
+            downloads: Default::default(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let id = "fixture/tool";
+        let name = "tool-macos-arm64.rar";
+        let valid = b"opaque manual release";
+        let sha = hex::encode(Sha256::digest(valid));
+        let mut asset = mk_asset(
+            &format!("https://github.com/fixture/tool/releases/download/v2/{name}"),
+            None,
+        );
+        asset.name = name.into();
+        asset.kind = "other".into();
+        asset.arch = "aarch64".into();
+        asset.os = "macos".into();
+        async fn fetch(
+            host: &SelectionHost,
+            id: &str,
+            asset: &ReleaseAsset,
+            dir: &std::path::Path,
+        ) -> Result<(std::path::PathBuf, String), DownloadFailure> {
+            super::DownloadSession::begin(None, host, id)
+                .transfer(asset, Some(dir), false)
+                .await
+        }
+        let (path, digest) = fetch(&host, id, &asset, dir.path()).await.unwrap();
+        assert_eq!(path, dir.path().join(name));
+        assert_eq!(std::fs::read(&path).unwrap(), valid);
+        assert_eq!(digest, sha);
+        asset.sha256 = Some(sha.clone());
+        assert_eq!(fetch(&host, id, &asset, dir.path()).await.unwrap().0, path); // no HTTP
+        std::fs::write(&path, b"obsolete cached build").unwrap();
+        assert!(
+            matches!(fetch(&host,id,&asset,dir.path()).await,Err(DownloadFailure::Failed(message)) if message.contains("404"))
+        );
+        assert!(matches!(
+            fetch(&host, id, &asset, dir.path()).await,
+            Err(DownloadFailure::Tampered(_))
+        ));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let (new_path, confirmed) = fetch(&host, id, &asset, dir.path()).await.unwrap();
+        assert_eq!((new_path, confirmed), (path, sha));
+        assert_eq!(
+            host.downloads.snapshot()[0].state,
+            yezi_model::models::DownloadState::Verified
+        );
     }
 
     #[tokio::test]
@@ -758,6 +829,7 @@ mod tests {
         other.name = "App.zip".into();
 
         let mut host = SelectionHost {
+            selected_mirror: None,
             locks: Default::default(),
             releases: vec![local.clone(), other.clone()],
             revalidations: Mutex::default(),
@@ -791,6 +863,7 @@ mod tests {
     #[tokio::test]
     async fn download_only_cancel_at_release_lookup_finishes_without_fetching_asset() {
         let host = SelectionHost {
+            selected_mirror: None,
             locks: Default::default(),
             releases: vec![],
             revalidations: Default::default(),
