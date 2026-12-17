@@ -450,6 +450,15 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     reopen.rerender(detail({ ...task, status: 'error', message: diagnostic }));
     await act(async () => { await i18n.changeLanguage('en-US'); });
     expect(screen.getByRole('alert').textContent).toBe(diagnostic);
+    const alert = screen.getByRole('alert');
+    expect(alert.tabIndex).toBe(0);
+    expect(alert.style.userSelect).toBe('all');
+    alert.focus();
+    expect(fireEvent.keyDown(alert, { key: 'c', ctrlKey: true })).toBe(true);
+    expect(document.getSelection()?.toString()).toBe(diagnostic);
+    alert.blur();
+    expect(document.getSelection()?.toString()).toBe('');
+
   });
 
   it('switches InstallActions buttons, labels, and dialog titles between Chinese and English', async () => {

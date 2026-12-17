@@ -194,7 +194,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
 
         {errorMessage && (
           <div style={{ marginTop: '8px' }}>
-            <InlineNotice tone="error" role="alert">
+            <InlineNotice tone="error" role="alert" selectableText>
               {!downloadProgress && t(canInstallPrimary ? 'detail.install.install_error_prefix' : 'detail.install.download_error_prefix')}
               {errorMessage}
             </InlineNotice>
