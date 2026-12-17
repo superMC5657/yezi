@@ -56,4 +56,4 @@ Blocked by: 16, 17, 24
 - MSI 合法大版本可凭系统读到的 UpgradeCode 相关 ProductCode 证明前身，必须同时核对固定下载、原产品和 HKCU/HKLM 注册视图，不按名称合并；缺少可读入口/ARP 路径、程序字节及版本完全无可核对变化时可保守地保持待核实。
 - Windows SDK 造样：`scripts/test-windows-portable-linker.py --generate-only <目录>` 生成自有无害测试 EXE/DLL，`scripts/build-windows-app-package-fixtures.ps1` 打包三种 CPU 及 bundle（不签名、不安装）。正例由一次性 Windows 环境使用已受信测试签名，不更改系统信任；用 `scripts/check-windows-package-registration.ps1` 独立比对清单及当前用户注册。
 
-- 系统外升版：当前用户唯一且原产品家族、发布者、AUMID 都相同、版本实际提高，允许盘点为新的系统观察代；清空旧发行资产和 SHA，不授予卸载权。继续升级须由用户在详情重新选包，经官方系统确认。共享逻辑与 SQLite 新代测试可在 Debian 运行；真实 Windows 外部升级、官方应用激活和当前用户独立登记仍由 36 接收。
+- 系统外升版：当前用户唯一且原产品家族、发布者、AUMID 都相同、版本实际提高，允许盘点为新的系统观察代；清空旧发行资产和 SHA，不授予卸载权。继续升级须由用户在详情重新选包，经官方系统确认。公开共享测试先经两次正常更新记录，再模拟 Windows 外部升到 v2，调用正式盘点、SQLite 重开并断言旧 SHA 已清；自动尝试、显式 MSI/EXE 不交接，显式选 v3 MSIX 成功重签入库。替代点仅为 Windows 当前用户包服务；真实 Windows 外部升级、官方应用激活和当前用户独立登记仍由 36 接收。

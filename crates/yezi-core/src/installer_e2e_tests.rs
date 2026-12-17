@@ -7914,6 +7914,15 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         github_api_base: Some(&released.base),
         forge: None,
     };
+    // The real chooser offers v3 only after the current detail has been
+    // displayed; an explicit request consumes that metadata, not stale v1.1.
+    let displayed =
+        crate::repositories::detail_service::resolve_app_detail(&state, sources, id, true)
+            .await
+            .unwrap();
+    assert!([name, msi, setup]
+        .iter()
+        .all(|n| displayed.releases.iter().any(|a| a.name == *n)));
     for choose in [None, Some(msi), Some(setup)] {
         let failure = FIXTURE_APPX_DEPLOYMENT
             .scope(
