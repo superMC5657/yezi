@@ -275,6 +275,25 @@ pub(super) async fn observe(
     .await
 }
 
+/// Generic inventory repair cannot decide a pending install or retarget its old instance.
+pub(super) fn pending_inventory_ids(
+    db: &Database,
+) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut pending = std::collections::HashSet::new();
+    for (id, raw) in db.pending_external_installations()? {
+        let Ok(check) = serde_json::from_str::<Receipt>(&raw) else {
+            continue;
+        };
+        if id == check.row.id
+            && id == key(&check.row.app_id, check.revision)
+            && db.installation_revision(&check.row.app_id)? == check.revision
+        {
+            pending.insert(check.row.app_id);
+        }
+    }
+    Ok(pending)
+}
+
 pub(super) async fn reconcile(
     state: &dyn InstallerHost,
     reader: ExternalEvidenceReader,

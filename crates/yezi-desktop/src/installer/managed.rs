@@ -248,7 +248,7 @@ pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<Ins
 }
 
 async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<InstalledApp>, bool)> {
-    let (revision, apps, expected, hidden) = {
+    let (revision, apps, expected, hidden, pending_external) = {
         let db = state.db()?;
         db.in_write_scope(|| {
             let apps = db.get_managed_records()?;
@@ -261,7 +261,8 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                     hidden.insert(id.clone());
                 }
             }
-            Ok((db.inventory_revision(), apps, expected, hidden))
+            let pending = super::external_check::pending_inventory_ids(&db)?;
+            Ok((db.inventory_revision(), apps, expected, hidden, pending))
         })?
     };
     #[cfg(target_os = "linux")]
@@ -288,6 +289,9 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
         let mut skipped = HashSet::new();
         for app in apps {
             let id = app.app_id.clone();
+            if pending_external.contains(&id) {
+                continue;
+            }
             match inventory_lease(&locks, &app).and_then(|guard| guard.revision()) {
                 Ok(stamp) => {
                     snapshots.insert(id, (app, stamp));
@@ -356,6 +360,7 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
         refresh.ghost_app_ids.retain(|id| !skipped.contains(id));
         let retry = !skipped.is_empty();
         refresh.uncertain.extend(skipped);
+        refresh.uncertain.extend(pending_external);
         (refresh, guards, retry)
     })
     .await?;
