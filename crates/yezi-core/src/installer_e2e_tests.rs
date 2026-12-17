@@ -4677,6 +4677,82 @@ mod isolated_deb_facade {
         assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
     }
     #[tokio::test]
+    async fn release_rebuilds_track_raw_date_prerelease_and_packaging_revisions() {
+        let s = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let root = s.root_path();
+        let rt = boot(data.path(), &s).await;
+        for (i, (raw, display)) in [
+            ("1:2026-03-15~rc.1-1", "2026-03-15~rc.1"),
+            ("1:2026-03-15-1", "2026-03-15"),
+            ("1:2026-03-15-2", "2026-03-15"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let log = RequestLog::default();
+            let site = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: "2.0.0",
+                    assets: vec![(
+                        "review-ide_2.0.0_all.deb",
+                        5_000_000,
+                        build(root, raw),
+                        true,
+                    )],
+                },
+                Some(log.clone()),
+                false,
+            )
+            .await;
+            let check = || {
+                crate::services::updates_check::check_for_updates_inner(
+                    &rt.state,
+                    true,
+                    DetailSources {
+                        github_api_base: Some(&site.base),
+                        forge: None,
+                    },
+                )
+            };
+            if i != 0 {
+                let updates = check().await.unwrap();
+                assert_eq!(updates.len(), 1, "new signed archive for {raw}");
+            }
+            let app = DEB_API
+                .scope(
+                    site.base.clone(),
+                    s.scope(rt.installer().install_app_attempt(
+                        req(if i == 0 {
+                            InstallMode::Install
+                        } else {
+                            InstallMode::Update
+                        }),
+                        None,
+                        Some((100 + i) as u64),
+                    )),
+                )
+                .await
+                .unwrap();
+            assert_eq!(app.version, display);
+            let proof = rt
+                .state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT receipt FROM installer_evidence WHERE app_id=?1",
+                    [&app.app_id],
+                )
+                .unwrap()
+                .unwrap();
+            assert!(proof.starts_with(&format!("review-ide|all|{raw}|")));
+            assert!(check().await.unwrap().is_empty());
+            assert!(check().await.unwrap().is_empty());
+            assert!(log.lock().unwrap().iter().any(|x| x == "→304"));
+            assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        }
+    }
+    #[tokio::test]
     async fn deployed_release_and_raw_package_version_remain_distinct_across_restarts() {
         let sandbox = DebSandbox::new().unwrap();
         let data = yezi_net::test_support::private_tempdir();
@@ -4959,6 +5035,13 @@ mod isolated_deb_facade {
             1
         );
         assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !root.join("usr/bin/first-tool.called").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(receipt().ends_with("|unbound"));
     }
     #[tokio::test]

@@ -218,11 +218,40 @@ fn reuse_304_cached(
     release_payload: Option<&str>,
 ) -> Option<AppDetail> {
     let existing = cached_detail?;
-    let payload_tag = release_payload.and_then(super::release_fetch::extract_release_tag)?;
-    if existing.core.latest_version.trim() != payload_tag {
+    let raw = release_payload?;
+    let payload: crate::github::models::GitHubReleaseResponse = serde_json::from_str(raw).ok()?;
+    let tag = payload.tag_name.trim();
+    if tag.is_empty()
+        || existing.core.latest_version.trim() != tag
+        || existing.releases.is_empty()
+        || existing.readme_markdown.trim().is_empty()
+    {
         return None;
     }
-    if existing.releases.is_empty() || existing.readme_markdown.trim().is_empty() {
+    // A lightweight checker may advance the ETag before this complete detail
+    // was rebuilt, including when a publisher re-uploaded under the same tag.
+    let deb = |name: &str| name.to_ascii_lowercase().ends_with(".deb");
+    let mut local = HashMap::new();
+    for a in existing.releases.iter().filter(|a| deb(&a.name)) {
+        if local.insert(a.name.as_str(), a).is_some() {
+            return None;
+        }
+    }
+    let digests = crate::repositories::detail_service::release_digests(Some(raw), tag);
+    for r in payload.assets.iter().filter(|r| deb(&r.name)) {
+        let a = local.remove(r.name.as_str())?;
+        if a.size_bytes != r.size
+            || a.download_url != r.browser_download_url
+            || digests.get(&r.name).is_some_and(|d| {
+                a.sha256
+                    .as_ref()
+                    .is_none_or(|old| !d.eq_ignore_ascii_case(old))
+            })
+        {
+            return None;
+        }
+    }
+    if !local.is_empty() {
         return None;
     }
     let mut detail = existing.clone();
