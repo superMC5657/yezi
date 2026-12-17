@@ -115,6 +115,8 @@ fn refresh_writes_persist_rows_and_rebase_corrected_versions() {
     apply_refresh_writes(
         &db,
         &InstalledRefresh {
+            #[cfg(any(windows, feature = "deb-fixture"))]
+            appx_observations: Default::default(),
             #[cfg(target_os = "linux")]
             deb_proofs: Default::default(),
             uncertain: Vec::new(),
@@ -157,6 +159,8 @@ fn hidden_records_survive_uncertain_rescans_and_cannot_be_resurrected_by_stale_w
         db.installation_revision(&app.app_id).unwrap(),
     )]);
     let old = InstalledRefresh {
+        #[cfg(any(windows, feature = "deb-fixture"))]
+        appx_observations: Default::default(),
         #[cfg(target_os = "linux")]
         deb_proofs: Default::default(),
         uncertain: Vec::new(),
