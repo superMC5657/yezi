@@ -67,14 +67,26 @@ pub(in crate::installer) fn rpm_archive_evidence(path: &Path) -> Option<Expected
     Some(archive(&database().ok()?, path)?.expected())
 }
 pub(in crate::installer) fn rpm_owner_evidence(path: &Path) -> Option<ProgramEvidence> {
-    let r = query(
-        &database().ok()?,
-        &["-qf", "--qf", FORMAT, "--", path.to_str()?],
-    )
-    .ok()?;
+    let db = database().ok()?;
+    owner_with(path, path, |args| query(&db, args).ok())
+}
+fn owner_with(
+    path: &Path,
+    logical: &Path,
+    run: impl Fn(&[&str]) -> Option<QueryOutput>,
+) -> Option<ProgramEvidence> {
+    let r = run(&["-qf", "--qf", FORMAT, "--", logical.to_str()?])?;
     RpmIdentity::from_query(r.code, &r.stdout)?.evidence(path)
 }
 pub(in crate::installer) fn rpm_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
+    let db = database().ok()?;
+    candidates_with(expected, Path::new("/"), |args| query(&db, args).ok())
+}
+fn candidates_with(
+    expected: &ExpectedProduct,
+    root: &Path,
+    run: impl Fn(&[&str]) -> Option<QueryOutput>,
+) -> Option<Vec<PathBuf>> {
     if expected.publisher != SOURCE
         || !expected
             .product
@@ -84,8 +96,7 @@ pub(in crate::installer) fn rpm_candidates(expected: &ExpectedProduct) -> Option
     {
         return None;
     }
-    let db = database().ok()?;
-    let output = query(&db, &["-q", "--qf", FORMAT, "--", &expected.product]).ok()?;
+    let output = run(&["-q", "--qf", FORMAT, "--", &expected.product])?;
     if output.code == Some(1)
         && output.stderr.trim().is_empty()
         && output.stdout.trim() == format!("package {} is not installed", expected.product)
@@ -96,7 +107,7 @@ pub(in crate::installer) fn rpm_candidates(expected: &ExpectedProduct) -> Option
     if observed.label() != expected.product {
         return None;
     }
-    let files = query(&db, &["-ql", "--", &expected.product]).ok()?;
+    let files = run(&["-ql", "--", &expected.product])?;
     if files.code != Some(0) {
         return None;
     }
@@ -118,10 +129,56 @@ pub(in crate::installer) fn rpm_candidates(expected: &ExpectedProduct) -> Option
         {
             continue;
         }
-        let m = std::fs::symlink_metadata(path).ok()?;
+        if path.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::RootDir
+            )
+        }) {
+            return None;
+        }
+        let path = root.join(path.strip_prefix("/").ok()?);
+        let m = std::fs::symlink_metadata(&path).ok()?;
         if m.is_file() && m.permissions().mode() & 0o111 != 0 {
             paths.push(path.to_owned());
         }
     }
     Some(paths)
+}
+
+// This adapter is compiled only with the dedicated Core test feature; it is
+// selected explicitly by an integration test. No release environment override.
+#[cfg(feature = "deb-fixture")]
+pub mod fixture {
+    use super::*;
+    pub struct Probe<'a> {
+        pub root: &'a Path,
+        pub executable: &'a Path,
+    }
+    impl Probe<'_> {
+        fn run(&self, args: &[&str]) -> Option<QueryOutput> {
+            let out = std::process::Command::new(self.executable)
+                .args(args)
+                .output()
+                .ok()?;
+            Some(QueryOutput {
+                code: out.status.code(),
+                stdout: String::from_utf8(out.stdout).ok()?,
+                stderr: String::from_utf8(out.stderr).ok()?,
+            })
+        }
+        pub fn archive(&self, path: &Path) -> Option<ExpectedProduct> {
+            let tmp = tempfile::NamedTempFile::new_in(self.root.parent()?).ok()?;
+            std::fs::copy(path, tmp.path()).ok()?;
+            let r = self.run(&["-qp", "--qf", FORMAT, "--", tmp.path().to_str()?])?;
+            Some(RpmIdentity::from_query(r.code, &r.stdout)?.expected())
+        }
+        pub fn candidates(&self, expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
+            candidates_with(expected, self.root, |a| self.run(a))
+        }
+        pub fn owner(&self, path: &Path) -> Option<ProgramEvidence> {
+            let logical = Path::new("/").join(path.strip_prefix(self.root).ok()?);
+            owner_with(path, &logical, |a| self.run(a))
+        }
+    }
 }

@@ -1424,7 +1424,22 @@ impl InstallEngine {
                 ..
             } => {
                 use super::external_check::{FreshBaseline, Receipt};
-                let bound = existing_install_path.as_deref();
+                // Explicitly selecting an asset may make the planner call this
+                // an Install. A previously recorded native product remains bound.
+                let stored = if existing_install_path.is_none()
+                    && matches!(kind, AssetKind::Pkg | AssetKind::Rpm)
+                {
+                    state
+                        .db()?
+                        .get_installed_app(&app_id)?
+                        .filter(|app| {
+                            app.install_method == kind.as_str() && !app.install_path.is_empty()
+                        })
+                        .map(|app| PathBuf::from(app.install_path))
+                } else {
+                    None
+                };
+                let bound = existing_install_path.as_deref().or(stored.as_deref());
                 let release = &detail.core.latest_version;
                 let reader = env.external_evidence;
 

@@ -48,3 +48,5 @@ Blocked by: 11, 16, 17
 - 真实 RPM 4.20.1 隔离事务：运行 sh scripts/test-isolated-rpm-lifecycle.sh。以普通用户构建 3 个脚本为空的 noarch 包；bwrap 独立 user namespace + 只读宿主 + 专用临时 root/rpmdb 中首次装 1、更新 2 与 3，每次验包/文件归属、NEVRA 和实际 version 文件，最后仅移除目标并读回数据库和文件均不存在。没有更动宿主包；这是原生 RPM 工具在隔离环境的证据，不替代 YeZi Facade 卸载预览、授权和状态写回。
 
 - S16 适配：读取封存归档 NEVRA，同一快照交系统。只在已配置的发行版系统数据库查询 name.arch 的实际文件；用 rpm -qf 精确验证候选入口的包身份、完整 epoch:version-release 与路径。重启继续读 SQLite 里的期望包身份；同名或同版本不同 release 不作为证据。无可执行入口、多个候选或未知数据库均不提升为成功。
+- [x] 普通用户运行 YEZI_RUN_RPM_CORE=1 sh scripts/test-isolated-rpm-lifecycle.sh：回环 Release → Core 安装入口 → SHA 封存 → 真实隔离 rpm 归档/数据库/文件所有者 → 首装实际 CLI → SQLite 重开 → 两次原位更新。第三代 GitHub tag 3.0.0，真实本地仍 2.0.0、仅 RPM Release 从 2 改成 3；程序字节不必改变。读回展示本地 2.0.0，完成回执独立记录 release 3.0.0 和同一 NEVRA 目标，新程序可实际启动。第四次同名资产实际为另一个包，在授权前退回；交接次数仍为三，另一个包未进库。替代点：系统认证和查询命令的地址改为私有命名空间的真实 rpm；卡片/桌面壳与原生发行版未跑。
+- [ ] 现有“原生卸载命令执行器”没有可跨用户认证把受审的 rpmdb 实例号/安装事务号、依赖/保护策略和实际擦除原子绑定的接口。预览 rpm -e --test 再交 pkexec rpm -e <NEVRA> 是两个事务：同名同版本重装后路径/NEVRA 一样，旧授权会作用于新实例。在有发行渠道支持的可信 rpmts 辅助端、事务锁内实例和影响清单复核、以及同 NEVRA 更换实例的零副作用测试之前，保留系统手动卸载。脚本中的私有 rpm -e 不是产品卸载能力。预览/确认/权限级单包卸载和外部更新盘点不进通过项。

@@ -44,3 +44,47 @@ rr -e -- "$package.noarch"
 [ ! -e "$t/root/opt/$package/version" ]
 if rr -q -- "$package.noarch"; then exit 1; fi
 echo 'private root RPM identity, owner, two upgrades, single removal: passed'
+if [ "${YEZI_RUN_RPM_CORE:-0}" = 1 ]; then
+  mkdir -p "$t/core-root/db"
+  export YEZI_RPM_TEST_SCRATCH="$t" YEZI_RPM_QUERY_TOOL="$rpm"
+  cat > "$t/query" <<'ENDQUERY'
+#!/bin/sh
+set -eu
+test -n "$YEZI_RPM_TEST_SCRATCH"
+exec bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 --cap-add CAP_SYS_CHROOT --ro-bind / / --bind "$YEZI_RPM_TEST_SCRATCH" "$YEZI_RPM_TEST_SCRATCH" --dev /dev --proc /proc -- "$YEZI_RPM_QUERY_TOOL" --root "$YEZI_RPM_TEST_SCRATCH/core-root" --dbpath /db "$@"
+ENDQUERY
+  chmod 700 "$t/query"
+  # Include an ordinary bundled resource so the real RPM meets the release cache's minimum file size.
+  head -c 5242880 /dev/urandom > "$t/resource.dat"
+  for v in 1.0.0 2.0.0 3.0.0; do
+    native=$v
+    rel=2
+    if [ "$v" = 3.0.0 ]; then native=2.0.0; rel=3; fi
+    printf '#include <stdio.h>\nint main(void){puts("%s");return 0;}\n' "$native" > "$t/fixture.c"
+    cc -static -o "$t/cli" "$t/fixture.c"
+    cat > "$t/cli.spec" <<SPEC
+Name: yezi-048-cli
+Epoch: 1
+Version: $native
+Release: $rel
+Summary: private CLI fixture
+License: MIT
+%description
+Ordinary offline CLI.
+%install
+mkdir -p %{buildroot}/opt/yezi-048-cli/bin
+cp "$t/cli" %{buildroot}/opt/yezi-048-cli/bin/yezi-048-cli
+cp "$t/resource.dat" %{buildroot}/opt/yezi-048-cli/resource.dat
+%files
+/opt/yezi-048-cli/resource.dat
+/opt/yezi-048-cli/bin/yezi-048-cli
+SPEC
+    "$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/cli.spec" >"$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }
+    cp "$t/build/RPMS/x86_64/yezi-048-cli-$native-$rel.x86_64.rpm" "$t/yezi-048-cli-$v-linux-x86_64.rpm"
+  done
+  # A coherent but different package is erroneously attached to the same release.
+  sed 's/^Name: yezi-048-cli$/Name: yezi-048-other/' "$t/cli.spec" > "$t/other.spec"
+  "$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/other.spec" > "$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }
+  cp "$t/build/RPMS/x86_64/yezi-048-other-2.0.0-3.x86_64.rpm" "$t/wrong.rpm"
+  cargo test --locked --offline -p yezi-core --lib isolated_rpm_engine_records_owned_cli -- --ignored
+fi

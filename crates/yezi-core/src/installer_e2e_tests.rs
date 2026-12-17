@@ -5283,3 +5283,177 @@ async fn visible_card_batch_uses_only_fresh_public_rows_and_current_machine_fact
         .await
         .is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires real RPM and rpmbuild in scripts/test-isolated-rpm-lifecycle.sh"]
+async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
+    use crate::installer::{engine::ExternalEvidenceReader, platform::linux::rpm_fixture::Probe};
+    static LAUNCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static FIX: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    fn fixture() -> Probe<'static> {
+        let (root, executable) = FIX.get().unwrap();
+        Probe { root, executable }
+    }
+    let scratch = PathBuf::from(std::env::var_os("YEZI_RPM_TEST_SCRATCH").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(scratch.starts_with(std::env::temp_dir()));
+    FIX.set((scratch.join("core-root"), scratch.join("query")))
+        .unwrap();
+    let fixture_state = yezi_net::test_support::private_tempdir();
+    let mut env = EngineEnv::from(TargetHost::current());
+    env.external_evidence = ExternalEvidenceReader {
+        installer: |path, kind| {
+            (*kind == AssetKind::Rpm)
+                .then(|| fixture().archive(path))
+                .flatten()
+        },
+        candidates: |expected| fixture().candidates(expected),
+        program: |p| fixture().owner(p),
+    };
+    env.run_external_installer = |sealed, kind, _| {
+        Box::pin(async move {
+            assert_eq!(kind, &AssetKind::Rpm);
+            LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let probe = fixture();
+            let copy = tempfile::NamedTempFile::new_in(probe.root.parent().unwrap())?;
+            std::fs::copy(sealed, copy.path())?;
+            let result = std::process::Command::new(probe.executable)
+                .args(["-U", "--"])
+                .arg(copy.path())
+                .output()?;
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            Ok(())
+        })
+    };
+    let id = "owner/yezi-048-cli";
+    for (v, name) in [
+        ("1.0.0", "yezi-048-cli-1.0.0-linux-x86_64.rpm"),
+        ("2.0.0", "yezi-048-cli-2.0.0-linux-x86_64.rpm"),
+        ("3.0.0", "yezi-048-cli-3.0.0-linux-x86_64.rpm"),
+    ] {
+        let package = std::fs::read(scratch.join(name)).unwrap();
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: v,
+            assets: vec![(name, package.len() as u64, package, true)],
+        })
+        .await;
+        let (state, _, _) = setup_state(fixture_state.path());
+        crate::repositories::detail_service::resolve_app_detail(
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            id,
+            true,
+        )
+        .await
+        .unwrap();
+        let result = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: id.to_owned(),
+                asset_name: Some(name.into()),
+                ..Default::default()
+            },
+            env,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "native RPM {v}: {e:?}; history {:?}; launch count {:?}",
+                state.db().unwrap().uninstall_history().unwrap(),
+                LAUNCHES.load(std::sync::atomic::Ordering::SeqCst)
+            )
+        });
+        let expected = fixture().root.join("opt/yezi-048-cli/bin/yezi-048-cli");
+        assert_eq!(Path::new(&result.install_path), expected);
+        let out = std::process::Command::new(&expected).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            if v == "3.0.0" { "2.0.0" } else { v }
+        );
+        drop(state);
+        let (opened, _, _) = setup_state(fixture_state.path());
+        assert_eq!(
+            opened
+                .db()
+                .unwrap()
+                .get_installed_app(id)
+                .unwrap()
+                .unwrap()
+                .version,
+            if v == "3.0.0" { "2.0.0" } else { v }
+        );
+        let history = opened.db().unwrap().uninstall_history().unwrap();
+        assert!(history
+            .iter()
+            .filter_map(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+            .any(|r| r["status"] == "completed"
+                && r["version"] == v
+                && r["fresh_before"]["expected"]["native_stamp"].as_str()
+                    == Some(match v {
+                        "1.0.0" => "1:1.0.0-2",
+                        "2.0.0" => "1:2.0.0-2",
+                        _ => "1:2.0.0-3",
+                    })));
+    }
+    let package = std::fs::read(scratch.join("wrong.rpm")).unwrap();
+    let name = "yezi-048-cli-4.0.0-linux-x86_64.rpm";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "4.0.0",
+        assets: vec![(name, package.len() as u64, package, true)],
+    })
+    .await;
+    let (state, _, _) = setup_state(fixture_state.path());
+    let source = DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    crate::repositories::detail_service::resolve_app_detail(&state, source, id, true)
+        .await
+        .unwrap();
+    let error = install_or_update_with_sources(
+        None,
+        &state,
+        source,
+        InstallRequest {
+            app_id: id.to_owned(),
+            asset_name: Some(name.into()),
+            ..Default::default()
+        },
+        env,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("身份无法匹配"), "{error}");
+    assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .unwrap()
+            .version,
+        "2.0.0"
+    );
+    assert!(!std::process::Command::new(fixture().executable)
+        .args(["-q", "--", "yezi-048-other"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
