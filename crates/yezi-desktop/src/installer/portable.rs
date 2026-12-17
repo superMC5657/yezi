@@ -1142,6 +1142,21 @@ fn unpack_zip_checked(
     if expected.is_some_and(|n| n != archive.len()) {
         return Err("ZIP 条目重名或目录不一致".into());
     }
+    // AppX/MSIX are ZIP containers, but the EXE inside is not a portable
+    // installation. Some releases rename the container to ".zip". Check only
+    // reserved root members; project sources often include nested manifests.
+    let mut content_types = false;
+    let mut block_map = false;
+    let mut package_manifest = false;
+    for name in archive.file_names() {
+        content_types |= name.eq_ignore_ascii_case("[Content_Types].xml");
+        block_map |= name.eq_ignore_ascii_case("AppxBlockMap.xml");
+        package_manifest |= name.eq_ignore_ascii_case("AppxManifest.xml")
+            || name.eq_ignore_ascii_case("AppxMetadata/AppxBundleManifest.xml");
+    }
+    if content_types && block_map && package_manifest {
+        return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
+    }
     let mut tracker = ExtractTracker::new(limits);
     tracker.strict = strict;
     tracker.bundle_links = bundle.then(Vec::new);

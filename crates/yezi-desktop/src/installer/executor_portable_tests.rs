@@ -1196,3 +1196,35 @@ fn linked_windows_release_layouts_preserve_both_private_dlls() {
         }
     }
 }
+
+#[test]
+fn zipped_windows_package_and_bundle_are_not_deployed_as_portable_executables() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let archive = tmp.path().join("Media.zip");
+    let stage = tmp.path().join("stage");
+    std::fs::create_dir(&stage).unwrap();
+    let exe = media_tool_pe("kernel32.dll");
+    for manifest in ["AppxManifest.xml", "AppxMetadata/AppxBundleManifest.xml"] {
+        write_zip(
+            &archive,
+            &[
+                ("Media.exe", &exe),
+                ("[Content_Types].xml", b"<Types/>"),
+                ("AppxBlockMap.xml", b"<BlockMap/>"),
+                (manifest, b"<Package/>"),
+            ],
+        );
+        let error = unpack_zip_to_staging(&archive, &stage, DEFAULT_EXTRACT_LIMITS).unwrap_err();
+        assert!(error.contains("Windows 应用安装程序"), "{error}");
+        assert!(stage.read_dir().unwrap().next().is_none());
+    }
+    write_zip(
+        &archive,
+        &[
+            ("Media.exe", &exe),
+            ("docs/AppxManifest.xml", b"<Package/>"),
+        ],
+    );
+    unpack_zip_to_staging(&archive, &stage, DEFAULT_EXTRACT_LIMITS).unwrap();
+    assert_eq!(std::fs::read(stage.join("Media.exe")).unwrap(), exe);
+}
