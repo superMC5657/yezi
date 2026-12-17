@@ -40,3 +40,5 @@ Blocked by: none
 Linux 使用合成 PE 和模拟发行，在 CoreRuntime 的实际下载和规划入口跑通 system_update_rechecks_console_exe_after_download_before_starting：原系统安装分别经自动选包与明确选包，CUI 触发格式提示、runner 未调用、旧程序/SQLite 版本/便携目录未变。保留正常 GUI 或有安装器特征的向导路径。未把 Windows 原生包启动或 UAC 计作本机验收。
 
 - [x] 分项核验：在本地 HTTP Release 与 SQLite 隔离环境中，自动与显式选择的 PE 布局冲突均在调用安装器之前拒绝。Windows 原生安装矩阵待验。
+
+- PE 正、负样例还包括真实链接的 3 CPU GUI/CUI，ZIP/Bundle 伪装在解包前拦截；完整系统安装器 UI、UAC 及原生加载不记为 Debian 实测。

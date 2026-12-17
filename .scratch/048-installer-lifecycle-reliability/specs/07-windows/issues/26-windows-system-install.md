@@ -43,11 +43,15 @@ Blocked by: 16, 17, 24
 - 尚未验收 MSI 大版本产品码变更、完整 MSIX 身份与各注册表作用域；36 应在同名多实例环境复核安装后实际身份，不能凭展示名或进程退出作为证据。
 - Windows 修订：同一个已校验下载在 OS 交接前及交接过程中保持路径与字节固定（父目录不能更名、文件不能改写或替换）。仅 CreateProcess 启动前返回 740 才通过系统 runas 请求用户授权，保留应用定义的参数；已返回的向导退出码不会触发第二次启动。当前 NSIS/Inno 保持原有交互式无参数策略。Linux 侧仅运行决策/参数与退出分类回归；Windows 真实授权、撤销和分离子进程待 native。
 
-- MSIX、MSIXBundle 和对应 AppX 扩展保持仅下载，双壳标出由 Windows 应用安装程序手动处理。原路径只等待一次 ShellExecute 进程，不能核实当前用户注册、包族/完整包名、版本与 Bundle 选中的设备包；也没有绑定到实际包注册的应用激活或官方包卸载。不能降级成 Win32 EXE 交接，也不能以无进程句柄或返回码当部署成功。后续需接官方包注册枚举与包身份，并在 36 验证当前用户与全机/预配并存、x86/x64/ARM64、延迟注册、重新打开与官方卸载。当前不启动第三方部署；对已知 MSIX 历史记录也不会回退按同名 Win32 程序启动或卸载。
+- 普通用户的 Windows 具备 PackageManager.RequestAddPackageAsync 时，MSIX / AppX 及其 Bundle 使用独立系统部署路径；固定下载和路径，读取微软 Appx 工厂清单，明确包族、发行者、嵌入主包全名和唯一 AUMID，再请求 SmartScreen 与 Windows 用户确认。仅依据本用户 Main 注册、选中的归档成员及实际版本入库。普通 Setup EXE 与包资产不能替换彼此；无能力、已提权、外置成员、多入口或无法核对的资产不走 Win32 安装器。
+- 同一事务记录安装代与实际选中成员；启动前重新读取注册、入口及 AUMID，再走 AppListEntry.LaunchAsync。手动版本检查不运行包内 EXE。没有可原子绑定到原批准实例的卸载接口，转 Windows 设置；重新盘点只有本用户对应注册确定不存在才隐藏，不删除包文件。历史无凭据记录不获得启动/移除权。
 
 ### 原始验收逐项对照
 
 1. 未整体验证：跨用户/全机同名安装身份、官方卸载预览不会选错实例，需隔离注册表和真实系统核对。
 2. 部分验证：740 是启动前且可请求一次系统授权；区分已启动后 1602/1223、1641/3010 和普通失败，持续持有下载身份。未实测 Windows 的分离子进程、真实 UAC 或重启。
-3. 部分验证：状态分类不等于 MSIXBundle 的设备部署/身份核对；具体 MSIX 文件识别、能力与限制应参照相应资产层修订，不将仅可下载当成已安装。
+3. 部分通过：官方包 SDK 与 WinRT 当前用户部署、注册、激活适配在 Debian 真正编译至 Windows GNU 目标。回环 Release + 替代包服务 + 真实 SQLite：延迟注册、不同 CPU/发行者/AUMID 拒绝，两个实际登记的版本目录跨重开被核对，安装器不重发；不能将其等同真实 Windows 选择 Bundle 设备或者 SmartScreen。
 4. 未整体验证：无法以 Linux 状态夹具替代在两壳走完正常安装/更新/盘点/官方卸载，并确认目标范围。
+
+- MSI 合法大版本可凭系统读到的 UpgradeCode 相关 ProductCode 证明前身，必须同时核对固定下载、原产品和 HKCU/HKLM 注册视图，不按名称合并；缺少可读入口/ARP 路径、程序字节及版本完全无可核对变化时可保守地保持待核实。
+- Windows SDK 造样：`scripts/test-windows-portable-linker.py --generate-only <目录>` 生成自有无害测试 EXE/DLL，`scripts/build-windows-app-package-fixtures.ps1` 打包三种 CPU 及 bundle（不签名、不安装）。正例由一次性 Windows 环境使用已受信测试签名，不更改系统信任；用 `scripts/check-windows-package-registration.ps1` 独立比对清单及当前用户注册。

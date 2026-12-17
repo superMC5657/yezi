@@ -44,7 +44,10 @@ Blocked by: 17, 24
 
 ### 原始验收逐项对照
 
-1. 部分验证：ZIP/PE 的主程序静态校验与同目录私有 DLL 存在性；未在 Windows 加载 DLL 或完成三个 CPU GUI/CLI 的真实运行，传递依赖、DLL 导出的完整性未实现。
+1. 部分验证：ZIP/PE 的主程序静态校验与同目录私有 DLL 存在性；未在 Windows 加载 DLL 或完成三个 CPU GUI/CLI 的真实运行，已验证两层实际私有 DLL 的架构、位数、类型和布局，非内建系统 DLL 也必须实际读取并匹配 PE；这不等于核验全部导出。
 2. 未整体验证：自管/外部/改名路径的两次更新与重启后的真实 Windows 入口、配置和邻居联合矩阵待 36。
 3. 未整体验证：Windows 文件锁、恢复和 SQLite 写入失败处在不同阶段，不能由 Linux 归档验证推出。
 4. 未整体验证：同名新实例、快捷方式变更、外部移除权需在原生预览和恢复时对照。
+
+- 回环 Release 的实际 Core 安装进入含空格和中文的改名单文件，三代 PE、二次更新、SQLite 拒写回滚、重开和用户配置保留已在 Debian 实测。公开卸载预览按实际主机再次验 PE，Linux 不能代 Windows 授权，确已验证拒绝且文件不变；Windows 原生占用、快捷方式及移除恢复仍交 36。
+- `scripts/test-windows-portable-linker.py` 用 LLVM/LLD 生成 x86/x64/ARM64 GUI、CLI 和两级同目录 DLL；六套头部/依赖/归档发布经生产部署检查，不在 Linux 加载 Windows DLL。

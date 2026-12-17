@@ -40,3 +40,5 @@ Bar.framework 中的 Versions/Current 指向 A，Bar 指向 Versions/Current/Bar
 ZIP 与 tar.gz 测试从真实归档解包、暂存并发布到独立目录，法定相对 Framework 链 Kit -> Versions/Current/Kit、Versions/Current -> A 均原样可读；保留成员执行位。文件写完后才创建链接，仅允许解析到同一应用包内已有目标；普通便携包沿用原策略。Linux 的 installer::platform::macos 10/10；没有运行 macOS 动态加载、DMG 挂载或原生签名验收。
 
 - [x] 分项核验：Linux 隔离实测两种归档的正常 Framework 双跳链接在发布后可读且可执行权限保留。真实 macOS 加载、验签与挂载 DMG 待验。
+
+- 供 37 的 `scripts/test-macos-framework-archive.sh` 从 C 源码生成调用 Kit.framework 的正常应用，夹具内签名；ZIP/tar.gz 都走同一实际解包发布入口，再逐一 codesign --verify --deep --strict 并检查私有库返回 42。Debian 只检查 sh 语法；没有运行原生签名或启程。
