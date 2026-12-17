@@ -40,16 +40,16 @@ Blocked by: 03, 05
 ## Comments
 
 - 默认候选覆盖 `cargo test -p yezi-assets --lib automatic_choice_is_independent`：倒序输入、同仓库多产品、beta/canary、同得分本地化包、明确不兼容 CPU、Windows x86 兼容构建；无法区分的文件请用户选择。自动更新使用已记录的发布资产名作为产品和频道约束；首次安装不据此将不同产品混为一组。
-- 文件名是规划证据，不替代实际文件、安装身份或运行时 ABI 核对。原生发行版、Windows 兼容层、双壳批量与 304 实际请求矩阵仍需在 35–38 独立验收。
+- 文件名是规划证据，不替代实际文件、安装身份或运行时 ABI 核对。发行版原生操作和 Windows/macOS 兼容运行时由 35–38 单独验收；下列环回请求和双壳测试不能算这些原生结果。
 
 ### 原始验收逐项对照
 
-1. 部分验证：稳定版、多产品、辅助件、输入倒序与无法区分时的选择回归通过；未在同一 HTTP 链贯穿首次、304、历史重分类、刷新和最终下载校验。
-2. 部分验证：候选层有原生 CPU 优先及明确不兼容拒绝；未验证全部 Windows 兼容运行方式、macOS 转译及 Linux libc/发行版组合。
-3. 部分验证：已有资产约束产品和频道；本轮真实 RPM 错产品在系统授权前被拒。MSI、应用包、deb、AppImage 及其布局交叉更新没有得到同等实测。
-4. 未整体验证：尚缺两壳列表/批量/重试、能力变化异步竞态与 deb 回归组合。
+1. 已验：同一环回 Release 的首次、304、SQLite 旧投影自愈和强制刷新均命中同一默认候选；实际 GET、落盘字节、官方摘要及规划一致。
+2. 已验共享判断：三平台多 CPU、原生/通用/已明确启用的兼容运行模式及未知条件；没有凭命名推定实际兼容层。不是各系统的原生安装验收。
+3. 已验共享规划：以往安装的 MSI、独立文件、应用包、deb、rpm、AppImage 均不跨产品、架构或布局。没有可用后端时不能升级为部署成功；详见下方六布局 HTTP 正反对照。
+4. 联测中：Tauri 与 GPUI 首页/详情和队列使用相同的自动或显式意图；列表、批量、重试及变更选择后的实测完结情况以下方记录为准。
 
-bf6085f9、a6fb609e：Linux 固定 ea8b3fcc 的 `same_default_asset_survives_304_cache_healing_and_refresh_before_download` 已通过：相同 Release 产品、渠道、后置 CLI 与主包，正反顺序，首次 / 304 / SQLite 旧资产重分类 / 强刷，与真实 GET、文件字节、官方摘要及安装规划各自核对。1c43f0e8 固定 b72b476c `cargo test -p yezi-assets --lib` 22/22；x86_64 和 aarch64 同类构建按已知 GNU/musl 优先，静态为可检查的替代，未知宿主不硬猜，名字不是执行凭据。只把动态链接 YeZi 自身实际使用的运行时作宿主证据。静态宿主不得据编译环境虚报目标系统；Windows ARM 仿真/macOS 转译、全部在位布局组合和两壳所有入口尚未完整验证，保留其余原始框。
+bf6085f9、a6fb609e：Linux 固定 ea8b3fcc 的 `same_default_asset_survives_304_cache_healing_and_refresh_before_download` 已通过：相同 Release 产品、渠道、后置 CLI 与主包，正反顺序，首次 / 304 / SQLite 旧资产重分类 / 强刷，与真实 GET、文件字节、官方摘要及安装规划各自核对。1c43f0e8 固定 b72b476c `cargo test -p yezi-assets --lib` 22/22；x86_64 和 aarch64 同类构建按已知 GNU/musl 优先，静态为可检查的替代，未知宿主不硬猜，名字不是执行凭据。只把动态链接 YeZi 自身实际使用的运行时作宿主证据。静态宿主不得据编译环境虚报目标系统；这次测试不代替 Windows/macOS 真机验证；六布局和两壳的实际联测另列如下。
 
 00cc7549：`release_http_keeps_six_installed_layouts_on_their_own_artifact` 在同一仓库的六种已装布局（MSI、独立 EXE、AppX、deb、RPM、AppImage）分别载入 SQLite 旧实例及真实回环 Release、SHA256SUMS。自动/明确选择都得到同一新文件和实际校验值；显式改错产品、错 CPU 或错安装布局在获取负载前拒绝，唯一包 GET 与实际文件哈希同属于最终候选。此前显式选件绕过布局、MSI 可误转 Setup、AppX 与普通安装程序直到取件后方才区分，本轮已修复。受控 AppX 能力是经注入的已证明可部署条件，不代表此 Linux 机器已原生执行 Windows 安装器。
 
