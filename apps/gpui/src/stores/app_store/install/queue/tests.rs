@@ -105,6 +105,40 @@ fn busy(s: &AppStore, cx: &App) {
 }
 
 #[gpui::test]
+fn partial_deb_shows_missing_package_and_only_retries_original_selector_on_click(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, core) = make_test_core(dir.path());
+    let store = setup(cx);
+    let id = "acme/review-ide";
+    let asset = "review-ide_2.0_all.deb";
+    let blocked = "软件包已部分安装，尚未完成配置。缺少依赖：repair-addon。";
+    cx.update(|cx| YeziGlobal::init(cx, core, runtime));
+    store.update(cx, |s, cx| {
+        s.install_app_with_options(id, Some(asset.into()), None, false, cx);
+        let job = Recorder::take(cx, id, InstallMode::Install, None);
+        s.receive_install(job, Err(AppError::new(blocked).into()), cx);
+        Recorder::idle(cx);
+        assert!(!s.library.is_installed(id));
+        let failed = s.downloads.get(id).unwrap().clone();
+        assert_eq!(failed.status, DownloadTaskStatus::Error);
+        assert_eq!(failed.message.as_deref(), Some(blocked));
+        s.retry_download_task(failed, cx);
+        let retry = Recorder::take(cx, id, InstallMode::Install, None);
+        assert_eq!(retry.request.asset_name.as_deref(), Some(asset));
+        let blocked = format!("{blocked}本次未启动安装器。");
+        s.receive_install(retry, Err(AppError::new(&blocked).into()), cx);
+        assert_eq!(
+            s.downloads.get(id).unwrap().message.as_deref(),
+            Some(blocked.as_str())
+        );
+        assert!(!s.library.is_installed(id));
+        Recorder::idle(cx);
+    });
+}
+
+#[gpui::test]
 fn only_background_install_failures_need_a_toast(cx: &mut TestAppContext) {
     let store = setup(cx);
     let id = "acme/tool";

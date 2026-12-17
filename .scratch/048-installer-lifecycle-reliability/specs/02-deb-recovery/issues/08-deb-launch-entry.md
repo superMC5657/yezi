@@ -47,3 +47,6 @@ Editor 指向 real-editor，Preferences 指向 abc-tool。两个入口同分时�
 双壳接线：沿用“从本机导入”现有来源选择，显示已核实的实际程序绝对路径。同一 Debian 包的歧义候选必须在原下拉中明确选择，默认勾选/全选不能替用户决定；仅将当前 `app_id`、所选 `install_path` 与 `package_name` 交现有导入 RPC，前端不提交 Debian 卸载命令。Tauri 的实际弹窗选择、未选/全选保护与异构 IPC 用例共 20/20，tsc 通过。GPUI `app_import_requires_explicit_deb_source_and_binds_only_the_selected_program` 等待集成执行；Core 扫描供给与绑定真实生命周期由独立阶段记录，未代替原生屏幕实测。
 - 后续补齐共享显式选择：原扫描入口返回经 dpkg 与 Exec 核验的多个候选（Medium、实际程序路径与 package:arch），沿原导入提交选择。选择绑定当前安装实例，只授予启动，不凭同版本认领原 SHA、Release 或移除权。重新启动后同一路径仍生效；该路径失效不自动换成另一个，原扫描入口可再次选择。两条不同参数指令共用同一路径时，现有路径控件无法表达，保留待核对。
 - 生产 ScannerFacade → 私有 SQLite/真实 dpkg：双 CLI、错包名/错路径拒绝、显式选择第二个、重启只启动第二个、未提升权限、原入口消失后再选第一个。子进程原子提交见证文件；整套 7+30 例连续三轮无错，另对「扫描→读取两候选→导入→启动」完整路径单独复跑。这里只涵盖 Linux 共享服务，原生 UI 与同路径不同 argv 选择未宣称完成。
+
+
+- 同绝对路径的两条真实 Desktop Entry 现在有独立可选标签；两壳提交的是不含参数的选择键，Core 从本机重新核实程序和参数。固定集成 e0fb3eae 实测 Tauri 原弹窗、GPUI 实际选择回调及真实私有 dpkg/SQLite：先拒绝只给路径和错误键，再启动显式选中的 argv；重启、升级仍保留选择，删除该 Desktop Entry 后不能偷偷换成同程序的另一组参数，可在原导入入口重新选择。选择本身不授予卸载权。未当成发行版原生发布验收。

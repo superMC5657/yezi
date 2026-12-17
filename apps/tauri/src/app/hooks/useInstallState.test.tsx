@@ -970,6 +970,27 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.downloadTasks[0]).toMatchObject({ status: 'error', message: 'deployment failed' });
   });
 
+  it('shows the exact missing Debian dependency and retries the same archive only on click', async () => {
+    const { rendered } = renderInstall();
+    const id = 'acme/review-ide';
+    const asset = 'review-ide_2.0_all.deb';
+    const blocked = '软件包已部分安装，尚未完成配置。缺少依赖：repair-addon。';
+    const retryBlocked = blocked + '本次未启动安装器。';
+    mocks.installApp.mockRejectedValueOnce(blocked).mockRejectedValueOnce(retryBlocked);
+    await act(async () => {
+      await expect(rendered.result.current.handleInstallApp(id, asset)).rejects.toBe(blocked);
+    });
+    const failed = rendered.result.current.downloadTasksById.get(id)!;
+    expect(failed).toMatchObject({ status: 'error', message: blocked });
+    expect(rendered.result.current.installedApps).toEqual([]);
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+    await act(async () => { await rendered.result.current.handleRetryDownloadTask(failed); });
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'install');
+    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({ status: 'error', message: retryBlocked });
+    expect(rendered.result.current.installedApps).toEqual([]);
+  });
+
   it('100% and verification are not install receipts; a failed automatic retry keeps the original selector', async () => {
     const { rendered } = renderInstall();
     let reject!: (reason: string) => void;
