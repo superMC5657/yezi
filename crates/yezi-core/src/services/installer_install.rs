@@ -103,7 +103,7 @@ mod unverified_gate_tests {
                 forge: Some("github".to_string()),
                 forge_host: Some("github.com".to_string()),
                 homepage: None,
-                platforms: vec!["windows".to_string()],
+                platforms: vec![yezi_assets::TargetHost::current().os.as_str().to_owned()],
                 is_cataloged: Some(false),
                 source: None,
                 status: None,
@@ -114,15 +114,15 @@ mod unverified_gate_tests {
             readme_markdown: String::new(),
             readme_variants: None,
             releases: vec![crate::models::ReleaseAsset {
-                name: "app-setup.exe".to_string(),
+                name: "app-portable.zip".to_string(),
                 download_url:
-                    "https://github.com/owner/repo/releases/download/v1.0.0/app-setup.exe"
+                    "https://github.com/owner/repo/releases/download/v1.0.0/app-portable.zip"
                         .to_string(),
                 size_bytes: 20_000_000,
                 sha256: None,
-                os: "windows".to_string(),
-                arch: "x86_64".to_string(),
-                kind: "setup_exe".to_string(),
+                os: yezi_assets::TargetHost::current().os.as_str().to_owned(),
+                arch: yezi_assets::TargetHost::current().arch.as_str().to_owned(),
+                kind: "portable_zip".to_string(),
                 recommended: false,
                 actions: None,
             }],
@@ -138,7 +138,7 @@ mod unverified_gate_tests {
 
         let mut request = crate::installer::InstallRequest {
             app_id: "acme/unverified".to_string(),
-            asset_name: Some("app-setup.exe".to_string()),
+            asset_name: Some("app-portable.zip".to_string()),
             custom_install_dir: None,
             single_file_name: None,
             binding_token: None,
@@ -161,7 +161,7 @@ mod unverified_gate_tests {
         assert!(matches!(
             err,
             crate::AppError::UnverifiedChecksum { ref app_id, ref asset_name }
-                if app_id == "acme/unverified" && asset_name == "app-setup.exe"
+                if app_id == "acme/unverified" && asset_name == "app-portable.zip"
         ));
 
         let denied = rt
@@ -198,7 +198,7 @@ mod unverified_gate_tests {
         let id = "acme/unverified";
         detail.releases[0].sha256 =
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into());
-        std::fs::write(dir.path().join("acmeunverified_app-setup.exe"), b"abc").unwrap();
+        std::fs::write(dir.path().join("acmeunverified_app-portable.zip"), b"abc").unwrap();
         {
             let db = rt.state.db().unwrap();
             db.set_setting("download_dir", dir.path().to_str().unwrap())
@@ -207,7 +207,7 @@ mod unverified_gate_tests {
         }
         let file = rt
             .installer()
-            .download_asset_attempt(id, Some("app-setup.exe"), Some(28))
+            .download_asset_attempt(id, Some("app-portable.zip"), Some(28))
             .await
             .unwrap();
         assert!(file.verified);

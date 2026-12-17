@@ -147,6 +147,19 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    fn install_environment(&self) -> capabilities::InstallEnvironment {
+        #[cfg(target_os = "linux")]
+        if self.deb.is_some() {
+            return capabilities::InstallEnvironment {
+                deb_tools: true,
+                pkexec: true,
+                deb_removal_helper: true,
+                ..Default::default()
+            };
+        }
+        capabilities::InstallEnvironment::local()
+    }
+
     #[cfg(target_os = "linux")]
     fn deb_fixture(&self) -> Option<std::sync::Arc<deb::consent::Fixture>> {
         self.deb.clone()
