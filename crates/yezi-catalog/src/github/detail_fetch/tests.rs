@@ -737,3 +737,44 @@ fn published_release_digest_requires_unique_name_and_agreement_with_manifest() {
         std::collections::BTreeSet::from(["ok.zip", "raw-only.zip"])
     );
 }
+
+#[tokio::test]
+async fn checksum_network_fetch_uses_only_the_supplied_native_or_guest_capability() {
+    use crate::test_support::{serve, Reply};
+    use yezi_assets::{DetectedArch as A, DetectedOs as O, TargetHost};
+    const EXE: &str = "tool-windows-x86.exe.sha256";
+    const DMG: &str = "tool-darwin-x64.dmg.sha256";
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let digest = "b".repeat(64);
+    let server = serve({
+        let body = digest.clone();
+        move |_| Reply::ok(body.clone())
+    })
+    .await;
+    let exe_url = format!("{}/{EXE}", server.base);
+    let dmg_url = format!("{}/{DMG}", server.base);
+    let assets = [(EXE, exe_url.as_str()), (DMG, dmg_url.as_str())];
+    let windows = TargetHost::new(O::Windows, A::X86_64);
+    let mac = TargetHost::new(O::MacOS, A::Aarch64);
+    for plain in [windows, mac] {
+        assert!(super::fetch_checksum_table(&assets, &client, false, plain)
+            .await
+            .0
+            .is_empty());
+    }
+    assert!(server.requests().is_empty());
+    for (confirmed, chosen) in [
+        (windows.with_confirmed_guest(A::X86), EXE),
+        (mac.with_confirmed_guest(A::X86_64), DMG),
+    ] {
+        let actual = super::fetch_checksum_table(&assets, &client, false, confirmed)
+            .await
+            .0;
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[chosen.strip_suffix(".sha256").unwrap()], digest);
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with(&format!("GET /{EXE} ")));
+    assert!(requests[1].starts_with(&format!("GET /{DMG} ")));
+}
