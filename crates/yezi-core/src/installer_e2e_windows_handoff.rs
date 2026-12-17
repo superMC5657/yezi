@@ -380,7 +380,7 @@ async fn exercise_real_linked_windows_portable_forms(subsystem: PeSubsystem) {
                     // Read-only preview goes through the public inventory facade.
                     // Linux cannot grant native PE single-file removal authority.
                     let preview = crate::services::uninstall_reviewed(
-                        Arc::new(state),
+                        &Arc::new(state),
                         "acme/tool".into(),
                         None,
                         false,

@@ -8790,6 +8790,8 @@ async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
                 )
             },
             program: registration,
+            #[cfg(target_os = "linux")]
+            rpm_inventory: |_| None,
         },
         run_external_installer: |_, kind, _| {
             assert_eq!(kind, &AssetKind::Msi);
