@@ -57,3 +57,5 @@ Blocked by: 16, 17, 24
 - Windows SDK 造样：`scripts/test-windows-portable-linker.py --generate-only <目录>` 生成自有无害测试 EXE/DLL，`scripts/build-windows-app-package-fixtures.ps1` 打包三种 CPU 及 bundle（不签名、不安装）。正例由一次性 Windows 环境使用已受信测试签名，不更改系统信任；用 `scripts/check-windows-package-registration.ps1` 独立比对清单及当前用户注册。
 
 - 系统外升版：当前用户唯一且原产品家族、发布者、AUMID 都相同、版本实际提高，允许盘点为新的系统观察代；清空旧发行资产和 SHA，不授予卸载权。继续升级须由用户在详情重新选包，经官方系统确认。公开共享测试先经两次正常更新记录，再模拟 Windows 外部升到 v2，调用正式盘点、SQLite 重开并断言旧 SHA 已清；自动尝试、显式 MSI/EXE 不交接，显式选 v3 MSIX 异常前后能按新的发行凭据核对登记。替代点仅为 Windows 当前用户包服务；真实 Windows 外部升级、官方应用激活和当前用户独立登记仍由 36 接收。
+
+- 第 4 项的两壳动作边界已有独立覆盖。Tauri `apps/tauri/src/app/hooks/useInstallState.test.tsx` 的 `keeps the targeted Windows instance when the official uninstall is unfinished` 对同名用户级/全机 MSI 条目实际调用安装管理 hook：预览保留原路径，只向该 app ID 提交原 token；系统返回未完成时，两条记录均保留、不发删除回调。GPUI `apps/gpui/src/stores/app_store/install/queue/tests.rs` 的 `unfinished_official_windows_uninstall_keeps_both_scope_rows` 通过生产状态入口核对原路径 + token、拒绝/失败后两范围都保留。共享 Core 另有 `win32_msi_pending_reopens_only_the_original_product_in_its_view` 与真实 PE/MSI 文件回环交接；不把壳侧替代结果当成已调用 Microsoft 系统卸载、启动或完成另一范围的拒绝验证。

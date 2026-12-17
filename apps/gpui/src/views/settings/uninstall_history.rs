@@ -304,7 +304,16 @@ mod tests {
                 can_delete: true,
                 can_rescan: false,
             };
-            section.finish_history(0, 0, Ok(vec![row]), None, cx);
+            // The same readback records exercise Tauri and GPUI. They are
+            // established review actions, not a claim that Linux ran Mach-O.
+            let mac_rows: Vec<UninstallHistory> = serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/fixtures/macos_portable_shell_history.json"
+            )))
+            .unwrap();
+            let mut rows = vec![row];
+            rows.extend(mac_rows);
+            section.finish_history(0, 0, Ok(rows), None, cx);
             let preview = UninstallReview::new(
                 "org/tool".into(),
                 "Tool".into(),
@@ -326,6 +335,10 @@ mod tests {
         assert!(vcx.debug_bounds("history-trigger").is_some());
         assert!(vcx.debug_bounds("history-delete-backup-0").is_some());
         assert!(vcx.debug_bounds("history-restore-0").is_none());
+        assert!(vcx.debug_bounds("history-restore-1").is_some());
+        assert!(vcx.debug_bounds("history-delete-backup-1").is_none());
+        assert!(vcx.debug_bounds("history-restore-2").is_none());
+        assert!(vcx.debug_bounds("history-delete-backup-2").is_none());
         section.read_with(&vcx, |s, _| {
             assert!(s.history.error.as_ref().unwrap().contains("refresh error"))
         });
