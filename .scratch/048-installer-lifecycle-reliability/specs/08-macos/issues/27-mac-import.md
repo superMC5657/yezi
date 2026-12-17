@@ -1,6 +1,6 @@
 # Issue 27 · 统一 macOS 应用包导入、首次绑定和 plist 解析
 
-Status: verified-in-isolated-runtime
+Status: resolved
 Blocked by: none
 
 [S08 · macOS 应用包、PKG 与独立程序](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)

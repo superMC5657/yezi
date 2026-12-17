@@ -102,7 +102,7 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
     let old = fs::read(fixtures.join("v1/x64/windows.exe")).unwrap();
     let new = fs::read(fixtures.join("v2/x64/windows.exe")).unwrap();
     assert_ne!(old, new, "fixtures must be two independent linker products");
-    let mut cases = vec![
+    let cases = [
         (
             "Fixture-2.0.0-win-x64-Setup.exe",
             "gui",
@@ -128,7 +128,7 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
             InstallerSignature::None,
         ),
     ];
-    for (name, flavor, kind, signature) in cases.drain(..) {
+    for (name, flavor, kind, signature) in cases {
         let raw = match flavor {
             "gui" => new.clone(),
             "nsis" => fs::read(fixtures.join("nsis.exe")).unwrap_or_else(|_| {
@@ -165,12 +165,7 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
                     install_method: kind.as_str().into(),
                     install_scope: Some(InstallScope::SystemInstaller),
                     install_path: main.to_string_lossy().into_owned(),
-                    asset_name: if kind == AssetKind::Msi {
-                        "Fixture-1.0.0-win-x64.msi"
-                    } else {
-                        "Fixture-1.0.0-win-x64-Setup.exe"
-                    }
-                    .into(),
+                    asset_name: name.replacen("2.0.0", "1.0.0", 1),
                     asset_sha256: "0".repeat(64),
                     uninstall_command: None,
                     icon: None,
