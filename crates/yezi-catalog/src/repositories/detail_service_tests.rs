@@ -230,18 +230,18 @@ async fn github_304_reuses_cached_detail_and_refreshes_repo_card_in_one_bundle()
     let state = test_state();
     {
         let db = state.db().unwrap();
-        db.save_app_detail("acme/tool", &detail("acme/tool", "acme", "tool"))
-            .unwrap();
+        let payload = release_json("v1.0.0", "app-setup.exe");
+        let raw: crate::github::models::GitHubReleaseResponse =
+            serde_json::from_str(&payload).unwrap();
+        let mut same = detail("acme/tool", "acme", "tool");
+        same.releases[0]
+            .download_url
+            .clone_from(&raw.assets[0].browser_download_url);
+        db.save_app_detail("acme/tool", &same).unwrap();
         db.exec_write("UPDATE app_details SET cached_at = 1", [])
             .unwrap();
         let rel_ep = crate::github::github_latest_release_endpoint("acme", "tool");
-        db.save_etag(
-            &rel_ep,
-            "\"rel-1\"",
-            &release_json("v1.0.0", "app-setup.exe"),
-            1,
-        )
-        .unwrap();
+        db.save_etag(&rel_ep, "\"rel-1\"", &payload, 1).unwrap();
         let repo_ep = crate::github::github_repo_endpoint("acme", "tool");
         db.save_etag(
             &repo_ep,
@@ -257,6 +257,10 @@ async fn github_304_reuses_cached_detail_and_refreshes_repo_card_in_one_bundle()
         .await
         .unwrap();
     assert_eq!(got.is_stale, None);
+    assert_eq!(
+        got.changelog, "## v1.0.0",
+        "reuse the complete row, not a projection rebuilt from raw notes"
+    );
     assert_eq!(got.core.latest_version, "v1.0.0");
     assert_eq!(
         got.core.stars, 99,
