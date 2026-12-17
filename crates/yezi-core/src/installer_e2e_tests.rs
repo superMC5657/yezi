@@ -3553,7 +3553,33 @@ mod isolated_deb_facade {
             false,
         )
         .await;
-        rt.state.db().unwrap().exec_write("CREATE TRIGGER deny_test_receipt BEFORE INSERT ON installer_evidence BEGIN SELECT RAISE(ABORT,'simulated receipt failure'); END",[]).unwrap();
+        let other = root.join("neighbor.deb");
+        fs::write(
+            &other,
+            build_at(
+                root,
+                "1.0",
+                "neighbor-desk",
+                "neighbor-desk",
+                "Neighbor Desk",
+            ),
+        )
+        .unwrap();
+        independent_dpkg(&sandbox, &["-i", "--", other.to_str().unwrap()]);
+        rt.scanner()
+            .import_matched_apps(vec![crate::scanner::ImportAppRequest {
+                app_id: "studio/neighbor".into(),
+                app_name: "Neighbor Desk".into(),
+                version: "1.0".into(),
+                install_path: Some(root.join("usr/sbin/neighbor-desk").display().to_string()),
+                installed_at: Some(2),
+                uninstall_command: None,
+                install_method: None,
+                package_name: None,
+            }])
+            .await
+            .unwrap();
+        rt.state.db().unwrap().exec_write("CREATE TRIGGER deny_test_receipt BEFORE INSERT ON installer_evidence WHEN NEW.app_id='acme/review-ide' BEGIN SELECT RAISE(ABORT,'simulated receipt failure'); END",[]).unwrap();
         let err = DEB_API
             .scope(
                 release.base.clone(),
@@ -3569,6 +3595,9 @@ mod isolated_deb_facade {
             err.to_string().contains("simulated receipt failure"),
             "{err}"
         );
+        let visible = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].app_id, "studio/neighbor");
         let logs = fs::read(root.join("var/log/dpkg.log")).unwrap();
         assert_eq!(
             fs::read_to_string(root.join("usr/sbin/review-ide")).unwrap(),
@@ -3596,8 +3625,11 @@ mod isolated_deb_facade {
             assert_eq!(r, *rev.get_or_insert(r));
             assert!(db.deb_pending_intents().unwrap().is_empty());
             assert_eq!(
-                db.query_scalar_opt::<i64, _>("SELECT count(*) FROM installer_evidence", [])
-                    .unwrap(),
+                db.query_scalar_opt::<i64, _>(
+                    "SELECT count(*) FROM installer_evidence WHERE app_id='acme/review-ide'",
+                    []
+                )
+                .unwrap(),
                 Some(1)
             );
             assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), logs);

@@ -137,12 +137,9 @@ impl Identity {
         Ok(current)
     }
 
-    pub(super) fn owns(&self, sys: &dyn Host, real: &str) -> bool {
-        logical_path(sys, real)
-            .ok()
-            .and_then(|p| Self::owner(sys, &p, false).ok())
-            .as_ref()
-            == Some(self)
+    pub(super) fn owns(&self, sys: &dyn Host, real: &str) -> Result<bool, String> {
+        let logical = logical_path(sys, real)?;
+        Self::owner(sys, &logical, false).map(|owner| owner == *self)
     }
     fn owner(sys: &dyn Host, path: &str, allow_repair: bool) -> Result<Self, String> {
         let owner =
@@ -293,10 +290,12 @@ impl Identity {
             .filter(|p| p.starts_with('/') && !p.contains("/../"))
             .collect();
         let mut desktop = Vec::new();
+        let mut declares_desktop = false;
         for path in paths
             .iter()
             .filter(|p| p.starts_with("/usr/share/applications/") && p.ends_with(".desktop"))
         {
+            declares_desktop = true;
             if let Ok(text) = sys.desktop(path) {
                 if let Some(entry) = super::entry::parse(path, &text) {
                     desktop.push(entry);
@@ -375,7 +374,7 @@ impl Identity {
             let real = sys.root().join(&path[1..]);
             if real.is_file() && yezi_scanner::AppScanner::has_exec_permission(&real) {
                 if ranks.is_empty() {
-                    if !desktop.is_empty() {
+                    if declares_desktop {
                         continue;
                     }
                     ranks.push((rank, super::entry::Entry::default()));
@@ -582,7 +581,8 @@ pub(in crate::installer) async fn deploy(
     }
     let source = source.to_owned();
     let repair = super::journal::Intent::repair_digest(state, &target, digest)?;
-    let resuming = repair.is_some();
+    let resuming = repair.as_ref().is_some_and(|(_, partial)| *partial);
+    let repair = repair.map(|(label, _)| label);
     let sealed_digest = digest.to_owned();
     let guard = coordination::current_guard().ok_or("缺少安装锁")?;
     let check = Arc::clone(&sys);
@@ -630,7 +630,13 @@ pub(in crate::installer) async fn deploy(
         let path = live
             .locate(&*sys, &hints)
             .map_err(|e| format!("系统包已配置，程序入口待核对：{e}"))?;
-        let receipt = live.attest(&*sys, &logical_path(&*sys, &path)?)?;
+        let receipt = if configured {
+            // An outside package manager completed configuration. Identity can
+            // recover accounting, but does not establish exclusive removal rights.
+            format!("{}|unbound", live.label())
+        } else {
+            live.attest(&*sys, &logical_path(&*sys, &path)?)?
+        };
         Ok((path, live.display_version(), receipt))
     })
     .await?;

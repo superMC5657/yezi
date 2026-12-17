@@ -76,6 +76,11 @@ fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Ve
             fs::remove_file(folder.join("usr/bin/abc-tool")).unwrap();
         }
     }
+    if package == "unsupported-launch" {
+        fs::remove_file(folder.join("usr/share/applications/000-prefs.desktop")).unwrap();
+        fs::remove_file(folder.join("usr/bin/abc-tool")).unwrap();
+        fs::write(folder.join("usr/share/applications/editor.desktop"),"[Desktop Entry]\nType=Application\nName=Editor\nExec=env EDITOR_PROFILE=studio real-editor --required\n").unwrap();
+    }
     let target = root.join("fixture.deb");
     assert!(Command::new("/usr/bin/dpkg-deb")
         .arg("--build")
@@ -87,6 +92,25 @@ fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Ve
     fs::read(target).unwrap()
 }
 
+fn install_dependency(dir: &Path, root: &Path) {
+    let dep = dir.join("dependency");
+    fs::create_dir_all(dep.join("DEBIAN")).unwrap();
+    fs::write(dep.join("DEBIAN/control"),"Package: missing-fixture-dep\nVersion: 1.0\nArchitecture: all\nMaintainer: Fixture <fixture@example.invalid>\nDescription: fixture dependency\n").unwrap();
+    let archive = dir.join("dependency.deb");
+    assert!(Command::new("/usr/bin/dpkg-deb")
+        .arg("--build")
+        .arg(&dep)
+        .arg(&archive)
+        .status()
+        .unwrap()
+        .success());
+    assert!(sandbox_dpkg(root)
+        .args(["-i", "--"])
+        .arg(&archive)
+        .status()
+        .unwrap()
+        .success());
+}
 async fn run(
     host: &TestInstallerHost,
     mode: InstallMode,
@@ -260,23 +284,7 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
         "1.5.0"
     );
     assert!(!root.join("usr/bin/real-editor").exists());
-    let dep = dir.path().join("dependency");
-    fs::create_dir_all(dep.join("DEBIAN")).unwrap();
-    fs::write(dep.join("DEBIAN/control"),"Package: missing-fixture-dep\nVersion: 1.0\nArchitecture: all\nMaintainer: Fixture <fixture@example.invalid>\nDescription: fixture dependency\n").unwrap();
-    let archive = dir.path().join("dependency.deb");
-    assert!(Command::new("/usr/bin/dpkg-deb")
-        .arg("--build")
-        .arg(&dep)
-        .arg(&archive)
-        .status()
-        .unwrap()
-        .success());
-    assert!(sandbox_dpkg(&root)
-        .args(["-i", "--"])
-        .arg(&archive)
-        .status()
-        .unwrap()
-        .success());
+    install_dependency(dir.path(), &root);
     assert!(run(
         &host,
         InstallMode::Update,
@@ -329,7 +337,11 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
 
 #[tokio::test]
 async fn unique_legacy_cli_launches_and_ambiguous_entries_remain_for_review_after_restart() {
-    for (pkg, ok) in [("single-cli", true), ("double-cli", false)] {
+    for (pkg, ok) in [
+        ("single-cli", true),
+        ("double-cli", false),
+        ("unsupported-launch", false),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let root = super::sandbox::DebSandbox::new().unwrap();
         let db_path = tmp.path().join("app.db");
@@ -369,6 +381,115 @@ async fn unique_legacy_cli_launches_and_ambiguous_entries_remain_for_review_afte
             assert_eq!(reasons, Some(1));
         }
     }
+}
+
+#[tokio::test]
+async fn interrupted_partial_dpkg_is_repairable_only_with_the_original_archive() {
+    for external_configures in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox = super::sandbox::DebSandbox::new().unwrap();
+        let path = tmp.path().join("app.db");
+        let mut state = TestInstallerHost::new(yezi_db::Database::open(path.clone()).unwrap());
+        state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+            sandbox.root_path().into(),
+        )));
+        let bytes = deb(
+            tmp.path(),
+            "review-ide",
+            "1.0",
+            "all",
+            "Depends: missing-fixture-dep\n",
+        );
+        let notice = std::sync::Arc::new(tokio::sync::Notify::new());
+        {
+            let install = STOP_AT.scope(
+                (true, notice.clone()),
+                run(&state, InstallMode::Install, bytes.clone(), true),
+            );
+            tokio::pin!(install);
+            tokio::select! {early=&mut install=>panic!("unexpected completion: {early:?}"),()=notice.notified()=>()}
+        }
+        let query = |key: &str| {
+            super::System::query(
+                &*sandbox,
+                super::policy::QUERY,
+                &["-W", key, "--", "review-ide"],
+            )
+            .unwrap()
+        };
+        assert_eq!(query("-f=${db:Status-Status}"), "unpacked");
+        for _ in 0..2 {
+            state.db = std::sync::Arc::new(std::sync::Mutex::new(
+                yezi_db::Database::open(path.clone()).unwrap(),
+            ));
+            super::journal::reconcile(&state).unwrap();
+            let db = state.db().unwrap();
+            assert_eq!(db.deb_pending_intents().unwrap()[0].3, "deb_partial");
+            assert!(db.get_managed_record(APP).unwrap().is_none());
+        }
+        assert!(run(
+            &state,
+            InstallMode::Install,
+            deb(tmp.path(), "review-ide", "1.0", "all", ""),
+            false
+        )
+        .await
+        .is_err());
+        install_dependency(tmp.path(), sandbox.root_path());
+        if external_configures {
+            assert!(sandbox_dpkg(sandbox.root_path())
+                .args(["--configure", "--", "review-ide"])
+                .status()
+                .unwrap()
+                .success());
+            super::journal::reconcile(&state).unwrap();
+            assert!(state
+                .db()
+                .unwrap()
+                .get_managed_record(APP)
+                .unwrap()
+                .is_none());
+        }
+        let app = run(&state, InstallMode::Install, bytes, !external_configures)
+            .await
+            .unwrap();
+        assert_eq!(query("-f=${db:Status-Status}"), "installed");
+        let db = state.db().unwrap();
+        assert_eq!(
+            managed::receipt(&db, &app)
+                .unwrap()
+                .unwrap()
+                .ends_with("|unbound"),
+            external_configures
+        );
+        assert!(db.deb_pending_intents().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn temporary_package_owner_lookup_errors_preserve_the_last_inventory_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = super::sandbox::DebSandbox::new().unwrap();
+    let mut state =
+        TestInstallerHost::new(yezi_db::Database::open(tmp.path().join("app.db")).unwrap());
+    state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        root.root_path().into(),
+    )));
+    let app = run(
+        &state,
+        InstallMode::Install,
+        deb(tmp.path(), "review-ide", "1.0", "all", ""),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(managed::load_installed_apps(&state).await.unwrap().len(), 1);
+    state.deb.as_ref().unwrap().fail_owner_queries(true);
+    let retained = managed::load_installed_apps(&state).await.unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].install_path, app.install_path);
+    state.deb.as_ref().unwrap().fail_owner_queries(false);
+    assert_eq!(managed::load_installed_apps(&state).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -434,6 +555,14 @@ async fn interrupted_authorization_or_post_dpkg_never_invents_an_installation_re
             assert_eq!(
                 db.query_scalar_opt::<i64, _>(
                     "SELECT count(*) FROM lifecycle_operations WHERE status='deb_wait'",
+                    []
+                )
+                .unwrap(),
+                Some(0)
+            );
+            assert_eq!(
+                db.query_scalar_opt::<i64, _>(
+                    "SELECT count(*) FROM lifecycle_operations WHERE status='deb_unattributed'",
                     []
                 )
                 .unwrap(),

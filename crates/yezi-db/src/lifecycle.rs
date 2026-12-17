@@ -15,9 +15,13 @@ pub struct Installation {
 
 impl Database {
     pub fn deb_pending_intents(&self) -> Result<Vec<(String, String, String, String)>> {
-        let mut stmt=self.conn.prepare("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed') ORDER BY rowid")?;
+        let mut stmt=self.conn.prepare("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed') ORDER BY rowid")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect()
+    }
+    pub fn deb_repair_intent(&self, app: &str) -> Result<Option<(String, String)>> {
+        use rusqlite::OptionalExtension;
+        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status IN ('deb_partial','deb_unattributed') ORDER BY rowid LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
     }
     /// A release build belongs to the exact active instance, not the catalog id.
     pub fn deployed_deb_release(

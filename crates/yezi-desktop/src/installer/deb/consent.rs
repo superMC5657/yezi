@@ -60,6 +60,9 @@ pub struct Fixture {
     gate: Mutex<Option<Arc<Barrier>>>,
 }
 impl Fixture {
+    pub(super) fn fail_owner_queries(&self, fail: bool) {
+        *self.fault.lock().unwrap() = if fail { "owner unavailable" } else { "" };
+    }
     pub(super) fn sandbox(root: std::path::PathBuf) -> Self {
         Self {
             sandbox: Some(root),
@@ -137,6 +140,12 @@ impl System for Fixture {
     }
     fn query(&self, tool: &str, args: &[&str]) -> Result<String, String> {
         if let Some(root) = &self.sandbox {
+            if *self.fault.lock().unwrap() == "owner unavailable"
+                && tool == QUERY
+                && args.first() == Some(&"-S")
+            {
+                return Err("read temporarily unavailable".into());
+            }
             let result =
                 super::system::bounded(&mut super::sandbox::query_command(root, tool, args)?)?;
             return if result.code == Some(0) {

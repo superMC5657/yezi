@@ -38,17 +38,16 @@ impl Intent {
         state: &dyn InstallerHost,
         target: &Target<'_>,
         digest: &str,
-    ) -> AppResult<Option<String>> {
+    ) -> AppResult<Option<(String, bool)>> {
         let db = state.db()?;
-        let raw=db.query_scalar_opt::<String,_>("SELECT snapshot FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status='deb_partial' LIMIT 1",[target.id])?;
-        let Some(raw) = raw else {
+        let Some((raw, phase)) = db.deb_repair_intent(target.id)? else {
             return Ok(None);
         };
         let op: Self = serde_json::from_str(&raw)?;
         if op.revision != target.revision || op.digest != digest || op.app != target.id {
             return Err(BLOCKED.into());
         }
-        Ok(Some(op.package))
+        Ok(Some((op.package, phase == "deb_partial")))
     }
     pub(super) fn begin(
         state: &dyn InstallerHost,
@@ -59,14 +58,14 @@ impl Intent {
         hints: &[String],
     ) -> AppResult<Self> {
         let db = state.db()?;
-        let pending=db.query_scalar_opt::<String,_>("SELECT snapshot FROM lifecycle_operations WHERE app_id=?1 AND kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed') LIMIT 1",[t.id])?;
+        let pending=db.query_scalar_opt::<String,_>("SELECT snapshot FROM lifecycle_operations WHERE app_id=?1 AND kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed') LIMIT 1",[t.id])?;
         if let Some(raw) = pending {
             let prev: Self = serde_json::from_str(&raw)?;
             let state = db.query_scalar_opt::<String, _>(
                 "SELECT status FROM lifecycle_operations WHERE id=?1",
                 [&prev.id],
             )?;
-            if state.as_deref() == Some("deb_partial")
+            if matches!(state.as_deref(), Some("deb_partial" | "deb_unattributed"))
                 && prev.revision == t.revision
                 && prev.digest == digest
                 && prev.package == package.label()
@@ -125,7 +124,7 @@ impl Intent {
         reason: Option<&str>,
     ) -> rusqlite::Result<()> {
         let json = serde_json::to_string(self).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        if db.exec_write("UPDATE lifecycle_operations SET status=?2,snapshot=?3 WHERE id=?1 AND app_id=?4 AND kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed')",params![self.id,status,json,self.app])?!=1 {return Err(rusqlite::Error::InvalidQuery);}
+        if db.exec_write("UPDATE lifecycle_operations SET status=?2,snapshot=?3 WHERE id=?1 AND app_id=?4 AND kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed')",params![self.id,status,json,self.app])?!=1 {return Err(rusqlite::Error::InvalidQuery);}
         if let Some(s) = reason {
             self.history(db, s)?;
         } else {
@@ -185,6 +184,20 @@ impl Intent {
     }
 }
 
+fn row_write(result: rusqlite::Result<()>) -> rusqlite::Result<()> {
+    // A failed row constraint or changed instance rolls its own transaction
+    // back; other rows and installed applications can still be read. Genuine
+    // database errors (e.g. unreadable/corrupt storage) remain visible.
+    match result {
+        Err(rusqlite::Error::QueryReturnedNoRows | rusqlite::Error::InvalidQuery) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(ref e, _))
+            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
 pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
     // Empty in ordinary startup/refresh. No system queries in the common case.
     let rows = state.db()?.deb_pending_intents()?;
@@ -207,29 +220,69 @@ pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()
         {
             let db = state.db()?;
             if db.installation_revision(&app)? != info.revision {
-                db.durable(|| info.transition(&db, "deb_superseded", None))?;
+                row_write(db.durable(|| info.transition(&db, "deb_superseded", None)))?;
                 continue;
             }
         }
-        let sys = super::host(state)?;
+        let Ok(sys) = super::host(state) else {
+            continue;
+        };
         let actual = ident.state(&*sys);
         let target = format!("{}|installed", ident.label());
-        if actual
-            .as_ref()
-            .is_ok_and(|v| v == &info.before && v.as_deref() != Some(&target))
-            && phase == "deb_wait"
-        {
+        let Ok(actual) = actual else {
+            continue;
+        };
+        if let Some((label, status)) = actual.as_deref().and_then(|s| s.rsplit_once('|')) {
+            if label == info.package && super::install::partial(status) {
+                if phase != "deb_partial" {
+                    let db = state.db()?;
+                    row_write(db.durable(|| {
+                        info.transition(
+                            &db,
+                            "deb_partial",
+                            Some("包管理器报告部分安装，请补齐依赖后用原摘要安装包重试"),
+                        )
+                    }))?;
+                }
+                continue;
+            }
+        }
+        if actual == info.before && actual.as_deref() != Some(&target) && phase == "deb_wait" {
             let db = state.db()?;
-            db.durable(|| info.transition(&db, "deb_unchanged", None))?;
+            row_write(db.durable(|| info.transition(&db, "deb_unchanged", None)))?;
             continue;
         }
-        if actual.ok().flatten().as_deref() != Some(&target) {
+        if actual.as_deref() != Some(&target) {
+            continue;
+        }
+        if info.observed.is_none() {
+            if phase != "deb_unattributed" && phase != "deb_partial" {
+                let msg = match ident.locate(&*sys, &info.hints) {
+                    Ok(_) => "系统显示已配置，但未见证本次安装；核对或显式使用原包重装",
+                    Err(_) => "系统包已配置，程序入口待核对；尚未授予移除权",
+                };
+                let db = state.db()?;
+                row_write(db.durable(|| info.transition(&db, "deb_unattributed", Some(msg))))?;
+            }
             continue;
         }
         let Ok(path) = ident.locate(&*sys, &info.hints) else {
             continue;
         };
-        let receipt = ident.attest(&*sys, &logical_path(&*sys, &path)?)?;
+        let Ok(live_receipt) =
+            logical_path(&*sys, &path).and_then(|logical| ident.attest(&*sys, &logical))
+        else {
+            continue;
+        };
+        let receipt = if info
+            .observed
+            .as_ref()
+            .is_some_and(|(_, r)| r.ends_with("|unbound"))
+        {
+            format!("{}|unbound", ident.label())
+        } else {
+            live_receipt
+        };
         // A changed external package or an interrupted same-version reinstall
         // does not establish an exclusive new receipt. Only bind freshly
         // verified filesystem evidence matching the post-install observation.
@@ -252,9 +305,11 @@ pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()
             icon: None,
             icon_bg: None,
         };
-        guard.lock_installed(&installed)?;
+        if guard.lock_installed(&installed).is_err() {
+            continue;
+        }
         let db = state.db()?;
-        db.durable(|| {
+        row_write(db.durable(|| {
             if db.installation_revision(&app)? != info.revision {
                 return Err(rusqlite::Error::InvalidQuery);
             }
@@ -265,7 +320,7 @@ pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()
             }
             managed::save_receipt(&db, &installed, &receipt)?;
             info.finish(&db)
-        })?;
+        }))?;
     }
     Ok(())
 }

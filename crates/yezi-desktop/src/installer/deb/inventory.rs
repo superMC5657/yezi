@@ -78,7 +78,9 @@ impl Inventory<'_> {
             // dpkg has the package, but do not keep a stale executable visible.
             return match std::fs::metadata(&app.install_path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Observed::Missing,
-                Ok(_) if !current.owns(self.sys, &app.install_path) => Observed::Missing,
+                Ok(_) if current.owns(self.sys, &app.install_path) == Ok(false) => {
+                    Observed::Missing
+                }
                 _ => Observed::Uncertain,
             };
         };

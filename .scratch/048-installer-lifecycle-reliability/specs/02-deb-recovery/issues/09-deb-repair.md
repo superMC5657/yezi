@@ -38,3 +38,5 @@ v1 为 real-editor，v2 改为 new-editor 且缺少依赖。dpkg 已解包，重
 ## Comments
 
 Linux 隔离根下真实 dpkg 在缺依赖时将主程序从 real-editor 改名为 renamed-editor；旧记录保留。独立 dpkg 安装依赖后，不同摘要修复被拒，同一原归档恢复成功，卸载预览与正式移除完成；桌面 deb 子集 21/21。尚未覆盖各重启时序、维护脚本或图形修复交互。
+
+- 真实 dpkg 解包后在子进程返回处终止，初始 SQLite 为 deb_wait；重开两次只得到 deb_partial，修改过的归档不执行；正常模式实装原包恢复。另例让外部 dpkg --configure 完成，再显式重试不重复部署并只生成 unbound 证据。
