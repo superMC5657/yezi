@@ -316,3 +316,99 @@ async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_ha
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "scripts/test-macos-portable-linux-fixture.py provides the linked Darwin files"]
+async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layouts() {
+    let fixtures = PathBuf::from(std::env::var_os("YEZI_TEST_MACHO_RELEASES").unwrap());
+    let target = TargetHost::new(DetectedOs::MacOS, DetectedArch::X86_64);
+    for linked in [false, true] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let user_dir = tmp.path().join("我的 工具");
+        fs::create_dir(&user_dir).unwrap();
+        let neighbor = user_dir.join("system neighboring entry");
+        fs::write(&neighbor, b"preserve").unwrap();
+        let member = "tool";
+        let mut original = None;
+        for (i, version) in ["1.0.0", "2.0.0", "3.0.0"].into_iter().enumerate() {
+            let group = fixtures.join(version);
+            let program = fs::read(group.join(if linked {
+                "private-x86_64"
+            } else {
+                "tool-x86_64"
+            }))
+            .unwrap();
+            let library = fs::read(group.join("lib-x86_64/libz048.dylib")).unwrap();
+            let name = format!(
+                "tool-{version}-macos-x86_64{}",
+                if linked { ".zip" } else { "" }
+            );
+            let archive = if linked {
+                make_zip_bytes(&[
+                    (member, &program),
+                    ("lib-x86_64/libz048.dylib", &library),
+                    ("readme.txt", b"private linked layout"),
+                ])
+            } else {
+                program.clone()
+            };
+            let site = start_mock_github(MockReleaseSpec {
+                tag_name: version,
+                assets: vec![(&name, 5_000_000, archive, true)],
+            })
+            .await;
+            let (state, _, _) = setup_state(tmp.path());
+            let done = install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&site.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: "acme/tool".into(),
+                    mode: if i == 0 {
+                        InstallMode::Install
+                    } else {
+                        InstallMode::Update
+                    },
+                    asset_name: (i == 1).then(|| name.clone()),
+                    custom_install_dir: (!linked && i == 0)
+                        .then(|| user_dir.to_string_lossy().into_owned()),
+                    single_file_name: (!linked && i == 0).then_some("我的 tool".into()),
+                    ..Default::default()
+                },
+                recording_env(target, |_, _, _| {
+                    panic!("Mac portable forms must not dispatch installer")
+                }),
+            )
+            .await
+            .unwrap_or_else(|err| panic!("linked={linked} {version}: {err}"));
+            let main = Path::new(&done.install_path);
+            assert_eq!(done.version, version);
+            assert_eq!(fs::read(main).unwrap(), program);
+            assert_eq!(done.asset_name, name);
+            assert!(site
+                .requests()
+                .iter()
+                .any(|r| r.contains(&format!("/dl/{name}"))));
+            if let Some(existing) = &original {
+                assert_eq!(main, existing);
+            }
+            original = Some(main.to_owned());
+            if linked {
+                assert_eq!(
+                    fs::read(main.parent().unwrap().join("lib-x86_64/libz048.dylib")).unwrap(),
+                    library
+                );
+                assert_eq!(
+                    fs::read(main.parent().unwrap().join("readme.txt")).unwrap(),
+                    b"private linked layout"
+                );
+            } else {
+                assert_eq!(main, user_dir.join("我的 tool"));
+            }
+            assert_eq!(fs::read(&neighbor).unwrap(), b"preserve");
+        }
+    }
+}
