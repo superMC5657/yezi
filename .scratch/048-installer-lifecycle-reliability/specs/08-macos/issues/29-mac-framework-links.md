@@ -42,3 +42,5 @@ ZIP 与 tar.gz 测试从真实归档解包、暂存并发布到独立目录，�
 - [x] 分项核验：Linux 隔离实测两种归档的正常 Framework 双跳链接在发布后可读且可执行权限保留。真实 macOS 加载、验签与挂载 DMG 待验。
 
 - 供 37 的 `scripts/test-macos-framework-archive.sh` 从 C 源码生成调用 Kit.framework 的正常应用，夹具内签名；ZIP/tar.gz 都走同一实际解包发布入口，再逐一 codesign --verify --deep --strict 并检查私有库返回 42。Debian 只检查 sh 语法；没有运行原生签名或启程。
+
+- 374bcb02 通过 [普通损坏 Framework 链回归](../../../../../crates/yezi-desktop/src/installer/platform/macos.rs#L634)：ZIP 漏带链接引用的版本时实际解包返回错误，原应用字节及文件列表不变，不登记完成。此前 ZIP/tar 合法双跳继续通过。可用现有 [macOS 原生 Framework 脚本](../../../../../scripts/test-macos-framework-archive.sh) 准备可加载、可验签的原生夹具，Linux 未运行此脚本与 DMG 挂载。

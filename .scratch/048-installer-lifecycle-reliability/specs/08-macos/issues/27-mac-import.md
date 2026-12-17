@@ -44,3 +44,5 @@ Blocked by: none
 改用锁定版本的 plist 解析器处理 XML 与 binary；解析顶层字段，拒绝重复主程序键，扫描指向核实过的真实包内入口。macOS 的导入先核实名称与入口，再以包根获取锁并入库。用户 HOME 下明确绑定的外部应用允许安全同级原位更新，不扩展卸载根权限。Linux 临时目录测试：scanner macOS 4/4（含同一内容的真实 XML 和 bplist）、bundle 11/11（含二进制 plist 的主程序凭据、0644/0664）、Core 导入事务 5/5。既有内部路径记录可重新扫描导入，未执行 macOS 真实 UI、签名、旧库原生迁移。
 
 - [x] 分项核验：在 Linux 临时目录验证 XML 和二进制 Info.plist、外部 bundle 根与嵌套可执行文件定位、只读回退。真实 macOS 双壳导入及再次更新待验。
+
+- 已实跑 [实际扫描与主程序核实](../../../../../crates/yezi-scanner/src/macos.rs#L91) → [两壳共用入参](../../../../../crates/yezi-core/tests/fixtures/048_macos_import_request.json) → [Core 正常导入](../../../../../crates/yezi-core/src/services/scanner.rs#L343)。在共享 Core 用真实 XML 和 bplist 扫描，拒绝嵌套辅助包及非主程序；两个壳的原导入弹窗各自发送相同请求（5e911482 的 Core/GPUI 与 49ff50b2 的 Tauri）。374bcb02 的隔离文件树已验证两次外部改名包发布、SQLite 恢复台账、只读及包管理目录、同名邻居不动。新增 [公开仅更新预览](../../../../../crates/yezi-desktop/src/installer/tools.rs#L356) → 确认 → 两次环回归档更新 → SQLite 重开由 [完整公开调用回归](../../../../../crates/yezi-desktop/src/installer/bundle.rs#L931) 覆盖，不预置绑定凭据，等待固定候选复验。原生签名和系统应用根权限留给 37。

@@ -48,3 +48,5 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 3. 未整体验证：通过共享 Core 输出状态，并非两壳发行版验证。系统交接替代点是文件树与收据查询；未启动 Installer.app。
 
 - XAR 元数据也识别标准 Distribution 内唯一、嵌入且身份/版本一致的组件；不执行 Distribution 脚本，不从网络获取引用。不把多个可选组件或身份有歧义的 PKG 当作已确认。
+
+- 374bcb02 的 [CLI 原生清单适配回归](../../../../../crates/yezi-desktop/src/installer/platform/macos/pkg.rs#L395) 实测：临时根下仅有 CLI 时完成首次已证安装，重启后相同版本未记成功，其他软件包拥有者即使报告目标版本也未记成功；正确包回执补齐后重启得到实际版本，保留系统包归属且无移除许可。[GUI 延迟与错误所有者隔离回归](../../../../../crates/yezi-desktop/src/installer/platform/macos/pkg.rs#L292) 独立覆盖 GUI 迟到出现及错误所有者。这里是同一真实回执解析/SQLite 核对上的文件和原生文本替代，并非运行 pkgutil 或 Installer.app；真实向导取消、授权和双壳原生命令继续由 37 验证。
