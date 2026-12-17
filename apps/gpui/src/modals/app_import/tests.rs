@@ -112,13 +112,11 @@ fn app_import_defaults_to_high_confidence_and_switches_alternative_sources(
 
     let mut modal_entity = None;
     let st = store.clone();
-    let handle = cx.update(|cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            let m = cx.new(|cx| AppImportModal::new(st, cx));
-            modal_entity = Some(m.clone());
-            cx.new(|cx| Root::new(m, window, cx))
-        })
-        .unwrap()
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        let m = cx.new(|cx| AppImportModal::new(st, cx));
+        modal_entity = Some(m.clone());
+
+        Root::new(m, window, cx)
     });
     let modal = modal_entity.unwrap();
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);

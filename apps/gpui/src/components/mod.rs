@@ -424,12 +424,10 @@ mod tests {
             }
         }
 
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let view = cx.new(|_| PrimitivesHarness);
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let view = cx.new(|_| PrimitivesHarness);
+
+            Root::new(view, window, cx)
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(900.0), px(700.0)));

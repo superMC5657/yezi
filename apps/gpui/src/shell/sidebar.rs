@@ -771,27 +771,25 @@ mod tests {
         use crate::components::app_card::press_card_key;
 
         for collapsed in [false, true] {
-            let (store, window) = cx.update(|cx| {
-                gpui_component::init(cx);
-                Locale::init(cx, Locale::EnUs);
-                theme::init(cx);
-                let store = AppStore::init(cx);
-                store.update(cx, |s, cx| {
-                    s.navigate(ViewType::Settings, cx);
-                    s.reset_platform_filter(cx);
+            let (store, window) =
+                crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                    gpui_component::init(cx);
+                    Locale::init(cx, Locale::EnUs);
+                    theme::init(cx);
+                    let store = AppStore::init(cx);
+                    store.update(cx, |s, cx| {
+                        s.navigate(ViewType::Settings, cx);
+                        s.reset_platform_filter(cx);
+                    });
+
+                    let sidebar = cx.new(|cx| {
+                        let mut sidebar = Sidebar::new(store.clone(), cx);
+                        sidebar.set_collapsed(collapsed, cx);
+                        sidebar
+                    });
+
+                    (store, Root::new(sidebar, window, cx))
                 });
-                let handle = cx
-                    .open_window(Default::default(), |window, cx| {
-                        let sidebar = cx.new(|cx| {
-                            let mut sidebar = Sidebar::new(store.clone(), cx);
-                            sidebar.set_collapsed(collapsed, cx);
-                            sidebar
-                        });
-                        cx.new(|cx| Root::new(sidebar, window, cx))
-                    })
-                    .unwrap();
-                (store, handle)
-            });
             let mut vcx = VisualTestContext::from_window(window.into(), cx);
             vcx.simulate_resize(size(px(1120.), px(720.)));
             vcx.update(|window, cx| {
@@ -845,89 +843,85 @@ mod tests {
     fn sidebar_badges_follow_hide_zero_and_platform_chips_filter_and_reset(
         cx: &mut TestAppContext,
     ) {
-        let (store, sidebar, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.catalog.set_full_catalog_apps(vec![
-                    dummy_app("acme/win", vec!["windows"]),
-                    dummy_app("acme/mac", vec!["macos", "linux"]),
-                ]);
-                s.library.set_installed_apps(vec![InstalledApp {
-                    app_id: "acme/win".to_string(),
-                    app_name: "Win".to_string(),
-                    version: "1.0.0".to_string(),
-                    version_source: VersionSource::Auto,
-                    install_path: "C:/win".to_string(),
-                    install_method: "msi".to_string(),
-                    install_scope: None,
-                    installed_at: 1,
-                    asset_name: "win.msi".to_string(),
-                    asset_sha256: "abc".to_string(),
-                    uninstall_command: None,
-                    icon: None,
-                    icon_bg: None,
-                }]);
-                s.library.updates = vec![UpdateItem {
-                    app_id: "acme/win".to_string(),
-                    app_name: "Win".to_string(),
-                    current_version: "1.0.0".to_string(),
-                    latest_version: "2.0.0".to_string(),
-                    changelog: String::new(),
-                    icon: None,
-                    icon_bg: None,
-                }];
-                // Favorites count = 0 initially, pending count = 1.
-                s.library.set_custom_app_entries(vec![CustomAppEntry {
-                    id: "acme/draft".to_string(),
-                    status: "draft".to_string(),
-                    pr_url: None,
-                    archived: false,
-                    created_at: 1,
-                    updated_at: 1,
-                    item: CatalogItem {
+        let ((store, sidebar), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.catalog.set_full_catalog_apps(vec![
+                        dummy_app("acme/win", vec!["windows"]),
+                        dummy_app("acme/mac", vec!["macos", "linux"]),
+                    ]);
+                    s.library.set_installed_apps(vec![InstalledApp {
+                        app_id: "acme/win".to_string(),
+                        app_name: "Win".to_string(),
+                        version: "1.0.0".to_string(),
+                        version_source: VersionSource::Auto,
+                        install_path: "C:/win".to_string(),
+                        install_method: "msi".to_string(),
+                        install_scope: None,
+                        installed_at: 1,
+                        asset_name: "win.msi".to_string(),
+                        asset_sha256: "abc".to_string(),
+                        uninstall_command: None,
+                        icon: None,
+                        icon_bg: None,
+                    }]);
+                    s.library.updates = vec![UpdateItem {
+                        app_id: "acme/win".to_string(),
+                        app_name: "Win".to_string(),
+                        current_version: "1.0.0".to_string(),
+                        latest_version: "2.0.0".to_string(),
+                        changelog: String::new(),
+                        icon: None,
+                        icon_bg: None,
+                    }];
+                    // Favorites count = 0 initially, pending count = 1.
+                    s.library.set_custom_app_entries(vec![CustomAppEntry {
                         id: "acme/draft".to_string(),
-                        name: "Draft".to_string(),
-                        owner: "acme".to_string(),
-                        repo: "draft".to_string(),
-                        icon: String::new(),
-                        icon_bg: String::new(),
-                        description: "d".to_string(),
-                        description_en: None,
-                        stars: 0,
-                        forks: 0,
-                        license: "MIT".to_string(),
-                        default_version: "0.1.0".to_string(),
-                        category: "dev".to_string(),
-                        category_name: "Dev".to_string(),
-                        aliases: Vec::new(),
-                        platforms: vec!["windows".to_string()],
-                        homepage: None,
-                        added_at: None,
-                        alternatives: Vec::new(),
-                        is_verified: false,
-                        install_dirs: Vec::new(),
-                        search_subdirs: Vec::new(),
-                        publishers: Vec::new(),
-                        identifiers: std::collections::HashMap::new(),
-                    },
-                }]);
-                cx.notify();
-            });
+                        status: "draft".to_string(),
+                        pr_url: None,
+                        archived: false,
+                        created_at: 1,
+                        updated_at: 1,
+                        item: CatalogItem {
+                            id: "acme/draft".to_string(),
+                            name: "Draft".to_string(),
+                            owner: "acme".to_string(),
+                            repo: "draft".to_string(),
+                            icon: String::new(),
+                            icon_bg: String::new(),
+                            description: "d".to_string(),
+                            description_en: None,
+                            stars: 0,
+                            forks: 0,
+                            license: "MIT".to_string(),
+                            default_version: "0.1.0".to_string(),
+                            category: "dev".to_string(),
+                            category_name: "Dev".to_string(),
+                            aliases: Vec::new(),
+                            platforms: vec!["windows".to_string()],
+                            homepage: None,
+                            added_at: None,
+                            alternatives: Vec::new(),
+                            is_verified: false,
+                            install_dirs: Vec::new(),
+                            search_subdirs: Vec::new(),
+                            publishers: Vec::new(),
+                            identifiers: std::collections::HashMap::new(),
+                        },
+                    }]);
+                    cx.notify();
+                });
 
-            let mut sb_entity = None;
-            let st_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let sb = cx.new(|cx| Sidebar::new(st_win, cx));
-                    sb_entity = Some(sb.clone());
-                    cx.new(|cx| Root::new(sb, window, cx))
-                })
-                .unwrap();
-            (store, sb_entity.unwrap(), handle)
-        });
+                let st_win = store.clone();
+
+                let sb = cx.new(|cx| Sidebar::new(st_win, cx));
+
+                ((store, sb.clone()), Root::new(sb, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(260.0), px(800.0)));

@@ -1841,21 +1841,16 @@ mod tests {
 
         let cols_ref = Arc::clone(&measured_cols);
         let w_ref = Rc::clone(&measured_w);
-        let (handle, harness) = cx.update(|cx| {
-            let mut view_entity = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let v = cx.new(|_| GridHarness {
-                        width: 1200.0,
-                        measured_cols: Arc::clone(&cols_ref),
-                        measured_w: Rc::clone(&w_ref),
-                    });
-                    view_entity = Some(v.clone());
-                    cx.new(|cx| Root::new(v, window, cx))
-                })
-                .unwrap();
-            (handle, view_entity.unwrap())
-        });
+        let (harness, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                let v = cx.new(|_| GridHarness {
+                    width: 1200.0,
+                    measured_cols: Arc::clone(&cols_ref),
+                    measured_w: Rc::clone(&w_ref),
+                });
+
+                (v.clone(), Root::new(v, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         for (width, expected_cols) in [
@@ -1936,15 +1931,13 @@ mod tests {
         }
 
         let log_ref = Rc::clone(&rendered_indices);
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), move |window, cx| {
-                let view = cx.new(|_| ListHarness {
-                    apps,
-                    rendered: Rc::clone(&log_ref),
-                });
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let view = cx.new(|_| ListHarness {
+                apps,
+                rendered: Rc::clone(&log_ref),
+            });
+
+            Root::new(view, window, cx)
         });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -1998,15 +1991,13 @@ mod tests {
         }
 
         let events = Rc::new(RefCell::new(Vec::new()));
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::EnUs);
             theme::init(cx);
-            cx.open_window(Default::default(), |window, cx| {
-                let view = cx.new(|_| Cards(events.clone()));
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .unwrap()
+            let view = cx.new(|_| Cards(events.clone()));
+
+            Root::new(view, window, cx)
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2068,15 +2059,13 @@ mod tests {
         let card_bounds = Rc::new(RefCell::new(None));
         let store_for_win = store.clone();
         let cb_ref = Rc::clone(&card_bounds);
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), move |window, cx| {
-                let view = cx.new(|_| CardClickHarness {
-                    store: store_for_win,
-                    card_bounds: cb_ref,
-                });
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let view = cx.new(|_| CardClickHarness {
+                store: store_for_win,
+                card_bounds: cb_ref,
+            });
+
+            Root::new(view, window, cx)
         });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

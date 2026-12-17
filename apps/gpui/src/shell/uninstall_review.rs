@@ -447,21 +447,19 @@ mod tests {
 
     #[gpui::test]
     fn review_layer_traps_keys_over_detail_and_preserves_errors(cx: &mut TestAppContext) {
-        let (store, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::shell::titlebar::init_keybindings(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let st = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let shell = cx.new(|cx| MainShellView::new(st, window, cx));
-                    cx.new(|cx| Root::new(shell, window, cx))
-                })
-                .unwrap();
-            (store, handle)
-        });
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                crate::shell::titlebar::init_keybindings(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                let st = store.clone();
+
+                let shell = cx.new(|cx| MainShellView::new(st, window, cx));
+
+                (store, Root::new(shell, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1240.), px(840.)));
         store.update(&mut vcx, |s, cx| {

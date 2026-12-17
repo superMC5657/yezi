@@ -959,23 +959,19 @@ mod tests {
     fn launchpad_submit_edits_invalidate_preview_and_failed_open_keeps_form(
         cx: &mut TestAppContext,
     ) {
-        let (store, modal, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            init_keybindings(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| s.open_modal(OpenModal::LaunchpadSubmit, cx));
-            let mut slot = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let modal = cx.new(|cx| LaunchpadSubmitModal::new(store.clone(), window, cx));
-                    slot = Some(modal.clone());
-                    cx.new(|cx| Root::new(modal, window, cx))
-                })
-                .unwrap();
-            (store, slot.unwrap(), handle)
-        });
+        let ((store, modal), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                init_keybindings(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| s.open_modal(OpenModal::LaunchpadSubmit, cx));
+
+                let modal = cx.new(|cx| LaunchpadSubmitModal::new(store.clone(), window, cx));
+
+                ((store, modal.clone()), Root::new(modal, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.update(|window, cx| {
             modal.update(cx, |m, cx| {
@@ -1050,22 +1046,19 @@ mod tests {
     fn launchpad_submit_edit_events_drop_late_checks_and_do_not_resurrect_preview(
         cx: &mut TestAppContext,
     ) {
-        let (modal, window) = cx.update(|cx| {
-            gpui_component::init(cx);
-            init_keybindings(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut slot = None;
-            let window = cx
-                .open_window(Default::default(), |window, cx| {
-                    let modal = cx.new(|cx| LaunchpadSubmitModal::new(store, window, cx));
-                    slot = Some(modal.clone());
-                    cx.new(|cx| Root::new(modal, window, cx))
-                })
-                .unwrap();
-            (slot.unwrap(), window.into())
-        });
+        let (modal, window) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                init_keybindings(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let modal = cx.new(|cx| LaunchpadSubmitModal::new(store, window, cx));
+
+                (modal.clone(), Root::new(modal, window, cx))
+            });
+        let window = window.into();
         let mut vcx = VisualTestContext::from_window(window, cx);
         vcx.update(|window, cx| {
             modal.update(cx, |m, cx| {
@@ -1153,13 +1146,11 @@ mod tests {
 
         let mut modal_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| LaunchpadSubmitModal::new(st, window, cx));
-                modal_entity = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let m = cx.new(|cx| LaunchpadSubmitModal::new(st, window, cx));
+            modal_entity = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

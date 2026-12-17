@@ -74,7 +74,7 @@ fn main() -> ExitCode {
 
     // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
     let mut single_instance_warn: Option<String> = None;
-    let (_single_instance_guard, ipc_tx, mut ipc_rx) = match single_instance::acquire_or_forward(
+    let (_single_instance_guard, ipc_tx, ipc_rx) = match single_instance::acquire_or_forward(
         &data_dir,
         effective_app.channel,
         cli_arg_link.as_deref(),
@@ -148,42 +148,43 @@ fn main() -> ExitCode {
         })
         .detach();
 
-        match window::open_main_window(cx) {
-            Ok(handle) => {
+        let opening = window::open_main_window(cx);
+        cx.spawn(async move |cx| {
+            let handle = match opening.await {
+                Ok(handle) => handle,
+                Err(err) => {
+                    app_runtime::show_fatal_startup_error(
+                        "YeZi Window Error",
+                        &format!("Failed to open main window: {err}"),
+                    );
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            frame_trace::milestone("window_opened");
+            cx.update(|cx| {
                 theme::attach_window(&handle, cx);
 
                 // 主窗口就绪后一次性消费冷启动 CLI 深链
                 if let Some(cli_url) = core_for_run.system().get_cli_deep_link() {
                     router.update(cx, |r, cx| r.dispatch_raw_url(&cli_url, cx));
                 }
+            });
 
-                // 消费后续热启动 IPC / macOS on_open_urls 事件并激活主窗口
-                if let Some(mut rx) = ipc_rx.take() {
-                    let router_ipc = router.clone();
-                    cx.spawn(async move |cx| {
-                        while let Some(ev) = rx.recv().await {
-                            let _ = handle.update(cx, |_, window, cx| {
-                                window.activate_window();
-                                cx.activate(true);
-                            });
-                            if let IpcEvent::DeepLink(raw_url) = ev {
-                                router_ipc.update(cx, |r, cx| {
-                                    r.dispatch_raw_url(&raw_url, cx);
-                                });
-                            }
-                        }
-                    })
-                    .detach();
+            // 消费后续热启动 IPC / macOS on_open_urls 事件并激活主窗口
+            if let Some(mut rx) = ipc_rx {
+                while let Some(ev) = rx.recv().await {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        cx.activate(true);
+                    });
+                    if let IpcEvent::DeepLink(raw_url) = ev {
+                        router.update(cx, |r, cx| r.dispatch_raw_url(&raw_url, cx));
+                    }
                 }
             }
-            Err(err) => {
-                app_runtime::show_fatal_startup_error(
-                    "YeZi Window Error",
-                    &format!("Failed to open main window: {err}"),
-                );
-                cx.quit();
-            }
-        }
+        })
+        .detach();
     });
 
     ExitCode::SUCCESS

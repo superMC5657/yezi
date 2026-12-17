@@ -1151,14 +1151,12 @@ mod tests {
             }
         }
 
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             let store = toast_store.clone();
-            cx.open_window(Default::default(), move |window, cx| {
-                let layer = cx.new(|cx| ToastLayer::new(store, cx));
-                let view = cx.new(|_| FeedbackHarness(layer));
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .unwrap()
+            let layer = cx.new(|cx| ToastLayer::new(store, cx));
+            let view = cx.new(|_| FeedbackHarness(layer));
+
+            Root::new(view, window, cx)
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(800.0), px(600.0)));

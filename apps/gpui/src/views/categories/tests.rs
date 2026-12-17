@@ -88,29 +88,25 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     }
     core.state.catalog.set_collected_items(items);
 
-    let (store, view, handle) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::ZhCn);
-        theme::init(cx);
-        YeziGlobal::init(cx, Arc::clone(&core), tokio);
-        let store = AppStore::init(cx);
-        store.update(cx, |s, cx| {
-            s.catalog
-                .set_full_catalog_apps(core.state.catalog.merged_summaries());
-            s.navigate(ViewType::Categories, cx);
-        });
+    let ((store, view), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.catalog
+                    .set_full_catalog_apps(core.state.catalog.merged_summaries());
+                s.navigate(ViewType::Categories, cx);
+            });
 
-        let mut slot = None;
-        let st_win = store.clone();
-        let handle = cx
-            .open_window(Default::default(), |window, cx| {
-                let v = cx.new(|cx| CategoriesView::new(st_win, window, cx));
-                slot = Some(v.clone());
-                cx.new(|cx| Root::new(v, window, cx))
-            })
-            .unwrap();
-        (store, slot.unwrap(), handle)
-    });
+            let st_win = store.clone();
+
+            let v = cx.new(|cx| CategoriesView::new(st_win, window, cx));
+
+            ((store, v.clone()), Root::new(v, window, cx))
+        });
 
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     vcx.simulate_resize(size(px(1000.0), px(720.0)));

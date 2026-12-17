@@ -638,22 +638,19 @@ fn checksum_waits_for_another_apps_binding_and_closing_discards_gates(cx: &mut T
 fn rendered_file_review_cancels_then_binds_exactly_once(cx: &mut TestAppContext) {
     use gpui::{px, size, Modifiers, MouseButton, VisualTestContext};
     use gpui_component::Root;
-    let (store, handle) = cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::shell::init_keybindings(cx);
-        Locale::init(cx, Locale::EnUs);
-        crate::theme::init(cx);
-        cx.set_global(Recorder::default());
-        let store = AppStore::init(cx);
-        let handle = cx
-            .open_window(Default::default(), |window, cx| {
-                let shell =
-                    cx.new(|cx| crate::shell::MainShellView::new(store.clone(), window, cx));
-                cx.new(|cx| Root::new(shell, window, cx))
-            })
-            .unwrap();
-        (store, handle)
-    });
+    let (store, handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            crate::shell::init_keybindings(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            cx.set_global(Recorder::default());
+            let store = AppStore::init(cx);
+
+            let shell = cx.new(|cx| crate::shell::MainShellView::new(store.clone(), window, cx));
+
+            (store, Root::new(shell, window, cx))
+        });
     let mut window = VisualTestContext::from_window(handle.into(), cx);
     window.simulate_resize(size(px(1240.), px(840.)));
     for token in ["cancel", "bind"] {

@@ -85,7 +85,10 @@ pub fn persist_main_window_size(window: &Window, core: &CoreRuntime) {
 }
 
 /// 使用自定义根视图构建器打开主窗口，并自动包裹 `gpui_component::Root` 与挂载关闭前尺寸持久化钩子。
-pub fn open_main_window_with<V, F>(cx: &mut App, build_view: F) -> gpui::Result<WindowHandle<Root>>
+pub fn open_main_window_with<V, F>(
+    cx: &mut App,
+    build_view: F,
+) -> gpui::Task<gpui::Result<WindowHandle<Root>>>
 where
     V: Render + 'static,
     F: FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
@@ -93,7 +96,7 @@ where
     let core = std::sync::Arc::clone(&YeziGlobal::global(cx).core);
     let options = compute_main_window_options(&core, cx);
 
-    let handle = cx.open_window(options, move |window, cx| {
+    cx.open_window(options, move |window, cx| {
         let core_on_close = std::sync::Arc::clone(&core);
         window.on_window_should_close(cx, move |window, _cx| {
             persist_main_window_size(window, &core_on_close);
@@ -102,14 +105,11 @@ where
 
         let view = cx.new(|cx| build_view(window, cx));
         cx.new(|cx| Root::new(view, window, cx))
-    })?;
-
-    crate::frame_trace::milestone("window_opened");
-    Ok(handle)
+    })
 }
 
 /// 打开主窗口并挂载 [`MainShellView`] 到 `gpui_component::Root`。
-pub fn open_main_window(cx: &mut App) -> gpui::Result<WindowHandle<Root>> {
+pub fn open_main_window(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
     if !cx.has_global::<Locale>() {
         Locale::init(cx, Locale::default());
     }
@@ -124,6 +124,22 @@ pub fn open_main_window(cx: &mut App) -> gpui::Result<WindowHandle<Root>> {
     open_main_window_with(cx, move |window, cx| {
         MainShellView::new(app_store, window, cx)
     })
+}
+
+/// 在测试窗口构建时一并返回需要断言的视图或状态。
+#[cfg(test)]
+pub(crate) fn test_window<V: Render + 'static, T>(
+    cx: &mut gpui::TestAppContext,
+    size: gpui::Size<gpui::Pixels>,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> (T, V),
+) -> (T, WindowHandle<V>) {
+    let mut state = None;
+    let handle = cx.open_window(size, |window, cx| {
+        let (value, root) = build(window, cx);
+        state = Some(value);
+        root
+    });
+    (state.unwrap(), handle)
 }
 
 #[cfg(test)]
@@ -191,15 +207,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn open_main_window_mounts_root_and_persists_size_on_close(cx: &mut TestAppContext) {
+    async fn open_main_window_mounts_root_and_persists_size_on_close(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let (_dir, tokio, core) = test_core();
 
-        let handle = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             init_components(cx);
             YeziGlobal::init(cx, std::sync::Arc::clone(&core), tokio);
-            open_main_window(cx).unwrap()
+            open_main_window(cx)
         });
+        assert!(cx.windows().is_empty());
+        let handle = opening.await.unwrap();
+        assert_eq!(cx.windows(), vec![handle.into()]);
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1360.), px(880.)));

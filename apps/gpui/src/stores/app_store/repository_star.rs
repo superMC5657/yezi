@@ -351,19 +351,17 @@ mod tests {
         use gpui::{px, size, VisualTestContext};
         use gpui_component::Root;
         use yezi_core::oauth::OAuthUser;
-        let (store, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
-                    cx.new(|cx| Root::new(host, window, cx))
-                })
-                .unwrap();
-            (store, handle)
-        });
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+
+                (store, Root::new(host, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1200.), px(850.)));
         let draw = |vcx: &mut VisualTestContext| {

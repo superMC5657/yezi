@@ -126,20 +126,17 @@ fn featured_reloads_offscreen_visits_once_on_return(cx: &mut TestAppContext) {
     opts.background_tasks = false;
     opts.init_logger = false;
     let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
-    let (store, _view) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::EnUs);
-        theme::init(cx);
-        let store = AppStore::init(cx);
-        let mut view = None;
-        cx.open_window(Default::default(), |window, cx| {
-            view = Some(cx.new(|cx| FeaturedView::new(store.clone(), window, cx)));
-            cx.new(|_| gpui::Empty)
-        })
-        .unwrap();
-        YeziGlobal::init(cx, core, tokio);
-        (store, view.unwrap())
-    });
+    let ((store, _view), _) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+
+            let view = cx.new(|cx| FeaturedView::new(store.clone(), window, cx));
+            YeziGlobal::init(cx, core, tokio);
+            ((store, view), gpui::Empty)
+        });
     frame_trace::enable_for_test();
     store.update(cx, |s, cx| s.navigate(ViewType::Latest, cx));
     for id in ["microsoft/powertoys", "microsoft/vscode"] {
@@ -169,32 +166,28 @@ fn featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh(cx: &mut 
     let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
 
-    let (store, view, handle) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::ZhCn);
-        theme::init(cx);
-        YeziGlobal::init(cx, Arc::clone(&core), tokio);
-        let store = AppStore::init(cx);
-        store.update(cx, |s, cx| {
-            s.catalog.set_full_catalog_apps(vec![
-                sample_summary("acme/a", "App A", "dev", vec!["windows"]),
-                sample_summary("acme/b", "App B", "dev", vec!["windows"]),
-                sample_summary("acme/c", "App C", "media", vec!["windows"]),
-            ]);
-            cx.notify();
-        });
+    let ((store, view), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            YeziGlobal::init(cx, Arc::clone(&core), tokio);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.catalog.set_full_catalog_apps(vec![
+                    sample_summary("acme/a", "App A", "dev", vec!["windows"]),
+                    sample_summary("acme/b", "App B", "dev", vec!["windows"]),
+                    sample_summary("acme/c", "App C", "media", vec!["windows"]),
+                ]);
+                cx.notify();
+            });
 
-        let mut view_slot = None;
-        let st_win = store.clone();
-        let handle = cx
-            .open_window(Default::default(), |window, cx| {
-                let v = cx.new(|cx| FeaturedView::new(st_win, window, cx));
-                view_slot = Some(v.clone());
-                cx.new(|cx| Root::new(v, window, cx))
-            })
-            .unwrap();
-        (store, view_slot.unwrap(), handle)
-    });
+            let st_win = store.clone();
+
+            let v = cx.new(|cx| FeaturedView::new(st_win, window, cx));
+
+            ((store, v.clone()), Root::new(v, window, cx))
+        });
 
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     vcx.simulate_resize(size(px(1100.0), px(800.0)));
@@ -283,26 +276,24 @@ fn hero_banner_renders_without_peers_and_hides_visual_below_min_width(cx: &mut T
         Rc::new(RefCell::new(None));
     let banner_bounds: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
 
-    let (store, handle) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::ZhCn);
-        theme::init(cx);
-        let store = AppStore::init(cx);
-        let st_win = store.clone();
-        let snap_win = Rc::clone(&snapshot);
-        let bounds_win = Rc::clone(&banner_bounds);
-        let handle = cx
-            .open_window(Default::default(), |window, cx| {
-                let view = cx.new(|_| HeroBannerHarness {
-                    store: st_win,
-                    snapshot: snap_win,
-                    banner_bounds: bounds_win,
-                });
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .unwrap();
-        (store, handle)
-    });
+    let (store, handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let st_win = store.clone();
+            let snap_win = Rc::clone(&snapshot);
+            let bounds_win = Rc::clone(&banner_bounds);
+
+            let view = cx.new(|_| HeroBannerHarness {
+                store: st_win,
+                snapshot: snap_win,
+                banner_bounds: bounds_win,
+            });
+
+            (store, Root::new(view, window, cx))
+        });
 
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     let draw_and_sync = |vcx: &mut VisualTestContext, cx: &mut TestAppContext| {
@@ -399,7 +390,7 @@ fn retained_routes_ignore_background_updates_and_consume_latest_inputs_once(
     use crate::views::ViewRouter;
     enable_for_test();
     let router = ViewRouter::with_discovery_routes();
-    let (store, handle) = cx.update(|cx| {
+    let (store, handle) = crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |_, cx| {
         gpui_component::init(cx);
         Locale::init(cx, Locale::EnUs);
         theme::init(cx);
@@ -412,10 +403,8 @@ fn retained_routes_ignore_background_updates_and_consume_latest_inputs_once(
                 vec!["windows"],
             )])
         });
-        let handle = cx
-            .open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty))
-            .unwrap();
-        (store, handle)
+
+        (store, gpui::Empty)
     });
     let mut window = VisualTestContext::from_window(handle.into(), cx);
     for _ in 0..2 {
@@ -465,19 +454,16 @@ fn retained_routes_ignore_background_updates_and_consume_latest_inputs_once(
 
 #[gpui::test]
 fn home_search_cancels_debounce_and_rotates_once_on_return(cx: &mut TestAppContext) {
-    let (store, view) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::EnUs);
-        theme::init(cx);
-        let store = AppStore::init(cx);
-        let mut slot = None;
-        cx.open_window(Default::default(), |window, cx| {
-            slot = Some(cx.new(|cx| FeaturedView::new(store.clone(), window, cx)));
-            cx.new(|_| gpui::Empty)
-        })
-        .unwrap();
-        (store, slot.unwrap())
-    });
+    let ((store, view), _) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+
+            let slot = cx.new(|cx| FeaturedView::new(store.clone(), window, cx));
+            ((store, slot), gpui::Empty)
+        });
     let seed = view.update(cx, |v, cx| {
         v.set_page_for_test(
             FeaturedPage {
@@ -526,34 +512,31 @@ fn late_discovery_results_cannot_preheat_or_restore_counts_after_leaving(cx: &mu
     opts.background_tasks = false;
     opts.init_logger = false;
     let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
-    let (store, featured, latest, categories) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::EnUs);
-        theme::init(cx);
-        YeziGlobal::init(cx, core, tokio);
-        let store = cx.new(|cx| AppStore::new(cx));
-        store.update(cx, |s, _| {
-            s.catalog.set_full_catalog_apps(vec![sample_summary(
-                "acme/a",
-                "A",
-                "dev",
-                vec!["windows"],
-            )]);
-        });
-        let mut slots = None;
-        enable_for_test();
-        cx.open_window(Default::default(), |w, cx| {
-            slots = Some((
+    let ((store, featured, latest, categories), _) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |w, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            YeziGlobal::init(cx, core, tokio);
+            let store = cx.new(|cx| AppStore::new(cx));
+            store.update(cx, |s, _| {
+                s.catalog.set_full_catalog_apps(vec![sample_summary(
+                    "acme/a",
+                    "A",
+                    "dev",
+                    vec!["windows"],
+                )]);
+            });
+
+            enable_for_test();
+            let slots = (
                 cx.new(|cx| FeaturedView::new(store.clone(), w, cx)),
                 cx.new(|cx| LatestView::new(store.clone(), w, cx)),
                 cx.new(|cx| CategoriesView::new(store.clone(), w, cx)),
-            ));
-            cx.new(|_| gpui::Empty)
-        })
-        .unwrap();
-        let (featured, latest, categories) = slots.unwrap();
-        (store, featured, latest, categories)
-    });
+            );
+            let (featured, latest, categories) = slots;
+            ((store, featured, latest, categories), gpui::Empty)
+        });
     store.update(cx, |s, cx| s.navigate(ViewType::Latest, cx));
     store.update(cx, |s, cx| s.open_category("dev", cx));
     assert_eq!(
@@ -600,7 +583,7 @@ fn detail_routes_home_cards_open_and_restore_the_same_trigger(cx: &mut TestAppCo
             },
         )
     };
-    let (store, window) = cx.update(|cx| {
+    let (store, window) = crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |w, cx| {
         gpui_component::init(cx);
         Locale::init(cx, Locale::EnUs);
         theme::init(cx);
@@ -613,34 +596,31 @@ fn detail_routes_home_cards_open_and_restore_the_same_trigger(cx: &mut TestAppCo
                 viewed_at: 100,
             }]);
         });
-        let window = cx
-            .open_window(Default::default(), |w, cx| {
-                let feature = cx.new(|cx| FeaturedView::new(store.clone(), w, cx));
-                feature.update(cx, |v, cx| {
-                    v.set_page_for_test(
-                        FeaturedPage {
-                            profile_state: ProfileState::Warm,
-                            hero: ["a/hero", "a/shelf"]
-                                .into_iter()
-                                .map(|id| FeaturedPick {
-                                    app: app(id),
-                                    reasons: vec![],
-                                })
-                                .collect(),
-                            shelves: vec![],
-                        },
-                        cx,
-                    )
-                });
-                let router = ViewRouter::with_discovery_routes()
-                    .with_route(ViewRoute::Featured, move |_, _, _| {
-                        feature.clone().into_any_element()
-                    });
-                let shell = cx.new(|cx| MainShellView::with_router(store.clone(), router, w, cx));
-                cx.new(|cx| Root::new(shell, w, cx))
-            })
-            .unwrap();
-        (store, window)
+
+        let feature = cx.new(|cx| FeaturedView::new(store.clone(), w, cx));
+        feature.update(cx, |v, cx| {
+            v.set_page_for_test(
+                FeaturedPage {
+                    profile_state: ProfileState::Warm,
+                    hero: ["a/hero", "a/shelf"]
+                        .into_iter()
+                        .map(|id| FeaturedPick {
+                            app: app(id),
+                            reasons: vec![],
+                        })
+                        .collect(),
+                    shelves: vec![],
+                },
+                cx,
+            )
+        });
+        let router = ViewRouter::with_discovery_routes()
+            .with_route(ViewRoute::Featured, move |_, _, _| {
+                feature.clone().into_any_element()
+            });
+        let shell = cx.new(|cx| MainShellView::with_router(store.clone(), router, w, cx));
+
+        (store, Root::new(shell, w, cx))
     });
     let mut vcx = VisualTestContext::from_window(window.into(), cx);
     vcx.simulate_resize(size(px(1440.), px(980.)));

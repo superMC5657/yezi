@@ -944,16 +944,14 @@ mod tests {
         }
 
         let votes = Rc::new(std::cell::Cell::new(0));
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::EnUs);
             crate::theme::init(cx);
             let store = AppStore::init(cx);
-            cx.open_window(Default::default(), |window, cx| {
-                let grid = cx.new(|_| Grid(store, votes.clone()));
-                cx.new(|cx| Root::new(grid, window, cx))
-            })
-            .unwrap()
+            let grid = cx.new(|_| Grid(store, votes.clone()));
+
+            Root::new(grid, window, cx)
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1000.), px(950.)));
@@ -1047,42 +1045,39 @@ mod tests {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/brand/icons");
         let path_a = assets.join("32x32.png");
         let path_b = assets.join("128x128.png");
-        let (icons, card, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let icons = store.read(cx).icon_store().unwrap();
-            icons.update(cx, |icons, cx| {
-                assert!(
-                    icons
-                        .admit_icon_hit(AdmitIconHitArgs::local(ID, path_a.clone()), cx)
-                        .accepted
-                );
-                let mut b = AdmitIconHitArgs::local("fixture/seed-b", path_b.clone());
-                b.remote_url = Some(B_URL.into());
-                assert!(icons.admit_icon_hit(b, cx).accepted);
+        let ((icons, card), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                let icons = store.read(cx).icon_store().unwrap();
+                icons.update(cx, |icons, cx| {
+                    assert!(
+                        icons
+                            .admit_icon_hit(AdmitIconHitArgs::local(ID, path_a.clone()), cx)
+                            .accepted
+                    );
+                    let mut b = AdmitIconHitArgs::local("fixture/seed-b", path_b.clone());
+                    b.remote_url = Some(B_URL.into());
+                    assert!(icons.admit_icon_hit(b, cx).accepted);
+                });
+                let card = cx.new(|_| Card {
+                    entry: build_preview_launchpad_entry(
+                        &LaunchpadSubmitForm {
+                            app_name: "Demo".into(),
+                            maker_note: "Example".into(),
+                            ..Default::default()
+                        },
+                        None,
+                        None,
+                    ),
+                    store,
+                    preview: false,
+                });
+
+                ((icons, card.clone()), Root::new(card, window, cx))
             });
-            let card = cx.new(|_| Card {
-                entry: build_preview_launchpad_entry(
-                    &LaunchpadSubmitForm {
-                        app_name: "Demo".into(),
-                        maker_note: "Example".into(),
-                        ..Default::default()
-                    },
-                    None,
-                    None,
-                ),
-                store,
-                preview: false,
-            });
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| Root::new(card.clone(), window, cx))
-                })
-                .unwrap();
-            (icons, card, handle)
-        });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         for pinned in [false, true] {
             if pinned {

@@ -707,13 +707,11 @@ mod tests {
         });
         let mut host_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let host = cx.new(|cx| ModalHost::new(st, window, cx));
-                host_entity = Some(host.clone());
-                cx.new(|cx| Root::new(host, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let host = cx.new(|cx| ModalHost::new(st, window, cx));
+            host_entity = Some(host.clone());
+
+            Root::new(host, window, cx)
         });
         let host = host_entity.unwrap();
         let vcx = VisualTestContext::from_window(handle.into(), cx);

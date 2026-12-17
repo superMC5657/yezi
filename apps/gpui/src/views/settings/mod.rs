@@ -552,21 +552,17 @@ mod tests {
     #[gpui::test]
     fn round_two_settings_clear_search_returns_focus_to_the_query(cx: &mut TestAppContext) {
         use crate::components::app_card::press_card_key;
-        let (view, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut slot = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let view = cx.new(|cx| SettingsView::new(store, window, cx));
-                    slot = Some(view.clone());
-                    cx.new(|cx| Root::new(view, window, cx))
-                })
-                .unwrap();
-            (slot.unwrap(), handle)
-        });
+        let (view, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let view = cx.new(|cx| SettingsView::new(store, window, cx));
+
+                (view.clone(), Root::new(view, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(600.), px(720.)));
         vcx.update(|window, cx| {
@@ -593,30 +589,27 @@ mod tests {
 
     #[gpui::test]
     fn sidebar_account_opens_lazy_settings_inside_view_shell(cx: &mut TestAppContext) {
-        let (store, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAccount), cx);
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAccount), cx);
+                });
+                let router = crate::views::ViewRouter::with_all_routes();
+                let shell = cx.new(|cx| {
+                    ViewShell::new(
+                        store.clone(),
+                        move |store, window, cx| router.render_active(store, window, cx),
+                        cx,
+                    )
+                });
+                ViewShell::install_global(cx, &shell);
+
+                (store, Root::new(shell, window, cx))
             });
-            let router = crate::views::ViewRouter::with_all_routes();
-            let shell = cx.new(|cx| {
-                ViewShell::new(
-                    store.clone(),
-                    move |store, window, cx| router.render_active(store, window, cx),
-                    cx,
-                )
-            });
-            ViewShell::install_global(cx, &shell);
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| Root::new(shell, window, cx))
-                })
-                .unwrap();
-            (store, handle)
-        });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         for _ in 0..3 {
             vcx.run_until_parked();
@@ -633,25 +626,22 @@ mod tests {
 
     #[gpui::test]
     fn settings_view_consumes_anchor_focus_and_highlights_target(cx: &mut TestAppContext) {
-        let (store, view, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAccount), cx);
+        let ((store, view), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate_with_focus(ViewType::Settings, Some(ViewFocus::SettingsAccount), cx);
+                });
+
+                let st = store.clone();
+
+                let v = cx.new(|cx| SettingsView::new(st, window, cx));
+
+                ((store, v.clone()), Root::new(v, window, cx))
             });
-            let mut slot = None;
-            let st = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let v = cx.new(|cx| SettingsView::new(st, window, cx));
-                    slot = Some(v.clone());
-                    cx.new(|cx| Root::new(v, window, cx))
-                })
-                .unwrap();
-            (store, slot.unwrap(), handle)
-        });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1000.0), px(800.0)));

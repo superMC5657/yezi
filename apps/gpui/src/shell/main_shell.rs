@@ -219,24 +219,20 @@ mod tests {
 
     #[gpui::test]
     fn main_shell_mounts_titlebar_sidebar_view_shell_toast_and_modal_slot(cx: &mut TestAppContext) {
-        let (store, shell, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::shell::titlebar::init_keybindings(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
+        let ((store, shell), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                crate::shell::titlebar::init_keybindings(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
 
-            let mut shell_entity = None;
-            let st_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let s = cx.new(|cx| MainShellView::new(st_win, window, cx));
-                    shell_entity = Some(s.clone());
-                    cx.new(|cx| Root::new(s, window, cx))
-                })
-                .unwrap();
-            (store, shell_entity.unwrap(), handle)
-        });
+                let st_win = store.clone();
+
+                let s = cx.new(|cx| MainShellView::new(st_win, window, cx));
+
+                ((store, s.clone()), Root::new(s, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1280.0), px(860.0)));
@@ -283,51 +279,49 @@ mod tests {
             .name("installed-1mb-stack".to_string())
             .stack_size(1024 * 1024)
             .spawn(|| {
-                let cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
-                let (store, handle) = cx.update(|cx| {
-                    gpui_component::init(cx);
-                    crate::shell::titlebar::init_keybindings(cx);
-                    Locale::init(cx, Locale::ZhCn);
-                    theme::init(cx);
-                    let store = AppStore::init(cx);
-                    store.update(cx, |s, cx| {
-                        s.library
-                            .set_installed_apps(vec![yezi_core::models::InstalledApp {
+                let mut cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
+                let (store, handle) =
+                    crate::window::test_window(&mut cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                        gpui_component::init(cx);
+                        crate::shell::titlebar::init_keybindings(cx);
+                        Locale::init(cx, Locale::ZhCn);
+                        theme::init(cx);
+                        let store = AppStore::init(cx);
+                        store.update(cx, |s, cx| {
+                            s.library
+                                .set_installed_apps(vec![yezi_core::models::InstalledApp {
+                                    app_id: "acme/tool".to_string(),
+                                    app_name: "Tool".to_string(),
+                                    version: "1.0.0".to_string(),
+                                    version_source: yezi_core::models::VersionSource::Manual,
+                                    installed_at: 1000,
+                                    install_method: "portable_zip".to_string(),
+                                    install_scope: None,
+                                    install_path: "C:\\Apps\\Tool.exe".to_string(),
+                                    asset_name: "Tool.zip".to_string(),
+                                    asset_sha256: String::new(),
+                                    uninstall_command: None,
+                                    icon: None,
+                                    icon_bg: None,
+                                }]);
+                            s.library.updates = vec![yezi_core::models::UpdateItem {
                                 app_id: "acme/tool".to_string(),
                                 app_name: "Tool".to_string(),
-                                version: "1.0.0".to_string(),
-                                version_source: yezi_core::models::VersionSource::Manual,
-                                installed_at: 1000,
-                                install_method: "portable_zip".to_string(),
-                                install_scope: None,
-                                install_path: "C:\\Apps\\Tool.exe".to_string(),
-                                asset_name: "Tool.zip".to_string(),
-                                asset_sha256: String::new(),
-                                uninstall_command: None,
+                                current_version: "1.0.0".to_string(),
+                                latest_version: "1.1.0".to_string(),
+                                changelog: "Bug fixes".to_string(),
                                 icon: None,
                                 icon_bg: None,
-                            }]);
-                        s.library.updates = vec![yezi_core::models::UpdateItem {
-                            app_id: "acme/tool".to_string(),
-                            app_name: "Tool".to_string(),
-                            current_version: "1.0.0".to_string(),
-                            latest_version: "1.1.0".to_string(),
-                            changelog: "Bug fixes".to_string(),
-                            icon: None,
-                            icon_bg: None,
-                        }];
-                        cx.notify();
-                    });
+                            }];
+                            cx.notify();
+                        });
 
-                    let st_win = store.clone();
-                    let handle = cx
-                        .open_window(Default::default(), |window, cx| {
-                            let s = cx.new(|cx| MainShellView::new(st_win, window, cx));
-                            cx.new(|cx| Root::new(s, window, cx))
-                        })
-                        .unwrap();
-                    (store, handle)
-                });
+                        let st_win = store.clone();
+
+                        let s = cx.new(|cx| MainShellView::new(st_win, window, cx));
+
+                        (store, Root::new(s, window, cx))
+                    });
 
                 let mut vcx = VisualTestContext::from_window(handle.into(), &cx);
                 vcx.simulate_resize(size(px(1280.0), px(860.0)));

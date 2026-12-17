@@ -117,13 +117,11 @@ async fn rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_ca
 
     let mut modal_entity = None;
     let st = store.clone();
-    let handle = cx.update(|cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            let m = cx.new(|cx| RulesManagerModal::new(st, window, cx));
-            modal_entity = Some(m.clone());
-            cx.new(|cx| Root::new(m, window, cx))
-        })
-        .unwrap()
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        let m = cx.new(|cx| RulesManagerModal::new(st, window, cx));
+        modal_entity = Some(m.clone());
+
+        Root::new(m, window, cx)
     });
     let modal = modal_entity.unwrap();
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);

@@ -216,7 +216,7 @@ mod tests {
     use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext};
 
     #[gpui::test]
-    fn active_images_survive_decode_capacity_until_removed(cx: &mut TestAppContext) {
+    async fn active_images_survive_decode_capacity_until_removed(cx: &mut TestAppContext) {
         struct Gallery {
             paths: Vec<PathBuf>,
             ready: usize,
@@ -245,10 +245,11 @@ mod tests {
         let last = paths[count - 1].clone();
         frame_trace::enable_for_test();
         let view = cx.new(|_| Gallery { paths, ready: 0 });
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, _| view.clone())
-                .unwrap()
+        let opening = cx.update(|cx| {
+            let view = view.clone();
+            cx.open_window(Default::default(), move |_, _| view)
         });
+        let handle = opening.await.unwrap();
         let mut window = VisualTestContext::from_window(handle.into(), cx);
         let draw = |w: &mut VisualTestContext| {
             w.update(|w, cx| {
@@ -302,7 +303,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn icon_store_local_decode_is_single_flight_and_rechecks_removed_files(
+    async fn icon_store_local_decode_is_single_flight_and_rechecks_removed_files(
         cx: &mut TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -319,10 +320,11 @@ mod tests {
             failed: false,
             recheck: false,
         });
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, _| view.clone())
-                .unwrap()
+        let opening = cx.update(|cx| {
+            let view = view.clone();
+            cx.open_window(Default::default(), move |_, _| view)
         });
+        let handle = opening.await.unwrap();
         let mut window = VisualTestContext::from_window(handle.into(), cx);
         let draw = |w: &mut VisualTestContext| {
             w.run_until_parked();

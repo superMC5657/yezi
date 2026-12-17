@@ -93,55 +93,49 @@ fn main_window(
     route: ViewType,
 ) -> (VisualTestContext, Entity<AppStore>, Entity<MainShellView>) {
     frame_trace::init();
-    let (store, shell, handle) = cx.update(|cx| {
-        crate::window::init_components(cx);
-        Locale::init(cx, Locale::EnUs);
-        theme::init(cx);
-        // Keep startup and network tasks out of the deterministic window.
-        let store = AppStore::init(cx);
-        store.update(cx, |s, cx| {
-            s.catalog.set_full_catalog_apps(catalog());
-            let entries = vec![make_custom_entry(
-                "acme/local",
-                "collected",
-                false,
-                &["windows"],
-            )];
-            s.catalog.sync_local_library_from_entries(&entries);
-            s.library.set_custom_app_entries(entries);
-            s.library.set_installed_apps(
-                (0..20)
-                    .map(|i| make_installed(&format!("acme/app{i}"), "portable"))
-                    .collect(),
-            );
-            for i in 0..4 {
-                s.library
-                    .upsert_update_item(make_update(&format!("acme/app{i}")));
-            }
-            s.library.update_rules = [0, 1]
-                .map(|i| UpdateRule {
-                    app_id: format!("acme/app{i}"),
-                    skipped_version: None,
-                    is_frozen: i == 1,
-                    is_hidden: i == 0,
-                    updated_at: 1,
-                })
-                .into();
-            s.set_selected_platforms(BTreeSet::from([PlatformId::Windows]), cx);
-            s.navigate(route, cx);
-        });
+    let ((store, shell), handle) =
+        crate::window::test_window(cx, size(px(1280.), px(860.)), |window, cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            // Keep startup and network tasks out of the deterministic window.
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.catalog.set_full_catalog_apps(catalog());
+                let entries = vec![make_custom_entry(
+                    "acme/local",
+                    "collected",
+                    false,
+                    &["windows"],
+                )];
+                s.catalog.sync_local_library_from_entries(&entries);
+                s.library.set_custom_app_entries(entries);
+                s.library.set_installed_apps(
+                    (0..20)
+                        .map(|i| make_installed(&format!("acme/app{i}"), "portable"))
+                        .collect(),
+                );
+                for i in 0..4 {
+                    s.library
+                        .upsert_update_item(make_update(&format!("acme/app{i}")));
+                }
+                s.library.update_rules = [0, 1]
+                    .map(|i| UpdateRule {
+                        app_id: format!("acme/app{i}"),
+                        skipped_version: None,
+                        is_frozen: i == 1,
+                        is_hidden: i == 0,
+                        updated_at: 1,
+                    })
+                    .into();
+                s.set_selected_platforms(BTreeSet::from([PlatformId::Windows]), cx);
+                s.navigate(route, cx);
+            });
 
-        let options = crate::window::build_main_window_options(1280., 860., cx);
-        let mut shell = None;
-        let handle = cx
-            .open_window(options, |window, cx| {
-                let view = cx.new(|cx| MainShellView::new(store.clone(), window, cx));
-                shell = Some(view.clone());
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .unwrap();
-        (store, shell.unwrap(), handle)
-    });
+            let view = cx.new(|cx| MainShellView::new(store.clone(), window, cx));
+
+            ((store, view.clone()), Root::new(view, window, cx))
+        });
 
     let mut window = VisualTestContext::from_window(handle.into(), cx);
     window.simulate_resize(size(px(1280.), px(860.)));
@@ -723,25 +717,23 @@ impl gpui::Render for Cards {
 #[gpui::test]
 fn task_and_check_batches_reach_only_rendered_cards_and_downloads(cx: &mut TestAppContext) {
     use crate::views::installed::{manage_model::InstalledFilterTabId, InstalledView};
-    let (store, cards, installed, handle) = cx.update(|cx| {
-        crate::window::init_components(cx);
-        Locale::init(cx, Locale::EnUs);
-        theme::init(cx);
-        let store = AppStore::init(cx);
-        store.update(cx, |s, cx| s.navigate(ViewType::Installed, cx));
-        let mut cards = None;
-        let mut installed = None;
-        let handle = cx
-            .open_window(Default::default(), |window, cx| {
-                let view = cx.new(|cx| InstalledView::new(store.clone(), window, cx));
-                installed = Some(view.clone());
-                let content = cx.new(|_| Cards(store.clone(), view));
-                cards = Some(content.clone());
-                cx.new(|cx| Root::new(content, window, cx))
-            })
-            .unwrap();
-        (store, cards.unwrap(), installed.unwrap(), handle)
-    });
+    let ((store, cards, installed), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| s.navigate(ViewType::Installed, cx));
+
+            let view = cx.new(|cx| InstalledView::new(store.clone(), window, cx));
+
+            let content = cx.new(|_| Cards(store.clone(), view.clone()));
+
+            (
+                (store, content.clone(), view),
+                Root::new(content, window, cx),
+            )
+        });
     let mut window = VisualTestContext::from_window(handle.into(), cx);
     draw(&mut window);
     let counts = std::rc::Rc::new(std::cell::Cell::new((0, 0)));

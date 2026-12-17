@@ -946,21 +946,19 @@ mod tests {
         opts.init_logger = false;
         let core = bootstrap_core(&tokio, opts).unwrap();
         let mut form = None;
-        let (store, window) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            YeziGlobal::init(cx, core.clone(), tokio);
-            let window = cx
-                .open_window(Default::default(), |window, cx| {
-                    let view = cx.new(|cx| PendingDraftForm::new(store.clone(), window, cx));
-                    form = Some(view.clone());
-                    cx.new(|cx| Root::new(view, window, cx))
-                })
-                .unwrap();
-            (store, window)
-        });
+        let (store, window) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                YeziGlobal::init(cx, core.clone(), tokio);
+
+                let view = cx.new(|cx| PendingDraftForm::new(store.clone(), window, cx));
+                form = Some(view.clone());
+
+                (store, Root::new(view, window, cx))
+            });
         let form = form.unwrap();
         let mut item = make_blank_draft_item();
         item.owner = "acme".into();
