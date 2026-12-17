@@ -3958,6 +3958,124 @@ mod isolated_deb_facade {
         assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
     }
     #[tokio::test]
+    async fn old_release_reply_after_two_real_upgrades_cannot_emit_or_cache_a_stale_update() {
+        let sandbox = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        async fn update_site(root: &Path, tag: &str, version: &str) -> TestServer {
+            let name = format!("review-ide_{tag}_all.deb");
+            start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: tag,
+                    assets: vec![(&name, 5_000_000, build(root, version), true)],
+                },
+                Some(RequestLog::default()),
+                false,
+            )
+            .await
+        }
+        let install = |base: String, mode, attempt| {
+            let rt = rt.clone();
+            let sandbox = sandbox.clone();
+            async move {
+                DEB_API
+                    .scope(
+                        base,
+                        sandbox.scope(rt.installer().install_app_attempt(
+                            req(mode),
+                            None,
+                            Some(attempt),
+                        )),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let first = update_site(sandbox.root_path(), "1.0", "1:1.5.0-1").await;
+        install(first.base, InstallMode::Install, 1).await;
+        let stale = update_site(sandbox.root_path(), "99.0", "1:1.5.0-99").await;
+        // Hold the old reader *after* it has captured its installed snapshot and sent HTTP.
+        // Use another runtime+SQLite connection as a real writer; no service locks or clocks
+        // are mocked. No sleep determines ordering.
+        let reader = boot(data.path(), &sandbox).await;
+        let mut stream = reader.state.events.subscribe();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (resume, gate) = tokio::sync::oneshot::channel();
+        let forward = tokio::spawn(async move {
+            let mut pause = Some((entered, gate));
+            while let Ok((mut socket, _)) = listener.accept().await {
+                if let Some((entered, gate)) = pause.take() {
+                    let _ = entered.send(());
+                    if gate.await.is_err() {
+                        break;
+                    }
+                }
+                let target = stale.base.trim_start_matches("http://").to_owned();
+                tokio::spawn(async move {
+                    let mut server = tokio::net::TcpStream::connect(target).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut server).await;
+                });
+            }
+        });
+        let old = tokio::spawn(async move {
+            let src = DetailSources {
+                github_api_base: Some(&base),
+                forge: None,
+            };
+            crate::services::updates_check::check_for_updates_inner(&reader.state, true, src).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+            .await
+            .expect("old HTTP arrived")
+            .unwrap();
+        let second = update_site(sandbox.root_path(), "2.0", "1:1.5.0-2").await;
+        let third = update_site(sandbox.root_path(), "3.0", "1:1.5.0-3").await;
+        let b = install(second.base, InstallMode::Update, 2).await;
+        let c = install(third.base.clone(), InstallMode::Update, 3).await;
+        assert_eq!(b.version, c.version); // both normalize to 1.5.0
+        let current = DetailSources {
+            github_api_base: Some(&third.base),
+            forge: None,
+        };
+        assert!(
+            crate::services::updates_check::check_for_updates_inner(&rt.state, true, current)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let row = || {
+            rt.state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT latest_version FROM update_results WHERE app_id='acme/review-ide'",
+                    [],
+                )
+                .unwrap()
+        };
+        assert_eq!(row().as_deref(), Some("3.0"));
+        resume.send(()).unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(10), old)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        while let Ok(event) = stream.try_recv() {
+            assert!(
+                !matches!(event, yezi_net::events::CoreEvent::UpdateItemFound(_)),
+                "stale update reached the UI"
+            );
+        }
+        assert_eq!(row().as_deref(), Some("3.0"));
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        forward.abort();
+    }
+    #[tokio::test]
     async fn failed_receipt_commit_recovers_only_once_without_rerunning_dpkg() {
         let sandbox = DebSandbox::new().unwrap();
         let data = yezi_net::test_support::private_tempdir();
