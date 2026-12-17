@@ -1315,6 +1315,8 @@ mod tests {
         let id = "acme/review-ide";
         let mut app = sample_installed(id, "Review IDE");
         app.version = "1.5.0".into();
+        // Reconciled dpkg rows have an authoritative, non-editable auto version.
+        app.version_source = VersionSource::Auto;
         app.install_path = "/usr/bin/review-ide".into();
         app.install_method = "deb".into();
         app.asset_name = "review-ide_2.0.0_all.deb".into();
@@ -1335,12 +1337,16 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1100.), px(800.)));
         let draw = |vcx: &mut VisualTestContext| {
-            vcx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
+            // The first pass measures the viewport; the second includes its row.
+            for _ in 0..2 {
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
         };
         draw(&mut vcx);
+        assert!(vcx.debug_bounds("installed-acme/review-ide").is_some());
         assert!(vcx
             .debug_bounds("installed-version-chip-false-1.5.0")
             .is_some());
