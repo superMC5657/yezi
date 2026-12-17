@@ -28,7 +28,8 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 
 - [ ] 用隔离目录与包凭据样例覆盖首次安装到 /Applications、用户 Applications、仅 CLI 以及外部旧版升级都有可观测结果，验证安装后重启盘点。
 - [ ] 无变化退出、取消、另一个同名应用、延迟出现和安装失败均不得写入虚假新版。
-- [ ] 两端显示同一结果及可用动作。记录系统交接替代点，将真实 Installer.app 交互交给 37。
+- [x] Tauri 实际安装 hook、GPUI 实际队列和事件消费对 GUI/CLI 给出同样结果：取消、失败、待核对及同一次迟到已提交；重新读清单时拒绝未提交或其他代的回执。
+- [ ] 通过 37 核验 Installer.app／pkgutil 及原生交互后，两端实际显示和可用操作。
 
 ## 边界与交付
 
@@ -44,8 +45,8 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 ### 原始验收逐项对照
 
 1. 部分验证：隔离系统/用户 Applications、真实 flat PKG/XAR 元数据、CLI 路径筛选与 SQLite 共用回执；原生 pkgutil 读包及不同位置真实安装、重启未跑。
-2. 部分验证：无回执、非唯一归属及同名非目标拒绝；仅单组件 flat PKG 有包身份通路，Distribution 多组件包不会据此冒报成功。迟到注册已通过真实 SQLite 多次关闭再打开验证：不匹配的当前文件所有者保持待核实，唯一正确的包回执才按实装本地版本登记，不授予删除许可。真实 Installer.app 取消、失败及系统 pkgutil 仍需 37。
-3. 分层验证：通过共享 Core 输出状态；新增的两壳回归以实际安装动作和接收事件边界覆盖 GUI / CLI 的同一结果，Tauri 的实际 hook 套件 81/81（含两种 PKG），GPUI 等待固定候选复验。系统交接替代点只是子进程返回、实际本地文件树与收据查询；未启动 Installer.app。
+2. 部分验证：无回执、非唯一归属及同名非目标拒绝；单组件 flat PKG、可从嵌入组件静态一致确认身份/版本的 Distribution 有通路；多组件或身份不明不会据此冒报成功。迟到注册已通过真实 SQLite 多次关闭再打开验证：不匹配的当前文件所有者保持待核实，唯一正确的包回执才按实装本地版本登记，不授予删除许可。真实 Installer.app 取消、失败及系统 pkgutil 仍需 37。
+3. 分层验证：通过共享 Core 输出状态；新增的两壳回归以实际安装动作和接收事件边界覆盖 GUI / CLI 的同一结果，Tauri 的实际 hook 套件 81/81（含两种 PKG），GPUI 在固定 ef137f52 的 `pkg_gui_and_cli_use_the_same_pending_and_late_confirmed_receipts` 1/1。系统交接替代点只是子进程返回、实际本地文件树与收据查询；未启动 Installer.app。
 
 - XAR 元数据也识别标准 Distribution 内唯一、嵌入且身份/版本一致的组件；不执行 Distribution 脚本，不从网络获取引用。不把多个可选组件或身份有歧义的 PKG 当作已确认。
 
