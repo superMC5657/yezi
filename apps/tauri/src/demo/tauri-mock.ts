@@ -341,6 +341,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetInstalledApps();
     case 'install_app':
       return handleInstallApp(a);
+    case 'download_progress_snapshot':
+      return []; // Demo emits its progress directly; it has no persistent queue.
     case 'download_asset':
       return handleDownloadAsset(a);
     case 'cancel_download':

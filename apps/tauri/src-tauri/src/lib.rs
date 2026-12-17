@@ -85,6 +85,7 @@ pub fn run() {
             commands::get_installed_apps,
             commands::install_app,
             commands::download_asset,
+            commands::download_progress_snapshot,
             commands::cancel_download,
             commands::show_file_in_folder,
             commands::open_folder,

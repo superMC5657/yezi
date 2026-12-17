@@ -48,3 +48,5 @@ Linux 独立 target：Core 安装服务组 8/8；`package_runner_preserves_the_s
 候选 2bb3fee3 的 Linux Tauri Rust 实际命令序列化测试 package_command_ipc_keeps_public_fields_separate_from_the_diagnostic 已通过（yezi-tauri 3/3），配套 GPUI 队列也通过。补充此处执行证明，不代替不同原生系统的交互式授权。
 
 补验（bb04899d 后）：详情消费同一错误适配器，而非把真实结构化错误显示成 [object Object]；在线计划拒绝授权与含“取消纳管”“中止”“1602”的普通字符串仍为失败。既有案例真实命令序列化、批准凭据 IPC 与 GPUI 队列已运行；新 Tauri 合计五套 Vitest 109/109（含两类 Hook、IPC、活动详情及下载行），tsc 通过，GPU 窗口和新增 Rust 用例另作集成检查。
+
+续验：真实 Tauri 客户端将包工具 127 保留为授权/启动失败而非取消，独立字段与脱敏文案分离。Hook 覆盖同一原因的下载/安装/升级/批量操作，分别断言一层正确标题、原因不重复和批次无单项 Toast；同一文案中的 1602、中止、取消纳管仍失败。真实系统授权窗口属于 S10，已保留生产端结构化回执、现有确认令牌 IPC 往返与日志检查。

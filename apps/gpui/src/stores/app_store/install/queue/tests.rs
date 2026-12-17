@@ -128,6 +128,94 @@ fn only_background_install_failures_need_a_toast(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cancellation_toast_follows_focus_for_download_authorization_and_installer_stages(
+    cx: &mut TestAppContext,
+) {
+    use crate::stores::library_store::{ReviewPlan, UninstallReview};
+    for (mode, stage, notice) in [
+        (
+            DownloadTaskMode::DownloadOnly,
+            CancellationStage::Download,
+            "toast.download_cancelled",
+        ),
+        (
+            DownloadTaskMode::Install,
+            CancellationStage::Authorization,
+            "toast.authorization_cancelled",
+        ),
+        (
+            DownloadTaskMode::Update,
+            CancellationStage::Installer,
+            "toast.install_cancelled",
+        ),
+    ] {
+        for placement in ["inline", "covered", "closed", "other"] {
+            let store = setup(cx);
+            store.update(cx, |s, cx| {
+                let id = "acme/tool";
+                let job = match mode {
+                    DownloadTaskMode::DownloadOnly => {
+                        s.downloads
+                            .begin_command(id, mode, None, None, None, Default::default());
+                        None
+                    }
+                    _ => {
+                        let mode = if mode == DownloadTaskMode::Update {
+                            InstallMode::Update
+                        } else {
+                            InstallMode::Install
+                        };
+                        s.install_app_with_options(id, None, None, mode == InstallMode::Update, cx);
+                        Some(Recorder::take(cx, id, mode, None))
+                    }
+                };
+                s.replace_or_open_app_detail(id.into(), false, cx);
+                match placement {
+                    "covered" => s.library.uninstall_reviews.push_back(UninstallReview::new(
+                        "another/app".into(),
+                        "Another".into(),
+                        ReviewPlan::Removal(yezi_core::services::UninstallOutcome::NeedsReview {
+                            message: "inspect".into(),
+                        }),
+                    )),
+                    "closed" => {
+                        s.close_top_modal(cx);
+                    }
+                    "other" => s.replace_or_open_app_detail("acme/other".into(), false, cx),
+                    _ => {}
+                }
+                let error = match stage {
+                    CancellationStage::Download => {
+                        AppError::cancelled("download-cancelled: stopped")
+                    }
+                    CancellationStage::Authorization => AppError::AuthorizationCancelled,
+                    CancellationStage::Installer => AppError::cancelled("installer closed"),
+                };
+                if let Some(job) = job {
+                    s.receive_install(job, Err(error.into()), cx);
+                } else {
+                    s.receive_download(id, Err(error), cx);
+                }
+                let task = s.downloads.get(id).unwrap();
+                assert_eq!(task.status, DownloadTaskStatus::Cancelled, "{placement}");
+                assert_eq!(task.cancellation_stage, Some(stage), "{placement}");
+                let toasts = s.toast_store().unwrap().read(cx).toasts();
+                if placement == "inline" {
+                    assert!(toasts.is_empty());
+                } else {
+                    summary(s, cx, NoticeTone::Info, t(Locale::EnUs, notice));
+                }
+                s.replace_or_open_app_detail(id.into(), false, cx);
+                assert_eq!(
+                    s.toast_store().unwrap().read(cx).toasts().len(),
+                    usize::from(placement != "inline")
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn authorization_and_background_download_use_the_visible_modal(cx: &mut TestAppContext) {
     let store = setup(cx);
     let id = "acme/tool";

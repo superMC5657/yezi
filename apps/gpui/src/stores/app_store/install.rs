@@ -314,7 +314,16 @@ impl AppStore {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let attempt_id = self.downloads.get(app_id).and_then(|task| task.attempt_id);
+        let Some(task) = self.downloads.get(app_id) else {
+            return;
+        };
+        if task.status != crate::stores::DownloadTaskStatus::Downloading
+            || task.is_tampered()
+            || task.is_cancelling
+        {
+            return;
+        }
+        let attempt_id = task.attempt_id;
         match global
             .core
             .installer()

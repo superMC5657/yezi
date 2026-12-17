@@ -371,12 +371,45 @@ export async function onDownloadProgress(
   callback: (payload: DownloadProgressPayload) => void,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
-    const { task_id, attempt_id } = e.payload;
-    const attempt = activeAttempts.get(normalizeId(task_id));
-    if (attempt === undefined || attempt !== attempt_id) return;
+  let disposed = false;
+  let racing: Set<string> | undefined;
+  const activeKey = (frame: DownloadProgressPayload) => {
+    const key = normalizeId(frame.task_id);
+    const attempt = activeAttempts.get(key);
+    return attempt !== undefined && attempt === frame.attempt_id ? key : undefined;
+  };
+  const unlisten = await listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
+    const key = activeKey(e.payload);
+    if (disposed || !key) return;
+    racing?.add(key);
     callback(e.payload);
   });
+  const resync = async () => {
+    if (disposed || racing || activeAttempts.size === 0) return;
+    const receivedDuringRead = new Set<string>();
+    racing = receivedDuringRead;
+    try {
+      const snapshot = await tauriInvoke<DownloadProgressPayload[]>(CMD.downloadProgressSnapshot);
+      if (!disposed && Array.isArray(snapshot)) {
+        for (const frame of snapshot) {
+          const key = activeKey(frame);
+          if (key && !receivedDuringRead.has(key)) callback(frame);
+        }
+      }
+    } catch {
+      // A snapshot is advisory; the command receipt still settles the task.
+    } finally {
+      racing = undefined;
+    }
+  };
+  const onVisibility = () => { if (document.visibilityState === 'visible') void resync(); };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+  void resync();
+  return () => {
+    disposed = true;
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+    unlisten();
+  };
 }
 
 export async function getUpdateRules(): Promise<UpdateRule[]> {

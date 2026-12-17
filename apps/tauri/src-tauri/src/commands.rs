@@ -638,6 +638,48 @@ pub async fn download_asset(
         .map_err(|error| installer_receipt(error.into(), services::InstallerOperation::Download))
 }
 
+#[tauri::command]
+pub fn download_progress_snapshot(rt: Rt<'_>) -> Vec<yezi_core::models::DownloadTask> {
+    installer_download_frames(&rt.state.downloads)
+}
+
+fn installer_download_frames(
+    registry: &yezi_core::installer::DownloadRegistry,
+) -> Vec<yezi_core::models::DownloadTask> {
+    registry.snapshot()
+}
+
+#[tokio::test]
+async fn download_snapshot_ipc_serializes_latest_typed_frame_flat_and_per_attempt() {
+    use yezi_core::models::{DownloadProgressPayload, DownloadState};
+    let registry = yezi_core::installer::DownloadRegistry::new();
+    yezi_core::installer::with_download_attempt(Some(48), async {
+        let (_guard, _) = registry.register("Acme/Editor");
+        let mut frame = DownloadProgressPayload {
+            attempt_id: Some(48),
+            task_id: "acme/editor".into(),
+            downloaded_bytes: 1024,
+            total_bytes: 1024,
+            speed_bytes_per_sec: 0,
+            state: DownloadState::Tampered,
+            message: Some("digest differs".into()),
+            file_name: Some("editor.deb".into()),
+        };
+        registry.record_progress(&frame);
+        frame.attempt_id = Some(47);
+        frame.state = DownloadState::Cancelled;
+        registry.record_progress(&frame);
+        let value = serde_json::to_value(installer_download_frames(&registry)).unwrap();
+        let item = &value[0];
+        assert_eq!(item["attempt_id"], 48);
+        assert_eq!(item["task_id"], "acme/editor");
+        assert_eq!(item["state"], "tampered");
+        assert_eq!(item["message"], "digest differs");
+        assert!(item.get("progress").is_none());
+    })
+    .await;
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn cancel_download(rt: Rt<'_>, app_id: String, attempt_id: Option<u64>) -> AppResult<bool> {
     services::cancel_download_attempt(&rt.state, app_id, attempt_id)

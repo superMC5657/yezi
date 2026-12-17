@@ -70,6 +70,7 @@ export const CMD = {
   getInstalledApps: 'get_installed_apps',
   installApp: 'install_app',
   downloadAsset: 'download_asset',
+  downloadProgressSnapshot: 'download_progress_snapshot',
   cancelDownload: 'cancel_download',
   showFileInFolder: 'show_file_in_folder',
   openFolder: 'open_folder',

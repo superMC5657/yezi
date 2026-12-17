@@ -234,6 +234,74 @@ describe('ipc args naming (camelCase)', () => {
     stop();
   });
 
+  it('resynchronizes dropped frames from real IPC without reviving old attempts or overruling live frames', async () => {
+    let transport!: (event: tauriEvents.Event<DownloadProgressPayload>) => void;
+    vi.mocked(tauriEvents.listen).mockImplementationOnce(async (_label, callback) => {
+      transport = callback as typeof transport;
+      return () => {};
+    });
+    const finish = new Map<string, () => void>();
+    const attempts = new Map<string, number>();
+    let answer!: (value: DownloadProgressPayload[]) => void;
+    vi.mocked(clientModule.tauriInvoke).mockImplementation((cmd, args = {}) => {
+      if (cmd === 'download_progress_snapshot') {
+        captured.push({ cmd, args });
+        return new Promise<never>((resolve) => { answer = (value) => resolve(value as never); });
+      }
+      const id = String(args.appId);
+      attempts.set(id, Number(args.attemptId));
+      return new Promise<never>((resolve) => finish.set(id, () => resolve(undefined as never)));
+    });
+    const a = installer.downloadAsset('acme/a');
+    const b = installer.downloadAsset('acme/b');
+    const c = installer.downloadAsset('acme/c');
+    const delivered = vi.fn();
+    const stop = await installer.onDownloadProgress(delivered);
+    const frame = (task_id: string, state: DownloadProgressPayload['state'], attempt_id = attempts.get(task_id)) =>
+      ({ task_id, attempt_id, state, downloaded_bytes: 100, total_bytes: 100, speed_bytes_per_sec: 0 });
+    transport({ event: 'yezi://download-progress', id: 1, payload: frame('acme/a', 'installing') });
+    finish.get('acme/c')!(); await c;
+    answer([
+      frame('acme/a', 'verifying'), frame('acme/b', 'tampered'),
+      frame('acme/b', 'cancelled', attempts.get('acme/a')), frame('acme/c', 'verifying'),
+    ]);
+    await Promise.resolve();
+    expect(captured).toEqual([{ cmd: 'download_progress_snapshot', args: {} }]);
+    expect(delivered.mock.calls.map(([p]) => [p.task_id, p.state])).toEqual([
+      ['acme/a', 'installing'], ['acme/b', 'tampered'],
+    ]);
+    finish.get('acme/a')!(); finish.get('acme/b')!(); await Promise.all([a, b]);
+    stop();
+  });
+
+  it('still consumes the current event if the snapshot IPC fails', async () => {
+    let transport!: (event: tauriEvents.Event<DownloadProgressPayload>) => void;
+    vi.mocked(tauriEvents.listen).mockImplementationOnce(async (_label, callback) => {
+      transport = callback as typeof transport;
+      return () => {};
+    });
+    let attempt: number | undefined;
+    let finish!: () => void;
+    vi.mocked(clientModule.tauriInvoke).mockImplementation((cmd, args = {}) => {
+      if (cmd === 'download_progress_snapshot') return Promise.reject(new Error('old host'));
+      attempt = Number(args.attemptId);
+      return new Promise<never>((resolve) => { finish = () => resolve(undefined as never); });
+    });
+    const command = installer.downloadAsset('acme/a');
+    const delivered = vi.fn();
+    const stop = await installer.onDownloadProgress(delivered);
+    const payload: DownloadProgressPayload = {
+      task_id: 'acme/a', attempt_id: attempt, state: 'downloading',
+      downloaded_bytes: 8, total_bytes: 0, speed_bytes_per_sec: 1,
+    };
+    transport({ event: 'yezi://download-progress', id: 1, payload });
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(payload);
+    stop();
+    transport({ event: 'yezi://download-progress', id: 2, payload });
+    expect(delivered).toHaveBeenCalledTimes(1);
+    finish(); await command;
+  });
+
   it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {
     const approval = 'a'.repeat(64);
     await installer.installApp('acme/a', undefined, '/target', false, 'update');
@@ -244,6 +312,22 @@ describe('ipc args naming (camelCase)', () => {
       { cmd: 'install_app', args: { ...args, allowUnverified: false, approval: null } },
       { cmd: 'install_app', args: { ...args, allowUnverified: true, approval } },
     ]);
+  });
+
+  it('retains one structured package reason through the actual install client', async () => {
+    const dto = {
+      kind: 'package_command', stage: 'system_handoff', operation: 'update',
+      reason_code: 'authorization_or_start', tool: 'dpkg', exit_code: 127,
+      diagnostic: 'system refused authorization to start the package tool',
+      message: 'dpkg (exit 127): system refused authorization to start the package tool',
+    };
+    vi.mocked(clientModule.tauriInvoke).mockRejectedValueOnce(dto);
+    const error = await installer.installApp('acme/editor', undefined, undefined, false, 'update').catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(installer.packageCommandReport(error)).toMatchObject(dto);
+    expect(installer.installErrorMessage(error, 'Missing digest')).toBe(dto.message);
+    expect(installer.cancellationStage(error)).toBeUndefined();
+    expect(installer.readInstallApproval(error)).toBeUndefined();
   });
 
   it('extracts safe names and private approval metadata at the install IPC boundary', async () => {

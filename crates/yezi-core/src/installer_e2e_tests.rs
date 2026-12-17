@@ -2448,7 +2448,10 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
 #[tokio::test]
 async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
     let tmp = yezi_net::test_support::private_tempdir();
-    let (state, _dl, _portable_dir) = setup_state(tmp.path());
+    static STARTED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+    static FINISH: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+    static STAGED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let (state, dl, _portable_dir) = setup_state(tmp.path());
 
     let program_dir = tmp.path().join("Programs").join("E2eCancelTool");
     std::fs::create_dir_all(&program_dir).unwrap();
@@ -2482,30 +2485,60 @@ async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
     })
     .await;
 
-    let env = recording_env(win_host(), |_path, _kind, _app_id| {
+    let env = recording_env(win_host(), |path, _kind, _app_id| {
+        *STAGED.lock().unwrap() = Some(path.to_owned());
+        STARTED.add_permits(1);
         Box::pin(async {
+            FINISH.acquire().await.unwrap().forget();
             Err(crate::AppError::cancelled(
                 "用户取消了安装向导或安装已中止 (退出代码: 1602)",
             ))
         })
     });
 
-    let err = install_or_update_with_sources(
-        None,
-        &state,
-        DetailSources {
-            github_api_base: Some(&srv.base),
-            forge: None,
-        },
-        InstallRequest {
-            app_id: "e2eowner/e2ecanceltool".to_string(),
-            mode: InstallMode::Update,
-            ..Default::default()
-        },
-        env,
-    )
+    let attempt = Some(9901);
+    let id = "e2eowner/e2ecanceltool";
+    let job = crate::installer::with_download_attempt(
+        attempt,
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/e2ecanceltool".to_string(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            env,
+        ),
+    );
+    let boundary = async {
+        STARTED.acquire().await.unwrap().forget();
+        assert_eq!(registry_state(&state, id), Some(DownloadState::Installing));
+        let path = STAGED.lock().unwrap().clone().unwrap();
+        assert!(
+            path.is_file(),
+            "installer must receive a fully staged asset"
+        );
+        assert!(!state.downloads.cancel_attempt(id, attempt));
+        assert!(!state.downloads.cancel(id));
+        assert!(state.install_locks.try_acquire(id).is_err());
+        FINISH.add_permits(1);
+        path
+    };
+    let (outcome, path) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(job, boundary)
+    })
     .await
-    .expect_err("cancelled installer must fail");
+    .unwrap();
+    let err = outcome.expect_err("cancelled installer must fail");
+    assert!(state.install_locks.try_acquire(id).is_ok());
+    assert!(!state.downloads.cancel_attempt(id, attempt));
+    assert!(!path.exists(), "staged copy retires with the command");
+    assert_eq!(dl.read_dir().unwrap().count(), 0);
 
     assert!(err.is_cancelled(), "unexpected err: {err:?}");
     assert_eq!(err.kind(), crate::AppErrorKind::Cancelled);

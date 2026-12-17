@@ -30,7 +30,7 @@ Blocked by: none
 
 - [x] 本地 HTTP 用屏障暂停 Release、首个响应头、缓存校验、文件提交前等阶段，各只点击一次。可取消阶段收敛为下载取消，安装器调用次数为零。
 - [ ] 取消与最后一帧、校验失败、安装开始竞态，保留真实结果。每次结束后锁、任务登记和临时文件均可核对。
-- [ ] Tauri Hook 和 GPUI 队列分别运行延迟回执、连续重试、切换详情和跨应用并发，提交的 attempt 可追踪。
+- [x] Tauri Hook 和 GPUI 队列分别运行延迟回执、连续重试、切换详情和跨应用并发，提交的 attempt 可追踪。
 
 ## 边界与交付
 
@@ -46,3 +46,5 @@ Blocked by: none
 集成候选 2bb3fee3：Linux 的真实 GPUI AppStore、队列和回执处理已通过。single_cancel_before_registration_is_delivered_to_the_attempt_and_waits_for_receipt 只点击一次，一直等待实际登记的接收端；download_and_install_commands_keep_cancellation_and_tamper_separate 和 download_store 的完整性测试通过。尚未将原生安装器已启动后的竞争、所有视图下的完整排列标作已测。
 
 补验（bb04899d 后）：实际 Tauri IPC listener 在跨应用并发、同应用重试、后到旧回执/帧、重复进度之间，仅向 Hook 发出当前 attempt。完成后、无已登记尝试的帧不会进任务。Tauri 同 tick 重放校验失败→取消及迟到安装帧保持正确失败，结束后释放忙碌态；既有真实 HTTP 文件提交/缓存/Release 屏障及 Linux 2bb3fee3 GPUI 队列和事件泵证据保留。原生安装器边界不据此作全部通过。
+
+续验：Linux 136c5230 的 Core Release 屏障和 GPUI 实际队列/事件泵并发、第一次取消及 retry/resync 通过。Tauri 真 IPC 和 Hook 用例覆盖切换详情、相邻重试、跨应用并发及对应 attempt。新增受控 system handoff 屏障的 `e2e_external_installer_cancellation_is_typed_and_keeps_record` 在下载完成后暂停外部夹具，查下载取消不再被接受、期间 app 锁存在、向导回执保持、退场后锁和临时文件都释放；待新集成候选运行，不代替真实宿主的 UAC。Tauri 同边界安装 progress 后撤掉取消，验证迟到 Verified 帧不能吞掉安装失败。
