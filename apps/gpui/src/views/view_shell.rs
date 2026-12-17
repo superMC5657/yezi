@@ -506,12 +506,10 @@ mod tests {
         });
 
         let shell_for_win = shell.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), move |window, cx| {
-                let s = shell_for_win.clone();
-                cx.new(|cx| Root::new(s, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let s = shell_for_win.clone();
+
+            Root::new(s, window, cx)
         });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

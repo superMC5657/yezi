@@ -1179,29 +1179,27 @@ mod tests {
         let core = bootstrap_core(&tokio, opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
 
-        let (store, titlebar, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            YeziGlobal::init(cx, Arc::clone(&core), tokio);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.catalog
-                    .set_full_catalog_apps(vec![sample_catalog_app("acme/rustdesk", "RustDesk")]);
-                s.navigate(ViewType::Latest, cx);
-            });
+        let ((store, titlebar), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                YeziGlobal::init(cx, Arc::clone(&core), tokio);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.catalog.set_full_catalog_apps(vec![sample_catalog_app(
+                        "acme/rustdesk",
+                        "RustDesk",
+                    )]);
+                    s.navigate(ViewType::Latest, cx);
+                });
 
-            let mut tb_entity = None;
-            let st_for_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let tb = cx.new(|cx| TitleBar::new(st_for_win, window, cx));
-                    tb_entity = Some(tb.clone());
-                    cx.new(|cx| Root::new(tb, window, cx))
-                })
-                .unwrap();
-            (store, tb_entity.unwrap(), handle)
-        });
+                let st_for_win = store.clone();
+
+                let tb = cx.new(|cx| TitleBar::new(st_for_win, window, cx));
+
+                ((store, tb.clone()), Root::new(tb, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1100.0), px(120.0)));
@@ -1322,21 +1320,17 @@ mod tests {
 
     #[gpui::test]
     fn long_search_history_keeps_its_remove_button_inside_the_popover(cx: &mut TestAppContext) {
-        let (titlebar, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut slot = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let titlebar = cx.new(|cx| TitleBar::new(store, window, cx));
-                    slot = Some(titlebar.clone());
-                    cx.new(|cx| Root::new(titlebar, window, cx))
-                })
-                .unwrap();
-            (slot.unwrap(), handle)
-        });
+        let (titlebar, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let titlebar = cx.new(|cx| TitleBar::new(store, window, cx));
+
+                (titlebar.clone(), Root::new(titlebar, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         let long_query = format!(
             "https://example.invalid/{}",
@@ -1403,30 +1397,28 @@ mod tests {
         let core = bootstrap_core(&tokio, opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
 
-        let (store, titlebar, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            YeziGlobal::init(cx, Arc::clone(&core), tokio);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.catalog
-                    .set_full_catalog_apps(vec![sample_catalog_app("acme/localsend", "LocalSend")]);
-                s.set_online_apps(vec![sample_catalog_app("old/online", "OldOnline")], cx);
-                s.navigate(ViewType::Trends, cx);
-            });
+        let ((store, titlebar), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                YeziGlobal::init(cx, Arc::clone(&core), tokio);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.catalog.set_full_catalog_apps(vec![sample_catalog_app(
+                        "acme/localsend",
+                        "LocalSend",
+                    )]);
+                    s.set_online_apps(vec![sample_catalog_app("old/online", "OldOnline")], cx);
+                    s.navigate(ViewType::Trends, cx);
+                });
 
-            let mut tb_entity = None;
-            let st_for_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let tb = cx.new(|cx| TitleBar::new(st_for_win, window, cx));
-                    tb_entity = Some(tb.clone());
-                    cx.new(|cx| Root::new(tb, window, cx))
-                })
-                .unwrap();
-            (store, tb_entity.unwrap(), handle)
-        });
+                let st_for_win = store.clone();
+
+                let tb = cx.new(|cx| TitleBar::new(st_for_win, window, cx));
+
+                ((store, tb.clone()), Root::new(tb, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1100.0), px(120.0)));

@@ -503,16 +503,13 @@ fn radii_weights_fonts_and_ui_scale_match_spec_and_core() {
 
 #[gpui::test]
 fn theme_preference_switching_and_system_appearance_sync_gpui_component(cx: &mut TestAppContext) {
-    let handle = cx.update(|cx| {
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
         gpui_component::init(cx);
         init(cx);
+        observe_window(window, cx).detach();
+        let view = cx.new(|_| EmptyView);
 
-        cx.open_window(Default::default(), |window, cx| {
-            observe_window(window, cx).detach();
-            let view = cx.new(|_| EmptyView);
-            cx.new(|cx| Root::new(view, window, cx))
-        })
-        .unwrap()
+        Root::new(view, window, cx)
     });
 
     // 1. 显式切换 Light -> Dark，校验 gpui_component::ThemeColor 全部槽位为 D4 值
@@ -619,16 +616,13 @@ fn theme_init_reads_persisted_db_settings(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn ui_scale_and_font_size_changes_sync_rem_size_and_theme(cx: &mut TestAppContext) {
-    let handle = cx.update(|cx| {
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
         gpui_component::init(cx);
         init(cx);
+        observe_window(window, cx).detach();
+        let view = cx.new(|_| EmptyView);
 
-        cx.open_window(Default::default(), |window, cx| {
-            observe_window(window, cx).detach();
-            let view = cx.new(|_| EmptyView);
-            cx.new(|cx| Root::new(view, window, cx))
-        })
-        .unwrap()
+        Root::new(view, window, cx)
     });
 
     let _ = handle.update(cx, |_, window, cx| {

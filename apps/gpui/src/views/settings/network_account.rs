@@ -513,22 +513,18 @@ mod tests {
         crate::test_support::use_offline_catalog_fixture(&core);
         let previous = "https://startup.example.org";
         core.network().switch_mirror(previous).unwrap();
-        let (section, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            crate::theme::init(cx);
-            YeziGlobal::init(cx, Arc::clone(&core), tokio);
-            let store = AppStore::init(cx);
-            let mut slot = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let row = cx.new(|cx| NetworkAccountSection::new(store, window, cx));
-                    slot = Some(row.clone());
-                    cx.new(|cx| Root::new(row, window, cx))
-                })
-                .unwrap();
-            (slot.unwrap(), handle)
-        });
+        let (section, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                crate::theme::init(cx);
+                YeziGlobal::init(cx, Arc::clone(&core), tokio);
+                let store = AppStore::init(cx);
+
+                let row = cx.new(|cx| NetworkAccountSection::new(store, window, cx));
+
+                (row.clone(), Root::new(row, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.update(|_, cx| {
             assert_eq!(

@@ -33,7 +33,7 @@ fn s4_scroll_and_idle() {
     assert_eq!(phases, 12);
 }
 
-fn native_shell(cx: &mut gpui::App) -> WindowHandle<Root> {
+fn native_shell(cx: &mut gpui::App) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
     window::init_components(cx);
     Locale::init(cx, Locale::EnUs);
     theme::init(cx);
@@ -41,13 +41,10 @@ fn native_shell(cx: &mut gpui::App) -> WindowHandle<Root> {
     let mut options = window::build_main_window_options(1280., 860., cx);
     options.focus = false;
     options.inactive_frame_interval = None;
-    let handle = cx
-        .open_window(options, |window, cx| {
-            let shell =
-                cx.new(|cx| MainShellView::with_router(store, ViewRouter::new(), window, cx));
-            cx.new(|cx| Root::new(shell, window, cx))
-        })
-        .unwrap();
+    let handle = cx.open_window(options, |window, cx| {
+        let shell = cx.new(|cx| MainShellView::with_router(store, ViewRouter::new(), window, cx));
+        cx.new(|cx| Root::new(shell, window, cx))
+    });
     cx.on_window_closed(|cx, _| cx.quit()).detach();
     handle
 }
@@ -103,8 +100,9 @@ fn native_maximize_and_restore() {
         gpui_platform::application()
             .with_assets(YeziAssets)
             .run(move |cx| {
-                let handle = native_shell(cx);
+                let opening = native_shell(cx);
                 cx.spawn(async move |cx| {
+                    let handle = opening.await.unwrap();
                     let initial = check_titlebar(handle, false, cx).await;
                     frame_trace::reset();
                     handle
@@ -200,8 +198,9 @@ fn run_benchmark() -> usize {
     gpui_platform::application()
         .with_assets(YeziAssets)
         .run(move |cx| {
-            let handle = native_shell(cx);
+            let opening = native_shell(cx);
             cx.spawn(async move |cx| {
+                let handle = opening.await.unwrap();
                 for rows in [400, 1000] {
                     let (view, scroll) = mount_list(handle, rows, cx);
                     cx.background_executor().timer(Duration::from_secs(1)).await;

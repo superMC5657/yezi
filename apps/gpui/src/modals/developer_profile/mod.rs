@@ -689,21 +689,17 @@ mod tests {
         use crate::modals::modal_host::{ModalHost, ModalViewInstance};
         use gpui::{point, px, size, Modifiers, MouseButton, ScrollDelta, ScrollEvent};
 
-        let (store, host, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut slot = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
-                    slot = Some(host.clone());
-                    cx.new(|cx| Root::new(host, window, cx))
-                })
-                .unwrap();
-            (store, slot.unwrap(), handle)
-        });
+        let ((store, host), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+
+                ((store, host.clone()), Root::new(host, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1120.), px(900.)));
         let draw = |vcx: &mut VisualTestContext| {
@@ -822,13 +818,11 @@ mod tests {
 
         let mut modal_entity: Option<Entity<DeveloperProfileModal>> = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let dev = cx.new(|cx| DeveloperProfileModal::new(st, "alice".into(), window, cx));
-                modal_entity = Some(dev.clone());
-                cx.new(|cx| Root::new(dev, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let dev = cx.new(|cx| DeveloperProfileModal::new(st, "alice".into(), window, cx));
+            modal_entity = Some(dev.clone());
+
+            Root::new(dev, window, cx)
         });
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

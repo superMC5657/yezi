@@ -129,28 +129,25 @@ fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
 
 #[gpui::test]
 fn expired_login_cannot_restore_or_request_private_stars(cx: &mut TestAppContext) {
-    let (store, feed) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::ZhCn);
-        crate::theme::init(cx);
-        let store = AppStore::init(cx);
-        store.update(cx, |s, _| {
-            s.library.oauth_user = Some(OAuthUser {
-                login: "Alice".into(),
-                avatar_url: String::new(),
-                has_list_scope: true,
-                has_org_scope: false,
-                is_expired: false,
+    let ((store, feed), _) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, _| {
+                s.library.oauth_user = Some(OAuthUser {
+                    login: "Alice".into(),
+                    avatar_url: String::new(),
+                    has_list_scope: true,
+                    has_org_scope: false,
+                    is_expired: false,
+                });
             });
+
+            let feed = cx.new(|cx| StarredFeed::new(store.clone(), window, cx));
+            ((store, feed), gpui::Empty)
         });
-        let mut feed = None;
-        cx.open_window(Default::default(), |window, cx| {
-            feed = Some(cx.new(|cx| StarredFeed::new(store.clone(), window, cx)));
-            cx.new(|_| gpui::Empty)
-        })
-        .unwrap();
-        (store, feed.unwrap())
-    });
     feed.update(cx, |feed, cx| {
         feed.set_test_rows(
             crate::stores::self_query_key("Alice"),

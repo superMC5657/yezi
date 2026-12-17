@@ -308,21 +308,17 @@ mod tests {
 
     #[gpui::test]
     fn tool_options_are_scoped_to_the_open_dialog(cx: &mut TestAppContext) {
-        let (store, host, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut host = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let view = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
-                    host = Some(view.clone());
-                    cx.new(|cx| Root::new(view, window, cx))
-                })
-                .unwrap();
-            (store, host.unwrap(), handle)
-        });
+        let ((store, host), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let view = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+
+                ((store, view.clone()), Root::new(view, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(720.), px(520.)));
         let open = |vcx: &mut VisualTestContext| {

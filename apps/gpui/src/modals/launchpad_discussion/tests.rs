@@ -66,23 +66,21 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
     let mut modal_entity = None;
     let st = store.clone();
     let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
-    let handle = cx.update(|cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            let m = cx.new(|cx| {
-                LaunchpadDiscussionModal::new(
-                    st,
-                    source.downgrade(),
-                    "superMC5657/yezi-launchpad".into(),
-                    12,
-                    Some("acme/demo".into()),
-                    window,
-                    cx,
-                )
-            });
-            modal_entity = Some(m.clone());
-            cx.new(|cx| Root::new(m, window, cx))
-        })
-        .unwrap()
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        let m = cx.new(|cx| {
+            LaunchpadDiscussionModal::new(
+                st,
+                source.downgrade(),
+                "superMC5657/yezi-launchpad".into(),
+                12,
+                Some("acme/demo".into()),
+                window,
+                cx,
+            )
+        });
+        modal_entity = Some(m.clone());
+
+        Root::new(m, window, cx)
     });
     let modal = modal_entity.unwrap();
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -302,38 +300,37 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     use yezi_core::launchpad::LaunchpadFeedResponse;
 
     let failed = Rc::new(Cell::new(false));
-    let (source, handle) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::EnUs);
-        theme::init(cx);
-        let store = AppStore::init(cx);
-        let observed = failed.clone();
-        cx.subscribe(&store, move |_, event: &AppEvent, _| {
-            if let AppEvent::Toast(toast) = event {
-                observed
-                    .set(toast.text.as_ref() == t(Locale::EnUs, "launchpad.invite_open_failed"));
-            }
-        })
-        .detach();
-        let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
-        let handle = cx
-            .open_window(Default::default(), |window, cx| {
-                let modal = cx.new(|cx| {
-                    LaunchpadDiscussionModal::new(
-                        store,
-                        source.downgrade(),
-                        "yezi/discussions".into(),
-                        5,
-                        Some("acme/demo".into()),
-                        window,
-                        cx,
-                    )
-                });
-                cx.new(|cx| Root::new(modal, window, cx))
+    let (source, handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let observed = failed.clone();
+            cx.subscribe(&store, move |_, _, event: &AppEvent, _| {
+                if let AppEvent::Toast(toast) = event {
+                    observed.set(
+                        toast.text.as_ref() == t(Locale::EnUs, "launchpad.invite_open_failed"),
+                    );
+                }
             })
-            .unwrap();
-        (source, handle)
-    });
+            .detach();
+            let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+
+            let modal = cx.new(|cx| {
+                LaunchpadDiscussionModal::new(
+                    store,
+                    source.downgrade(),
+                    "yezi/discussions".into(),
+                    5,
+                    Some("acme/demo".into()),
+                    window,
+                    cx,
+                )
+            });
+
+            (source, Root::new(modal, window, cx))
+        });
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     vcx.simulate_resize(size(px(1080.), px(760.)));
     let mut entry = make_entry("acme/demo", false, &["windows"]);
@@ -396,37 +393,33 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
     use gpui::{size, Modifiers};
     use yezi_core::launchpad::LaunchpadFeedResponse;
 
-    let (store, source, host, handle) = cx.update(|cx| {
-        gpui_component::init(cx);
-        Locale::init(cx, Locale::EnUs);
-        theme::init(cx);
-        let store = AppStore::init(cx);
-        let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
-        source.update(cx, |view, cx| {
-            view.set_test_feed(
-                LaunchpadFeedResponse {
-                    spotlight: vec![make_entry("acme/demo", true, &["windows"])],
-                    items: vec![],
-                    discussions_repo: "yezi/discussions".into(),
-                    submit_issue_url: String::new(),
-                    submit_web_url: String::new(),
-                    generated_at: None,
-                    cached_at: None,
-                    is_stale: false,
-                },
-                cx,
-            )
+    let ((store, source, host), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+            source.update(cx, |view, cx| {
+                view.set_test_feed(
+                    LaunchpadFeedResponse {
+                        spotlight: vec![make_entry("acme/demo", true, &["windows"])],
+                        items: vec![],
+                        discussions_repo: "yezi/discussions".into(),
+                        submit_issue_url: String::new(),
+                        submit_web_url: String::new(),
+                        generated_at: None,
+                        cached_at: None,
+                        is_stale: false,
+                    },
+                    cx,
+                )
+            });
+
+            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+
+            ((store, source, host.clone()), Root::new(host, window, cx))
         });
-        let mut modal_host = None;
-        let handle = cx
-            .open_window(Default::default(), |window, cx| {
-                let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
-                modal_host = Some(host.clone());
-                cx.new(|cx| Root::new(host, window, cx))
-            })
-            .unwrap();
-        (store, source, modal_host.unwrap(), handle)
-    });
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     vcx.simulate_resize(size(px(1280.), px(1160.)));
     let draw = |vcx: &mut VisualTestContext| {

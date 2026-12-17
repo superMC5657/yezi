@@ -269,21 +269,19 @@ mod tests {
     #[gpui::test]
     fn uninstall_history_renders_only_permitted_actions_and_keeps_rescan(cx: &mut TestAppContext) {
         let mut view = None;
-        let (store, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let st = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let section = cx.new(|cx| StorageSection::new(st, window, cx));
-                    view = Some(section.clone());
-                    cx.new(|cx| Root::new(section, window, cx))
-                })
-                .unwrap();
-            (store, handle)
-        });
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                let st = store.clone();
+
+                let section = cx.new(|cx| StorageSection::new(st, window, cx));
+                view = Some(section.clone());
+
+                (store, Root::new(section, window, cx))
+            });
         let section = view.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1270.), px(900.)));

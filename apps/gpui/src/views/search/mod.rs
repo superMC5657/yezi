@@ -402,49 +402,45 @@ mod tests {
     fn search_view_keeps_sidebar_counts_dedupes_local_union_online_and_renders_filter_empty(
         cx: &mut TestAppContext,
     ) {
-        let (store, _view, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.catalog.set_full_catalog_apps(vec![
-                    make_alt_app("acme/cat-a", "CatA", vec![], vec!["windows"]),
-                    make_alt_app("acme/cat-b", "CatB", vec![], vec!["macos"]),
-                ]);
-                s.library
-                    .set_favorites_from_raw(&["acme/cat-a".to_string()]);
-                s.set_search_query("photoshop", cx);
-                s.set_search_local_apps(
-                    vec![make_alt_app(
-                        "gnome/gimp",
-                        "GIMP",
-                        vec!["Photoshop"],
-                        vec!["windows"],
-                    )],
-                    cx,
-                );
-                s.set_online_apps(
-                    vec![
-                        make_alt_app("gnome/gimp", "GIMP", vec![], vec!["linux"]),
-                        make_alt_app("acme/krita", "Krita", vec![], vec!["macos", "windows"]),
-                    ],
-                    cx,
-                );
-                s.navigate(ViewType::Home, cx);
-            });
+        let ((store, _view), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.catalog.set_full_catalog_apps(vec![
+                        make_alt_app("acme/cat-a", "CatA", vec![], vec!["windows"]),
+                        make_alt_app("acme/cat-b", "CatB", vec![], vec!["macos"]),
+                    ]);
+                    s.library
+                        .set_favorites_from_raw(&["acme/cat-a".to_string()]);
+                    s.set_search_query("photoshop", cx);
+                    s.set_search_local_apps(
+                        vec![make_alt_app(
+                            "gnome/gimp",
+                            "GIMP",
+                            vec!["Photoshop"],
+                            vec!["windows"],
+                        )],
+                        cx,
+                    );
+                    s.set_online_apps(
+                        vec![
+                            make_alt_app("gnome/gimp", "GIMP", vec![], vec!["linux"]),
+                            make_alt_app("acme/krita", "Krita", vec![], vec!["macos", "windows"]),
+                        ],
+                        cx,
+                    );
+                    s.navigate(ViewType::Home, cx);
+                });
 
-            let mut slot = None;
-            let st_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let v = cx.new(|cx| SearchResultsView::new(st_win, window, cx));
-                    slot = Some(v.clone());
-                    cx.new(|cx| Root::new(v, window, cx))
-                })
-                .unwrap();
-            (store, slot.unwrap(), handle)
-        });
+                let st_win = store.clone();
+
+                let v = cx.new(|cx| SearchResultsView::new(st_win, window, cx));
+
+                ((store, v.clone()), Root::new(v, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1000.0), px(720.0)));
@@ -536,27 +532,25 @@ mod tests {
 
     #[gpui::test]
     fn external_search_query_rewrite_triggers_local_search(cx: &mut TestAppContext) {
-        let (store, _handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.catalog.set_full_catalog_apps(vec![
-                    make_alt_app("acme/krita", "Krita", vec![], vec!["windows"]),
-                    make_alt_app("acme/other", "Other", vec![], vec!["windows"]),
-                ]);
-                s.navigate(ViewType::Home, cx);
+        let (store, _handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.catalog.set_full_catalog_apps(vec![
+                        make_alt_app("acme/krita", "Krita", vec![], vec!["windows"]),
+                        make_alt_app("acme/other", "Other", vec![], vec!["windows"]),
+                    ]);
+                    s.navigate(ViewType::Home, cx);
+                });
+                let st_win = store.clone();
+
+                let v = cx.new(|cx| SearchResultsView::new(st_win, window, cx));
+
+                (store, Root::new(v, window, cx))
             });
-            let st_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let v = cx.new(|cx| SearchResultsView::new(st_win, window, cx));
-                    cx.new(|cx| Root::new(v, window, cx))
-                })
-                .unwrap();
-            (store, handle)
-        });
 
         // 模拟深链：仅改写搜索词，不经过标题栏提交。
         store.update(cx, |s, cx| s.set_search_query("krita", cx));
@@ -667,21 +661,19 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (VisualTestContext, Entity<SearchResultsView>) {
         let mut view = None;
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let v = cx.new(|cx| SearchResultsView::new(store.clone(), window, cx));
-                view = Some(v.clone());
-                let shell = cx.new(|cx| {
-                    crate::views::ViewShell::new(
-                        store.clone(),
-                        move |_, _, _| v.clone().into_any_element(),
-                        cx,
-                    )
-                });
-                crate::views::ViewShell::install_global(cx, &shell);
-                cx.new(|cx| Root::new(shell, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let v = cx.new(|cx| SearchResultsView::new(store.clone(), window, cx));
+            view = Some(v.clone());
+            let shell = cx.new(|cx| {
+                crate::views::ViewShell::new(
+                    store.clone(),
+                    move |_, _, _| v.clone().into_any_element(),
+                    cx,
+                )
+            });
+            crate::views::ViewShell::install_global(cx, &shell);
+
+            Root::new(shell, window, cx)
         });
         let mut window = VisualTestContext::from_window(handle.into(), cx);
         window.simulate_resize(size(px(1280.), px(860.)));

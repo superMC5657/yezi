@@ -818,23 +818,20 @@ mod tests {
             .save_interest_seeds(vec!["dev".to_string(), "games".to_string()])
             .unwrap();
 
-        let (store, section, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            crate::theme::init(cx);
-            YeziGlobal::init(cx, Arc::clone(&core), tokio);
-            let store = AppStore::init(cx);
-            let mut sec_slot = None;
-            let st_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let s = cx.new(|cx| AffinityPrivacySection::new(st_win, cx));
-                    sec_slot = Some(s.clone());
-                    cx.new(|cx| Root::new(s, window, cx))
-                })
-                .unwrap();
-            (store, sec_slot.unwrap(), handle)
-        });
+        let ((store, section), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                crate::theme::init(cx);
+                YeziGlobal::init(cx, Arc::clone(&core), tokio);
+                let store = AppStore::init(cx);
+
+                let st_win = store.clone();
+
+                let s = cx.new(|cx| AffinityPrivacySection::new(st_win, cx));
+
+                ((store, s.clone()), Root::new(s, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(900.0), px(700.0)));

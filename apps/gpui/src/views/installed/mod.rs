@@ -1317,27 +1317,23 @@ mod tests {
     #[gpui::test]
     fn round_two_installed_clear_search_restores_focus_in_compact_header(cx: &mut TestAppContext) {
         use crate::components::app_card::press_card_key;
-        let (view, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.navigate(ViewType::Installed, cx);
-                s.library
-                    .set_installed_apps(vec![sample_installed("acme/tool", "Tool")]);
-                cx.notify();
+        let (view, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate(ViewType::Installed, cx);
+                    s.library
+                        .set_installed_apps(vec![sample_installed("acme/tool", "Tool")]);
+                    cx.notify();
+                });
+
+                let view = cx.new(|cx| InstalledView::new(store, window, cx));
+
+                (view.clone(), Root::new(view, window, cx))
             });
-            let mut slot = None;
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let view = cx.new(|cx| InstalledView::new(store, window, cx));
-                    slot = Some(view.clone());
-                    cx.new(|cx| Root::new(view, window, cx))
-                })
-                .unwrap();
-            (slot.unwrap(), handle)
-        });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(540.), px(720.)));
         vcx.update(|window, cx| {
@@ -1364,28 +1360,25 @@ mod tests {
 
     #[gpui::test]
     fn installed_view_platform_empty_focus_updates_and_core_events(cx: &mut TestAppContext) {
-        let (store, view, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.navigate_with_focus(ViewType::Installed, Some(ViewFocus::Updates), cx);
-                s.library
-                    .set_installed_apps(vec![sample_installed("acme/tool", "Tool")]);
-                cx.notify();
+        let ((store, view), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate_with_focus(ViewType::Installed, Some(ViewFocus::Updates), cx);
+                    s.library
+                        .set_installed_apps(vec![sample_installed("acme/tool", "Tool")]);
+                    cx.notify();
+                });
+
+                let st_win = store.clone();
+
+                let v = cx.new(|cx| InstalledView::new(st_win, window, cx));
+
+                ((store, v.clone()), Root::new(v, window, cx))
             });
-            let mut slot = None;
-            let st_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let v = cx.new(|cx| InstalledView::new(st_win, window, cx));
-                    slot = Some(v.clone());
-                    cx.new(|cx| Root::new(v, window, cx))
-                })
-                .unwrap();
-            (store, slot.unwrap(), handle)
-        });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1100.0), px(800.0)));

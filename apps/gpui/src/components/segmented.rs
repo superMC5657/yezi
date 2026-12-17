@@ -293,14 +293,12 @@ mod tests {
             }
         }
         let events = Rc::new(RefCell::new(Vec::new()));
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
             crate::theme::init(cx);
-            cx.open_window(Default::default(), |window, cx| {
-                let v = cx.new(|_| TestOptions(events.clone()));
-                cx.new(|cx| Root::new(v, window, cx))
-            })
-            .unwrap()
+            let v = cx.new(|_| TestOptions(events.clone()));
+
+            Root::new(v, window, cx)
         });
         let mut window = VisualTestContext::from_window(handle.into(), cx);
         window.update(|window, cx| window.draw(cx).clear(cx));

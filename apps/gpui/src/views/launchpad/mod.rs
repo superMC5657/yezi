@@ -1170,23 +1170,21 @@ pub(crate) mod tests {
 
         let discussions = Rc::new(Cell::new(0));
         let votes = Rc::new(Cell::new(0));
-        let (store, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let view = cx.new(|_| Cards {
-                        store: store.clone(),
-                        discussions: discussions.clone(),
-                        votes: votes.clone(),
-                    });
-                    cx.new(|cx| Root::new(view, window, cx))
-                })
-                .unwrap();
-            (store, handle)
-        });
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let view = cx.new(|_| Cards {
+                    store: store.clone(),
+                    discussions: discussions.clone(),
+                    votes: votes.clone(),
+                });
+
+                (store, Root::new(view, window, cx))
+            });
         let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
         vcx.update(|window, cx| window.draw(cx).clear(cx));
         for key in ["tab", "enter", "space"] {
@@ -1260,29 +1258,26 @@ pub(crate) mod tests {
         std::fs::write(&corrupt, b"not a png").unwrap();
         let readme = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets/brand/icons/32x32.png");
-        let (icons, view, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, _| {
-                s.catalog
-                    .set_full_catalog_apps(vec![make_entry(ID, true, &[]).summary]);
+        let ((icons, view), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, _| {
+                    s.catalog
+                        .set_full_catalog_apps(vec![make_entry(ID, true, &[]).summary]);
+                });
+                let icons = store.read(cx).icon_store().unwrap();
+                let detail = cx.new(|cx| AppDetailModal::new(store.clone(), ID.into(), false, cx));
+                let view = cx.new(|_| Routes {
+                    store,
+                    detail,
+                    route: 0,
+                });
+
+                ((icons, view.clone()), Root::new(view, window, cx))
             });
-            let icons = store.read(cx).icon_store().unwrap();
-            let detail = cx.new(|cx| AppDetailModal::new(store.clone(), ID.into(), false, cx));
-            let view = cx.new(|_| Routes {
-                store,
-                detail,
-                route: 0,
-            });
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| Root::new(view.clone(), window, cx))
-                })
-                .unwrap();
-            (icons, view, handle)
-        });
         let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
         for (image, selector) in [
             (true, "app-icon-image-alice/tool"),
@@ -1473,23 +1468,20 @@ pub(crate) mod tests {
         use gpui::{size, VisualTestContext};
         use gpui_component::Root;
 
-        let (store, view, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| s.open_launchpad_item("alice/tool-one", cx));
-            let mut slot = None;
-            let st = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let v = cx.new(|cx| LaunchpadView::new(st, cx));
-                    slot = Some(v.clone());
-                    cx.new(|cx| Root::new(v, window, cx))
-                })
-                .unwrap();
-            (store, slot.unwrap(), handle)
-        });
+        let ((store, view), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| s.open_launchpad_item("alice/tool-one", cx));
+
+                let st = store.clone();
+
+                let v = cx.new(|cx| LaunchpadView::new(st, cx));
+
+                ((store, v.clone()), Root::new(v, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1200.0), px(800.0)));
         view.update(&mut vcx, |v, cx| {

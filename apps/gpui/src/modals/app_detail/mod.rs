@@ -1068,13 +1068,11 @@ mod tests {
         });
         let mut modal_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".into(), false, cx));
-                modal_entity = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".into(), false, cx));
+            modal_entity = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -1167,13 +1165,11 @@ mod tests {
         });
         let mut modal_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".into(), false, cx));
-                modal_entity = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".into(), false, cx));
+            modal_entity = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -1248,13 +1244,11 @@ mod tests {
         });
         let mut modal_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| AppDetailModal::new(st, "acme/priv".into(), false, cx));
-                modal_entity = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let m = cx.new(|cx| AppDetailModal::new(st, "acme/priv".into(), false, cx));
+            modal_entity = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -1359,13 +1353,11 @@ mod tests {
         });
         let mut modal_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| AppDetailModal::new(st, "acme/align".into(), false, cx));
-                modal_entity = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let m = cx.new(|cx| AppDetailModal::new(st, "acme/align".into(), false, cx));
+            modal_entity = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -1419,38 +1411,35 @@ mod tests {
     ) -> (Entity<AppDetailModal>, VisualTestContext) {
         use yezi_core::models::AppSummary;
         let mut modal = None;
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::EnUs);
             theme::init(cx);
             let store = AppStore::init(cx);
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| AppDetailModal::new(store, "acme/source".into(), false, cx));
-                m.update(cx, |m, cx| {
-                    m.apply_loaded_detail(m.req_seq(), make_detail("acme/source", false, None), cx);
-                    m.similar_items = (0..4)
-                        .map(|i| {
-                            let mut core =
-                                make_detail(&format!("acme/similar-{i}"), false, None).core;
-                            core.name = format!("An unusually long application title 示例应用 {i}");
-                            core.platforms = ["windows", "linux", "macos", "android"]
-                                .map(str::to_owned)
-                                .to_vec();
-                            SimilarAppItem {
-                                app: AppSummary { core },
-                                similarity: 1.0,
-                                reasons: vec![yezi_core::recommend::Reason::Owner {
-                                    owner: "an-unusually-long-owner-account".into(),
-                                }],
-                                alternatives: Vec::new(),
-                            }
-                        })
-                        .collect();
-                });
-                modal = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+            let m = cx.new(|cx| AppDetailModal::new(store, "acme/source".into(), false, cx));
+            m.update(cx, |m, cx| {
+                m.apply_loaded_detail(m.req_seq(), make_detail("acme/source", false, None), cx);
+                m.similar_items = (0..4)
+                    .map(|i| {
+                        let mut core = make_detail(&format!("acme/similar-{i}"), false, None).core;
+                        core.name = format!("An unusually long application title 示例应用 {i}");
+                        core.platforms = ["windows", "linux", "macos", "android"]
+                            .map(str::to_owned)
+                            .to_vec();
+                        SimilarAppItem {
+                            app: AppSummary { core },
+                            similarity: 1.0,
+                            reasons: vec![yezi_core::recommend::Reason::Owner {
+                                owner: "an-unusually-long-owner-account".into(),
+                            }],
+                            alternatives: Vec::new(),
+                        }
+                    })
+                    .collect();
+            });
+            modal = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         (
             modal.unwrap(),
@@ -1526,46 +1515,39 @@ mod tests {
         use yezi_core::launchpad::LaunchpadFeedResponse;
 
         let id = "superMC5657/jbgit";
-        let (store, shell, window) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut shell = None;
-            let window = cx
-                .open_window(Default::default(), |window, cx| {
-                    let plaza = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
-                    plaza.update(cx, |view, cx| {
-                        view.set_test_feed(
-                            LaunchpadFeedResponse {
-                                spotlight: vec![make_entry(id, true, &["windows"])],
-                                items: (0..24)
-                                    .map(|i| {
-                                        make_entry(&format!("other/tool{i}"), false, &["windows"])
-                                    })
-                                    .collect(),
-                                discussions_repo: "yezi/discussions".into(),
-                                submit_issue_url: String::new(),
-                                submit_web_url: String::new(),
-                                generated_at: None,
-                                cached_at: None,
-                                is_stale: false,
-                            },
-                            cx,
-                        )
-                    });
-                    let router = ViewRouter::new()
-                        .with_route(ViewRoute::Launchpad, move |_, _, _| {
-                            plaza.clone().into_any_element()
-                        });
-                    let root =
-                        cx.new(|cx| MainShellView::with_router(store.clone(), router, window, cx));
-                    shell = Some(root.clone());
-                    cx.new(|cx| Root::new(root, window, cx))
-                })
-                .unwrap();
-            (store, shell.unwrap(), window)
-        });
+        let ((store, shell), window) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+
+                let plaza = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+                plaza.update(cx, |view, cx| {
+                    view.set_test_feed(
+                        LaunchpadFeedResponse {
+                            spotlight: vec![make_entry(id, true, &["windows"])],
+                            items: (0..24)
+                                .map(|i| make_entry(&format!("other/tool{i}"), false, &["windows"]))
+                                .collect(),
+                            discussions_repo: "yezi/discussions".into(),
+                            submit_issue_url: String::new(),
+                            submit_web_url: String::new(),
+                            generated_at: None,
+                            cached_at: None,
+                            is_stale: false,
+                        },
+                        cx,
+                    )
+                });
+                let router = ViewRouter::new().with_route(ViewRoute::Launchpad, move |_, _, _| {
+                    plaza.clone().into_any_element()
+                });
+                let root =
+                    cx.new(|cx| MainShellView::with_router(store.clone(), router, window, cx));
+
+                ((store, root.clone()), Root::new(root, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(window.into(), cx);
         vcx.simulate_resize(size(px(1280.), px(820.)));
         let draw = |vcx: &mut VisualTestContext| {
@@ -1726,7 +1708,7 @@ mod tests {
     fn portable_detail(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppDetailModal>) {
         use crate::modals::modal_host::{ModalHost, ModalViewInstance};
         use crate::stores::OpenModal;
-        use gpui::{size, Bounds, WindowBounds, WindowOptions};
+        use gpui::size;
         use yezi_core::models::ReleaseAsset;
 
         let store = cx.update(|cx| {
@@ -1738,23 +1720,11 @@ mod tests {
         });
         let mut host_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1000.0), px(700.0)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let host = cx.new(|cx| ModalHost::new(st, window, cx));
-                    host_entity = Some(host.clone());
-                    cx.new(|cx| Root::new(host, window, cx))
-                },
-            )
-            .unwrap()
+        let handle = cx.open_window(size(px(1000.0), px(700.0)), |window, cx| {
+            let host = cx.new(|cx| ModalHost::new(st, window, cx));
+            host_entity = Some(host.clone());
+
+            Root::new(host, window, cx)
         });
         let host = host_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -2037,7 +2007,7 @@ mod tests {
     fn detail_modal_rendered_bounds_match_expected_viewport_proportions(cx: &mut TestAppContext) {
         use crate::modals::modal_host::{ModalHost, ModalViewInstance};
         use crate::stores::OpenModal;
-        use gpui::{size, Bounds, WindowBounds, WindowOptions};
+        use gpui::size;
 
         let store = cx.update(|cx| {
             gpui_component::init(cx);
@@ -2047,23 +2017,11 @@ mod tests {
         });
         let mut host_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1280.0), px(860.0)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    let host = cx.new(|cx| ModalHost::new(st, window, cx));
-                    host_entity = Some(host.clone());
-                    cx.new(|cx| Root::new(host, window, cx))
-                },
-            )
-            .unwrap()
+        let handle = cx.open_window(size(px(1280.0), px(860.0)), |window, cx| {
+            let host = cx.new(|cx| ModalHost::new(st, window, cx));
+            host_entity = Some(host.clone());
+
+            Root::new(host, window, cx)
         });
         let host = host_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

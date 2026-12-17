@@ -1115,31 +1115,29 @@ mod tests {
         use gpui::{size, Modifiers, VisualTestContext};
         use gpui_component::Root;
         let mut pending = None;
-        let (store, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.navigation.current_view = ViewType::Pending;
-                s.library.set_custom_app_entries(vec![
-                    sample_entry("acme/d1", "draft", false, &["windows"]),
-                    sample_entry("acme/d2", "draft", false, &["linux"]),
-                    sample_entry("acme/c1", "collected", false, &["windows"]),
-                    sample_entry("acme/s1", "submitted", false, &["windows"]),
-                    sample_entry("acme/a1", "submitted", true, &["windows"]),
-                ]);
-                s.reset_platform_filter(cx);
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigation.current_view = ViewType::Pending;
+                    s.library.set_custom_app_entries(vec![
+                        sample_entry("acme/d1", "draft", false, &["windows"]),
+                        sample_entry("acme/d2", "draft", false, &["linux"]),
+                        sample_entry("acme/c1", "collected", false, &["windows"]),
+                        sample_entry("acme/s1", "submitted", false, &["windows"]),
+                        sample_entry("acme/a1", "submitted", true, &["windows"]),
+                    ]);
+                    s.reset_platform_filter(cx);
+                });
+
+                let view = cx.new(|cx| PendingView::new(store.clone(), window, cx));
+                pending = Some(view.clone());
+
+                (store, Root::new(view, window, cx))
             });
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let view = cx.new(|cx| PendingView::new(store.clone(), window, cx));
-                    pending = Some(view.clone());
-                    cx.new(|cx| Root::new(view, window, cx))
-                })
-                .unwrap();
-            (store, handle)
-        });
         let view = pending.unwrap();
         let mut window = VisualTestContext::from_window(handle.into(), cx);
         let draw = |w: &mut VisualTestContext| {

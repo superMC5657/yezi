@@ -55,13 +55,11 @@ mod tests {
             AppStore::init(cx)
         });
 
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             let st = store.clone();
-            cx.open_window(Default::default(), |window, cx| {
-                let host = cx.new(|cx| ModalHost::new(st, window, cx));
-                cx.new(|cx| Root::new(host, window, cx))
-            })
-            .unwrap()
+            let host = cx.new(|cx| ModalHost::new(st, window, cx));
+
+            Root::new(host, window, cx)
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
 
@@ -120,25 +118,21 @@ mod tests {
 
     #[gpui::test]
     fn modal_host_pops_layered_modals_on_escape_and_blocks_ctrl_k(cx: &mut TestAppContext) {
-        let (store, shell, handle) = cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::shell::init_keybindings(cx);
-            init_keybindings(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-            let store = AppStore::init(cx);
+        let ((store, shell), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                crate::shell::init_keybindings(cx);
+                init_keybindings(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
 
-            let mut shell_entity = None;
-            let st_win = store.clone();
-            let handle = cx
-                .open_window(Default::default(), |window, cx| {
-                    let s = cx.new(|cx| MainShellView::new(st_win, window, cx));
-                    shell_entity = Some(s.clone());
-                    cx.new(|cx| Root::new(s, window, cx))
-                })
-                .unwrap();
-            (store, shell_entity.unwrap(), handle)
-        });
+                let st_win = store.clone();
+
+                let s = cx.new(|cx| MainShellView::new(st_win, window, cx));
+
+                ((store, s.clone()), Root::new(s, window, cx))
+            });
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.simulate_resize(size(px(1280.0), px(860.0)));
@@ -272,14 +266,12 @@ mod tests {
         };
         let mut dialog_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             let req = dl_req.clone();
-            cx.open_window(Default::default(), |window, cx| {
-                let d = cx.new(|cx| InstallConfirmDialog::new(st, req, window, cx));
-                dialog_entity = Some(d.clone());
-                cx.new(|cx| Root::new(d, window, cx))
-            })
-            .unwrap()
+            let d = cx.new(|cx| InstallConfirmDialog::new(st, req, window, cx));
+            dialog_entity = Some(d.clone());
+
+            Root::new(d, window, cx)
         });
         let dialog = dialog_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
@@ -326,14 +318,12 @@ mod tests {
 
         let mut dialog2_entity = None;
         let st2 = store.clone();
-        let handle2 = cx.update(|cx| {
+        let handle2 = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             let req = unverified_req.clone();
-            cx.open_window(Default::default(), |window, cx| {
-                let d = cx.new(|cx| InstallConfirmDialog::new(st2, req, window, cx));
-                dialog2_entity = Some(d.clone());
-                cx.new(|cx| Root::new(d, window, cx))
-            })
-            .unwrap()
+            let d = cx.new(|cx| InstallConfirmDialog::new(st2, req, window, cx));
+            dialog2_entity = Some(d.clone());
+
+            Root::new(d, window, cx)
         });
         let dialog2 = dialog2_entity.unwrap();
         let mut vcx2 = VisualTestContext::from_window(handle2.into(), cx);
@@ -373,13 +363,11 @@ mod tests {
 
         let mut modal_entity = None;
         let st = store.clone();
-        let handle = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".to_string(), false, cx));
-                modal_entity = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".to_string(), false, cx));
+            modal_entity = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         let modal = modal_entity.unwrap();
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

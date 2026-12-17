@@ -330,21 +330,19 @@ mod tests {
         md: String,
     ) -> (Entity<AppDetailModal>, VisualTestContext) {
         let mut modal = None;
-        let handle = cx.update(|cx| {
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::EnUs);
             theme::init(cx);
             let store = AppStore::init(cx);
-            cx.open_window(Default::default(), |window, cx| {
-                let m = cx.new(|cx| AppDetailModal::new(store, "fixture/Oracle".into(), false, cx));
-                m.update(cx, |m, cx| {
-                    m.readme = md.into();
-                    cx.notify();
-                });
-                modal = Some(m.clone());
-                cx.new(|cx| Root::new(m, window, cx))
-            })
-            .unwrap()
+            let m = cx.new(|cx| AppDetailModal::new(store, "fixture/Oracle".into(), false, cx));
+            m.update(cx, |m, cx| {
+                m.readme = md.into();
+                cx.notify();
+            });
+            modal = Some(m.clone());
+
+            Root::new(m, window, cx)
         });
         (
             modal.unwrap(),
