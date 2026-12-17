@@ -56,3 +56,9 @@ bf6085f9、a6fb609e：Linux 固定 ea8b3fcc 的 `same_default_asset_survives_304
 b8129699：`native_universal_and_confirmed_guest_order_across_desktop_host_facts` 逐组覆盖 Windows x86/x64/ARM64、Mac Intel/Apple Silicon 与 Linux x86_64/aarch64：原生优先、通用构建优先于已确认可运行的兼容架构、仅一个合法候选、未知可核验以及明确不兼容。只有被系统证实启用的 x86/x64 来宾才是 Windows 自动备选；不能凭 x64/ARM64 名称推断。macOS 只有实际正在翻译执行的 Intel 进程才视为具有所见的 Rosetta 能力，不触发安装。Assets 23/23；六种实际 ELF、跨 CPU/多发行版 deb 和先前的 GNU/musl/静态用例另见 03、31。架构交付另验真实链接的 Mach-O 客体、原生/Universal 切片与既有实例的来宾更新；`cargo check --locked --offline --target x86_64-pc-windows-gnu -p yezi-assets` 已实过，不等于 Windows/Rosetta 原生运行或兼容层系统提示验收。
 
 缓存与来源：b8129699 的 HTTP 首次/304/历史自愈保留 GitHub 大整数资产 ID。来源指纹的计算输入包括原资产 ID、源 URL、名称、长度、发布标签和声明摘要，不使用缓存时钟。回执只携带指纹，不回显原始 URL 或授权凭据。GPUI 完整实际详情和 Tauri 组件同测已验证相同内容跨 304 保留“目录”；无摘要须匹配稳定 ID/源地址/长度，证据不足不投影旧文件，任务列表仍可定位原件。
+
+
+原第 4 项入口对照：
+- 首页：GPUI 精选首卡 Hero，Tauri 首页 Hero，都经原有快速安装入口发送 Install、未指定资产。列表：两壳在位行上的“更新”发送 Update、未指定资产。批量：“全部更新”走两壳正常批次，并保留同样的 Update 自动意图。共用 `tests/fixtures/selection_entry_release.json` 将这些入口的模式/文件选择与真实环回候选计划、唯一资产 GET、已核实 SHA 和落盘字节连起来。Tauri 真实 React → 安装和更新 Hook → 生产 JS IPC 编码；GPUI 实际绘制按钮 → 队列请求。桥接测试的终点为 IPC/请求，Core 环回在对应模式重放；不是两壳原生桌面窗口到安装器的一次进程贯通。
+- 详情与重试：已通过的 GPUI 默认按钮及真实资产抽屉区分实时自动意图和确切文件，失败重试分别保持原语义；Tauri AppDetailModal 对过期选择、缺少来源和回执失效有对照。观察到的 Windows 应用包经现有行选择、两壳下载失败重试保持确切同一资产，不继承另外一个版本的确认。
+- 旧便携验收仍要求已显示默认文件和布局、路径选择及取消不下发；未经选件的自动提交不应固定显示文件名。Scoop / 更新门禁的旧回归采用真正同布局的旧便携实例，不将 Setup 与 AppImage/DMG 混用为“可进入未校验确认”的夹具。
