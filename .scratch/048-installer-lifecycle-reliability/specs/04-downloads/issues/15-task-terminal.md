@@ -51,3 +51,5 @@ Blocked by: 13
 续验：补齐 Tauri 活跃下载快照 IPC，通过现有 Core registry；先订阅实时事件，订阅后和页面再次可见读取一次快照。只接收仍在进行的匹配 attempt，以读取期间的实时事件为先；快照缺失/读取失败不代填状态。受控真实 IPC 测试同时验证补发摘要错误帧、淘汰退休命令、保护更新的实时安装帧，以及 IPC 不可用时照常接收直播进度。新增 Rust `download_snapshot_ipc_serializes_latest_typed_frame_flat_and_per_attempt` 待集成。独立 Tauri 单 worker 4 套 102/102（含两个 Hook、真实 IPC 模块以及 Demo 生命周期），tsc 通过。
 
 Tauri 的实际快照 IPC 按匹配的活跃 attempt 序列化；前端订阅先立后读且实时更新优先。GPUI 真实回调在核验失败后接收迟到取消/普通错误保持校验失败，单项和整仓通过。应用重开后的下载续传及全部视图的同一事件矩阵没有在此关闭。
+
+双端继续核验：同一命令的首段传输失败、后续从较低字节数重传，Tauri 原先停在首段高水位（80 而非 10）；修正后只在传输报错后允许重置。只收到文件已校验或无摘要已完成帧时，详情和任务行显示文件结果，仍以命令回执决定是否安装成功。Tauri 三套定向 Vitest 89/89；GPUI 快照归约回归 `command_receipt_owns_completion_across_verification_resync_and_retry` 补充已校验后迟到普通错误、下载帧组合，待集成复验。

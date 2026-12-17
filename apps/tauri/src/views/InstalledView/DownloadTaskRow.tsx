@@ -46,7 +46,11 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
   const progressSummary = isDownloading
     ? task.isCancelling
       ? t('installed.download_status_cancelling')
-      : task.isVerifying
+      : task.fileVerdict === 'verified'
+        ? t('detail.install.hash_verified')
+        : task.fileVerdict === 'completed_unverified'
+        ? t(task.mode === 'download_only' ? 'detail.install.download_complete_saved' : 'detail.install.download_ready_install')
+        : task.isVerifying
         ? t('installed.download_status_verifying')
         : task.totalBytes > 0
         ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)} · ${(task.speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`
@@ -125,7 +129,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
                 <DownloadProgressBar
                   downloaded={task.downloadedBytes}
                   total={task.totalBytes}
-                  transferComplete={isInstalling || Boolean(task.isVerifying && task.totalBytes)}
+                  transferComplete={isInstalling || Boolean(task.fileVerdict || (task.isVerifying && task.totalBytes))}
                   label={t('detail.install.download') + ' ' + task.appName}
                   style={{ marginTop: 0, maxWidth: '360px' }}
                 />

@@ -232,13 +232,26 @@ export function useDownloadTasks({
           };
         }
         if (cur.status === 'installing') return cur;
+        if (cur.fileVerdict) return cur;
+        if (payload.state === 'verified' || payload.state === 'completed_unverified') {
+          return {
+            ...cur, assetName, fileVerdict: payload.state, isVerifying: false,
+            downloadedBytes: payload.downloaded_bytes, totalBytes: payload.total_bytes,
+            speedBytesPerSec: 0, message: undefined,
+          };
+        }
+        if (payload.state === 'error') {
+          // A failed transport can be replaced by a fresh mirror transfer under this attempt.
+          return { ...cur, assetName, awaitingTransferFallback: true, speedBytesPerSec: 0 };
+        }
         if (payload.state === 'downloading' || payload.state === 'verifying') {
-          if (payload.downloaded_bytes < cur.downloadedBytes ||
-            (cur.isVerifying && cur.totalBytes > 0 && payload.state === 'downloading')) return cur;
+          if (!cur.awaitingTransferFallback && (payload.downloaded_bytes < cur.downloadedBytes ||
+            (cur.isVerifying && cur.totalBytes > 0 && payload.state === 'downloading'))) return cur;
           return {
             ...cur,
             assetName,
             isVerifying: payload.state === 'verifying',
+            awaitingTransferFallback: false,
             downloadedBytes: payload.downloaded_bytes,
             totalBytes: payload.total_bytes,
             speedBytesPerSec: payload.speed_bytes_per_sec,

@@ -98,7 +98,10 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         {
             DownloadState::Verifying
         }
-        DownloadTaskStatus::Downloading => DownloadState::Downloading,
+        DownloadTaskStatus::Downloading => task
+            .last_core_state
+            .filter(|state| state.is_completed())
+            .unwrap_or(DownloadState::Downloading),
         DownloadTaskStatus::Installing => DownloadState::Installing,
         DownloadTaskStatus::Cancelled => DownloadState::Cancelled,
         DownloadTaskStatus::Pending => {

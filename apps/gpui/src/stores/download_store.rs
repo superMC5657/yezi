@@ -533,7 +533,13 @@ impl DownloadStore {
         };
         let item = &mut self.tasks[idx];
 
-        if item.last_core_state == Some(DownloadState::Tampered) {
+        if item.last_core_state == Some(DownloadState::Tampered)
+            || (item.attempt_id.is_some()
+                && item
+                    .last_core_state
+                    .is_some_and(|state| state.is_completed())
+                && payload.state == DownloadState::Error)
+        {
             return None;
         }
         let late_transfer = item.attempt_id.is_some()
@@ -924,6 +930,20 @@ mod lifecycle_tests {
         let snapshot = [DownloadTask::from_progress(p.clone(), 1)];
         ds.apply_resync_snapshot(&snapshot, |_| unreachable!());
         assert_eq!(ds.active_count(), 1);
+        for state in [DownloadState::Error, DownloadState::Downloading] {
+            let mut late = p.clone();
+            late.state = state;
+            late.downloaded_bytes = 1;
+            ds.apply_progress(&late, DownloadTaskMeta::default());
+        }
+        assert_eq!(
+            ds.get(id).unwrap().last_core_state,
+            Some(DownloadState::Verified)
+        );
+        assert_eq!(
+            ds.get(id).unwrap().accessible_transfer_percent(),
+            Some(100.0)
+        );
         p.state = DownloadState::Installing;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Installing);

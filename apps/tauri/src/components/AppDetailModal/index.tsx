@@ -132,7 +132,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         total_bytes: activeDownloadTask.totalBytes,
         speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
         state: activeDownloadTask.isTampered ? 'tampered'
-          : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
+          : activeDownloadTask.status === 'downloading' && activeDownloadTask.fileVerdict
+          ? activeDownloadTask.fileVerdict : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
         message: activeDownloadTask.status === 'cancelled' && activeDownloadTask.cancellationStage
           ? t(cancellationLabel[activeDownloadTask.cancellationStage])
           : activeDownloadTask.message,

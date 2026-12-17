@@ -196,6 +196,8 @@ export interface DownloadTaskItem {
   /** Requested selector, not the resolved or renamed local file. */
   requestedAsset?: string;
   isVerifying?: boolean;
+  fileVerdict?: 'verified' | 'completed_unverified';
+  awaitingTransferFallback?: boolean;
   isTampered?: boolean;
   mode: DownloadTaskMode;
   status: DownloadTaskStatus;

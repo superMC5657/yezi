@@ -72,6 +72,21 @@ pub fn render_download_task_row(
             t(locale, "installed.download_status_cancelling").to_string()
         } else if is_verifying_phase(task) {
             t(locale, "installed.download_status_verifying").to_string()
+        } else if task
+            .last_core_state
+            .is_some_and(|state| state.is_completed())
+        {
+            t(
+                locale,
+                if task.verified == Some(true) {
+                    "detail.install.hash_verified"
+                } else if task.mode == DownloadTaskMode::DownloadOnly {
+                    "detail.install.download_complete_saved"
+                } else {
+                    "detail.install.download_ready_install"
+                },
+            )
+            .to_owned()
         } else if task.total_bytes > 0 {
             format!(
                 "{} / {} · {:.1} MB/s",

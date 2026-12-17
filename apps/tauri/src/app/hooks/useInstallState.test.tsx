@@ -915,6 +915,25 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.downloadTasks).toHaveLength(0);
   });
 
+  it.each(['verified', 'completed_unverified'] as const)('resync of %s owns the file phase but never settles the command', async state => {
+    const { rendered } = renderInstall();
+    let fail!: (reason: string) => void;
+    mocks.installApp.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const id = 'acme/fallback';
+    let pending!: Promise<void>;
+    act(() => { pending = rendered.result.current.handleInstallApp(id); });
+    const progress = (downloaded_bytes: number, state: DownloadProgressPayload['state']) =>
+      mocks.progressCb?.({ task_id: id, state, downloaded_bytes, total_bytes: 100, speed_bytes_per_sec: 0 });
+    act(() => { progress(80, 'downloading'); progress(80, 'error'); progress(10, 'downloading'); });
+    expect(rendered.result.current.downloadTasks[0].downloadedBytes).toBe(10);
+    act(() => { progress(100, state); progress(70, 'downloading'); });
+    expect(rendered.result.current.downloadTasks[0]).toMatchObject({
+      status: 'downloading', fileVerdict: state, downloadedBytes: 100,
+    });
+    await act(async () => { fail('deployment failed'); await pending.catch(() => {}); });
+    expect(rendered.result.current.downloadTasks[0]).toMatchObject({ status: 'error', message: 'deployment failed' });
+  });
+
   it('100% and verification are not install receipts; a failed automatic retry keeps the original selector', async () => {
     const { rendered } = renderInstall();
     let reject!: (reason: string) => void;
