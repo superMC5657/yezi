@@ -7484,7 +7484,7 @@ async fn isolated_rpm_writes() {
             .contains("程序入口")
     );
     let latest = state.db().unwrap().installation(id).unwrap();
-    let refusal = crate::installer::InstallEngine::uninstall(&state, id)
+    let refusal = crate::installer::InstallEngine::uninstall(state.as_ref(), id)
         .await
         .unwrap_err();
     assert!(

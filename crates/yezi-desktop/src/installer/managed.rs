@@ -1233,7 +1233,10 @@ fn launch_installed_app_with(
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
         #[cfg(target_os = "linux")]
         if app.install_method == "rpm" {
-            let binding = super::rpm_deployment::InventoryBinding::load(&state.db()?, app)?;
+            let binding = {
+                let db = state.db()?;
+                super::rpm_deployment::InventoryBinding::load(&db, app)?
+            };
             let path = binding
                 .as_ref()
                 .and_then(|b| b.exact_launch_entry(Default::default()))
