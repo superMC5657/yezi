@@ -45,3 +45,6 @@ stablyai/orca 通过 system_import 纳管后失去原入口，按仓库名修复
 - 尚未验证两套原生 UI、仅 CLI 与 NoDisplay 的全部实机组合，不据此宣布原生验收通过。
 
 - 使用仓库内真实 stablyai/orca 精选种子，两个实际私有 dpkg 包并存，同一 IDE 含 GUI、专用 CLI 包装与隐藏桌面项，读屏器具有相同显示名。实际 Core 导入所选 CLI、启动只命中该包装；旧无凭据错误路径禁止启动及移除。重新导入真实 GUI 后通过实际 Release HTTP 与已密封包升级、预览并确认卸载，只改变 IDE 包，GNOME 路径仍在且从未启动。仅剩读屏器的导入被拒，装回仅 CLI 的实际包可导入。两端各自的导入参数独立验收见集成阶段。
+
+
+- Tauri 原导入弹窗已验证两个合法选项的确切 wire 参数：同一 stablyai/orca 和 atelier-editor:all，可分别明确选 GUI 与 CLI，不提交来自扫描器的卸载命令或 GNOME 入口。两个壳、Core 共用此 JSON 用例；GPUI 选择和扩展后 Core 私有 dpkg 操作日志等待同一固定候选复验。原生 35 不等同于这里的导入参数契约。

@@ -51,3 +51,13 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 
 
 - 无窗口 Linux 集成 e0fb3eae 中 GPUI 实际资产控件的刷新与切换通过；Tauri 对同一不可安装→恢复条件、迟到的旧详情回执及原因显示也通过。真实 Core 在 ea8b3fcc 拒绝将 Windows 资产交给 Linux 安装，拒绝前没有下载请求；显式下载可保存同一份已校验字节（文件名遵循仓库前缀），不增加安装记录。Tauri 为 DOM 实测、GPUI 为实际离屏渲染，不替代原生 35–38。
+
+
+最后一项分开验收，下载与注册不是同一能力：
+
+| 用户路径 | 确认证据与范围 |
+| --- | --- |
+| 已兼容、无关的 Linux 便携版 | 真实 Core 在私有目录验证 AppImage/便携包的安装、升级或仅下载选择，没有把正常路径改成仅下载。见 19、21 的实际部署与原数据保留；图形原生入口见 38。 |
+| 跨系统资产 | host_capability_blocks_cross_platform_install_but_not_explicit_download 在 Linux 模拟 Windows 构建：安装前返回错平台且无正文 GET；原显式下载入口落相同字节，无安装记录，已实测。 |
+| Windows MSIX / MSIXBundle 的明确仅下载 | external_windows_app_packages_are_download_only_before_transfer_and_handoff 验证在 Windows 视角自动与手选均不触发安装器。加入的正例从本地 HTTP 通过同一显式下载入口核对两个格式的 SHA 和字节，等待固定集成复验。 |
+| MSIX 安装或注册、Linux/Windows/macOS 原生应用交互 | MSIX 在 26 是交给 Windows 应用安装程序的明确手动能力，不属于下载验收；原生注册、UAC、图形交互保留给 35–38。 |
