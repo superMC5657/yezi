@@ -73,7 +73,15 @@ impl Identity {
         format!("{}|{}|{}", self.name, self.arch, self.version)
     }
     pub(super) fn display_version(&self) -> String {
-        yezi_scanner::linux::clean_distro_package_version(&self.version)
+        let raw = self
+            .version
+            .split_once(':')
+            .map_or(self.version.as_str(), |(_, v)| v);
+        // Debian splits the packaging revision at the *last* hyphen. Do not
+        // truncate dates, genuine upstream prereleases, or an embedded hyphen.
+        raw.rsplit_once('-')
+            .map_or(raw, |(upstream, _)| upstream)
+            .to_owned()
     }
     pub(super) fn state(&self, sys: &dyn Host) -> Result<Option<String>, String> {
         // dpkg-query exit 1 covers both a real miss and diagnostic errors. Only
@@ -529,4 +537,17 @@ pub(in crate::installer) async fn deploy(
         receipt,
         intent,
     })
+}
+
+#[test]
+fn debian_display_keeps_upstream_dates_and_prereleases() {
+    for (raw, display) in [
+        ("1:1.5.0-2", "1.5.0"),
+        ("2.0~rc1-1", "2.0~rc1"),
+        ("2026-10-29-3", "2026-10-29"),
+        ("2.0+git5", "2.0+git5"),
+    ] {
+        let id = Identity::new("editor".into(), "all".into(), raw.into()).unwrap();
+        assert_eq!(id.display_version(), display);
+    }
 }

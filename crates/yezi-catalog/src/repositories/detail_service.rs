@@ -43,6 +43,7 @@ pub struct LightweightRelease {
     pub published_at: Option<i64>,
     /// 仅本次远端返回的版本或经 304 重验的同一份 ETag 载荷可作为更新判定依据。
     pub remote_confirmed: bool,
+    pub asset_digests: std::collections::BTreeMap<String, String>,
 }
 
 /// 详情缓存 TTL（秒）；`0` 表示每次实时校验。
@@ -1222,17 +1223,51 @@ pub async fn resolve_latest_release_lightweight(
             body: info.body.unwrap_or_default(),
             published_at: info.published_at.as_deref().and_then(parse_rfc3339_unix),
             remote_confirmed: true,
+            asset_digests: Default::default(),
         });
     }
     github_latest_release_lightweight(state, sources, clean_id).await
 }
 
+/// Only exact, unique asset names and validated SHA-256 digests can suppress a
+/// rebuild notification. Do not infer an unchanged artifact from its filename.
+pub fn release_digests(
+    payload: Option<&str>,
+    tag: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut values = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let Some(data) = payload.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) else {
+        return values;
+    };
+    if data["tag_name"].as_str() != Some(tag) {
+        return values;
+    }
+    for asset in data["assets"].as_array().into_iter().flatten() {
+        let Some(name) = asset["name"].as_str() else {
+            continue;
+        };
+        if !seen.insert(name) {
+            values.remove(name);
+            continue;
+        }
+        if let Some(d) = asset["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            values.insert(name.to_owned(), d.to_ascii_lowercase());
+        }
+    }
+    values
+}
 fn local_latest_release(state: &dyn CatalogHost, clean_id: &str) -> Option<LightweightRelease> {
     let release = |tag: String, body: String| LightweightRelease {
         tag,
         body,
         published_at: None,
         remote_confirmed: false,
+        asset_digests: Default::default(),
     };
     if let Ok(db) = state.db() {
         if let Ok(Some((latest, changelog))) = db.get_cached_update_version(clean_id) {
@@ -1283,6 +1318,7 @@ async fn github_latest_release_lightweight(
                     body: fallback.changelog,
                     published_at: None,
                     remote_confirmed: false,
+                    asset_digests: Default::default(),
                 }),
                 None => Err(format!("未识别的应用坐标: {}", clean_id)),
             };
@@ -1344,9 +1380,17 @@ async fn github_latest_release_lightweight(
                 .as_deref()
                 .and_then(|t| release_published_at_from_payload(t, &rel.tag));
             Ok(LightweightRelease {
-                tag: rel.tag,
+                tag: rel.tag.clone(),
                 body: rel.body,
                 published_at,
+                asset_digests: if remote_confirmed {
+                    release_digests(
+                        fresh_text.as_deref().or(probe.cached_payload.as_deref()),
+                        &rel.tag,
+                    )
+                } else {
+                    Default::default()
+                },
                 remote_confirmed,
             })
         }

@@ -19,6 +19,26 @@ impl Database {
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect()
     }
+    /// A release build belongs to the exact active instance, not the catalog id.
+    pub fn deployed_deb_release(
+        &self,
+        app: &yezi_model::models::InstalledApp,
+    ) -> Result<Option<String>> {
+        if app.install_method != "deb" {
+            return Ok(None);
+        }
+        let raw:Option<String>=self.query_scalar_opt("SELECT o.snapshot FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) JOIN receipt_bindings b USING(app_id,installation_id,generation) WHERE o.app_id=?1 AND o.status='deb_done' AND o.kind='deb_install' ORDER BY o.rowid DESC LIMIT 1",[&app.app_id])?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let Ok(obj) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Ok(None);
+        };
+        Ok((obj["asset"].as_str() == Some(&app.asset_name)
+            && obj["digest"].as_str() == Some(&app.asset_sha256))
+        .then(|| obj["release"].as_str().map(str::to_owned))
+        .flatten())
+    }
     pub fn installation(&self, id: &str) -> Result<Installation> {
         self.conn.query_row(
             "SELECT installation_id,generation,preview_epoch,layout,ownership,file_proof,removal_grant

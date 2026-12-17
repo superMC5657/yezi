@@ -232,6 +232,7 @@ async fn start_mock_github_logged(
 
     let has_checksums = !checksums.is_empty();
     let checksum_bytes = checksums.into_bytes();
+    let revision_header = format!("\"{}-{}\"", tag, sha256_hex(&checksum_bytes));
     let payloads = Arc::new(payloads);
 
     serve(move |req| {
@@ -266,7 +267,7 @@ async fn start_mock_github_logged(
         }
 
         if path.contains("/releases") {
-            let tag_header = format!("\"{tag}\"");
+            let tag_header = revision_header.clone();
             if log.is_some()
                 && req.lines().any(|s| {
                     s.split_once(':').is_some_and(|(key, value)| {
@@ -285,6 +286,7 @@ async fn start_mock_github_logged(
                     serde_json::json!({
                         "name": name,
                         "size": size,
+                        "digest": payloads.get(name).map(|data|format!("sha256:{}",sha256_hex(data))),
                         "browser_download_url": format!("{origin}/dl/{name}")
                     })
                 })
@@ -3154,6 +3156,111 @@ mod isolated_deb_facade {
             mode,
             ..Default::default()
         }
+    }
+    #[tokio::test]
+    async fn deployed_release_and_raw_package_version_remain_distinct_across_restarts() {
+        let sandbox = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let reqlog = RequestLog::default();
+        let release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0.0",
+                assets: vec![(
+                    "review-ide_2.0.0_all.deb",
+                    5_000_000,
+                    build(sandbox.root_path(), "1:1.5.0-2"),
+                    true,
+                )],
+            },
+            Some(reqlog.clone()),
+            false,
+        )
+        .await;
+        let rt = boot(data.path(), &sandbox).await;
+        let a = DEB_API
+            .scope(
+                release.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(8),
+                )),
+            )
+            .await
+            .unwrap();
+        assert_eq!(a.version, "1.5.0");
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .deployed_deb_release(&a)
+                .unwrap()
+                .as_deref(),
+            Some("2.0.0")
+        );
+        // Both real desktop shells reach the same service. Override only the HTTP origin.
+        for _ in 0..2 {
+            let sources = DetailSources {
+                github_api_base: Some(&release.base),
+                forge: None,
+            };
+            assert!(crate::services::updates_check::check_for_updates_inner(
+                &rt.state, true, sources
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        }
+        assert!(reqlog.lock().unwrap().iter().any(|t| t == "→304"));
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<bool, _>(
+                    "SELECT has_update FROM update_results WHERE app_id='acme/review-ide'",
+                    []
+                )
+                .unwrap(),
+            Some(false)
+        );
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        let offline = DetailSources {
+            github_api_base: Some("offline://test"),
+            forge: None,
+        };
+        assert!(
+            crate::services::updates_check::check_for_updates_inner(&rt.state, false, offline)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Same tag, same filename but a different verified build: do not suppress it.
+        let next = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0.0",
+                assets: vec![(
+                    "review-ide_2.0.0_all.deb",
+                    5_000_000,
+                    build(sandbox.root_path(), "1:1.5.0-3"),
+                    true,
+                )],
+            },
+            Some(reqlog.clone()),
+            false,
+        )
+        .await;
+        let src = DetailSources {
+            github_api_base: Some(&next.base),
+            forge: None,
+        };
+        let rows = crate::services::updates_check::check_for_updates_inner(&rt.state, true, src)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].latest_version, "2.0.0");
+        assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
     }
     #[tokio::test]
     async fn failed_receipt_commit_recovers_only_once_without_rerunning_dpkg() {
