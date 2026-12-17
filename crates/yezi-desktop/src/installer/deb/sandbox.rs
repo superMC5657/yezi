@@ -16,6 +16,26 @@ pub(in crate::installer) fn active() -> Option<Arc<DebSandbox>> {
     ACTIVE.try_with(Clone::clone).ok()
 }
 
+const TOOLS: [&str; 4] = [DPKG, QUERY, APT, "/usr/bin/dpkg-deb"];
+fn require_tools(exists: impl Fn(&str) -> bool) -> Result<(), String> {
+    for tool in TOOLS {
+        if !exists(tool) {
+            return Err(format!(
+                "Incomplete Debian test environment: missing {tool}"
+            ));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn required_tools_report_exact_missing_tool() {
+    for tool in TOOLS {
+        assert_eq!(
+            require_tools(|p| p != tool).unwrap_err(),
+            format!("Incomplete Debian test environment: missing {tool}")
+        );
+    }
+}
 pub struct DebSandbox {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -27,11 +47,7 @@ impl DebSandbox {
         active()
     }
     pub fn new() -> Result<Arc<Self>, String> {
-        for exe in [DPKG, QUERY, APT, "/usr/bin/dpkg-deb"] {
-            if !Path::new(exe).is_file() {
-                return Err(format!("Incomplete Debian test environment: missing {exe}"));
-            }
-        }
+        require_tools(|t| Path::new(t).is_file())?;
         let temp = tempfile::Builder::new()
             .prefix("yezi-deb-")
             .tempdir()

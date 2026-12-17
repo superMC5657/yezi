@@ -1,6 +1,6 @@
 # Issue 01 · 打通隔离 deb 的生产调用链
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [S01 · deb 选包、封存与系统授权](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -26,10 +26,10 @@ Blocked by: none
 
 ## 实施验收清单
 
-- [ ] 本地服务记录请求及 304。已知好包在同一临时库经历安装、重启盘点、更新、预览、移除，检查实际 dpkg 状态、文件、凭据和缓存。
-- [ ] 错误摘要在调用安装进程前停止，篡改封存对象失败。替换源文件不影响已封存对象，runner 退出后描述符释放。
-- [ ] 专用 Linux 作业缺 dpkg、dpkg-deb、dpkg-query 或 apt-get 必须报告环境不完整。禁止用固定 Remv 行替代真实模拟后记为通过。
-- [ ] 保留测试替代位置清单，并证明本机包数据库、系统配置和授权代理未被使用。
+- [x] 本地服务记录请求及 304。已知好包在同一临时库经历安装、重启盘点、更新、预览、移除，检查实际 dpkg 状态、文件、凭据和缓存。
+- [x] 错误摘要在调用安装进程前停止，篡改封存对象失败。替换源文件不影响已封存对象，runner 退出后描述符释放。
+- [x] 专用 Linux 作业缺 dpkg、dpkg-deb、dpkg-query 或 apt-get 必须报告环境不完整。禁止用固定 Remv 行替代真实模拟后记为通过。
+- [x] 保留测试替代位置清单，并证明本机包数据库、系统配置和授权代理未被使用。
 
 ## 边界与交付
 
@@ -42,3 +42,5 @@ Blocked by: none
 - 云端 Debian / 非特权 UID，c7eda060 起：新增 `installer_e2e_tests::isolated_deb_facade`。临时 CoreRuntime/Facade 读取本地 HTTP Release、ETag 和 SHA256SUMS；真实 dpkg 安装、同版重装、重启盘点、更新，再经真实 apt-get -s 预览、隔离 dpkg 移除、SQLite 读回。原 fixture 在缺 APT 时拼 Remv 的分支已删除。真实 APT 暴露 3.0.3 的 RootDir 与空缓存路径冲突，3796ce2b 修复。
 - 仅测试 dev feature 提供随机私有包根，替换系统授权进程、dpkg 数据/日志和 APT 配置/缓存位置。子进程用受控 PATH、HOME、XDG 与工作目录；发布 IPC、环境和 TOML 都没有引入选择器。数据库文件、可执行文件的 inode、ctime、链接数及模式取自真实临时文件，无 root UID：归档使用与执行者相同的非特权 UID。无真实安装授权、系统升级、跨 UID 或系统重启。
 - 桌面隔离库定向测试 20/20；其中封存后替换源文件、保留 FD 至完成、拒绝覆写并释放 FD 已实跑。验收说明中的「重启」指重建 CoreRuntime。
+
+补充验收（基线 b9a94c01 + 本提交）：运行 bash scripts/test-deb-isolated.sh。真实 CoreRuntime 2/2、桌面 deb 23/23 均通过。整个测试进程、封存 FD 所有者及 dpkg 在同一额外收紧的挂载空间内；宿主目录只读，临时 HOME/XDG/工作区、/etc、/var、/run 独立。测试开始验证系统 dpkg 配置、数据库与系统总线均不可见，真实 APT 模拟仍可移除。逐项缺工具诊断已测。此项不代替 35 的真实桌面授权验收。
