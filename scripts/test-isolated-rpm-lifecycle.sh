@@ -6,7 +6,7 @@ set -eu
 rpm=${RPM:-rpm}; build=${RPMBUILD:-rpmbuild}
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-export HOME="$t/home"
+export HOME="$t/home" LC_ALL=C
 mkdir -p "$HOME" "$t/root/db" "$t/build"
 # User namespace privileges apply only inside this namespace; host is read-only.
 rr() {
@@ -124,6 +124,24 @@ test -n "$YEZI_RPM_TEST_SCRATCH"
 exec bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 --cap-add CAP_SYS_CHROOT --ro-bind / / --bind "$YEZI_RPM_TEST_SCRATCH" "$YEZI_RPM_TEST_SCRATCH" --dev /dev --proc /proc -- "$YEZI_RPM_QUERY_TOOL" --root "$YEZI_RPM_TEST_SCRATCH/core-root" --dbpath /db "$@"
 ENDQUERY
   chmod 700 "$t/query"
+  if command -v dpkg-deb >/dev/null && [ -x /usr/bin/dpkg ] && [ -x /usr/bin/dpkg-query ]; then
+    mkdir -p "$t/deb/DEBIAN" "$t/deb/opt/yezi-048-deb/bin" "$t/core-root/var/lib/dpkg"
+    touch "$t/core-root/var/lib/dpkg/status"
+    cat > "$t/deb/DEBIAN/control" <<CONTROL
+Package: yezi-048-deb
+Version: 1.0
+Architecture: all
+Maintainer: YeZi Test <test@example.invalid>
+Description: private coexistence fixture
+CONTROL
+    printf '%s\n' '#!/bin/sh' 'exit 0' > "$t/deb/opt/yezi-048-deb/bin/yezi-048-deb"
+    chmod 700 "$t/deb/opt/yezi-048-deb/bin/yezi-048-deb"
+    dpkg-deb --build "$t/deb" "$t/coexist.deb"
+    bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 \
+      --ro-bind / / --bind "$t" "$t" --dev /dev --proc /proc -- /usr/bin/dpkg \
+      --root="$t/core-root" --admindir="$t/core-root/var/lib/dpkg" --install "$t/coexist.deb"
+    export YEZI_RPM_COEXIST_DEB=1
+  fi
   # Include an ordinary bundled resource so the real RPM meets the release cache's minimum file size.
   head -c 5242880 /dev/urandom > "$t/resource.dat"
   for v in 1.0.0 2.0.0 3.0.0; do

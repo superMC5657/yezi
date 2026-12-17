@@ -170,7 +170,7 @@ pub fn resolve_rpm_installed_version(package_names: &[String]) -> Option<String>
 type PackageOwner = Option<Option<(crate::installer::AssetKind, Option<String>)>>;
 
 #[cfg(target_os = "linux")]
-fn package_owner(
+pub(super) fn package_owner(
     path: &str,
     probe: impl Fn(&str, super::super::deb::Manager) -> super::super::deb::Ownership,
     deb_version: impl Fn(&str) -> Option<String>,

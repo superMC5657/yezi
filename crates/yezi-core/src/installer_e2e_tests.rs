@@ -7411,6 +7411,48 @@ async fn isolated_rpm_writes() {
     );
     let latest = state.db().unwrap().installation(id).unwrap();
     assert!(latest.generation > lower_generation);
+    if std::env::var_os("YEZI_RPM_COEXIST_DEB").is_some() {
+        use crate::models::ActionAvailability::*;
+        let deb_db = fixture().root.join("var/lib/dpkg");
+        let deb_entry = fixture().root.join("opt/yezi-048-deb/bin/yezi-048-deb");
+        for (deb, rpm) in [(true, true), (false, true), (true, false)] {
+            assert_eq!(
+                fixture().routed_owner(&entry, deb.then_some(deb_db.as_path()), rpm),
+                rpm.then_some(Some(AssetKind::Rpm))
+            );
+            assert_eq!(
+                fixture().routed_owner(&deb_entry, deb.then_some(deb_db.as_path()), rpm),
+                deb.then_some(Some(AssetKind::Deb))
+            );
+            let tools = crate::installer::capabilities::InstallEnvironment {
+                deb_tools: deb,
+                rpm_tool: rpm,
+                pkexec: true,
+                ..Default::default()
+            };
+            for (name, available) in [("app-x86_64.rpm", rpm), ("app_1.0_amd64.deb", deb)] {
+                let (kind, os, arch) = yezi_assets::classify_asset_fields(name);
+                let detail:crate::models::ReleaseAsset=serde_json::from_value(serde_json::json!({
+                    "name":name,"download_url":"https://example.invalid/asset","size_bytes":2_000_000,
+                    "kind":kind,"os":os,"arch":arch,"recommended":false
+                })).unwrap();
+                let actions = tools.actions(&detail, TargetHost::current());
+                assert_eq!(
+                    actions.install,
+                    if available {
+                        RequiresInspection
+                    } else {
+                        MissingPackageTool
+                    }
+                );
+                assert_eq!(actions.download, Available);
+                if name.ends_with(".deb") && deb {
+                    assert_eq!(actions.uninstall, MissingRemovalHelper);
+                }
+            }
+        }
+        assert!(deb_entry.is_file());
+    }
     let refusal = crate::installer::InstallEngine::uninstall(&state, id)
         .await
         .unwrap_err();

@@ -416,7 +416,7 @@ pub(super) enum Manager {
     Rpm,
 }
 
-fn classify_ownership(
+pub(super) fn classify_ownership(
     manager: Manager,
     path: &str,
     result: Result<system::QueryOutput, String>,
