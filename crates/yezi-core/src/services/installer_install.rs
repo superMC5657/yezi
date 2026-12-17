@@ -150,6 +150,9 @@ mod unverified_gate_tests {
 
     #[tokio::test]
     async fn install_app_returns_unverified_checksum_when_manifest_missing() {
+        // The public facade reclassifies saved assets from their filenames.
+        let platform = yezi_assets::TargetHost::current().os.as_str();
+        let asset = format!("app-{platform}-portable.zip");
         let dir = tempfile::tempdir().unwrap();
         let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.path().to_path_buf());
@@ -188,10 +191,10 @@ mod unverified_gate_tests {
             readme_markdown: String::new(),
             readme_variants: None,
             releases: vec![crate::models::ReleaseAsset {
-                name: "app-portable.zip".to_string(),
-                download_url:
-                    "https://github.com/owner/repo/releases/download/v1.0.0/app-portable.zip"
-                        .to_string(),
+                name: asset.clone(),
+                download_url: format!(
+                    "https://github.com/owner/repo/releases/download/v1.0.0/{asset}"
+                ),
                 size_bytes: 20_000_000,
                 sha256: None,
                 os: yezi_assets::TargetHost::current().os.as_str().to_owned(),
@@ -212,7 +215,7 @@ mod unverified_gate_tests {
 
         let mut request = crate::installer::InstallRequest {
             app_id: "acme/unverified".to_string(),
-            asset_name: Some("app-portable.zip".to_string()),
+            asset_name: Some(asset.clone()),
             custom_install_dir: None,
             single_file_name: None,
             binding_token: None,
@@ -235,7 +238,7 @@ mod unverified_gate_tests {
         assert!(matches!(
             err,
             crate::AppError::UnverifiedChecksum { ref app_id, ref asset_name }
-                if app_id == "acme/unverified" && asset_name == "app-portable.zip"
+                if app_id == "acme/unverified" && asset_name == &asset
         ));
 
         let denied = rt
@@ -272,7 +275,7 @@ mod unverified_gate_tests {
         let id = "acme/unverified";
         detail.releases[0].sha256 =
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into());
-        std::fs::write(dir.path().join("acmeunverified_app-portable.zip"), b"abc").unwrap();
+        std::fs::write(dir.path().join(format!("acmeunverified_{asset}")), b"abc").unwrap();
         {
             let db = rt.state.db().unwrap();
             db.set_setting("download_dir", dir.path().to_str().unwrap())
@@ -281,20 +284,22 @@ mod unverified_gate_tests {
         }
         let file = rt
             .installer()
-            .download_asset_attempt(id, Some("app-portable.zip"), Some(28))
+            .download_asset_attempt(id, Some(&asset), Some(28))
             .await
             .unwrap();
         assert!(file.verified);
         assert_eq!(rt.installer().downloads_snapshot()[0].attempt_id, Some(28));
-        assert!(!rt
-            .installer()
-            .cancel_download_attempt(id, Some(27))
-            .unwrap());
-        assert!(rt
-            .installer()
-            .get_installed_apps()
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            !rt.installer()
+                .cancel_download_attempt(id, Some(27))
+                .unwrap()
+        );
+        assert!(
+            rt.installer()
+                .get_installed_apps()
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }
