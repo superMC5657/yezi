@@ -1,6 +1,6 @@
 # Issue 10 · 分开比较包版本、展示版本和已部署 Release
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03, 07
 
 [S03 · deb 版本、外部盘点与 Orca 身份](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -27,7 +27,7 @@ Blocked by: 03, 07
 ## 实施验收清单
 
 - [x] 验证 1:1.5.0-2 对 2.0.0 标签、~rc 到正式版、仅 revision 变化、含连字符的日期版本以及同标签不同资产。相同资产不循环，确定更新不丢失。
-- [ ] 安装后执行两次真实检查，包括 304、强制重验及重启离线缓存读取。比对两个壳的版本、更新入口和数据库中的 has_update。
+- [x] 安装后执行两次真实检查，包括 304、强制重验及重启离线缓存读取。比对两个壳的版本、更新入口和数据库中的 has_update。
 - [x] 暂停旧检查，完成两次快速更新后放行，旧事件与旧缓存不得覆盖新一代。未知远端结果不能凭空创建已部署关联。
 
 ## 边界与交付
@@ -48,3 +48,5 @@ Blocked by: 03, 07
 
 
 - 两壳现用实际已安装的 deb 展示版本作为当前值；来自更新检查的旧发布标签不能将本地 1.5.0 写成 2.0.0。有更新项时才显示目标标签和更新入口。Tauri InstalledView.test.tsx 的真实组件在固定 3cba2b71 通过；GPUI 修正测试使用与真实 dpkg 相同的 Auto 版本来源，待固定路径复验。Core 的真实 304、强查、重启和 SQLite 是另一层证据；两壳界面不伪装成原发行版实机。
+
+9f1473aa / 集成 941a73ac：隔离 Linux 真实 dpkg、临时数据库、回环 Release，15/15（含同名同标签不同摘要、304、重开、仅 revision 变化）。从实际 Core 的 UpdateItemFound、服务返回、SQLite 缓存共同验证 current_version=1.5.0、latest_version=2.0.0。同一字段样例进入 Tauri InstalledView 及 GPUI 可见行；两壳保留已装版本并出现可用目标版本和更新入口。GPUI 先投过期 current_version=2.0.0，被正确拒绝，重绘后无更新标识；上述真实回执则显示 1.5.0 与目标 2.0.0。GPUI 5/5，Tauri 定向 1/1。不能由此推断两版本 Ubuntu、桌面授权窗口或原生发行安装包已验证。
