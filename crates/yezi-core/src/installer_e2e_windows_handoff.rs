@@ -22,6 +22,24 @@ struct Handoff {
 }
 static CURRENT: Mutex<Option<Handoff>> = Mutex::new(None);
 
+fn portable_zip(entries: &[(&str, &[u8])], executable: Option<&str>) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in entries {
+        let mode = if Some(*name) == executable {
+            0o755
+        } else {
+            0o644
+        };
+        zip.start_file(
+            *name,
+            zip::write::SimpleFileOptions::default().unix_permissions(mode),
+        )
+        .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
 fn product() -> ProductIdentity {
     ProductIdentity {
         product: "lab-fixture".into(),
@@ -313,6 +331,183 @@ async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_ha
 }
 
 #[tokio::test]
+#[ignore = "generate verified linked Windows and Darwin portable fixtures before running"]
+async fn attested_guest_portable_release_preserves_architecture_of_the_entire_layout() {
+    let windows = PathBuf::from(std::env::var_os("YEZI_TEST_WINDOWS_SETUP").unwrap());
+    let mac = PathBuf::from(std::env::var_os("YEZI_TEST_MACHO_RELEASES").unwrap());
+    for (os, cpu, guest, cpu_name, ext, release_os) in [
+        (
+            DetectedOs::Windows,
+            DetectedArch::X86_64,
+            DetectedArch::X86,
+            "x86",
+            ".exe",
+            "windows",
+        ),
+        (
+            DetectedOs::MacOS,
+            DetectedArch::Aarch64,
+            DetectedArch::X86_64,
+            "x86_64",
+            "",
+            "macos",
+        ),
+    ] {
+        let plain = TargetHost::new(os, cpu);
+        let attested = plain.with_confirmed_guest(guest);
+        let payloads = |i| {
+            if os == DetectedOs::Windows {
+                let base = windows.join(format!("v{i}"));
+                let x86 = base.join("x86");
+                (
+                    fs::read(x86.join("standalone.exe")).unwrap(),
+                    fs::read(x86.join("console.exe")).unwrap(),
+                    vec![
+                        ("middle.dll", fs::read(x86.join("middle.dll")).unwrap()),
+                        ("leaf.dll", fs::read(x86.join("leaf.dll")).unwrap()),
+                    ],
+                    ("leaf.dll", fs::read(base.join("x64/leaf.dll")).unwrap()),
+                )
+            } else {
+                let base = mac.join(format!("{i}.0.0"));
+                let location = "lib-x86_64/libz048.dylib";
+                (
+                    fs::read(base.join("tool-x86_64")).unwrap(),
+                    fs::read(base.join("private-x86_64")).unwrap(),
+                    vec![(location, fs::read(base.join(location)).unwrap())],
+                    (
+                        location,
+                        fs::read(base.join("lib-arm64/libz048.dylib")).unwrap(),
+                    ),
+                )
+            }
+        };
+        for bundled in [false, true] {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let custom = tmp.path().join("我的 工具");
+            fs::create_dir(&custom).unwrap();
+            let neighbor = custom.join("unchanged.txt");
+            fs::write(&neighbor, b"user settings").unwrap();
+            for (i, valid, host, succeeds) in [
+                (1, true, attested, true),
+                // The unobserved guest cannot plan an update of the external binary
+                // or publish a bundled entry, even when the old program is intact.
+                (2, true, plain, false),
+                (2, false, attested, false),
+                (2, true, attested, true),
+            ] {
+                if !valid && !bundled {
+                    continue;
+                }
+                let (bare, linked, mut libs, wrong) = payloads(i);
+                let entry = format!("tool{ext}");
+                if !valid {
+                    libs.iter_mut()
+                        .find(|(name, _)| *name == wrong.0)
+                        .unwrap()
+                        .1 = wrong.1;
+                }
+                let file_name = format!(
+                    "tool-{i}.0.0-{release_os}-{cpu_name}{}",
+                    if bundled { ".zip" } else { ext }
+                );
+                let version = format!("{i}.0.0");
+                let data = if bundled {
+                    let mut assets = vec![(entry.as_str(), linked.as_slice())];
+                    assets.extend(libs.iter().map(|(p, data)| (*p, data.as_slice())));
+                    portable_zip(&assets, Some(&entry))
+                } else {
+                    bare.clone()
+                };
+                let site = start_mock_github(MockReleaseSpec {
+                    tag_name: &version,
+                    assets: vec![(&file_name, 5_000_000, data, true)],
+                })
+                .await;
+                let (state, _, _) = setup_state(tmp.path());
+                let installed_before = state.db().unwrap().get_installed_app("acme/tool").unwrap();
+                let prior = installed_before
+                    .as_ref()
+                    .map(|item| fs::read(&item.install_path).unwrap());
+                let result = install_or_update_with_sources(
+                    None,
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(&site.base),
+                        forge: None,
+                    },
+                    InstallRequest {
+                        app_id: "acme/tool".into(),
+                        mode: if i == 1 {
+                            InstallMode::Install
+                        } else {
+                            InstallMode::Update
+                        },
+                        custom_install_dir: (!bundled && i == 1)
+                            .then(|| custom.display().to_string()),
+                        single_file_name: (!bundled && i == 1).then(|| format!("我的 tool{ext}")),
+                        ..Default::default()
+                    },
+                    recording_env(host, |_, _, _| {
+                        panic!("portable code must not dispatch a system installer")
+                    }),
+                )
+                .await;
+                let row = state
+                    .db()
+                    .unwrap()
+                    .get_installed_app("acme/tool")
+                    .unwrap()
+                    .unwrap();
+                if succeeds {
+                    let new = result.unwrap_or_else(|e| panic!("{os:?} {bundled} {i}: {e}"));
+                    assert_eq!(new.version, version);
+                    assert_eq!(row.version, new.version);
+                    let path = Path::new(&row.install_path);
+                    if let Some(old) = installed_before {
+                        assert_eq!(row.install_path, old.install_path);
+                    }
+                    if bundled {
+                        assert_eq!(fs::read(path).unwrap(), linked);
+                        for (name, bytes) in libs {
+                            assert_eq!(fs::read(path.parent().unwrap().join(name)).unwrap(), bytes);
+                        }
+                    } else {
+                        assert_eq!(path, custom.join(format!("我的 tool{ext}")));
+                        assert_eq!(fs::read(path).unwrap(), bare);
+                    }
+                } else {
+                    assert!(
+                        result.is_err(),
+                        "{os:?} {bundled} {i}: unsupported deployment"
+                    );
+                    let old = installed_before.unwrap();
+                    assert_eq!(row.version, old.version);
+                    assert_eq!(row.asset_sha256, old.asset_sha256);
+                    assert_eq!(fs::read(&old.install_path).unwrap(), prior.unwrap());
+                    if bundled && host == attested {
+                        assert!(site
+                            .requests()
+                            .iter()
+                            .any(|r| r.contains(&format!("/dl/{file_name}"))));
+                        // v1 really remains after v2's wrong runtime dependency.
+                        let (_, _, original_libraries, _) = payloads(1);
+                        for (name, bytes) in original_libraries {
+                            assert_eq!(
+                                fs::read(Path::new(&old.install_path).parent().unwrap().join(name))
+                                    .unwrap(),
+                                bytes
+                            );
+                        }
+                    }
+                }
+                assert_eq!(fs::read(&neighbor).unwrap(), b"user settings");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 #[ignore = "scripts/test-macos-portable-linux-fixture.py provides the linked Darwin files"]
 async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layouts() {
     let fixtures = PathBuf::from(std::env::var_os("YEZI_TEST_MACHO_RELEASES").unwrap());
@@ -339,14 +534,54 @@ async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layout
                 if linked { ".zip" } else { "" }
             );
             let archive = if linked {
-                make_zip_bytes(&[
-                    (member, &program),
-                    ("lib-x86_64/libz048.dylib", &library),
-                    ("readme.txt", b"private linked layout"),
-                ])
+                portable_zip(
+                    &[
+                        (member, &program),
+                        ("lib-x86_64/libz048.dylib", &library),
+                        ("readme.txt", b"private linked layout"),
+                    ],
+                    Some(member),
+                )
             } else {
                 program.clone()
             };
+            if linked && i == 0 {
+                let unusable = portable_zip(
+                    &[(member, &program), ("lib-x86_64/libz048.dylib", &library)],
+                    None,
+                );
+                let bad_site = start_mock_github(MockReleaseSpec {
+                    tag_name: version,
+                    assets: vec![(&name, 5_000_000, unusable, true)],
+                })
+                .await;
+                let negative = yezi_net::test_support::private_tempdir();
+                let (wrong, _, _) = setup_state(negative.path());
+                let err = install_or_update_with_sources(
+                    None,
+                    &wrong,
+                    DetailSources {
+                        github_api_base: Some(&bad_site.base),
+                        forge: None,
+                    },
+                    InstallRequest {
+                        app_id: "acme/tool".into(),
+                        ..Default::default()
+                    },
+                    recording_env(target, |_, _, _| {
+                        panic!("wrong archive is not an installer")
+                    }),
+                )
+                .await
+                .unwrap_err();
+                assert!(err.to_string().contains("未找到可确认的主程序"), "{err}");
+                assert!(wrong
+                    .db()
+                    .unwrap()
+                    .get_installed_app("acme/tool")
+                    .unwrap()
+                    .is_none());
+            }
             let site = start_mock_github(MockReleaseSpec {
                 tag_name: version,
                 assets: vec![(&name, 5_000_000, archive, true)],
