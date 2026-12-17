@@ -1,11 +1,26 @@
-//! Select only a native CPU slice. The hash/ownership proof always covers the
-//! entire downloaded file; checking one slice never rewrites or re-signs it.
+//! Prefer the native CPU slice. Only an observed guest runtime permits falling
+//! back when that slice is absent. Identity always hashes the entire archive member.
 use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
 use object::{Architecture, FileKind};
-use yezi_assets::DetectedArch;
+use yezi_assets::{DetectedArch, TargetHost};
 
-pub(super) fn native(bytes: &[u8], host: DetectedArch) -> Result<&[u8], String> {
-    let arch = match host {
+pub(super) fn native(bytes: &[u8], arch: DetectedArch) -> Result<&[u8], String> {
+    for_target(bytes, arch, None)
+}
+
+pub(super) fn executable(bytes: &[u8], host: TargetHost) -> Result<&[u8], String> {
+    let guest = host
+        .supports_guest(DetectedArch::X86_64)
+        .then_some(Architecture::X86_64);
+    for_target(bytes, host.arch, guest)
+}
+
+fn for_target(
+    bytes: &[u8],
+    arch: DetectedArch,
+    guest: Option<Architecture>,
+) -> Result<&[u8], String> {
+    let arch = match arch {
         DetectedArch::X86_64 => Architecture::X86_64,
         DetectedArch::Aarch64 => Architecture::Aarch64,
         _ => return Err("未识别的 macOS 宿主架构".into()),
@@ -17,6 +32,7 @@ pub(super) fn native(bytes: &[u8], host: DetectedArch) -> Result<&[u8], String> 
                 .map_err(super::reason)?
                 .arches(),
             arch,
+            guest,
         ),
         FileKind::MachOFat64 => select(
             bytes,
@@ -24,6 +40,7 @@ pub(super) fn native(bytes: &[u8], host: DetectedArch) -> Result<&[u8], String> 
                 .map_err(super::reason)?
                 .arches(),
             arch,
+            guest,
         ),
         _ => Ok(bytes),
     }
@@ -32,8 +49,14 @@ pub(super) fn native(bytes: &[u8], host: DetectedArch) -> Result<&[u8], String> 
 fn select<'a, A: FatArch>(
     bytes: &'a [u8],
     arches: &[A],
-    arch: Architecture,
+    native: Architecture,
+    guest: Option<Architecture>,
 ) -> Result<&'a [u8], String> {
+    let arch = if arches.iter().any(|slice| slice.architecture() == native) {
+        native
+    } else {
+        guest.unwrap_or(native)
+    };
     let mut matches = arches.iter().filter(|slice| slice.architecture() == arch);
     let target = matches.next().ok_or("通用程序缺少本机 CPU 切片")?;
     if matches.next().is_some() {

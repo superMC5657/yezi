@@ -361,24 +361,29 @@ fn inspect_binary(
         return Err("程序超过上限".into());
     }
     let executable = if host.os == DetectedOs::MacOS {
-        macos_slices::native(&bytes, host.arch)?
+        macos_slices::executable(&bytes, host)?
     } else {
         &bytes
     };
     let obj = object::File::parse(executable).map_err(|e| format!("无法识别有效程序：{e}"))?;
-    if !matches!(
-        (host.arch, obj.architecture()),
-        (H::X86_64, A::X86_64)
-            | (H::Aarch64, A::Aarch64)
-            | (H::X86, A::I386)
-            | (H::Riscv64, A::Riscv64)
-            | (H::Ppc64le, A::PowerPc64)
-            | (H::S390x, A::S390x)
-            | (H::Loongarch64, A::LoongArch64)
-    ) || !matches!(
-        (host.os, obj.format()),
-        (DetectedOs::Linux, F::Elf) | (DetectedOs::MacOS, F::MachO) | (DetectedOs::Windows, F::Pe)
-    ) {
+    let arch = match obj.architecture() {
+        A::X86_64 => H::X86_64,
+        A::Aarch64 => H::Aarch64,
+        A::I386 => H::X86,
+        A::Riscv64 => H::Riscv64,
+        A::PowerPc64 => H::Ppc64le,
+        A::S390x => H::S390x,
+        A::LoongArch64 => H::Loongarch64,
+        _ => return Err("程序系统或架构不匹配".into()),
+    };
+    if !(arch == host.arch || host.supports_guest(arch))
+        || !matches!(
+            (host.os, obj.format()),
+            (DetectedOs::Linux, F::Elf)
+                | (DetectedOs::MacOS, F::MachO)
+                | (DetectedOs::Windows, F::Pe)
+        )
+    {
         return Err("程序系统或架构不匹配".into());
     }
     let has_pie = match &obj {
@@ -456,7 +461,7 @@ fn inspect_binary(
         return Err("无法确认有效可执行入口".into());
     }
     if let Some(root) = bundle_root.filter(|_| host.os == DetectedOs::MacOS) {
-        macos_libraries::check(&obj, path, root, host.arch)?;
+        macos_libraries::check(&obj, path, root, arch)?;
     }
     // ELF dynamic dependencies were already checked against loader-visible
     // program headers (including when the file has no section table).

@@ -1010,7 +1010,9 @@ pub fn select_asset_for_plan<'a>(
         .filter(|a| {
             !matches!(layout, InstalledLayout::ExternalSingleBinary { .. })
                 || yezi_assets::DetectedArch::parse_exact(&a.arch).is_some_and(|arch| {
-                    arch == host.arch || arch == yezi_assets::DetectedArch::Universal
+                    arch == host.arch
+                        || arch == yezi_assets::DetectedArch::Universal
+                        || host.supports_guest(arch)
                 })
         })
         .collect();
