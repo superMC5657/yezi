@@ -150,7 +150,7 @@ impl PlanError {
                     available_kinds.join(" / ")
                 };
                 format!(
-                    "最新 Release 未提供与当前安装方式（{}）匹配的更新包（可用格式：{}），请在应用详情页手动选择其他格式安装包",
+                    "最新 Release 未提供与当前安装方式（{}）匹配的更新包（可用格式：{}），请在应用详情页选择兼容的安装包，或仅下载文件",
                     current_family, avail
                 )
             }
@@ -1032,7 +1032,10 @@ pub fn resolve_exe_disposition(
     let lower = filename.to_ascii_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(lower.as_str());
 
-    if inspection.has_installer_signature() || has_explicit_installer_keyword(stem) {
+    if inspection.has_installer_signature()
+        || (has_explicit_installer_keyword(stem)
+            && inspection.subsystem != super::pe_sniff::PeSubsystem::Cui)
+    {
         return ExeDisposition::ExternalInstaller;
     }
 
@@ -1167,6 +1170,19 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
         } else {
             raw_kind
         };
+
+    // A pre-download filename match is only a candidate. Never hand a
+    // standalone program or archive to a system-installation update runner.
+    if effective_mode == InstallMode::Update
+        && host.os == DetectedOs::Windows
+        && matches!(layout, InstalledLayout::SystemInstaller { .. })
+        && !matches!(effective_kind, AssetKind::SetupExe | AssetKind::Msi)
+    {
+        return Err(PlanError::IncompatibleUpdateFormat {
+            current_family: layout_family_label(layout),
+            available_kinds: vec![effective_kind.as_str().into()],
+        });
+    }
 
     // 显式选包也不允许将便携布局切换成安装向导。
     if effective_mode == InstallMode::Update

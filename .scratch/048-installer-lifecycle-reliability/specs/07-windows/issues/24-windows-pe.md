@@ -36,3 +36,5 @@ Blocked by: none
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+Linux 使用合成 PE 和模拟发行，在 CoreRuntime 的实际下载和规划入口跑通 system_update_rechecks_console_exe_after_download_before_starting：原系统安装分别经自动选包与明确选包，CUI 触发格式提示、runner 未调用、旧程序/SQLite 版本/便携目录未变。保留正常 GUI 或有安装器特征的向导路径。未把 Windows 原生包启动或 UAC 计作本机验收。

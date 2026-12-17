@@ -1518,6 +1518,73 @@ fn registry_state(state: &AppState, app_id: &str) -> Option<DownloadState> {
         .map(|t| t.state)
 }
 
+#[tokio::test]
+async fn system_update_rechecks_console_exe_after_download_before_starting() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, portable) = setup_state(tmp.path());
+    let id = "acme/desktool";
+    let old = tmp.path().join("DeskTool.exe");
+    let bytes = synthetic_pe(2, b"desktop application");
+    std::fs::write(&old, &bytes).unwrap();
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: id.into(),
+            app_name: "DeskTool".into(),
+            version: "1.0.0".into(),
+            version_source: VersionSource::Auto,
+            installed_at: 1,
+            install_method: "setup_exe".into(),
+            install_scope: Some(InstallScope::SystemInstaller),
+            install_path: old.to_string_lossy().into(),
+            asset_name: "DeskTool-1.0-Setup.exe".into(),
+            asset_sha256: sha256_hex(&bytes),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+    let asset = "desktool-windows-amd64.exe";
+    let server = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(asset, 5_000_000, synthetic_pe(3, b"console utility"), true)],
+    })
+    .await;
+    for explicit in [false, true] {
+        let result = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&server.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: id.into(),
+                mode: InstallMode::Update,
+                asset_name: explicit.then(|| asset.into()),
+                ..Default::default()
+            },
+            recording_env(win_host(), |_, _, _| panic!("not an installer")),
+        )
+        .await;
+        let err = result.unwrap_err();
+        assert!(!err.is_cancelled());
+        assert!(err.to_string().contains("仅下载"), "{err}");
+        assert_eq!(std::fs::read(&old).unwrap(), bytes);
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_installed_app(id)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+        assert!(!portable.exists());
+    }
+}
+
 static EXTERNAL_INSTALLER_CALLS: std::sync::Mutex<Vec<(PathBuf, AssetKind)>> =
     std::sync::Mutex::new(Vec::new());
 
