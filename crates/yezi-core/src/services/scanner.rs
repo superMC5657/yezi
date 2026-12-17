@@ -156,6 +156,15 @@ impl ImportKind {
         if raw.eq_ignore_ascii_case("portable_zip") {
             let install_path = req.install_path.as_deref().unwrap_or("");
             let path = std::path::Path::new(install_path.trim().trim_matches('"'));
+            // A discovered AppImage is a user file even when it sits in a
+            // directory YeZi would use for a managed portable installation.
+            if cfg!(target_os = "linux")
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
+            {
+                return Ok(Self::System);
+            }
             let in_owned_dir =
                 crate::installer::paths::resolve_owned_portable_dirs(app_id, portable_dir)
                     .iter()

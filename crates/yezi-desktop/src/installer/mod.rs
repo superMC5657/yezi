@@ -134,6 +134,8 @@ pub trait InstallerHost: Sync {
 pub(crate) struct TestInstallerHost {
     #[cfg(target_os = "linux")]
     pub deb: Option<std::sync::Arc<deb::consent::Fixture>>,
+    #[cfg(target_os = "linux")]
+    pub package_probe: fn(&str) -> Option<Option<AssetKind>>,
     pub uninstaller_source: UninstallerSource,
     pub data_dir: Option<std::path::PathBuf>,
     pub db: std::sync::Arc<std::sync::Mutex<yezi_db::Database>>,
@@ -149,6 +151,8 @@ impl TestInstallerHost {
         Self {
             #[cfg(target_os = "linux")]
             deb: None,
+            #[cfg(target_os = "linux")]
+            package_probe: |_| None,
             uninstaller_source: |_, _, _, _| None,
             data_dir: None,
             db: std::sync::Arc::new(std::sync::Mutex::new(db)),
@@ -178,6 +182,10 @@ impl InstallerHost for TestInstallerHost {
     #[cfg(target_os = "linux")]
     fn deb_fixture(&self) -> Option<std::sync::Arc<deb::consent::Fixture>> {
         self.deb.clone()
+    }
+    #[cfg(target_os = "linux")]
+    fn package_probe(&self) -> fn(&str) -> Option<Option<AssetKind>> {
+        self.package_probe
     }
     fn uninstaller_source(&self) -> UninstallerSource {
         self.uninstaller_source

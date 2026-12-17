@@ -1218,6 +1218,337 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
         .exists());
 }
 
+#[cfg(target_os = "linux")]
+fn isolation_appimage(mark: u8) -> Vec<u8> {
+    let mut bytes = std::fs::read("/bin/true").unwrap();
+    bytes[8..11].copy_from_slice(b"AI\x02");
+    bytes.push(mark);
+    bytes
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_external() {
+    use crate::services::{
+        apply_action, preview_file_consent, uninstall_reviewed, LifecycleAction,
+    };
+    use std::{fs, os::unix::fs::PermissionsExt};
+    const ID: &str = "acme/appimagefixture";
+    let non_cache_parent = [std::env::current_dir().ok(), std::env::home_dir()]
+        .into_iter()
+        .flatten()
+        .find(|path| !yezi_scanner::AppScanner::is_cache_or_temp_directory(path))
+        .expect("scanner fixtures must not resemble transient installers");
+    for misleading_path in [false, true] {
+        let temp = tempfile::Builder::new()
+            .prefix("yezi-appimage-fixture-")
+            .tempdir_in(&non_cache_parent)
+            .unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, _, _) = setup_state(&root);
+        let state = Arc::new(state);
+        let base = root.join("backup/yezi-apps");
+        state
+            .db()
+            .unwrap()
+            .set_setting("portable_dir", base.to_str().unwrap())
+            .unwrap();
+        let dir = if misleading_path {
+            base.join(crate::installer::sanitize_dir_name(ID))
+        } else {
+            root.join("ordinary-applications")
+        };
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("AppImageFixture-1.0.0.AppImage");
+        let neighbor = dir.join("user-preferences.txt");
+        let raw = isolation_appimage(1);
+        fs::write(&program, &raw).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::write(&neighbor, b"user owned").unwrap();
+
+        if misleading_path {
+            // Reproduce a legacy, path-inferred record without AppImage proof.
+            seed_installed(
+                &state,
+                InstalledApp {
+                    app_id: ID.into(),
+                    app_name: "AppImageFixture".into(),
+                    version: "1.0.0".into(),
+                    version_source: VersionSource::Auto,
+                    installed_at: 1,
+                    install_method: "portable_zip".into(),
+                    install_scope: Some(InstallScope::YeziPortable),
+                    install_path: program.to_string_lossy().into_owned(),
+                    asset_name: "portable_detected".into(),
+                    asset_sha256: "system_verified".into(),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                },
+            );
+            let error = uninstall_reviewed(&state, ID.into(), None, false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("重新扫描"), "{error}");
+            assert!(state
+                .db()
+                .unwrap()
+                .installation(ID)
+                .unwrap()
+                .removal_grant
+                .is_none());
+            assert!(crate::services::unmanage_app(&state, ID.into()).unwrap());
+            assert_eq!(fs::read(&program).unwrap(), raw);
+        }
+
+        let observations = if misleading_path {
+            yezi_scanner::custom_paths::scan_portable_dir(&base)
+        } else {
+            yezi_scanner::custom_paths::scan_custom_dir(&dir)
+        };
+        let scanned = observations
+            .into_iter()
+            .find(|item| item.display_icon.as_deref() == program.to_str())
+            .expect("physical scanner must see the AppImage");
+        let hint = matches!(
+            scanned.source_kind,
+            Some(yezi_scanner::SourceKind::PortableDir)
+        )
+        .then(|| "portable_zip".to_owned());
+        assert_eq!(hint.is_some(), misleading_path);
+        let imported = crate::services::scanner::import_matched_apps(
+            state.clone(),
+            vec![crate::scanner::ImportAppRequest {
+                app_id: ID.into(),
+                app_name: "AppImageFixture".into(),
+                version: scanned.display_version,
+                install_path: scanned.display_icon,
+                uninstall_command: None,
+                installed_at: scanned.installed_at,
+                install_method: hint,
+                package_name: None,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported, 1);
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_installed_app(ID)
+                .unwrap()
+                .unwrap()
+                .install_scope,
+            Some(InstallScope::ExternalInplace),
+        );
+        let plan = preview_file_consent(&state, ID.into(), LifecycleAction::BindFile)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(Path::new(&plan.target), program);
+        apply_action(&state, plan.token).await.unwrap();
+        let original_id = state
+            .db()
+            .unwrap()
+            .installation(ID)
+            .unwrap()
+            .installation_id;
+        let mut previous = raw;
+        for (tag, marker) in [("2.0.0", 2u8), ("3.0.0", 3)] {
+            let bytes = isolation_appimage(marker);
+            let srv = start_mock_github(MockReleaseSpec {
+                tag_name: tag,
+                assets: vec![("AppImageFixture.AppImage", 5_000_000, bytes.clone(), true)],
+            })
+            .await;
+            let row = install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&srv.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: ID.into(),
+                    mode: InstallMode::Update,
+                    ..Default::default()
+                },
+                TargetHost::current(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(row.version, tag);
+            assert_eq!(row.asset_sha256, sha256_hex(&bytes));
+            assert_eq!(Path::new(&row.install_path), program);
+            assert_eq!(row.install_scope, Some(InstallScope::ExternalInplace));
+            let db = state.db().unwrap();
+            let current = db.installation(ID).unwrap();
+            assert_eq!(current.layout, "appimage");
+            assert_eq!(current.ownership, "external");
+            assert_eq!(current.installation_id, original_id);
+            assert!(current.removal_grant.is_none());
+            drop(db);
+            assert_eq!(fs::read(&program).unwrap(), bytes);
+            assert_eq!(
+                program.metadata().unwrap().permissions().mode() & 0o7777,
+                0o750
+            );
+            assert_eq!(fs::read(&neighbor).unwrap(), b"user owned");
+            assert!(crate::installer::leftovers::history(state.as_ref())
+                .unwrap()
+                .iter()
+                .filter_map(|record| record.backup.as_deref())
+                .any(|path| fs::read(path).is_ok_and(|b| b == previous)));
+            previous = bytes;
+        }
+        drop(state);
+        let (reopened, _, _) = setup_state(&root);
+        let current = reopened.db().unwrap().installation(ID).unwrap();
+        assert_eq!(current.ownership, "external");
+        assert_eq!(current.installation_id, original_id);
+        assert!(current.removal_grant.is_none());
+        let reopened = Arc::new(reopened);
+        assert!(uninstall_reviewed(&reopened, ID.into(), None, false)
+            .await
+            .is_err());
+        assert_eq!(fs::read(&program).unwrap(), previous);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"user owned");
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[tokio::test]
+async fn e2e_appimage_payload_arch_failure_preserves_managed_bytes_and_confirmed_removal() {
+    use crate::services::{uninstall_reviewed, UninstallOutcome};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    const ID: &str = "acme/managedimage";
+    let temp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(temp.path());
+    let state = Arc::new(state);
+    let host = TargetHost::current();
+    let asset = format!("ManagedImage-{}.AppImage", host.arch.as_str());
+    let v1 = isolation_appimage(1);
+    let v2 = isolation_appimage(2);
+    let mut wrong = v2.clone();
+    let alternate = if cfg!(target_arch = "x86_64") {
+        183u16
+    } else {
+        62u16
+    };
+    wrong[18..20].copy_from_slice(&alternate.to_le_bytes());
+    let run = |base, mode| {
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: ID.into(),
+                mode,
+                asset_name: None,
+                ..Default::default()
+            },
+            host,
+        )
+    };
+    let initial = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![(&asset, 5_000_000, v1.clone(), true)],
+    })
+    .await;
+    let row = run(&initial.base, InstallMode::Install).await.unwrap();
+    assert_eq!(row.install_scope, Some(InstallScope::YeziPortable));
+    assert_eq!(row.asset_sha256, sha256_hex(&v1));
+    let path = PathBuf::from(&row.install_path);
+    let neighbor = path.parent().unwrap().join("user-settings");
+    fs::write(&neighbor, b"keep").unwrap();
+    let before = state.db().unwrap().installation(ID).unwrap();
+    assert_eq!(before.ownership, "yezi");
+    assert_eq!(
+        path.metadata().unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+    let contradictory = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(&asset, 5_000_000, wrong, true)],
+    })
+    .await;
+    let err = run(&contradictory.base, InstallMode::Update)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("架构"), "{err}");
+    assert!(contradictory
+        .requests()
+        .iter()
+        .any(|line| line.contains("/dl/ManagedImage")));
+    assert_eq!(fs::read(&path).unwrap(), v1);
+    assert_eq!(fs::read(&neighbor).unwrap(), b"keep");
+    assert_eq!(state.db().unwrap().installation(ID).unwrap(), before);
+    let still_old = state.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+    assert_eq!(still_old.version, "1.0.0");
+    assert_eq!(still_old.asset_sha256, sha256_hex(&v1));
+    assert!(crate::installer::leftovers::history(state.as_ref())
+        .unwrap()
+        .is_empty());
+    let correct = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(&asset, 5_000_000, v2.clone(), true)],
+    })
+    .await;
+    let updated = run(&correct.base, InstallMode::Update).await.unwrap();
+    assert_eq!(updated.asset_sha256, sha256_hex(&v2));
+    assert_eq!(updated.version, "2.0.0");
+    assert_eq!(updated.install_path, row.install_path);
+    assert_eq!(fs::read(&path).unwrap(), v2);
+    assert_eq!(
+        path.metadata().unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .installation(ID)
+            .unwrap()
+            .installation_id,
+        before.installation_id
+    );
+    assert!(crate::installer::leftovers::history(state.as_ref())
+        .unwrap()
+        .iter()
+        .filter_map(|record| record.backup.as_deref())
+        .any(|path| fs::read(path).is_ok_and(|bytes| bytes == v1)));
+    let UninstallOutcome::Confirm { token, .. } =
+        uninstall_reviewed(&state, ID.into(), None, false)
+            .await
+            .unwrap()
+    else {
+        panic!("managed AppImage still requires separate removal confirmation");
+    };
+    assert!(path.is_file());
+    assert!(matches!(
+        uninstall_reviewed(&state, ID.into(), Some(token), false)
+            .await
+            .unwrap(),
+        UninstallOutcome::Done { .. }
+    ));
+    assert!(!path.exists());
+    assert!(state
+        .db()
+        .unwrap()
+        .get_managed_record(ID)
+        .unwrap()
+        .is_none());
+    assert_eq!(fs::read(&neighbor).unwrap(), b"keep");
+}
+
 #[tokio::test]
 async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstalls() {
     let tmp = yezi_net::test_support::private_tempdir();

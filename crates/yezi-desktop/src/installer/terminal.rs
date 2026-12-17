@@ -869,6 +869,74 @@ mod tests {
     }
 
     #[test]
+    fn unsafe_command_home_ancestor_link_and_collision_are_read_only() {
+        use crate::installer::TestInstallerHost;
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap().join("home");
+        let parent = home.join(".local");
+        let bin = parent.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777;
+        let set = |path: &Path, bits| {
+            fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap()
+        };
+        let host = TestInstallerHost::new(yezi_db::Database::open(temp.path().join("db")).unwrap());
+        let instance = Installation {
+            installation_id: "isolated-dir-check".into(),
+            generation: 1,
+            preview_epoch: 0,
+            layout: "single".into(),
+            ownership: "self".into(),
+            file_proof: None,
+            removal_grant: None,
+        };
+        let source = temp.path().join("sampletool");
+        fs::write(&source, b"fixture").unwrap();
+        set(&source, 0o700);
+        let env = commands::Environment {
+            home: home.clone(),
+            dirs: vec![bin.clone()],
+        };
+        for (home_mode, parent_mode) in [(0o775, 0o755), (0o755, 0o775)] {
+            set(&home, home_mode);
+            set(&parent, parent_mode);
+            set(&bin, 0o755);
+            assert!(env.plan(&host, &instance, &source, false).is_err());
+            assert_eq!(
+                (mode(&home), mode(&parent), mode(&bin)),
+                (home_mode, parent_mode, 0o755)
+            );
+            assert!(!bin.join("sampletool").exists());
+        }
+        set(&parent, 0o755);
+        let original_dir = parent.join("original-bin");
+        fs::rename(&bin, &original_dir).unwrap();
+        symlink(&original_dir, &bin).unwrap();
+        let link_mode = mode(&bin);
+        assert!(env.plan(&host, &instance, &source, false).is_err());
+        assert_eq!(mode(&bin), link_mode);
+        assert_eq!(fs::read_link(&bin).unwrap(), original_dir);
+        assert_eq!(mode(&original_dir), 0o755);
+        assert!(!original_dir.join("sampletool").exists());
+
+        fs::remove_file(&bin).unwrap();
+        fs::rename(&original_dir, &bin).unwrap();
+        let collision = bin.join("SampleTool");
+        fs::write(&collision, b"another user's command").unwrap();
+        set(&collision, 0o755);
+        assert!(env.plan(&host, &instance, &source, false).is_err());
+        assert_eq!(fs::read(&collision).unwrap(), b"another user's command");
+        assert_eq!(mode(&collision), 0o755);
+        assert_eq!(fs::read(&source).unwrap(), b"fixture");
+        assert_eq!(mode(&source), 0o700);
+        assert!(!bin.join("sampletool").exists());
+    }
+
+    #[test]
     fn two_commands_keep_user_files_and_reject_changed_path_or_link() {
         use crate::installer::TestInstallerHost;
         use std::fs;

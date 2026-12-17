@@ -562,6 +562,21 @@ pub(super) async fn uninstall_app_by_scope(
         .install_scope
         .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
 
+    if cfg!(target_os = "linux")
+        && scope == InstallScope::YeziPortable
+        && Path::new(&app.install_path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
+        && (instance.layout != "appimage"
+            || instance.ownership != "yezi"
+            || instance.file_proof.is_none())
+    {
+        return Err(
+            "缺少自管 AppImage 安装凭据。请保留原文件，选择「从列表移除」，再重新扫描并绑定更新。"
+                .into(),
+        );
+    }
+
     let guard = super::coordination::current_guard().ok_or("缺少安装操作锁")?;
     let single = if instance.removal_grant.is_some()
         || matches!(instance.layout.as_str(), "single_file" | "appimage")

@@ -654,7 +654,7 @@ mod tests {
         use crate::installer::{managed, InstallMode, InstallRequest};
         use yezi_net::test_support::{serve, Reply};
         let dir = tempfile::tempdir().unwrap();
-        let host = fixture(dir.path());
+        let mut host = fixture(dir.path());
         let bin = dir.path().join("bin");
         let path = bin.join("My.AppImage");
         let mut image = crate::installer::platform::linux::image_fixture(0);
@@ -727,6 +727,30 @@ mod tests {
         assert!(remove(&host, None).await.is_err());
         assert!(path.is_file());
         assert_eq!(fs::read(dir.path().join("bin/rg")).unwrap(), b"original");
+
+        // A package manager may take over the same path independently.
+        // The old binding does not give YeZi authority over that operation.
+        let recorded = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        host.package_probe = |_| Some(Some(crate::installer::AssetKind::Rpm));
+        let error = InstallEngine::install_or_update_with_env(
+            None,
+            &host,
+            InstallRequest {
+                app_id: ID.into(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            yezi_assets::TargetHost::current(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("包管理器归属"), "{error}");
+        assert_eq!(host.db().unwrap().installation(ID).unwrap(), observed);
+        let after = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        assert_eq!(after.version, recorded.version);
+        assert_eq!(after.asset_sha256, recorded.asset_sha256);
+        assert_eq!(fs::read(&path).unwrap(), image);
+        assert_eq!(fs::read(bin.join("rg")).unwrap(), b"original");
     }
 
     #[tokio::test]

@@ -722,8 +722,17 @@ mod tests {
     fn writable_plist_cannot_authorize_a_bundle_move() {
         let f = fixture();
         let plist = Path::new(&f.app.install_path).join("Contents/Info.plist");
-        fs::set_permissions(plist, fs::Permissions::from_mode(0o664)).unwrap();
+        assert_eq!(
+            fs::metadata(&plist).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert!(prove_in(&f.app, std::slice::from_ref(&f.root)).is_ok());
+        fs::set_permissions(&plist, fs::Permissions::from_mode(0o664)).unwrap();
         assert!(prove_in(&f.app, &[f.root]).is_err());
+        assert_eq!(
+            fs::metadata(&plist).unwrap().permissions().mode() & 0o777,
+            0o664
+        );
     }
 
     #[test]
