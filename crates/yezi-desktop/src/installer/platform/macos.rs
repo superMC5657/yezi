@@ -2,6 +2,11 @@
 
 #[cfg(target_os = "macos")]
 use super::InstallOutcome;
+mod pkg;
+#[cfg(target_os = "macos")]
+pub(in crate::installer) fn pkg_candidates(ids: &[String]) -> Vec<PathBuf> {
+    pkg::candidates(ids)
+}
 use crate::installer::inplace::preflight_parent_writable;
 use crate::installer::portable::unpack_archive_to_staging;
 use crate::installer::AssetKind;
@@ -37,7 +42,7 @@ pub fn default_fresh_macos_apps_dir() -> PathBuf {
 /// macOS PKG 拉起 argv 纯函数（真实实现为 `open -W`）。
 pub fn pkg_open_argv(path: &Path) -> Vec<String> {
     vec![
-        "open".to_string(),
+        "/usr/bin/open".to_string(),
         "-W".to_string(),
         path.to_string_lossy().to_string(),
     ]
@@ -468,12 +473,10 @@ pub async fn install_pkg(installer_path: &Path) -> crate::AppResult<InstallOutco
 
     if status.success() {
         Ok(InstallOutcome::Installed(
-            "macOS PKG 安装已完成".to_string(),
+            "系统安装向导已退出，正在核对安装结果".to_string(),
         ))
     } else {
-        Err(crate::AppError::new(format!(
-            "macOS PKG 安装向导未正常完成（{status}）"
-        )))
+        Err(crate::AppError::InstallNeedsVerification)
     }
 }
 

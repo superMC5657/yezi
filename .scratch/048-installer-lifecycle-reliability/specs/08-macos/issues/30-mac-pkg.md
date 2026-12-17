@@ -37,3 +37,4 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+- /usr/bin/open -W 退出仅表示向导已结束，非零退出保留待核实。增加系统 / 用户 Applications 的文件系统探测：核对实际 Bundle ID、Info.plist 声明的主程序、pkgutil 文件所有者和对应包回执，拒绝同名异身份、缺回执及多所有者。真实临时目录中两种安装位置、同名既有 app 和无回执均已测。Apple Installer.app/原生 pkgutil 未在 Linux 运行；此部分不代表全程已通过。

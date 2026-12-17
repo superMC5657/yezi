@@ -256,7 +256,7 @@ fn test_unix_real_impl_argv_locked() {
     assert_eq!(launch, vec!["/home/user/app.AppImage"]);
 
     let pkg = platform::macos::pkg_open_argv(Path::new("/tmp/app.pkg"));
-    assert_eq!(pkg, vec!["open", "-W", "/tmp/app.pkg"]);
+    assert_eq!(pkg, vec!["/usr/bin/open", "-W", "/tmp/app.pkg"]);
     let attach = platform::macos::dmg_attach_argv(Path::new("/tmp/test-installer.dmg"));
     assert_eq!(
         attach,
