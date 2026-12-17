@@ -1013,7 +1013,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         let db = state.db()?;
         if let Some(_packaged) = db
             .get_managed_record(app_id)?
-            .filter(|app| super::appx_receipt::is_installed(app))
+            .filter(super::appx_receipt::is_installed)
         {
             #[cfg(windows)]
             let binding = super::appx_receipt::Binding::load(&db, &_packaged);
