@@ -739,6 +739,7 @@ async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layout
 #[tokio::test]
 #[ignore = "generate locally linked PE and Darwin releases before running"]
 async fn linked_portable_directories_keep_complete_versions_and_recovery_after_reopen() {
+    use crate::services::{uninstall_reviewed, UninstallOutcome};
     use std::os::unix::fs::PermissionsExt;
     const APP: &str = "acme/tool";
     const CONFIG: &str = "配置/user settings.txt";
@@ -828,6 +829,7 @@ async fn linked_portable_directories_keep_complete_versions_and_recovery_after_r
                 state
             };
             let mut location: Option<PathBuf> = None;
+            let mut stale_preview: Option<(Arc<AppState>, String)> = None;
             for i in 1..=if fail_last_write { 2 } else { 3 } {
                 let official = files(i);
                 let data = i.to_string();
@@ -863,10 +865,14 @@ async fn linked_portable_directories_keep_complete_versions_and_recovery_after_r
                         panic!("portable directory is not a system installer")
                     })
                 };
-                let state = prepare();
+                let state = stale_preview
+                    .as_ref()
+                    .map_or_else(|| Arc::new(prepare()), |(state, _)| state.clone());
                 if let Some(dir) = &location {
-                    // A new SQLite connection must return the exact previously published generation.
-                    let row = crate::services::get_installed_apps(&state)
+                    // Reopen SQLite independently even while keeping the session's
+                    // old preview alive to test invalidation by the new generation.
+                    let reopened = prepare();
+                    let row = crate::services::get_installed_apps(&reopened)
                         .await
                         .unwrap()
                         .into_iter()
@@ -977,6 +983,36 @@ async fn linked_portable_directories_keep_complete_versions_and_recovery_after_r
                 let inst = state.db().unwrap().installation(APP).unwrap();
                 assert_eq!(inst.ownership, "yezi");
                 assert_eq!(inst.layout, "directory");
+                if i == 2 && !fail_last_write {
+                    let preview = uninstall_reviewed(&state, APP.into(), None, false)
+                        .await
+                        .unwrap();
+                    let UninstallOutcome::Confirm {
+                        token,
+                        target,
+                        version,
+                        ..
+                    } = preview
+                    else {
+                        panic!("complete managed directory must be eligible for a preview")
+                    };
+                    assert_eq!(version, "2.0.0");
+                    assert_eq!(Path::new(&target), exe);
+                    stale_preview = Some((state.clone(), token));
+                    assert_complete(dir, i);
+                } else if i == 3 {
+                    let (_, token) = stale_preview.take().unwrap();
+                    let denial = uninstall_reviewed(&state, APP.into(), Some(token), false)
+                        .await
+                        .unwrap_err();
+                    assert!(denial.to_string().contains("请重新确认"), "{denial}");
+                    assert!(matches!(
+                        uninstall_reviewed(&state, APP.into(), None, false).await.unwrap(),
+                        UninstallOutcome::Confirm { version, target, .. }
+                            if version == "3.0.0" && Path::new(&target) == exe
+                    ));
+                    assert_complete(dir, i);
+                }
                 assert_eq!(fs::read(&neighbor).unwrap(), b"leave alone");
             }
             if !fail_last_write {
