@@ -465,6 +465,55 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
+        // The existing primary action stays in the narrow, enlarged detail
+        // even when an installer supplies a long path and dependency list.
+        let diagnostic = format!(
+            "Missing dependencies: {}\n/opt/{}/tool",
+            ["lib-one", "lib-two", "lib-three"].repeat(8).join(", "),
+            "w".repeat(280)
+        );
+        store.update(&mut vcx, |s, cx| {
+            s.downloads.mark_error("acme/alpha", &diagnostic);
+            cx.notify();
+        });
+        vcx.simulate_resize(size(px(360.), px(640.)));
+        vcx.update(|window, cx| {
+            crate::theme::set_font_scale(crate::theme::FontScale::Large, Some(window), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let primary = vcx
+            .debug_bounds("detail-primary-action-btn")
+            .expect("existing detail primary action");
+        assert!(
+            primary.size.width > px(0.) && primary.left() >= px(0.) && primary.right() <= px(360.),
+            "{primary:?}"
+        );
+        let label = vcx
+            .debug_bounds("installer-focused-diagnostic")
+            .expect("visible diagnostic");
+        assert!(
+            label.left() >= px(0.) && label.right() <= px(360.),
+            "{label:?}"
+        );
+        vcx.simulate_click(
+            gpui::point(label.center().x, label.top() + px(2.)),
+            gpui::Modifiers::none(),
+        );
+        let key = vcx.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            }
+        });
+        crate::components::app_card::press_card_key(&mut vcx, key);
+        assert_eq!(
+            vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some(diagnostic.as_str())
+        );
+
         // Toggle assets and select second asset
         modal.update(&mut vcx, |m, cx| {
             m.toggle_show_all_assets(cx);
