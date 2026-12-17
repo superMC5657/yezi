@@ -3111,20 +3111,25 @@ mod isolated_deb_facade {
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
     fn build(root: &Path, version: &str) -> Vec<u8> {
-        let src = root.join("package");
+        build_at(root, version, "review-ide", "review-ide", "Review IDE")
+    }
+    fn build_at(root: &Path, version: &str, pkg: &str, exe: &str, title: &str) -> Vec<u8> {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let src = tmp.path();
         for dir in ["DEBIAN", "usr/sbin", "usr/share/applications"] {
             fs::create_dir_all(src.join(dir)).unwrap();
         }
-        fs::write(src.join("DEBIAN/control"),format!("Package: review-ide\nVersion: {version}\nArchitecture: all\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
-        fs::write(src.join("usr/sbin/review-ide"), version).unwrap();
+        fs::write(src.join("DEBIAN/control"),format!("Package: {pkg}\nVersion: {version}\nArchitecture: all\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
+        fs::write(src.join("usr/sbin").join(exe), version).unwrap();
         fs::set_permissions(
-            src.join("usr/sbin/review-ide"),
+            src.join("usr/sbin").join(exe),
             fs::Permissions::from_mode(0o755),
         )
         .unwrap();
         fs::write(
-            src.join("usr/share/applications/review-ide.desktop"),
-            "[Desktop Entry]\nType=Application\nName=Review IDE\nExec=review-ide %U\n",
+            src.join("usr/share/applications")
+                .join(format!("{pkg}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={title}\nExec={exe} %U\n"),
         )
         .unwrap();
         let out = root.join("fixture.deb");
@@ -3156,6 +3161,125 @@ mod isolated_deb_facade {
             mode,
             ..Default::default()
         }
+    }
+    fn independent_dpkg(sandbox: &DebSandbox, argv: &[&str]) {
+        let root = sandbox.root_path();
+        assert!(
+            root.ends_with("isolated-root")
+                && root.is_absolute()
+                && root.join("var/lib/dpkg/status").is_file()
+        );
+        assert!(Command::new("/usr/bin/dpkg")
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("HOME", root.join("home"))
+            .current_dir(root.join("work"))
+            .arg(format!("--root={}", root.display()))
+            .arg(format!("--admindir={}/var/lib/dpkg", root.display()))
+            .arg(format!("--log={}/var/log/dpkg.log", root.display()))
+            .arg("--force-not-root")
+            .args(argv)
+            .status()
+            .unwrap()
+            .success());
+    }
+    #[tokio::test]
+    async fn inventory_tracks_external_package_upgrade_entry_change_and_removal() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "review-ide_1.0_all.deb",
+                    5_000_000,
+                    build(root, "1.0"),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        let rt = boot(data.path(), &sandbox).await;
+        DEB_API
+            .scope(
+                release.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        use crate::services::UninstallOutcome;
+        let UninstallOutcome::Confirm { token, .. } = rt
+            .installer()
+            .uninstall_reviewed("acme/review-ide", None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let path = root.join("new.deb");
+        fs::write(
+            &path,
+            build_at(root, "3.0", "review-ide", "new-review", "Review IDE"),
+        )
+        .unwrap();
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        let rows = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(rows[0].version, "3.0");
+        assert!(rows[0].install_path.ends_with("/new-review"));
+        assert!(rows[0].asset_sha256.is_empty());
+        assert!(rt
+            .installer()
+            .uninstall_reviewed("acme/review-ide", Some(token), false)
+            .await
+            .is_err());
+        let rev = rt
+            .state
+            .db()
+            .unwrap()
+            .installation_revision("acme/review-ide")
+            .unwrap();
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        rt.installer().get_installed_apps().await.unwrap();
+        assert!(
+            rt.state
+                .db()
+                .unwrap()
+                .installation_revision("acme/review-ide")
+                .unwrap()
+                > rev
+        );
+        independent_dpkg(&sandbox, &["--remove", "--", "review-ide"]);
+        let stale = root.join("usr/sbin/new-review");
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, "unrelated").unwrap();
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(rt.installer().launch_app("acme/review-ide").await.is_err());
+        assert_eq!(fs::read_to_string(stale).unwrap(), "unrelated");
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].version,
+            "3.0"
+        );
     }
     #[tokio::test]
     async fn deployed_release_and_raw_package_version_remain_distinct_across_restarts() {

@@ -135,6 +135,13 @@ impl Identity {
         Ok(current)
     }
 
+    pub(super) fn owns(&self, sys: &dyn Host, real: &str) -> bool {
+        logical_path(sys, real)
+            .ok()
+            .and_then(|p| Self::owner(sys, &p, false).ok())
+            .as_ref()
+            == Some(self)
+    }
     fn owner(sys: &dyn Host, path: &str, allow_repair: bool) -> Result<Self, String> {
         let owner =
             policy::owner(sys, path).map_err(|_| format!("无法确认 {path} 所属的 deb 软件包"))?;
@@ -333,6 +340,9 @@ impl Identity {
                         .strip_prefix(&other.name)
                         .is_some_and(|suffix| suffix.starts_with([' ', '-', '(']))
                 });
+                if subsidiary && !primary && !prev {
+                    continue;
+                }
                 let rank = if prev {
                     0
                 } else if primary {
@@ -363,6 +373,9 @@ impl Identity {
             let real = sys.root().join(&path[1..]);
             if real.is_file() && yezi_scanner::AppScanner::has_exec_permission(&real) {
                 if ranks.is_empty() {
+                    if !desktop.is_empty() {
+                        continue;
+                    }
                     ranks.push((rank, super::entry::Entry::default()));
                 }
                 for (r, e) in ranks {

@@ -222,6 +222,8 @@ fn backfill_install_path(
 
 /// 盘点自愈产物：需回写的变更行、版本被更正的应用、幽灵应用与状态不确定的应用。
 struct InstalledRefresh {
+    #[cfg(target_os = "linux")]
+    deb_proofs: BTreeMap<String, String>,
     updated: Vec<InstalledApp>,
     /// 本地版本被更正的应用：(app_id, 新版本)，其判定行按新版本重算
     corrected_versions: Vec<(String, String)>,
@@ -262,6 +264,24 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
             Ok((db.inventory_revision(), apps, expected, hidden))
         })?
     };
+    #[cfg(target_os = "linux")]
+    let evidence = {
+        let db = state.db()?;
+        apps.iter()
+            .filter(|a| a.install_method == "deb" || a.install_method == "system_import")
+            .filter_map(|a| match receipt(&db, a) {
+                Ok(Some(proof)) if super::deb::Identity::parse(&proof).is_ok() => {
+                    Some((a.app_id.clone(), Some(proof)))
+                }
+                Err(_) if a.install_method == "deb" => Some((a.app_id.clone(), None)),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    #[cfg(target_os = "linux")]
+    let deb_src = (!evidence.is_empty())
+        .then(|| super::deb::inventory::InventorySource::new(state).ok())
+        .flatten();
     let locks = state.install_locks().coordinator.clone();
     let (refresh, _guards, skipped) = super::run_blocking(move || {
         let mut snapshots = BTreeMap::new();
@@ -277,8 +297,33 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 }
             }
         }
-        let mut refresh =
-            refresh_installed_apps(snapshots.values().map(|(app, _)| app.clone()).collect());
+        let apps = snapshots.values().map(|(app, _)| app.clone());
+        #[cfg(target_os = "linux")]
+        let apps = apps.filter(|a| !evidence.contains_key(&a.app_id));
+        let mut refresh = refresh_installed_apps(apps.collect());
+        #[cfg(target_os = "linux")]
+        {
+            use super::deb::inventory::Observed;
+            let inventory = deb_src.as_ref().and_then(|sys| sys.read().ok());
+            for (id, proof) in &evidence {
+                let Some((app, _)) = snapshots.get(id) else {
+                    continue;
+                };
+                let seen = inventory
+                    .as_ref()
+                    .zip(proof.as_ref())
+                    .map_or(Observed::Uncertain, |(i, r)| i.app(app, r));
+                match seen {
+                    Observed::Unchanged => {}
+                    Observed::Missing => refresh.ghost_app_ids.push(id.clone()),
+                    Observed::Uncertain => refresh.uncertain.push(id.clone()),
+                    Observed::Changed(row, receipt) => {
+                        refresh.updated.push(row);
+                        refresh.deb_proofs.insert(id.clone(), receipt);
+                    }
+                }
+            }
+        }
         let mut guards = Vec::new();
         for (id, (app, stamp)) in snapshots {
             let updated = refresh.updated.iter().find(|a| a.app_id == id);
@@ -302,6 +347,8 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        refresh.deb_proofs.retain(|id, _| !skipped.contains(id));
         refresh.updated.retain(|row| !skipped.contains(&row.app_id));
         refresh
             .corrected_versions
@@ -356,6 +403,11 @@ fn commit_inventory(
 fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) -> rusqlite::Result<()> {
     for updated in &refresh.updated {
         db.save_installed_app(updated)?;
+        #[cfg(target_os = "linux")]
+        if let Some(proof) = refresh.deb_proofs.get(&updated.app_id) {
+            save_receipt(db, updated, proof)?;
+            db.remove_update_result(&updated.app_id)?;
+        }
     }
     for (app_id, version) in &refresh.corrected_versions {
         rebase_cached_update(db, app_id, version);
@@ -763,6 +815,8 @@ fn refresh_installed_apps_with(
     }
 
     InstalledRefresh {
+        #[cfg(target_os = "linux")]
+        deb_proofs: Default::default(),
         uncertain,
         updated,
         corrected_versions,
