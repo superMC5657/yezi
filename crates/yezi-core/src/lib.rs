@@ -162,6 +162,11 @@ impl AppState {
 
 impl yezi_catalog::CatalogHost for AppState {
     fn asset_target_host(&self) -> yezi_assets::TargetHost {
+        #[cfg(test)]
+        if let Ok(host) = crate::installer_e2e_tests::CHECKSUM_HOST_FIXTURE.try_with(|h| *h) {
+            return host;
+        }
+
         crate::installer::local_target_host()
     }
 

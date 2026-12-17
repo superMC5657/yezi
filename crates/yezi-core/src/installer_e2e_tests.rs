@@ -28,6 +28,8 @@ use yezi_net::test_support::{serve, Reply, TestServer};
 #[cfg(target_os = "linux")]
 tokio::task_local! {pub(crate) static DEB_API: String;}
 
+tokio::task_local! { pub(crate) static CHECKSUM_HOST_FIXTURE: TargetHost; }
+
 tokio::task_local! { static PRIVATE_RPM_TRANSACTIONS: bool; }
 tokio::task_local! { static FIXTURE_APPX_DEPLOYMENT: bool; }
 
@@ -552,6 +554,87 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
             assert_eq!(gets, [format!("/dl/{primary}")], "{entry}");
         }
     }
+}
+
+#[tokio::test]
+async fn download_only_verifies_the_exact_sidecar_after_same_release_guest_enablement() {
+    let app = "acme/studio";
+    let x86 = "studio-win-x86.msi";
+    let sidecar = "studio-win-x86.msi.sha256";
+    let bytes = b"isolated publisher installer receipt";
+    let digest = sha256_hex(bytes);
+    let log = RequestLog::default();
+    let server = start_mock_github_logged(
+        MockReleaseSpec {
+            tag_name: "1.0",
+            assets: vec![
+                (x86, 2_000_000, bytes.to_vec(), false),
+                (sidecar, 65, format!("{digest}\n").into_bytes(), false),
+            ],
+        },
+        Some(log.clone()),
+        false,
+    )
+    .await;
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let host = SourcesHost {
+        state: &state,
+        sources: DetailSources {
+            github_api_base: Some(&server.base),
+            forge: None,
+        },
+        system_tools: false,
+    };
+    let native = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let before = CHECKSUM_HOST_FIXTURE
+        .scope(native, host.resolve_detail(app, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        before
+            .releases
+            .iter()
+            .find(|a| a.name == x86)
+            .unwrap()
+            .sha256,
+        None
+    );
+    let count = |asset: &str| {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.lines().next().is_some_and(|r| {
+                    r.split_ascii_whitespace()
+                        .nth(1)
+                        .and_then(|p| p.strip_prefix("/dl/"))
+                        == Some(asset)
+                })
+            })
+            .count()
+    };
+    assert_eq!(count(sidecar), 0);
+    let guest = native.with_confirmed_guest(DetectedArch::X86);
+    let events = EventHub::new(16);
+    let verified = CHECKSUM_HOST_FIXTURE
+        .scope(
+            guest,
+            crate::installer::download::download_only(&events, &host, app, Some(x86)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verified.file_name, x86);
+    assert!(verified.verified);
+    assert_eq!(verified.sha256, digest);
+    assert_eq!(std::fs::read(&verified.file_path).unwrap(), bytes);
+    assert!(log.lock().unwrap().iter().any(|r| r == "→304"));
+    let _ = CHECKSUM_HOST_FIXTURE
+        .scope(guest, host.resolve_detail(app, true))
+        .await
+        .unwrap();
+    assert_eq!(count(sidecar), 1);
+    assert_eq!(count(x86), 1);
 }
 
 // Hold a real Release response open before any asset URL can be selected.
