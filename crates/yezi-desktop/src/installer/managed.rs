@@ -890,6 +890,10 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
     }
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
+        #[cfg(target_os = "linux")]
+        if app.install_method == "deb" {
+            return super::deb::launch(state, app);
+        }
         let clean_path = app.install_path.trim().trim_matches('"').to_string();
         if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
             super::node_pm::launch_managed_cli(app)?;

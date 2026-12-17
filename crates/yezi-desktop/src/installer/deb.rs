@@ -2,12 +2,13 @@
 #![cfg(target_os = "linux")]
 #[cfg(test)]
 pub(super) mod consent;
+mod entry;
 mod install;
 mod journal;
 pub(super) use journal::{reconcile as reconcile_install, Target};
 #[cfg(test)]
 mod lifecycle_tests;
-pub(super) use install::{deploy, Identity};
+pub(super) use install::{deploy, launch, Identity};
 mod policy;
 #[cfg(any(test, feature = "deb-fixture"))]
 pub(super) mod sandbox;

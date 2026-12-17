@@ -43,12 +43,22 @@ fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Ve
     };
     for name in ["abc-tool", editor] {
         let path = folder.join("usr/bin").join(name);
-        fs::write(&path, b"fixture, never run").unwrap();
+        let program = if name == "abc-tool" {
+            "#!/bin/sh\nprintf wrong > helper-ran\n"
+        } else {
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv-seen\n"
+        };
+        fs::write(&path, program).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     fs::write(
         folder.join("usr/share/applications/editor.desktop"),
-        format!("[Desktop Entry]\nType=Application\nName=Editor\nExec={editor} %U\n"),
+        format!("[Desktop Entry]\nType=Application\nName=Editor\nExec={editor} --mode \"two words\" %U %c\n"),
+    )
+    .unwrap();
+    fs::write(
+        folder.join("usr/share/applications/000-prefs.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Editor Preferences\nExec=abc-tool --preferences\n",
     )
     .unwrap();
     let target = root.join("fixture.deb");
@@ -262,6 +272,19 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
         .await
         .unwrap();
     assert_eq!(repaired.version, "1.6.0");
+    assert!(managed::launch_installed_app(&host, APP).unwrap());
+    let marker = root.join("usr/bin/argv-seen");
+    for _ in 0..100 {
+        if marker.is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        fs::read_to_string(marker).unwrap(),
+        "--mode\ntwo words\nEditor\n"
+    );
+    assert!(!root.join("usr/bin/helper-ran").exists());
     let exe = root.join("usr/bin/renamed-editor");
     let moved = root.join("parked");
     fs::rename(&exe, &moved).unwrap();

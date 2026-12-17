@@ -263,6 +263,13 @@ impl Identity {
     }
 
     pub(super) fn locate(&self, sys: &dyn Host, hints: &[String]) -> Result<String, String> {
+        self.choose(sys, hints).map(|(path, _)| path)
+    }
+    fn choose(
+        &self,
+        sys: &dyn Host,
+        hints: &[String],
+    ) -> Result<(String, super::entry::Entry), String> {
         let list = sys.query(QUERY, &["-L", "--", &self.id()])?;
         let paths: std::collections::HashSet<_> = list
             .lines()
@@ -274,10 +281,8 @@ impl Identity {
             .filter(|p| p.starts_with("/usr/share/applications/") && p.ends_with(".desktop"))
         {
             if let Ok(text) = sys.desktop(path) {
-                if let Some(bin) = yezi_scanner::linux::parse_desktop_entry_content(path, &text)
-                    .and_then(|e| e.exec_bin)
-                {
-                    desktop.push(bin);
+                if let Some(entry) = super::entry::parse(path, &text) {
+                    desktop.push(entry);
                 }
             }
         }
@@ -299,13 +304,41 @@ impl Identity {
                         | "/usr/local/sbin"
                 )
             );
-            let rank = if desktop.iter().any(|e| e == path) {
+            let belongs = |name: &str| name == path || (bin && name == file);
+            let named = desktop
+                .iter()
+                .filter(|e| belongs(&e.exe))
+                .collect::<Vec<_>>();
+            let prev = hints.iter().any(|v| v == path);
+            let matching_name = |n: &str| {
+                hints.iter().any(|h| h.eq_ignore_ascii_case(n))
+                    || n.eq_ignore_ascii_case(&self.name)
+            };
+            let mut ranks = Vec::new();
+            for e in named {
+                if e.try_exec.as_ref().is_some_and(|s| !belongs(s)) {
+                    continue;
+                }
+                let primary = matching_name(&e.name) || matching_name(file);
+                let subsidiary = desktop.iter().any(|other| {
+                    e.name
+                        .strip_prefix(&other.name)
+                        .is_some_and(|suffix| suffix.starts_with([' ', '-', '(']))
+                });
+                let rank = if prev {
+                    0
+                } else if primary {
+                    1
+                } else if !subsidiary {
+                    2
+                } else {
+                    6
+                };
+                ranks.push((rank, e.clone()));
+            }
+            let rank = if prev {
                 0
-            } else if bin && desktop.iter().any(|e| e == file) {
-                1
-            } else if file == self.name {
-                2
-            } else if hints.iter().any(|n| file.eq_ignore_ascii_case(n)) {
+            } else if file == self.name || matching_name(file) {
                 3
             } else if bin {
                 4
@@ -321,16 +354,21 @@ impl Identity {
             };
             let real = sys.root().join(&path[1..]);
             if real.is_file() && yezi_scanner::AppScanner::has_exec_permission(&real) {
-                candidates.push((rank, !bin, path));
+                if ranks.is_empty() {
+                    ranks.push((rank, super::entry::Entry::default()));
+                }
+                for (r, e) in ranks {
+                    candidates.push((r, path, e));
+                }
             }
         }
-        // A sole executable can be a CLI with a name unrelated to the package.
-        // Don't guess among multiple helpers in a private directory.
-        if candidates.iter().filter(|(rank, _, _)| *rank == 5).count() > 1 {
-            candidates.retain(|(rank, _, _)| *rank != 5);
-        }
         candidates.sort_unstable();
-        for (_, _, path) in candidates {
+        let mut winners = Vec::new();
+        let mut best = None;
+        for (r, path, entry_spec) in candidates {
+            if best.is_some_and(|v| r > v) {
+                break;
+            }
             let actual = sys.root().join(&path[1..]);
             let Ok(canonical) = actual.canonicalize() else {
                 continue;
@@ -350,12 +388,48 @@ impl Identity {
             let real = entry.to_string_lossy();
             if let Ok(path) = logical_path(sys, &real) {
                 if Self::owner(sys, &path, false).as_ref() == Ok(self) {
-                    return Ok(real.into_owned());
+                    best = Some(r);
+                    let item = (real.into_owned(), entry_spec);
+                    if !winners.contains(&item) {
+                        winners.push(item);
+                    }
                 }
             }
         }
-        Err(format!("{} 已安装，未能定位包内的程序入口", self.name))
+        match winners.len() {
+            1 => Ok(winners.remove(0)),
+            0 => Err(format!("{} 已安装，未能定位包内的程序入口", self.name)),
+            _ => Err("软件包有多个不同的启动入口，请核对后选择".into()),
+        }
     }
+}
+
+pub(in crate::installer) fn launch(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+) -> crate::AppResult<bool> {
+    let sys = host(state)?;
+    let rec = {
+        let db = state.db()?;
+        managed::receipt(&db, app)?.ok_or("原 deb 的软件包身份待核对")?
+    };
+    let id = Identity::parse(&rec)?;
+    let old = logical_path(&*sys, &app.install_path)?;
+    if Identity::owner(&*sys, &old, false).as_ref() != Ok(&id) {
+        return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
+    }
+    let (p, entry) = id.choose(&*sys, &[old, app.app_name.clone()])?;
+    if p != app.install_path {
+        return Err("原 deb 的程序入口已变化，请刷新已安装列表".into());
+    }
+    let path = Path::new(&p);
+    std::process::Command::new(path)
+        .args(entry.args)
+        .envs(entry.env)
+        .current_dir(path.parent().ok_or("无效的程序入口")?)
+        .spawn()
+        .map_err(|e| format!("启动 deb 程序失败：{e}"))?;
+    Ok(true)
 }
 
 pub(super) fn logical_path(sys: &dyn Host, path: &str) -> Result<String, String> {
@@ -391,6 +465,11 @@ pub(in crate::installer) async fn deploy(
     } else {
         None
     };
+    if let Some(app) = existing {
+        if let Ok(old) = logical_path(&*sys, &app.install_path) {
+            hints.push(old);
+        }
+    }
     let source = source.to_owned();
     let repair = super::journal::Intent::repair_digest(state, &target, digest)?;
     let resuming = repair.is_some();
