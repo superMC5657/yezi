@@ -174,6 +174,92 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn facade_manual_archive_cache_withdrawal_and_unsigned_transport() {
+        let data = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(data.path().into());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let rt = CoreRuntime::bootstrap(opts).unwrap();
+        let installer = rt.installer();
+        let id = "fixture/tool";
+        let name = "tool-macos-arm64.rar";
+        rt.state
+            .db()
+            .unwrap()
+            .set_setting("download_dir", downloads.path().to_str().unwrap())
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+        let mut detail = cached_release(id, name, &url);
+        let asset = &mut detail.releases[0];
+        asset.kind = "other".into();
+        asset.arch = "aarch64".into();
+        asset.os = "macos".into();
+        let expected = asset.sha256.take();
+        rt.state.db().unwrap().save_app_detail(id, &detail).unwrap();
+
+        // End-of-stream framing is a real response without Content-Length.
+        let serve = |status: &'static str, body: Vec<u8>| {
+            let listener = &listener;
+            async move {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                let n = conn.read(&mut buf).await.unwrap();
+                assert!(buf[..n].starts_with(format!("GET /{name} ").as_bytes()));
+                conn.write_all(
+                    format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+                conn.write_all(&body).await.unwrap();
+            }
+        };
+        let fetch = |attempt| installer.download_asset_attempt(id, Some(name), Some(attempt));
+        let (first, ()) = tokio::join!(fetch(40), serve("200 OK", vec![b'a'; FIXTURE_BYTES]));
+        let first = first.unwrap();
+        assert!(!first.verified);
+        assert_eq!(
+            installer.downloads_snapshot()[0].state,
+            DownloadState::CompletedUnverified
+        );
+        let path = first.file_path;
+        detail.releases[0].sha256 = expected;
+        rt.state.db().unwrap().save_app_detail(id, &detail).unwrap();
+        // No HTTP server accepts during the cache hit.
+        let hit = tokio::time::timeout(std::time::Duration::from_secs(5), fetch(41))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(hit.verified);
+        assert_eq!(hit.file_path, path);
+
+        // An invalid cache must not be returned as success, even if the release
+        // no longer serves the asset. Restore only after validating fresh bytes.
+        std::fs::write(&path, b"stale local bytes").unwrap();
+        let (withdrawn, ()) = tokio::join!(fetch(42), serve("404 Not Found", Vec::new()));
+        assert!(withdrawn.is_err());
+        assert_eq!(
+            installer.downloads_snapshot()[0].state,
+            DownloadState::Error
+        );
+        let (wrong, ()) = tokio::join!(fetch(43), serve("200 OK", vec![b'x'; FIXTURE_BYTES]));
+        assert!(matches!(wrong, Err(crate::AppError::IntegrityMismatch(_))));
+        assert_eq!(
+            installer.downloads_snapshot()[0].state,
+            DownloadState::Tampered
+        );
+        let (retry, ()) = tokio::join!(fetch(44), serve("200 OK", vec![b'a'; FIXTURE_BYTES]));
+        let retry = retry.unwrap();
+        assert!(retry.verified);
+        assert_eq!(retry.file_path, path);
+        assert_eq!(std::fs::read(&path).unwrap(), vec![b'a'; FIXTURE_BYTES]);
+        assert_eq!(downloads.path().read_dir().unwrap().count(), 1);
+        assert!(installer.get_installed_apps().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn facade_mismatch_is_a_final_receipt_and_no_installer_is_called() {
         let data = tempfile::tempdir().unwrap();
         let downloads = tempfile::tempdir().unwrap();
