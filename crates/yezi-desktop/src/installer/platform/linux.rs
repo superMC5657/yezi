@@ -777,7 +777,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(signaled.to_string().contains("意外退出"));
+        assert!(matches!(signaled, crate::AppError::PackageCommand {
+            ref tool, exit_code: None, ref diagnostic
+        } if tool == "dpkg" && !diagnostic.is_empty()));
         for code in [1, 2, 127] {
             let err = invoke(code).await.unwrap_err();
             assert!(!err.is_cancelled());
