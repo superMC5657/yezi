@@ -84,6 +84,96 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn facade_manual_archives_download_exact_bytes_without_installing() {
+        let data = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(data.path().into());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let rt = CoreRuntime::bootstrap(opts).unwrap();
+        let id = "fixture/tool";
+        let installer = rt.installer();
+        rt.state
+            .db()
+            .unwrap()
+            .set_setting("download_dir", downloads.path().to_str().unwrap())
+            .unwrap();
+        for (index, name) in [
+            "tool-windows-x64.7z",
+            "tool-macos-arm64.rar",
+            "tool-linux-x86_64.tar.bz2",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+            let mut detail = cached_release(id, name, &url);
+            let raw = yezi_assets::RawAsset::from_release_asset(&detail.releases[0]);
+            let checksums = std::collections::HashMap::from([(
+                name.into(),
+                detail.releases[0].sha256.clone().unwrap(),
+            )]);
+            let analyzed = yezi_assets::analyze_release(
+                &[raw],
+                &checksums,
+                "tool",
+                yezi_assets::TargetHost::current(),
+                yezi_assets::SizeGate::Strict,
+            );
+            assert!(analyzed.platforms.is_empty());
+            detail.releases = analyzed.assets;
+            rt.state.db().unwrap().save_app_detail(id, &detail).unwrap();
+            let blocked = installer
+                .install_app_attempt(
+                    InstallRequest {
+                        app_id: id.into(),
+                        asset_name: Some(name.into()),
+                        ..Default::default()
+                    },
+                    None,
+                    Some(110 + index as u64),
+                )
+                .await
+                .unwrap_err()
+                .error;
+            assert!(blocked.to_string().contains("仅下载"), "{blocked:?}");
+            assert_eq!(downloads.path().read_dir().unwrap().count(), index);
+            let serve = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0; 2048];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&buf[..n]);
+                }
+                assert!(request.starts_with(format!("GET /{name} HTTP/").as_bytes()));
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {FIXTURE_BYTES}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                socket.write_all(&vec![b'a'; FIXTURE_BYTES]).await.unwrap();
+            });
+            let result = installer
+                .download_asset_attempt(id, Some(name), Some(120 + index as u64))
+                .await
+                .unwrap();
+            serve.await.unwrap();
+            let path = std::path::Path::new(&result.file_path);
+            assert_eq!(
+                path.file_name().unwrap().to_str().unwrap(),
+                format!("fixturetool_{name}")
+            );
+            assert_eq!(path.parent(), Some(downloads.path()));
+            assert_eq!(std::fs::read(path).unwrap(), vec![b'a'; FIXTURE_BYTES]);
+            assert_eq!(
+                installer.downloads_snapshot()[0].state,
+                DownloadState::Verified
+            );
+            assert!(installer.get_installed_apps().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn facade_mismatch_is_a_final_receipt_and_no_installer_is_called() {
         let data = tempfile::tempdir().unwrap();
         let downloads = tempfile::tempdir().unwrap();

@@ -39,3 +39,6 @@ Blocked by: 15, 17
 先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
 
 ## Comments
+
+- 隔离回归：`cargo test -p yezi-assets --lib manual_archives_survive` 逐个读取纯 7z/RAR/tar.bz2 发布或带 AppImage 的发布，混入源码、调试符号、签名和普通附件；以相反旧类型连续自愈两次。仅下载文件保留原名、URL 和摘要，不产生推荐、安装计数或平台。
+- Linux Core Facade 复验入口：`cargo test -p yezi-core --lib facade_manual_archives`（临时 SQLite、专属下载目录、回环 HTTP 和普通字节）；同一原始条目先显式尝试安装，再显式下载核对真实文件与 SHA-256。Tauri/GPUI 原生交互和跨平台包装验收分别见 35–38。

@@ -906,3 +906,67 @@ fn lightweight_windows_setup_exe_above_configured_500kb_gate_is_detected() {
     assert!(SizeGate::AllowUnknownZero.allows_with_min(0, 256 * 1024));
     assert!(!SizeGate::AllowUnknownZero.allows_with_min(256 * 1024, 256 * 1024));
 }
+
+#[test]
+fn manual_archives_survive_fresh_and_cached_details_without_becoming_installable() {
+    let gate = SizeGate::Strict;
+    let size = 8_000_000;
+    let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    for name in [
+        "Studio-linux-x64.7z",
+        "Studio-Windows-x64.rar",
+        "Studio-macos-arm64.tar.bz2",
+    ] {
+        for mixed in [false, true] {
+            let mut files = vec![
+                (name, size),
+                ("Studio-src-linux-x64.7z", size),
+                ("Studio-linux-x64-debug.rar", size),
+                ("Studio-linux-x64.tar.bz2.sig", size),
+                ("Studio-1.0.tar.bz2", size),
+                ("Studio.unknown", size),
+            ];
+            if mixed {
+                files.push(("Studio-linux-x64.AppImage", size));
+            }
+            let raw = mk_raw(&files);
+            let digest = "a".repeat(64);
+            let result = analyze_release(
+                &raw,
+                &HashMap::from([(name.into(), digest.clone())]),
+                "Studio",
+                host,
+                gate,
+            );
+            let manual = find_asset(&result, name);
+            assert_eq!(manual.kind, "other");
+            assert_eq!(manual.sha256.as_ref(), Some(&digest));
+            assert!(!manual.recommended);
+            assert_eq!(result.assets.len(), 1 + usize::from(mixed));
+            assert_eq!(result.platforms, if mixed { vec!["linux"] } else { vec![] });
+            assert_eq!(
+                platforms_and_valid_count(&result.assets, gate),
+                (result.platforms.clone(), usize::from(mixed))
+            );
+            let mut cached = result.assets;
+            for asset in &mut cached {
+                asset.kind = "setup_exe".into();
+                asset.recommended = true;
+            }
+            for _ in 0..2 {
+                assert_eq!(
+                    heal_release_assets_with_gate(&mut cached, "Studio", host, gate),
+                    result.platforms
+                );
+                assert_eq!(cached.len(), 1 + usize::from(mixed));
+                assert_eq!(
+                    cached.iter().filter(|a| a.recommended).count(),
+                    usize::from(mixed)
+                );
+                assert!(cached.iter().any(|a| a.name == name
+                    && !a.recommended
+                    && a.sha256.as_ref() == Some(&digest)));
+            }
+        }
+    }
+}

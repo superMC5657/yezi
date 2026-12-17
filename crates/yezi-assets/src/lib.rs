@@ -80,7 +80,7 @@ pub fn analyze_release(
     let mut assets = Vec::new();
 
     for (raw_item, ctx) in raw.iter().zip(refined) {
-        if !ctx.is_valid_installer {
+        if !ctx.is_valid_installer && !ctx.is_download_only {
             continue;
         }
         let (kind, os, arch) = ctx.classification.to_fields();
@@ -99,7 +99,12 @@ pub fn analyze_release(
     }
 
     rank::sort_assets_for_host(&mut assets, repo, host);
-    let platforms = collect_platforms(assets.iter().map(|a| (a.os.as_str(), a.name.as_str())));
+    let platforms = collect_platforms(
+        assets
+            .iter()
+            .filter(|a| a.kind != "other")
+            .map(|a| (a.os.as_str(), a.name.as_str())),
+    );
     AnalyzedRelease { assets, platforms }
 }
 
@@ -168,7 +173,7 @@ pub fn heal_release_assets_with_gate(
 
     let old = std::mem::take(releases);
     for (mut asset, ctx) in old.into_iter().zip(refined) {
-        if !ctx.is_valid_installer {
+        if !ctx.is_valid_installer && !ctx.is_download_only {
             continue;
         }
         let (kind, os, arch) = ctx.classification.to_fields();
@@ -180,5 +185,10 @@ pub fn heal_release_assets_with_gate(
     }
 
     rank::sort_assets_for_host(releases, repo, host);
-    collect_platforms(releases.iter().map(|a| (a.os.as_str(), a.name.as_str())))
+    collect_platforms(
+        releases
+            .iter()
+            .filter(|a| a.kind != "other")
+            .map(|a| (a.os.as_str(), a.name.as_str())),
+    )
 }

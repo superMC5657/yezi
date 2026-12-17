@@ -213,6 +213,7 @@ pub fn select_best_asset_for_repo_and_host<'a>(
 ) -> Option<&'a ReleaseAsset> {
     let os_matches: Vec<&ReleaseAsset> = assets
         .iter()
+        .filter(|a| a.kind != "other")
         .filter(|a| {
             matches!(
                 DetectedOs::parse_exact(&a.os),

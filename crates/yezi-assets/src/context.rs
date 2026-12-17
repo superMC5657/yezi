@@ -92,6 +92,7 @@ pub fn size_gate_for_app(app_id: &str, forge: Option<&str>) -> SizeGate {
 pub(crate) struct ContextualAsset {
     pub classification: SingleClassification,
     pub is_valid_installer: bool,
+    pub is_download_only: bool,
 }
 
 fn strip_os_tokens_from_template(template_key: &str) -> String {
@@ -193,10 +194,15 @@ pub(crate) fn refine_release_context(
             }
         }
 
+        // Keep only known distribution archives for manual downloads. Signatures,
+        // source tarballs, symbols and metadata do not become storefront items.
+        let is_download_only =
+            super::single::is_manual_archive(&lower) && size_ok && not_excluded && not_source;
         name_lowers.push(lower);
         items.push(ContextualAsset {
             classification: cls,
             is_valid_installer: is_valid,
+            is_download_only,
         });
     }
 
