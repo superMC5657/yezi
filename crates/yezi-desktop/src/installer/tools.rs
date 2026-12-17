@@ -284,7 +284,11 @@ pub(super) fn standalone_candidate(
 
 /// Bind an imported image to its original location for updates only.
 /// Neither the binding nor a later successful update authorizes removal.
-fn image_layout(app: &InstalledApp, instance: &Installation) -> Option<&'static str> {
+fn image_layout(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+    instance: &Installation,
+) -> Option<&'static str> {
     if app.install_scope != Some(InstallScope::ExternalInplace)
         || !matches!(instance.ownership.as_str(), "unknown" | "external")
         || app
@@ -299,7 +303,7 @@ fn image_layout(app: &InstalledApp, instance: &Installation) -> Option<&'static 
     let extension = Path::new(&app.install_path).extension()?;
     let layout = if cfg!(target_os = "linux") && extension.eq_ignore_ascii_case("appimage") {
         "appimage"
-    } else if cfg!(target_os = "macos") && extension.eq_ignore_ascii_case("app") {
+    } else if super::supports_mac_bundles(state) && extension.eq_ignore_ascii_case("app") {
         "bundle"
     } else {
         return None;
@@ -317,7 +321,7 @@ fn binding_record(
     instance: &Installation,
     action: LifecycleAction,
 ) -> AppResult<Option<InstalledApp>> {
-    if cfg!(target_os = "macos")
+    if super::supports_mac_bundles(state)
         && action == BindFile
         && app.install_method == "system_import"
         && app.install_scope == Some(InstallScope::ExternalInplace)
@@ -362,7 +366,7 @@ pub fn preview_file_consent(
     let rebound = binding_record(state, &guard, &app, &instance, action)?;
     guard.lock_installed(&app)?;
     let binding = rebound.as_ref().unwrap_or(&app);
-    let image = action == BindFile && image_layout(binding, &instance).is_some();
+    let image = action == BindFile && image_layout(state, binding, &instance).is_some();
     if (!image && !external_file(&app, &instance))
         || yezi_scanner::NodePm::from_method(&app.install_method).is_some()
     {
@@ -433,23 +437,29 @@ fn review_file(
         }
         return command_path::preview(state, instance, Path::new(&app.install_path), remove);
     }
-    if action == BindFile && image_layout(app, instance).is_some() {
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+    if let Some(layout) = (action == BindFile)
+        .then(|| image_layout(state, app, instance))
+        .flatten()
+    {
         reject_package_entry(state, app)?;
         let path = Path::new(&app.install_path);
         protected::owned(state, &app.app_id, path)?;
-        #[cfg(target_os = "linux")]
-        let proof = {
-            let proof = single_file::proof(path)?;
-            super::platform::linux::check_appimage_header(&mut std::fs::File::open(path)?)?;
-            proof
+        let proof = match layout {
+            #[cfg(target_os = "linux")]
+            "appimage" => {
+                let proof = single_file::proof(path)?;
+                super::platform::linux::check_appimage_header(&mut std::fs::File::open(path)?)?;
+                proof
+            }
+            #[cfg(any(target_os = "macos", all(unix, test)))]
+            "bundle" => {
+                let proof = super::bundle::prove_for_installer(state, app)?;
+                super::bundle::check_update_parent(path)?;
+                proof
+            }
+            _ => return Err("当前环境不支持核对该应用包".into()),
         };
-        #[cfg(target_os = "macos")]
-        let proof = {
-            let proof = super::bundle::prove(app)?;
-            super::bundle::check_update_parent(path)?;
-            proof
-        };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         return Ok((
             app.install_path.clone(),
             "仅允许在此位置更新应用，保留旧版本备份，不授权移除。".into(),
@@ -592,7 +602,7 @@ pub(super) fn apply_locked(
                 params![
                     proof,
                     instance.installation_id,
-                    image_layout(binding, &instance).unwrap_or("single_file")
+                    image_layout(state, binding, &instance).unwrap_or("single_file")
                 ],
             )?
         } else {

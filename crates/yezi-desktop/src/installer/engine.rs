@@ -993,17 +993,18 @@ impl InstallEngine {
         } else {
             "[]".to_owned()
         };
-        #[cfg(target_os = "macos")]
-        let is_bundle = final_scope == InstallScope::MacosApp
-            || matches!(
-                install_plan.strategy,
-                InstallStrategy::MacAppBundleSwap { .. }
-            );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(unix, test)))]
+        let is_bundle = super::supports_mac_bundles(state)
+            && (final_scope == InstallScope::MacosApp
+                || matches!(
+                    install_plan.strategy,
+                    InstallStrategy::MacAppBundleSwap { .. }
+                ));
+        #[cfg(any(target_os = "macos", all(unix, test)))]
         let bundle_proof = if is_bundle {
             let expected = exec_res.image_proof.clone();
             if let Some(seal) = &expected {
-                if super::bundle::prove(&installed_app)? != *seal {
+                if super::bundle::prove_for_installer(state, &installed_app)? != *seal {
                     return Err("发布后应用包身份变化，未授权自动移除".into());
                 }
             }
@@ -1064,7 +1065,7 @@ impl InstallEngine {
                 if let Some(proof)=&appimage_proof {
                     db.exec_write("UPDATE installation_instances SET layout='appimage',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id,if final_scope==InstallScope::YeziPortable{"yezi"}else{"external"}])?;
                 }
-                #[cfg(target_os="macos")]
+                #[cfg(any(target_os="macos", all(unix, test)))]
                 if is_bundle {
                     db.exec_write("UPDATE installation_instances SET layout='bundle',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![bundle_proof,installed_app.app_id,if final_scope==InstallScope::MacosApp{"yezi"}else{"external"}])?;
                 }
@@ -1219,6 +1220,8 @@ impl InstallEngine {
                             app_id: app_id.clone(),
                             journal: journal.clone(),
                             old: None,
+                            #[cfg(test)]
+                            fixture_root: None,
                         },
                     )
                     .await?
@@ -1304,8 +1307,8 @@ impl InstallEngine {
                 existing_bundle,
                 source_kind,
             } => {
-                #[cfg(target_os = "macos")]
-                {
+                #[cfg(any(target_os = "macos", all(unix, test)))]
+                if super::supports_mac_bundles(state) && env.host.os == DetectedOs::MacOS {
                     let old = if let Some(path) = existing_bundle {
                         super::protected::owned(state, &app_id, path)?;
                         let db = state.db()?;
@@ -1333,14 +1336,21 @@ impl InstallEngine {
                         app_id: app_id.clone(),
                         journal,
                         old,
+                        #[cfg(test)]
+                        fixture_root: state.bundle_test_root().map(Path::to_path_buf),
                     };
                     let res = if *source_kind == AssetKind::Dmg {
-                        platform::macos::install_dmg_into(
-                            dest_path,
-                            Some(target_parent_dir),
-                            placement,
-                        )
-                        .await?
+                        #[cfg(target_os = "macos")]
+                        {
+                            platform::macos::install_dmg_into(
+                                dest_path,
+                                Some(target_parent_dir),
+                                placement,
+                            )
+                            .await?
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        return Err("当前系统不支持挂载 DMG".into());
                     } else {
                         platform::macos::install_app_archive_into(
                             dest_path,
@@ -1350,7 +1360,7 @@ impl InstallEngine {
                         )
                         .await?
                     };
-                    Ok(StrategyExecutionResult {
+                    return Ok(StrategyExecutionResult {
                         appx_full_name: None,
                         rpm_instance: None,
                         image_proof: res.proof,
@@ -1358,18 +1368,10 @@ impl InstallEngine {
                         install_path: res.bundle_path.to_string_lossy().into_owned(),
                         override_version: res.detected_version,
                         override_scope: None,
-                    })
+                    });
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = (target_parent_dir, existing_bundle, source_kind);
-                    platform::InstallOutcome::Skipped(format!(
-                        "非 macOS 平台跳过 .app 安装: {:?}",
-                        dest_path
-                    ))
-                    .into_result()?;
-                    unreachable!()
-                }
+                let _ = (target_parent_dir, existing_bundle, source_kind);
+                Err(format!("非 macOS 平台跳过 .app 安装: {dest_path:?}").into())
             }
             InstallStrategy::LinuxAppImagePlace {
                 target_file,

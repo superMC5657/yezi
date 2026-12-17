@@ -187,6 +187,8 @@ pub(in crate::installer) struct Placement {
     #[cfg(unix)]
     pub journal: crate::installer::review::Previous,
     pub old: Option<(yezi_model::models::InstalledApp, String)>,
+    #[cfg(all(test, unix))]
+    pub fixture_root: Option<PathBuf>,
 }
 
 async fn stage_and_swap_app_bundle<F, Fut>(
@@ -243,6 +245,19 @@ where
                 .old
                 .as_ref()
                 .map(|(app, proof)| (app, proof.as_str()));
+            #[cfg(test)]
+            if let Some(root) = placement.fixture_root.as_deref() {
+                return crate::installer::bundle::publish_in_fixture(
+                    &staged,
+                    &dest_app,
+                    update,
+                    &placement.app_id,
+                    root,
+                    &placement.journal,
+                )
+                .map(|(backup, proof)| (dest_app, backup, proof))
+                .map_err(|error| error.to_string());
+            }
             crate::installer::bundle::publish(
                 &staged,
                 &dest_app,

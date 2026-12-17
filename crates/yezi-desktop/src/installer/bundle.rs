@@ -28,6 +28,17 @@ const FILE: OFlags = OFlags::RDONLY
 const MAX_INFO: u64 = 8 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 512 * 1024 * 1024;
 
+pub(super) fn prove_for_installer(
+    _state: &dyn super::InstallerHost,
+    app: &InstalledApp,
+) -> AppResult<String> {
+    #[cfg(test)]
+    if let Some(root) = _state.bundle_test_root() {
+        return prove_in(app, &[root.to_owned()]);
+    }
+    prove_in(app, &update_roots(Some(app)))
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn prove(app: &InstalledApp) -> AppResult<String> {
     prove_in(app, &update_roots(Some(app)))
@@ -494,6 +505,26 @@ pub(super) fn publish(
     )
 }
 
+#[cfg(test)]
+pub(super) fn publish_in_fixture(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    root: &Path,
+    journal: &super::review::Previous,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    publish_in(
+        staged,
+        dest,
+        upgrade,
+        app_id,
+        &[root.to_owned()],
+        journal,
+        || Ok(()),
+    )
+}
+
 fn publish_in(
     staged: &Path,
     dest: &Path,
@@ -893,6 +924,204 @@ mod tests {
             b"never run fixture"
         );
         assert_eq!(proof.unwrap(), prove_in(&fx.app, &roots).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn external_mac_bundle_public_binding_download_and_two_reopened_updates() {
+        use crate::installer::{
+            actions::{self, LifecycleAction},
+            engine::InstallEngine,
+            managed, tools, InstallMode, InstallRequest, InstallerHost, TestInstallerHost,
+        };
+        use std::io::Write as _;
+        use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+        use yezi_model::models::InstallScope;
+        use yezi_net::test_support::{serve, Reply};
+
+        // Current picker sends the declared main path; root-only imports from
+        // peers enter the exact same preview, apply and update operations.
+        for use_main_path in [true, false] {
+            let mut f = fixture();
+            let root = &f.root;
+            let home = root.parent().unwrap();
+            let downloads = home.join("downloads");
+            fs::create_dir(&downloads).unwrap();
+            let renamed = root.join("My Editor.app");
+            fs::rename(&f.app.install_path, &renamed).unwrap();
+            let entry = renamed.join("Contents/MacOS/Fixture");
+            let wrong = root.join("Fixture.app");
+            fs::create_dir_all(wrong.join("Contents")).unwrap();
+            fs::write(
+                wrong.join("Contents/placeholder"),
+                b"same upstream name, different application",
+            )
+            .unwrap();
+            let aux = renamed.join("Contents/MacOS/NotTheMain");
+            fs::write(&aux, b"not the declared main").unwrap();
+
+            let selected = if use_main_path { &entry } else { &renamed };
+            let db_path = home.join("runtime.sqlite");
+            let open = || {
+                let mut host = TestInstallerHost::new(yezi_db::Database::open(&db_path).unwrap());
+                host.data_dir = Some(home.to_owned());
+                host.bundle_root = Some(root.to_owned());
+                host.db()
+                    .unwrap()
+                    .set_setting("download_dir", downloads.to_str().unwrap())
+                    .unwrap();
+                host
+            };
+            let host = open();
+            f.app.install_method = "system_import".into();
+            f.app.install_scope = Some(InstallScope::ExternalInplace);
+            f.app.install_path = aux.to_string_lossy().into_owned();
+            managed::record_installed(&host.db().unwrap(), &f.app).unwrap();
+            assert!(tools::preview_file_consent(
+                &host,
+                f.app.app_id.clone(),
+                LifecycleAction::BindFile
+            )
+            .is_err());
+            let assert_unbound = |host: &TestInstallerHost| {
+                let db = host.db().unwrap();
+                let installation = db.installation(&f.app.app_id).unwrap();
+                assert!(installation.file_proof.is_none() && installation.removal_grant.is_none());
+            };
+            assert_unbound(&host);
+            let mut app = f.app.clone();
+            app.install_path = selected.to_string_lossy().into_owned();
+            managed::record_installed(&host.db().unwrap(), &app).unwrap();
+
+            fs::set_permissions(root, fs::Permissions::from_mode(0o500)).unwrap();
+            let Err(read_only) =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+            else {
+                panic!("read-only parent accepted the binding");
+            };
+            assert!(
+                read_only.to_string().contains("父目录不可写"),
+                "{read_only}"
+            );
+            fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+
+            let expired =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+                    .unwrap()
+                    .unwrap();
+            let stale =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+                    .unwrap()
+                    .unwrap();
+            assert!(actions::apply(&host, expired.token).await.is_err());
+            fs::write(&entry, b"updated outside before confirmation").unwrap();
+            assert!(actions::apply(&host, stale.token).await.is_err());
+            assert_unbound(&host);
+            assert_eq!(
+                host.db()
+                    .unwrap()
+                    .get_installed_app(&app.app_id)
+                    .unwrap()
+                    .unwrap()
+                    .install_path,
+                selected.to_string_lossy()
+            );
+
+            let preview =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(Path::new(&preview.target), renamed);
+            actions::apply(&host, preview.token).await.unwrap();
+            {
+                let db = host.db().unwrap();
+                let bound = db.get_installed_app(&app.app_id).unwrap().unwrap();
+                assert_eq!(Path::new(&bound.install_path), renamed);
+                let instance = db.installation(&app.app_id).unwrap();
+                assert_eq!(instance.layout, "bundle");
+                assert!(instance.file_proof.is_some() && instance.removal_grant.is_none());
+            }
+            drop(host);
+
+            for version in ["2.0.0", "3.0.0"] {
+                let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                let options = zip::write::SimpleFileOptions::default();
+                writer
+                    .start_file("Fixture.app/Contents/Info.plist", options)
+                    .unwrap();
+                let plist = format!("<plist><dict><key>CFBundleIdentifier</key><string>org.example.fixture</string><key>CFBundleExecutable</key><string>Fixture</string><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>");
+                writer.write_all(plist.as_bytes()).unwrap();
+                writer
+                    .start_file(
+                        "Fixture.app/Contents/MacOS/Fixture",
+                        options.unix_permissions(0o755),
+                    )
+                    .unwrap();
+                writer.write_all(version.as_bytes()).unwrap();
+                writer
+                    .start_file("Fixture.app/Contents/Resources/readme.txt", options)
+                    .unwrap();
+                writer.write_all(&vec![b'a'; 640 * 1024]).unwrap();
+                let payload = writer.finish().unwrap().into_inner();
+                let amount = payload.len();
+                let sha = yezi_model::sha256_digest_hex(&payload);
+                let server = serve(move |_| Reply::ok(payload.clone())).await;
+                let detail = serde_json::from_value(serde_json::json!({
+                    "id": app.app_id, "name": "Fixture", "owner": "fixture", "repo": "example", "icon": "",
+                    "icon_bg": "", "description": "", "category": "", "category_name": "",
+                    "license": "", "stars": 0, "forks": 0, "latest_version": version,
+                    "is_verified": false, "platforms": ["macos"], "readme_markdown": "", "changelog": "",
+                    "releases": [{
+                        "name": format!("Fixture-{version}-macos-x86_64.app.zip"), "size_bytes": amount,
+                        "os": "macos", "arch": "x86_64", "kind": "portable_zip",
+                        "download_url": format!("{}/archive", server.base), "sha256": sha,
+                    }]
+                })).unwrap();
+                let host = open();
+                host.db()
+                    .unwrap()
+                    .save_app_detail(&app.app_id, &detail)
+                    .unwrap();
+                let installed = InstallEngine::install_or_update_with_env(
+                    None,
+                    &host,
+                    InstallRequest {
+                        app_id: app.app_id.clone(),
+                        mode: InstallMode::Update,
+                        ..Default::default()
+                    },
+                    TargetHost::new(DetectedOs::MacOS, DetectedArch::X86_64),
+                )
+                .await
+                .unwrap();
+                assert_eq!(Path::new(&installed.install_path), renamed);
+                assert_eq!(installed.version, version);
+                assert_eq!(installed.install_scope, Some(InstallScope::ExternalInplace));
+                assert_eq!(fs::read(&entry).unwrap(), version.as_bytes());
+                assert_eq!(
+                    fs::read(wrong.join("Contents/placeholder")).unwrap(),
+                    b"same upstream name, different application"
+                );
+                assert!(server
+                    .requests()
+                    .iter()
+                    .any(|request| request.starts_with("GET /archive ")));
+                drop(host);
+
+                let reopened = open();
+                let db = reopened.db().unwrap();
+                let instance = db.installation(&app.app_id).unwrap();
+                let proof = prove_for_installer(&reopened, &installed).unwrap();
+                assert_eq!(instance.file_proof.as_deref(), Some(proof.as_str()));
+                assert_eq!(instance.ownership, "external");
+                assert!(instance.removal_grant.is_none());
+                assert!(db
+                    .uninstall_history()
+                    .unwrap()
+                    .iter()
+                    .any(|record| record.contains("available")));
+            }
+        }
     }
 
     #[cfg(not(target_os = "macos"))]

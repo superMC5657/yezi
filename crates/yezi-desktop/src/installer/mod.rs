@@ -63,6 +63,11 @@ pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    #[cfg(all(test, unix))]
+    fn bundle_test_root(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
     fn deb_test_system(&self) -> Option<std::sync::Arc<DebSandbox>> {
         None
@@ -133,6 +138,8 @@ pub trait InstallerHost: Sync {
 
 #[cfg(test)]
 pub(crate) struct TestInstallerHost {
+    #[cfg(unix)]
+    pub bundle_root: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
     pub deb: Option<std::sync::Arc<deb::consent::Fixture>>,
     #[cfg(target_os = "linux")]
@@ -150,6 +157,8 @@ pub(crate) struct TestInstallerHost {
 impl TestInstallerHost {
     pub(crate) fn new(db: yezi_db::Database) -> Self {
         Self {
+            #[cfg(unix)]
+            bundle_root: None,
             #[cfg(target_os = "linux")]
             deb: None,
             #[cfg(target_os = "linux")]
@@ -167,6 +176,11 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    #[cfg(unix)]
+    fn bundle_test_root(&self) -> Option<&std::path::Path> {
+        self.bundle_root.as_deref()
+    }
+
     fn install_environment(&self) -> capabilities::InstallEnvironment {
         #[cfg(target_os = "linux")]
         if self.deb.is_some() {
@@ -236,6 +250,16 @@ impl InstallerHost for TestInstallerHost {
                 .ok_or_else(|| format!("未找到应用详情缓存: {id}"))
         })
     }
+}
+
+/// The non-native adapter exists only for in-crate Unix tests with their own
+/// disposable application root. No IPC or runtime setting can supply it.
+pub(super) fn supports_mac_bundles(_state: &dyn InstallerHost) -> bool {
+    #[cfg(all(test, unix))]
+    if _state.bundle_test_root().is_some() {
+        return true;
+    }
+    cfg!(target_os = "macos")
 }
 
 /// 同步阻塞闭包卸到 Tokio 阻塞线程池（注册表枚举、文件系统探测、解压、进程启动等）。
