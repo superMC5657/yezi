@@ -366,7 +366,26 @@ pub(in crate::installer) fn place_appimage(
     sha256: &str,
     journal: &crate::installer::review::Previous,
 ) -> Result<(String, Option<std::path::PathBuf>), String> {
-    use crate::installer::{protected::relocate, single_file};
+    place_appimage_with(
+        src,
+        dst,
+        expected,
+        sha256,
+        journal,
+        crate::installer::protected::relocate,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn place_appimage_with(
+    src: &Path,
+    dst: &Path,
+    expected: Option<&str>,
+    sha256: &str,
+    journal: &crate::installer::review::Previous,
+    mut relocate: impl FnMut(&Path, &Path, &str) -> crate::AppResult<()>,
+) -> Result<(String, Option<std::path::PathBuf>), String> {
+    use crate::installer::single_file;
     use rustix::fs::{mkdirat, openat, Mode, OFlags, CWD};
     use sha2::{Digest, Sha256};
     use std::{
@@ -991,6 +1010,50 @@ mod tests {
         assert_eq!(*std::fs::read(&dst).unwrap().last().unwrap(), 2);
         assert_eq!(*std::fs::read(backup.unwrap()).unwrap().last().unwrap(), 1);
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn appimage_failed_publication_restores_previous_bytes_and_leaves_neighbors() {
+        use crate::installer::{protected::relocate, review::Previous, single_file};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("download.AppImage");
+        let target = tmp.path().join("Tool.AppImage");
+        let neighbor = tmp.path().join("settings.txt");
+        fs::write(&neighbor, b"user configuration").unwrap();
+        image(&target, 1);
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).unwrap();
+        let proof = single_file::proof(&target).unwrap();
+        let previous = fs::read(&target).unwrap();
+        let sha256 = image(&source, 2);
+        let mut moves = 0;
+        let error = place_appimage_with(
+            &source,
+            &target,
+            Some(&proof),
+            &sha256,
+            &Previous::fixture(),
+            |from, to, expected| {
+                moves += 1;
+                if moves == 2 {
+                    assert_eq!(to, target);
+                    assert!(!target.exists(), "old file must already be backed up");
+                    return Err(std::io::Error::other("fixture: publication I/O failure").into());
+                }
+                relocate(from, to, expected)
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("publication I/O failure"));
+        assert_eq!(moves, 3);
+        assert_eq!(fs::read(&target).unwrap(), previous);
+        assert_eq!(
+            target.metadata().unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert_eq!(fs::read(&neighbor).unwrap(), b"user configuration");
+    }
+
     #[cfg(target_os = "linux")]
     use crate::installer::{
         deb::{Manager, Ownership, Ownership::*},

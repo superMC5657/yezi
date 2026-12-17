@@ -823,6 +823,24 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let before = first.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!(before, if mask == "002" { 0o775 } else { 0o755 });
+        if mask == "002" {
+            let unusable = commands::Environment {
+                home: home.clone(),
+                dirs: vec![first.clone()],
+            };
+            let error = match unusable.plan(&host, &instance, &path, false) {
+                Err(error) => error.to_string(),
+                Ok(_) => panic!("the only directory was group-writable"),
+            };
+            assert!(error.contains(&first.to_string_lossy()[..]));
+            assert!(error.contains("归属或权限不安全") || error.contains("安全的读写权限"));
+            assert!(error.contains("完整路径启动"));
+            assert!(!first.join("hello").exists());
+            assert_eq!(
+                first.metadata().unwrap().permissions().mode() & 0o777,
+                before
+            );
+        }
         let entry = if mask == "002" { &safe } else { &first };
         for remove in [false, true] {
             let proof = {
