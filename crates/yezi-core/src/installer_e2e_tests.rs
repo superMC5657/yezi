@@ -4630,6 +4630,145 @@ mod isolated_deb_facade {
         assert!(root.join("usr/sbin/new-review").is_file());
     }
     #[tokio::test]
+    async fn reopened_partial_deb_repair_accepts_one_concurrent_request_and_restores_real_actions()
+    {
+        let s = DebSandbox::new().unwrap();
+        let root = s.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let base = root.join("before.deb");
+        fs::write(
+            &base,
+            build_at(root, "1.0", "review-ide", "new-review", "Review IDE"),
+        )
+        .unwrap();
+        let src = root.join("repair-src");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("-R")
+            .arg(base)
+            .arg(&src)
+            .status()
+            .unwrap()
+            .success());
+        let control = src.join("DEBIAN/control");
+        let c = fs::read_to_string(&control).unwrap();
+        fs::write(control, format!("{c}Depends: repair-addon\n")).unwrap();
+        let main = root.join("original.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("--build")
+            .arg(&src)
+            .arg(&main)
+            .status()
+            .unwrap()
+            .success());
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![(
+                    "review-ide_2.0_all.deb",
+                    5_000_000,
+                    fs::read(main).unwrap(),
+                    true,
+                )],
+            },
+            Some(RequestLog::default()),
+            false,
+        )
+        .await;
+        let first = boot(data.path(), &s).await;
+        assert!(DEB_API
+            .scope(
+                site.base.clone(),
+                s.scope(first.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(7)
+                ))
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("部分安装"));
+        assert!(first
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        drop(first);
+        let rt = boot(data.path(), &s).await;
+        let dep = root.join("repair-addon.deb");
+        fs::write(
+            &dep,
+            build_at(root, "1.0", "repair-addon", "repair-addon", "Repair Addon"),
+        )
+        .unwrap();
+        independent_dpkg(&s, &["-i", "--", dep.to_str().unwrap()]);
+        let log = root.join("var/log/dpkg.log");
+        let before = fs::read_to_string(&log).unwrap();
+        let f = rt.installer();
+        let fix = |attempt| {
+            DEB_API.scope(
+                site.base.clone(),
+                s.scope(f.install_app_attempt(req(InstallMode::Install), None, Some(attempt))),
+            )
+        };
+        let (a, b) = tokio::join!(fix(8), fix(9));
+        assert_eq!(
+            usize::from(a.is_ok()) + usize::from(b.is_ok()),
+            1,
+            "{a:?} {b:?}"
+        );
+        let err = a.as_ref().err().or(b.as_ref().err()).unwrap().to_string();
+        assert!(
+            err.contains("使用") || err.contains("进行") || err.contains("忙"),
+            "{err}"
+        );
+        let delta = fs::read_to_string(log).unwrap();
+        let delta = delta.strip_prefix(&before).unwrap();
+        assert_eq!(
+            delta
+                .lines()
+                .filter(|l| l.contains(" configure review-ide:all "))
+                .count(),
+            1,
+            "{delta}"
+        );
+        let id = "acme/review-ide";
+        let rows = f.get_installed_apps().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].version, "1.0");
+        assert!(f.launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !root.join("usr/sbin/new.called").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(crate::services::updates_check::check_for_updates_inner(
+            &rt.state,
+            true,
+            DetailSources {
+                github_api_base: Some(&site.base),
+                forge: None
+            }
+        )
+        .await
+        .unwrap()
+        .is_empty());
+        assert!(matches!(
+            f.uninstall_reviewed(id, None, false).await.unwrap(),
+            crate::services::UninstallOutcome::Confirm { .. }
+        ));
+        assert!(rt
+            .state
+            .db()
+            .unwrap()
+            .deb_pending_intents()
+            .unwrap()
+            .is_empty());
+    }
+    #[tokio::test]
     async fn outside_configured_same_version_rebuild_is_not_a_deployed_release() {
         let sandbox = DebSandbox::new().unwrap();
         let root = sandbox.root_path();
