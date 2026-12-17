@@ -38,3 +38,5 @@ Blocked by: none
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+实现与阶段证据（Linux 测试宿主）：CoreRuntime 定向安装用例 `e2e_external_installer_update_must_change_the_recorded_program` 在原实现上因 no-op 被误判成功而失败；改后同一入口的无变化/真实替换两个受控 runner 分支通过，核对数据库及保留原先观测版本，不将发行标签作为文件的版本。平台模块 21 个用例通过，包括版本未达到目标及 3010/1641 的结果分类。Tauri IPC 拒绝值区分待验证与待重启。没有执行 Windows MSI、macOS PKG 或宿主 RPM，也未验收重启后的持久化复核、双壳批量统计和全部平台身份，因此完整清单仍开放。

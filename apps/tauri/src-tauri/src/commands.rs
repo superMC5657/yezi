@@ -677,6 +677,12 @@ fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> ser
     if let AppError::IntegrityMismatch(message) = &failure.error {
         return serde_json::json!({"kind":"integrity_mismatch", "message":message});
     }
+    if matches!(
+        failure.error,
+        AppError::InstallNeedsVerification | AppError::RestartRequired(_)
+    ) {
+        return serde_json::json!({"kind":failure.error.kind(),"message":failure.error.to_string()});
+    }
     if let Some(stage) = services::cancellation_stage(&failure.error) {
         return serde_json::json!({"kind":"cancelled","stage":stage});
     }
@@ -712,6 +718,19 @@ fn installer_failure_ipc_preserves_cancellation_stage_and_real_failures() {
         install_failure_payload(AppError::IntegrityMismatch("digest differs".into()).into()),
         serde_json::json!({"kind": "integrity_mismatch", "message":"digest differs"})
     );
+    for (error, kind) in [
+        (
+            AppError::InstallNeedsVerification,
+            "install_needs_verification",
+        ),
+        (AppError::RestartRequired(3010), "restart_required"),
+    ] {
+        let message = error.to_string();
+        assert_eq!(
+            install_failure_payload(error.into()),
+            serde_json::json!({"kind":kind,"message":message})
+        );
+    }
     let message = "无法确认归属，请取消纳管";
     assert_eq!(
         install_failure_payload(AppError::new(message).into()),

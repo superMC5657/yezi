@@ -116,17 +116,24 @@ pub(crate) async fn shell_execute_open_wait(
 }
 
 #[cfg(any(test, windows))]
-fn msi_completed(code: Option<i32>) -> bool {
-    matches!(code, Some(0 | 1641 | 3010))
+fn msi_completed(code: Option<i32>) -> crate::AppResult<bool> {
+    match code {
+        Some(code @ (1641 | 3010)) => Err(crate::AppError::RestartRequired(code)),
+        Some(0) => Ok(true),
+        _ => Ok(false),
+    }
 }
 
 #[test]
 fn msi_restart_is_a_success_not_a_wizard_retry() {
-    for code in [0, 1641, 3010] {
-        assert!(msi_completed(Some(code)));
+    assert!(msi_completed(Some(0)).unwrap());
+    for code in [1641, 3010] {
+        assert!(
+            matches!(msi_completed(Some(code)), Err(crate::AppError::RestartRequired(c)) if c==code)
+        );
     }
     for code in [None, Some(1602), Some(1603)] {
-        assert!(!msi_completed(code));
+        assert!(!msi_completed(code).unwrap());
     }
 }
 
@@ -144,7 +151,7 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResul
         .await
         .map_err(|e| format!("调起 MSI 静默安装器失败: {}", e))?;
 
-    if msi_completed(silent_status.code()) {
+    if msi_completed(silent_status.code())? {
         tokio::time::sleep(Duration::from_millis(800)).await;
         return Ok(InstallOutcome::Installed("MSI 静默安装已完成".to_string()));
     }
@@ -172,7 +179,7 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResul
         .await
         .map_err(|e| format!("MSI 向导进程异常: {}", e))?;
 
-    if msi_completed(fallback_status.code()) {
+    if msi_completed(fallback_status.code())? {
         tokio::time::sleep(Duration::from_millis(800)).await;
         Ok(InstallOutcome::Installed("MSI 安装已完成".to_string()))
     } else {

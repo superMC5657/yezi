@@ -1687,7 +1687,13 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
 /// 外部安装器（SetupExe）更新：安装器原地升级既有系统安装，记录保留原 `install_path` 与卸载命令，
 /// 且不在 YeZi 便携目录落盘任何副本。
 #[tokio::test]
-async fn e2e_external_installer_update_preserves_original_install_path() {
+async fn e2e_external_installer_update_must_change_the_recorded_program() {
+    external_installer_update_case(false).await;
+    external_installer_update_case(true).await;
+}
+static EXTERNAL_UPDATE_FIXTURE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+async fn external_installer_update_case(mutate: bool) {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
@@ -1730,6 +1736,7 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
     .await;
 
     EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
+    *EXTERNAL_UPDATE_FIXTURE.lock().unwrap() = mutate.then(|| main_exe.clone());
     let env = recording_env(win_host(), |path, kind, _app_id| {
         // Isolated downloads are retired after the runner returns. Check the
         // actual input while the installer owns it, not a stale cache path.
@@ -1745,6 +1752,9 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
             .lock()
             .unwrap()
             .push((path.to_path_buf(), kind.clone()));
+        if let Some(entry) = EXTERNAL_UPDATE_FIXTURE.lock().unwrap().take() {
+            std::fs::write(entry, synthetic_pe(2, b"updated-tool")).unwrap();
+        }
         Box::pin(async { Ok(()) })
     });
 
@@ -1762,21 +1772,34 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
         },
         env,
     )
-    .await
-    .expect("external installer update must succeed");
+    .await;
 
     let calls = EXTERNAL_INSTALLER_CALLS.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "external installer must run exactly once");
     assert_eq!(calls[0].1, AssetKind::SetupExe);
     assert!(!calls[0].0.exists(), "must retire isolated staging files");
 
+    if !mutate {
+        assert!(updated.is_err(), "a no-op process cannot prove an update");
+        let old = state
+            .db()
+            .unwrap()
+            .get_installed_app("e2eowner/e2eexttool")
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.version, "1.0.0");
+        assert_eq!(old.asset_name, "E2eExtTool-1.0.0-Setup.exe");
+        return;
+    }
+    let updated = updated.expect("changed program at the bound location");
     assert_eq!(PathBuf::from(&updated.install_path), main_exe);
     assert_eq!(updated.install_scope, Some(InstallScope::SystemInstaller));
     assert_eq!(
         updated.uninstall_command.as_deref(),
         Some(uninstall_cmd.as_str())
     );
-    assert_eq!(updated.version, "2.0.0");
+    // This fixture has no static version. A release tag is not observed program metadata.
+    assert_eq!(updated.version, "1.0.0");
     assert!(!portable_dir.exists());
 
     let persisted = state

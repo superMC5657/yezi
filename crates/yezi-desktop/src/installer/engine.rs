@@ -884,13 +884,19 @@ impl InstallEngine {
             super::run_blocking(move || resolve(&name, &id, &path, prev_cmd.as_deref())).await?
         };
 
+        let preserve_version = matches!(
+            install_plan.strategy,
+            InstallStrategy::ExternalInstaller { .. }
+        ) && exec_res.override_version.is_none();
+        let previous_version = existing.filter(|_| preserve_version);
         let installed_app = InstalledApp {
             app_id: detail.core.id.clone(),
             app_name: detail.core.name.clone(),
             version: exec_res
                 .override_version
+                .or_else(|| previous_version.map(|old| old.version.clone()))
                 .unwrap_or_else(|| detail.core.latest_version.clone()),
-            version_source: VersionSource::Auto,
+            version_source: previous_version.map_or(VersionSource::Auto, |old| old.version_source),
             installed_at: yezi_model::now_secs(),
             install_method: install_plan.target_method,
             install_scope: Some(final_scope),
@@ -1361,25 +1367,62 @@ impl InstallEngine {
                 let probe = |packages| {
                     external_candidates(state, &app_id, &app_name, &repo, kind, packages)
                 };
-                let before = probe(true).await?;
+                let before = if existing_install_path.is_none() {
+                    probe(true).await?
+                } else {
+                    Vec::new()
+                };
+                // Discovery may not include the bound installation; observe that exact
+                // entry on both sides, and never let another same-named copy attest it.
+                let bound = existing_install_path.as_deref();
+                let old_content = if let Some(path) = bound {
+                    bound_program_content(path, &app_name, &app_id).await
+                } else {
+                    None
+                };
                 (env.run_external_installer)(dest_path, kind, &app_id).await?;
                 let mut probed = None;
-                for poll in 0..=5 {
-                    if poll > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if let Some(path) = bound {
+                    let Some((original_entry, expected)) = &old_content else {
+                        return Err(crate::AppError::InstallNeedsVerification);
+                    };
+                    // Confirmation is conservative. Only a replacement of the
+                    // bound program, not an unrelated registry/PATH hit or mtime,
+                    // proves that the update changed it.
+                    // Hash immediately and at most once more for deferred writes,
+                    // rather than re-reading large binaries on every polling tick.
+                    for delay in [0, 2500] {
+                        if delay != 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                        }
+                        if let Some((entry, digest)) =
+                            bound_program_content(path, &app_name, &app_id).await
+                        {
+                            if original_entry == &entry && expected != &digest {
+                                probed = Some(path.to_string_lossy().into_owned());
+                                break;
+                            }
+                        }
                     }
-                    let candidates = probe(poll == 5).await?;
-                    if let Some(candidate) =
-                        candidates.into_iter().find(|c| c.changed_since(&before))
-                    {
-                        probed = Some(candidate.path);
-                        break;
+                    if probed.is_none() {
+                        return Err(crate::AppError::InstallNeedsVerification);
+                    }
+                } else {
+                    for poll in 0..=5 {
+                        if poll > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        }
+                        let candidates = probe(poll == 5).await?;
+                        if let Some(candidate) =
+                            candidates.into_iter().find(|c| c.changed_since(&before))
+                        {
+                            probed = Some(candidate.path);
+                            break;
+                        }
                     }
                 }
-
-                let resolved_path =
-                    platform::resolve_post_installer_path(probed, existing_install_path.as_deref());
-
+                let resolved_path = platform::resolve_post_installer_path(probed, None);
+                let mut observed_version = None;
                 if *verify_static_version {
                     let after_static = if !resolved_path.is_empty() {
                         let p = resolved_path.clone();
@@ -1399,13 +1442,14 @@ impl InstallEngine {
                         after_static.as_deref(),
                         &detail.core.latest_version,
                     )?;
+                    observed_version = after_static;
                 }
 
                 Ok(StrategyExecutionResult {
                     image_proof: None,
                     backup: None,
                     install_path: resolved_path,
-                    override_version: None,
+                    override_version: observed_version,
                     override_scope: None,
                 })
             }
@@ -1453,6 +1497,33 @@ struct ProgramStamp {
     canonical: PathBuf,
     len: u64,
     modified: std::time::SystemTime,
+}
+
+async fn bound_program_content(path: &Path, name: &str, id: &str) -> Option<(PathBuf, String)> {
+    let (path, name, id) = (path.to_owned(), name.to_owned(), id.to_owned());
+    super::run_blocking(move || {
+        if std::fs::symlink_metadata(&path).ok()?.is_symlink() {
+            return None;
+        }
+        let entry = managed::program_entry(&path, &name, &id).ok()??;
+        let meta = std::fs::symlink_metadata(&entry).ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let canonical = entry.canonicalize().ok()?;
+        let (size, digest) =
+            super::downloader_progress::sha256_of_file_blocking(&canonical).ok()?;
+        let after = std::fs::symlink_metadata(&entry).ok()?;
+        (after.is_file()
+            && size == meta.len()
+            && size == after.len()
+            && meta.modified().ok()? == after.modified().ok()?
+            && entry.canonicalize().ok()? == canonical)
+            .then_some((canonical, digest))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 struct ExternalCandidate {

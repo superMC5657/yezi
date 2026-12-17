@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { DownloadProgressPayload } from '../../types';
-import { cancellationStage, downloadAsset, installApp, onDownloadProgress } from './installer';
+import { cancellationStage, downloadAsset, installApp, installErrorMessage, onDownloadProgress } from './installer';
 
 const transport = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -44,4 +44,14 @@ it('drops late events after completion and during a retry of the same app', asyn
   expect(render).toHaveBeenCalledTimes(2);
   finish();
   await retry;
+});
+
+
+it.each(['restart_required', 'install_needs_verification'])('keeps %s distinct from failure and cancellation', async kind => {
+  const message = '请重新检查已安装应用';
+  transport.invoke.mockRejectedValueOnce({kind, message});
+  const error = await installApp('Y/App').catch(e => e);
+  expect(error).toMatchObject({kind, message});
+  expect(cancellationStage(error)).toBeUndefined();
+  expect(installErrorMessage(error, '')).toContain(message);
 });

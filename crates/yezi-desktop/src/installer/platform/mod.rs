@@ -42,15 +42,15 @@ pub fn verify_external_installer_upgrade(
     after_static_ver: Option<&str>,
     target_release_ver: &str,
 ) -> crate::AppResult<()> {
-    let Some(before) = before_static_ver.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(());
-    };
     let Some(after) = after_static_ver.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    if yezi_scanner::version::same_version(before, after)
-        && crate::installer::managed::is_version_newer(after, target_release_ver)
-    {
+    // Unequal opaque tags are not ordered; only compare known direction.
+    let below = |v: &str| {
+        crate::installer::managed::is_version_newer(after, v)
+            && !crate::installer::managed::is_version_newer(v, after)
+    };
+    if below(target_release_ver) || before_static_ver.is_some_and(below) {
         return Err(crate::AppError::new(format!(
             "外部安装程序已退出，但系统检测到的本地版本仍停留在 {}（未升级至 {}），请核对安装结果",
             after, target_release_ver
@@ -93,7 +93,9 @@ mod tests {
         assert!(verify_external_installer_upgrade(Some("1.0.0"), Some("2.0.0"), "2.0.0").is_ok());
 
         // 无静态版本（前或后缺失） -> 放行，避免误杀无法静态读版本的软件
-        assert!(verify_external_installer_upgrade(None, Some("1.0.0"), "2.0.0").is_ok());
+        assert!(verify_external_installer_upgrade(None, Some("1.0.0"), "2.0.0").is_err());
+        assert!(verify_external_installer_upgrade(Some("1.0.0"), Some("1.8.0"), "2.0.0").is_err());
+        assert!(verify_external_installer_upgrade(Some("3.0.0"), Some("2.0.0"), "2.0.0").is_err());
         assert!(verify_external_installer_upgrade(Some("1.0.0"), None, "2.0.0").is_ok());
 
         // 已经是最新或更高版本 -> 放行

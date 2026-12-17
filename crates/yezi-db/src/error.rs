@@ -7,6 +7,8 @@ use thiserror::Error;
 pub enum AppErrorKind {
     UnverifiedChecksum,
     IntegrityMismatch,
+    InstallNeedsVerification,
+    RestartRequired,
     DraftIdConflict,
     Cancelled,
     InvalidInput,
@@ -39,6 +41,12 @@ pub enum AppError {
 
     #[error("已取消安装授权")]
     AuthorizationCancelled,
+
+    #[error("外部安装程序已退出，尚未核实目标程序的安装或更新效果；请重新检查已安装应用")]
+    InstallNeedsVerification,
+
+    #[error("系统安装器要求重启（{0}）；重启后请重新检查已安装应用")]
+    RestartRequired(i32),
 
     #[error("{0}")]
     InvalidInput(String),
@@ -86,6 +94,8 @@ impl AppError {
             Self::IntegrityMismatch(_) => AppErrorKind::IntegrityMismatch,
             Self::DraftIdConflict(_) => AppErrorKind::DraftIdConflict,
             Self::Cancelled(_) | Self::AuthorizationCancelled => AppErrorKind::Cancelled,
+            Self::InstallNeedsVerification => AppErrorKind::InstallNeedsVerification,
+            Self::RestartRequired(_) => AppErrorKind::RestartRequired,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
             Self::Database(_) => AppErrorKind::Database,
             Self::Io(_) => AppErrorKind::Io,

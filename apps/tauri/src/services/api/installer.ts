@@ -89,6 +89,11 @@ class UnverifiedInstallError extends Error {
 /** IPC 文案与机器字段分离；缺失或含不安全文件名的旧回包仍拒绝放行。 */
 function normalizeInstallError(error: unknown): unknown {
   if (error instanceof UnverifiedInstallError) return error;
+  if (error && typeof error === 'object' && 'kind' in error &&
+      (error.kind === 'install_needs_verification' || error.kind === 'restart_required') &&
+      'message' in error && typeof error.message === 'string') {
+    return Object.assign(new Error(error.message), {kind: error.kind});
+  }
   const message = error instanceof Error ? error.message : String(error);
   if (!message.startsWith(UNVERIFIED_ASSET_MARKER)) return error;
 
