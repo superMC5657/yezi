@@ -1025,6 +1025,81 @@ async fn same_tag_lightweight_advance_then_full_304_reprojects_every_asset_ident
 }
 
 #[tokio::test]
+async fn unchanged_asset_with_replaced_manifest_requires_current_full_projection_etag() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let state = test_state();
+    let changed = Arc::new(AtomicBool::new(false));
+    let phase = changed.clone();
+    let srv=serve(move |req| {
+        let request=req.lines().next().unwrap_or_default();
+        let replacement=phase.load(Ordering::SeqCst);
+        let etag=if replacement {"\"new\""} else {"\"original\""};
+        if request.contains("/releases/latest") {
+            if req.to_ascii_lowercase().contains(&format!("if-none-match: {etag}")) {
+                return Reply::status("304 Not Modified");
+            }
+            let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+            let data=serde_json::json!({"tag_name":"v1.0.0","body":"notes","assets":[
+                {"name":"tool.zip","id":31,"size":2_000_000,"browser_download_url":"https://github.com/acme/tool/releases/download/v1.0.0/tool.zip"},
+                {"name":"SHA256SUMS","id":if replacement {33}else{32},"size":80,"browser_download_url":format!("http://{host}/sums")}
+            ]});
+            Reply::ok(data.to_string()).header("etag",etag)
+        } else if request.starts_with("GET /sums ") {
+            Reply::ok(format!("{}  tool.zip\n", if replacement {"cd"}else{"ab"}.repeat(32)))
+        } else if request.contains("/readme") { Reply::ok("# Tool") }
+        else { Reply::ok(r#"{"name":"tool","default_branch":"main"}"#) }
+    }).await;
+    let first = resolve_app_detail(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(first.releases[0].sha256, Some("ab".repeat(32)));
+    changed.store(true, Ordering::SeqCst);
+    resolve_latest_release_lightweight(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    let raw_ep = crate::github::github_latest_release_endpoint("acme", "tool");
+    let marker = crate::github::detail_fetch::projection_etag_key(&raw_ep);
+    assert_eq!(
+        state.db().unwrap().get_etag(&raw_ep).unwrap().as_deref(),
+        Some("\"new\"")
+    );
+    assert_eq!(
+        state.db().unwrap().get_etag(&marker).unwrap().as_deref(),
+        Some("\"original\"")
+    );
+    let full = resolve_app_detail(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    assert_eq!(full.releases[0].sha256, Some("cd".repeat(32)));
+    assert_eq!(
+        state.db().unwrap().get_etag(&marker).unwrap().as_deref(),
+        Some("\"new\"")
+    );
+    let same = resolve_app_detail_revalidated(&state, github(&srv.base), "acme/tool")
+        .await
+        .unwrap();
+    assert_eq!(same.releases[0].sha256, full.releases[0].sha256);
+    assert_eq!(
+        srv.requests()
+            .iter()
+            .filter(|r| r.starts_with("GET /sums "))
+            .count(),
+        2
+    );
+    assert_eq!(
+        srv.requests()
+            .iter()
+            .filter(|r| r.contains("/releases/latest")
+                && r.to_ascii_lowercase().contains("if-none-match: \"new\""))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
     let srv = serve(|_| Reply::status("304 Not Modified")).await;
 

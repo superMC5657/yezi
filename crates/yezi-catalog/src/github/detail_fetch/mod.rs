@@ -27,6 +27,7 @@ pub use yezi_model::homepage::{lowercase_http_scheme, resolve_homepage};
 pub struct DetailEtagPrefetch {
     pub release_etag: Option<String>,
     pub release_payload: Option<String>,
+    pub projected_release_etag: Option<String>,
     pub repo_etag: Option<String>,
     pub repo_payload: Option<String>,
     pub readme_etag: Option<String>,
@@ -210,15 +211,36 @@ fn apply_304_repo_refresh(
     }
 }
 
+/// Private cache namespace; never requested from the network. The marker and
+/// the full detail are written together. Lightweight fetches only own the raw ETag.
+pub(crate) fn projection_etag_key(release_endpoint: &str) -> String {
+    format!("{release_endpoint}#full-detail-projection")
+}
+
+pub(crate) fn permits_cached_projection(
+    raw: &crate::github::models::GitHubReleaseResponse,
+    actual: Option<&str>,
+    projected: Option<&str>,
+) -> bool {
+    if let Some(projected) = projected {
+        return actual == Some(projected);
+    }
+    // Old rows have no marker. Raw release fields alone can establish equality
+    // except when a checksum came from a separate publisher manifest.
+    !raw.assets
+        .iter()
+        .any(|a| crate::release_assets::is_checksum_manifest_asset(&a.name.to_ascii_lowercase()))
+}
+
 /// 304 零开销复用 seam：仅当 ETag 缓存载荷的版本与本地完整详情一致（且 releases/readme 非空）时直接复用；
 /// 版本漂移（如轻量检查已把 ETag 推进到新版本）时返回 `None`，落入 `decide_detail_release` 用新载荷重建。
 fn reuse_304_cached(
     cached_detail: Option<&AppDetail>,
     catalog_item: Option<&CatalogItem>,
-    release_payload: Option<&str>,
+    prefetch: &DetailEtagPrefetch,
 ) -> Option<AppDetail> {
     let existing = cached_detail?;
-    let raw = release_payload?;
+    let raw = prefetch.release_payload.as_deref()?;
     let payload: crate::github::models::GitHubReleaseResponse = serde_json::from_str(raw).ok()?;
     let tag = payload.tag_name.trim();
     if tag.is_empty()
@@ -228,7 +250,12 @@ fn reuse_304_cached(
     {
         return None;
     }
-    if !release_projection_matches(existing, &payload) {
+    if !permits_cached_projection(
+        &payload,
+        prefetch.release_etag.as_deref(),
+        prefetch.projected_release_etag.as_deref(),
+    ) || !release_projection_matches(existing, &payload)
+    {
         return None;
     }
     let mut detail = existing.clone();
@@ -351,8 +378,6 @@ async fn probe_repo_icon(
     .await
 }
 
-/// release 资产组装 seam：交由 `release_assets::analyze_release` 对完整原始资产列表执行
-/// 集合上下文消歧、有效性门禁过滤、sha 匹配与宿主打分排序。
 /// Compare the *visible* release (not metadata/signature attachments) against
 /// the raw response belonging to the current conditional request. The tag and
 /// local cache timestamp alone cannot identify a same-tag re-upload.
@@ -519,7 +544,7 @@ impl CatalogService {
     pub async fn fetch_app_detail(
         &self,
         id: &str,
-        prefetch: DetailEtagPrefetch,
+        mut prefetch: DetailEtagPrefetch,
         cached_detail: Option<AppDetail>,
         token: Option<&str>,
         api_base: Option<&str>,
@@ -556,7 +581,7 @@ impl CatalogService {
                 &base_headers,
                 &repo_url,
                 prefetch.repo_etag.as_deref(),
-                prefetch.repo_payload,
+                prefetch.repo_payload.take(),
                 id,
             )
         );
@@ -575,11 +600,9 @@ impl CatalogService {
         }
 
         if matches!(release_outcome, EtagGetOutcome::NotModified) {
-            if let Some(mut detail) = reuse_304_cached(
-                cached_detail.as_ref(),
-                catalog_item.as_ref(),
-                prefetch.release_payload.as_deref(),
-            ) {
+            if let Some(mut detail) =
+                reuse_304_cached(cached_detail.as_ref(), catalog_item.as_ref(), &prefetch)
+            {
                 if let Some(ref ri) = repo_info {
                     apply_304_repo_refresh(&mut detail, ri, catalog_item.as_ref(), &owner, &repo);
                 }
@@ -629,6 +652,24 @@ impl CatalogService {
                 (release, cache_to_save)
             }
         };
+        let full_etag = match &release_outcome {
+            EtagGetOutcome::Fresh { etag, .. } => etag.as_deref(),
+            EtagGetOutcome::NotModified => prefetch.release_etag.as_deref(),
+            _ => None,
+        };
+        let same_projection_generation = permits_cached_projection(
+            &release_resp,
+            full_etag,
+            prefetch.projected_release_etag.as_deref(),
+        );
+        if let Some(etag) = full_etag.filter(|_| !synthesized_empty_failure) {
+            etag_writes.push(EtagWrite {
+                url: projection_etag_key(&release_url),
+                etag: etag.to_owned(),
+                payload: String::new(),
+                timestamp: crate::github::http::now_secs(),
+            });
+        }
         let release_cache_written = new_cache.is_some();
         if let Some((rel_etag, rel_payload)) = new_cache {
             etag_writes.push(EtagWrite {
@@ -675,6 +716,7 @@ impl CatalogService {
         let now_secs = crate::github::http::now_secs();
         let skip_checksum =
             should_skip_checksum_fetch(cached_detail.as_ref(), version_changed, now_secs)
+                && same_projection_generation
                 && cached_detail
                     .as_ref()
                     .is_some_and(|old| release_projection_matches(old, &release_resp));

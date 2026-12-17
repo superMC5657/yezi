@@ -99,6 +99,11 @@ pub async fn resolve_app_detail_revalidated(
                     known_latest, detail.core.latest_version
                 )));
             }
+            if is_cached_detail_behind_local_truth(state, &db, clean_id, &detail) {
+                return Err(crate::AppError::new(
+                    "无法确认当前发布文件，原缓存已与发布来源不符，请刷新后重试".to_string(),
+                ));
+            }
         }
     }
     Ok(detail)
@@ -160,15 +165,22 @@ fn is_cached_detail_behind_local_truth(
     if non_github_coord(clean_id).is_none() {
         if let Ok(coords) = state.catalog().get_repo_coordinates(clean_id) {
             let rel_ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
-            if let Ok(Some(payload)) = db.get_cached_payload(&rel_ep) {
-                if let Some(etag_tag) = extract_release_tag(&payload) {
-                    if etag_tag != cached_ver
-                        || serde_json::from_str::<crate::github::models::GitHubReleaseResponse>(
-                            &payload,
-                        )
-                        .is_ok_and(|raw| {
-                            !crate::github::detail_fetch::release_projection_matches(detail, &raw)
-                        })
+            if let Ok(Some((etag, payload))) = db.get_etag_and_payload(&rel_ep) {
+                if extract_release_tag(&payload).is_some_and(|tag| tag != cached_ver) {
+                    return true;
+                }
+                if let Ok(raw) =
+                    serde_json::from_str::<crate::github::models::GitHubReleaseResponse>(&payload)
+                {
+                    let marker = db
+                        .get_etag(&crate::github::detail_fetch::projection_etag_key(&rel_ep))
+                        .ok()
+                        .flatten();
+                    if !crate::github::detail_fetch::permits_cached_projection(
+                        &raw,
+                        Some(&etag),
+                        marker.as_deref(),
+                    ) || !crate::github::detail_fetch::release_projection_matches(detail, &raw)
                     {
                         return true;
                     }
@@ -393,8 +405,9 @@ fn prefetch_detail_etags(
     let release_ep = crate::github::github_latest_release_endpoint(owner, repo);
     let repo_ep = crate::github::github_repo_endpoint(owner, repo);
     let readme_ep = crate::github::github_readme_endpoint(owner, repo);
+    let projection_ep = crate::github::detail_fetch::projection_etag_key(&release_ep);
     let mut rows = db
-        .get_detail_etag_rows(&[&release_ep, &repo_ep, &readme_ep])
+        .get_detail_etag_rows(&[&release_ep, &repo_ep, &readme_ep, &projection_ep])
         .unwrap_or_default();
     let mut take = |ep: &str| {
         rows.remove(ep)
@@ -406,6 +419,7 @@ fn prefetch_detail_etags(
     crate::github::detail_fetch::DetailEtagPrefetch {
         release_etag,
         release_payload,
+        projected_release_etag: take(&projection_ep).0,
         repo_etag,
         repo_payload,
         readme_etag,
