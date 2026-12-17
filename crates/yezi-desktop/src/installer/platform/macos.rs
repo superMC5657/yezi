@@ -1,6 +1,6 @@
 #![cfg(any(target_os = "macos", test))]
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 use super::InstallOutcome;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod pkg;
@@ -483,10 +483,15 @@ pub(in crate::installer) async fn install_dmg_into(
 #[cfg(target_os = "macos")]
 pub async fn install_pkg(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     let argv = pkg_open_argv(installer_path);
-    let status = super::run_argv(&argv)
-        .await
-        .map_err(|e| crate::AppError::new(format!("拉起 macOS PKG 安装器失败: {}", e)))?;
+    pkg_open_result(super::run_argv(&argv).await)
+}
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn pkg_open_result(
+    status: Result<std::process::ExitStatus, String>,
+) -> crate::AppResult<InstallOutcome> {
+    let status =
+        status.map_err(|e| crate::AppError::new(format!("拉起 macOS PKG 安装器失败: {}", e)))?;
     if status.success() {
         Ok(InstallOutcome::Installed(
             "系统安装向导已退出，正在核对安装结果".to_string(),
@@ -494,6 +499,35 @@ pub async fn install_pkg(installer_path: &Path) -> crate::AppResult<InstallOutco
     } else {
         Err(crate::AppError::InstallNeedsVerification)
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn pkg_open_only_reports_handoff_and_an_unambiguous_spawn_failure() {
+    use std::process::Command;
+    let run = |arg| {
+        Command::new("/bin/sh")
+            .args(["-c", arg])
+            .status()
+            .map_err(|e| e.to_string())
+    };
+    assert!(
+        matches!(pkg_open_result(run("exit 0")),Ok(InstallOutcome::Installed(s)) if s.contains("正在核对"))
+    );
+    assert!(matches!(
+        pkg_open_result(run("exit 1")),
+        Err(crate::AppError::InstallNeedsVerification)
+    ));
+    assert!(matches!(
+        pkg_open_result(run("kill -TERM $$")),
+        Err(crate::AppError::InstallNeedsVerification)
+    ));
+    let t = tempfile::tempdir().unwrap();
+    let missing = Command::new(t.path().join("never-installed"))
+        .status()
+        .map_err(|e| e.to_string());
+    let failure = pkg_open_result(missing).unwrap_err();
+    assert!(failure.to_string().contains("拉起") && !failure.is_cancelled());
 }
 
 #[cfg(test)]
