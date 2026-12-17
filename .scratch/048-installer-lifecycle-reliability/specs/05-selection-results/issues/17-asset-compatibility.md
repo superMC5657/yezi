@@ -62,3 +62,6 @@ b8129699：`native_universal_and_confirmed_guest_order_across_desktop_host_facts
 - 首页：GPUI 精选首卡 Hero，Tauri 首页 Hero，都经原有快速安装入口发送 Install、未指定资产。列表：两壳在位行上的“更新”发送 Update、未指定资产。批量：“全部更新”走两壳正常批次，并保留同样的 Update 自动意图。共用 `tests/fixtures/selection_entry_release.json` 将这些入口的模式/文件选择与真实环回候选计划、唯一资产 GET、已核实 SHA 和落盘字节连起来。Tauri 真实 React → 安装和更新 Hook → 生产 JS IPC 编码；GPUI 实际绘制按钮 → 队列请求。桥接测试的终点为 IPC/请求，Core 环回在对应模式重放；不是两壳原生桌面窗口到安装器的一次进程贯通。
 - 详情与重试：已通过的 GPUI 默认按钮及真实资产抽屉区分实时自动意图和确切文件，失败重试分别保持原语义；Tauri AppDetailModal 对过期选择、缺少来源和回执失效有对照。观察到的 Windows 应用包经现有行选择、两壳下载失败重试保持确切同一资产，不继承另外一个版本的确认。
 - 旧便携验收仍要求已显示默认文件和布局、路径选择及取消不下发；未经选件的自动提交不应固定显示文件名。Scoop / 更新门禁的旧回归采用真正同布局的旧便携实例，不将 Setup 与 AppImage/DMG 混用为“可进入未校验确认”的夹具。
+
+
+独审追加复测：完整缓存同时绑定实际 Release 验证标识及 OS、CPU、已确认的兼容运行能力。即使 Release 返回相同 ETag/304，宿主能力改变也会重新核对原来不符合条件的校验清单，而不是把“未尝试”当作“无摘要”；同能力重复读取不重新拉取。只在同一发布和同一资产仍可证时保留旧摘要，不借用其他发行代或文件的摘要。环回复测入口：Catalog 的 same_etag_rechecks_newly_eligible_sidecar_without_repeating_stable_plan 和 Core 的 download_only_verifies_the_exact_sidecar_after_same_release_guest_enablement，不声称在 Windows 或 macOS 真机启用了兼容层。
