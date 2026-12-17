@@ -1138,3 +1138,61 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
             .contains("非系统")
     );
 }
+
+#[test]
+#[ignore = "python3 scripts/test-windows-portable-linker.py supplies real COFF linker products"]
+fn linked_windows_release_layouts_preserve_both_private_dlls() {
+    use yezi_assets::{DetectedArch as A, DetectedOs as O, TargetHost};
+    let root = PathBuf::from(std::env::var_os("YEZI_TEST_COFF_RELEASES").unwrap());
+    for (dir, arch, wrong) in [
+        ("x86", A::X86, A::X86_64),
+        ("x64", A::X86_64, A::Aarch64),
+        ("arm64", A::Aarch64, A::X86_64),
+    ] {
+        let input = root.join(dir);
+        let middle = std::fs::read(input.join("middle.dll")).unwrap();
+        let leaf = std::fs::read(input.join("leaf.dll")).unwrap();
+        for subsystem in ["console", "windows"] {
+            let program = std::fs::read(input.join(format!("{subsystem}.exe"))).unwrap();
+            let tmp = yezi_net::test_support::private_tempdir();
+            let archive = tmp.path().join("Media.zip");
+            let target = tmp.path().join("Media");
+            let install = |arch| {
+                install_portable_archive_entry(
+                    &archive,
+                    &super::super::AssetKind::PortableZip,
+                    "Media",
+                    "fixture/media",
+                    &target,
+                    DEFAULT_EXTRACT_LIMITS,
+                    StagingPolicy {
+                        host: TargetHost::new(O::Windows, arch),
+                        destination: DirectoryDestination::Fresh,
+                        journal: super::super::review::Previous::fixture(),
+                        validate: validate_staged_program,
+                        shortcuts: ShortcutPolicy::Never,
+                    },
+                )
+            };
+            write_zip(
+                &archive,
+                &[("Media.exe", &program), ("middle.dll", &middle)],
+            );
+            assert!(install(arch).unwrap_err().contains("leaf.dll"));
+            assert!(!target.exists());
+            write_zip(
+                &archive,
+                &[
+                    ("Media.exe", &program),
+                    ("middle.dll", &middle),
+                    ("leaf.dll", &leaf),
+                ],
+            );
+            assert!(install(wrong).is_err());
+            assert!(!target.exists());
+            assert_eq!(std::fs::read(install(arch).unwrap().main).unwrap(), program);
+            assert_eq!(std::fs::read(target.join("leaf.dll")).unwrap(), leaf);
+            assert_eq!(std::fs::read(target.join("middle.dll")).unwrap(), middle);
+        }
+    }
+}
