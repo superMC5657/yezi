@@ -81,6 +81,14 @@ fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Ve
         fs::remove_file(folder.join("usr/bin/abc-tool")).unwrap();
         fs::write(folder.join("usr/share/applications/editor.desktop"),"[Desktop Entry]\nType=Application\nName=Editor\nExec=env EDITOR_PROFILE=studio real-editor --required\n").unwrap();
     }
+    if package == "postinst-fixture" {
+        // A normal maintainer script inside the disposable root: whether dpkg
+        // cannot set up its isolated interpreter or observes its nonzero exit,
+        // it must report a configuration failure, not a completed install.
+        let script = folder.join("DEBIAN/postinst");
+        fs::write(&script, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let target = root.join("fixture.deb");
     assert!(Command::new("/usr/bin/dpkg-deb")
         .arg("--build")
@@ -383,6 +391,75 @@ async fn unique_legacy_cli_launches_and_ambiguous_entries_remain_for_review_afte
     }
 }
 
+#[tokio::test]
+async fn maintainers_script_failure_and_a_busy_private_dpkg_database_are_not_successes() {
+    use std::io::BufRead;
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = super::sandbox::DebSandbox::new().unwrap();
+    let root = sandbox.root_path();
+    let file = tmp.path().join("app.db");
+    let mut state = TestInstallerHost::new(yezi_db::Database::open(file.clone()).unwrap());
+    state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        root.into(),
+    )));
+    // Hold a real POSIX package-manager lock in an independent process at the
+    // fixture's absolute root. Do not take the host lock or invoke polkit.
+    let lock = root.join("var/lib/dpkg/lock-frontend");
+    let mut holder=Command::new("/usr/bin/python3").arg("-c").arg("import fcntl,sys; f=open(sys.argv[1],'a+'); fcntl.lockf(f,fcntl.LOCK_EX); print('ready',flush=True); sys.stdin.read(1)").arg(&lock).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut ready = String::new();
+    std::io::BufReader::new(holder.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "ready");
+    let failed = run(
+        &state,
+        InstallMode::Install,
+        deb(tmp.path(), "review-ide", "1.0", "all", ""),
+        true,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    assert!(failed.to_lowercase().contains("lock"), "{failed}");
+    assert!(state
+        .db()
+        .unwrap()
+        .get_managed_record(APP)
+        .unwrap()
+        .is_none());
+    let pkg = deb(tmp.path(), "postinst-fixture", "1.0", "all", "");
+    let failed = run(&state, InstallMode::Install, pkg.clone(), true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        failed.contains("部分安装") && failed.to_lowercase().contains("post-installation"),
+        "{failed}"
+    );
+    assert!(super::System::query(
+        &*sandbox,
+        super::policy::QUERY,
+        &["-W", "-f=${db:Status-Status}", "--", "postinst-fixture"]
+    )
+    .unwrap()
+    .contains("half-configured"));
+    let log = fs::read(root.join("dpkg.log")).unwrap();
+    state.db = std::sync::Arc::new(std::sync::Mutex::new(
+        yezi_db::Database::open(file).unwrap(),
+    ));
+    super::journal::reconcile(&state).unwrap();
+    assert_eq!(
+        state.db().unwrap().deb_pending_intents().unwrap()[0].3,
+        "deb_partial"
+    );
+    assert!(managed::load_installed_apps(&state)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(fs::read(root.join("dpkg.log")).unwrap(), log); // no silent replay
+}
 #[tokio::test]
 async fn interrupted_partial_dpkg_is_repairable_only_with_the_original_archive() {
     for external_configures in [false, true] {
