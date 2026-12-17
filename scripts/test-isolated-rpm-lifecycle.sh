@@ -41,12 +41,26 @@ rr -U -- "$archive"
 [ "$(rr -qf /opt/$package/version --qf '%{NAME}')" = "$package" ]
 done
 # Same archive and NEVRA need not identify the same installed instance.
+stampfmt='%{NEVRA}|%{DBINSTANCE}|%{INSTALLTID}'
+old_stamp=$(rr -q --qf "$stampfmt" -- "$package.noarch")
+private_tx() {
+    bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 --cap-add CAP_SYS_CHROOT --ro-bind / / --tmpfs /tmp --dir /tmp/yezi-048-rpm-private --bind "$t/root" /tmp/yezi-048-rpm-private --dev /dev --proc /proc -- "$YEZI_RPM_TRANSACTION_FIXTURE" "$@"
+}
+if [ -n "${YEZI_RPM_TRANSACTION_FIXTURE:-}" ]; then
+    : > "$t/root/db/yezi-048-fixture-marker"
+    private_tx preview "$old_stamp"
+fi
 instance=$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")
 rr -U --replacepkgs -- "$archive"
 replacement=$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")
 case "$instance:$replacement" in *[!0-9:]*|:*|*:) exit 1;; esac
 [ "$instance" != "$replacement" ]
 [ "$(rr -q --qf "$fmt" -- "$package.noarch")" = "$desired" ]
+stamp=$(rr -q --qf "$stampfmt" -- "$package.noarch")
+if [ -n "${YEZI_RPM_TRANSACTION_FIXTURE:-}" ]; then
+    if private_tx erase "$old_stamp"; then exit 1; else [ "$?" = 6 ]; fi
+    private_tx preview "$stamp"
+fi
 # A benign neighbour needs this package. The native dry run refuses and
 # both survive. Never use dependency overrides or an automatic cascade.
 neighbor=yezi-048-neighbor
@@ -71,8 +85,16 @@ rr -U -- "$t/build/RPMS/noarch/$neighbor-1-1.noarch.rpm"
 if rr -e --test -- "$package.noarch"; then echo 'inconsistent dependency preview' >&2; exit 1; fi
 [ "$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")" = "$replacement" ]
 [ "$(cat "$t/root/opt/$neighbor/version")" = neighbor ]
+if [ -n "${YEZI_RPM_TRANSACTION_FIXTURE:-}" ]; then
+    if private_tx erase "$stamp"; then exit 1; else [ "$?" = 8 ]; fi
+    [ "$(rr -q --qf "$stampfmt" -- "$package.noarch")" = "$stamp" ]
+fi
 rr -e -- "$neighbor.noarch"
-rr -e -- "$package.noarch"
+if [ -n "${YEZI_RPM_TRANSACTION_FIXTURE:-}" ]; then
+    private_tx erase "$stamp"
+else
+    rr -e -- "$package.noarch"
+fi
 [ ! -e "$t/root/opt/$package/version" ]
 if rr -q -- "$package.noarch"; then exit 1; fi
 echo 'private root RPM identity, owner, two upgrades, single removal: passed'
