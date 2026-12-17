@@ -263,6 +263,24 @@ describe('批量更新逐项授权', () => {
     app_id: 'acme/' + name, app_name: name, current_version: '1', latest_version: '2', changelog: '',
   }));
 
+  it('把待重启、待核对和成功分别对待，待核对项仍可查看更新', async () => {
+    mocks.installApp.mockRejectedValueOnce({kind:'restart_required',message:'restart'})
+      .mockRejectedValueOnce({kind:'install_needs_verification',message:'review'}).mockResolvedValueOnce(makeInstalled('acme/c'));
+    mocks.getInstalledApps.mockResolvedValue(targets.map(row => ({ ...makeInstalled(row.app_id), version: '1' })));
+    mocks.getCachedUpdates.mockResolvedValue(targets);
+    const {result}=renderMyApps();
+    await waitFor(()=>expect(result.current.updates).toHaveLength(3));
+    await act(async()=>{await result.current.handleBatchUpdateAll(targets);});
+    expect(result.current.updates).toEqual(targets.slice(0,2));
+    const pendingTasks = result.current.downloadTasks.filter(task => task.status === 'restart_required' || task.status === 'install_needs_verification');
+    expect(pendingTasks.map(task => [task.rawAppId, task.status]).sort()).toEqual([
+      ['acme/a','restart_required'], ['acme/b','install_needs_verification'],
+    ]);
+    act(() => pendingTasks.forEach(task => result.current.handleRetryDownloadTask(task)));
+    expect(mocks.installApp).toHaveBeenCalledTimes(3);
+    expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_with_pending',{success:1,failed:0,skipped:0,pending:2}],'warning']]);
+  });
+
   it('A 确认并等待真实结果，B 单独取消，C 正常；只发一次汇总', async () => {
     let finish!: (app: InstalledApp) => void;
     mocks.installApp
@@ -324,6 +342,7 @@ describe('批量更新逐项授权', () => {
     });
     expect(mocks.installApp.mock.calls.map(args => args[0])).toEqual(['acme/b', 'acme/c']);
     expect(result.current.updates).toEqual(targets.slice(0, 2));
+    expect(result.current.downloadTasksById.get('acme/b')).toMatchObject({ status: 'error', message: 'expired binding' });
     expect(result.current.isUpdatingAll).toBe(false);
     expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_update_partial', { success: 1, failed: 1, skipped: 1 }], 'warning']]);
   });

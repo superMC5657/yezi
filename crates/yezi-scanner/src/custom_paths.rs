@@ -148,56 +148,31 @@ fn extract_appimage_name_version(path: &Path) -> (String, String) {
     (name, version)
 }
 
-fn parse_plist_string_value(xml: &str, key_name: &str) -> Option<String> {
-    let key_tag = format!("<key>{key_name}</key>");
-    let pos = xml.find(&key_tag)?;
-    let after = xml[pos + key_tag.len()..].trim_start();
-    let body = after.strip_prefix("<string>")?;
-    let end = body.find("</string>")?;
-    let val = body[..end].trim();
-    (!val.is_empty()).then(|| val.to_string())
-}
-
 fn extract_macos_app_bundle(bundle: &Path, source_kind: SourceKind) -> Option<ScannedRawApp> {
     if !bundle.is_dir() || !has_extension_ci(bundle, "app") {
         return None;
     }
     let bundle_str = bundle.to_string_lossy().to_string();
     let plist_path = bundle.join("Contents").join("Info.plist");
-    let xml = std::fs::read_to_string(&plist_path).ok();
-    let title = xml
-        .as_deref()
-        .and_then(|x| {
-            parse_plist_string_value(x, "CFBundleDisplayName")
-                .or_else(|| parse_plist_string_value(x, "CFBundleName"))
-        })
-        .unwrap_or_else(|| {
-            bundle
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default()
-        });
+    let meta = super::macos::read_info_plist(&plist_path);
+    let title = meta
+        .as_ref()
+        .and_then(|m| m.title())
+        .map(str::to_owned)
+        .or_else(|| bundle.file_stem()?.to_str().map(str::to_owned))?;
     if title.is_empty() {
         return None;
     }
-    let version = xml
-        .as_deref()
-        .and_then(|x| {
-            parse_plist_string_value(x, "CFBundleShortVersionString")
-                .or_else(|| parse_plist_string_value(x, "CFBundleVersion"))
-        })
-        .unwrap_or_default();
-    let bundle_id = xml
-        .as_deref()
-        .and_then(|x| parse_plist_string_value(x, "CFBundleIdentifier"));
-    let exec_name = xml
-        .as_deref()
-        .and_then(|x| parse_plist_string_value(x, "CFBundleExecutable"));
-    let binary = exec_name
-        .as_deref()
-        .map(|exe| bundle.join("Contents").join("MacOS").join(exe))
-        .filter(|p| p.is_file())
-        .map(|p| p.to_string_lossy().to_string());
+    let version = meta
+        .as_ref()
+        .and_then(|m| m.version_string())
+        .unwrap_or_default()
+        .to_owned();
+    let bundle_id = meta.as_ref().and_then(|m| m.identifier.clone());
+    let binary = meta
+        .as_ref()
+        .and_then(|m| super::macos::checked_bundle_program(bundle, m))
+        .map(|p| p.to_string_lossy().into_owned());
 
     Some(ScannedRawApp {
         display_name: title,

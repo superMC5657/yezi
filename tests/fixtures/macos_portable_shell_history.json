@@ -1,0 +1,32 @@
+[
+  {
+    "id": "portable-cli-backup",
+    "app_id": "sample/portable-cli",
+    "name": "Portable CLI",
+    "created": 1700000000,
+    "target": "/Users/fixture/.local/bin/改名 Tool",
+    "backup": "/Users/fixture/.yezi/backups/portable-cli",
+    "status": "removed",
+    "installation_id": "managed-portable-instance",
+    "version": "3.0.0",
+    "size_bytes": 1024,
+    "can_restore": true,
+    "can_delete": false,
+    "can_rescan": false
+  },
+  {
+    "id": "external-without-permit",
+    "app_id": "sample/external-cli",
+    "name": "External CLI",
+    "created": 1700000000,
+    "target": "/Users/fixture/.local/bin/邻接 Tool",
+    "backup": null,
+    "status": "needs_review",
+    "installation_id": null,
+    "version": "1.0.0",
+    "size_bytes": null,
+    "can_restore": false,
+    "can_delete": false,
+    "can_rescan": false
+  }
+]

@@ -1,3 +1,7 @@
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "installer_e2e_windows_handoff.rs"]
+mod windows_handoff;
+
 use crate::github::CatalogService;
 use crate::installer::download::select_download_asset;
 use crate::installer::engine::{EngineEnv, InstallEngine, InstallRequest};
@@ -21,12 +25,33 @@ use yezi_model::models::{DownloadState, InstalledApp, ReleaseAsset, VersionSourc
 use yezi_net::events::EventHub;
 use yezi_net::test_support::{serve, Reply, TestServer};
 
+#[cfg(target_os = "linux")]
+tokio::task_local! {pub(crate) static DEB_API: String;}
+
+tokio::task_local! { pub(crate) static CHECKSUM_HOST_FIXTURE: TargetHost; }
+
+tokio::task_local! { static PRIVATE_RPM_TRANSACTIONS: bool; }
+tokio::task_local! { static FIXTURE_APPX_DEPLOYMENT: bool; }
+
 struct SourcesHost<'a> {
     state: &'a AppState,
     sources: DetailSources<'a>,
+    system_tools: bool,
 }
 
 impl InstallerHost for SourcesHost<'_> {
+    fn install_environment(&self) -> crate::installer::capabilities::InstallEnvironment {
+        crate::installer::capabilities::InstallEnvironment {
+            windows_app_deployment: FIXTURE_APPX_DEPLOYMENT
+                .try_with(|allowed| *allowed)
+                .unwrap_or(false),
+            deb_tools: self.system_tools,
+            rpm_tool: self.system_tools,
+            private_rpm_transactions: PRIVATE_RPM_TRANSACTIONS.try_with(|b| *b).unwrap_or(false),
+            pkexec: self.system_tools,
+            ..Default::default()
+        }
+    }
     fn uninstaller_source(&self) -> crate::installer::UninstallerSource {
         // This simulated installation reports its own uninstaller. Never scan
         // the machine or fall back to an unrelated product.
@@ -102,7 +127,11 @@ async fn install_or_update_with_sources(
     req: InstallRequest,
     env: impl Into<EngineEnv>,
 ) -> AppResult<InstalledApp> {
-    let host = SourcesHost { state, sources };
+    let host = SourcesHost {
+        state,
+        sources,
+        system_tools: true,
+    };
     InstallEngine::install_or_update_with_env(hub, &host, req, env).await
 }
 
@@ -191,6 +220,34 @@ struct MockReleaseSpec<'a> {
 }
 
 async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
+    start_mock_github_logged(spec, Default::default(), false).await
+}
+
+type RequestLog = Arc<std::sync::Mutex<Vec<String>>>;
+async fn start_mock_github_logged(
+    spec: MockReleaseSpec<'_>,
+    log: Option<RequestLog>,
+    damaged_payload: bool,
+) -> TestServer {
+    start_mock_github_retirable(spec, log, damaged_payload, None).await
+}
+
+async fn start_mock_github_retirable(
+    spec: MockReleaseSpec<'_>,
+    log: Option<RequestLog>,
+    damaged_payload: bool,
+    retired: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> TestServer {
+    start_mock_github_asset_identity(spec, log, damaged_payload, retired, None).await
+}
+
+async fn start_mock_github_asset_identity(
+    spec: MockReleaseSpec<'_>,
+    log: Option<RequestLog>,
+    damaged_payload: bool,
+    retired: Option<Arc<std::sync::atomic::AtomicBool>>,
+    asset_delta: Option<Arc<std::sync::atomic::AtomicU64>>,
+) -> TestServer {
     let tag = spec.tag_name.to_string();
     let mut checksums = String::new();
     let mut payloads: HashMap<String, Vec<u8>> = HashMap::new();
@@ -207,9 +264,16 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
 
     let has_checksums = !checksums.is_empty();
     let checksum_bytes = checksums.into_bytes();
+    let revision_header = format!("\"{}-{}\"", tag, sha256_hex(&checksum_bytes));
     let payloads = Arc::new(payloads);
 
     serve(move |req| {
+        if let Some(log) = &log {
+            log.lock().unwrap().push(req.to_string());
+        }
+        if retired.as_ref().is_some_and(|r| r.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Reply::status("410 Gone");
+        }
         let first_line = req.lines().next().unwrap_or("");
         let path = first_line.split_whitespace().nth(1).unwrap_or("");
         let base_host = req
@@ -228,18 +292,40 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
                 return Reply::ok(checksum_bytes.clone());
             }
             if let Some(bytes) = payloads.get(asset_name) {
-                return Reply::ok(bytes.clone());
+                return Reply::ok(if damaged_payload {
+                    b"corrupt download".to_vec()
+                } else {
+                    bytes.clone()
+                });
             }
             return Reply::status("404 Not Found");
         }
 
         if path.contains("/releases") {
+            let asset_delta = asset_delta.as_ref().map_or(0, |n| n.load(std::sync::atomic::Ordering::SeqCst));
+            let tag_header = if asset_delta == 0 { revision_header.clone() } else {
+                format!("\"asset-change-{asset_delta}-{}\"", revision_header.trim_matches('"'))
+            };
+            if log.is_some()
+                && req.lines().any(|s| {
+                    s.split_once(':').is_some_and(|(key, value)| {
+                        key.eq_ignore_ascii_case("if-none-match") && value.trim() == tag_header
+                    })
+                })
+            {
+                if let Some(log) = &log {
+                    log.lock().unwrap().push("→304".into());
+                }
+                return Reply::status("304 Not Modified").header("ETag", tag_header);
+            }
             let mut json_assets: Vec<serde_json::Value> = meta
-                .iter()
-                .map(|(name, size)| {
+                .iter().enumerate()
+                .map(|(index,(name, size))| {
                     serde_json::json!({
+                        "id":9_007_199_254_740_993u64 + index as u64 + asset_delta,
                         "name": name,
                         "size": size,
+                        "digest": payloads.get(name).map(|data|format!("sha256:{}",sha256_hex(data))),
                         "browser_download_url": format!("{origin}/dl/{name}")
                     })
                 })
@@ -257,7 +343,12 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
                 "assets": json_assets
             });
             if path.ends_with("/releases/latest") {
-                return Reply::ok(release.to_string());
+                let reply = Reply::ok(release.to_string());
+                return if log.is_some() {
+                    reply.header("ETag", tag_header)
+                } else {
+                    reply
+                };
             }
             return Reply::ok(serde_json::json!([release]).to_string());
         }
@@ -279,6 +370,375 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
     .await
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn same_default_asset_survives_304_cache_healing_and_refresh_before_download() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/selection_entry_release.json"
+    ))
+    .unwrap();
+    let app_id = fixture["app_id"].as_str().unwrap();
+    let primary = fixture["primary"].as_str().unwrap();
+    for reversed in [false, true] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(tmp.path());
+        let expected_bytes = fixture["payload"].as_str().unwrap().as_bytes();
+        let expected_hash = fixture["sha256"].as_str().unwrap();
+        let mut assets = vec![
+            (primary, 8_000_000, expected_bytes.to_vec(), true),
+            (
+                "studio-2.0-linux-x64-cli.AppImage",
+                8_000_000,
+                b"other role".to_vec(),
+                true,
+            ),
+            (
+                "studio-canary-2.0-linux-x64.AppImage",
+                8_000_000,
+                b"other channel".to_vec(),
+                true,
+            ),
+            (
+                "viewer-2.0-linux-x64.AppImage",
+                8_000_000,
+                b"other product".to_vec(),
+                true,
+            ),
+        ];
+        if reversed {
+            assets.reverse();
+        }
+        let log = RequestLog::default();
+        let server = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: fixture["tag"].as_str().unwrap(),
+                assets,
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        let sources = DetailSources {
+            github_api_base: Some(&server.base),
+            forge: None,
+        };
+        let host = SourcesHost {
+            state: &state,
+            sources,
+            system_tools: true,
+        };
+        let assert_default = |detail: &crate::models::AppDetail| {
+            let defaults: Vec<_> = detail.releases.iter().filter(|a| a.recommended).collect();
+            assert_eq!(defaults.len(), 1, "{:?}", detail.releases);
+            assert_eq!(defaults[0].name, primary);
+            assert_eq!(defaults[0].sha256.as_deref(), Some(expected_hash));
+        };
+        let mut fresh = host.resolve_detail(app_id, false).await.unwrap();
+        assert_default(&fresh);
+        let source_id = |detail: &crate::models::AppDetail| {
+            let mut asset = detail
+                .releases
+                .iter()
+                .find(|a| a.name == primary)
+                .unwrap()
+                .clone();
+            assert!(asset.upstream_id.is_some());
+            // The unverified case must not use a SHA or a cache timestamp as a surrogate app_id.
+            asset.sha256 = None;
+            crate::installer::download::source_token(&detail.core.latest_version, &asset).unwrap()
+        };
+        let origin = source_id(&fresh);
+        // Old cache projection: the filename, URL and digest are release facts;
+        // recommendation, type and platform reconstructed on this host are not.
+        for a in &mut fresh.releases {
+            a.recommended = a.name.starts_with("viewer");
+            a.kind = "other".into();
+            a.os = "windows".into();
+        }
+        fresh.releases.reverse();
+        state.db().unwrap().save_app_detail(app_id, &fresh).unwrap();
+        let before = server.hits();
+        assert_default(&host.resolve_detail(app_id, false).await.unwrap());
+        assert_eq!(server.hits(), before);
+        let refreshed = host.resolve_detail(app_id, true).await.unwrap();
+        assert_default(&refreshed);
+        assert!(log.lock().unwrap().iter().any(|r| r == "→304"));
+        assert_eq!(source_id(&refreshed), origin);
+        let mut changed = refreshed.clone();
+        changed.cached_at = Some(2); // cache age is not a release identifier
+        assert_eq!(source_id(&changed), origin);
+        changed
+            .releases
+            .iter_mut()
+            .find(|a| a.name == primary)
+            .unwrap()
+            .upstream_id = Some("123".into());
+        assert_ne!(source_id(&changed), origin);
+        let forced =
+            crate::repositories::detail_service::resolve_app_detail(&state, sources, app_id, true)
+                .await
+                .unwrap();
+        assert_default(&forced);
+        let old_path = tmp.path().join("studio");
+        let layout = InstalledLayout::YeziPortableDir {
+            app_dir: tmp.path().into(),
+            entry_path: old_path.clone(),
+            kind_hint: Some(AssetKind::PortableZip),
+        };
+        let old = InstalledApp {
+            app_id: app_id.into(),
+            app_name: "Studio".into(),
+            version: "1.0".into(),
+            installed_at: 1,
+            version_source: crate::models::VersionSource::Auto,
+            install_method: "portable_zip".into(),
+            install_scope: Some(crate::models::InstallScope::YeziPortable),
+            install_path: old_path.to_string_lossy().into(),
+            asset_name: "studio-1.0-linux-x64.zip".into(),
+            asset_sha256: "original".into(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        };
+        for entry in ["home", "list", "batch"] {
+            // Each user entry represents a fresh download. Keep its on-disk cache
+            // separate while preserving the same release and installed identity.
+            let destination = tmp.path().join("downloads").join(entry);
+            std::fs::create_dir_all(&destination).unwrap();
+            state
+                .db()
+                .unwrap()
+                .set_setting("download_dir", &destination.to_string_lossy())
+                .unwrap();
+            let intent = &fixture["intents"][entry];
+            let mode = match intent["mode"].as_str().unwrap() {
+                "install" => InstallMode::Install,
+                "update" => InstallMode::Update,
+                _ => unreachable!(),
+            };
+            if mode == InstallMode::Update {
+                state.db().unwrap().save_installed_app(&old).unwrap();
+            }
+            let target_layout = if mode == InstallMode::Update {
+                &layout
+            } else {
+                &InstalledLayout::None
+            };
+            let (_, planned) = crate::installer::download::select_download_asset_with_plan(
+                &host,
+                app_id,
+                mode,
+                target_layout,
+                intent["asset"].as_str(),
+                TargetHost::current(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{entry}: {e}"));
+            assert_eq!(planned.name, primary, "{entry}");
+            assert_eq!(planned.sha256.as_deref(), Some(expected_hash), "{entry}");
+            let hub = EventHub::new(16);
+            log.lock().unwrap().clear();
+            let got =
+                crate::installer::download::download_only(&hub, &host, app_id, Some(&planned.name))
+                    .await
+                    .unwrap();
+            assert!(got.verified);
+            assert_eq!(got.sha256, expected_hash);
+            assert_eq!(std::fs::read(got.file_path).unwrap(), expected_bytes);
+            let calls = log.lock().unwrap();
+            let gets = calls
+                .iter()
+                .filter_map(|s| s.lines().next()?.split_whitespace().nth(1))
+                .filter(|path| path.starts_with("/dl/") && *path != "/dl/SHA256SUMS")
+                .collect::<Vec<_>>();
+            assert_eq!(gets, [format!("/dl/{primary}")], "{entry}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn download_only_verifies_the_exact_sidecar_after_same_release_guest_enablement() {
+    let app = "acme/studio";
+    let x86 = "studio-win-x86.msi";
+    let sidecar = "studio-win-x86.msi.sha256";
+    let bytes = b"isolated publisher installer receipt";
+    let digest = sha256_hex(bytes);
+    let log = RequestLog::default();
+    let requests = log.clone();
+    let manifest = digest.clone();
+    // No release-level digest and no SHA256SUMS: exactly one publisher sidecar.
+    let server=serve(move |req| {
+        requests.lock().unwrap().push(req.to_owned());
+        let path=req.lines().next().and_then(|r|r.split_ascii_whitespace().nth(1)).unwrap();
+        if path.ends_with("/releases/latest") {
+            if req.to_ascii_lowercase().contains("if-none-match: \"original\"") {
+                requests.lock().unwrap().push("→304".into());
+                return Reply::status("304 Not Modified");
+            }
+            let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+            return Reply::ok(serde_json::json!({"tag_name":"1.0","body":"fixture","assets":[
+                {"name":x86,"id":31,"size":2_000_000,"browser_download_url":format!("http://{host}/dl/{x86}")},
+                {"name":sidecar,"id":32,"size":65,"browser_download_url":format!("http://{host}/dl/{sidecar}")}
+            ]}).to_string()).header("etag","\"original\"");
+        }
+        match path.strip_prefix("/dl/") {
+            Some(name) if name==x86=>Reply::ok(bytes.to_vec()),
+            Some(name) if name==sidecar=>Reply::ok(format!("{manifest}\n")),
+            Some(_)=>Reply::status("404 Not Found"),
+            _ if path.ends_with("/readme")=>Reply::ok("# Studio"),
+            _=>Reply::ok(r#"{"name":"studio","default_branch":"main"}"#),
+        }
+    }).await;
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let host = SourcesHost {
+        state: &state,
+        sources: DetailSources {
+            github_api_base: Some(&server.base),
+            forge: None,
+        },
+        system_tools: false,
+    };
+    let native = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let before = CHECKSUM_HOST_FIXTURE
+        .scope(native, host.resolve_detail(app, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        before
+            .releases
+            .iter()
+            .find(|a| a.name == x86)
+            .unwrap()
+            .sha256,
+        None
+    );
+    let count = |asset: &str| {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.lines().next().is_some_and(|r| {
+                    r.split_ascii_whitespace()
+                        .nth(1)
+                        .and_then(|p| p.strip_prefix("/dl/"))
+                        == Some(asset)
+                })
+            })
+            .count()
+    };
+    assert_eq!(count(sidecar), 0);
+    let guest = native.with_confirmed_guest(DetectedArch::X86);
+    let events = EventHub::new(16);
+    let verified = CHECKSUM_HOST_FIXTURE
+        .scope(
+            guest,
+            crate::installer::download::download_only(&events, &host, app, Some(x86)),
+        )
+        .await
+        .unwrap();
+    // The public receipt uses the on-disk, repository-prefixed name.
+    assert_eq!(verified.file_name, format!("acmestudio_{x86}"));
+    assert!(verified.verified);
+    assert_eq!(verified.sha256, digest);
+    assert_eq!(std::fs::read(&verified.file_path).unwrap(), bytes);
+    assert!(log.lock().unwrap().iter().any(|r| r == "→304"));
+    let _ = CHECKSUM_HOST_FIXTURE
+        .scope(guest, host.resolve_detail(app, true))
+        .await
+        .unwrap();
+    assert_eq!(count(sidecar), 1);
+    assert_eq!(count(x86), 1);
+}
+
+// Hold a real Release response open before any asset URL can be selected.
+#[tokio::test]
+async fn cancelling_real_release_request_releases_both_command_paths() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for install in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, downloads, _) = setup_state(directory.path());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let release_seen = Arc::new(tokio::sync::Notify::new());
+        let observed = Arc::clone(&release_seen);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let observed = Arc::clone(&observed);
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut chunk = [0u8; 512];
+                    while head.len() < 8192 && !head.windows(4).any(|c| c == b"\r\n\r\n") {
+                        let n = socket.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        head.extend_from_slice(&chunk[..n]);
+                    }
+                    let req = String::from_utf8_lossy(&head);
+                    if req.lines().next().unwrap_or("").contains("/releases") {
+                        observed.notify_one();
+                        // Do not send headers. Closing the client on cancel releases this reader.
+                        let _ = socket.read(&mut chunk).await;
+                    } else {
+                        let body = r#"{"name":"tool","default_branch":"main","stargazers_count":0,"forks_count":0}"#;
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = socket.write_all(reply.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        let id = "acme/tool";
+        let host = SourcesHost {
+            state: &state,
+            system_tools: true,
+            sources: DetailSources {
+                github_api_base: Some(&base),
+                forge: None,
+            },
+        };
+        let events = EventHub::new(16);
+        let work = crate::installer::with_download_attempt(Some(44), async {
+            if install {
+                InstallEngine::install_or_update_with_env(
+                    Some(&events),
+                    &host,
+                    InstallRequest {
+                        app_id: id.into(),
+                        ..Default::default()
+                    },
+                    win_host(),
+                )
+                .await
+                .map(|_| ())
+            } else {
+                crate::installer::download::download_only(&events, &host, id, None)
+                    .await
+                    .map(|_| ())
+            }
+        });
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(work, async {
+                release_seen.notified().await;
+                assert!(state.downloads.cancel_attempt(id, Some(44)));
+            })
+        })
+        .await
+        .expect("local Release barrier");
+        server.abort();
+        assert!(result.unwrap_err().is_cancelled());
+        assert_eq!(
+            state.downloads.snapshot().first().unwrap().state,
+            DownloadState::Cancelled
+        );
+        assert!(state.install_locks.try_acquire(id).is_ok());
+        assert!(!state.downloads.cancel_attempt(id, Some(44)));
+        assert_eq!(downloads.read_dir().unwrap().count(), 0);
+    }
+}
+
 fn setup_state(temp: &Path) -> (AppState, PathBuf, PathBuf) {
     let dl_dir = temp.join("downloads");
     let portable_dir = temp.join("yezi-portable");
@@ -294,11 +754,275 @@ fn setup_state(temp: &Path) -> (AppState, PathBuf, PathBuf) {
     (state, dl_dir, portable_dir)
 }
 
-fn win_host() -> TargetHost {
-    TargetHost {
-        os: DetectedOs::Windows,
-        arch: DetectedArch::X86_64,
+#[cfg(unix)]
+#[tokio::test]
+async fn scanner_mac_bundle_xml_and_binary_shell_requests_normalize_without_removal_grant() {
+    use crate::scanner::{AppScanner, ImportAppRequest};
+    use std::fs;
+    let catalog: yezi_model::CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"acme/palette","name":"Palette","owner":"acme","repo":"palette",
+        "icon":"","icon_bg":"","description":"","category":"test","category_name":"test",
+        "platforms":[],"aliases":[],"default_version":"9.0","license":"",
+        "stars":0,"forks":0,"is_verified":false
+    }))
+    .unwrap();
+    let request: ImportAppRequest = serde_json::from_str(include_str!(
+        "../tests/fixtures/048_macos_import_request.json"
+    ))
+    .unwrap();
+    let test_program = request.install_path.as_deref().unwrap();
+    for plist in [
+        include_bytes!("../tests/fixtures/048_palette_xml.plist").as_slice(),
+        include_bytes!("../tests/fixtures/048_palette_binary.plist").as_slice(),
+    ] {
+        let temp = yezi_net::test_support::private_tempdir();
+        let applications = temp.path().join("Applications");
+        let bundle = applications.join("My Palette.app");
+        let helper = bundle.join("Contents/Helpers/Nested.app");
+        let entry = temp.path().join(test_program.trim_start_matches('/'));
+        for path in [&bundle, &helper] {
+            fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+            fs::write(path.join("Contents/Info.plist"), plist).unwrap();
+            fs::write(path.join("Contents/MacOS/palette"), b"never executed").unwrap();
+        }
+        let unrelated = bundle.join("Contents/MacOS/auxiliary");
+        fs::write(&unrelated, b"auxiliary").unwrap();
+        let scan = yezi_scanner::macos::scan_applications(&[applications]);
+        let results = AppScanner::match_unmanaged(&scan, std::slice::from_ref(&catalog), []);
+        assert_eq!(results.len(), 1, "{results:?}");
+        let choice = results.into_iter().next().unwrap();
+        assert_eq!(choice.catalog_id, request.app_id);
+        assert_eq!(choice.local_version, request.version);
+        assert_eq!(choice.scanned.install_location.as_deref(), bundle.to_str());
+        assert_eq!(choice.resolved_executable_path.as_deref(), entry.to_str());
+        let (state, _, _) = setup_state(temp.path());
+        let state = Arc::new(state);
+        for invalid in [
+            unrelated,
+            helper.clone(),
+            helper.join("Contents/MacOS/palette"),
+        ] {
+            let mut reject = request.clone();
+            reject.install_path = Some(invalid.to_string_lossy().into_owned());
+            assert!(crate::services::scanner::import_matched_apps_on(
+                state.clone(),
+                vec![reject],
+                true
+            )
+            .await
+            .is_err());
+            assert!(state
+                .db()
+                .unwrap()
+                .get_managed_record(&request.app_id)
+                .unwrap()
+                .is_none());
+        }
+        let mut selected = request.clone();
+        selected.install_path = choice.resolved_executable_path;
+        assert_eq!(
+            crate::services::scanner::import_matched_apps_on(state, vec![selected], true)
+                .await
+                .unwrap(),
+            1
+        );
+        let (reopened, _, _) = setup_state(temp.path());
+        let db = reopened.db().unwrap();
+        let stored = db.get_managed_record(&request.app_id).unwrap().unwrap();
+        assert_eq!(Path::new(&stored.install_path), bundle);
+        assert_eq!(stored.install_method, "system_import");
+        assert_eq!(stored.install_scope, Some(InstallScope::ExternalInplace));
+        assert_eq!(stored.version, request.version);
+        assert!(stored.uninstall_command.is_none());
+        let instance = db.installation(&stored.app_id).unwrap();
+        assert!(instance.file_proof.is_none() && instance.removal_grant.is_none());
+        assert!(helper.join("Contents/MacOS/palette").is_file());
     }
+}
+
+// No package or installation is executed here. Exercise the actual loopback Release,
+// current installed row, planner, checksum manifest and transfer that precede deployment.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
+    use crate::installer::download::{download_only, select_download_asset_with_plan};
+    let linux = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let system = |kind| InstalledLayout::SystemInstaller {
+        kind_hint: Some(kind),
+        install_path: PathBuf::from("fixture"),
+        has_uninstaller: true,
+    };
+    for (host, layout, correct, crossed, method) in [
+        (
+            windows,
+            system(AssetKind::Msi),
+            "studio-2.0-windows-x64.msi",
+            "studio-setup-2.0-windows-x64.exe",
+            "msi",
+        ),
+        (
+            windows,
+            InstalledLayout::ExternalSingleBinary {
+                binary_path: PathBuf::from("studio.exe"),
+                parent_is_shared: true,
+            },
+            "studio-2.0-windows-x64.exe",
+            "studio-2.0-windows-x64.msi",
+            "portable_binary",
+        ),
+        (
+            windows,
+            system(AssetKind::SetupExe),
+            "studio-2.0-windows-x64.msixbundle",
+            "studio-setup-2.0-windows-x64.exe",
+            "setup_exe",
+        ),
+        (
+            linux,
+            system(AssetKind::Deb),
+            "studio_2.0_amd64.deb",
+            "studio-2.0-linux-x86_64.rpm",
+            "deb",
+        ),
+        (
+            linux,
+            system(AssetKind::Rpm),
+            "studio-2.0-linux-x86_64.rpm",
+            "studio_2.0_amd64.deb",
+            "rpm",
+        ),
+        (
+            linux,
+            InstalledLayout::LinuxAppImage {
+                file_path: PathBuf::from("studio.AppImage"),
+                is_yezi_managed: true,
+            },
+            "studio-2.0-linux-x86_64.AppImage",
+            "studio-2.0-linux-x86_64.rpm",
+            "appimage",
+        ),
+    ] {
+        let temp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(temp.path());
+        let id = "acme/studio";
+        let old = correct.replace("2.0", "1.0");
+        seed_installed(
+            &state,
+            InstalledApp {
+                app_id: id.into(),
+                app_name: "Studio".into(),
+                version: "1.0".into(),
+                version_source: VersionSource::Auto,
+                installed_at: 1,
+                install_method: method.into(),
+                install_scope: None,
+                install_path: "fixture".into(),
+                asset_name: old.clone(),
+                asset_sha256: sha256_hex(b"previous"),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            },
+        );
+        let other = correct.replace("studio", "viewer");
+        let bad_arch = correct
+            .replace("x64", "arm64")
+            .replace("x86_64", "aarch64")
+            .replace("amd64", "arm64");
+        let data = correct.as_bytes().to_vec();
+        let log = RequestLog::default();
+        let server = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![
+                    (&other, 8_000_000, b"wrong product".to_vec(), true),
+                    (&bad_arch, 8_000_000, b"wrong arch".to_vec(), true),
+                    (crossed, 8_000_000, b"wrong layout".to_vec(), true),
+                    (correct, 8_000_000, data.clone(), true),
+                ],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        let source = SourcesHost {
+            state: &state,
+            system_tools: true,
+            sources: DetailSources {
+                github_api_base: Some(&server.base),
+                forge: None,
+            },
+        };
+        if method == "rpm" {
+            let error = select_download_asset_with_plan(
+                &source,
+                id,
+                InstallMode::Update,
+                &layout,
+                Some(correct),
+                host,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("系统包管理器更新此 RPM"), "{error}");
+        }
+        let matrix = async {
+            for denied in [other.as_str(), bad_arch.as_str(), crossed] {
+                let result = select_download_asset_with_plan(
+                    &source,
+                    id,
+                    InstallMode::Update,
+                    &layout,
+                    Some(denied),
+                    host,
+                )
+                .await;
+                assert!(result.is_err(), "unexpected {denied} for {old}: {result:?}");
+            }
+            assert!(!log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.starts_with("GET /dl/") && !s.starts_with("GET /dl/SHA256SUMS ")));
+            for explicit in [None, Some(correct)] {
+                let (_, asset) = select_download_asset_with_plan(
+                    &source,
+                    id,
+                    InstallMode::Update,
+                    &layout,
+                    explicit,
+                    host,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{old} -> {correct} ({explicit:?}): {e}"));
+                assert_eq!(asset.name, correct);
+                assert_eq!(asset.sha256.as_deref(), Some(sha256_hex(&data).as_str()));
+            }
+            let result = download_only(&EventHub::new(16), &source, id, Some(correct))
+                .await
+                .unwrap();
+            assert!(result.verified);
+            assert_eq!(result.sha256, sha256_hex(&data));
+            assert_eq!(std::fs::read(result.file_path).unwrap(), data);
+        };
+        PRIVATE_RPM_TRANSACTIONS
+            .scope(true, FIXTURE_APPX_DEPLOYMENT.scope(true, matrix))
+            .await;
+        let payloads: Vec<_> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.lines().next()?.split_whitespace().nth(1))
+            .filter(|p| p.starts_with("/dl/") && *p != "/dl/SHA256SUMS")
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(payloads, [format!("/dl/{correct}")]);
+    }
+}
+
+fn win_host() -> TargetHost {
+    TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64)
 }
 
 fn seed_installed(state: &AppState, app: InstalledApp) {
@@ -1066,6 +1790,373 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
         .exists());
 }
 
+#[cfg(target_os = "linux")]
+fn isolation_appimage(mark: u8) -> Vec<u8> {
+    let mut bytes = std::fs::read("/bin/true").unwrap();
+    bytes[8..11].copy_from_slice(b"AI\x02");
+    bytes.push(mark);
+    bytes
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_external() {
+    use crate::services::{
+        apply_action, preview_file_consent, uninstall_reviewed, LifecycleAction,
+    };
+    use std::{fs, os::unix::fs::PermissionsExt};
+    const ID: &str = "acme/appimagefixture";
+    let non_cache_parent = [std::env::current_dir().ok(), std::env::home_dir()]
+        .into_iter()
+        .flatten()
+        .find(|path| !yezi_scanner::AppScanner::is_cache_or_temp_directory(path))
+        .expect("scanner fixtures must not resemble transient installers");
+    for misleading_path in [false, true] {
+        let temp = tempfile::Builder::new()
+            .prefix("yezi-appimage-fixture-")
+            .tempdir_in(&non_cache_parent)
+            .unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, _, _) = setup_state(&root);
+        let state = Arc::new(state);
+        let base = root.join("backup/yezi-apps");
+        state
+            .db()
+            .unwrap()
+            .set_setting("portable_dir", base.to_str().unwrap())
+            .unwrap();
+        let dir = if misleading_path {
+            base.join(crate::installer::sanitize_dir_name(ID))
+        } else {
+            root.join("ordinary-applications")
+        };
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("AppImageFixture-1.0.0.AppImage");
+        let neighbor = dir.join("user-preferences.txt");
+        let raw = isolation_appimage(1);
+        fs::write(&program, &raw).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o750)).unwrap();
+        fs::write(&neighbor, b"user owned").unwrap();
+
+        if misleading_path {
+            // Reproduce a legacy, path-inferred record without AppImage proof.
+            seed_installed(
+                &state,
+                InstalledApp {
+                    app_id: ID.into(),
+                    app_name: "AppImageFixture".into(),
+                    version: "1.0.0".into(),
+                    version_source: VersionSource::Auto,
+                    installed_at: 1,
+                    install_method: "portable_zip".into(),
+                    install_scope: Some(InstallScope::YeziPortable),
+                    install_path: program.to_string_lossy().into_owned(),
+                    asset_name: "portable_detected".into(),
+                    asset_sha256: "system_verified".into(),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                },
+            );
+            let error = uninstall_reviewed(&state, ID.into(), None, false)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("重新扫描"), "{error}");
+            assert!(state
+                .db()
+                .unwrap()
+                .installation(ID)
+                .unwrap()
+                .removal_grant
+                .is_none());
+            assert!(crate::services::unmanage_app(&state, ID.into()).unwrap());
+            assert_eq!(fs::read(&program).unwrap(), raw);
+        }
+
+        let observations = if misleading_path {
+            yezi_scanner::custom_paths::scan_portable_dir(&base)
+        } else {
+            yezi_scanner::custom_paths::scan_custom_dir(&dir)
+        };
+        let scanned = observations
+            .into_iter()
+            .find(|item| item.display_icon.as_deref() == program.to_str())
+            .expect("physical scanner must see the AppImage");
+        let hint = matches!(
+            scanned.source_kind,
+            Some(yezi_scanner::SourceKind::PortableDir)
+        )
+        .then(|| "portable_zip".to_owned());
+        assert_eq!(hint.is_some(), misleading_path);
+        let imported = crate::services::scanner::import_matched_apps(
+            state.clone(),
+            vec![crate::scanner::ImportAppRequest {
+                deb_entry_choice: None,
+                app_id: ID.into(),
+                app_name: "AppImageFixture".into(),
+                version: scanned.display_version,
+                install_path: scanned.display_icon,
+                uninstall_command: None,
+                installed_at: scanned.installed_at,
+                install_method: hint,
+                package_name: None,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported, 1);
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_installed_app(ID)
+                .unwrap()
+                .unwrap()
+                .install_scope,
+            Some(InstallScope::ExternalInplace),
+        );
+        let plan = preview_file_consent(&state, ID.into(), LifecycleAction::BindFile)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(Path::new(&plan.target), program);
+        apply_action(&state, plan.token).await.unwrap();
+        let original_id = state
+            .db()
+            .unwrap()
+            .installation(ID)
+            .unwrap()
+            .installation_id;
+        let mut previous = raw;
+        for (tag, marker) in [("2.0.0", 2u8), ("3.0.0", 3)] {
+            let bytes = isolation_appimage(marker);
+            let srv = start_mock_github(MockReleaseSpec {
+                tag_name: tag,
+                assets: vec![("AppImageFixture.AppImage", 5_000_000, bytes.clone(), true)],
+            })
+            .await;
+            let row = install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&srv.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: ID.into(),
+                    mode: InstallMode::Update,
+                    ..Default::default()
+                },
+                TargetHost::current(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(row.version, tag);
+            assert_eq!(row.asset_sha256, sha256_hex(&bytes));
+            assert_eq!(Path::new(&row.install_path), program);
+            assert_eq!(row.install_scope, Some(InstallScope::ExternalInplace));
+            let current = state.db().unwrap().installation(ID).unwrap();
+            assert_eq!(current.layout, "appimage");
+            assert_eq!(current.ownership, "external");
+            assert_eq!(current.installation_id, original_id);
+            assert!(current.removal_grant.is_none());
+            assert_eq!(fs::read(&program).unwrap(), bytes);
+            assert_eq!(
+                program.metadata().unwrap().permissions().mode() & 0o7777,
+                0o750
+            );
+            assert_eq!(fs::read(&neighbor).unwrap(), b"user owned");
+            assert!(crate::installer::leftovers::history(state.as_ref())
+                .unwrap()
+                .iter()
+                .filter_map(|record| record.backup.as_deref())
+                .any(|path| fs::read(path).is_ok_and(|b| b == previous)));
+            previous = bytes;
+            if marker == 2 {
+                // The placeholder is no longer present. A real previous asset
+                // keeps both product and release channel fixed.
+                for different in ["AnotherProduct.AppImage", "AppImageFixture-beta.AppImage"] {
+                    let rejected = start_mock_github(MockReleaseSpec {
+                        tag_name: "2.1.0",
+                        assets: vec![(different, 5_000_000, isolation_appimage(4), true)],
+                    })
+                    .await;
+                    let error = install_or_update_with_sources(
+                        None,
+                        &state,
+                        DetailSources {
+                            github_api_base: Some(&rejected.base),
+                            forge: None,
+                        },
+                        InstallRequest {
+                            app_id: ID.into(),
+                            mode: InstallMode::Update,
+                            ..Default::default()
+                        },
+                        TargetHost::current(),
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(error.to_string().contains("未提供匹配"), "{error}");
+                    assert!(rejected
+                        .requests()
+                        .iter()
+                        .all(|line| !line.contains(&format!("/dl/{different}"))));
+                    let unchanged = state.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+                    assert_eq!(unchanged.version, "2.0.0");
+                    assert_eq!(unchanged.asset_name, "AppImageFixture.AppImage");
+                    assert_eq!(fs::read(&program).unwrap(), previous);
+                    assert_eq!(fs::read(&neighbor).unwrap(), b"user owned");
+                }
+            }
+        }
+        drop(state);
+        let (reopened, _, _) = setup_state(&root);
+        let current = reopened.db().unwrap().installation(ID).unwrap();
+        assert_eq!(current.ownership, "external");
+        assert_eq!(current.installation_id, original_id);
+        assert!(current.removal_grant.is_none());
+        let reopened = Arc::new(reopened);
+        assert!(uninstall_reviewed(&reopened, ID.into(), None, false)
+            .await
+            .is_err());
+        assert_eq!(fs::read(&program).unwrap(), previous);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"user owned");
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[tokio::test]
+async fn e2e_appimage_payload_arch_failure_preserves_managed_bytes_and_confirmed_removal() {
+    use crate::services::{uninstall_reviewed, UninstallOutcome};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    const ID: &str = "acme/managedimage";
+    let temp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(temp.path());
+    let state = Arc::new(state);
+    let host = TargetHost::current();
+    let asset = format!("ManagedImage-{}.AppImage", host.arch.as_str());
+    let v1 = isolation_appimage(1);
+    let v2 = isolation_appimage(2);
+    let mut wrong = v2.clone();
+    let alternate = if cfg!(target_arch = "x86_64") {
+        183u16
+    } else {
+        62u16
+    };
+    wrong[18..20].copy_from_slice(&alternate.to_le_bytes());
+    let run = |base, mode| {
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: ID.into(),
+                mode,
+                asset_name: None,
+                ..Default::default()
+            },
+            host,
+        )
+    };
+    let initial = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![(&asset, 5_000_000, v1.clone(), true)],
+    })
+    .await;
+    let row = run(&initial.base, InstallMode::Install).await.unwrap();
+    assert_eq!(row.install_scope, Some(InstallScope::YeziPortable));
+    assert_eq!(row.asset_sha256, sha256_hex(&v1));
+    let path = PathBuf::from(&row.install_path);
+    let neighbor = path.parent().unwrap().join("user-settings");
+    fs::write(&neighbor, b"keep").unwrap();
+    let before = state.db().unwrap().installation(ID).unwrap();
+    assert_eq!(before.ownership, "yezi");
+    assert_eq!(
+        path.metadata().unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+    let contradictory = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(&asset, 5_000_000, wrong, true)],
+    })
+    .await;
+    let err = run(&contradictory.base, InstallMode::Update)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("架构"), "{err}");
+    assert!(contradictory
+        .requests()
+        .iter()
+        .any(|line| line.contains("/dl/ManagedImage")));
+    assert_eq!(fs::read(&path).unwrap(), v1);
+    assert_eq!(fs::read(&neighbor).unwrap(), b"keep");
+    assert_eq!(state.db().unwrap().installation(ID).unwrap(), before);
+    let still_old = state.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+    assert_eq!(still_old.version, "1.0.0");
+    assert_eq!(still_old.asset_sha256, sha256_hex(&v1));
+    assert!(crate::installer::leftovers::history(state.as_ref())
+        .unwrap()
+        .is_empty());
+    let correct = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(&asset, 5_000_000, v2.clone(), true)],
+    })
+    .await;
+    let updated = run(&correct.base, InstallMode::Update).await.unwrap();
+    assert_eq!(updated.asset_sha256, sha256_hex(&v2));
+    assert_eq!(updated.version, "2.0.0");
+    assert_eq!(updated.install_path, row.install_path);
+    assert_eq!(fs::read(&path).unwrap(), v2);
+    assert_eq!(
+        path.metadata().unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .installation(ID)
+            .unwrap()
+            .installation_id,
+        before.installation_id
+    );
+    assert!(crate::installer::leftovers::history(state.as_ref())
+        .unwrap()
+        .iter()
+        .filter_map(|record| record.backup.as_deref())
+        .any(|path| fs::read(path).is_ok_and(|bytes| bytes == v1)));
+    let UninstallOutcome::Confirm { token, .. } =
+        uninstall_reviewed(&state, ID.into(), None, false)
+            .await
+            .unwrap()
+    else {
+        panic!("managed AppImage still requires separate removal confirmation");
+    };
+    assert!(path.is_file());
+    assert!(matches!(
+        uninstall_reviewed(&state, ID.into(), Some(token), false)
+            .await
+            .unwrap(),
+        UninstallOutcome::Done { .. }
+    ));
+    assert!(!path.exists());
+    assert!(state
+        .db()
+        .unwrap()
+        .get_managed_record(ID)
+        .unwrap()
+        .is_none());
+    assert_eq!(fs::read(&neighbor).unwrap(), b"keep");
+}
+
 #[tokio::test]
 async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstalls() {
     let tmp = yezi_net::test_support::private_tempdir();
@@ -1468,6 +2559,174 @@ fn registry_state(state: &AppState, app_id: &str) -> Option<DownloadState> {
         .map(|t| t.state)
 }
 
+#[tokio::test]
+async fn system_update_rechecks_console_exe_after_download_before_starting() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, portable) = setup_state(tmp.path());
+    let id = "acme/desktool";
+    let old = tmp.path().join("DeskTool.exe");
+    let bytes = synthetic_pe(2, b"desktop application");
+    std::fs::write(&old, &bytes).unwrap();
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: id.into(),
+            app_name: "DeskTool".into(),
+            version: "1.0.0".into(),
+            version_source: VersionSource::Auto,
+            installed_at: 1,
+            install_method: "setup_exe".into(),
+            install_scope: Some(InstallScope::SystemInstaller),
+            install_path: old.to_string_lossy().into(),
+            asset_name: "DeskTool-1.0-Setup.exe".into(),
+            asset_sha256: sha256_hex(&bytes),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+    let asset = "desktool-windows-amd64.exe";
+    let server = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(asset, 5_000_000, synthetic_pe(3, b"console utility"), true)],
+    })
+    .await;
+    for explicit in [false, true] {
+        let result = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&server.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: id.into(),
+                mode: InstallMode::Update,
+                asset_name: explicit.then(|| asset.into()),
+                ..Default::default()
+            },
+            recording_env(win_host(), |_, _, _| panic!("not an installer")),
+        )
+        .await;
+        let err = result.unwrap_err();
+        assert!(!err.is_cancelled());
+        assert!(err.to_string().contains("仅下载"), "{err}");
+        assert_eq!(std::fs::read(&old).unwrap(), bytes);
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_installed_app(id)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+        assert!(!portable.exists());
+    }
+}
+
+#[tokio::test]
+async fn external_windows_app_packages_are_download_only_before_transfer_and_handoff() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![
+            (
+                "Packaged-2.0.0-x64.msix",
+                5_000_000,
+                b"not an executable".to_vec(),
+                true,
+            ),
+            (
+                "Packaged-2.0.0.msixbundle",
+                5_000_000,
+                b"another package".to_vec(),
+                true,
+            ),
+        ],
+    })
+    .await;
+    for asset in [
+        None,
+        Some("Packaged-2.0.0-x64.msix"),
+        Some("Packaged-2.0.0.msixbundle"),
+    ] {
+        let result = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/packaged".into(),
+                asset_name: asset.map(str::to_owned),
+                ..Default::default()
+            },
+            recording_env(win_host(), |_, _, _| {
+                panic!("download-only package must never reach a runner")
+            }),
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Windows 应用安装程序"));
+    }
+    assert!(
+        srv.requests().iter().all(|req| {
+            let path = req.lines().next().unwrap_or_default();
+            !(path.contains("/dl/") && path.contains(".msix"))
+        }),
+        "{:?}",
+        srv.requests()
+    );
+    let id = "e2eowner/packaged";
+    let source = SourcesHost {
+        state: &state,
+        sources: DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        system_tools: false,
+    };
+    let host = win_host();
+    let mut detail = source.resolve_detail(id, false).await.unwrap();
+    source.install_environment().project(&mut detail, host);
+    let events = EventHub::new(16);
+    for (name, bytes) in [
+        ("Packaged-2.0.0-x64.msix", b"not an executable".as_slice()),
+        ("Packaged-2.0.0.msixbundle", b"another package".as_slice()),
+    ] {
+        use crate::models::ActionAvailability;
+        let actions = detail
+            .releases
+            .iter()
+            .find(|asset| asset.name == name)
+            .unwrap()
+            .actions
+            .unwrap();
+        assert_eq!(
+            actions.install,
+            ActionAvailability::RequiresWindowsAppInstaller
+        );
+        assert_eq!(
+            actions.update,
+            ActionAvailability::RequiresWindowsAppInstaller
+        );
+        assert_eq!(actions.download, ActionAvailability::Available);
+        let downloaded =
+            crate::installer::download::download_only(&events, &source, id, Some(name))
+                .await
+                .unwrap();
+        assert!(downloaded.verified);
+        assert_eq!(std::fs::read(downloaded.file_path).unwrap(), bytes);
+    }
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+}
+
 static EXTERNAL_INSTALLER_CALLS: std::sync::Mutex<Vec<(PathBuf, AssetKind)>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -1476,8 +2735,8 @@ fn recording_env(
     run_external_installer: crate::installer::engine::ExternalInstallerRunner,
 ) -> EngineEnv {
     EngineEnv {
-        host,
         run_external_installer,
+        ..EngineEnv::from(host)
     }
 }
 
@@ -1498,6 +2757,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
         eprintln!("Skipping deb test: Debian tools unavailable");
         return;
     }
+    let sandbox = crate::installer::DebSandbox::new().unwrap();
     let tmp = yezi_net::test_support::private_tempdir();
     let dir = tmp.path().join("fixture");
     std::fs::create_dir_all(dir.join("DEBIAN")).unwrap();
@@ -1507,7 +2767,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
     ).unwrap();
     let deb = tmp.path().join("fixture.deb");
     assert!(Command::new("/usr/bin/dpkg-deb")
-        .args(["--build", "--root-owner-group"])
+        .arg("--build")
         .arg(dir)
         .arg(&deb)
         .status()
@@ -1522,10 +2782,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
     .await;
     let (state, _, _) = setup_state(tmp.path());
     let env = recording_env(
-        TargetHost {
-            os: DetectedOs::Linux,
-            arch: DetectedArch::X86_64,
-        },
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
         |path, kind, _| {
             assert_eq!(kind, &AssetKind::Deb);
             let output = Command::new("/usr/bin/dpkg-deb")
@@ -1541,7 +2798,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
     );
     for mode in [InstallMode::Install, InstallMode::Update] {
         if mode == InstallMode::Update {
-            let installed = tmp.path().join("fixture-ide");
+            let installed = sandbox.root_path().join("fixture-ide");
             std::fs::write(&installed, b"previous version").unwrap();
             seed_installed(
                 &state,
@@ -1562,23 +2819,24 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
                 },
             );
         }
-        let err = install_or_update_with_sources(
-            None,
-            &state,
-            DetailSources {
-                github_api_base: Some(&srv.base),
-                forge: None,
-            },
-            InstallRequest {
-                app_id: id.into(),
-                mode,
-                asset_name: (mode == InstallMode::Install).then(|| asset.into()),
-                ..Default::default()
-            },
-            env,
-        )
-        .await
-        .unwrap_err();
+        let err = sandbox
+            .scope(install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&srv.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: id.into(),
+                    mode,
+                    asset_name: (mode == InstallMode::Install).then(|| asset.into()),
+                    ..Default::default()
+                },
+                env,
+            ))
+            .await
+            .unwrap_err();
         let reason = if mode == InstallMode::Install {
             "simulated dpkg failure"
         } else {
@@ -1627,15 +2885,67 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
         env,
     )
     .await;
-    assert!(result.unwrap_err().to_string().contains("无法确认安装成功"));
+    assert!(
+        matches!(result, Err(crate::AppError::InstallNeedsVerification)),
+        "{result:?}"
+    );
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
-    assert_eq!(registry_state(&state, id), Some(DownloadState::Error));
+    assert_eq!(
+        registry_state(&state, id),
+        Some(DownloadState::InstallNeedsVerification)
+    );
 }
 
 /// 外部安装器（SetupExe）更新：安装器原地升级既有系统安装，记录保留原 `install_path` 与卸载命令，
 /// 且不在 YeZi 便携目录落盘任何副本。
 #[tokio::test]
-async fn e2e_external_installer_update_preserves_original_install_path() {
+async fn e2e_external_installer_update_must_change_the_recorded_program() {
+    external_installer_update_case(None, false).await;
+    for marker in [
+        b"updated-tool".as_slice(),
+        b"same-version-other-product",
+        b"unversioned",
+        b"unidentified",
+        b"low-version",
+    ] {
+        external_installer_update_case(Some(marker), false).await;
+    }
+    external_installer_update_case(None, true).await;
+}
+static EXTERNAL_UPDATE_FIXTURE: std::sync::Mutex<Option<(PathBuf, &'static [u8])>> =
+    std::sync::Mutex::new(None);
+
+fn product_evidence(path: &Path) -> Option<crate::installer::engine::ProgramEvidence> {
+    use crate::installer::engine::{ProductIdentity, ProgramEvidence};
+    let actual = std::fs::read(path).ok()?;
+    let cases = [
+        (b"exttool-v1".as_slice(), "e2e", Some("1.0.0")),
+        (b"updated-tool".as_slice(), "e2e", Some("2.0.0")),
+        (
+            b"same-version-other-product".as_slice(),
+            "different",
+            Some("2.0.0"),
+        ),
+        (b"unversioned".as_slice(), "e2e", None),
+        (b"low-version".as_slice(), "e2e", Some("1.5.0")),
+    ];
+    let (_, product, version) = cases
+        .into_iter()
+        .find(|(marker, _, _)| actual == synthetic_pe(2, marker))?;
+    Some(ProgramEvidence {
+        msi_registration: None,
+        rpm_instance: None,
+        native_stamp: None,
+        identity: ProductIdentity {
+            product: product.into(),
+            publisher: "fixture".into(),
+            component: "main".into(),
+        },
+        version: version.map(str::to_owned),
+    })
+}
+
+async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: bool) {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
@@ -1666,19 +2976,42 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
         },
     );
 
-    let srv = start_mock_github(MockReleaseSpec {
-        tag_name: "2.0.0",
-        assets: vec![(
-            "E2eExtTool-2.0.0-Setup.exe",
-            5_000_000,
-            synthetic_pe(2, b"NullsoftInst"),
-            true,
-        )],
-    })
+    state
+        .db()
+        .unwrap()
+        .save_update_check(&yezi_db::update_results::UpdateCheckRow {
+            app_id: "e2eowner/e2eexttool".into(),
+            app_name: "E2eExtTool".into(),
+            installed_version: "1.0.0".into(),
+            latest_version: "2.0.0".into(),
+            has_update: true,
+            changelog: String::new(),
+            icon: None,
+            icon_bg: None,
+            checked_at: 1_700_000_000,
+        })
+        .unwrap();
+
+    let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let srv = start_mock_github_retirable(
+        MockReleaseSpec {
+            tag_name: "2.0.0",
+            assets: vec![(
+                "E2eExtTool-2.0.0-Setup.exe",
+                5_000_000,
+                synthetic_pe(2, b"NullsoftInst"),
+                true,
+            )],
+        },
+        None,
+        false,
+        Some(retired.clone()),
+    )
     .await;
 
     EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
-    let env = recording_env(win_host(), |path, kind, _app_id| {
+    *EXTERNAL_UPDATE_FIXTURE.lock().unwrap() = marker.map(|data| (main_exe.clone(), data));
+    let mut env = recording_env(win_host(), |path, kind, _app_id| {
         // Isolated downloads are retired after the runner returns. Check the
         // actual input while the installer owns it, not a stale cache path.
         assert!(
@@ -1693,9 +3026,22 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
             .lock()
             .unwrap()
             .push((path.to_path_buf(), kind.clone()));
+        if let Some((entry, data)) = EXTERNAL_UPDATE_FIXTURE.lock().unwrap().take() {
+            std::fs::write(entry, synthetic_pe(2, data)).unwrap();
+        }
         Box::pin(async { Ok(()) })
     });
 
+    env.external_evidence.program = product_evidence;
+    if reboot {
+        env.run_external_installer = |path, kind, _| {
+            EXTERNAL_INSTALLER_CALLS
+                .lock()
+                .unwrap()
+                .push((path.to_owned(), kind.clone()));
+            Box::pin(async { Err(crate::AppError::RestartRequired(3010)) })
+        };
+    }
     let updated = install_or_update_with_sources(
         None,
         &state,
@@ -1710,21 +3056,175 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
         },
         env,
     )
-    .await
-    .expect("external installer update must succeed");
+    .await;
 
     let calls = EXTERNAL_INSTALLER_CALLS.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "external installer must run exactly once");
     assert_eq!(calls[0].1, AssetKind::SetupExe);
     assert!(!calls[0].0.exists(), "must retire isolated staging files");
 
+    if reboot {
+        assert!(matches!(
+            updated,
+            Err(crate::AppError::RestartRequired(3010))
+        ));
+        assert_eq!(
+            registry_state(&state, "e2eowner/e2eexttool"),
+            Some(DownloadState::RestartRequired)
+        );
+        drop(state);
+        let (reopened, _, _) = setup_state(tmp.path());
+        let history = crate::installer::leftovers::history(&reopened).unwrap();
+        let row = history
+            .iter()
+            .find(|r| r.app_id == "e2eowner/e2eexttool")
+            .unwrap();
+        assert_eq!(row.status, "restart_required");
+        assert!(!row.can_restore && !row.can_rescan && !row.can_delete);
+        let recheck = install_or_update_with_sources(
+            None,
+            &reopened,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/e2eexttool".into(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            recording_env(win_host(), |_, _, _| {
+                panic!("a reboot recheck must never invoke the installer")
+            }),
+        )
+        .await;
+        assert!(
+            matches!(recheck, Err(crate::AppError::RestartRequired(3010))),
+            "{recheck:?}"
+        );
+        assert_eq!(
+            reopened
+                .db()
+                .unwrap()
+                .get_installed_app("e2eowner/e2eexttool")
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+        // A different product at the exact old location and target version is not proof.
+        let mut observe = recording_env(win_host(), |_, _, _| {
+            panic!("reconciliation must never invoke the installer")
+        });
+        observe.external_evidence.program = product_evidence;
+        std::fs::write(&main_exe, synthetic_pe(2, b"same-version-other-product")).unwrap();
+        retired.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hits = srv.hits();
+        let instance = reopened
+            .db()
+            .unwrap()
+            .installation("e2eowner/e2eexttool")
+            .unwrap()
+            .installation_id;
+        let recheck = || {
+            crate::services::installer_query::get_installed_apps_with_external_evidence(
+                &reopened,
+                observe.external_evidence,
+            )
+        };
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .all(|app| app.app_id != "e2eowner/e2eexttool" || app.version == "1.0.0"));
+        assert_eq!(
+            reopened
+                .db()
+                .unwrap()
+                .get_installed_app("e2eowner/e2eexttool")
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+        // Only the native resource reader is substituted. Independent product
+        // evidence, changed installed bytes and the target version must agree.
+        std::fs::write(&main_exe, synthetic_pe(2, b"updated-tool")).unwrap();
+        let confirmed = recheck()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|app| app.app_id == "e2eowner/e2eexttool")
+            .expect("changed original program plus the exact observed target version");
+        assert_eq!(srv.hits(), hits, "bound recheck stays offline");
+        assert_eq!(
+            reopened
+                .db()
+                .unwrap()
+                .installation("e2eowner/e2eexttool")
+                .unwrap()
+                .installation_id,
+            instance
+        );
+        assert_eq!(confirmed.version, "2.0.0");
+        assert_eq!(Path::new(&confirmed.install_path), main_exe);
+        let db = reopened.db().unwrap();
+        assert_eq!(
+            db.get_installed_app("e2eowner/e2eexttool")
+                .unwrap()
+                .unwrap()
+                .version,
+            "2.0.0"
+        );
+        assert!(db
+            .get_cached_update_version("e2eowner/e2eexttool")
+            .unwrap()
+            .is_none());
+        drop(db);
+        let rows = crate::installer::leftovers::history(&reopened).unwrap();
+        assert!(rows
+            .iter()
+            .all(|row| row.app_id != "e2eowner/e2eexttool" || row.status != "restart_required"));
+        return;
+    }
+    if !matches!(marker, Some(b"updated-tool" | b"unversioned")) {
+        assert!(
+            matches!(updated, Err(crate::AppError::InstallNeedsVerification)),
+            "unconfirmed installer result must not register an update: {updated:?}"
+        );
+        let old = state
+            .db()
+            .unwrap()
+            .get_installed_app("e2eowner/e2eexttool")
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.version, "1.0.0");
+        assert_eq!(old.asset_name, "E2eExtTool-1.0.0-Setup.exe");
+        assert_eq!(
+            registry_state(&state, "e2eowner/e2eexttool"),
+            Some(DownloadState::InstallNeedsVerification)
+        );
+        assert!(state
+            .db()
+            .unwrap()
+            .get_cached_update_version("e2eowner/e2eexttool")
+            .unwrap()
+            .is_some());
+        return;
+    }
+    let updated = updated.expect("changed program at the bound location");
     assert_eq!(PathBuf::from(&updated.install_path), main_exe);
     assert_eq!(updated.install_scope, Some(InstallScope::SystemInstaller));
     assert_eq!(
         updated.uninstall_command.as_deref(),
         Some(uninstall_cmd.as_str())
     );
-    assert_eq!(updated.version, "2.0.0");
+    let expected_version = if marker == Some(b"unversioned") {
+        "1.0.0"
+    } else {
+        "2.0.0"
+    };
+    assert_eq!(updated.version, expected_version);
     assert!(!portable_dir.exists());
 
     let persisted = state
@@ -1734,10 +3234,190 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
         .unwrap()
         .expect("db row persisted");
     assert_eq!(persisted.install_path, updated.install_path);
+    assert_eq!(persisted.version, expected_version);
+    assert!(state
+        .db()
+        .unwrap()
+        .get_cached_update_version("e2eowner/e2eexttool")
+        .unwrap()
+        .is_none());
     assert_eq!(
         registry_state(&state, "e2eowner/e2eexttool"),
         Some(DownloadState::Verified)
     );
+}
+
+static FRESH_EXTERNAL_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static FRESH_EXTERNAL_LAUNCHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[tokio::test]
+async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products() {
+    use crate::installer::engine::{ExpectedProduct, ExternalEvidenceReader};
+    use std::sync::atomic::Ordering;
+
+    let id = "e2eowner/freshtool";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let existing = tmp.path().join("old-freshtool.exe");
+    let new = tmp.path().join("new-freshtool.exe");
+    let other = tmp.path().join("another-freshtool.exe");
+    let wrong = tmp.path().join("different-product.exe");
+    std::fs::write(&existing, synthetic_pe(2, b"updated-tool")).unwrap();
+    let request = || InstallRequest {
+        app_id: id.to_owned(),
+        ..Default::default()
+    };
+    let evidence = ExternalEvidenceReader {
+        #[cfg(target_os = "linux")]
+        rpm_inventory: |_| None,
+        installer: |_, _| {
+            Some(ExpectedProduct {
+                native_stamp: None,
+                product: "e2e".into(),
+                publisher: "fixture".into(),
+                msi_related: Vec::new(),
+                msi_code: None,
+            })
+        },
+        candidates: |_| Some(FRESH_EXTERNAL_PATHS.lock().unwrap().clone()),
+        program: product_evidence,
+    };
+    for restart in [true, false] {
+        let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let srv = start_mock_github_retirable(
+            MockReleaseSpec {
+                tag_name: "2.0.0",
+                assets: vec![(
+                    "FreshTool-2.0.0-Setup.exe",
+                    5_000_000,
+                    synthetic_pe(2, b"NullsoftInst"),
+                    true,
+                )],
+            },
+            None,
+            false,
+            Some(retired.clone()),
+        )
+        .await;
+        let sources = || DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        };
+        let fixture = yezi_net::test_support::private_tempdir();
+        *FRESH_EXTERNAL_PATHS.lock().unwrap() = vec![existing.clone()];
+        FRESH_EXTERNAL_LAUNCHES.store(0, Ordering::SeqCst);
+        let (state, _, _) = setup_state(fixture.path());
+        let mut env = recording_env(win_host(), |_, _, _| {
+            FRESH_EXTERNAL_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(crate::AppError::RestartRequired(3010)) })
+        });
+        if !restart {
+            env.run_external_installer = |_, _, _| {
+                FRESH_EXTERNAL_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(crate::AppError::InstallNeedsVerification) })
+            };
+        }
+        env.external_evidence = evidence;
+        let pending = |answer: crate::AppResult<InstalledApp>| {
+            if restart {
+                assert!(
+                    matches!(answer, Err(crate::AppError::RestartRequired(3010))),
+                    "{answer:?}"
+                );
+            } else {
+                assert!(
+                    matches!(answer, Err(crate::AppError::InstallNeedsVerification)),
+                    "{answer:?}"
+                );
+            }
+        };
+        pending(install_or_update_with_sources(None, &state, sources(), request(), env).await);
+        drop(state);
+        retired.store(true, Ordering::SeqCst);
+        let gone = reqwest::get(format!(
+            "{}/repos/e2eowner/freshtool/releases/latest",
+            srv.base
+        ))
+        .await
+        .unwrap();
+        assert_eq!(gone.status(), reqwest::StatusCode::GONE);
+        let hits = srv.hits();
+        let (reopened, _, _) = setup_state(fixture.path());
+        let recheck = || {
+            crate::services::installer_query::get_installed_apps_with_external_evidence(
+                &reopened, evidence,
+            )
+        };
+        reopened
+            .db()
+            .unwrap()
+            .save_uninstall_history("broken", "external_install_check", "{")
+            .unwrap();
+        // Same released version at a new path, but from a different product.
+        std::fs::write(&wrong, synthetic_pe(2, b"same-version-other-product")).unwrap();
+        FRESH_EXTERNAL_PATHS.lock().unwrap().push(wrong.clone());
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.app_id != id));
+
+        // Independent discovery is ambiguous until exactly one new, proven candidate remains.
+        std::fs::write(&other, synthetic_pe(2, b"updated-tool")).unwrap();
+        std::fs::write(&new, synthetic_pe(2, b"updated-tool")).unwrap();
+        FRESH_EXTERNAL_PATHS
+            .lock()
+            .unwrap()
+            .extend([new.clone(), other.clone()]);
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.app_id != id));
+        assert!(reopened
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .is_none());
+
+        FRESH_EXTERNAL_PATHS.lock().unwrap().retain(|p| p != &other);
+        let result = recheck()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.app_id == id)
+            .expect("unique correct system product should settle locally");
+        assert_eq!(result.version, "2.0.0");
+        assert_eq!(Path::new(&result.install_path), new);
+        assert_eq!(result.asset_name, "FreshTool-2.0.0-Setup.exe");
+        assert_eq!(
+            result.asset_sha256,
+            sha256_hex(&synthetic_pe(2, b"NullsoftInst"))
+        );
+        assert_eq!(result.uninstall_command, None);
+        assert_eq!(
+            srv.hits(),
+            hits,
+            "offline recheck must not request a release or installer asset"
+        );
+        let rows = crate::installer::leftovers::history(&reopened).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.app_id == id && row.status == "completed"));
+        // A second read is a no-op, not another installation generation.
+        let rev = reopened.db().unwrap().installation_revision(id).unwrap();
+        assert!(recheck()
+            .await
+            .unwrap()
+            .iter()
+            .any(|item| item.app_id == id));
+        assert_eq!(
+            reopened.db().unwrap().installation_revision(id).unwrap(),
+            rev
+        );
+        assert_eq!(FRESH_EXTERNAL_LAUNCHES.load(Ordering::SeqCst), 1);
+    }
 }
 
 /// 外部安装向导被用户关闭：错误以 [`crate::AppError::Cancelled`] 结构化返回，记录保持不变，
@@ -1745,7 +3425,10 @@ async fn e2e_external_installer_update_preserves_original_install_path() {
 #[tokio::test]
 async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
     let tmp = yezi_net::test_support::private_tempdir();
-    let (state, _dl, _portable_dir) = setup_state(tmp.path());
+    static STARTED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+    static FINISH: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+    static STAGED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let (state, dl, _portable_dir) = setup_state(tmp.path());
 
     let program_dir = tmp.path().join("Programs").join("E2eCancelTool");
     std::fs::create_dir_all(&program_dir).unwrap();
@@ -1779,30 +3462,60 @@ async fn e2e_external_installer_cancellation_is_typed_and_keeps_record() {
     })
     .await;
 
-    let env = recording_env(win_host(), |_path, _kind, _app_id| {
+    let env = recording_env(win_host(), |path, _kind, _app_id| {
+        *STAGED.lock().unwrap() = Some(path.to_owned());
+        STARTED.add_permits(1);
         Box::pin(async {
+            FINISH.acquire().await.unwrap().forget();
             Err(crate::AppError::cancelled(
                 "用户取消了安装向导或安装已中止 (退出代码: 1602)",
             ))
         })
     });
 
-    let err = install_or_update_with_sources(
-        None,
-        &state,
-        DetailSources {
-            github_api_base: Some(&srv.base),
-            forge: None,
-        },
-        InstallRequest {
-            app_id: "e2eowner/e2ecanceltool".to_string(),
-            mode: InstallMode::Update,
-            ..Default::default()
-        },
-        env,
-    )
+    let attempt = Some(9901);
+    let id = "e2eowner/e2ecanceltool";
+    let job = crate::installer::with_download_attempt(
+        attempt,
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/e2ecanceltool".to_string(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            env,
+        ),
+    );
+    let boundary = async {
+        STARTED.acquire().await.unwrap().forget();
+        assert_eq!(registry_state(&state, id), Some(DownloadState::Installing));
+        let path = STAGED.lock().unwrap().clone().unwrap();
+        assert!(
+            path.is_file(),
+            "installer must receive a fully staged asset"
+        );
+        assert!(!state.downloads.cancel_attempt(id, attempt));
+        assert!(!state.downloads.cancel(id));
+        assert!(state.install_locks.try_acquire(id).is_err());
+        FINISH.add_permits(1);
+        path
+    };
+    let (outcome, path) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(job, boundary)
+    })
     .await
-    .expect_err("cancelled installer must fail");
+    .unwrap();
+    let err = outcome.expect_err("cancelled installer must fail");
+    assert!(state.install_locks.try_acquire(id).is_ok());
+    assert!(!state.downloads.cancel_attempt(id, attempt));
+    assert!(!path.exists(), "staged copy retires with the command");
+    assert_eq!(dl.read_dir().unwrap().count(), 0);
 
     assert!(err.is_cancelled(), "unexpected err: {err:?}");
     assert_eq!(err.kind(), crate::AppErrorKind::Cancelled);
@@ -1830,10 +3543,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
         ),
         (
             "/opt/homebrew/Cellar/jbgit/1.0/bin/jbgit",
-            TargetHost {
-                os: DetectedOs::MacOS,
-                arch: DetectedArch::Aarch64,
-            },
+            TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
             "brew upgrade",
         ),
     ];
@@ -1899,10 +3609,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
 #[test]
 fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     // 1. macOS existing ~/Applications/Foo.app updates in-place inside ~/Applications (not /Applications)
-    let mac_host = TargetHost {
-        os: DetectedOs::MacOS,
-        arch: DetectedArch::Aarch64,
-    };
+    let mac_host = TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64);
     let existing_mac = InstalledApp {
         app_id: "acme/foo".to_string(),
         app_name: "Foo".to_string(),
@@ -1935,6 +3642,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     ));
 
     let mac_asset = ReleaseAsset {
+        upstream_id: None,
         name: "Foo-2.0.0-arm64.app.zip".to_string(),
         download_url: "https://example.com/Foo.app.zip".to_string(),
         size_bytes: 5_000_000,
@@ -1943,6 +3651,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         arch: "aarch64".to_string(),
         kind: AssetKind::PortableZip.as_str().to_string(),
         recommended: true,
+        actions: None,
     };
     let mac_plan = build_install_plan(PlanInput {
         app_id: "acme/foo",
@@ -1983,10 +3692,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     let existing_appimage = linux_apps.join("Obsidian-1.7.0.AppImage");
     std::fs::write(&existing_appimage, b"appimage-v1.7.0").unwrap();
 
-    let linux_host = TargetHost {
-        os: DetectedOs::Linux,
-        arch: DetectedArch::X86_64,
-    };
+    let linux_host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
     let existing_linux = InstalledApp {
         app_id: "obsidianmd/obsidian-releases".to_string(),
         app_name: "Obsidian".to_string(),
@@ -2019,6 +3725,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     ));
 
     let appimage_asset = ReleaseAsset {
+        upstream_id: None,
         name: "Obsidian-1.8.0.AppImage".to_string(),
         download_url: "https://example.com/Obsidian-1.8.0.AppImage".to_string(),
         size_bytes: 80_000_000,
@@ -2027,6 +3734,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         arch: "x86_64".to_string(),
         kind: AssetKind::AppImage.as_str().to_string(),
         recommended: true,
+        actions: None,
     };
 
     let update_plan = build_install_plan(PlanInput {
@@ -2275,6 +3983,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
 
     fn mk_asset(url: &str, sha256: Option<&str>) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: "app-win64.zip".to_string(),
             download_url: url.to_string(),
             size_bytes: 1024,
@@ -2283,6 +3992,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
             arch: "x86_64".to_string(),
             kind: "portable_zip".to_string(),
             recommended: false,
+            actions: None,
         }
     }
 
@@ -2373,6 +4083,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
     })
     .await;
     let host_ok = SourcesHost {
+        system_tools: true,
         state: &state,
         sources: DetailSources {
             github_api_base: Some(&srv_ok.base),
@@ -2415,6 +4126,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
     }
     let srv_fail = serve(|_| Reply::status("500 Internal Server Error")).await;
     let host_fail = SourcesHost {
+        system_tools: true,
         state: &state_offline,
         sources: DetailSources {
             github_api_base: Some(&srv_fail.base),
@@ -2535,10 +4247,7 @@ fn synthetic_elf() -> Vec<u8> {
 #[tokio::test]
 async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
     let tmp = yezi_net::test_support::private_tempdir();
-    let host = TargetHost {
-        os: DetectedOs::Linux,
-        arch: DetectedArch::X86_64,
-    };
+    let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
     for wrong_arch in [false, true] {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();
         let (state, _, portable) = setup_state(dir.path());
@@ -2809,4 +4518,4551 @@ async fn e2e_single_file_rejects_layout_drift_ambiguous_archive_and_replaced_obj
     assert_eq!(std::fs::read(bin.join("config.json")).unwrap(), b"user");
     assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2);
     assert!(!portable.exists());
+}
+
+#[cfg(target_os = "linux")]
+mod isolated_deb_facade {
+    use super::*;
+    use crate::installer::DebSandbox;
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    fn build(root: &Path, version: &str) -> Vec<u8> {
+        build_at(root, version, "review-ide", "review-ide", "Review IDE")
+    }
+    fn build_at(root: &Path, version: &str, pkg: &str, exe: &str, title: &str) -> Vec<u8> {
+        build_for_arch(root, version, pkg, exe, title, "all")
+    }
+    fn build_for_arch(
+        root: &Path,
+        version: &str,
+        pkg: &str,
+        exe: &str,
+        title: &str,
+        arch: &str,
+    ) -> Vec<u8> {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let src = tmp.path();
+        for dir in ["DEBIAN", "usr/sbin", "usr/share/applications"] {
+            fs::create_dir_all(src.join(dir)).unwrap();
+        }
+        fs::write(src.join("DEBIAN/control"),format!("Package: {pkg}\nVersion: {version}\nArchitecture: {arch}\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
+        fs::write(
+            src.join("usr/sbin").join(exe),
+            if exe == "new-review" {
+                "#!/bin/sh\nprintf ok > new.tmp && /usr/bin/mv new.tmp new.called\n"
+            } else {
+                version
+            },
+        )
+        .unwrap();
+        fs::set_permissions(
+            src.join("usr/sbin").join(exe),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fs::write(
+            src.join("usr/share/applications")
+                .join(format!("{pkg}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName={title}\nExec={exe} %U\n"),
+        )
+        .unwrap();
+        let out = root.join("fixture.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(root)
+            .arg("--build")
+            .arg(src)
+            .arg(&out)
+            .status()
+            .unwrap()
+            .success());
+        fs::read(out).unwrap()
+    }
+    async fn boot(data: &Path, sandbox: &Arc<DebSandbox>) -> Arc<crate::runtime::CoreRuntime> {
+        let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(data.to_owned());
+        opts.register_protocol = false;
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        sandbox
+            .scope(async move { crate::runtime::CoreRuntime::bootstrap(opts).unwrap() })
+            .await
+    }
+    fn req(mode: InstallMode) -> InstallRequest {
+        InstallRequest {
+            app_id: "acme/review-ide".into(),
+            mode,
+            ..Default::default()
+        }
+    }
+    fn independent_dpkg(sandbox: &DebSandbox, argv: &[&str]) {
+        let root = sandbox.root_path();
+        assert!(
+            root.ends_with("isolated-root")
+                && root.is_absolute()
+                && root.join("var/lib/dpkg/status").is_file()
+        );
+        assert!(Command::new("/usr/bin/dpkg")
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("HOME", root.join("home"))
+            .current_dir(root.join("work"))
+            .arg(format!("--root={}", root.display()))
+            .arg(format!("--admindir={}/var/lib/dpkg", root.display()))
+            .arg(format!("--log={}/var/log/dpkg.log", root.display()))
+            .arg("--force-not-root")
+            .args(argv)
+            .status()
+            .unwrap()
+            .success());
+    }
+    #[tokio::test]
+    async fn real_layout_matrix_separates_launch_from_exclusive_remove_evidence() {
+        for (case, logical, launch, remove) in [
+            ("normal", "usr/bin/main-tool", true, true),
+            ("sbin", "usr/sbin/main-tool", true, true),
+            ("opt", "opt/example/main-tool", true, true),
+            ("merged", "bin/main-tool", true, true),
+            ("same-link", "usr/bin/main-tool", true, true),
+            ("alternatives", "usr/bin/main-tool", false, false),
+            ("hardlink", "usr/bin/main-tool", true, false),
+            ("group-write", "usr/bin/main-tool", true, false),
+        ] {
+            let sandbox = DebSandbox::new().unwrap();
+            let root = sandbox.root_path();
+            let data = yezi_net::test_support::private_tempdir();
+            let src = yezi_net::test_support::private_tempdir();
+            fs::create_dir_all(src.path().join("DEBIAN")).unwrap();
+            fs::write(src.path().join("DEBIAN/control"),"Package: scoped-layout\nVersion: 1.0\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: File evidence\n").unwrap();
+            let packaged = src.path().join(logical);
+            fs::create_dir_all(packaged.parent().unwrap()).unwrap();
+            let write = |p: &Path| {
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(
+                    p,
+                    "#!/bin/sh\nprintf ok > marker.tmp && /usr/bin/mv marker.tmp marker\n",
+                )
+                .unwrap();
+                fs::set_permissions(
+                    p,
+                    fs::Permissions::from_mode(if case == "group-write" { 0o775 } else { 0o755 }),
+                )
+                .unwrap();
+            };
+            match case {
+                "same-link" => {
+                    write(&src.path().join("opt/example/owned"));
+                    std::os::unix::fs::symlink("../../opt/example/owned", &packaged).unwrap();
+                }
+                "alternatives" => {
+                    write(&root.join("opt/companion/external"));
+                    fs::create_dir_all(root.join("etc/alternatives")).unwrap();
+                    std::os::unix::fs::symlink(
+                        "../../opt/companion/external",
+                        root.join("etc/alternatives/companion"),
+                    )
+                    .unwrap();
+                    std::os::unix::fs::symlink("../../etc/alternatives/companion", &packaged)
+                        .unwrap();
+                }
+                "hardlink" => {
+                    write(&packaged);
+                    fs::hard_link(&packaged, src.path().join("usr/bin/another-name")).unwrap();
+                }
+                "merged" => {
+                    fs::create_dir_all(root.join("usr/bin")).unwrap();
+                    std::os::unix::fs::symlink("usr/bin", root.join("bin")).unwrap();
+                    write(&packaged);
+                }
+                _ => write(&packaged),
+            }
+            let desktops = src.path().join("usr/share/applications");
+            fs::create_dir_all(&desktops).unwrap();
+            fs::write(
+                desktops.join("layout.desktop"),
+                format!("[Desktop Entry]\nType=Application\nName=Review IDE\nExec=/{logical} %U\n"),
+            )
+            .unwrap();
+            let archive = root.join("layout.deb");
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src.path())
+                .arg(&archive)
+                .status()
+                .unwrap()
+                .success());
+            let site = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: "1.0",
+                    assets: vec![(
+                        "scoped-layout_1.0_all.deb",
+                        5_000_000,
+                        fs::read(&archive).unwrap(),
+                        true,
+                    )],
+                },
+                None,
+                false,
+            )
+            .await;
+            let rt = boot(data.path(), &sandbox).await;
+            let result = DEB_API
+                .scope(
+                    site.base,
+                    sandbox.scope(rt.installer().install_app_attempt(
+                        req(InstallMode::Install),
+                        None,
+                        Some(1),
+                    )),
+                )
+                .await;
+            let id = "acme/review-ide";
+            if !launch {
+                assert!(result.is_err(), "{case}: {result:?}");
+                assert!(rt.installer().launch_app(id).await.is_err());
+                assert!(rt
+                    .installer()
+                    .uninstall_reviewed(id, None, false)
+                    .await
+                    .is_err());
+                assert!(!root.join("opt/companion/marker").exists());
+                continue;
+            }
+            let app = result.unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert!(rt.installer().launch_app(id).await.unwrap(), "{case}");
+            let marker = Path::new(&app.install_path)
+                .parent()
+                .unwrap()
+                .join("marker");
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while !marker.exists() {
+                    tokio::task::yield_now().await
+                }
+            })
+            .await
+            .unwrap();
+            let preview = rt.installer().uninstall_reviewed(id, None, false).await;
+            if remove {
+                let Ok(crate::services::UninstallOutcome::Confirm { token, .. }) = preview else {
+                    panic!("{case}: {preview:?}")
+                };
+                assert!(
+                    matches!(
+                        rt.installer()
+                            .uninstall_reviewed(id, Some(token), false)
+                            .await
+                            .unwrap(),
+                        crate::services::UninstallOutcome::Done { .. }
+                    ),
+                    "{case}"
+                );
+            } else {
+                assert!(preview.is_err(), "{case}: {preview:?}");
+                assert!(root.join(logical).exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn consent_uses_live_equal_size_status_and_rejects_protected_or_dependent_packages() {
+        let s = DebSandbox::new().unwrap();
+        let root = s.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &s).await;
+        let id = "acme/review-ide";
+        // Every protected package below exists only in the disposable dpkg root.
+        // Exercise read-only consent for those cases; never invoke removal.
+        let make = |name: &str, ver: &str, extra: &str| {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let src = tmp.path();
+            for d in ["DEBIAN", "usr/sbin", "usr/share/applications"] {
+                fs::create_dir_all(src.join(d)).unwrap();
+            }
+            fs::write(src.join("DEBIAN/control"),format!("Package: {name}\nVersion: {ver}\nArchitecture: all\n{extra}Maintainer: Test <test@example.invalid>\nDescription: Independent consent fixture\n")).unwrap();
+            let bin = src.join("usr/sbin").join(name);
+            fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(src.join("usr/share/applications").join(format!("{name}.desktop")),format!("[Desktop Entry]\nType=Application\nName=Review IDE\nExec=/usr/sbin/{name} %U\n")).unwrap();
+            let p = root.join(format!("{name}-{ver}.deb"));
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src)
+                .arg(&p)
+                .status()
+                .unwrap()
+                .success());
+            p
+        };
+        let base = make("review-ide", "1.1", "");
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.1",
+                assets: vec![(
+                    "review-ide_1.1_all.deb",
+                    5_000_000,
+                    fs::read(&base).unwrap(),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        DEB_API
+            .scope(
+                site.base.clone(),
+                s.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap();
+        let status = root.join("var/lib/dpkg/status");
+        let fixed =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let stamp = || {
+            fs::File::options()
+                .write(true)
+                .open(&status)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(fixed))
+                .unwrap();
+            fs::metadata(&status).unwrap().len()
+        };
+        let length = stamp();
+        use crate::services::UninstallOutcome;
+        let UninstallOutcome::Confirm { token: remove, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, Some(remove), true)
+            .await
+            .is_err());
+        let UninstallOutcome::Confirm { token: old, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let next = make("review-ide", "1.2", "");
+        independent_dpkg(&s, &["-i", "--", next.to_str().unwrap()]);
+        assert_eq!(length, stamp());
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, Some(old), false)
+            .await
+            .is_err());
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].version,
+            "1.2"
+        );
+        let UninstallOutcome::Confirm { .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let consumer = make("locked-consumer", "1.0", "Depends: review-ide\n");
+        independent_dpkg(&s, &["-i", "--", consumer.to_str().unwrap()]);
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("依赖"));
+        independent_dpkg(&s, &["--remove", "--", "locked-consumer"]);
+        // Exercise each policy independently. Only request previews.
+        for (v, flags) in [("1.3", "Protected: yes\n"), ("1.4", "Essential: yes\n")] {
+            let package = make("review-ide", v, flags);
+            independent_dpkg(&s, &["-i", "--", package.to_str().unwrap()]);
+            rt.installer().get_installed_apps().await.unwrap();
+            let before = fs::read(root.join("var/log/dpkg.log")).unwrap();
+            assert!(rt
+                .installer()
+                .uninstall_reviewed(id, None, false)
+                .await
+                .is_err());
+            assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), before);
+        }
+    }
+    #[tokio::test]
+    async fn curated_gui_cli_hidden_launcher_and_legacy_reader_remain_separate() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        let id = "stablyai/orca";
+        if rt.state.catalog.get_catalog_item(id).is_none() {
+            let seed: Vec<yezi_model::CatalogItem> =
+                serde_json::from_str(include_str!("../../../assets/data/catalog.json")).unwrap();
+            rt.state
+                .catalog
+                .set_collected_items(seed.into_iter().filter(|c| c.id == id).collect());
+        }
+        let c = rt.state.catalog.get_catalog_item(id).unwrap();
+        assert!(c.get_native_identifiers().iter().any(|v| v == "orca-ide"));
+        let make = |pkg: &str, kind: &str, ver: &str| {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let src = tmp.path();
+            for d in ["DEBIAN", "usr/bin", "usr/share/applications", "opt/atelier"] {
+                fs::create_dir_all(src.join(d)).unwrap();
+            }
+            fs::write(src.join("DEBIAN/control"),format!("Package: {pkg}\nVersion: {ver}\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: Read-only fixture\n")).unwrap();
+            let bin = |rel: &str, key: &str| {
+                let p = src.join(rel);
+                fs::write(&p,format!("#!/bin/sh\nprintf ok > '{key}.tmp' && /usr/bin/mv '{key}.tmp' '{key}.called'\n")).unwrap();
+                fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            if kind == "reader" {
+                bin("usr/bin/orca", "reader");
+                fs::write(
+                    src.join("usr/share/applications/speech.desktop"),
+                    "[Desktop Entry]\nType=Application\nName=Orca\nExec=orca %U\n",
+                )
+                .unwrap();
+            } else {
+                bin("usr/bin/orca-ide", "cli");
+                if kind == "gui" {
+                    bin("opt/atelier/editor", "gui");
+                    fs::write(src.join("usr/share/applications/workshop.desktop"),"[Desktop Entry]\nType=Application\nName=Orca\nExec=/opt/atelier/editor %U\n").unwrap();
+                    fs::write(src.join("usr/share/applications/internal.desktop"),"[Desktop Entry]\nType=Application\nName=Internal\nNoDisplay=true\nExec=orca --hidden\n").unwrap();
+                }
+            }
+            let file = root.join(format!("{kind}-{ver}.deb"));
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src)
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success());
+            file
+        };
+        let reader = make("orca", "reader", "1.0");
+        independent_dpkg(&sandbox, &["-i", "--", reader.to_str().unwrap()]);
+        let wire = include_str!("../tests/fixtures/048_orca_import_requests.json");
+        let selected = |index: usize| {
+            let mut requests: Vec<crate::scanner::ImportAppRequest> =
+                serde_json::from_str(wire).unwrap();
+            let mut request = requests.swap_remove(index);
+            let relative = request
+                .install_path
+                .as_deref()
+                .unwrap()
+                .trim_start_matches('/');
+            request.install_path = Some(root.join(relative).display().to_string());
+            request
+        };
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![selected(2)])
+            .await
+            .is_err());
+        let gui = make("atelier-editor", "gui", "1.0");
+        independent_dpkg(&sandbox, &["-i", "--", gui.to_str().unwrap()]);
+        let dpkg_log = root.join("var/log/dpkg.log");
+        let before = fs::read_to_string(&dpkg_log).unwrap();
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selected(1)])
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        let cli = root.join("usr/bin/cli.called");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !cli.exists() {
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!root.join("usr/bin/reader.called").exists());
+        assert!(!root.join("opt/atelier/gui.called").exists());
+        let mut legacy = rt
+            .state
+            .db()
+            .unwrap()
+            .get_managed_record(id)
+            .unwrap()
+            .unwrap();
+        assert!(rt.installer().unmanage_app(id).unwrap());
+        // A genuine pre-receipt row may contain the generic repo path, even
+        // when the system reader has exactly the same displayed name.
+        legacy.install_path = root.join("usr/bin/orca").display().to_string();
+        {
+            let db = rt.state.db().unwrap();
+            crate::installer::managed::record_installed(&db, &legacy).unwrap();
+        }
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .is_err());
+        assert!(!root.join("usr/bin/reader.called").exists());
+        rt.installer().unmanage_app(id).unwrap();
+        // Restore the user's verified GUI and then exercise the real update,
+        // reviewed removal, and recovery paths. Only atelier-editor may change.
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selected(0)])
+                .await
+                .unwrap(),
+            1
+        );
+        let upgraded = make("atelier-editor", "gui", "2.0");
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![(
+                    "atelier-editor_2.0_all.deb",
+                    5_000_000,
+                    fs::read(&upgraded).unwrap(),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        let res = DEB_API
+            .scope(
+                site.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    InstallRequest {
+                        app_id: id.into(),
+                        asset_name: Some("atelier-editor_2.0_all.deb".into()),
+                        ..req(InstallMode::Update)
+                    },
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.version, "2.0");
+        let preview = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap();
+        let crate::services::UninstallOutcome::Confirm { token, .. } = preview else {
+            panic!("missing removal consent")
+        };
+        assert!(matches!(
+            rt.installer()
+                .uninstall_reviewed(id, Some(token), false)
+                .await
+                .unwrap(),
+            crate::services::UninstallOutcome::Done { .. }
+        ));
+        assert!(!root.join("opt/atelier/editor").exists());
+        assert!(root.join("usr/bin/orca").is_file());
+        assert!(!root.join("usr/bin/reader.called").exists());
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![selected(2)])
+            .await
+            .is_err());
+        let only = make("atelier-editor", "cli", "2.0");
+        independent_dpkg(&sandbox, &["-i", "--", only.to_str().unwrap()]);
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selected(1)])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].install_path,
+            root.join("usr/bin/orca-ide").display().to_string()
+        );
+        assert!(root.join("usr/bin/orca").is_file());
+        let log = fs::read_to_string(dpkg_log).unwrap();
+        let actions = log.strip_prefix(&before).unwrap();
+        assert!(
+            !actions.lines().any(|line| line
+                .split_ascii_whitespace()
+                .any(|entry| entry == "orca:all")),
+            "{actions}"
+        );
+    }
+
+    #[tokio::test]
+    async fn imported_ide_never_rebinds_to_another_package_with_the_repo_name() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        let import = |app: &str, name: &str, binary: &str| crate::scanner::ImportAppRequest {
+            deb_entry_choice: None,
+            app_id: app.into(),
+            app_name: name.into(),
+            version: "1.0".into(),
+            install_path: Some(root.join("usr/sbin").join(binary).display().to_string()),
+            uninstall_command: None,
+            installed_at: Some(10),
+            install_method: None,
+            package_name: None,
+        };
+        let id = "local-studio/orca";
+        for (pkg, exe, name) in [
+            ("orca", "orca", "Orca Screen Reader"),
+            ("native-editor", "orca-ide", "Orca IDE"),
+            ("studio-pack", "sketch-app", "Paper Cut"),
+        ] {
+            let archive = root.join(format!("{pkg}.deb"));
+            fs::write(&archive, build_at(root, "1.0", pkg, exe, name)).unwrap();
+            independent_dpkg(&sandbox, &["-i", "--", archive.to_str().unwrap()]);
+        }
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![import(id, "Orca IDE", "orca")])
+            .await
+            .is_err());
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![
+                    import(id, "Orca IDE", "orca-ide"),
+                    import("other/canvas", "Paper Cut", "sketch-app")
+                ])
+                .await
+                .unwrap(),
+            2
+        );
+        let reads = sandbox.inventory_reads();
+        let rows = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(
+            sandbox.inventory_reads() - reads,
+            1,
+            "two imported packages share a single whole-status snapshot"
+        );
+        assert!(rows
+            .iter()
+            .any(|r| r.app_id == id && r.install_path.ends_with("/orca-ide")));
+        assert!(rows
+            .iter()
+            .any(|r| r.app_id == "other/canvas" && r.install_path.ends_with("/sketch-app")));
+        independent_dpkg(&sandbox, &["--remove", "--", "native-editor"]);
+        let os_log = root.join("var/log/dpkg.log");
+        let snapshot = fs::read(&os_log).unwrap();
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.app_id == id));
+        assert!(rt.installer().launch_app(id).await.is_err());
+        let preview = rt.installer().uninstall_reviewed(id, None, false).await;
+        assert!(!matches!(
+            preview,
+            Ok(crate::services::UninstallOutcome::Confirm { .. })
+        ));
+        let request = InstallRequest {
+            app_id: id.into(),
+            ..req(InstallMode::Update)
+        };
+        let result = rt
+            .installer()
+            .install_app_attempt(request, None, Some(1))
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("usr/sbin/orca")).unwrap(),
+            "1.0"
+        );
+        assert_eq!(fs::read(&os_log).unwrap(), snapshot);
+        independent_dpkg(
+            &sandbox,
+            &["-i", "--", root.join("native-editor.deb").to_str().unwrap()],
+        );
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.app_id == id && r.install_path.ends_with("/orca-ide")));
+    }
+    #[tokio::test]
+    async fn registered_foreign_deb_keeps_its_identity_across_a_renamed_release_asset() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let native = String::from_utf8(
+            Command::new("/usr/bin/dpkg")
+                .arg("--print-architecture")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let native = native.trim();
+        let foreign = if native == "arm64" { "amd64" } else { "arm64" };
+        independent_dpkg(&sandbox, &["--add-architecture", foreign]);
+        let log = RequestLog::default();
+        let rt = boot(data.path(), &sandbox).await;
+        // An architecture-neutral asset filename can contain a registered foreign package.
+        // On every later update the original package control architecture is authoritative.
+        let first = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "OldBrand_1.0_all.deb",
+                    5000000,
+                    build_for_arch(
+                        root,
+                        "1.0",
+                        "review-ide",
+                        "review-ide",
+                        "Review IDE",
+                        foreign,
+                    ),
+                    true,
+                )],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        DEB_API
+            .scope(
+                first.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap();
+        let wanted = format!("NewBrand_2.0_{foreign}.deb");
+        let wrong = format!("NewBrand_2.0_{native}.deb");
+        let second = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![
+                    (
+                        wrong.as_str(),
+                        5000000,
+                        build_for_arch(
+                            root,
+                            "2.0",
+                            "review-ide",
+                            "review-ide",
+                            "Review IDE",
+                            native,
+                        ),
+                        true,
+                    ),
+                    (
+                        wanted.as_str(),
+                        5000000,
+                        build_for_arch(
+                            root,
+                            "2.0",
+                            "review-ide",
+                            "review-ide",
+                            "Review IDE",
+                            foreign,
+                        ),
+                        true,
+                    ),
+                ],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        DEB_API
+            .scope(
+                second.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with(&format!("GET /dl/{wanted} "))));
+        assert!(!log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with(&format!("GET /dl/{wrong} "))));
+        let snapshot = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        let maybe = format!("AnotherName_3.0_{foreign}.deb");
+        let other = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "3.0",
+                assets: vec![(
+                    maybe.as_str(),
+                    5000000,
+                    build_for_arch(
+                        root,
+                        "3.0",
+                        "different-product",
+                        "other",
+                        "Other Product",
+                        foreign,
+                    ),
+                    true,
+                )],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        let result = DEB_API
+            .scope(
+                other.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(3),
+                )),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with(&format!("GET /dl/{maybe} "))));
+        assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), snapshot);
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].version,
+            "2.0"
+        );
+        // After the brand changed once, do not guess between unrelated new brands,
+        // nor silently switch an established product to a different edition.
+        for (attempt, names) in [
+            (
+                4,
+                vec![
+                    format!("BrandA_4.0_{foreign}.deb"),
+                    format!("BrandB_4.0_{foreign}.deb"),
+                ],
+            ),
+            (5, vec![format!("NewBrand-enterprise_5.0_{foreign}.deb")]),
+        ] {
+            let releases = names
+                .iter()
+                .map(|n| (n.as_str(), 5_000_000, vec![], true))
+                .collect();
+            let gh = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: "5.0",
+                    assets: releases,
+                },
+                Some(log.clone()),
+                false,
+            )
+            .await;
+            let r = DEB_API
+                .scope(
+                    gh.base.clone(),
+                    sandbox.scope(rt.installer().install_app_attempt(
+                        req(InstallMode::Update),
+                        None,
+                        Some(attempt),
+                    )),
+                )
+                .await;
+            assert!(r.is_err(), "{names:?}");
+            for n in &names {
+                assert!(!log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.starts_with(&format!("GET /dl/{n} "))));
+            }
+            assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), snapshot);
+        }
+    }
+    #[tokio::test]
+    async fn inventory_tracks_external_package_upgrade_entry_change_and_removal() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "review-ide_1.0_all.deb",
+                    5_000_000,
+                    build(root, "1.0"),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        let rt = boot(data.path(), &sandbox).await;
+        DEB_API
+            .scope(
+                release.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        use crate::services::UninstallOutcome;
+        let UninstallOutcome::Confirm { token, .. } = rt
+            .installer()
+            .uninstall_reviewed("acme/review-ide", None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let new_release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "9.0",
+                assets: vec![(
+                    "review-ide_9.0_all.deb",
+                    5_000_000,
+                    build(root, "9.0"),
+                    true,
+                )],
+            },
+            Some(RequestLog::default()),
+            false,
+        )
+        .await;
+        let newer = DetailSources {
+            github_api_base: Some(&new_release.base),
+            forge: None,
+        };
+        assert_eq!(
+            crate::services::updates_check::check_for_updates_inner(&rt.state, true, newer)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
+        let path = root.join("new.deb");
+        fs::write(
+            &path,
+            build_at(root, "3.0", "review-ide", "new-review", "Review IDE"),
+        )
+        .unwrap();
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        let rows = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(rows[0].version, "3.0");
+        assert!(rows[0].install_path.ends_with("/new-review"));
+        assert!(rows[0].asset_sha256.is_empty());
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        assert!(rt.installer().launch_app("acme/review-ide").await.unwrap());
+        let marker = root.join("usr/sbin/new.called");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(rt
+            .installer()
+            .uninstall_reviewed("acme/review-ide", Some(token), false)
+            .await
+            .is_err());
+        let rev = rt
+            .state
+            .db()
+            .unwrap()
+            .installation_revision("acme/review-ide")
+            .unwrap();
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        rt.installer().get_installed_apps().await.unwrap();
+        assert!(
+            rt.state
+                .db()
+                .unwrap()
+                .installation_revision("acme/review-ide")
+                .unwrap()
+                > rev
+        );
+        independent_dpkg(&sandbox, &["--remove", "--", "review-ide"]);
+        let stale = root.join("usr/sbin/new-review");
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, "unrelated").unwrap();
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(rt.installer().launch_app("acme/review-ide").await.is_err());
+        assert_eq!(fs::read_to_string(stale).unwrap(), "unrelated");
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].version,
+            "3.0"
+        );
+        let id = "acme/review-ide";
+        let gone = rt.state.db().unwrap().installation_revision(id).unwrap();
+        let UninstallOutcome::Confirm { token: remove, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let UninstallOutcome::Confirm { token: purge, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, true)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, Some(remove), false)
+            .await
+            .is_err());
+        // A rejected stale confirmation must not authorize removal of anything;
+        // issue a new preview for the actual currently installed package.
+        let fresh = rt
+            .installer()
+            .uninstall_reviewed(id, None, true)
+            .await
+            .unwrap();
+        let UninstallOutcome::Confirm { token: current, .. } = fresh else {
+            panic!()
+        };
+        assert_ne!(purge, current);
+        assert!(matches!(
+            rt.installer()
+                .uninstall_reviewed(id, Some(current), true)
+                .await
+                .unwrap(),
+            UninstallOutcome::Done { .. }
+        ));
+        assert!(!root.join("usr/sbin/new-review").exists());
+        assert!(rt.state.db().unwrap().installation_revision(id).unwrap() > gone);
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        let req = crate::scanner::ImportAppRequest {
+            deb_entry_choice: None,
+            app_id: id.into(),
+            app_name: "Review IDE".into(),
+            version: "3.0".into(),
+            install_path: Some(root.join("usr/sbin/new-review").display().to_string()),
+            installed_at: None,
+            uninstall_command: None,
+            install_method: None,
+            package_name: Some("review-ide:all".into()),
+        };
+        assert_eq!(
+            rt.scanner().import_matched_apps(vec![req]).await.unwrap(),
+            1
+        );
+        assert!(rt.installer().unmanage_app(id).unwrap());
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(root.join("usr/sbin/new-review").is_file());
+    }
+    #[tokio::test]
+    async fn reopened_partial_deb_repair_accepts_one_concurrent_request_and_restores_real_actions()
+    {
+        let s = DebSandbox::new().unwrap();
+        let root = s.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let base = root.join("before.deb");
+        fs::write(
+            &base,
+            build_at(root, "1.0", "review-ide", "new-review", "Review IDE"),
+        )
+        .unwrap();
+        let src = root.join("repair-src");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("-R")
+            .arg(base)
+            .arg(&src)
+            .status()
+            .unwrap()
+            .success());
+        let control = src.join("DEBIAN/control");
+        let c = fs::read_to_string(&control).unwrap();
+        fs::write(control, format!("{c}Depends: repair-addon\n")).unwrap();
+        let main = root.join("original.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("--build")
+            .arg(&src)
+            .arg(&main)
+            .status()
+            .unwrap()
+            .success());
+        let requests = RequestLog::default();
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![(
+                    "review-ide_2.0_all.deb",
+                    5_000_000,
+                    fs::read(main).unwrap(),
+                    true,
+                )],
+            },
+            Some(requests.clone()),
+            false,
+        )
+        .await;
+        let first = boot(data.path(), &s).await;
+        let initial_error = DEB_API
+            .scope(
+                site.base.clone(),
+                s.scope(first.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(7),
+                )),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            initial_error.contains("部分安装") && initial_error.contains("repair-addon"),
+            "{initial_error}"
+        );
+        assert!(first
+            .state
+            .db()
+            .unwrap()
+            .uninstall_history()
+            .unwrap()
+            .iter()
+            .filter_map(|row| serde_json::from_str::<serde_json::Value>(row).ok())
+            .any(|row| row["status"] == "needs_review"
+                && row["target"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("repair-addon"))));
+        assert!(first
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        drop(first);
+        let rt = boot(data.path(), &s).await;
+        let log = root.join("var/log/dpkg.log");
+        let before_blocked = fs::read_to_string(&log).unwrap();
+        let remote_before = requests.lock().unwrap().len();
+        let blocked = DEB_API
+            .scope(
+                site.base.clone(),
+                s.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(71),
+                )),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            blocked.contains("repair-addon") && blocked.contains("未启动安装器"),
+            "{blocked}"
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), before_blocked);
+        assert_eq!(requests.lock().unwrap().len(), remote_before);
+        let dep = root.join("repair-addon.deb");
+        fs::write(
+            &dep,
+            build_at(root, "1.0", "repair-addon", "repair-addon", "Repair Addon"),
+        )
+        .unwrap();
+        independent_dpkg(&s, &["-i", "--", dep.to_str().unwrap()]);
+        let before = fs::read_to_string(&log).unwrap();
+        let f = rt.installer();
+        let fix = |attempt| {
+            DEB_API.scope(
+                site.base.clone(),
+                s.scope(f.install_app_attempt(req(InstallMode::Install), None, Some(attempt))),
+            )
+        };
+        let (a, b) = tokio::join!(fix(8), fix(9));
+        assert_eq!(
+            usize::from(a.is_ok()) + usize::from(b.is_ok()),
+            1,
+            "{a:?} {b:?}"
+        );
+        let err = a.as_ref().err().or(b.as_ref().err()).unwrap().to_string();
+        assert!(
+            err.contains("使用") || err.contains("进行") || err.contains("忙"),
+            "{err}"
+        );
+        let delta = fs::read_to_string(log).unwrap();
+        let delta = delta.strip_prefix(&before).unwrap();
+        assert_eq!(
+            delta
+                .lines()
+                .filter(|l| l.contains(" configure review-ide:all "))
+                .count(),
+            1,
+            "{delta}"
+        );
+        let id = "acme/review-ide";
+        let rows = f.get_installed_apps().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].version, "1.0");
+        assert!(f.launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !root.join("usr/sbin/new.called").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(crate::services::updates_check::check_for_updates_inner(
+            &rt.state,
+            true,
+            DetailSources {
+                github_api_base: Some(&site.base),
+                forge: None
+            }
+        )
+        .await
+        .unwrap()
+        .is_empty());
+        assert!(matches!(
+            f.uninstall_reviewed(id, None, false).await.unwrap(),
+            crate::services::UninstallOutcome::Confirm { .. }
+        ));
+        assert!(rt
+            .state
+            .db()
+            .unwrap()
+            .deb_pending_intents()
+            .unwrap()
+            .is_empty());
+    }
+    #[tokio::test]
+    async fn outside_configured_same_version_rebuild_is_not_a_deployed_release() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        let archive = root.join("external.deb");
+        fs::write(&archive, build(root, "1:1.5.0-2")).unwrap();
+        let layer = root.join("incoming");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("-R")
+            .arg(&archive)
+            .arg(&layer)
+            .status()
+            .unwrap()
+            .success());
+        let control = layer.join("DEBIAN/control");
+        let mut metadata = fs::read_to_string(&control).unwrap();
+        metadata.push_str("Depends: private-missing-dependency\n");
+        fs::write(control, metadata).unwrap();
+        let signed = root.join("published.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("--build")
+            .arg(layer)
+            .arg(&signed)
+            .status()
+            .unwrap()
+            .success());
+        let original = fs::read(&signed).unwrap();
+        assert_ne!(
+            sha256_hex(&original),
+            sha256_hex(&fs::read(&archive).unwrap())
+        );
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![("review-ide_2.0_all.deb", 5_000_000, original, true)],
+            },
+            Some(RequestLog::default()),
+            false,
+        )
+        .await;
+        let facade = rt.installer();
+        let install = |attempt| {
+            DEB_API.scope(
+                site.base.clone(),
+                sandbox.scope(facade.install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(attempt),
+                )),
+            )
+        };
+        assert!(install(1)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("部分安装"));
+        independent_dpkg(&sandbox, &["-i", "--", archive.to_str().unwrap()]);
+        let log = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        let app = install(2).await.unwrap();
+        assert_eq!(app.version, "1.5.0");
+        assert!(app.asset_sha256.is_empty() && app.asset_name.is_empty());
+        assert_eq!(
+            rt.state.db().unwrap().deployed_deb_release(&app).unwrap(),
+            None
+        );
+        assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), log);
+        let source = DetailSources {
+            github_api_base: Some(&site.base),
+            forge: None,
+        };
+        let updates =
+            crate::services::updates_check::check_for_updates_inner(&rt.state, true, source)
+                .await
+                .unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].latest_version, "2.0");
+        assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn release_rebuilds_track_raw_date_prerelease_and_packaging_revisions() {
+        let s = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let root = s.root_path();
+        let rt = boot(data.path(), &s).await;
+        for (i, (raw, display)) in [
+            ("1:2026-03-15~rc.1-1", "2026-03-15~rc.1"),
+            ("1:2026-03-15-1", "2026-03-15"),
+            ("1:2026-03-15-2", "2026-03-15"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let log = RequestLog::default();
+            let site = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: "2.0.0",
+                    assets: vec![(
+                        "review-ide_2.0.0_all.deb",
+                        5_000_000,
+                        build(root, raw),
+                        true,
+                    )],
+                },
+                Some(log.clone()),
+                false,
+            )
+            .await;
+            let check = || {
+                crate::services::updates_check::check_for_updates_inner(
+                    &rt.state,
+                    true,
+                    DetailSources {
+                        github_api_base: Some(&site.base),
+                        forge: None,
+                    },
+                )
+            };
+            if i != 0 {
+                let updates = check().await.unwrap();
+                assert_eq!(updates.len(), 1, "new signed archive for {raw}");
+            }
+            let app = DEB_API
+                .scope(
+                    site.base.clone(),
+                    s.scope(rt.installer().install_app_attempt(
+                        req(if i == 0 {
+                            InstallMode::Install
+                        } else {
+                            InstallMode::Update
+                        }),
+                        None,
+                        Some((100 + i) as u64),
+                    )),
+                )
+                .await
+                .unwrap();
+            assert_eq!(app.version, display);
+            let proof = rt
+                .state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT receipt FROM installer_evidence WHERE app_id=?1",
+                    [&app.app_id],
+                )
+                .unwrap()
+                .unwrap();
+            assert!(proof.starts_with(&format!("review-ide|all|{raw}|")));
+            assert!(check().await.unwrap().is_empty());
+            assert!(check().await.unwrap().is_empty());
+            assert!(log.lock().unwrap().iter().any(|x| x == "→304"));
+            assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        }
+    }
+    #[tokio::test]
+    async fn deployed_release_and_raw_package_version_remain_distinct_across_restarts() {
+        let sandbox = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let reqlog = RequestLog::default();
+        let release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0.0",
+                assets: vec![(
+                    "review-ide_2.0.0_all.deb",
+                    5_000_000,
+                    build(sandbox.root_path(), "1:1.5.0-2"),
+                    true,
+                )],
+            },
+            Some(reqlog.clone()),
+            false,
+        )
+        .await;
+        let rt = boot(data.path(), &sandbox).await;
+        let a = DEB_API
+            .scope(
+                release.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(8),
+                )),
+            )
+            .await
+            .unwrap();
+        assert_eq!(a.version, "1.5.0");
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .deployed_deb_release(&a)
+                .unwrap()
+                .as_deref(),
+            Some("2.0.0")
+        );
+        // Both real desktop shells reach the same service. Override only the HTTP origin.
+        for _ in 0..2 {
+            let sources = DetailSources {
+                github_api_base: Some(&release.base),
+                forge: None,
+            };
+            assert!(crate::services::updates_check::check_for_updates_inner(
+                &rt.state, true, sources
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        }
+        assert!(reqlog.lock().unwrap().iter().any(|t| t == "→304"));
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<bool, _>(
+                    "SELECT has_update FROM update_results WHERE app_id='acme/review-ide'",
+                    []
+                )
+                .unwrap(),
+            Some(false)
+        );
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        let offline = DetailSources {
+            github_api_base: Some("offline://test"),
+            forge: None,
+        };
+        assert!(
+            crate::services::updates_check::check_for_updates_inner(&rt.state, false, offline)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Same tag, same filename but a different verified build: do not suppress it.
+        let next = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0.0",
+                assets: vec![(
+                    "review-ide_2.0.0_all.deb",
+                    5_000_000,
+                    build(sandbox.root_path(), "1:1.5.0-3"),
+                    true,
+                )],
+            },
+            Some(reqlog.clone()),
+            false,
+        )
+        .await;
+        let src = DetailSources {
+            github_api_base: Some(&next.base),
+            forge: None,
+        };
+        let mut events = rt.state.events.subscribe();
+        let rows = crate::services::updates_check::check_for_updates_inner(&rt.state, true, src)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/deb_rebuild_update.json"
+        ))
+        .unwrap();
+        let check_wire = |u: &yezi_model::models::UpdateItem| {
+            assert_eq!(u.app_id, wire["app_id"].as_str().unwrap());
+            assert_eq!(u.current_version, wire["current_version"].as_str().unwrap());
+            assert_eq!(u.latest_version, wire["latest_version"].as_str().unwrap());
+        };
+        check_wire(&rows[0]);
+        let mut emitted = 0;
+        while let Ok(event) = events.try_recv() {
+            if let yezi_net::events::CoreEvent::UpdateItemFound(item) = event {
+                check_wire(&item);
+                emitted += 1;
+            }
+        }
+        assert_eq!(emitted, 1);
+        let cached = rt.updates().get_cached_updates().unwrap();
+        assert_eq!(cached.len(), 1);
+        check_wire(&cached[0]);
+    }
+    #[tokio::test]
+    async fn scanner_selects_same_executable_with_distinct_desktop_argv_across_upgrade_and_restart()
+    {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let build = |version: &str| {
+            let src = yezi_net::test_support::private_tempdir();
+            fs::create_dir_all(src.path().join("DEBIAN")).unwrap();
+            fs::create_dir_all(src.path().join("usr/bin")).unwrap();
+            fs::create_dir_all(src.path().join("usr/share/applications")).unwrap();
+            fs::write(
+                src.path().join("DEBIAN/control"),
+                format!(
+                    "Package: multi-argv
+Version: {version}
+Architecture: all
+Maintainer: Test <test@example.invalid>
+Description: fixture
+"
+                ),
+            )
+            .unwrap();
+            let binary = src.path().join("usr/bin/picked-editor");
+            fs::write(
+                &binary,
+                r#"#!/bin/sh
+printf %s "$1" > './argument.tmp' && /usr/bin/mv './argument.tmp' './argument.called'
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            for variant in ["plain", "review"] {
+                let argv = if version == "3.0" {
+                    format!("external-{variant}")
+                } else {
+                    variant.to_owned()
+                };
+                fs::write(
+                    src.path()
+                        .join("usr/share/applications")
+                        .join(format!("{variant}.desktop")),
+                    format!(
+                        "[Desktop Entry]
+Type=Application
+Name=Review IDE
+Exec=/usr/bin/picked-editor --{argv}
+"
+                    ),
+                )
+                .unwrap();
+            }
+            let archive = root.join(format!("fixtures-{version}.deb"));
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src.path())
+                .arg(&archive)
+                .status()
+                .unwrap()
+                .success());
+            fs::read(archive).unwrap()
+        };
+        let initial = start_mock_github(MockReleaseSpec {
+            tag_name: "1.0",
+            assets: vec![("multi-argv_1.0_all.deb", 5_000_000, build("1.0"), true)],
+        })
+        .await;
+        let mut rt = boot(data.path(), &sandbox).await;
+        let first = DEB_API
+            .scope(
+                initial.base,
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap_err();
+        assert!(first.to_string().contains("入口待核对"), "{first}");
+        let id = "acme/review-ide";
+        let collect = |item: crate::scanner::AppMatchResult| {
+            std::iter::once(item.primary_candidate())
+                .chain(item.alternative_sources)
+                .collect::<Vec<_>>()
+        };
+        let found = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.catalog_id == id)
+            .expect("same path may have multiple valid launch choices");
+        let choices = collect(found);
+        assert_eq!(choices.len(), 2, "{choices:?}");
+        assert_eq!(
+            choices[0].resolved_executable_path,
+            choices[1].resolved_executable_path
+        );
+        assert_ne!(choices[0].deb_entry_choice, choices[1].deb_entry_choice);
+        let request = |candidate: &crate::scanner::MatchedSourceCandidate, key| {
+            crate::scanner::ImportAppRequest {
+                deb_entry_choice: key,
+                app_id: id.into(),
+                app_name: "Review IDE".into(),
+                version: "1.0".into(),
+                install_path: candidate.resolved_executable_path.clone(),
+                uninstall_command: None,
+                installed_at: None,
+                install_method: None,
+                package_name: candidate.scanned.package_name.clone(),
+            }
+        };
+        let review = choices
+            .iter()
+            .find(|c| c.scanned.display_name.ends_with("(review.desktop)"))
+            .unwrap();
+        for key in [None, Some("0".repeat(64))] {
+            assert!(rt
+                .scanner()
+                .import_matched_apps(vec![request(review, key)])
+                .await
+                .is_err());
+        }
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![request(review, review.deb_entry_choice.clone())])
+                .await
+                .unwrap(),
+            1
+        );
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        let marker = root.join("usr/bin/argument.called");
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--review");
+        fs::remove_file(&marker).unwrap();
+        let new = start_mock_github(MockReleaseSpec {
+            tag_name: "2.0",
+            assets: vec![("multi-argv_2.0_all.deb", 5_000_000, build("2.0"), true)],
+        })
+        .await;
+        let upgraded = DEB_API
+            .scope(
+                new.base,
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        assert_eq!(upgraded.version, "2.0");
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .deployed_deb_release(&upgraded)
+                .unwrap()
+                .as_deref(),
+            Some("2.0")
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--review");
+        fs::remove_file(&marker).unwrap();
+
+        // Fail only selected read operations. Actual file ownership, package
+        // database and SQLite survive; neither transient fault may hide the
+        // row, offer another choice, or change its release binding on restart.
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        for (list, owner) in [(true, false), (false, true)] {
+            sandbox.set_entry_read_fault(list, owner);
+            let entries = rt.installer().get_installed_apps().await.unwrap();
+            let visible = entries.iter().find(|app| app.app_id == id).unwrap();
+            assert_eq!(visible.version, "2.0");
+            assert_eq!(visible.asset_sha256, upgraded.asset_sha256);
+            assert!(!rt
+                .scanner()
+                .scan_and_match_local_apps()
+                .await
+                .unwrap()
+                .iter()
+                .any(|item| item.catalog_id == id));
+            assert!(rt.installer().launch_app(id).await.is_err());
+            assert!(!marker.exists());
+        }
+        sandbox.set_entry_read_fault(false, false);
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|app| app.app_id == id));
+        // Leaving the executable unchanged cannot silently select other argv.
+        fs::remove_file(root.join("usr/share/applications/review.desktop")).unwrap();
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(!marker.exists());
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|app| app.app_id == id));
+        let still_valid = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.catalog_id == id)
+            .expect("valid alternate choice still available");
+        let only = still_valid.primary_candidate();
+        assert!(only.scanned.display_name.ends_with("(plain.desktop)"));
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![request(&only, only.deb_entry_choice.clone())])
+                .await
+                .unwrap(),
+            1
+        );
+        let row = rt
+            .state
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.asset_sha256, upgraded.asset_sha256);
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .deployed_deb_release(&row)
+                .unwrap()
+                .as_deref(),
+            Some("2.0")
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--plain");
+        fs::remove_file(&marker).unwrap();
+
+        // Upgrade the same Deb package outside YeZi. Its program path remains
+        // the same while the real desktop argv changes. No fallback execution,
+        // archive witness or removal grant can cross that installation boundary.
+        build("3.0");
+        independent_dpkg(
+            &sandbox,
+            &["-i", "--", root.join("fixtures-3.0.deb").to_str().unwrap()],
+        );
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(!marker.exists());
+        let external = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.catalog_id == id)
+            .expect("fresh choices from the current package");
+        let choices = collect(external);
+        assert_eq!(choices.len(), 2);
+        let review = choices
+            .iter()
+            .find(|c| c.scanned.display_name.ends_with("(review.desktop)"))
+            .unwrap();
+        assert_eq!(
+            review.scanned.package_name.as_deref(),
+            Some("multi-argv:all")
+        );
+        assert_eq!(review.local_version, "3.0");
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|app| app.app_id == id));
+        for old in [None, only.deb_entry_choice.clone()] {
+            assert!(rt
+                .scanner()
+                .import_matched_apps(vec![request(review, old)])
+                .await
+                .is_err());
+        }
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![request(review, review.deb_entry_choice.clone())])
+                .await
+                .unwrap(),
+            1
+        );
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        let rows = rt.installer().get_installed_apps().await.unwrap();
+        let selected = rows.iter().find(|row| row.app_id == id).unwrap();
+        assert_eq!(selected.version, "3.0");
+        assert!(selected.asset_name.is_empty());
+        assert!(selected.asset_sha256.is_empty());
+        assert!(selected.uninstall_command.is_none());
+        {
+            let db = rt.state.db().unwrap();
+            assert!(db.deployed_deb_release(selected).unwrap().is_none());
+            assert!(db.installation(id).unwrap().removal_grant.is_none());
+        }
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--external-review");
+    }
+
+    #[tokio::test]
+    async fn scanner_entry_choice_resolves_two_clis_for_one_generation_without_new_removal_rights()
+    {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let src = yezi_net::test_support::private_tempdir();
+        fs::create_dir_all(src.path().join("DEBIAN")).unwrap();
+        fs::create_dir_all(src.path().join("usr/bin")).unwrap();
+        fs::write(src.path().join("DEBIAN/control"),"Package: curated-utilities\nVersion: 1.0\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: Fixture CLIs\n").unwrap();
+        for name in ["first-tool", "second-tool"] {
+            let f = src.path().join("usr/bin").join(name);
+            fs::write(
+                &f,
+                format!("#!/bin/sh\nprintf %s {name} > './{name}.tmp' && /usr/bin/mv './{name}.tmp' './{name}.called'\n"),
+            )
+            .unwrap();
+            fs::set_permissions(f, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let deb = root.join("two.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("--build")
+            .arg(src.path())
+            .arg(&deb)
+            .status()
+            .unwrap()
+            .success());
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "Release_1.0_all.deb",
+                    5_000_000,
+                    fs::read(deb).unwrap(),
+                    true,
+                )],
+            },
+            Some(RequestLog::default()),
+            false,
+        )
+        .await;
+        let rt = boot(data.path(), &sandbox).await;
+        let fail = DEB_API
+            .scope(
+                site.base,
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap_err();
+        assert!(fail.to_string().contains("入口待核对"), "{fail}");
+        let id = "acme/review-ide";
+        let found = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.catalog_id == id)
+            .unwrap();
+        let paths = std::iter::once(found.primary_candidate())
+            .chain(found.alternative_sources.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(
+            |r| r.confidence_tier == crate::scanner::ConfidenceTier::Medium
+                && r.scanned.package_name.as_deref() == Some("curated-utilities:all")
+                && r.resolved_executable_path
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).is_absolute())
+        ));
+        let selection = |file: &str, pkg: &str| crate::scanner::ImportAppRequest {
+            deb_entry_choice: None,
+            app_id: id.into(),
+            app_name: "Review IDE".into(),
+            version: String::new(),
+            install_path: Some(root.join("usr/bin").join(file).display().to_string()),
+            installed_at: None,
+            uninstall_command: None,
+            install_method: None,
+            package_name: Some(pkg.into()),
+        };
+        // The actual package database already changed, but an arbitrary file or a
+        // different package selected by mistake cannot finish the original operation.
+        for bad in [
+            selection("first-tool", "another-package"),
+            selection("not-an-entry", "curated-utilities"),
+        ] {
+            assert!(rt.scanner().import_matched_apps(vec![bad]).await.is_err());
+        }
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selection("second-tool", "curated-utilities")])
+                .await
+                .unwrap(),
+            1
+        );
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        let app = rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.app_id == id)
+            .unwrap();
+        let gen = rt.state.db().unwrap().installation_revision(id).unwrap();
+        assert_eq!(app.install_method, "deb");
+        assert!(app.install_path.ends_with("/second-tool"));
+        assert!(app.asset_sha256.is_empty());
+        assert_eq!(
+            rt.state.db().unwrap().deployed_deb_release(&app).unwrap(),
+            None
+        );
+        let receipt = || {
+            rt.state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT receipt FROM installer_evidence WHERE app_id=?1",
+                    [id],
+                )
+                .unwrap()
+                .unwrap()
+        };
+        assert!(receipt().ends_with("|unbound"));
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        let marker = root.join("usr/bin/second-tool.called");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(marker).unwrap(), b"second-tool");
+        assert!(!root.join("usr/bin/first-tool.called").exists());
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            rt.state.db().unwrap().installation_revision(id).unwrap(),
+            gen
+        );
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![selection("first-tool", "curated-utilities")])
+            .await
+            .is_err());
+        assert!(receipt().ends_with("|unbound"));
+        std::fs::rename(
+            root.join("usr/bin/second-tool"),
+            root.join("usr/bin/retired"),
+        )
+        .unwrap();
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(!root.join("usr/bin/first-tool.called").exists());
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|a| a.app_id == id));
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selection("first-tool", "curated-utilities")])
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !root.join("usr/bin/first-tool.called").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(receipt().ends_with("|unbound"));
+    }
+    #[tokio::test]
+    async fn old_release_reply_after_two_real_upgrades_cannot_emit_or_cache_a_stale_update() {
+        let sandbox = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        async fn update_site(root: &Path, tag: &str, version: &str) -> TestServer {
+            let name = format!("review-ide_{tag}_all.deb");
+            start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: tag,
+                    assets: vec![(&name, 5_000_000, build(root, version), true)],
+                },
+                Some(RequestLog::default()),
+                false,
+            )
+            .await
+        }
+        let install = |base: String, mode, attempt| {
+            let rt = rt.clone();
+            let sandbox = sandbox.clone();
+            async move {
+                DEB_API
+                    .scope(
+                        base,
+                        sandbox.scope(rt.installer().install_app_attempt(
+                            req(mode),
+                            None,
+                            Some(attempt),
+                        )),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let first = update_site(sandbox.root_path(), "1.0", "1:1.5.0-1").await;
+        install(first.base, InstallMode::Install, 1).await;
+        let stale = update_site(sandbox.root_path(), "99.0", "1:1.5.0-99").await;
+        // Hold the old reader *after* it has captured its installed snapshot and sent HTTP.
+        // Use another runtime+SQLite connection as a real writer; no service locks or clocks
+        // are mocked. No sleep determines ordering.
+        let reader = boot(data.path(), &sandbox).await;
+        let mut stream = reader.state.events.subscribe();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (resume, gate) = tokio::sync::oneshot::channel();
+        let forward = tokio::spawn(async move {
+            let mut pause = Some((entered, gate));
+            while let Ok((mut socket, _)) = listener.accept().await {
+                if let Some((entered, gate)) = pause.take() {
+                    let _ = entered.send(());
+                    if gate.await.is_err() {
+                        break;
+                    }
+                }
+                let target = stale.base.trim_start_matches("http://").to_owned();
+                tokio::spawn(async move {
+                    let mut server = tokio::net::TcpStream::connect(target).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut server).await;
+                });
+            }
+        });
+        let old = tokio::spawn(async move {
+            let src = DetailSources {
+                github_api_base: Some(&base),
+                forge: None,
+            };
+            crate::services::updates_check::check_for_updates_inner(&reader.state, true, src).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+            .await
+            .expect("old HTTP arrived")
+            .unwrap();
+        let second = update_site(sandbox.root_path(), "2.0", "1:1.5.0-2").await;
+        let third = update_site(sandbox.root_path(), "3.0", "1:1.5.0-3").await;
+        let b = install(second.base, InstallMode::Update, 2).await;
+        let c = install(third.base.clone(), InstallMode::Update, 3).await;
+        assert_eq!(b.version, c.version); // both normalize to 1.5.0
+        let current = DetailSources {
+            github_api_base: Some(&third.base),
+            forge: None,
+        };
+        assert!(
+            crate::services::updates_check::check_for_updates_inner(&rt.state, true, current)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let row = || {
+            rt.state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT latest_version FROM update_results WHERE app_id='acme/review-ide'",
+                    [],
+                )
+                .unwrap()
+        };
+        assert_eq!(row().as_deref(), Some("3.0"));
+        resume.send(()).unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(10), old)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        while let Ok(event) = stream.try_recv() {
+            assert!(
+                !matches!(event, yezi_net::events::CoreEvent::UpdateItemFound(_)),
+                "stale update reached the UI"
+            );
+        }
+        assert_eq!(row().as_deref(), Some("3.0"));
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        forward.abort();
+    }
+    #[tokio::test]
+    async fn failed_receipt_commit_recovers_only_once_without_rerunning_dpkg() {
+        let sandbox = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let root = sandbox.root_path();
+        let rt = boot(data.path(), &sandbox).await;
+        let release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "review-ide_1.0_all.deb",
+                    5_000_000,
+                    build(root, "1.0"),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        let other = root.join("neighbor.deb");
+        fs::write(
+            &other,
+            build_at(
+                root,
+                "1.0",
+                "neighbor-desk",
+                "neighbor-desk",
+                "Neighbor Desk",
+            ),
+        )
+        .unwrap();
+        independent_dpkg(&sandbox, &["-i", "--", other.to_str().unwrap()]);
+        rt.scanner()
+            .import_matched_apps(vec![crate::scanner::ImportAppRequest {
+                deb_entry_choice: None,
+                app_id: "studio/neighbor".into(),
+                app_name: "Neighbor Desk".into(),
+                version: "1.0".into(),
+                install_path: Some(root.join("usr/sbin/neighbor-desk").display().to_string()),
+                installed_at: Some(2),
+                uninstall_command: None,
+                install_method: None,
+                package_name: None,
+            }])
+            .await
+            .unwrap();
+        rt.state.db().unwrap().exec_write("CREATE TRIGGER deny_test_receipt BEFORE INSERT ON installer_evidence WHEN NEW.app_id='acme/review-ide' BEGIN SELECT RAISE(ABORT,'simulated receipt failure'); END",[]).unwrap();
+        let err = DEB_API
+            .scope(
+                release.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(9),
+                )),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("simulated receipt failure"),
+            "{err}"
+        );
+        let visible = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].app_id, "studio/neighbor");
+        let logs = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("usr/sbin/review-ide")).unwrap(),
+            "1.0"
+        );
+        {
+            let db = rt.state.db().unwrap();
+            assert!(db.get_managed_record("acme/review-ide").unwrap().is_none());
+            assert_eq!(db.deb_pending_intents().unwrap()[0].3, "deb_observed");
+            assert!(db
+                .record_exists("SELECT 1 FROM uninstall_history WHERE kind='operation'", [])
+                .unwrap());
+            db.exec_write("DROP TRIGGER deny_test_receipt", []).unwrap();
+        }
+        drop(rt);
+        let mut rev = None;
+        for _ in 0..2 {
+            let rt = boot(data.path(), &sandbox).await;
+            let apps = rt.installer().get_installed_apps().await.unwrap();
+            assert!(apps
+                .iter()
+                .any(|a| a.app_id == "acme/review-ide" && a.version == "1.0"));
+            let db = rt.state.db().unwrap();
+            let r = db.installation_revision("acme/review-ide").unwrap();
+            assert_eq!(r, *rev.get_or_insert(r));
+            assert!(db.deb_pending_intents().unwrap().is_empty());
+            assert_eq!(
+                db.query_scalar_opt::<i64, _>(
+                    "SELECT count(*) FROM installer_evidence WHERE app_id='acme/review-ide'",
+                    []
+                )
+                .unwrap(),
+                Some(1)
+            );
+            assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), logs);
+            drop(db);
+            let backup_path = data.path().join("backup.json");
+            rt.social().export_backup_to(&backup_path).unwrap();
+            let raw = fs::read_to_string(backup_path).unwrap();
+            assert!(
+                !raw.contains("lifecycle_operations")
+                    && !raw.contains("installer_evidence")
+                    && !raw.contains("receipt_bindings")
+            );
+            let proof = rt
+                .state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT receipt FROM installer_evidence WHERE app_id='acme/review-ide'",
+                    [],
+                )
+                .unwrap()
+                .unwrap();
+            assert!(!raw.contains(&proof));
+        }
+    }
+    #[tokio::test]
+    async fn install_restart_update_and_remove_using_real_package_database() {
+        let sandbox = DebSandbox::new().unwrap();
+        // Keep application data beside, not inside, the package root.
+        let data = yezi_net::test_support::private_tempdir();
+        let root = sandbox.root_path();
+        let binary = root.join("usr/sbin/review-ide");
+        let log = RequestLog::default();
+        for (version, mode) in [
+            ("1.0.0", InstallMode::Install),
+            ("2.0.0", InstallMode::Update),
+            ("2.0.1", InstallMode::Update),
+        ] {
+            let asset_name = format!("WezTerm-{version}-Ubuntu22.04.deb");
+            let bytes = build(root, version);
+            let mut assets = vec![(asset_name.as_str(), 5_000_000, bytes.clone(), true)];
+            if mode == InstallMode::Update {
+                assets.insert(
+                    0,
+                    ("WezTerm-2.0-Debian12.deb", 5_000_000, bytes.clone(), true),
+                );
+                assets.push(("WezTerm-canary-2.0-Ubuntu22.04.deb", 5_000_000, bytes, true));
+            }
+            if version == "2.0.1" {
+                assets.reverse();
+            }
+            let release = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: version,
+                    assets,
+                },
+                Some(log.clone()),
+                false,
+            )
+            .await;
+            let rt = boot(data.path(), &sandbox).await;
+            if mode == InstallMode::Update {
+                let found = sandbox
+                    .scope(rt.installer().get_installed_apps())
+                    .await
+                    .unwrap();
+                assert!(found.iter().any(|a| a.app_id == "acme/review-ide"
+                    && a.version == if version == "2.0.0" { "1.0.0" } else { "2.0.0" }));
+            }
+            DEB_API
+                .scope(
+                    release.base.clone(),
+                    sandbox.scope(async {
+                        let app = rt
+                            .installer()
+                            .install_app_attempt(req(mode), None, Some(100))
+                            .await
+                            .unwrap();
+                        assert_eq!(app.version, version);
+                        assert_eq!(Path::new(&app.install_path), binary);
+                        assert_eq!(fs::read_to_string(&binary).unwrap(), version);
+                        // Explicit reinstall exercises conditional GETs with the same live Release.
+                        rt.installer()
+                            .install_app_attempt(req(mode), None, Some(101))
+                            .await
+                            .unwrap();
+                    }),
+                )
+                .await;
+        }
+        let bad = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "3.0",
+                assets: vec![(
+                    "review-ide_3.0_all.deb",
+                    5_000_000,
+                    build(root, "3.0"),
+                    true,
+                )],
+            },
+            Some(log.clone()),
+            true,
+        )
+        .await;
+        let before = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        let rt = boot(data.path(), &sandbox).await;
+        assert!(DEB_API
+            .scope(
+                bad.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(102)
+                ))
+            )
+            .await
+            .is_err());
+        assert_eq!(before, fs::read(root.join("var/log/dpkg.log")).unwrap());
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "2.0.1");
+        drop(rt);
+        let log = log.lock().unwrap().clone();
+        assert!(log.iter().any(|s| s == "→304"));
+        assert!(log.iter().any(|s| s.contains("/dl/SHA256SUMS")));
+        assert!(log
+            .iter()
+            .any(|s| s.contains("/dl/WezTerm-2.0.0-Ubuntu22.04.deb")));
+        assert!(log
+            .iter()
+            .any(|s| s.to_ascii_lowercase().contains("if-none-match:")));
+        assert!(!log
+            .iter()
+            .any(|r| r.lines().next().is_some_and(|s| s.contains("GET /dl/")
+                && (s.to_ascii_lowercase().contains("debian12") || s.contains("canary")))));
+        let rt = boot(data.path(), &sandbox).await;
+        sandbox
+            .scope(async {
+                use crate::services::UninstallOutcome;
+                let UninstallOutcome::Confirm { token, .. } = rt
+                    .installer()
+                    .uninstall_reviewed("acme/review-ide", None, false)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected removal review");
+                };
+                assert!(matches!(
+                    rt.installer()
+                        .uninstall_reviewed("acme/review-ide", Some(token), false)
+                        .await
+                        .unwrap(),
+                    UninstallOutcome::Done { .. }
+                ));
+                assert!(!binary.exists());
+                assert!(rt
+                    .state
+                    .db()
+                    .unwrap()
+                    .get_installed_app("acme/review-ide")
+                    .unwrap()
+                    .is_none());
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn host_capability_prevents_an_unusable_download_and_tracks_refresh() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, downloads, _) = setup_state(tmp.path());
+    let name = "demo_1.0_amd64.deb";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0",
+        assets: vec![(name, 5_000_000, vec![1, 2, 3, 4], true)],
+    })
+    .await;
+    let mut source = SourcesHost {
+        state: &state,
+        system_tools: false,
+        sources: DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+    };
+    let target = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let id = "acme/demo";
+    let mut detail = source.resolve_detail(id, false).await.unwrap();
+    source.install_environment().project(&mut detail, target);
+    let disabled = detail
+        .releases
+        .iter()
+        .find(|a| a.name == name)
+        .unwrap()
+        .actions
+        .unwrap();
+    assert!(!disabled.install.can_attempt());
+    assert!(disabled.download.can_attempt());
+    let result = crate::installer::download::select_download_asset_with_plan(
+        &source,
+        id,
+        InstallMode::Install,
+        &InstalledLayout::None,
+        Some(name),
+        target,
+    )
+    .await;
+    assert!(result.unwrap_err().contains("missing_package_tool"));
+    assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
+    source.system_tools = true;
+    source.install_environment().project(&mut detail, target);
+    assert!(detail
+        .releases
+        .iter()
+        .find(|a| a.name == name)
+        .unwrap()
+        .actions
+        .unwrap()
+        .install
+        .can_attempt());
+    let (_, asset) = crate::installer::download::select_download_asset_with_plan(
+        &source,
+        id,
+        InstallMode::Install,
+        &InstalledLayout::None,
+        Some(name),
+        target,
+    )
+    .await
+    .unwrap();
+    assert_eq!(asset.name, name);
+}
+
+#[tokio::test]
+async fn host_capability_blocks_cross_platform_install_but_not_explicit_download() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let name = "demo-win64-setup.exe";
+    let bytes = synthetic_pe(2, b"not executed");
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0",
+        assets: vec![(name, 5_000_000, bytes.clone(), true)],
+    })
+    .await;
+    let source = SourcesHost {
+        state: &state,
+        system_tools: false,
+        sources: DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+    };
+    let target = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let id = "acme/demo";
+    let mut details = source.resolve_detail(id, false).await.unwrap();
+    source.install_environment().project(&mut details, target);
+    let projected = details
+        .releases
+        .iter()
+        .find(|a| a.name == name)
+        .unwrap()
+        .actions
+        .unwrap();
+    assert_eq!(
+        projected.install,
+        crate::models::ActionAvailability::WrongPlatform
+    );
+    assert_eq!(
+        projected.download,
+        crate::models::ActionAvailability::Available
+    );
+    let error = crate::installer::download::select_download_asset_with_plan(
+        &source,
+        id,
+        InstallMode::Install,
+        &InstalledLayout::None,
+        Some(name),
+        target,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("wrong_platform"));
+    assert!(!srv
+        .requests()
+        .iter()
+        .any(|r| r.contains(&format!("/dl/{name}"))));
+    let events = yezi_net::events::EventHub::new(16);
+    let downloaded = crate::installer::download::download_only(&events, &source, id, Some(name))
+        .await
+        .unwrap();
+    assert_eq!(downloaded.file_name, "acmedemo_demo-win64-setup.exe");
+    assert_eq!(std::fs::read(downloaded.file_path).unwrap(), bytes);
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn visible_card_batch_uses_only_fresh_public_rows_and_current_machine_facts() {
+    use crate::models::ActionAvailability;
+    use crate::services::installer_query::cached_card_actions;
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let state = Arc::new(state);
+    let id = "acme/demo";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0",
+        assets: vec![("demo-win64-setup.exe", 5_000_000, vec![0; 128], true)],
+    })
+    .await;
+    let mut detail = {
+        let source = SourcesHost {
+            state: &state,
+            system_tools: false,
+            sources: DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+        };
+        source.resolve_detail(id, false).await.unwrap()
+    };
+    drop(srv);
+    let asset = detail.releases.first_mut().unwrap();
+    asset.os = "windows".into();
+    asset.kind = "setup_exe".into();
+    asset.arch = "x86_64".into();
+    // Never trust action flags persisted by a previous machine.
+    asset.actions = Some(crate::models::ReleaseActions {
+        observed_package_choice: None,
+        install: ActionAvailability::Available,
+        download: ActionAvailability::Available,
+        update: ActionAvailability::Available,
+        uninstall: ActionAvailability::Available,
+    });
+    detail.releases.truncate(1);
+    {
+        let db = state.db().unwrap();
+        db.set_setting("detail_cache_ttl_minutes", "60").unwrap();
+        db.save_app_detail(id, &detail).unwrap();
+        let mut private = detail.clone();
+        private.is_private = true;
+        db.save_app_detail("acme/private", &private).unwrap();
+    }
+    let rows = cached_card_actions(
+        state.clone(),
+        vec![id.into(), "acme/private".into(), "acme/uncached".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.get(id), Some(&ActionAvailability::WrongPlatform));
+    let a = &mut detail.releases[0];
+    a.name = "demo-x86_64.AppImage".into();
+    a.os = "linux".into();
+    a.kind = "appimage".into();
+    state.db().unwrap().save_app_detail(id, &detail).unwrap();
+    assert!(cached_card_actions(state.clone(), vec![id.into()])
+        .await
+        .unwrap()[id]
+        .can_attempt());
+    state
+        .db()
+        .unwrap()
+        .set_setting("detail_cache_ttl_minutes", "0")
+        .unwrap();
+    assert!(cached_card_actions(state.clone(), vec![id.into()])
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(cached_card_actions(state, vec![id.into(); 129])
+        .await
+        .is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires real RPM and rpmbuild in scripts/test-isolated-rpm-lifecycle.sh"]
+async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
+    PRIVATE_RPM_TRANSACTIONS
+        .scope(true, isolated_rpm_writes())
+        .await;
+}
+#[cfg(target_os = "linux")]
+async fn isolated_rpm_writes() {
+    use crate::installer::{engine::ExternalEvidenceReader, platform::linux::rpm_fixture::Probe};
+    static LAUNCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static FIX: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    fn fixture() -> Probe<'static> {
+        let (root, executable) = FIX.get().unwrap();
+        Probe { root, executable }
+    }
+    let scratch = PathBuf::from(std::env::var_os("YEZI_RPM_TEST_SCRATCH").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(scratch.starts_with(std::env::temp_dir()));
+    FIX.set((scratch.join("core-root"), scratch.join("query")))
+        .unwrap();
+    let fixture_state = yezi_net::test_support::private_tempdir();
+    let mut env = EngineEnv::from(TargetHost::current());
+    env.external_evidence = ExternalEvidenceReader {
+        #[cfg(target_os = "linux")]
+        rpm_inventory: |expected| fixture().inventory(expected),
+        installer: |path, kind| {
+            (*kind == AssetKind::Rpm)
+                .then(|| fixture().archive(path))
+                .flatten()
+        },
+        candidates: |expected| fixture().candidates(expected),
+        program: |p| fixture().owner(p),
+    };
+    env.run_external_installer = |sealed, kind, _| {
+        Box::pin(async move {
+            assert_eq!(kind, &AssetKind::Rpm);
+            LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let probe = fixture();
+            let copy = tempfile::NamedTempFile::new_in(probe.root.parent().unwrap())?;
+            std::fs::copy(sealed, copy.path())?;
+            let flag = probe.install_flag(copy.path())?;
+            let result = std::process::Command::new(probe.executable)
+                .args([flag, "--"])
+                .arg(copy.path())
+                .output()?;
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            Ok(())
+        })
+    };
+    let id = "owner/yezi-048-cli";
+    for (v, name) in [
+        ("1.0.0", "yezi-048-cli-1.0.0-linux-x86_64.rpm"),
+        ("2.0.0", "yezi-048-cli-2.0.0-linux-x86_64.rpm"),
+        ("3.0.0", "yezi-048-cli-3.0.0-linux-x86_64.rpm"),
+    ] {
+        let package = std::fs::read(scratch.join(name)).unwrap();
+        let calls = RequestLog::default();
+        let srv = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: v,
+                assets: vec![(name, package.len() as u64, package, true)],
+            },
+            Some(calls.clone()),
+            false,
+        )
+        .await;
+        let (state, _, _) = setup_state(fixture_state.path());
+        crate::repositories::detail_service::resolve_app_detail(
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            id,
+            true,
+        )
+        .await
+        .unwrap();
+        if v == "2.0.0" {
+            let before = calls.lock().unwrap().len();
+            let denied = PRIVATE_RPM_TRANSACTIONS
+                .scope(
+                    false,
+                    install_or_update_with_sources(
+                        None,
+                        &state,
+                        DetailSources {
+                            github_api_base: Some(&srv.base),
+                            forge: None,
+                        },
+                        InstallRequest {
+                            app_id: id.into(),
+                            mode: InstallMode::Install,
+                            asset_name: Some(name.into()),
+                            ..Default::default()
+                        },
+                        env,
+                    ),
+                )
+                .await
+                .unwrap_err();
+            assert!(denied.to_string().contains("系统包管理器更新"));
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                before,
+                "no release/asset request for blocked system update"
+            );
+            assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+        let result = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: id.to_owned(),
+                asset_name: Some(name.into()),
+                ..Default::default()
+            },
+            env,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            panic!(
+                "native RPM {v}: {e:?}; history {:?}; launch count {:?}",
+                state.db().unwrap().uninstall_history().unwrap(),
+                LAUNCHES.load(std::sync::atomic::Ordering::SeqCst)
+            )
+        });
+        let expected = fixture().root.join("opt/yezi-048-cli/bin/yezi-048-cli");
+        assert_eq!(Path::new(&result.install_path), expected);
+        let out = std::process::Command::new(&expected).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            if v == "3.0.0" { "2.0.0" } else { v }
+        );
+        drop(state);
+        let (opened, _, _) = setup_state(fixture_state.path());
+        assert_eq!(
+            opened
+                .db()
+                .unwrap()
+                .get_installed_app(id)
+                .unwrap()
+                .unwrap()
+                .version,
+            if v == "3.0.0" { "2.0.0" } else { v }
+        );
+        let history = opened.db().unwrap().uninstall_history().unwrap();
+        assert!(history
+            .iter()
+            .filter_map(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+            .any(|r| r["status"] == "completed"
+                && r["version"] == v
+                && r["fresh_before"]["expected"]["native_stamp"].as_str()
+                    == Some(match v {
+                        "1.0.0" => "1:1.0.0-2",
+                        "2.0.0" => "1:2.0.0-2",
+                        _ => "1:2.0.0-3",
+                    })));
+        if v == "3.0.0" {
+            // Exercise the real shared update service, replacing only the rpmdb
+            // lookup with its private-root equivalent. No subprocess is launched by a refresh.
+            let current = DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            };
+            for _ in 0..2 {
+                assert!(
+                    crate::services::updates_check::check_inventory_with_evidence(
+                        &opened,
+                        true,
+                        current,
+                        env.external_evidence
+                    )
+                    .await
+                    .unwrap()
+                    .is_empty()
+                );
+            }
+            assert!(calls.lock().unwrap().iter().any(|s| s == "→304"));
+            let different =
+                std::fs::read(scratch.join("yezi-048-cli-1.0.0-linux-x86_64.rpm")).unwrap();
+            let replacement = start_mock_github(MockReleaseSpec {
+                tag_name: v,
+                assets: vec![(name, different.len() as u64, different, true)],
+            })
+            .await;
+            let sources = DetailSources {
+                github_api_base: Some(&replacement.base),
+                forge: None,
+            };
+            let rebuilt = crate::services::updates_check::check_inventory_with_evidence(
+                &opened,
+                true,
+                sources,
+                env.external_evidence,
+            )
+            .await
+            .unwrap();
+            assert_eq!(rebuilt.len(), 1);
+            assert_eq!(rebuilt[0].latest_version, "3.0.0");
+        }
+    }
+    let package = std::fs::read(scratch.join("wrong.rpm")).unwrap();
+    let name = "yezi-048-cli-4.0.0-linux-x86_64.rpm";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "4.0.0",
+        assets: vec![(name, package.len() as u64, package, true)],
+    })
+    .await;
+    let (state, _, _) = setup_state(fixture_state.path());
+    let source = DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    crate::repositories::detail_service::resolve_app_detail(&state, source, id, true)
+        .await
+        .unwrap();
+    let newer = crate::services::updates_check::check_inventory_with_evidence(
+        &state,
+        true,
+        source,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(newer.len(), 1);
+    assert_eq!(newer[0].latest_version, "4.0.0");
+    let error = install_or_update_with_sources(
+        None,
+        &state,
+        source,
+        InstallRequest {
+            app_id: id.to_owned(),
+            asset_name: Some(name.into()),
+            ..Default::default()
+        },
+        env,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("身份无法匹配"), "{error}");
+    assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .unwrap()
+            .version,
+        "2.0.0"
+    );
+    assert!(!std::process::Command::new(fixture().executable)
+        .args(["-q", "--", "yezi-048-other"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    // Simulate a legitimate external replacement in the **private** rpmdb. The
+    // old SQLite receipt cannot suppress the already known upstream release.
+    let tool = fixture().executable;
+    let same = scratch.join("yezi-048-cli-3.0.0-linux-x86_64.rpm");
+    let entry = fixture().root.join("opt/yezi-048-cli/bin/yezi-048-cli");
+    let old = fixture().owner(&entry).unwrap();
+    assert!(std::process::Command::new(tool)
+        .args(["-U", "--replacepkgs", "--"])
+        .arg(&same)
+        .status()
+        .unwrap()
+        .success());
+    let new = fixture().owner(&entry).unwrap();
+    assert_eq!(old.native_stamp, new.native_stamp);
+    assert_ne!(old.rpm_instance, new.rpm_instance);
+    let installed = state.db().unwrap().get_installed_app(id).unwrap().unwrap();
+    let receipt =
+        crate::installer::rpm_deployment::RpmReleaseProof::load(&state.db().unwrap(), &installed)
+            .unwrap()
+            .unwrap();
+    assert!(receipt.confirmed_release(env.external_evidence).is_none());
+    let original_generation = state.db().unwrap().installation(id).unwrap().generation;
+    let visible = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    let replaced = visible.iter().find(|r| r.app_id == id).unwrap();
+    assert!(replaced.asset_sha256.is_empty());
+    assert_eq!(replaced.version, "2.0.0");
+    let after_reinstall = state.db().unwrap().installation(id).unwrap();
+    assert!(after_reinstall.generation > original_generation);
+    let visible = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert!(visible.iter().any(|r| r.app_id == id));
+    assert_eq!(
+        state.db().unwrap().installation(id).unwrap().generation,
+        after_reinstall.generation
+    );
+    let previous = scratch.join("yezi-048-cli-1.0.0-linux-x86_64.rpm");
+    assert!(std::process::Command::new(tool)
+        .args(["-e", "--", "yezi-048-cli.x86_64"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new(tool)
+        .args(["-U", "--"])
+        .arg(previous)
+        .status()
+        .unwrap()
+        .success());
+    let name = "yezi-048-cli-3.0.0-linux-x86_64.rpm";
+    let bytes = std::fs::read(scratch.join(name)).unwrap();
+    let original = start_mock_github(MockReleaseSpec {
+        tag_name: "3.0.0",
+        assets: vec![(name, bytes.len() as u64, bytes, true)],
+    })
+    .await;
+    let src = DetailSources {
+        github_api_base: Some(&original.base),
+        forge: None,
+    };
+    let rows = crate::services::updates_check::check_inventory_with_evidence(
+        &state,
+        true,
+        src,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].latest_version, "3.0.0");
+    let installed = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        installed.iter().find(|r| r.app_id == id).unwrap().version,
+        "1.0.0"
+    );
+    let lower_generation = state.db().unwrap().installation(id).unwrap().generation;
+    // An ordinary external rpm upgrade, never a privileged YeZi transaction.
+    assert!(std::process::Command::new(tool)
+        .args(["-U", "--"])
+        .arg(same)
+        .status()
+        .unwrap()
+        .success());
+    drop(state);
+    let (state, _, _) = setup_state(fixture_state.path());
+    let installed = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        installed.iter().find(|r| r.app_id == id).unwrap().version,
+        "2.0.0"
+    );
+    let latest = state.db().unwrap().installation(id).unwrap();
+    assert!(latest.generation > lower_generation);
+    if std::env::var_os("YEZI_RPM_COEXIST_DEB").is_some() {
+        use crate::models::ActionAvailability::*;
+        let deb_db = fixture().root.join("var/lib/dpkg");
+        let deb_entry = fixture().root.join("opt/yezi-048-deb/bin/yezi-048-deb");
+        for (deb, rpm) in [(true, true), (false, true), (true, false)] {
+            assert_eq!(
+                fixture().routed_owner(&entry, deb.then_some(deb_db.as_path()), rpm),
+                rpm.then_some(Some(AssetKind::Rpm))
+            );
+            assert_eq!(
+                fixture().routed_owner(&deb_entry, deb.then_some(deb_db.as_path()), rpm),
+                deb.then_some(Some(AssetKind::Deb))
+            );
+            let tools = crate::installer::capabilities::InstallEnvironment {
+                deb_tools: deb,
+                rpm_tool: rpm,
+                pkexec: true,
+                ..Default::default()
+            };
+            for (name, available) in [("app-x86_64.rpm", rpm), ("app_1.0_amd64.deb", deb)] {
+                let (kind, os, arch) = yezi_assets::classify_asset_fields(name);
+                let detail:crate::models::ReleaseAsset=serde_json::from_value(serde_json::json!({
+                    "name":name,"download_url":"https://example.invalid/asset","size_bytes":2_000_000,
+                    "kind":kind,"os":os,"arch":arch,"recommended":false
+                })).unwrap();
+                let actions = tools.actions(&detail, TargetHost::current());
+                assert_eq!(
+                    actions.install,
+                    if available {
+                        RequiresInspection
+                    } else {
+                        MissingPackageTool
+                    }
+                );
+                assert_eq!(actions.download, Available);
+                if name.ends_with(".deb") && deb {
+                    assert_eq!(actions.uninstall, MissingRemovalHelper);
+                }
+            }
+        }
+        assert!(deb_entry.is_file());
+    }
+    let state = std::sync::Arc::new(state);
+    // Actual surviving package with the executable moved to a non-launchable
+    // location; this must not be conflated with an absent rpmdb instance.
+    assert!(std::process::Command::new(tool)
+        .args(["-U", "--"])
+        .arg(scratch.join("no-entry.rpm"))
+        .status()
+        .unwrap()
+        .success());
+    let rows = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    let current = rows.iter().find(|r| r.app_id == id).unwrap();
+    assert_eq!(current.version, "4.0.0");
+    assert!(current.install_path.is_empty());
+    assert!(state.db().unwrap().installation(id).unwrap().generation > latest.generation);
+    assert!(
+        crate::services::installer_query::launch_app(state.clone(), id.into())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("程序入口")
+    );
+    let latest = state.db().unwrap().installation(id).unwrap();
+    let refusal = crate::installer::InstallEngine::uninstall(state.as_ref(), id)
+        .await
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("RPM") && refusal.to_string().contains("系统软件包管理器")
+    );
+    assert!(!entry.exists());
+    assert!(fixture()
+        .root
+        .join("opt/yezi-048-cli/private/yezi-048-cli")
+        .is_file());
+    assert!(std::process::Command::new(tool)
+        .args(["-e", "--", "yezi-048-cli.x86_64"])
+        .status()
+        .unwrap()
+        .success());
+    // The same path is now owned by a different real RPM, not the original tool.
+    assert!(std::process::Command::new(tool)
+        .args(["-i", "--"])
+        .arg(scratch.join("wrong.rpm"))
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        fixture().owner(&entry).unwrap().identity.product,
+        "yezi-048-other.x86_64"
+    );
+    let rows = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert!(!rows.iter().any(|r| r.app_id == id));
+    let before_launch = std::fs::metadata(&entry).unwrap().permissions();
+    let error = crate::services::installer_query::launch_app(state.clone(), id.into())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("入口"));
+    assert_eq!(
+        std::fs::metadata(&entry).unwrap().permissions(),
+        before_launch
+    );
+    let imported_id = "owner/rpm-import";
+    let request = crate::scanner::ImportAppRequest {
+        app_id: imported_id.into(),
+        app_name: "Imported RPM".into(),
+        version: "untrusted".into(),
+        install_path: Some(entry.to_str().unwrap().into()),
+        uninstall_command: None,
+        installed_at: None,
+        install_method: None,
+        package_name: None,
+        deb_entry_choice: None,
+    };
+    let imported = crate::services::scanner::import_matched_apps_impl(
+        state.clone(),
+        vec![request],
+        false,
+        env.external_evidence,
+        |path| {
+            fixture().routed_owner(
+                Path::new(path),
+                std::env::var_os("YEZI_RPM_COEXIST_DEB")
+                    .map(|_| fixture().root.join("var/lib/dpkg"))
+                    .as_deref(),
+                true,
+            )
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported, 1);
+    let row = state
+        .db()
+        .unwrap()
+        .get_installed_app(imported_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.install_method, "rpm");
+    assert_eq!(row.version, "2.0.0");
+    assert!(row.asset_sha256.is_empty());
+    assert!(
+        crate::installer::InstallEngine::uninstall(&*state, imported_id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("RPM")
+    );
+    assert!(fixture().owner(&entry).is_some());
+    let db = state.db().unwrap();
+    assert!(db.get_managed_record(id).unwrap().is_some());
+    assert!(db.get_cached_update_version(id).unwrap().is_none());
+    assert!(db.installation(id).unwrap().preview_epoch > latest.preview_epoch);
+    assert_eq!(
+        std::fs::read(&entry).unwrap().get(..4),
+        Some(b"\x7fELF".as_slice())
+    );
+    assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn portable_releases_survive_two_reopens_db_failure_and_stale_consent_on_elf_and_pe() {
+    for (target, platform, renamed, member) in [
+        (TargetHost::current(), "linux-x86_64", "改名 tool", "tool"),
+        (win_host(), "windows-x86_64", "改名 tool.exe", "tool.exe"),
+    ] {
+        exercise_reopened_portable_releases(target, platform, renamed, member, None).await;
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+#[ignore = "scripts/test-macos-portable-linux-fixture.py supplies three distinct linked releases"]
+async fn linked_macos_releases_reopen_update_recover_and_preserve_their_neighbors() {
+    let dir = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_MACHO_RELEASES").unwrap());
+    exercise_reopened_portable_releases(
+        TargetHost::new(DetectedOs::MacOS, DetectedArch::X86_64),
+        "macos-x86_64",
+        "改名 tool",
+        "tool",
+        Some(&dir),
+    )
+    .await;
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+async fn exercise_reopened_portable_releases(
+    target: TargetHost,
+    platform: &str,
+    renamed: &str,
+    member: &str,
+    linked: Option<&Path>,
+) {
+    use crate::services::{
+        apply_action, preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome,
+    };
+    use std::{fs, process::Command};
+    const ID: &str = "acme/tool";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let shared = tmp.path().join("工具 bin");
+    fs::create_dir(&shared).unwrap();
+    let path = shared.join(renamed);
+    let neighbor = shared.join("settings.json");
+    fs::write(&neighbor, b"user preferences").unwrap();
+    let mut previous = Vec::new();
+    let mut outdated = None;
+    for version in ["1.0.0", "2.0.0", "3.0.0"] {
+        let program = if let Some(dir) = linked {
+            fs::read(dir.join(version).join("tool-x86_64")).unwrap()
+        } else if target.os == DetectedOs::Linux {
+            let src = tmp.path().join("version.c");
+            let out = tmp.path().join("fixture");
+            fs::write(
+                &src,
+                format!("#include <stdio.h>\nint main(void){{puts(\"{version}\");return 0;}}"),
+            )
+            .unwrap();
+            assert!(Command::new("cc")
+                .arg(&src)
+                .arg("-o")
+                .arg(&out)
+                .status()
+                .unwrap()
+                .success());
+            fs::read(out).unwrap()
+        } else {
+            synthetic_pe(3, version.as_bytes())
+        };
+        let archive = make_zip_bytes(&[(member, &program), ("README.md", b"release notes")]);
+        let name = format!("tool-{version}-{platform}.zip");
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: version,
+            assets: vec![(&name, 2_000_000, archive, true)],
+        })
+        .await;
+        let sources = DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        };
+        let (state, _, _) = setup_state(tmp.path());
+        let fresh = previous.is_empty();
+        let request = InstallRequest {
+            app_id: ID.into(),
+            mode: if fresh {
+                InstallMode::Install
+            } else {
+                InstallMode::Update
+            },
+            custom_install_dir: fresh.then(|| shared.to_string_lossy().into_owned()),
+            single_file_name: fresh.then(|| renamed.to_owned()),
+            ..Default::default()
+        };
+        if version == "2.0.0" {
+            if target == TargetHost::current() {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = shared.metadata().unwrap().permissions();
+                fs::set_permissions(&shared, fs::Permissions::from_mode(0o500)).unwrap();
+                // Privileged runners can write despite the mode; the product
+                // should reflect effective permissions, not assume rw bits.
+                let probe = shared.join("root-only-permission-probe");
+                if fs::write(&probe, b"fixture").is_err() {
+                    let denied = install_or_update_with_sources(
+                        None,
+                        &state,
+                        sources,
+                        request.clone(),
+                        target,
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(denied.to_string().contains("没有写入"), "{denied}");
+                    assert_eq!(
+                        shared.metadata().unwrap().permissions().mode() & 0o777,
+                        0o500
+                    );
+                    assert_eq!(fs::read(&path).unwrap(), previous);
+                    assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+                    assert_eq!(registry_state(&state, ID), Some(DownloadState::Error));
+                    assert_eq!(
+                        state
+                            .db()
+                            .unwrap()
+                            .get_managed_record(ID)
+                            .unwrap()
+                            .unwrap()
+                            .version,
+                        "1.0.0"
+                    );
+                } else {
+                    fs::remove_file(probe).unwrap();
+                }
+                fs::set_permissions(&shared, mode).unwrap();
+            }
+
+            state.db().unwrap().conn().execute_batch("CREATE TEMP TRIGGER stop_fixture BEFORE UPDATE ON installed_apps BEGIN SELECT RAISE(ABORT,'fixture ledger unavailable'); END;").unwrap();
+            let err =
+                install_or_update_with_sources(None, &state, sources, request.clone(), target)
+                    .await
+                    .unwrap_err();
+            assert!(
+                err.to_string().contains("fixture ledger unavailable"),
+                "{err}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), previous);
+            assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+            drop(state);
+            // New connection: no fault injection, rolls back on exactly the old generation.
+            let (check, _, _) = setup_state(tmp.path());
+            let apps = crate::services::get_installed_apps(&check).await.unwrap();
+            assert!(apps.iter().any(|a| a.app_id == ID
+                && a.version == "1.0.0"
+                && Path::new(&a.install_path) == path));
+            drop(check);
+        }
+        let (state, _, _) = setup_state(tmp.path());
+        let installed = install_or_update_with_sources(None, &state, sources, request, target)
+            .await
+            .unwrap();
+        assert_eq!(installed.version, version);
+        assert_eq!(Path::new(&installed.install_path), path);
+        assert_eq!(fs::read(&path).unwrap(), program);
+        if target.os == DetectedOs::Linux {
+            let ran = Command::new(&path)
+                .arg("--version")
+                .current_dir(&shared)
+                .output()
+                .unwrap();
+            assert!(ran.status.success());
+            assert_eq!(std::str::from_utf8(&ran.stdout).unwrap().trim(), version);
+        }
+        let state = Arc::new(state);
+        if version == "2.0.0" && target == TargetHost::current() {
+            let UninstallOutcome::Confirm { token, .. } =
+                uninstall_reviewed(&state, ID.into(), None, false)
+                    .await
+                    .unwrap()
+            else {
+                panic!()
+            };
+            outdated = Some(token);
+        }
+        if version == "3.0.0" && target == TargetHost::current() {
+            assert!(
+                uninstall_reviewed(&state, ID.into(), outdated.take(), false)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fs::read(&path).unwrap(), program);
+        }
+        previous = program;
+    }
+    let (state, _, _) = setup_state(tmp.path());
+    let state = Arc::new(state);
+    let apps = crate::services::get_installed_apps(&state).await.unwrap();
+    assert!(apps.iter().any(|a| a.app_id == ID && a.version == "3.0.0"));
+    if target != TargetHost::current() {
+        // The public uninstall facade deliberately rechecks the *running OS*;
+        // the synthetic install target must not give Linux authority over a PE/Mach-O.
+        let err = uninstall_reviewed(&state, ID.into(), None, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("程序系统或架构不匹配"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+        return;
+    }
+    let UninstallOutcome::Confirm { token, .. } =
+        uninstall_reviewed(&state, ID.into(), None, false)
+            .await
+            .unwrap()
+    else {
+        panic!()
+    };
+    uninstall_reviewed(&state, ID.into(), Some(token), false)
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+    let record = crate::services::uninstall_history_page(&state, 0, 20)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.app_id == ID && r.status == "removed")
+        .unwrap();
+    let restore = preview_action(&state, record.id, LifecycleAction::Restore)
+        .await
+        .unwrap();
+    apply_action(&state, restore.token).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), previous);
+    assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+#[ignore = "scripts/test-linux-arch-releases.sh provides linked AArch64 and x86-64 CLI files"]
+async fn real_architecture_selects_the_local_release_and_preserves_the_old_elf_on_mislabel() {
+    use std::fs;
+    let fixtures = PathBuf::from(std::env::var_os("YEZI_TEST_LINUX_ARCH_RELEASES").unwrap());
+    let x86 = fs::read(fixtures.join("x86_64")).unwrap();
+    let arm = fs::read(fixtures.join("aarch64")).unwrap();
+    for (arch, name, expected, wrong) in [
+        (DetectedArch::X86_64, "tool-linux-x86_64.zip", &x86, &arm),
+        (DetectedArch::Aarch64, "tool-linux-aarch64.zip", &arm, &x86),
+    ] {
+        let target = TargetHost::new(DetectedOs::Linux, arch);
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(tmp.path());
+        let zip = |bin: &[u8]| make_zip_bytes(&[("tool", bin), ("README.md", b"ordinary CLI")]);
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: "1.0.0",
+            assets: vec![
+                ("tool-linux-x86_64.zip", 2_000_000, zip(&x86), true),
+                ("tool-linux-aarch64.zip", 2_000_000, zip(&arm), true),
+            ],
+        })
+        .await;
+        let req = InstallRequest {
+            app_id: "acme/tool".into(),
+            ..Default::default()
+        };
+        let release = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            req.clone(),
+            target,
+        )
+        .await
+        .unwrap();
+        assert_eq!(release.asset_name, name);
+        let entry = Path::new(&release.install_path);
+        assert_eq!(fs::read(entry).unwrap(), *expected);
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: "2.0.0",
+            assets: vec![(name, 2_000_000, zip(wrong), true)],
+        })
+        .await;
+        let source = DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        };
+        for explicit in [false, true] {
+            let update = InstallRequest {
+                mode: InstallMode::Update,
+                asset_name: explicit.then(|| name.to_owned()),
+                ..req.clone()
+            };
+            assert!(
+                install_or_update_with_sources(None, &state, source, update, target)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fs::read(entry).unwrap(), *expected);
+            assert_eq!(
+                state
+                    .db()
+                    .unwrap()
+                    .get_managed_record("acme/tool")
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                "1.0.0"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn current_user_appx_release_requires_the_exact_registered_member_across_two_reopens() {
+    use crate::installer::engine::{
+        ExpectedProduct, ExternalEvidenceReader, ProductIdentity, ProgramEvidence,
+    };
+    use std::{
+        fs,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            OnceLock,
+        },
+    };
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    static HANDOFFS: AtomicUsize = AtomicUsize::new(0);
+    const FAMILY: &str = "YeziFixture_1234567890abc";
+    const AUMID: &str = "YeziFixture_1234567890abc!Main";
+    fn full(version: &str, arch: &str) -> String {
+        format!("YeziFixture_{version}_{arch}__1234567890abc")
+    }
+    fn app(v: &str) -> PathBuf {
+        ROOT.get().unwrap().join(full(v, "x64")).join("Fixture.exe")
+    }
+    fn register(v: &str, arch: &str, owner: &str, id: &str) {
+        fs::write(
+            ROOT.get().unwrap().join("registration"),
+            format!("{v}\n{arch}\n{owner}\n{id}"),
+        )
+        .unwrap();
+    }
+    let tmp = yezi_net::test_support::private_tempdir();
+    ROOT.set(tmp.path().canonicalize().unwrap()).unwrap();
+    let evidence = ExternalEvidenceReader {
+        #[cfg(target_os = "linux")]
+        rpm_inventory: |_| None,
+        installer: |p, _| {
+            let zip = fs::File::open(p).ok()?;
+            let mut archive = zip::ZipArchive::new(zip).ok()?;
+            let mut version = String::new();
+            std::io::Read::read_to_string(
+                &mut archive.by_name("fixture-version").ok()?,
+                &mut version,
+            )
+            .ok()?;
+            Some(ExpectedProduct {
+                product: format!("appx:{FAMILY}"),
+                publisher: "CN=Fixture".into(),
+                msi_code: None,
+                msi_related: vec![],
+                native_stamp: Some(format!(
+                    "appx.v1:{}",
+                    serde_json::json!({"members":[[full(&version,"x64"),AUMID],[full(&version,"arm64"),AUMID]]})
+                )),
+            })
+        },
+        candidates: |_| {
+            let file = ROOT.get()?.join("registration");
+            if !file.exists() {
+                return Some(vec![]);
+            }
+            let s = fs::read_to_string(file).ok()?;
+            Some(vec![app(s.lines().next()?)])
+        },
+        program: |entry| {
+            let s = fs::read_to_string(ROOT.get()?.join("registration")).ok()?;
+            let v: Vec<_> = s.lines().collect();
+            if v.len() != 4 || app(v[0]) != entry {
+                return None;
+            }
+            Some(ProgramEvidence {
+                msi_registration: None,
+                rpm_instance: None,
+                native_stamp: Some(full(v[0], v[1])),
+                identity: ProductIdentity {
+                    product: format!("appx:{FAMILY}"),
+                    publisher: v[2].into(),
+                    component: v[3].into(),
+                },
+                version: Some(v[0].into()),
+            })
+        },
+    };
+    let mut env = recording_env(win_host(), |_, _, _| {
+        HANDOFFS.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(crate::AppError::InstallNeedsVerification) })
+    });
+    env.external_evidence = evidence;
+    let id = "acme/fixture";
+    let name = "Fixture.msixbundle";
+    for (i, version) in ["1.0.0.0", "1.1.0.0"].into_iter().enumerate() {
+        let zip = make_zip_bytes(&[
+            ("fixture-version", version.as_bytes()),
+            ("AppxMetadata/AppxBundleManifest.xml", b"<Bundle/>"),
+        ]);
+        let release = start_mock_github(MockReleaseSpec {
+            tag_name: if i == 0 { "v1" } else { "v2" },
+            assets: vec![(name, 2_000_000, zip, true)],
+        })
+        .await;
+        let (state, _, _) = setup_state(tmp.path());
+        let req = InstallRequest {
+            app_id: id.into(),
+            mode: if i == 0 {
+                InstallMode::Install
+            } else {
+                InstallMode::Update
+            },
+            ..Default::default()
+        };
+        // The exact same approved local asset can be retried manually after an
+        // undispatched error, definite cancellation, or refusal. Startup does not dispatch.
+        if i == 0 {
+            static STEP: AtomicUsize = AtomicUsize::new(0);
+            let mut retry = env;
+            retry.run_external_installer = |_, _, _| {
+                Box::pin(async {
+                    match STEP.fetch_add(1, Ordering::SeqCst) {
+                        0 => Err(crate::AppError::new("部署前无法打开本地系统服务")),
+                        1 => Err(crate::AppError::AuthorizationCancelled),
+                        2 => Err(crate::AppError::invalid_input("Windows 拒绝此包的签名")),
+                        _ => panic!("reopened a terminal request without consent"),
+                    }
+                })
+            };
+            for n in 0..3 {
+                let err = FIXTURE_APPX_DEPLOYMENT
+                    .scope(
+                        true,
+                        install_or_update_with_sources(
+                            None,
+                            &state,
+                            DetailSources {
+                                github_api_base: Some(&release.base),
+                                forge: None,
+                            },
+                            req.clone(),
+                            retry,
+                        ),
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(match n {
+                    0 => matches!(err, crate::AppError::Message(_)),
+                    1 => err.is_cancelled(),
+                    _ => matches!(err, crate::AppError::InvalidInput(_)),
+                });
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .pending_external_installations()
+                    .unwrap()
+                    .is_empty());
+                let (reopened, _, _) = setup_state(tmp.path());
+                crate::installer::engine::recheck_pending_external(&reopened, evidence)
+                    .await
+                    .unwrap();
+                assert!(reopened
+                    .db()
+                    .unwrap()
+                    .get_managed_record(id)
+                    .unwrap()
+                    .is_none());
+                assert_eq!(STEP.load(Ordering::SeqCst), n + 1);
+            }
+        }
+        if i == 1 {
+            // Windows returned a refusal, but another registration has appeared
+            // meanwhile. That cannot be treated as an unchanged, retryable cancellation.
+            env.run_external_installer = |_, _, _| {
+                Box::pin(async {
+                    HANDOFFS.fetch_add(1, Ordering::SeqCst);
+                    let path = app("1.1.0.0");
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(&path, synthetic_pe(2, b"1.1.0.0")).unwrap();
+                    register("1.1.0.0", "x86", "CN=Fixture", AUMID);
+                    Err(crate::AppError::invalid_input("系统拒绝了此次部署"))
+                })
+            };
+        }
+        let pending = FIXTURE_APPX_DEPLOYMENT
+            .scope(
+                true,
+                install_or_update_with_sources(
+                    None,
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(&release.base),
+                        forge: None,
+                    },
+                    req.clone(),
+                    env,
+                ),
+            )
+            .await;
+        assert!(
+            matches!(pending, Err(crate::AppError::InstallNeedsVerification)),
+            "{pending:?}"
+        );
+        let again = FIXTURE_APPX_DEPLOYMENT
+            .scope(
+                true,
+                install_or_update_with_sources(
+                    None,
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(&release.base),
+                        forge: None,
+                    },
+                    req,
+                    env,
+                ),
+            )
+            .await;
+        assert!(
+            matches!(again, Err(crate::AppError::InstallNeedsVerification)),
+            "{again:?}"
+        );
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
+        drop(state);
+        drop(release);
+        let path = app(version);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, synthetic_pe(2, version.as_bytes())).unwrap();
+        for (arch, owner, aid) in [
+            ("x86", "CN=Fixture", AUMID),
+            ("x64", "CN=Other", AUMID),
+            ("x64", "CN=Fixture", "Other!App"),
+        ] {
+            register(version, arch, owner, aid);
+            let (state, _, _) = setup_state(tmp.path());
+            crate::installer::engine::recheck_pending_external(&state, evidence)
+                .await
+                .unwrap();
+            let old = state.db().unwrap().get_managed_record(id).unwrap();
+            assert_eq!(
+                old.as_ref().map(|a| a.version.as_str()),
+                if i == 0 { None } else { Some("1.0.0.0") }
+            );
+        }
+        register(version, "x64", "CN=Fixture", AUMID);
+        let (state, _, _) = setup_state(tmp.path());
+        crate::installer::engine::recheck_pending_external(&state, evidence)
+            .await
+            .unwrap();
+        drop(state);
+        let (state, _, _) = setup_state(tmp.path());
+        let db = state.db().unwrap();
+        let installed = db.get_managed_record(id).unwrap().unwrap();
+        assert_eq!(Path::new(&installed.install_path), path);
+        assert_eq!(installed.version, version);
+        assert!(installed.uninstall_command.is_none());
+        assert!(db.installation(id).unwrap().removal_grant.is_none());
+        assert!(db.pending_external_installations().unwrap().is_empty());
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
+    }
+    // Upgrade from Windows outside YeZi, then let the shared inventory adopt
+    // the new registration before any new asset is allowed to be selected.
+    let external_version = "2.0.0.0";
+    let external_entry = app(external_version);
+    fs::create_dir_all(external_entry.parent().unwrap()).unwrap();
+    fs::write(
+        &external_entry,
+        synthetic_pe(2, external_version.as_bytes()),
+    )
+    .unwrap();
+    let (state, _, _) = setup_state(tmp.path());
+    let old_generation = state.db().unwrap().installation(id).unwrap().generation;
+    for (owner, aid) in [("CN=Other", AUMID), ("CN=Fixture", "Other!App")] {
+        register(external_version, "x64", owner, aid);
+        crate::installer::managed::load_inventory_with_external_evidence(&state, evidence)
+            .await
+            .unwrap();
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_managed_record(id)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.1.0.0"
+        );
+        assert_eq!(
+            state.db().unwrap().installation(id).unwrap().generation,
+            old_generation
+        );
+    }
+    register(external_version, "x64", "CN=Fixture", AUMID);
+    let observed =
+        crate::installer::managed::load_inventory_with_external_evidence(&state, evidence)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.app_id == id)
+            .unwrap();
+    assert_eq!(observed.version, external_version);
+    assert_eq!(Path::new(&observed.install_path), external_entry);
+    assert!(observed.asset_name.is_empty() && observed.asset_sha256.is_empty());
+    assert!(observed.uninstall_command.is_none());
+    drop(state);
+
+    let version = "3.0.0.0";
+    let msi = "Fixture-x64.msi";
+    let setup = "Fixture-setup-x64.exe";
+    let requests = RequestLog::default();
+    let delta = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let released = start_mock_github_asset_identity(
+        MockReleaseSpec {
+            tag_name: "v3",
+            assets: vec![
+                (
+                    name,
+                    2_000_000,
+                    make_zip_bytes(&[
+                        ("fixture-version", version.as_bytes()),
+                        ("AppxMetadata/AppxBundleManifest.xml", b"<Bundle/>"),
+                    ]),
+                    true,
+                ),
+                (
+                    msi,
+                    2_000_000,
+                    b"dummy MSI (must not download)".to_vec(),
+                    true,
+                ),
+                (
+                    setup,
+                    2_000_000,
+                    synthetic_pe(2, b"dummy EXE (must not download)"),
+                    true,
+                ),
+            ],
+        },
+        Some(requests.clone()),
+        false,
+        Some(retired.clone()),
+        Some(delta.clone()),
+    )
+    .await;
+    let (state, _, _) = setup_state(tmp.path());
+    let reread = state.db().unwrap().get_managed_record(id).unwrap().unwrap();
+    assert_eq!(reread.install_method, "appx_observed");
+    assert!(reread.asset_sha256.is_empty());
+    let binding = state.db().unwrap().installation(id).unwrap();
+    assert!(binding.generation > old_generation && binding.removal_grant.is_none());
+    let sources = DetailSources {
+        github_api_base: Some(&released.base),
+        forge: None,
+    };
+    // The real chooser offers v3 only after the current detail has been
+    // displayed; an explicit request consumes that metadata, not stale v1.1.
+    let mut displayed =
+        crate::repositories::detail_service::resolve_app_detail(&state, sources, id, true)
+            .await
+            .unwrap();
+    assert!([name, msi, setup]
+        .iter()
+        .all(|n| displayed.releases.iter().any(|a| a.name == *n)));
+    crate::installer::capabilities::InstallEnvironment {
+        windows_app_deployment: true,
+        ..Default::default()
+    }
+    .project(&mut displayed, env.host);
+    {
+        let db = state.db().unwrap();
+        crate::installer::managed::project_observed_package_choice(&db, id, &mut displayed)
+            .unwrap();
+    }
+    let requested = displayed.releases.iter().find(|a| a.name == name).unwrap();
+    let declared = requested.sha256.as_deref().unwrap();
+    let choice = format!(
+        "appx-choice:{}",
+        hex::encode(requested.actions.unwrap().observed_package_choice.unwrap())
+    );
+    assert!(displayed
+        .releases
+        .iter()
+        .filter(|a| a.name != name)
+        .all(|a| a.actions.unwrap().observed_package_choice.is_none()));
+    let invalid = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(
+                None,
+                &state,
+                sources,
+                InstallRequest {
+                    app_id: id.into(),
+                    mode: InstallMode::Update,
+                    asset_name: Some(name.into()),
+                    binding_token: Some(format!("appx-choice:{}", hex::encode([0u8; 32]))),
+                    ..Default::default()
+                },
+                env,
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(invalid.to_string().contains("重新选择"));
+    for choose in [None, Some(msi), Some(setup)] {
+        let failure = FIXTURE_APPX_DEPLOYMENT
+            .scope(
+                true,
+                install_or_update_with_sources(
+                    None,
+                    &state,
+                    sources,
+                    InstallRequest {
+                        app_id: id.into(),
+                        mode: InstallMode::Update,
+                        asset_name: choose.map(str::to_owned),
+                        ..Default::default()
+                    },
+                    env,
+                ),
+            )
+            .await
+            .unwrap_err();
+        if choose.is_none() {
+            assert!(failure.to_string().contains("在 YeZi 之外更新"));
+        }
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 2);
+        assert!(state
+            .db()
+            .unwrap()
+            .pending_external_installations()
+            .unwrap()
+            .is_empty());
+    }
+    assert!(!requests.lock().unwrap().iter().any(|entry| [msi, setup]
+        .iter()
+        .any(|filename| entry.starts_with(&format!("GET /dl/{filename} ")))));
+    let original = InstallRequest {
+        app_id: id.into(),
+        mode: InstallMode::Update,
+        asset_name: Some(name.into()),
+        binding_token: Some(choice.clone()),
+        ..Default::default()
+    };
+    // Do not manually reload detail between the old selection and the click.
+    // Upstream can reuse the exact same filename and bytes under a new asset ID.
+    delta.store(50, Ordering::SeqCst);
+    let origin_changed = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, original.clone(), env),
+        )
+        .await
+        .unwrap_err();
+    assert!(origin_changed.to_string().contains("重新选择"));
+    retired.store(true, Ordering::SeqCst);
+    let withdrawn = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, original, env),
+        )
+        .await
+        .unwrap_err();
+    assert!(withdrawn.to_string().contains("重新选择") || withdrawn.to_string().contains("410"));
+    retired.store(false, Ordering::SeqCst);
+    delta.store(0, Ordering::SeqCst);
+    assert!(!requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.starts_with(&format!("GET /dl/{name} "))));
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 2);
+    // Reload the originally displayed generation to prime its unchanged
+    // ETag; the ensuing real click must use a verifying HTTP 304.
+    crate::repositories::detail_service::resolve_app_detail(&state, sources, id, true)
+        .await
+        .unwrap();
+    // The existing failed task may explicitly retry the same selection after
+    // Windows definitively rejected it and the complete baseline still matches.
+    let retryable = InstallRequest {
+        app_id: id.into(),
+        mode: InstallMode::Update,
+        asset_name: Some(name.into()),
+        binding_token: Some(choice.clone()),
+        ..Default::default()
+    };
+    env.run_external_installer = |_, _, _| {
+        Box::pin(async {
+            if HANDOFFS.fetch_add(1, Ordering::SeqCst) == 2 {
+                return Err(crate::AppError::invalid_input(
+                    "Windows declined the first request",
+                ));
+            }
+            let path = app("3.0.0.0");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, synthetic_pe(2, b"3.0.0.0")).unwrap();
+            register("3.0.0.0", "x64", "CN=Fixture", AUMID);
+            Ok(())
+        })
+    };
+    let refused = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, retryable.clone(), env),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("declined the first request"));
+    {
+        let db = state.db().unwrap();
+        assert!(db.pending_external_installations().unwrap().is_empty());
+        assert_eq!(
+            db.get_installed_app(id).unwrap().unwrap().version,
+            external_version
+        );
+        assert_eq!(db.installation(id).unwrap().generation, binding.generation);
+    }
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
+    let done = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&released.base),
+                    forge: None,
+                },
+                retryable,
+                env,
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(requests.lock().unwrap().iter().any(|row| row == "→304"));
+    assert_eq!(done.version, version);
+    assert_eq!(done.asset_sha256, declared);
+    assert_eq!(Path::new(&done.install_path), app(version));
+    assert!(done.uninstall_command.is_none());
+    {
+        let db = state.db().unwrap();
+        let saved = db.get_installed_app(id).unwrap().unwrap();
+        assert_eq!(saved.version, done.version);
+        assert_eq!(saved.install_path, done.install_path);
+        assert_eq!(saved.asset_sha256, done.asset_sha256);
+        assert_eq!(saved.install_scope, done.install_scope);
+        assert_eq!(saved.uninstall_command, done.uninstall_command);
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 4);
+        assert!(db.pending_external_installations().unwrap().is_empty());
+        let stamp:String=db.query_scalar_opt("SELECT json_extract(o.snapshot,'$.full') FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) WHERE i.app_id=?1 AND o.kind='appx_deploy'",[id]).unwrap().unwrap();
+        assert_eq!(stamp, full(version, "x64"));
+    }
+    let stale = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(
+                None,
+                &state,
+                sources,
+                InstallRequest {
+                    app_id: id.into(),
+                    mode: InstallMode::Update,
+                    asset_name: Some(name.into()),
+                    binding_token: Some(choice),
+                    ..Default::default()
+                },
+                env,
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(stale.to_string().contains("重新选择"));
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "scripts/test-rpm-coinstall-retry.sh supplies an unprivileged privately mounted RPM database"]
+fn real_rpm_multilib_guard_and_missing_dependency_retry() {
+    use crate::installer::platform::linux::rpm_fixture::Probe;
+    use std::{fs, process::Command};
+    const PACKAGE: &str = "yezi-048-multi";
+    let dir = PathBuf::from(std::env::var_os("YEZI_MULTI_ROOT").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(dir.starts_with(std::env::temp_dir()));
+    let root = dir.join("root");
+    let exe = dir.join("query");
+    let probe = Probe {
+        root: &root,
+        executable: &exe,
+    };
+    let archive = |name: &str, arch: &str, v: &str| {
+        dir.join(format!("build/RPMS/{arch}/{name}-{v}-1.{arch}.rpm"))
+    };
+    let run = |args: &[&str]| Command::new(&exe).args(args).output().unwrap();
+    let read = |arch: &str| {
+        let q = run(&[
+            "-q",
+            "--qf",
+            "%{NEVRA}|%{DBINSTANCE}|%{INSTALLTID}",
+            "--",
+            &format!("{PACKAGE}.{arch}"),
+        ]);
+        assert!(q.status.success());
+        (
+            q.stdout,
+            fs::read(root.join(format!("opt/{PACKAGE}/{arch}/version"))).unwrap(),
+        )
+    };
+    let update = archive(PACKAGE, "x86_64", "2");
+    let old_x64 = read("x86_64");
+    let old_i686 = read("i686");
+    assert!(probe.install_flag(&update).unwrap_err().contains("架构"));
+    assert!(probe
+        .install_flag(&archive("yezi-048-replaces", "x86_64", "1"))
+        .unwrap_err()
+        .contains("替换"));
+    assert_eq!(old_x64, read("x86_64"));
+    assert_eq!(old_i686, read("i686"));
+    // The fixture owner explicitly removes only its own known disposable i686
+    // instance. This is deliberately not a YeZi install/remove decision.
+    assert!(run(&["-e", "--", &format!("{PACKAGE}.i686")])
+        .status
+        .success());
+    let update_args = [
+        probe.install_flag(&update).unwrap(),
+        "--",
+        update.to_str().unwrap(),
+    ];
+    assert_eq!(update_args[0], "-U");
+    let failed = run(&update_args);
+    assert!(
+        !failed.status.success()
+            && String::from_utf8_lossy(&failed.stderr).contains("yezi-048-runtime-data")
+    );
+    assert_eq!(old_x64, read("x86_64"));
+    let dependency = archive("yezi-048-runtime-data", "x86_64", "1");
+    let fresh = probe.install_flag(&dependency).unwrap();
+    assert_eq!(fresh, "-i");
+    assert!(run(&[fresh, "--", dependency.to_str().unwrap()])
+        .status
+        .success());
+    assert!(run(&[
+        probe.install_flag(&update).unwrap(),
+        "--",
+        update.to_str().unwrap()
+    ])
+    .status
+    .success());
+    let new = read("x86_64");
+    assert_ne!(old_x64.0, new.0);
+    assert_eq!(new.1, b"x86_64-2\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[tokio::test]
+#[ignore = "scripts/test-linux-runtime-releases.sh builds six genuine libc/CPU release files"]
+async fn six_real_elf_runtime_and_architecture_assets_follow_release_selection() {
+    use std::{fs, process::Command};
+    let fixture = PathBuf::from(std::env::var_os("YEZI_TEST_RUNTIME_RELEASES").unwrap());
+    let mut assets = vec![];
+    for cpu in ["x86_64", "aarch64"] {
+        for abi in ["gnu", "musl", "static"] {
+            let name = format!("tool-linux-{cpu}-{abi}.zip");
+            let bytes = fs::read(fixture.join(format!("{cpu}-{abi}"))).unwrap();
+            assets.push((name, bytes));
+        }
+    }
+    let release = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: assets
+            .iter()
+            .map(|(n, b)| {
+                (
+                    n.as_str(),
+                    2_000_000,
+                    make_zip_bytes(&[("tool", b.as_slice())]),
+                    true,
+                )
+            })
+            .collect(),
+    })
+    .await;
+    for (cpu, arch) in [
+        ("x86_64", DetectedArch::X86_64),
+        ("aarch64", DetectedArch::Aarch64),
+    ] {
+        let host = TargetHost::new(DetectedOs::Linux, arch);
+        for explicit in [None, Some("gnu"), Some("musl"), Some("static")] {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let (state, _, _) = setup_state(tmp.path());
+            let chosen = explicit.map(|abi| format!("tool-linux-{cpu}-{abi}.zip"));
+            let result = install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&release.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: "acme/tool".into(),
+                    asset_name: chosen.clone(),
+                    ..Default::default()
+                },
+                host,
+            )
+            .await;
+            // A foreign CPU preview has no evidence about its installed libc.
+            // All three formats belong to the same product/channel, so a tie
+            // must not publish any build. The real host still chooses its GNU build.
+            if host != TargetHost::current() && explicit.is_none() {
+                assert!(
+                    result.unwrap_err().to_string().contains("没有唯一适合"),
+                    "foreign {cpu} preview must not guess its runtime"
+                );
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .get_managed_record("acme/tool")
+                    .unwrap()
+                    .is_none());
+                continue;
+            }
+            if cpu == "x86_64"
+                && explicit == Some("musl")
+                && !Path::new("/lib/ld-musl-x86_64.so.1").exists()
+            {
+                assert!(result.unwrap_err().to_string().contains("加载器"));
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .get_managed_record("acme/tool")
+                    .unwrap()
+                    .is_none());
+                continue;
+            }
+            let installed =
+                result.unwrap_or_else(|e| panic!("CPU={cpu}; explicit={explicit:?}: {e}"));
+            if let Some(chosen) = chosen {
+                assert_eq!(installed.asset_name, chosen);
+            }
+            if explicit.is_none() && cpu == "x86_64" {
+                assert!(
+                    installed.asset_name.ends_with("-gnu.zip"),
+                    "{}",
+                    installed.asset_name
+                );
+            }
+            assert!(installed.asset_name.contains(cpu));
+            let actual = assets
+                .iter()
+                .find(|(n, _)| n == &installed.asset_name)
+                .unwrap();
+            assert_eq!(fs::read(&installed.install_path).unwrap(), actual.1);
+            if cpu == "x86_64" {
+                let run = Command::new(&installed.install_path).output().unwrap();
+                assert!(run.status.success());
+                assert_eq!(run.stdout, b"release-runtime\n");
+            }
+            let (reopened, _, _) = setup_state(tmp.path());
+            let row = reopened
+                .db()
+                .unwrap()
+                .get_managed_record("acme/tool")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.asset_name, installed.asset_name);
+            assert_eq!(row.install_path, installed.install_path);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
+    use crate::installer::engine::{
+        ExpectedProduct, ExternalEvidenceReader, ProductIdentity, ProgramEvidence,
+    };
+    use std::{
+        fs,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            OnceLock,
+        },
+    };
+    const APP: &str = "fixture/scope-tool";
+    const OLD: &str = "{f6e0de79-f120-4f8e-a6a5-453424df6978}";
+    const NEXT: &str = "{f1fb5efb-1f69-4dd7-b7b9-dd33a4882519}";
+    const OTHER: &str = "{af63c4df-ffcc-44e3-8877-6659dde43fab}";
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn registration(path: &Path) -> Option<ProgramEvidence> {
+        let info = fs::read_to_string(path.with_extension("registration")).ok()?;
+        let [scope, code, version, vendor]: [&str; 4] =
+            info.split('|').collect::<Vec<_>>().try_into().ok()?;
+        if vendor.is_empty() {
+            // A real PE without VERSIONINFO has no independently readable
+            // ProductName/CompanyName/InternalName through the Windows reader.
+            return None;
+        }
+        Some(ProgramEvidence {
+            msi_registration: Some(
+                serde_json::from_value(serde_json::json!({"scope":scope,"code":code})).ok()?,
+            ),
+            native_stamp: None,
+            rpm_instance: None,
+            identity: ProductIdentity {
+                product: "scope tool".into(),
+                publisher: vendor.into(),
+                component: "scope-tool".into(),
+            },
+            version: (!version.is_empty()).then(|| version.into()),
+        })
+    }
+    let temp = yezi_net::test_support::private_tempdir();
+    let root = temp.path().canonicalize().unwrap();
+    ROOT.set(root.clone()).unwrap();
+    let no_version_pe = std::env::var_os("YEZI_TEST_WINDOWS_SETUP")
+        .map(|root| {
+            let path = PathBuf::from(root).join("v2/x64/windows.exe");
+            // The shared linker harness confirms this sample has no resource
+            // directory. Only metadata observations are substituted below.
+            let info = yezi_desktop::installer::pe_sniff::inspect_exe_file(&path);
+            assert!(info.is_pe);
+            assert_eq!(
+                info.subsystem,
+                yezi_desktop::installer::pe_sniff::PeSubsystem::Gui
+            );
+            fs::read(path).unwrap()
+        })
+        .unwrap_or_else(|| synthetic_pe(2, b"ordinary unversioned entry"));
+    let row = |dir: &str, scope: &str, code: &str, version: &str, vendor: &str| {
+        let p = root.join(dir).join("scope-tool.exe");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let generated;
+        let bytes = if version.is_empty() {
+            &no_version_pe
+        } else {
+            generated = synthetic_pe(2, version.as_bytes());
+            &generated
+        };
+        fs::write(&p, bytes).unwrap();
+        fs::write(
+            p.with_extension("registration"),
+            format!("{scope}|{code}|{version}|{vendor}"),
+        )
+        .unwrap();
+        p
+    };
+    let user = row("user", "user", OLD, "1.0.0", "vendor");
+    let other = row("machine32", "machine32", OTHER, "2.0.0", "other vendor");
+    let stable = fs::read(&other).unwrap();
+    let other_registry = fs::read(other.with_extension("registration")).unwrap();
+    let env = EngineEnv {
+        host: win_host(),
+        external_evidence: ExternalEvidenceReader {
+            installer: |file, kind| {
+                if kind != &AssetKind::Msi
+                    || fs::read(file).ok()?.as_slice() != b"fixture MSI metadata"
+                {
+                    return None;
+                }
+                Some(ExpectedProduct {
+                    product: "scope tool".into(),
+                    publisher: "vendor".into(),
+                    msi_code: Some(NEXT.into()),
+                    msi_related: vec![OLD.into()],
+                    native_stamp: None,
+                })
+            },
+            candidates: |_| {
+                Some(
+                    ["user", "machine32", "machine64"]
+                        .iter()
+                        .map(|d| ROOT.get().unwrap().join(d).join("scope-tool.exe"))
+                        .filter(|p| p.with_extension("registration").is_file())
+                        .collect(),
+                )
+            },
+            program: registration,
+            #[cfg(target_os = "linux")]
+            rpm_inventory: |_| None,
+        },
+        run_external_installer: |_, kind, _| {
+            assert_eq!(kind, &AssetKind::Msi);
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                // The tested status comes from a controlled handoff process,
+                // not actual UAC or a Windows runtime on the Linux runner.
+                let action = fs::read_to_string(ROOT.get().unwrap().join("result")).unwrap();
+                let status = std::process::Command::new("/bin/sh")
+                    .args(["-c", "exit \"$1\"", "fixture", &action])
+                    .status()
+                    .unwrap();
+                match status.code() {
+                    Some(1) => Err(crate::AppError::invalid_input("authorization denied")),
+                    Some(2) => Err(crate::AppError::AuthorizationCancelled),
+                    Some(0) => Err(crate::AppError::RestartRequired(3010)),
+                    unexpected => panic!("unexpected fixture status: {unexpected:?}"),
+                }
+            })
+        },
+    };
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(
+            "scope-tool-2.0.0-windows-x64.msi",
+            5_000_000,
+            b"fixture MSI metadata".to_vec(),
+            true,
+        )],
+    })
+    .await;
+    let source = || DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    let req = || InstallRequest {
+        app_id: APP.into(),
+        mode: InstallMode::Update,
+        ..Default::default()
+    };
+    let (s, _, _) = setup_state(&root);
+    crate::installer::managed::record_installed(
+        &s.db().unwrap(),
+        &InstalledApp {
+            app_id: APP.into(),
+            app_name: "Scope Tool".into(),
+            version: "1.0.0".into(),
+            version_source: crate::models::VersionSource::Auto,
+            installed_at: 1,
+            install_method: "msi".into(),
+            install_path: user.display().to_string(),
+            install_scope: Some(crate::models::InstallScope::SystemInstaller),
+            asset_name: String::new(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    )
+    .unwrap();
+    for action in ["1", "2", "0"] {
+        fs::write(root.join("result"), action).unwrap();
+        let result = install_or_update_with_sources(None, &s, source(), req(), env)
+            .await
+            .unwrap_err();
+        match action {
+            "1" => assert!(
+                result.to_string().contains("authorization denied"),
+                "{result:?}"
+            ),
+            "2" => assert!(result.is_cancelled()),
+            _ => assert!(
+                matches!(result, crate::AppError::RestartRequired(3010)),
+                "{result:?}"
+            ),
+        }
+        assert_eq!(
+            s.db()
+                .unwrap()
+                .get_managed_record(APP)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+    }
+    let again = install_or_update_with_sources(None, &s, source(), req(), env)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(again, crate::AppError::RestartRequired(3010)),
+        "{again:?}"
+    );
+    let original_instance = s.db().unwrap().installation(APP).unwrap().installation_id;
+    drop(s);
+    // The real file appears before sufficient version/product evidence.
+    // No name, pathname, changed file, or guessed upstream tag alone settles it.
+    row("machine64", "machine64", NEXT, "2.0.0", "vendor");
+    let total_queries = srv.hits();
+    for (scope, version, publisher, confirmed) in [
+        ("user", "", "", false),
+        ("user", "", "vendor", false),
+        ("user", "2.0.0", "other vendor", false),
+        ("machine64", "2.0.0", "vendor", false),
+        ("user", "2.0.0", "vendor", true),
+    ] {
+        row("user", scope, NEXT, version, publisher);
+        let (reopening, _, _) = setup_state(&root);
+        crate::services::installer_query::get_installed_apps_with_external_evidence(
+            &reopening,
+            env.external_evidence,
+        )
+        .await
+        .unwrap();
+        let app = reopening
+            .db()
+            .unwrap()
+            .get_managed_record(APP)
+            .unwrap()
+            .unwrap();
+        assert_eq!(app.version, if confirmed { "2.0.0" } else { "1.0.0" });
+        let installation = reopening.db().unwrap().installation(APP).unwrap();
+        assert_eq!(installation.installation_id, original_instance);
+        assert!(installation.removal_grant.is_none());
+        assert_eq!(srv.hits(), total_queries, "confirmation cannot fetch again");
+        assert_eq!(Path::new(&app.install_path), user);
+        assert_eq!(
+            app.install_scope,
+            Some(crate::models::InstallScope::SystemInstaller)
+        );
+    }
+    assert_eq!(fs::read(&other).unwrap(), stable);
+    assert_eq!(
+        fs::read(other.with_extension("registration")).unwrap(),
+        other_registry
+    );
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        3,
+        "explicit deny/cancel may be retried but a pending install may not relaunch"
+    );
 }

@@ -35,6 +35,7 @@ urlencoding.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+yezi-desktop = { path = "../yezi-desktop", features = ["deb-fixture"] }
 yezi-core = { path = ".", features = ["test-isolated-config"] }
 yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
 tempfile.workspace = true
@@ -43,4 +44,4 @@ zip.workspace = true
 sha2.workspace = true
 hex.workspace = true
 # 测试内本地 HTTP 桩服务（TcpListener）。
-tokio = { version = "1", features = ["net"] }
+tokio = { version = "1", features = ["net", "test-util"] }

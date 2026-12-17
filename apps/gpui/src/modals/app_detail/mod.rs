@@ -155,6 +155,7 @@ pub struct AppDetailModal {
     refresh_notice_seq: u64,
     load_error: Option<String>,
     selected_asset_name: Option<String>,
+    selected_package_choice: Option<[u8; 32]>,
     show_all_assets: bool,
     portable_dir: Option<PathBuf>,
     icon_cycle: Option<IconCycleResult>,
@@ -223,6 +224,7 @@ impl AppDetailModal {
             refresh_notice_seq: 0,
             load_error: None,
             selected_asset_name: None,
+            selected_package_choice: None,
             show_all_assets: false,
             portable_dir: None,
             icon_cycle: None,
@@ -341,6 +343,7 @@ impl AppDetailModal {
         self.refresh_notice_seq = self.refresh_notice_seq.wrapping_add(1);
         self.load_error = None;
         self.selected_asset_name = None;
+        self.selected_package_choice = None;
         self.show_all_assets = false;
         self.portable_dir = None;
         self.icon_cycle = None;
@@ -487,8 +490,29 @@ impl AppDetailModal {
     }
 
     pub fn select_asset(&mut self, name: String, cx: &mut Context<Self>) {
+        self.selected_package_choice = self
+            .detail
+            .as_ref()
+            .and_then(|d| d.releases.iter().find(|a| a.name == name))
+            .and_then(|a| a.actions?.observed_package_choice);
         self.selected_asset_name = Some(name);
         cx.notify();
+    }
+
+    pub(super) fn selected_observed_package(&self) -> Option<(&str, [u8; 32])> {
+        if self.is_loading || self.is_refreshing {
+            return None;
+        }
+        let name = self.selected_asset_name.as_deref()?;
+        let current = self
+            .detail
+            .as_ref()?
+            .releases
+            .iter()
+            .find(|a| a.name == name)?
+            .actions?
+            .observed_package_choice?;
+        (self.selected_package_choice == Some(current)).then_some((name, current))
     }
 
     pub fn toggle_show_all_assets(&mut self, cx: &mut Context<Self>) {
@@ -517,6 +541,15 @@ impl AppDetailModal {
         let store = self.app_store.clone();
         let seq = self.req_seq;
         let selection = self.selected_asset_name.clone();
+        let Some((tag, reviewed)) = self.detail.as_ref().and_then(|detail| {
+            detail
+                .releases
+                .iter()
+                .find(|a| Some(a.name.as_str()) == asset_name.as_deref())
+                .map(|a| (detail.core.latest_version.clone(), a.clone()))
+        }) else {
+            return;
+        };
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -530,6 +563,9 @@ impl AppDetailModal {
                         if modal.req_seq != seq
                             || modal.app_id != app_id
                             || modal.selected_asset_name != selection
+                            || !modal.detail.as_ref().is_some_and(|d| {
+                                d.core.latest_version == tag && d.releases.contains(&reviewed)
+                            })
                         {
                             return;
                         }
@@ -892,6 +928,7 @@ impl Render for AppDetailModal {
             InstallActionsProps {
                 primary_asset: sorted_assets.primary.as_ref(),
                 selected_asset_name: self.selected_asset_name.as_deref(),
+                observed_package: self.selected_observed_package(),
                 total_assets_count,
                 show_all_assets: self.show_all_assets,
                 is_loading: self.is_loading,
@@ -914,6 +951,7 @@ impl Render for AppDetailModal {
             &sorted_assets,
             self.show_all_assets,
             is_busy_for_assets,
+            self.selected_observed_package().map(|(name, _)| name),
             &self.asset_scroll_handle,
             cx,
         );
@@ -1752,6 +1790,7 @@ mod tests {
             .join("\n\n");
         detail.releases = (0..8)
             .map(|i| ReleaseAsset {
+                upstream_id: None,
                 name: format!("scrollable-v1.0.0-asset-{i}.zip"),
                 download_url: format!("https://example.com/asset-{i}.zip"),
                 size_bytes: 1024 * 1024 * (i as u64 + 1),
@@ -1760,6 +1799,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 kind: "portable_zip".to_string(),
                 recommended: i == 0,
+                actions: None,
             })
             .collect();
 
@@ -1788,6 +1828,15 @@ mod tests {
         let row = vcx.debug_bounds("detail-install-actions").unwrap();
         let assets = vcx.debug_bounds("detail-toggle-all-assets").unwrap();
         let install = vcx.debug_bounds("detail-primary-action-btn").unwrap();
+        modal.read_with(&vcx, |m, _| {
+            let detail = m.detail.as_ref().unwrap();
+            let shown = crate::modals::app_detail::asset_list::prepare_sorted_assets(
+                &detail.releases,
+                Some("scrollable"),
+                m.selected_asset_name.as_deref(),
+            );
+            assert_eq!(shown.primary.unwrap().name, "scrollable-v1.0.0-asset-0.zip");
+        });
         // The full row must fit exactly the two controls and their 6 px gap.
         assert!((row.size.width - assets.size.width - install.size.width - px(6.)).abs() <= px(1.));
         click_detail(&mut vcx, "detail-primary-action-btn");
@@ -1804,10 +1853,9 @@ mod tests {
         draw_detail(&mut vcx);
         store.read_with(&vcx, |s, _| {
             let task = s.downloads.get("acme/scrollable").unwrap();
-            assert_eq!(
-                task.requested_asset.as_deref(),
-                Some("scrollable-v1.0.0-asset-0.zip")
-            );
+            // The managed default still displays the recommendation but does
+            // not pin it across the live release fetch.
+            assert_eq!(task.requested_asset, None);
             assert!(task.custom_install_dir.is_none() && task.single_file_name.is_none());
         });
     }
@@ -1908,6 +1956,152 @@ mod tests {
                 .get("acme/scrollable")
                 .is_none())
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn observed_package_update_reuses_launch_slot_and_requires_current_asset_click(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
+        let id = "acme/scrollable";
+        store.update(&mut vcx, |s, cx| {
+            s.library
+                .set_installed_apps(vec![yezi_core::models::InstalledApp {
+                    app_id: id.into(),
+                    app_name: "Tool".into(),
+                    version: "2.0.0.0".into(),
+                    version_source: yezi_core::models::VersionSource::Probed,
+                    installed_at: 100,
+                    install_method: "appx_observed".into(),
+                    install_scope: None,
+                    install_path: r"C:\WindowsApps\Tool.exe".into(),
+                    asset_name: String::new(),
+                    asset_sha256: String::new(),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                }]);
+            cx.notify();
+        });
+        let choose = |m: &mut AppDetailModal, cx: &mut Context<AppDetailModal>, n| {
+            let mut d = m.detail().unwrap().clone();
+            d.releases.truncate(1);
+            d.releases[0].name = "tool-x64.msixbundle".into();
+            d.releases[0].actions = Some(ReleaseActions {
+                observed_package_choice: Some([n; 32]),
+                install: A::RequiresInspection,
+                update: A::RequiresInspection,
+                download: A::Available,
+                uninstall: A::RequiresWindowsAppInstaller,
+            });
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+        };
+        modal.update(&mut vcx, |m, cx| choose(m, cx, 1));
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-play-glyph").is_some());
+        click_detail(&mut vcx, "detail-toggle-all-assets");
+        click_detail(&mut vcx, "detail-asset-action-0");
+        assert!(vcx.debug_bounds("detail-play-glyph").is_none());
+        modal.update(&mut vcx, |m, cx| choose(m, cx, 2));
+        draw_detail(&mut vcx);
+        assert!(
+            vcx.debug_bounds("detail-play-glyph").is_some(),
+            "same name but stale receipt cannot update"
+        );
+        click_detail(&mut vcx, "detail-asset-action-0");
+        assert!(vcx.debug_bounds("detail-play-glyph").is_none());
+        click_detail(&mut vcx, "detail-launch-btn");
+        store.read_with(&vcx, |s, cx| {
+            assert_eq!(
+                AppStore::captured_observed_selection(cx),
+                Some((
+                    "tool-x64.msixbundle".into(),
+                    format!("appx-choice:{}", "02".repeat(32))
+                ))
+            );
+            assert_eq!(
+                s.downloads.get(id).unwrap().mode,
+                crate::stores::DownloadTaskMode::Update
+            );
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn asset_drawer_projects_local_block_only_on_affected_rows(cx: &mut TestAppContext) {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        modal.update(&mut vcx, |m, cx| {
+            let mut d = m.detail().unwrap().clone();
+            d.releases.truncate(1);
+            d.releases[0].actions = Some(ReleaseActions {
+                observed_package_choice: None,
+                install: A::MissingPackageTool,
+                update: A::MissingPackageTool,
+                download: A::Available,
+                uninstall: A::MissingRemovalHelper,
+            });
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+            m.toggle_show_all_assets(cx);
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_some());
+        modal.update(&mut vcx, |m, cx| {
+            let mut d = m.detail().unwrap().clone();
+            d.releases[0].actions = None;
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_none());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn asset_capability_refresh_and_switch_keep_only_the_current_host_decision(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        let actions = |install| ReleaseActions {
+            observed_package_choice: None,
+            install,
+            update: install,
+            download: A::Available,
+            uninstall: A::RequiresInspection,
+        };
+        let (old, mut ready) = modal.update(&mut vcx, |m, cx| {
+            let mut detail = m.detail().unwrap().clone();
+            detail.releases.truncate(1);
+            detail.releases[0].actions = Some(actions(A::MissingPackageTool));
+            let old = m.req_seq();
+            assert!(m.apply_loaded_detail(old, detail.clone(), cx));
+            m.toggle_show_all_assets(cx);
+            (old, detail)
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_some());
+        ready.releases[0].actions = Some(actions(A::Available));
+        modal.update(&mut vcx, |m, cx| {
+            let blocked = m.detail().unwrap().clone();
+            m.force_refresh(cx);
+            assert_ne!(m.req_seq(), old);
+            assert!(m.apply_loaded_detail(m.req_seq(), ready.clone(), cx));
+            assert!(!m.apply_loaded_detail(old, blocked.clone(), cx));
+
+            let last_app = m.req_seq();
+            m.reset_for_app("acme/next-host-decision".into(), false, cx);
+            ready.core.id = "acme/next-host-decision".into();
+            assert!(m.apply_loaded_detail(m.req_seq(), ready, cx));
+            assert!(!m.apply_loaded_detail(last_app, blocked, cx));
+            assert_eq!(m.detail().unwrap().core.id, "acme/next-host-decision");
+            m.toggle_show_all_assets(cx);
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-primary-action-btn").is_some());
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_none());
     }
 
     #[gpui::test]

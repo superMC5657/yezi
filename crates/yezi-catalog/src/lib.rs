@@ -41,6 +41,11 @@ pub trait CatalogHost: Sync {
     fn github_token_slot(&self) -> &Mutex<Option<String>>;
     fn icons_dir(&self) -> PathBuf;
     fn signals(&self) -> &RuntimeSignals;
+    /// Desktop callers supply passive host facts. Other embedders need no
+    /// platform APIs or emulation assumptions.
+    fn asset_target_host(&self) -> yezi_assets::TargetHost {
+        yezi_assets::TargetHost::current()
+    }
 
     /// 集中收敛 `db.lock()` 样板（含毒锁映射）。
     fn db(&self) -> Result<std::sync::MutexGuard<'_, Database>, String> {
@@ -97,6 +102,10 @@ impl<T: CatalogHost + Send + ?Sized> CatalogHost for Arc<T> {
     fn signals(&self) -> &RuntimeSignals {
         (**self).signals()
     }
+
+    fn asset_target_host(&self) -> yezi_assets::TargetHost {
+        (**self).asset_target_host()
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +116,7 @@ pub(crate) struct TestCatalogHost {
     pub github_token: Mutex<Option<String>>,
     pub data_dir: PathBuf,
     pub signals: RuntimeSignals,
+    pub asset_host: Mutex<yezi_assets::TargetHost>,
 }
 
 #[cfg(test)]
@@ -126,12 +136,17 @@ impl TestCatalogHost {
             github_token: Mutex::new(None),
             data_dir,
             signals,
+            asset_host: Mutex::new(yezi_assets::TargetHost::current()),
         }
     }
 }
 
 #[cfg(test)]
 impl CatalogHost for TestCatalogHost {
+    fn asset_target_host(&self) -> yezi_assets::TargetHost {
+        *self.asset_host.lock().unwrap()
+    }
+
     fn db_handle(&self) -> &Arc<Mutex<Database>> {
         &self.db
     }

@@ -8,7 +8,8 @@ mod windows;
 pub(super) use windows::{attest, capture, reconcile, scan};
 #[cfg(windows)]
 pub(super) use windows::{
-    file_proof, pin_path, pin_private_command_dir, pin_program, private, quarantine_file,
+    file_proof, pin_downloaded, pin_path, pin_private_command_dir, pin_program, private,
+    quarantine_file,
 };
 #[cfg(windows)]
 pub(super) fn is_local_path(path: &str) -> bool {
@@ -195,6 +196,8 @@ pub fn history_page(
                             | "restoring"
                             | "deleting"
                             | "deleted"
+                            | "restart_required"
+                            | "install_needs_verification"
                             | "needs_review"
                             | "exported"
                             | "quarantine_pending"

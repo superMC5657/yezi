@@ -1,6 +1,8 @@
+import { DownloadTaskRow } from '../../views/InstalledView/DownloadTaskRow';
+import i18n from '../../i18n';
 /** 测试 `useInstallState` 的安装/卸载、无校验资产确认门禁与加载错误状态。 */
 import { ModalShell } from '../../components/ModalShell';
-import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadAssetResult, DownloadProgressPayload, InstalledApp } from '../../types';
 import { DOWNLOAD_CANCELLED_MARKER, UNVERIFIED_ASSET_MARKER } from '../../services/api';
@@ -29,6 +31,7 @@ const mocks = vi.hoisted(() => ({
     target: '/opt/atlas', package: 'atlas:amd64', purge, token: purge ? 'purge' : id,
   })),
   unmanageApp: vi.fn(async () => {}),
+  reconciledInstallAttempts: vi.fn(async () => new Map<string, number>()),
   getInstalledApps: vi.fn(async (): Promise<InstalledApp[]> => []),
   probeAppVersion: vi.fn(async (): Promise<string> => '1.2.3'),
   setAppVersion: vi.fn(async (_id: string, version: string): Promise<string> => version.trim()),
@@ -50,6 +53,7 @@ vi.mock('../../services/api', async () => {
         if (prop === 'revokeReview') return mocks.revokeReview;
         if (prop === 'uninstallApp') return mocks.uninstallApp;
         if (prop === 'unmanageApp') return mocks.unmanageApp;
+        if (prop === 'reconciledInstallAttempts') return mocks.reconciledInstallAttempts;
         if (prop === 'getInstalledApps') return mocks.getInstalledApps;
         if (prop === 'probeAppVersion') return mocks.probeAppVersion;
         if (prop === 'setAppVersion') return mocks.setAppVersion;
@@ -147,6 +151,245 @@ describe('useInstallState：安装流', () => {
     expect(deps.showToast).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])('确认层遮挡详情，挂载顺序为 confirmFirst=%s 时只通知一次', async (confirmFirst) => {
+    const { rendered, deps } = renderInstall();
+    const confirm = () => render(<ModalShell layer="confirm">Confirm</ModalShell>);
+    const detail = () => render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
+    if (confirmFirst) { confirm(); detail(); } else { detail(); confirm(); }
+    const cancelled = { kind: 'cancelled', stage: 'installer' };
+    mocks.installApp.mockRejectedValueOnce(cancelled);
+    await act(async () => {
+      await expect(rendered.result.current.handleInstallApp('org/tool')).rejects.toBe(cancelled);
+    });
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
+  });
+
+  it.each([
+    ['download', 'download', 'toast.download_cancelled'],
+    ['install', 'authorization', 'toast.authorization_cancelled'],
+    ['update', 'installer', 'toast.install_cancelled'],
+  ] as const)('%s routes the %s cancellation once at the actual visible details', async (mode, stage, key) => {
+    for (const place of ['inline', 'covered', 'closed', 'other'] as const) {
+      const { rendered, deps } = renderInstall();
+      const app = 'org/tool';
+      const detail = render(<ModalShell detailAppId={app}>Tool</ModalShell>);
+      const cancelled = { kind: 'cancelled', stage };
+      let finish!: (e: unknown) => void;
+      (mode === 'download' ? mocks.downloadAsset : mocks.installApp).mockImplementationOnce(
+        () => new Promise((_resolve, fail) => { finish = fail; }));
+      let command!: Promise<unknown>;
+      act(() => { command = mode === 'download' ? rendered.result.current.handleDownloadAsset(app)
+        : mode === 'install' ? rendered.result.current.handleInstallApp(app) : rendered.result.current.handleUpdateApp(app); });
+      await waitFor(() => expect(finish).toEqual(expect.any(Function)));
+      const over = place === 'covered' ? render(<ModalShell layer="confirm">Cover</ModalShell>) : null;
+      if (place === 'closed') detail.unmount();
+      if (place === 'other') detail.rerender(<ModalShell detailAppId="org/other">Other</ModalShell>);
+      await act(async () => { finish(cancelled); await command.catch(() => undefined); });
+      if (place === 'inline') expect(deps.showToast).not.toHaveBeenCalled();
+      else expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(key, 'info');
+      expect(rendered.result.current.downloadTasksById.get(app)).toMatchObject({status: 'cancelled', cancellationStage: stage});
+      over?.unmount();
+      if (place !== 'closed') detail.unmount();
+      rendered.unmount();
+    }
+  });
+
+  it('后台页中已挂载的详情不能吞掉迟到的操作结果', async () => {
+    const { rendered, deps } = renderInstall();
+    const detail = render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      mocks.installApp.mockRejectedValueOnce('background failure');
+      await act(async () => {
+        await expect(rendered.result.current.handleInstallApp('org/tool')).rejects.toBe('background failure');
+      });
+      expect(deps.showToast).toHaveBeenCalledTimes(1);
+      expect(rendered.result.current.downloadTasks[0].message).toBe('background failure');
+      visibility.mockReturnValue('visible');
+      detail.unmount();
+      render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
+      expect(deps.showToast).toHaveBeenCalledTimes(1);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it.each(['download', 'install', 'update'] as const)('%s refusal keeps its operation and hides bridge fields in task and notification', async mode => {
+    const {rendered, deps} = renderInstall();
+    const id = 'org/tool', reason = 'vendor authorization denied (1602)';
+    const privateLine = '\ninstall-approval:' + token;
+    const dto = {kind:'package_command', operation:mode, stage:'system_handoff', reason_code:'authorization_or_start',
+      tool:'pkexec', exit_code:127, diagnostic:reason + privateLine, message:reason + privateLine};
+    (mode === 'download' ? mocks.downloadAsset : mocks.installApp).mockRejectedValueOnce(dto);
+    await act(async () => {
+      const run = mode === 'download' ? rendered.result.current.handleDownloadAsset(id)
+        : mode === 'update' ? rendered.result.current.handleUpdateApp(id) : rendered.result.current.handleInstallApp(id);
+      await run.catch(() => undefined);
+    });
+    const task = rendered.result.current.downloadTasksById.get(id)!;
+    expect(task).toMatchObject({status:'error', message:reason, packageFailure:{operation:mode,
+      reason_code:'authorization_or_start', message:reason, diagnostic:reason}});
+    expect(JSON.stringify(task)).not.toContain(token);
+    const toast = deps.showToast.mock.calls;
+    expect(toast).toHaveLength(1);
+    const key = {download:'toast.asset_download_failed',install:'toast.install_failed',update:'toast.update_failed'}[mode];
+    expect(toast[0][0]).toContain(key);
+    expect(toast[0][1]).toBe('error');
+    expect(JSON.stringify(toast)).not.toContain(token);
+  });
+
+  it.each(['download', 'install', 'update'] as const)('%s non-cancelled results respect current visibility and do not replay', async mode => {
+    for (const succeeds of [true, false]) for (const place of ['inline', 'covered', 'closed', 'other']) {
+      const { rendered, deps } = renderInstall();
+      const app = 'org/tool';
+      const detail = render(<ModalShell detailAppId={app}>Tool</ModalShell>);
+      let settle!: () => void;
+      const failure = { kind:'package_command',stage:'system_handoff',reason_code:'process_exit',operation:mode,
+        tool:'dpkg',exit_code:2,diagnostic:'vendor dependency missing (1602)',message:'dpkg: vendor dependency missing (1602)' };
+      (mode === 'download' ? mocks.downloadAsset : mocks.installApp).mockImplementationOnce(() =>
+        new Promise((resolve, reject) => { settle = () => succeeds ? resolve(mode === 'download' ?
+          {file_path:'/tmp/tool',file_name:'tool',dir:'/tmp',sha256:'',verified:false} : makeInstalled(app)) : reject(failure); }));
+      let pending!: Promise<unknown>;
+      act(() => { pending = mode === 'download' ? rendered.result.current.handleDownloadAsset(app)
+        : mode === 'install' ? rendered.result.current.handleInstallApp(app) : rendered.result.current.handleUpdateApp(app); });
+      await waitFor(() => expect(settle).toEqual(expect.any(Function)));
+      const cover = place === 'covered' ? render(<ModalShell layer="confirm">Cover</ModalShell>) : null;
+      if (place === 'closed') detail.unmount();
+      if (place === 'other') detail.rerender(<ModalShell detailAppId="org/other">Other</ModalShell>);
+      await act(async () => { settle(); await pending.catch(() => undefined); });
+      const count = Number(place !== 'inline');
+      expect(deps.showToast).toHaveBeenCalledTimes(count);
+      if (count) expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(
+        succeeds ? expect.any(String) : expect.stringContaining(failure.message), succeeds ? 'success' : 'error');
+      if (!succeeds) expect(rendered.result.current.downloadTasksById.get(app)?.message).toBe(failure.message);
+      cover?.unmount();
+      if (place !== 'closed') detail.unmount();
+      const reopened = render(<ModalShell detailAppId={app}>Tool again</ModalShell>);
+      act(() => { mocks.progressCb?.({task_id:app,state:'error',downloaded_bytes:0,total_bytes:0,speed_bytes_per_sec:0}); });
+      expect(deps.showToast).toHaveBeenCalledTimes(count);
+      reopened.unmount();
+      rendered.unmount();
+    }
+  });
+
+  it.each(['download', 'install'] as const)('%s 迟到响应头超时保持原因，下一次正确下载清掉旧失败', async (mode) => {
+    const { rendered, deps } = renderInstall();
+    const reason = '等待响应头超时';
+    if (mode === 'download') mocks.downloadAsset.mockRejectedValueOnce(reason);
+    else mocks.installApp.mockRejectedValueOnce(reason);
+    await act(async () => { await expect(mode === 'download'
+      ? rendered.result.current.handleDownloadAsset('org/tool')
+      : rendered.result.current.handleInstallApp('org/tool')).rejects.toBe(reason); });
+    expect(rendered.result.current.downloadTasksById.get('org/tool')).toMatchObject({ status: 'error', message: reason });
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason), 'error');
+    mocks.downloadAsset.mockResolvedValueOnce({ file_path: '/cache/tool', file_name: 'tool', dir: '/cache', sha256: 'a'.repeat(64), verified: true });
+    await act(async () => { await rendered.result.current.handleDownloadAsset('org/tool'); });
+    const next = rendered.result.current.downloadTasksById.get('org/tool');
+    expect(next).toMatchObject({status: 'completed', downloadResult: { verified: true }, filePath: '/cache/tool'});
+    expect(next?.message).not.toBe(reason);
+  });
+
+  it.each([
+    ['download', 'toast.asset_download_failed'],
+    ['install', 'toast.install_failed'],
+    ['update', 'toast.update_failed'],
+    ['batch', null],
+  ] as const)('%s retains the real package cause and exactly one operation heading', async (action, summary) => {
+    const { rendered, deps } = renderInstall();
+    const operation = action === 'batch' ? 'update' : action;
+    const failure = { kind: 'package_command', stage: 'system_handoff', reason_code: 'process_exit',
+      operation, tool: 'dpkg', exit_code: 2, diagnostic: 'dependency missing (vendor 1602，配置中止)',
+      message: 'dpkg (exit 2): dependency missing (vendor 1602，配置中止)' };
+    (action === 'download' ? mocks.downloadAsset : mocks.installApp).mockRejectedValueOnce(failure);
+    await act(async () => {
+      const call = action === 'download' ? rendered.result.current.handleDownloadAsset('org/tool')
+        : action === 'install' ? rendered.result.current.handleInstallApp('org/tool')
+        : action === 'update' ? rendered.result.current.handleUpdateApp('org/tool')
+        : rendered.result.current.handleBatchUpdateApp('org/tool');
+      await call.catch(() => undefined);
+    });
+    expect(rendered.result.current.downloadTasksById.get('org/tool')).toMatchObject({status: 'error', packageFailure: failure, message: failure.message});
+    if (!summary) expect(deps.showToast).not.toHaveBeenCalled();
+    else {
+      expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(summary), 'error');
+      expect(deps.showToast.mock.calls[0][0].split('dependency missing')).toHaveLength(2);
+      expect(deps.showToast.mock.calls[0][0].split(summary)).toHaveLength(2);
+    }
+  });
+
+  it.each(['inline', 'background', 'batch'] as const)('retains a failed update preflight in %s without starting the transfer', async where => {
+    const { rendered, deps } = renderInstall();
+    if (where === 'inline') render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);
+    mocks.previewFileConsent.mockRejectedValueOnce(new Error('Cannot inspect existing file'));
+    await act(async () => {
+      const run = where === 'batch' ? rendered.result.current.handleBatchUpdateApp : rendered.result.current.handleUpdateApp;
+      if (where === 'batch') await expect(run('acme/tool')).rejects.toThrow('Cannot inspect existing file');
+      else await run('acme/tool');
+    });
+    expect(mocks.installApp).not.toHaveBeenCalled();
+    expect(rendered.result.current.downloadTasksById.get('acme/tool')).toMatchObject({
+      status: 'error', mode: 'update', message: 'Cannot inspect existing file',
+    });
+    expect(deps.showToast).toHaveBeenCalledTimes(where === 'background' ? 1 : 0);
+  });
+
+  it.each([
+    ['pkg-gui', '/Applications/Fixture.app/Contents/MacOS/Fixture', 'pkg'],
+    ['pkg-cli', '/usr/local/bin/fixture', 'pkg'],
+    ['msi-user', 'C:/Users/Test/AppData/Local/Programs/Fixture/Fixture.exe', 'msi'],
+    ['msi-machine', 'C:/Program Files/Fixture/Fixture.exe', 'msi'],
+  ])('keeps old system installer %s until the exact late installation receipt', async (variant, path, method) => {
+    const { rendered } = renderInstall();
+    const id = 'sample/' + variant;
+    const first = makeInstalled(id, { version: '1.0', install_method: method, install_path: path, asset_name: 'Fixture.' + method });
+    mocks.getInstalledApps.mockResolvedValue([first]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    for (const [error, status] of [
+      [{ kind: 'cancelled', stage: 'authorization' }, 'cancelled'],
+      [new Error('无法拉起系统安装程序'), 'error'],
+      [Object.assign(new Error('安装器已结束，仍待核对'), { kind: 'install_needs_verification', attemptId: 77 }), 'install_needs_verification'],
+    ] as const) {
+      mocks.installApp.mockRejectedValueOnce(error);
+      await act(async () => { await rendered.result.current.handleUpdateApp(id, first.asset_name); });
+      expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(status);
+      expect(rendered.result.current.installedApps.find(row => row.app_id === id)?.version).toBe('1.0');
+    }
+    // A native invoke returns a fresh deserialized list even when its rows are unchanged.
+    const reads = mocks.reconciledInstallAttempts.mock.calls.length;
+    mocks.getInstalledApps.mockResolvedValueOnce([{ ...first }]);
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 76]]));
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(mocks.reconciledInstallAttempts).toHaveBeenCalledTimes(reads + 1);
+    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe('install_needs_verification');
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 77]]));
+    mocks.getInstalledApps.mockResolvedValueOnce([{ ...first, version: '2.0' }]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(rendered.result.current.downloadTasksById.has(id)).toBe(false);
+    expect(rendered.result.current.installedApps.find(row => row.app_id === id)).toMatchObject({
+      version: '2.0', install_method: method, install_path: path,
+    });
+    expect(mocks.installApp).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['restart_required', 'install_needs_verification'])('inventory only clears the exact committed %s attempt', async kind => {
+    const { rendered } = renderInstall();
+    const id = 'acme/reboot';
+    mocks.installApp.mockRejectedValueOnce(Object.assign(new Error('pending'), { kind, attemptId: 77 }));
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 76]]));
+    await act(async () => { await rendered.result.current.handleUpdateApp(id); });
+    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(kind);
+    // Existing file/version, absent proof and a stale attempt do not resolve the receipt.
+    mocks.getInstalledApps.mockResolvedValue([makeInstalled(id)]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(kind);
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 77]]));
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled(id, {version: '2.0'})]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(rendered.result.current.downloadTasksById.has(id)).toBe(false);
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+  });
+
   it('授权取消只在详情显示，包含取消字样的安装错误仍计入批量失败', async () => {
     const { rendered, deps } = renderInstall();
     render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);
@@ -156,9 +399,9 @@ describe('useInstallState：安装流', () => {
       await expect(rendered.result.current.handleInstallApp('acme/tool')).rejects.toBe(cancelled);
     });
     expect(rendered.result.current.downloadTasks[0]).toMatchObject({
-      status: 'cancelled', message: 'toast.authorization_cancelled',
+      status: 'cancelled', cancellationStage: 'authorization', message: undefined,
     });
-    const failure = '无法核实安装结果，请取消纳管后重试';
+    const failure = '无法核实安装结果，请取消纳管后重试；厂商返回 1602，处理已中止';
     mocks.installApp.mockRejectedValueOnce(failure).mockRejectedValueOnce(cancelled);
     await act(async () => {
       await expect(rendered.result.current.handleBatchInstallApp('acme/tool')).rejects.toBe(failure);
@@ -275,6 +518,25 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(mocks.revokeReview).toHaveBeenCalledWith('acme/a');
     act(() => { window.dispatchEvent(new Event('pagehide')); });
     expect(mocks.revokeReview).toHaveBeenCalledWith('acme/b');
+  });
+
+  it('keeps the targeted Windows instance when the official uninstall is unfinished', async () => {
+    const target = makeInstalled('sample/user', {app_name:'Fixture', install_method:'msi', install_path:'C:/Users/Test/AppData/Local/Programs/Fixture/Fixture.exe'});
+    const other = makeInstalled('sample/machine', {app_name:'Fixture', install_method:'msi', install_path:'C:/Program Files/Fixture/Fixture.exe'});
+    const {rendered, deps} = renderInstall();
+    mocks.getInstalledApps.mockResolvedValue([target, other]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    const token = 'official-user-instance';
+    mocks.previewUninstall.mockResolvedValueOnce({kind:'confirm', app_id:target.app_id, name:target.app_name,
+      source:'windows', version:target.version, package:'', purge:false, token, target:target.install_path});
+    await act(async () => { await rendered.result.current.requestUninstallPreview(target.app_id); });
+    expect(rendered.result.current.uninstallReview?.outcome).toMatchObject({target:target.install_path, token});
+    expect(mocks.uninstallApp).not.toHaveBeenCalled();
+    mocks.uninstallApp.mockRejectedValueOnce(new Error('The original registration still exists'));
+    await act(async () => { await rendered.result.current.confirmUninstall(); });
+    expect(mocks.uninstallApp).toHaveBeenCalledExactlyOnceWith(target.app_id, token, false);
+    expect(deps.onAppRemoved).not.toHaveBeenCalled();
+    expect(rendered.result.current.installedApps).toEqual([target, other]);
   });
 
   it('deb 预览不移除应用，确认后仍等待实际卸载结果', async () => {
@@ -784,6 +1046,76 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.downloadTasks).toHaveLength(0);
   });
 
+  it.each(['verified', 'completed_unverified'] as const)('resync of %s owns the file phase but never settles the command', async state => {
+    const { rendered } = renderInstall();
+    let fail!: (reason: string) => void;
+    mocks.installApp.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const id = 'acme/fallback';
+    let pending!: Promise<void>;
+    act(() => { pending = rendered.result.current.handleInstallApp(id); });
+    const progress = (downloaded_bytes: number, state: DownloadProgressPayload['state']) =>
+      mocks.progressCb?.({ task_id: id, state, downloaded_bytes, total_bytes: 100, speed_bytes_per_sec: 0 });
+    act(() => { progress(80, 'downloading'); progress(80, 'error'); progress(10, 'downloading'); });
+    expect(rendered.result.current.downloadTasks[0].downloadedBytes).toBe(10);
+    act(() => { progress(100, state); progress(70, 'downloading'); });
+    expect(rendered.result.current.downloadTasks[0]).toMatchObject({
+      status: 'downloading', fileVerdict: state, downloadedBytes: 100,
+    });
+    await act(async () => { fail('deployment failed'); await pending.catch(() => {}); });
+    expect(rendered.result.current.downloadTasks[0]).toMatchObject({ status: 'error', message: 'deployment failed' });
+  });
+
+  it('retries the failed selected MSIX from the existing download row once and rejects the previous row', async () => {
+    await i18n.changeLanguage('en-US');
+    const { rendered } = renderInstall();
+    const id = 'acme/observed';
+    const asset = 'tool-windows-x64.msix';
+    const choice = 'appx-choice:' + 'a1'.repeat(32);
+    let rejectRetry!: (error: string) => void;
+    mocks.installApp.mockRejectedValueOnce('Windows refused the first request')
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+    await act(async () => {
+      await expect(rendered.result.current.handleObservedPackageUpdate(id, asset, choice)).rejects.toBeTruthy();
+    });
+    const failed = rendered.result.current.downloadTasksById.get(id)!;
+    expect(failed).toMatchObject({ status:'error', requestedAsset:asset, observedPackageChoice:choice });
+    const onRetry = rendered.result.current.handleRetryDownloadTask;
+    const row = render(<DownloadTaskRow task={failed} apps={[]} onRetry={onRetry}/>);
+    const button = screen.getByRole('button', { name:i18n.t('installed.retry_download') });
+    act(() => { fireEvent.click(button); fireEvent.click(button); });
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'update', undefined, undefined, choice);
+    expect(mocks.previewFileConsent).not.toHaveBeenCalled();
+    await act(async () => rejectRetry('The observed generation changed; choose again'));
+    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({status:'error', message:'The observed generation changed; choose again'});
+    // A callback from the previous render cannot start another command, even
+    // after the replacement attempt has finished and the same token remains.
+    fireEvent.click(button);
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    row.unmount();
+  });
+
+  it('shows the exact missing Debian dependency and retries the same archive only on click', async () => {
+    const { rendered } = renderInstall();
+    const id = 'acme/review-ide';
+    const asset = 'review-ide_2.0_all.deb';
+    const blocked = '软件包已部分安装，尚未完成配置。缺少依赖：repair-addon。';
+    const retryBlocked = blocked + '本次未启动安装器。';
+    mocks.installApp.mockRejectedValueOnce(blocked).mockRejectedValueOnce(retryBlocked);
+    await act(async () => {
+      await expect(rendered.result.current.handleInstallApp(id, asset)).rejects.toBe(blocked);
+    });
+    const failed = rendered.result.current.downloadTasksById.get(id)!;
+    expect(failed).toMatchObject({ status: 'error', message: blocked });
+    expect(rendered.result.current.installedApps).toEqual([]);
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+    await act(async () => { await rendered.result.current.handleRetryDownloadTask(failed); });
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'install');
+    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({ status: 'error', message: retryBlocked });
+    expect(rendered.result.current.installedApps).toEqual([]);
+  });
+
   it('100% and verification are not install receipts; a failed automatic retry keeps the original selector', async () => {
     const { rendered } = renderInstall();
     let reject!: (reason: string) => void;
@@ -816,6 +1148,35 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.installedApps).toHaveLength(1);
   });
 
+  it('withdraws cancel at the installer boundary and disregards late verification on failure', async () => {
+    const { rendered } = renderInstall();
+    let reject!: (reason: string) => void;
+    mocks.installApp.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    mocks.cancelDownload.mockResolvedValueOnce(true);
+    let command!: Promise<void>;
+    const id = 'acme/boundary';
+    act(() => { command = rendered.result.current.handleInstallApp(id); });
+    await act(async () => { await rendered.result.current.handleCancelDownload(id); });
+    expect(mocks.cancelDownload).toHaveBeenCalledTimes(1);
+    const transfer: DownloadProgressPayload = {
+      task_id: id, downloaded_bytes: 100, total_bytes: 100, speed_bytes_per_sec: 0, state: 'verifying',
+    };
+    act(() => {
+      mocks.progressCb?.(transfer);
+      mocks.progressCb?.({ ...transfer, state: 'installing' });
+      mocks.progressCb?.({ ...transfer, state: 'cancelled' });
+    });
+    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({ status: 'installing', isCancelling: false });
+    await act(async () => { await rendered.result.current.handleCancelDownload(id); });
+    expect(mocks.cancelDownload).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      reject('package installer stopped with exit 2');
+      await command.catch(() => undefined);
+      mocks.progressCb?.({ ...transfer, state: 'verified' });
+    });
+    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({ status: 'error', message: 'package installer stopped with exit 2' });
+  });
+
   it('校验失败优先于取消，校验值中的 1602 不是系统安装取消码', async () => {
     const { rendered, deps } = renderInstall();
     let reject!: (reason: string) => void;
@@ -842,6 +1203,59 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     });
     expect(rendered.result.current.installedApps).toEqual([]);
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_failed'), 'error');
+  });
+
+  it.each(['install', 'download'] as const)('%s preserves a same-tick integrity verdict over a later cancellation receipt', async (mode) => {
+    const { rendered, deps } = renderInstall();
+    const active = mode === 'install' ? mocks.installApp : mocks.downloadAsset;
+    let reject!: (e: unknown) => void;
+    active.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    const first = 'acme/a';
+    let pending!: Promise<unknown>;
+    act(() => { pending = mode === 'install'
+      ? rendered.result.current.handleInstallApp(first)
+      : rendered.result.current.handleDownloadAsset(first); });
+    const message = 'checksum differs – vendor /a1602b';
+    const frame: DownloadProgressPayload = {
+      task_id: first, downloaded_bytes: 100, total_bytes: 100, speed_bytes_per_sec: 0,
+      state: 'tampered', message,
+    };
+    await act(async () => {
+      mocks.progressCb?.(frame);
+      reject({ kind: 'cancelled', stage: 'download' });
+      await pending.catch(() => undefined);
+      mocks.progressCb?.({ ...frame, state: 'installing', message: undefined });
+      mocks.progressCb?.(frame);
+    });
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message), 'error');
+    expect(rendered.result.current.downloadTasksById.get(first)).toMatchObject({ status: 'error', isTampered: true, message });
+    expect(rendered.result.current.installingAppIds.has(first)).toBe(false);
+    render(<ModalShell detailAppId={first}>Reopened</ModalShell>);
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['install', 'download_only'])('校验失败无需等进度事件，普通重试不会复用异常文件：%s', async (mode) => {
+    const { rendered } = renderInstall();
+    const message = 'SHA-256 mismatch: observed bytes differ';
+    const failure = { kind: 'integrity_mismatch', message };
+    const command = mode === 'install' ? mocks.installApp : mocks.downloadAsset;
+    command.mockRejectedValueOnce(failure);
+    await act(async () => {
+      const action = mode === 'install'
+        ? rendered.result.current.handleInstallApp('acme/tool')
+        : rendered.result.current.handleDownloadAsset('acme/tool');
+      if (mode === 'install') await expect(action).rejects.toThrow(message);
+      else await expect(action).rejects.toBe(failure);
+    });
+    act(() => { mocks.progressCb?.({
+      task_id: 'acme/tool', downloaded_bytes: 0, total_bytes: 0,
+      speed_bytes_per_sec: 0, state: 'cancelled',
+    }); });
+    const failed = rendered.result.current.downloadTasks[0];
+    expect(failed).toMatchObject({ status: 'error', isTampered: true, isCancelling: false, message });
+    act(() => { rendered.result.current.handleRetryDownloadTask(failed); });
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.installedApps).toEqual([]);
   });
 
   it('download_only 完成后保留 completed 状态与文件路径', async () => {

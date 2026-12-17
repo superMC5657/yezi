@@ -2,6 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, CheckCircle2, FolderOpen, RotateCcw, X } from 'lucide-react';
 import type { AppSummary, DownloadTaskItem } from '../../types';
+import { cancellationLabel } from '../../utils/downloadFeedback';
 import { DownloadProgressBar } from '../../components/DownloadProgressBar';
 import { AppIconFrame } from '../../components/AppIconFrame';
 import { formatBytes, resolveAppIconInfo } from '../../utils/appHelper';
@@ -38,12 +39,18 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
   const isInstalling = task.status === 'installing';
   const isCompleted = task.status === 'completed';
   const isCancelled = task.status === 'cancelled';
+  const pendingLabel = task.status === 'restart_required' ? t('uninstall_review.restart_required')
+    : task.status === 'install_needs_verification' ? t('uninstall_review.install_needs_verification') : undefined;
   const isError = task.status === 'error' || task.isTampered;
 
   const progressSummary = isDownloading
     ? task.isCancelling
       ? t('installed.download_status_cancelling')
-      : task.isVerifying
+      : task.fileVerdict === 'verified'
+        ? t('detail.install.hash_verified')
+        : task.fileVerdict === 'completed_unverified'
+        ? t(task.mode === 'download_only' ? 'detail.install.download_complete_saved' : 'detail.install.download_ready_install')
+        : task.isVerifying
         ? t('installed.download_status_verifying')
         : task.totalBytes > 0
         ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)} · ${(task.speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`
@@ -55,8 +62,8 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
       : isCompleted
         ? t('installed.download_status_completed')
         : isCancelled
-          ? task.message || t('installed.download_status_cancelled')
-          : task.message || t('installed.download_status_failed');
+          ? (task.cancellationStage ? t(cancellationLabel[task.cancellationStage]) : t('installed.download_status_cancelled'))
+          : pendingLabel ?? (task.message || t('installed.download_status_failed'));
 
   return (
     <div className="installed-list-row manage-row">
@@ -79,6 +86,15 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
               <span
                 className={`manage-app-name ${onOpenDetail ? 'is-clickable' : ''}`.trim()}
                 title={onOpenDetail ? t('app.view_details') : undefined}
+                role={onOpenDetail ? 'button' : undefined}
+                tabIndex={onOpenDetail ? 0 : undefined}
+                onClick={rowClickHandler(onOpenDetail ? () => onOpenDetail(task.rawAppId) : undefined)}
+                onKeyDown={onOpenDetail ? (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onOpenDetail(task.rawAppId);
+                  }
+                } : undefined}
               >
                 {task.appName}
               </span>
@@ -105,7 +121,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
                 {isInstalling && <RotateCcw size={11} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />}
                 {isCompleted && <CheckCircle2 size={11} strokeWidth={1.5} className="download-task-status-icon-success" aria-hidden="true" />}
                 {isError && <AlertTriangle size={11} strokeWidth={1.5} aria-hidden="true" />}
-                <span title={progressSummary} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span title={progressSummary} role={isError ? 'alert' : undefined} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {progressSummary}
                 </span>
               </div>
@@ -113,7 +129,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
                 <DownloadProgressBar
                   downloaded={task.downloadedBytes}
                   total={task.totalBytes}
-                  transferComplete={isInstalling || Boolean(task.isVerifying && task.totalBytes)}
+                  transferComplete={isInstalling || Boolean(task.fileVerdict || (task.isVerifying && task.totalBytes))}
                   label={t('detail.install.download') + ' ' + task.appName}
                   style={{ marginTop: 0, maxWidth: '360px' }}
                 />
@@ -160,14 +176,14 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
               </button>
             )}
 
-            {(isCancelled || task.status === 'error') && onRetry && (
+            {!task.isTampered && (isCancelled || task.status === 'error') && onRetry && (
               <button
                 type="button"
                 className="btn-fluent btn-compact btn-secondary"
                 onClick={() => onRetry(task)}
               >
                 <RotateCcw size={12} strokeWidth={1.5} />
-                <span>{t('installed.retry_download')}</span>
+                <span>{t(task.packageFailure?.reason_code === 'dependency_details' ? 'installed.view_dependency_details' : 'installed.retry_download')}</span>
               </button>
             )}
 

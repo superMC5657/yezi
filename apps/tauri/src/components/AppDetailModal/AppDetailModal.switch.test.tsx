@@ -1,7 +1,9 @@
 /** 测试 AppDetailModal 原地切换应用时的状态重置与过期异步结果丢弃。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { AppDetailViewModel, ReleaseAsset } from '../../types';
+import { createHash, webcrypto } from 'node:crypto';
+import originWire from '../../../../../tests/fixtures/download_source_token.json';
+import type { AppDetailViewModel, ReleaseAsset, DownloadTaskItem } from '../../types';
 import '../../i18n';
 
 vi.hoisted(() => {
@@ -105,6 +107,130 @@ function makeApp(id: string, name: string, releases: ReleaseAsset[]): AppDetailV
 }
 
 describe('AppDetailModal in-place app switch', () => {
+  it('updates only an explicitly selected MSIX from the current instance and release', async () => {
+    const update = vi.fn(async () => {});
+    const launch = vi.fn();
+    const install = vi.fn(async () => {});
+    const asset = (n: number): ReleaseAsset => makeAsset({ name:'tool-x64.msixbundle', kind:'setup_exe',
+      actions: {install:'requires_inspection', update:'requires_inspection', download:'available',
+        uninstall:'requires_windows_app_installer', observed_package_choice:Array(32).fill(n)}});
+    const jsx = (n: number, id = 'Org/Tool') => <AppDetailModal
+       app={makeApp(id, 'Tool', [asset(n)])} isInstalled isManaged platformLoading={false} onClose={() => {}}
+       onInstall={install} onLaunch={launch} onObservedPackageUpdate={update}/>;
+    const view = render(jsx(1));
+    const main = () => view.container.querySelector('.install-action-buttons .btn-primary')!;
+    const pick = () => fireEvent.click(view.container.querySelector('.asset-list-scroll .settings-row button')!);
+    fireEvent.click(main());
+    expect(launch).toHaveBeenCalledWith('Org/Tool');
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(view.container.querySelector('.install-action-buttons button')!);
+    pick();
+    expect(screen.getByRole('button', {name:/更新所选包|Update selected package/i})).toBeTruthy();
+    view.rerender(jsx(2));
+    fireEvent.click(main());
+    expect(update).not.toHaveBeenCalled();
+    pick();
+    await act(async () => fireEvent.click(main()));
+    expect(update).toHaveBeenCalledExactlyOnceWith('Org/Tool', asset(2).name, 'appx-choice:' + '02'.repeat(32));
+    expect(install).not.toHaveBeenCalled();
+    view.rerender(jsx(2, 'Other/Tool'));
+    expect(screen.queryByRole('button', {name:/更新所选包|Update selected package/i})).toBeNull();
+  });
+
+  it('requires an actual file choice after ambiguity or removal without losing the existing single-row chooser', async () => {
+    const onInstall = vi.fn(async () => {});
+    const actions: ReleaseAsset['actions'] = { install: 'available', update: 'available', download: 'available', uninstall: 'requires_inspection' };
+    const a = makeAsset({ name: 'demo-alpha-setup.exe', actions });
+    const b = makeAsset({ name: 'demo-beta-setup.exe', actions });
+    const dialog = (assets: ReleaseAsset[]) => <AppDetailModal app={makeApp('Org/Tool', 'Tool', assets)}
+      isInstalled={false} platformLoading={false} onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />;
+    const view = render(dialog([b, a]));
+    const choose = () => screen.getByRole('button', { name: /请选择文件|Select a file/i }) as HTMLButtonElement;
+    expect(choose().disabled).toBe(true);
+    fireEvent.click(view.container.querySelector('.install-action-buttons button')!);
+    const pick = (name: string) => {
+      const row = [...view.container.querySelectorAll('.asset-list-scroll .settings-row')].find(r => r.textContent?.includes(name));
+      expect(row).toBeTruthy();
+      fireEvent.click(row!.querySelector('button')!);
+    };
+    pick(a.name);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
+    expect(onInstall).toHaveBeenLastCalledWith('Org/Tool', a.name, undefined);
+    view.rerender(dialog([{ ...b, recommended: true }]));
+    expect(choose().disabled).toBe(true);
+    expect(onInstall).toHaveBeenCalledTimes(1);
+    // Just one other package remains; it can still be explicitly selected.
+    pick(b.name);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
+    expect(onInstall).toHaveBeenLastCalledWith('Org/Tool', b.name, undefined);
+  });
+
+  it('does not publish a completed download from the previous choice in the same app', async () => {
+    let complete!: (result: { file_path:string; file_name:string; dir:string; sha256:string; verified:boolean }) => void;
+    const download = vi.fn(() => new Promise<Parameters<typeof complete>[0]>(resolve => { complete = resolve; }));
+    const foreign = (name:string) => makeAsset({ name, os:'macos', kind:'other',
+      actions:{install:'wrong_platform',update:'wrong_platform',download:'available',uninstall:'requires_inspection'} });
+    const renderFile = (name:string) => <AppDetailModal app={makeApp('Org/Tool', 'Tool', [foreign(name)])}
+      isInstalled={false} platformLoading={false} onClose={() => {}} onInstall={vi.fn()} onLaunch={vi.fn()} onDownloadAsset={download} />;
+    const view = render(renderFile('old.rar'));
+    fireEvent.click(view.container.querySelector('.install-action-buttons .btn-primary')!);
+    expect(download).toHaveBeenCalledWith('Org/Tool','old.rar');
+    view.rerender(renderFile('new.rar'));
+    await act(async () => complete({ file_path:'/tmp/old.rar', file_name:'old.rar', dir:'/tmp',sha256:'a',verified:false }));
+    expect(screen.queryByRole('button',{name:/^(目录|Folder)$/i})).toBeNull();
+    expect(view.container.querySelector('.install-asset-name')?.textContent).toBe('new.rar');
+  });
+
+  it('keeps a completed unsigned callback without source evidence out of the current chooser', async () => {
+    const name = 'tool.rar';
+    const asset = makeAsset({name, os:'macos', kind:'other', sha256:undefined,
+      actions:{install:'wrong_platform',update:'wrong_platform',download:'available',uninstall:'requires_inspection'}});
+    const result = {file_name:name,file_path:'/tmp/tool.rar',dir:'/tmp',sha256:'ab'.repeat(32),verified:false};
+    const download = vi.fn(async () => result);
+    const view = render(<AppDetailModal app={makeApp('Org/Tool','Tool',[asset])} isInstalled={false}
+      platformLoading={false} onInstall={vi.fn()} onClose={()=>{}} onLaunch={()=>{}} onDownloadAsset={download} />);
+    await act(async () => fireEvent.click(view.container.querySelector('.install-action-buttons .btn-primary')!));
+    expect(download).toHaveBeenCalledWith('Org/Tool', name);
+    expect(screen.queryByRole('button',{name:/^(目录|Folder)$/i})).toBeNull();
+    expect(view.container.querySelector('.install-action-buttons .btn-primary')).not.toBeNull();
+  });
+
+  it('reopens only the completed task whose digest and source generation still belong to this release', async () => {
+    expect(createHash('sha256').update(JSON.stringify(originWire.fields)).digest('hex')).toBe(originWire.sha256);
+    const crypto = vi.spyOn(globalThis,'crypto','get').mockReturnValue(webcrypto as unknown as Crypto);
+    try {
+      for (const signed of [true,false]) {
+        const name='tool-same.rar', tag='1.0', stamp=1740012345;
+        const asset = makeAsset({name,upstream_id:'9007199254740997',os:'macos',kind:'other',sha256:signed?'ad'.repeat(32):undefined,
+          actions:{install:'wrong_platform',update:'wrong_platform',download:'available',uninstall:'requires_inspection'} });
+        const source = createHash('sha256').update(JSON.stringify([tag,asset.upstream_id,name,asset.download_url,String(asset.size_bytes),asset.sha256 ?? ''])).digest('hex');
+        const task:DownloadTaskItem={appId:'org/tool',rawAppId:'Org/Tool',appName:'Tool',assetName:name,requestedAsset:name,
+          startedAt:1,downloadedBytes:13,totalBytes:13,speedBytesPerSec:0,mode:'download_only',status:'completed',
+          downloadResult:{file_name:'tool-same.rar',file_path:'/tmp/tool-same.rar',dir:'/tmp',sha256:'ad'.repeat(32),verified:signed,source_token:source}};
+        const show=(item:ReleaseAsset,cache=stamp,receipt=task)=><AppDetailModal app={{...makeApp('Org/Tool','Tool',[item]),latest_version:tag,cached_at:cache}}
+          activeDownloadTask={receipt} isInstalled={false} platformLoading={false} onInstall={vi.fn()} onClose={()=>{}} onLaunch={()=>{}}/>;
+        const opened=()=>screen.queryByRole('button',{name:/^(目录|Folder)$/i});
+        const view=render(show(asset));
+        await waitFor(()=>expect(opened()).not.toBeNull());
+        view.rerender(show({...asset,download_url:asset.download_url+'?new'}));
+        await waitFor(()=>expect(Boolean(opened())).toBe(signed));
+        view.rerender(show(asset,stamp+1)); // successful 304 touches local cache age only.
+        await waitFor(()=>expect(opened()).not.toBeNull());
+        view.rerender(show({...asset,upstream_id:'9007199254740998',size_bytes:asset.size_bytes+1}));
+        await waitFor(()=>expect(Boolean(opened())).toBe(signed));
+        if(signed) {
+          view.rerender(show({...asset,sha256:'bc'.repeat(32)}));
+          expect(opened()).toBeNull();
+        } else {
+          view.rerender(show(asset,stamp,{...task,downloadResult:{...task.downloadResult!,source_token:undefined}}));
+          expect(opened()).toBeNull();
+        }
+        view.unmount();
+        const reopened=render(show(asset)); await waitFor(()=>expect(opened()).not.toBeNull()); reopened.unmount();
+      }
+    } finally {crypto.mockRestore();}
+  });
+
   it('installs a setup executable directly without a location button', async () => {
     const onInstall = vi.fn();
     const app = makeApp('Org/Tool', 'Tool', [makeAsset()]);
@@ -112,7 +238,7 @@ describe('AppDetailModal in-place app switch', () => {
       onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
     expect(screen.queryByRole('button', { name: /安装位置|Install location/i })).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'demo-win-x64.exe', undefined);
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined);
   });
 
   it('installs a specified portable archive into the managed folder by default', async () => {
@@ -122,7 +248,22 @@ describe('AppDetailModal in-place app switch', () => {
       onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i }));
     fireEvent.click(await screen.findByText(/确认安装|Confirm install/i));
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', undefined);
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined);
+  });
+
+  it('retires an open location review when the same package name points at a new release asset', async () => {
+    const install=vi.fn(), source=makeAsset({name:'tool.zip',kind:'portable_zip',upstream_id:'123'});
+    const show=(asset:ReleaseAsset)=><AppDetailModal app={makeApp('Org/Tool','Tool',[asset])} isInstalled={false}
+      platformLoading={false} onClose={()=>{}} onInstall={install} onLaunch={()=>{}}/>;
+    const view=render(show(source));
+    fireEvent.click(screen.getByRole('button',{name:/^安装$|^Install$/i}));
+    expect(await screen.findByText(/确认安装|Confirm install/i)).toBeTruthy();
+    view.rerender(show({...source,upstream_id:'124',download_url:source.download_url+'?replacement'}));
+    expect(screen.queryByText(/确认安装|Confirm install/i)).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:/^安装$|^Install$/i}));
+    fireEvent.click(await screen.findByText(/确认安装|Confirm install/i));
+    expect(install).toHaveBeenCalledTimes(1);
   });
 
   it('previews shared-bin paths before install and invalidates stale names', async () => {
@@ -186,7 +327,7 @@ describe('AppDetailModal in-place app switch', () => {
     // Start installing App A
     const installBtn = screen.getByRole('button', { name: /^安装$|^Install$/i });
     fireEvent.click(installBtn);
-    expect(onInstall).toHaveBeenCalledWith('Org/AppA', 'alpha-x64.exe', undefined);
+    expect(onInstall).toHaveBeenCalledWith('Org/AppA', undefined, undefined);
 
     // Switch in-place to App B before App A install finishes
     rerender(
@@ -211,6 +352,30 @@ describe('AppDetailModal in-place app switch', () => {
       await Promise.resolve();
     });
     expect(screen.queryByText(/App A boom/)).toBeNull();
+  });
+
+  it('uses the refreshed host capability and ignores the old app refresh completion', async () => {
+    let finishOld!: () => void;
+    const onRefresh = vi.fn(() => new Promise<void>(resolve => { finishOld = resolve; }));
+    const onInstall = vi.fn();
+    const blocked = makeAsset({ actions: { install: 'missing_package_tool', update: 'missing_package_tool', download: 'available', uninstall: 'requires_inspection' } });
+    const ready = makeAsset({ actions: { ...blocked.actions!, install: 'available', update: 'requires_inspection' } });
+    const appA = makeApp('org/old-capability', 'Old capability', [blocked]);
+    const appB = makeApp('org/live-capability', 'Current capability', [blocked]);
+    const modal = (app: ReturnType<typeof makeApp>) => <AppDetailModal
+      app={app} isInstalled={false} platformLoading={false}
+      onClose={() => {}} onRefresh={onRefresh} onInstall={onInstall} onLaunch={() => {}} />;
+    const { rerender, container } = render(modal(appA));
+    expect(screen.queryByRole('button', { name: /^安装$|^Install$/i })).toBeNull();
+    fireEvent.click(container.querySelector('.modal-actions-header button') as HTMLButtonElement);
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledWith(appA.id));
+    rerender(modal(appB));
+    expect(screen.queryByRole('button', { name: /^安装$|^Install$/i })).toBeNull();
+    rerender(modal({ ...appB, releases: [ready] }));
+    await act(async () => finishOld());
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
+    expect(onInstall).toHaveBeenCalledTimes(1);
+    expect(onInstall).toHaveBeenCalledWith(appB.id, undefined, undefined);
   });
 
   it('discards stale downloadAsset result and refresh notice after switching apps', async () => {

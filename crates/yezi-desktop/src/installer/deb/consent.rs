@@ -60,6 +60,9 @@ pub struct Fixture {
     gate: Mutex<Option<Arc<Barrier>>>,
 }
 impl Fixture {
+    pub(super) fn fail_owner_queries(&self, fail: bool) {
+        *self.fault.lock().unwrap() = if fail { "owner unavailable" } else { "" };
+    }
     pub(super) fn sandbox(root: std::path::PathBuf) -> Self {
         Self {
             sandbox: Some(root),
@@ -68,6 +71,12 @@ impl Fixture {
     }
 }
 impl Host for Fixture {
+    fn output(&self, tool: &str, args: &[&str]) -> Result<super::system::QueryOutput, String> {
+        if let Some(root) = &self.sandbox {
+            return super::system::bounded(&mut super::sandbox::query_command(root, tool, args)?);
+        }
+        super::system::query_output(tool, args)
+    }
     fn root(&self) -> &std::path::Path {
         self.sandbox.as_deref().unwrap_or(std::path::Path::new("/"))
     }
@@ -131,54 +140,18 @@ impl System for Fixture {
     }
     fn query(&self, tool: &str, args: &[&str]) -> Result<String, String> {
         if let Some(root) = &self.sandbox {
-            let mut cmd = super::system::command(tool);
-            match tool {
-                QUERY => {
-                    cmd.arg(format!("--admindir={}/var/lib/dpkg", root.display()))
-                        .args(args);
-                }
-                DPKG => {
-                    assert!(matches!(
-                        args,
-                        ["--print-architecture"] | ["--print-foreign-architectures"]
-                    ));
-                    cmd.args(args);
-                }
-                APT => {
-                    assert!(args.starts_with(&["-s", "-qq"]));
-                    if !std::path::Path::new(APT).is_file() {
-                        let version =
-                            self.query(QUERY, &["-W", "-f=${Version}", "--", "review-ide"])?;
-                        return Ok(format!("Remv review-ide [{version}]\n"));
-                    }
-                    let root = root.display();
-                    for key in ["Dir::State", "Dir::Cache", "Dir::Log"] {
-                        cmd.args(["-o", &format!("{key}={root}")]);
-                    }
-                    cmd.args([
-                        "-o",
-                        "Dir::Etc::sourcelist=/dev/null",
-                        "-o",
-                        &format!("Dir::Etc::sourceparts={root}/empty"),
-                    ]);
-                    for arg in args {
-                        cmd.arg(arg.replace(
-                            "Dir::State::status=/var/lib/dpkg/status",
-                            &format!("Dir::State::status={root}/var/lib/dpkg/status"),
-                        ));
-                    }
-                }
-                _ => panic!("unexpected tool {tool}"),
+            if *self.fault.lock().unwrap() == "owner unavailable"
+                && tool == QUERY
+                && args.first() == Some(&"-S")
+            {
+                return Err("read temporarily unavailable".into());
             }
-            let output = cmd
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .output()
-                .unwrap();
-            return if output.status.success() {
-                Ok(String::from_utf8(output.stdout).unwrap())
+            let result =
+                super::system::bounded(&mut super::sandbox::query_command(root, tool, args)?)?;
+            return if result.code == Some(0) {
+                Ok(result.stdout)
             } else {
-                Err(String::from_utf8_lossy(&output.stderr).into_owned())
+                Err(result.stderr)
             };
         }
         let fault = *self.fault.lock().unwrap();

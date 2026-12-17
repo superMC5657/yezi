@@ -1,5 +1,6 @@
 pub mod checksum;
 pub mod context;
+pub mod deb_variant;
 #[cfg(test)]
 mod eval_tests;
 pub mod rank;
@@ -57,7 +58,7 @@ fn collect_platforms<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> V
             set.insert(os.to_string());
         } else {
             let lower = name.to_lowercase();
-            if lower.ends_with(".msix") || lower.ends_with(".msixbundle") {
+            if crate::vocab::is_windows_app_package(&lower) {
                 set.insert("windows".to_string());
             }
         }
@@ -79,12 +80,16 @@ pub fn analyze_release(
     let mut assets = Vec::new();
 
     for (raw_item, ctx) in raw.iter().zip(refined) {
-        if !ctx.is_valid_installer {
+        if !ctx.is_valid_installer && !ctx.is_download_only {
             continue;
         }
         let (kind, os, arch) = ctx.classification.to_fields();
         let sha256 = checksums.get(raw_item.name).cloned();
         assets.push(ReleaseAsset {
+            upstream_id: raw_item
+                .upstream_id
+                .filter(|id| *id > 0)
+                .map(|id| id.to_string()),
             name: raw_item.name.to_string(),
             download_url: raw_item.download_url.to_string(),
             size_bytes: raw_item.size_bytes,
@@ -93,11 +98,17 @@ pub fn analyze_release(
             arch,
             kind,
             recommended: false,
+            actions: None,
         });
     }
 
     rank::sort_assets_for_host(&mut assets, repo, host);
-    let platforms = collect_platforms(assets.iter().map(|a| (a.os.as_str(), a.name.as_str())));
+    let platforms = collect_platforms(
+        assets
+            .iter()
+            .filter(|a| a.kind != "other")
+            .map(|a| (a.os.as_str(), a.name.as_str())),
+    );
     AnalyzedRelease { assets, platforms }
 }
 
@@ -166,7 +177,7 @@ pub fn heal_release_assets_with_gate(
 
     let old = std::mem::take(releases);
     for (mut asset, ctx) in old.into_iter().zip(refined) {
-        if !ctx.is_valid_installer {
+        if !ctx.is_valid_installer && !ctx.is_download_only {
             continue;
         }
         let (kind, os, arch) = ctx.classification.to_fields();
@@ -178,5 +189,10 @@ pub fn heal_release_assets_with_gate(
     }
 
     rank::sort_assets_for_host(releases, repo, host);
-    collect_platforms(releases.iter().map(|a| (a.os.as_str(), a.name.as_str())))
+    collect_platforms(
+        releases
+            .iter()
+            .filter(|a| a.kind != "other")
+            .map(|a| (a.os.as_str(), a.name.as_str())),
+    )
 }

@@ -1,6 +1,8 @@
 /** 校验 `services/api` 所有 IPC 请求参数键均为 camelCase。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixture from '../../../../../tests/fixtures/backup-v1.json';
+import * as tauriEvents from '@tauri-apps/api/event';
+import type { DownloadProgressPayload } from '../../types';
 import * as clientModule from './client';
 import * as catalog from './catalog';
 import * as installer from './installer';
@@ -8,6 +10,8 @@ import * as launchpad from './launchpad';
 import issue from '../../../../../tests/fixtures/launchpad-submission.json';
 import * as settings from './settings';
 import * as social from './social';
+
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 
 const CAMEL = /^[a-z][a-zA-Z0-9]*$/;
 
@@ -129,6 +133,34 @@ describe('ipc args naming (camelCase)', () => {
     expect(captured).toHaveLength(1);
   });
 
+  it('keeps concurrent apps and a later retry separate while the first cancellation receipt is delayed', async () => {
+    const commands = new Map<string, { id: unknown; finish: () => void }>();
+    const clicks: unknown[] = [];
+    let releaseClick!: () => void;
+    vi.spyOn(clientModule, 'tauriInvoke').mockImplementation(async (cmd, args = {}) => {
+      const app = String(args.appId).toLowerCase();
+      if (cmd === 'cancel_download') {
+        clicks.push([app, args.attemptId]);
+        if (clicks.length === 1) await new Promise<void>(r => { releaseClick = r; });
+        return true as never;
+      }
+      return new Promise<never>(r => commands.set(app, {
+        id: args.attemptId, finish: () => r(undefined as never),
+      }));
+    });
+    const a = installer.downloadAsset('acme/A'), b = installer.downloadAsset('acme/B');
+    const first = commands.get('acme/a')!, other = commands.get('acme/b')!;
+    const pendingClick = installer.cancelDownload('ACME/a');
+    first.finish(); await a;
+    const retry = installer.downloadAsset('acme/a'), next = commands.get('acme/a')!;
+    await installer.cancelDownload('acme/b');
+    releaseClick(); await pendingClick;
+    await installer.cancelDownload('acme/a');
+    expect(new Set([first.id, other.id, next.id]).size).toBe(3);
+    expect(clicks).toEqual([['acme/a', first.id], ['acme/b', other.id], ['acme/a', next.id]]);
+    other.finish(); next.finish(); await Promise.all([b, retry]);
+  });
+
   it('opens a leftover by its scan ticket and candidate id without a path', async () => {
     await installer.openLeftoverDirectory('scan-ticket', 7);
     expect(captured).toEqual([{ cmd: 'open_leftover_directory', args: { token: 'scan-ticket', id: 7 } }]);
@@ -154,6 +186,122 @@ describe('ipc args naming (camelCase)', () => {
     });
   });
 
+  it('delivers only current attempt events across concurrent apps, reordered retries, and retired commands', async () => {
+    const delivered = vi.fn();
+    const finish = new Map<string, () => void>();
+    const attempts = new Map<string, number>();
+    let transport!: (event: tauriEvents.Event<DownloadProgressPayload>) => void;
+    const listen = vi.mocked(tauriEvents.listen).mockImplementationOnce(async (_event, callback) => {
+      transport = callback as typeof transport;
+      return () => {};
+    });
+    vi.spyOn(clientModule, 'tauriInvoke').mockImplementation((cmd, args = {}) => {
+      if (cmd !== 'download_asset') throw new Error(cmd);
+      const id = String(args.appId);
+      attempts.set(id, Number(args.attemptId));
+      return new Promise<never>((resolve) => finish.set(id, () => resolve(undefined as never)));
+    });
+    const stop = await installer.onDownloadProgress(delivered);
+    expect(listen).toHaveBeenCalledWith('yezi://download-progress', expect.any(Function));
+    const send = (id: string, attempt: number | undefined, state: DownloadProgressPayload['state']) => transport({
+      event: 'yezi://download-progress', id: 1,
+      payload: { task_id: id, attempt_id: attempt, state, downloaded_bytes: 0, total_bytes: 0, speed_bytes_per_sec: 0 },
+    });
+    send('acme/a', undefined, 'tampered');
+    const a = installer.downloadAsset('acme/a');
+    const b = installer.downloadAsset('acme/b');
+    const old = attempts.get('acme/a');
+    const bId = attempts.get('acme/b');
+    send('acme/a', bId, 'tampered'); // right attempt number, wrong app
+    send('acme/a', old, 'verifying');
+    finish.get('acme/a')!(); await a;
+    send('acme/a', old, 'tampered'); // after receipt
+    const retry = installer.downloadAsset('acme/a');
+    const fresh = attempts.get('acme/a');
+    expect(fresh).not.toBe(old);
+    send('acme/a', old, 'tampered');
+    send('acme/b', bId, 'cancelled');
+    send('acme/a', fresh, 'verifying');
+    send('acme/a', fresh, 'tampered');
+    send('acme/a', fresh, 'tampered');
+    finish.get('acme/a')!(); finish.get('acme/b')!();
+    await Promise.all([retry, b]);
+    send('acme/b', bId, 'verified');
+    expect(delivered.mock.calls.map(([frame]) => [frame.task_id, frame.attempt_id, frame.state])).toEqual([
+      ['acme/a', old, 'verifying'], ['acme/b', bId, 'cancelled'], ['acme/a', fresh, 'verifying'],
+      ['acme/a', fresh, 'tampered'], ['acme/a', fresh, 'tampered'],
+    ]);
+    stop();
+  });
+
+  it('resynchronizes dropped frames from real IPC without reviving old attempts or overruling live frames', async () => {
+    let transport!: (event: tauriEvents.Event<DownloadProgressPayload>) => void;
+    vi.mocked(tauriEvents.listen).mockImplementationOnce(async (_label, callback) => {
+      transport = callback as typeof transport;
+      return () => {};
+    });
+    const finish = new Map<string, () => void>();
+    const attempts = new Map<string, number>();
+    let answer!: (value: DownloadProgressPayload[]) => void;
+    vi.mocked(clientModule.tauriInvoke).mockImplementation((cmd, args = {}) => {
+      if (cmd === 'download_progress_snapshot') {
+        captured.push({ cmd, args });
+        return new Promise<never>((resolve) => { answer = (value) => resolve(value as never); });
+      }
+      const id = String(args.appId);
+      attempts.set(id, Number(args.attemptId));
+      return new Promise<never>((resolve) => finish.set(id, () => resolve(undefined as never)));
+    });
+    const a = installer.downloadAsset('acme/a');
+    const b = installer.downloadAsset('acme/b');
+    const c = installer.downloadAsset('acme/c');
+    const delivered = vi.fn();
+    const stop = await installer.onDownloadProgress(delivered);
+    const frame = (task_id: string, state: DownloadProgressPayload['state'], attempt_id = attempts.get(task_id)) =>
+      ({ task_id, attempt_id, state, downloaded_bytes: 100, total_bytes: 100, speed_bytes_per_sec: 0 });
+    transport({ event: 'yezi://download-progress', id: 1, payload: frame('acme/a', 'installing') });
+    finish.get('acme/c')!(); await c;
+    answer([
+      frame('acme/a', 'verifying'), frame('acme/b', 'tampered'),
+      frame('acme/b', 'cancelled', attempts.get('acme/a')), frame('acme/c', 'verifying'),
+    ]);
+    await Promise.resolve();
+    expect(captured).toEqual([{ cmd: 'download_progress_snapshot', args: {} }]);
+    expect(delivered.mock.calls.map(([p]) => [p.task_id, p.state])).toEqual([
+      ['acme/a', 'installing'], ['acme/b', 'tampered'],
+    ]);
+    finish.get('acme/a')!(); finish.get('acme/b')!(); await Promise.all([a, b]);
+    stop();
+  });
+
+  it('still consumes the current event if the snapshot IPC fails', async () => {
+    let transport!: (event: tauriEvents.Event<DownloadProgressPayload>) => void;
+    vi.mocked(tauriEvents.listen).mockImplementationOnce(async (_label, callback) => {
+      transport = callback as typeof transport;
+      return () => {};
+    });
+    let attempt: number | undefined;
+    let finish!: () => void;
+    vi.mocked(clientModule.tauriInvoke).mockImplementation((cmd, args = {}) => {
+      if (cmd === 'download_progress_snapshot') return Promise.reject(new Error('old host'));
+      attempt = Number(args.attemptId);
+      return new Promise<never>((resolve) => { finish = () => resolve(undefined as never); });
+    });
+    const command = installer.downloadAsset('acme/a');
+    const delivered = vi.fn();
+    const stop = await installer.onDownloadProgress(delivered);
+    const payload: DownloadProgressPayload = {
+      task_id: 'acme/a', attempt_id: attempt, state: 'downloading',
+      downloaded_bytes: 8, total_bytes: 0, speed_bytes_per_sec: 1,
+    };
+    transport({ event: 'yezi://download-progress', id: 1, payload });
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(payload);
+    stop();
+    transport({ event: 'yezi://download-progress', id: 2, payload });
+    expect(delivered).toHaveBeenCalledTimes(1);
+    finish(); await command;
+  });
+
   it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {
     const approval = 'a'.repeat(64);
     await installer.installApp('acme/a', undefined, '/target', false, 'update');
@@ -164,6 +312,22 @@ describe('ipc args naming (camelCase)', () => {
       { cmd: 'install_app', args: { ...args, allowUnverified: false, approval: null } },
       { cmd: 'install_app', args: { ...args, allowUnverified: true, approval } },
     ]);
+  });
+
+  it('retains one structured package reason through the actual install client', async () => {
+    const dto = {
+      kind: 'package_command', stage: 'system_handoff', operation: 'update',
+      reason_code: 'authorization_or_start', tool: 'dpkg', exit_code: 127,
+      diagnostic: 'system refused authorization to start the package tool',
+      message: 'dpkg (exit 127): system refused authorization to start the package tool',
+    };
+    vi.mocked(clientModule.tauriInvoke).mockRejectedValueOnce(dto);
+    const error = await installer.installApp('acme/editor', undefined, undefined, false, 'update').catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(installer.packageCommandReport(error)).toMatchObject(dto);
+    expect(installer.installErrorMessage(error, 'Missing digest')).toBe(dto.message);
+    expect(installer.cancellationStage(error)).toBeUndefined();
+    expect(installer.readInstallApproval(error)).toBeUndefined();
   });
 
   it('extracts safe names and private approval metadata at the install IPC boundary', async () => {

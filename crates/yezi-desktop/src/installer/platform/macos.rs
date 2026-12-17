@@ -1,10 +1,16 @@
 #![cfg(any(target_os = "macos", test))]
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 use super::InstallOutcome;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod pkg;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod pkg_archive;
 use crate::installer::inplace::preflight_parent_writable;
 use crate::installer::portable::unpack_archive_to_staging;
 use crate::installer::AssetKind;
+#[cfg(target_os = "macos")]
+pub(in crate::installer) use pkg::{pkg_archive_evidence, pkg_candidates, pkg_owner_evidence};
 use std::path::{Path, PathBuf};
 
 /// macOS `.app` 安装/更新结果。
@@ -37,7 +43,7 @@ pub fn default_fresh_macos_apps_dir() -> PathBuf {
 /// macOS PKG 拉起 argv 纯函数（真实实现为 `open -W`）。
 pub fn pkg_open_argv(path: &Path) -> Vec<String> {
     vec![
-        "open".to_string(),
+        "/usr/bin/open".to_string(),
         "-W".to_string(),
         path.to_string_lossy().to_string(),
     ]
@@ -95,17 +101,8 @@ pub fn find_app_bundle(volume: &Path) -> Option<PathBuf> {
 
 /// 从 `.app/Contents/Info.plist` 读取静态版本号（XML 全平台可读，macOS 额外支持二进制 plist）。
 pub fn read_macos_bundle_version(bundle_path: &Path) -> Option<String> {
-    let plist = bundle_path.join("Contents").join("Info.plist");
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(meta) = yezi_scanner::macos::read_info_plist(&plist) {
-            return meta.version_string().map(str::to_string);
-        }
-    }
-    let bytes = std::fs::read(&plist).ok()?;
-    let xml = String::from_utf8_lossy(&bytes);
-    yezi_scanner::macos::parse_info_plist_xml(&xml)
-        .and_then(|m| m.version_string().map(str::to_string))
+    yezi_scanner::macos::read_info_plist(&bundle_path.join("Contents/Info.plist"))
+        .and_then(|m| m.version_string().map(str::to_owned))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -190,6 +187,8 @@ pub(in crate::installer) struct Placement {
     #[cfg(unix)]
     pub journal: crate::installer::review::Previous,
     pub old: Option<(yezi_model::models::InstalledApp, String)>,
+    #[cfg(all(test, unix))]
+    pub fixture_root: Option<PathBuf>,
 }
 
 async fn stage_and_swap_app_bundle<F, Fut>(
@@ -198,12 +197,21 @@ async fn stage_and_swap_app_bundle<F, Fut>(
     app_name: &std::ffi::OsStr,
     placement: Placement,
     copy_fn: F,
-) -> Result<(Option<PathBuf>, Option<String>), String>
+) -> Result<(PathBuf, Option<PathBuf>, Option<String>), String>
 where
     F: FnOnce(PathBuf, PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
-    let dest_app = apps_dir.join(app_name);
+    // Preserve the installed name, including a directory renamed by the owner.
+    // Bundle identity, not the archive directory name, is checked before exchange.
+    if Path::new(app_name).file_name() != Some(app_name) {
+        return Err("无效的暂存应用包名称".into());
+    }
+    let dest_app = placement
+        .old
+        .as_ref()
+        .map(|(app, _)| PathBuf::from(&app.install_path))
+        .unwrap_or_else(|| apps_dir.join(app_name));
     if dest_app.parent() != Some(apps_dir)
         || !dest_app
             .extension()
@@ -212,7 +220,7 @@ where
         return Err("无效应用包目标".into());
     }
     if let Some((app, _)) = &placement.old {
-        if app.app_id != placement.app_id || Path::new(&app.install_path) != dest_app {
+        if app.app_id != placement.app_id {
             return Err("升级包的原安装位置或名称不同，未替换原应用".into());
         }
     }
@@ -233,10 +241,24 @@ where
         let _hold = (guard, stage);
         #[cfg(unix)]
         {
+            validate_staged_bundle_links(&staged)?;
             let update = placement
                 .old
                 .as_ref()
                 .map(|(app, proof)| (app, proof.as_str()));
+            #[cfg(test)]
+            if let Some(root) = placement.fixture_root.as_deref() {
+                return crate::installer::bundle::publish_in_fixture(
+                    &staged,
+                    &dest_app,
+                    update,
+                    &placement.app_id,
+                    root,
+                    &placement.journal,
+                )
+                .map(|(backup, proof)| (dest_app, backup, proof))
+                .map_err(|error| error.to_string());
+            }
             crate::installer::bundle::publish(
                 &staged,
                 &dest_app,
@@ -244,6 +266,7 @@ where
                 &placement.app_id,
                 &placement.journal,
             )
+            .map(|(backup, proof)| (dest_app, backup, proof))
             .map_err(|e| e.to_string())
         }
         #[cfg(not(unix))]
@@ -251,45 +274,130 @@ where
             // Only compiled for cross-platform fixture tests, never for a native macOS installation.
             crate::installer::portable::move_directory_without_replacement(&staged, &dest_app)
                 .map_err(|e| e.to_string())?;
-            Ok((None, None))
+            Ok((dest_app, None, None))
         }
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst)
-        .map_err(|e| format!("创建暂存应用目录失败 ({}): {}", dst.display(), e))?;
-    let entries = std::fs::read_dir(src)
-        .map_err(|e| format!("读取应用包目录失败 ({}): {}", src.display(), e))?;
-    for entry in entries.flatten() {
-        let s = entry.path();
-        let d = dst.join(entry.file_name());
-        let Ok(meta) = std::fs::symlink_metadata(&s) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
+/// The system DMG copier and the archive copier share this read-only gate
+/// after staging and before anything can replace an installed bundle. Inspect
+/// link components individually: never follow a chain outside the staged app.
+#[cfg(unix)]
+fn validate_staged_bundle_links(root: &Path) -> Result<(), String> {
+    use std::{collections::VecDeque, ffi::OsString, fs, os::unix::ffi::OsStrExt, path::Component};
+    const INVALID: &str = "应用包链接终点不明确或不在包内";
+    fn relative(target: &Path) -> Result<VecDeque<OsString>, String> {
+        if target.as_os_str().is_empty() {
+            return Err(INVALID.into());
         }
-        if meta.is_dir() {
-            copy_dir_recursive_sync(&s, &d)?;
-        } else if meta.is_file() {
-            std::fs::copy(&s, &d).map_err(|e| {
-                format!(
-                    "复制应用文件失败 ({} -> {}): {}",
-                    s.display(),
-                    d.display(),
-                    e
-                )
-            })?;
-            #[cfg(unix)]
-            {
-                let _ = std::fs::set_permissions(&d, meta.permissions());
+        let mut parts = target
+            .components()
+            .map(|p| match p {
+                Component::Normal(s) => Ok(s.to_owned()),
+                Component::CurDir => Ok(".".into()),
+                Component::ParentDir => Ok("..".into()),
+                _ => Err(INVALID.to_owned()),
+            })
+            .collect::<Result<VecDeque<_>, _>>()?;
+        // Path::components elides trailing separators/dots, but the system
+        // requires a directory. Carry that condition through every link hop.
+        let raw = target.as_os_str().as_bytes();
+        if raw.ends_with(b"/") || raw.ends_with(b"/.") {
+            parts.push_back(".".into());
+        }
+        Ok(parts)
+    }
+    fn resolve(root: &Path, link: &Path, target: &Path) -> Result<(), String> {
+        let parent = link.parent().ok_or(INVALID)?;
+        let mut path = parent.to_path_buf();
+        let mut pending = relative(target)?;
+        let mut budget = 64;
+        while let Some(part) = pending.pop_front() {
+            if part == "." {
+                continue;
+            }
+            if part == ".." {
+                if !path.pop() {
+                    return Err(INVALID.into());
+                }
+                continue;
+            }
+            let next = path.join(&part);
+            let meta = fs::symlink_metadata(root.join(&next)).map_err(|_| INVALID)?;
+            if meta.file_type().is_symlink() {
+                budget -= 1;
+                if budget == 0 {
+                    return Err(INVALID.into());
+                }
+                let mut replacement =
+                    relative(&fs::read_link(root.join(&next)).map_err(|_| INVALID)?)?;
+                replacement.append(&mut pending);
+                pending = replacement;
+            } else {
+                if !meta.is_dir() && (!meta.is_file() || !pending.is_empty()) {
+                    return Err(INVALID.into());
+                }
+                path = next;
+            }
+        }
+        if path.as_os_str().is_empty() || parent.starts_with(path) {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("未得到可核对的真实应用包目录".into());
+    }
+    let mut directories = vec![PathBuf::new()];
+    while let Some(dir) = directories.pop() {
+        for entry in fs::read_dir(root.join(&dir)).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let rel = dir.join(entry.file_name());
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                directories.push(rel);
+            } else if kind.is_symlink() {
+                let target = fs::read_link(entry.path()).map_err(|e| e.to_string())?;
+                resolve(root, &rel, &target)?;
+            } else if !kind.is_file() {
+                return Err("应用包包含不支持的文件类型".into());
             }
         }
     }
     Ok(())
+}
+
+fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
+    fn copy(
+        src: &Path,
+        dst: &Path,
+        rel: &Path,
+        links: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> std::io::Result<()> {
+        use std::fs;
+        fs::create_dir(dst.join(rel))?;
+        for entry in fs::read_dir(src.join(rel))? {
+            let entry = entry?;
+            let child = rel.join(entry.file_name());
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                copy(src, dst, &child, links)?;
+            } else if meta.is_file() {
+                fs::copy(&path, dst.join(&child))?;
+            } else if meta.file_type().is_symlink() {
+                links.push((child, fs::read_link(path)?));
+            } else {
+                return Err(std::io::Error::other("应用包包含不支持的文件类型"));
+            }
+        }
+        Ok(())
+    }
+    let mut links = Vec::new();
+    copy(src, dst, Path::new(""), &mut links).map_err(|e| e.to_string())?;
+    super::super::portable::materialize_bundle_links(dst, links)
 }
 
 /// 若归档顶层包含 `.app` 包，则解包并原子安装/替换到指定父目录；未包含 `.app` 时返回 `Ok(None)` 以便调用方回退便携目录安装。
@@ -321,7 +429,7 @@ pub(in crate::installer) async fn try_install_app_archive_into(
     crate::installer::single_file::ensure_dir(target_parent_dir)?;
     preflight_parent_writable(target_parent_dir)?;
 
-    let (backup, proof) = stage_and_swap_app_bundle(
+    let (dest_bundle, backup, proof) = stage_and_swap_app_bundle(
         &src_app,
         target_parent_dir,
         &app_name,
@@ -334,7 +442,6 @@ pub(in crate::installer) async fn try_install_app_archive_into(
     )
     .await?;
 
-    let dest_bundle = target_parent_dir.join(&app_name);
     let detected_version = read_macos_bundle_version(&dest_bundle);
 
     Ok(Some(InstalledBundleResult {
@@ -449,9 +556,8 @@ pub(in crate::installer) async fn install_dmg_into(
     .await;
 
     mount.detach().await;
-    let (backup, proof) = install_res?;
+    let (dest_bundle, backup, proof) = install_res?;
 
-    let dest_bundle = dest_parent.join(&app_name);
     let detected_version = read_macos_bundle_version(&dest_bundle);
 
     Ok(InstalledBundleResult {
@@ -466,19 +572,51 @@ pub(in crate::installer) async fn install_dmg_into(
 #[cfg(target_os = "macos")]
 pub async fn install_pkg(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     let argv = pkg_open_argv(installer_path);
-    let status = super::run_argv(&argv)
-        .await
-        .map_err(|e| crate::AppError::new(format!("拉起 macOS PKG 安装器失败: {}", e)))?;
+    pkg_open_result(super::run_argv(&argv).await)
+}
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn pkg_open_result(
+    status: Result<std::process::ExitStatus, String>,
+) -> crate::AppResult<InstallOutcome> {
+    let status =
+        status.map_err(|e| crate::AppError::new(format!("拉起 macOS PKG 安装器失败: {}", e)))?;
     if status.success() {
         Ok(InstallOutcome::Installed(
-            "macOS PKG 安装已完成".to_string(),
+            "系统安装向导已退出，正在核对安装结果".to_string(),
         ))
     } else {
-        Err(crate::AppError::new(format!(
-            "macOS PKG 安装向导未正常完成（{status}）"
-        )))
+        Err(crate::AppError::InstallNeedsVerification)
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn pkg_open_only_reports_handoff_and_an_unambiguous_spawn_failure() {
+    use std::process::Command;
+    let run = |arg| {
+        Command::new("/bin/sh")
+            .args(["-c", arg])
+            .status()
+            .map_err(|e| e.to_string())
+    };
+    assert!(
+        matches!(pkg_open_result(run("exit 0")),Ok(InstallOutcome::Installed(s)) if s.contains("正在核对"))
+    );
+    assert!(matches!(
+        pkg_open_result(run("exit 1")),
+        Err(crate::AppError::InstallNeedsVerification)
+    ));
+    assert!(matches!(
+        pkg_open_result(run("kill -TERM $$")),
+        Err(crate::AppError::InstallNeedsVerification)
+    ));
+    let t = tempfile::tempdir().unwrap();
+    let missing = Command::new(t.path().join("never-installed"))
+        .status()
+        .map_err(|e| e.to_string());
+    let failure = pkg_open_result(missing).unwrap_err();
+    assert!(failure.to_string().contains("拉起") && !failure.is_cancelled());
 }
 
 #[cfg(test)]
@@ -524,6 +662,200 @@ mod app_bundle_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tar_framework_preserves_relative_chain_after_staging_and_publication() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("Kit.app.tar.gz");
+        let out = flate2::write::GzEncoder::new(
+            std::fs::File::create(&archive).unwrap(),
+            flate2::Compression::default(),
+        );
+        let mut writer = tar::Builder::new(out);
+        let fw = "Kit.app/Contents/Frameworks/Kit.framework";
+        for (name, target) in [
+            (format!("{fw}/Kit"), "Versions/Current/Kit"),
+            (format!("{fw}/Versions/Current"), "A"),
+        ] {
+            let mut head = tar::Header::new_gnu();
+            head.set_entry_type(tar::EntryType::Symlink);
+            head.set_mode(0o777);
+            head.set_size(0);
+            writer.append_link(&mut head, name, target).unwrap();
+        }
+        let mut head = tar::Header::new_gnu();
+        head.set_size(3);
+        head.set_mode(0o755);
+        head.set_cksum();
+        writer
+            .append_data(&mut head, format!("{fw}/Versions/A/Kit"), &b"lib"[..])
+            .unwrap();
+        writer.into_inner().unwrap().finish().unwrap();
+        let dst = tmp.path().join("Apps");
+        let installed = install_app_archive_into(
+            &archive,
+            &AssetKind::PortableTarball,
+            &dst,
+            Placement::default(),
+        )
+        .await
+        .unwrap();
+        let key = installed
+            .bundle_path
+            .join("Contents/Frameworks/Kit.framework");
+        assert_eq!(
+            std::fs::read_link(key.join("Kit")).unwrap(),
+            Path::new("Versions/Current/Kit")
+        );
+        assert_eq!(
+            std::fs::read_link(key.join("Versions/Current")).unwrap(),
+            Path::new("A")
+        );
+        assert_eq!(std::fs::read(key.join("Kit")).unwrap(), b"lib");
+        assert_ne!(
+            key.join("Kit").metadata().unwrap().permissions().mode() & 0o111,
+            0
+        );
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "run scripts/test-macos-framework-archive.sh on macOS"]
+    async fn publish_signed_framework_for_native_signature_and_loader_checks() {
+        let root = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_FRAMEWORK_ROOT").unwrap());
+        for (extension, kind, destination) in [
+            ("zip", AssetKind::PortableZip, "published-zip"),
+            ("tar.gz", AssetKind::PortableTarball, "published-tar"),
+        ] {
+            let bundle = install_app_archive_into(
+                &root.join(format!("Sample.app.{extension}")),
+                &kind,
+                &root.join(destination),
+                Placement::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(bundle.detected_version.as_deref(), Some("1.0"));
+            let framework = bundle.bundle_path.join("Contents/Frameworks/Kit.framework");
+            assert_eq!(
+                std::fs::read_link(framework.join("Kit")).unwrap(),
+                Path::new("Versions/Current/Kit")
+            );
+            assert_eq!(
+                std::fs::read_link(framework.join("Versions/Current")).unwrap(),
+                Path::new("A")
+            );
+            assert_eq!(
+                std::fs::read_link(framework.join("Resources")).unwrap(),
+                Path::new("Versions/Current/Resources")
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn incomplete_framework_chain_cannot_publish_over_the_existing_bundle() {
+        let temp = yezi_net::test_support::private_tempdir();
+        let root = temp.path().join("Applications");
+        let original = root.join("Foo.app/Contents/MacOS/Foo");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"existing app bytes").unwrap();
+        let archive = temp.path().join("Foo.app.zip");
+        let file = std::fs::File::create(&archive).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        let fw = "Foo.app/Contents/Frameworks/Kit.framework";
+        zip.add_symlink(format!("{fw}/Kit"), "Versions/Current/Kit", opts)
+            .unwrap();
+        // An ordinary packaging mistake: Current points at an omitted version.
+        zip.add_symlink(format!("{fw}/Versions/Current"), "B", opts)
+            .unwrap();
+        zip.start_file(format!("{fw}/Versions/A/Kit"), opts)
+            .unwrap();
+        zip.write_all(b"the only version shipped").unwrap();
+        zip.start_file("Foo.app/Contents/MacOS/Foo", opts).unwrap();
+        zip.write_all(b"new app bytes").unwrap();
+        zip.finish().unwrap();
+        let result = install_app_archive_into(
+            &archive,
+            &AssetKind::PortableZip,
+            &root,
+            super::Placement::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            result.contains("链接") || result.contains("link"),
+            "{result}"
+        );
+        assert_eq!(std::fs::read(&original).unwrap(), b"existing app bytes");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn malformed_framework_tar_preserves_published_bundle_and_neighbor() {
+        let temp = yezi_net::test_support::private_tempdir();
+        let root = temp.path().join("Applications");
+        let original = root.join("Foo.app/Contents/MacOS/Foo");
+        let neighbor = root.join("unrelated.txt");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"existing app bytes").unwrap();
+        std::fs::write(&neighbor, b"user's unchanged file").unwrap();
+
+        for (name, links, reason) in [
+            (
+                "wrong-version-alias.tar.gz",
+                [("Current", "B"), ("B", "Current")],
+                "无法还原的链接链",
+            ),
+            (
+                "duplicate-version-alias.tar.gz",
+                [("Current", "A"), ("Current", "B")],
+                "链接与其他项目冲突",
+            ),
+        ] {
+            let archive = temp.path().join(name);
+            let out = flate2::write::GzEncoder::new(
+                std::fs::File::create(&archive).unwrap(),
+                flate2::Compression::default(),
+            );
+            let mut tar = tar::Builder::new(out);
+            let versions = "Foo.app/Contents/Frameworks/Kit.framework/Versions";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(3);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("{versions}/A/Kit"), &b"lib"[..])
+                .unwrap();
+            tar.append_data(&mut header, "Foo.app/Contents/MacOS/Foo", &b"new"[..])
+                .unwrap();
+            for (leaf, target) in links {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_mode(0o777);
+                header.set_size(0);
+                tar.append_link(&mut header, format!("{versions}/{leaf}"), target)
+                    .unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+            // An extraction diagnostic, not a destination-name collision,
+            // must prevent either broken input from reaching publication.
+            let err = install_app_archive_into(
+                &archive,
+                &AssetKind::PortableTarball,
+                &root,
+                Placement::default(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.contains(reason), "{name}: {err}");
+            assert_eq!(std::fs::read(&original).unwrap(), b"existing app bytes");
+            assert_eq!(std::fs::read(&neighbor).unwrap(), b"user's unchanged file");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        }
+    }
+
     #[tokio::test]
     async fn archive_collision_retains_old_bundle_and_fresh_install_reads_version() {
         let dir = yezi_net::test_support::private_tempdir();
@@ -547,6 +879,17 @@ mod app_bundle_tests {
             .unwrap();
             zw.start_file("Foo.app/Contents/MacOS/Foo", opts).unwrap();
             zw.write_all(b"bin-v2").unwrap();
+            #[cfg(unix)]
+            {
+                let fw = "Foo.app/Contents/Frameworks/Kit.framework";
+                zw.add_symlink(format!("{fw}/Kit"), "Versions/Current/Kit", opts)
+                    .unwrap();
+                zw.add_symlink(format!("{fw}/Versions/Current"), "A", opts)
+                    .unwrap();
+                zw.start_file(format!("{fw}/Versions/A/Kit"), opts.unix_permissions(0o755))
+                    .unwrap();
+                zw.write_all(b"framework").unwrap();
+            }
             zw.finish().unwrap();
         }
 
@@ -570,6 +913,19 @@ mod app_bundle_tests {
         .unwrap();
 
         let v1_app = fresh.join("Foo.app");
+        #[cfg(unix)]
+        {
+            let fw = v1_app.join("Contents/Frameworks/Kit.framework");
+            assert_eq!(
+                std::fs::read_link(fw.join("Versions/Current")).unwrap(),
+                Path::new("A")
+            );
+            assert_eq!(
+                std::fs::read_link(fw.join("Kit")).unwrap(),
+                Path::new("Versions/Current/Kit")
+            );
+            assert_eq!(std::fs::read(fw.join("Kit")).unwrap(), b"framework");
+        }
         assert_eq!(res.bundle_path, v1_app);
         assert_eq!(res.detected_version.as_deref(), Some("2.4.1"));
         assert!(!v1_app.join("Contents").join("old").exists());
@@ -577,6 +933,79 @@ mod app_bundle_tests {
             std::fs::read(v1_app.join("Contents").join("MacOS").join("Foo")).unwrap(),
             b"bin-v2"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copied_dmg_layout_checks_framework_before_release_publication() {
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+        let scratch = yezi_net::test_support::private_tempdir();
+        let apps = scratch.path().join("Applications");
+        fs::create_dir(&apps).unwrap();
+        let app = std::ffi::OsStr::new("CopiedKit.app");
+        let sibling = apps.join("neighbor");
+        fs::write(&sibling, b"keep").unwrap();
+        let stage = |variant: &'static str| {
+            move |_src, dst: PathBuf| async move {
+                let fw = dst.join("Contents/Frameworks/Kit.framework");
+                let binary = fw.join("Versions/A/Kit");
+                fs::create_dir_all(binary.parent().unwrap()).unwrap();
+                fs::write(&binary, b"ordinary staged framework").unwrap();
+                fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+                symlink("Versions/Current/Kit", fw.join("Kit")).unwrap();
+                symlink(variant, fw.join("Versions/Current")).unwrap();
+                Ok(())
+            }
+        };
+        // Substitute only the finished ditto tree; use the real publication
+        // path. An omitted resource and a regular file where the copied link
+        // promises a directory must both fail without publishing anything.
+        for target in ["Omitted", "A/Kit/", "A/Kit/."] {
+            let bad = super::stage_and_swap_app_bundle(
+                Path::new("fixture"),
+                &apps,
+                app,
+                super::Placement::default(),
+                stage(target),
+            )
+            .await
+            .unwrap_err();
+            assert!(bad.contains("链接"), "{target}: {bad}");
+            assert!(!apps.join(app).exists());
+            assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+        }
+        let (installed, _, _) = super::stage_and_swap_app_bundle(
+            Path::new("fixture"),
+            &apps,
+            app,
+            super::Placement::default(),
+            stage("A/."),
+        )
+        .await
+        .unwrap();
+        let fw = installed.join("Contents/Frameworks/Kit.framework");
+        assert_eq!(
+            fs::read_link(fw.join("Kit")).unwrap(),
+            Path::new("Versions/Current/Kit")
+        );
+        assert_eq!(
+            fs::read_link(fw.join("Versions/Current"))
+                .unwrap()
+                .as_os_str(),
+            "A/."
+        );
+        assert_eq!(
+            fs::read(fw.join("Kit")).unwrap(),
+            b"ordinary staged framework"
+        );
+        assert_eq!(
+            fs::metadata(fw.join("Kit")).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(fs::read(sibling).unwrap(), b"keep");
     }
 
     #[test]

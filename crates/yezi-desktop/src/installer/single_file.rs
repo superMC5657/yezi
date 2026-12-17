@@ -1,4 +1,8 @@
 //! A single-file install owns a specific object, not its containing directory.
+mod elf_runtime;
+mod macos_libraries;
+mod macos_slices;
+pub(super) mod windows_libraries;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -320,20 +324,25 @@ impl BinaryInspection {
 
 /// Check the executable itself; extensions and a CLI subsystem alone aren't evidence.
 pub(super) fn validate_binary(path: &Path, host: TargetHost) -> Result<BinaryInspection, String> {
-    inspect_binary(path, host, false)
+    inspect_binary(path, host, None)
 }
 
 /// A full directory may carry private dependencies. The entry itself must
 /// still be a valid executable for this host, not a library or an installer.
-pub(super) fn validate_bundled_binary(path: &Path, host: TargetHost) -> Result<(), String> {
-    inspect_binary(path, host, true).map(|_| ())
+pub(super) fn validate_bundled_binary(
+    path: &Path,
+    root: &Path,
+    host: TargetHost,
+) -> Result<(), String> {
+    inspect_binary(path, host, Some(root)).map(|_| ())
 }
 
 fn inspect_binary(
     path: &Path,
     host: TargetHost,
-    bundled: bool,
+    bundle_root: Option<&Path>,
 ) -> Result<BinaryInspection, String> {
+    let bundled = bundle_root.is_some();
     use object::{
         Architecture as A, BinaryFormat as F, Object, ObjectKind, ObjectSection, ObjectSegment,
         SectionKind,
@@ -351,32 +360,39 @@ fn inspect_binary(
     if bytes.len() as u64 > LIMIT {
         return Err("程序超过上限".into());
     }
-    let obj =
-        object::File::parse(bytes.as_slice()).map_err(|e| format!("无法识别有效程序：{e}"))?;
-    if !matches!(
-        (host.arch, obj.architecture()),
-        (H::X86_64, A::X86_64)
-            | (H::Aarch64, A::Aarch64)
-            | (H::X86, A::I386)
-            | (H::Riscv64, A::Riscv64)
-            | (H::Ppc64le, A::PowerPc64)
-            | (H::S390x, A::S390x)
-            | (H::Loongarch64, A::LoongArch64)
-    ) || !matches!(
-        (host.os, obj.format()),
-        (DetectedOs::Linux, F::Elf) | (DetectedOs::MacOS, F::MachO) | (DetectedOs::Windows, F::Pe)
-    ) {
+    let executable = if host.os == DetectedOs::MacOS {
+        macos_slices::executable(&bytes, host)?
+    } else {
+        &bytes
+    };
+    let obj = object::File::parse(executable).map_err(|e| format!("无法识别有效程序：{e}"))?;
+    let arch = match obj.architecture() {
+        A::X86_64 => H::X86_64,
+        A::Aarch64 => H::Aarch64,
+        A::I386 => H::X86,
+        A::Riscv64 => H::Riscv64,
+        A::PowerPc64 => H::Ppc64le,
+        A::S390x => H::S390x,
+        A::LoongArch64 => H::Loongarch64,
+        _ => return Err("程序系统或架构不匹配".into()),
+    };
+    if !(arch == host.arch || host.supports_guest(arch))
+        || !matches!(
+            (host.os, obj.format()),
+            (DetectedOs::Linux, F::Elf)
+                | (DetectedOs::MacOS, F::MachO)
+                | (DetectedOs::Windows, F::Pe)
+        )
+    {
         return Err("程序系统或架构不匹配".into());
     }
+    let has_pie = match &obj {
+        object::File::Elf32(file) => elf_runtime::inspect(file, host, path, bundle_root)?,
+        object::File::Elf64(file) => elf_runtime::inspect(file, host, path, bundle_root)?,
+        _ => false,
+    };
     if host.os == DetectedOs::Linux
-        && (!matches!(bytes.get(7), Some(0 | 3))
-            || obj.section_by_name(".interp").is_some_and(|section| {
-                let Ok(data) = section.data() else {
-                    return true;
-                };
-                !data.starts_with(b"/lib") || data.windows(3).any(|w| w == b"/..")
-            })
-            || bytes.get(8..11) == Some(b"AI\x02"))
+        && (!matches!(bytes.get(7), Some(0 | 3)) || bytes.get(8..11) == Some(b"AI\x02"))
     {
         return Err("无法确认 Linux 程序的运行环境".into());
     }
@@ -415,9 +431,7 @@ fn inspect_binary(
             }
         }
     }
-    let pie = host.os == DetectedOs::Linux
-        && obj.kind() == ObjectKind::Dynamic
-        && obj.section_by_name(".interp").is_some();
+    let pie = host.os == DetectedOs::Linux && obj.kind() == ObjectKind::Dynamic && has_pie;
     if !(obj.kind() == ObjectKind::Executable || pie)
         || obj.entry() == 0
         || !obj.segments().any(|segment| {
@@ -431,24 +445,42 @@ fn inspect_binary(
                 && obj.entry().checked_sub(base).is_some_and(|n| n < size)
                 && segment.data().is_ok()
         })
-        || !obj.sections().any(|s| {
-            s.kind() == SectionKind::Text
-                && s.file_range().is_some_and(|(off, size)| {
-                    let start = if obj.format() == F::MachO {
-                        off
-                    } else {
-                        s.address()
-                    };
-                    obj.entry().checked_sub(start).is_some_and(|n| n < size) && s.data().is_ok()
-                })
-        })
+        || (obj.format() != F::Elf
+            && !obj.sections().any(|s| {
+                s.kind() == SectionKind::Text
+                    && s.file_range().is_some_and(|(off, size)| {
+                        let start = if obj.format() == F::MachO {
+                            off
+                        } else {
+                            s.address()
+                        };
+                        obj.entry().checked_sub(start).is_some_and(|n| n < size) && s.data().is_ok()
+                    })
+            }))
     {
         return Err("无法确认有效可执行入口".into());
     }
+    if let Some(root) = bundle_root.filter(|_| host.os == DetectedOs::MacOS) {
+        macos_libraries::check(&obj, path, root, arch)?;
+    }
+    // ELF dynamic dependencies were already checked against loader-visible
+    // program headers (including when the file has no section table).
+    if host.os == DetectedOs::Linux {
+        return Ok(BinaryInspection {
+            sha256: hex::encode(Sha256::digest(&bytes)),
+            vc_imports: BTreeSet::new(),
+        });
+    }
     let mut vc_imports = BTreeSet::new();
+    if bundled && host.os == DetectedOs::Windows {
+        windows_libraries::check(&obj, path, host)?;
+    }
     for import in obj.import_libraries().map_err(reason)? {
         let name = std::str::from_utf8(import.map_err(reason)?.name()).map_err(reason)?;
-        if bundled || system_library(host.os, name) {
+        if system_library(host.os, name) {
+            continue;
+        }
+        if bundled {
             continue;
         }
         if host.os == DetectedOs::Windows {
@@ -670,6 +702,7 @@ impl Deployment {
                 check_name(&name, self.host.os)?;
                 self.guard.lock_path(app_dir)?;
                 self.guard.invalidate()?;
+                super::inplace::executable_destination(app_dir, self.host)?;
                 ensure_dir(app_dir)?;
                 app_dir.join(name)
             }
@@ -678,6 +711,7 @@ impl Deployment {
         self.guard.invalidate()?;
         let parent = target.parent().ok_or("目标缺少目录")?;
         checked_dir(parent)?;
+        super::inplace::executable_destination(parent, self.host)?;
         if self.host.os == DetectedOs::Windows
             && !target
                 .extension()

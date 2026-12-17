@@ -7,7 +7,13 @@ async fn test_checksum_manifest_fetch_via_unified_interface_degrades_to_empty() 
     let assets = [("x.sha256", url)];
     let client = reqwest::Client::new();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, _, _) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, _, _) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert!(map.is_empty());
 }
 
@@ -20,7 +26,9 @@ async fn test_checksum_table_sends_clean_download_headers() {
     let url = format!("{}/o/r/checksums.sha256", server.base);
     let assets = [("checksums.sha256", url.as_str())];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let (map, _, _) = super::fetch_checksum_table(&assets, &client, false).await;
+    let (map, _, _) =
+        super::fetch_checksum_table(&assets, &client, false, yezi_assets::TargetHost::current())
+            .await;
     assert_eq!(map.get("app.msi").map(String::as_str), Some(hash.as_str()));
     let req = server.requests().join("\n").to_ascii_lowercase();
     assert!(!req.contains("authorization:"), "{req}");
@@ -47,7 +55,13 @@ async fn test_checksum_manifest_fetched_from_original_url_never_mirrored() {
     let assets = [("checksums.sha256", url.as_str())];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, step, reason) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, step, reason) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert_eq!(
         map.get("app.msi").map(String::as_str),
         Some(hash.as_str()),
@@ -149,7 +163,13 @@ async fn test_extract_checksums_excludes_binaries_and_fetches_multiple_per_asset
     ];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, step, reason) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, step, reason) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert_eq!(
         map.get("My App One.zip").map(String::as_str),
         Some(h1.as_str()),
@@ -175,7 +195,13 @@ async fn test_extract_checksums_rejects_oversized_manifest_over_1mb() {
     let assets = [("SHA256SUMS", url.as_str())];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, step, reason) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, step, reason) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert!(map.is_empty());
     assert!(step.starts_with("chk:too_large"), "{step}");
     assert_eq!(reason.as_deref(), Some("exceeds_1mb"));
@@ -593,6 +619,7 @@ fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_
         readme_markdown: "# Maccy".to_string(),
         readme_variants: None,
         releases: vec![crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "Maccy.app.zip".to_string(),
             download_url: "https://example.com/Maccy.app.zip".to_string(),
             size_bytes: 5_288_775,
@@ -601,6 +628,7 @@ fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_
             arch: "universal".to_string(),
             kind: "portable_zip".to_string(),
             recommended: false,
+            actions: None,
         }],
         cached_at: Some(12345),
         is_stale: Some(true),
@@ -668,4 +696,85 @@ fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_
     assert_eq!(cached.core.license, "MIT");
     assert_eq!(cached.core.stars, 0);
     assert_eq!(cached.core.forks, 0);
+}
+
+#[test]
+fn published_release_digest_requires_unique_name_and_agreement_with_manifest() {
+    let sha = "ab".repeat(32);
+    let release = |id: u64, name: &str| {
+        serde_json::from_value::<super::GitHubAssetResponse>(
+        serde_json::json!({"id":id,"name":name,"size":2_000_000,
+            "browser_download_url":format!("https://github.com/acme/tool/releases/download/v1/{name}"),
+            "digest":format!("sha256:{sha}")})).unwrap()
+    };
+    let assets = [
+        release(1, "ok.zip"),
+        release(2, "conflict.zip"),
+        release(3, "duplicate.zip"),
+        release(4, "duplicate.zip"),
+        release(5, "raw-only.zip"),
+    ];
+    let sidecars = std::collections::HashMap::from([
+        ("ok.zip".into(), sha.to_uppercase()),
+        ("conflict.zip".into(), "cd".repeat(32)),
+    ]);
+    let projected = super::build_release_assets(
+        &assets,
+        &sidecars,
+        "tool",
+        yezi_assets::TargetHost::current(),
+    );
+    let names = projected
+        .assets
+        .iter()
+        .map(|a| {
+            assert_eq!(a.sha256.as_ref(), Some(&sha));
+            a.name.as_str()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["ok.zip", "raw-only.zip"])
+    );
+}
+
+#[tokio::test]
+async fn checksum_network_fetch_uses_only_the_supplied_native_or_guest_capability() {
+    use crate::test_support::{serve, Reply};
+    use yezi_assets::{DetectedArch as A, DetectedOs as O, TargetHost};
+    const EXE: &str = "tool-windows-x86.exe.sha256";
+    const DMG: &str = "tool-darwin-x64.dmg.sha256";
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let digest = "b".repeat(64);
+    let server = serve({
+        let body = digest.clone();
+        move |_| Reply::ok(body.clone())
+    })
+    .await;
+    let exe_url = format!("{}/{EXE}", server.base);
+    let dmg_url = format!("{}/{DMG}", server.base);
+    let assets = [(EXE, exe_url.as_str()), (DMG, dmg_url.as_str())];
+    let windows = TargetHost::new(O::Windows, A::X86_64);
+    let mac = TargetHost::new(O::MacOS, A::Aarch64);
+    for plain in [windows, mac] {
+        assert!(super::fetch_checksum_table(&assets, &client, false, plain)
+            .await
+            .0
+            .is_empty());
+    }
+    assert!(server.requests().is_empty());
+    for (confirmed, chosen) in [
+        (windows.with_confirmed_guest(A::X86), EXE),
+        (mac.with_confirmed_guest(A::X86_64), DMG),
+    ] {
+        let actual = super::fetch_checksum_table(&assets, &client, false, confirmed)
+            .await
+            .0;
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[chosen.strip_suffix(".sha256").unwrap()], digest);
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with(&format!("GET /{EXE} ")));
+    assert!(requests[1].starts_with(&format!("GET /{DMG} ")));
 }

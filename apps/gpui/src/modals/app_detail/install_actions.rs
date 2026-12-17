@@ -15,7 +15,8 @@ use crate::utils::app_helper::{
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -27,6 +28,7 @@ use yezi_core::models::{DownloadState, ReleaseAsset};
 pub struct InstallActionsProps<'a> {
     pub primary_asset: Option<&'a ReleaseAsset>,
     pub selected_asset_name: Option<&'a str>,
+    pub observed_package: Option<(&'a str, [u8; 32])>,
     pub total_assets_count: usize,
     pub show_all_assets: bool,
     pub is_loading: bool,
@@ -97,9 +99,19 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         {
             DownloadState::Verifying
         }
-        DownloadTaskStatus::Downloading => DownloadState::Downloading,
+        DownloadTaskStatus::Downloading => task
+            .last_core_state
+            .filter(|state| state.is_completed())
+            .unwrap_or(DownloadState::Downloading),
         DownloadTaskStatus::Installing => DownloadState::Installing,
         DownloadTaskStatus::Cancelled => DownloadState::Cancelled,
+        DownloadTaskStatus::Pending => {
+            if task.last_core_state == Some(DownloadState::RestartRequired) {
+                DownloadState::RestartRequired
+            } else {
+                DownloadState::InstallNeedsVerification
+            }
+        }
         DownloadTaskStatus::Error => DownloadState::Error,
         DownloadTaskStatus::Completed if task.verified == Some(true) => DownloadState::Verified,
         DownloadTaskStatus::Completed => DownloadState::CompletedUnverified,
@@ -145,9 +157,13 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         ),
         DownloadState::Cancelled => (
             Some(YeziIcon::RotateCcw),
-            task.message
-                .clone()
-                .unwrap_or_else(|| t(locale, "detail.install.download_cancelled").to_string()),
+            t(
+                locale,
+                task.cancellation_stage
+                    .map(DownloadTaskItem::cancellation_key)
+                    .unwrap_or("detail.install.download_cancelled"),
+            )
+            .to_owned(),
             String::new(),
             palette.text_tertiary,
         ),
@@ -170,6 +186,20 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                 palette.status_success,
             )
         }
+        DownloadState::InstallNeedsVerification | DownloadState::RestartRequired => (
+            Some(YeziIcon::Info),
+            t(
+                locale,
+                if core_state == DownloadState::RestartRequired {
+                    "uninstall_review.restart_required"
+                } else {
+                    "uninstall_review.install_needs_verification"
+                },
+            )
+            .to_owned(),
+            String::new(),
+            palette.text_secondary,
+        ),
         DownloadState::Tampered => (
             Some(YeziIcon::AlertTriangle),
             task.message
@@ -224,7 +254,20 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                         })
                         .child(
                             div()
+                                .id("detail-download-status")
                                 .min_w_0()
+                                .map(|label| {
+                                    #[cfg(test)]
+                                    let label = label.debug_selector(|| msg_text.clone());
+                                    label
+                                })
+                                .when(core_state.is_failure(), |label| {
+                                    crate::components::feedback::copyable_diagnostic(
+                                        label,
+                                        msg_text.clone(),
+                                    )
+                                    .whitespace_normal()
+                                })
                                 .when(!core_state.is_failure(), |label| label.truncate())
                                 .font_weight(FONT_WEIGHT_MEDIUM)
                                 .child(msg_text),
@@ -240,24 +283,40 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                     )
                 }),
         )
-        .when_some(task.transfer_fraction(), |col, fraction| {
-            col.child(
-                div()
-                    .w_full()
-                    .h(px(4.0))
-                    .mt(px(6.0))
-                    .rounded(px(2.0))
-                    .bg(palette.border_subtle)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(fraction))
-                            .rounded(px(2.0))
-                            .bg(palette.brand_primary),
-                    ),
-            )
-        })
+        .when_some(
+            task.transfer_fraction()
+                .filter(|_| task.status != DownloadTaskStatus::Pending),
+            |col, fraction| {
+                col.child(
+                    div()
+                        .id("detail-download-progress")
+                        .role(gpui::Role::ProgressIndicator)
+                        .aria_label(format!(
+                            "{} {}",
+                            t(locale, "detail.install.download"),
+                            task.app_name
+                        ))
+                        .when_some(task.accessible_transfer_percent(), |bar, value| {
+                            bar.aria_min_numeric_value(0.0)
+                                .aria_max_numeric_value(100.0)
+                                .aria_numeric_value(value)
+                        })
+                        .w_full()
+                        .h(px(4.0))
+                        .mt(px(6.0))
+                        .rounded(px(2.0))
+                        .bg(palette.border_subtle)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(fraction))
+                                .rounded(px(2.0))
+                                .bg(palette.brand_primary),
+                        ),
+                )
+            },
+        )
         .into_any_element()
 }
 
@@ -269,6 +328,7 @@ pub fn render_install_actions(
     let InstallActionsProps {
         primary_asset,
         selected_asset_name,
+        observed_package,
         total_assets_count,
         show_all_assets,
         is_loading,
@@ -281,6 +341,22 @@ pub fn render_install_actions(
     let key = canonical_lookup_id(&snap.id);
     let store = snap.app_store.read(cx);
     let is_installed = store.library.is_installed(&snap.id);
+    let observed = observed_package
+        .map(|(name, choice)| (name.to_owned(), choice))
+        .filter(|_| is_installed);
+    let observed_update = observed.is_some();
+    let has_observed_choice = primary_asset.is_some_and(|a| {
+        a.actions
+            .is_some_and(|caps| caps.observed_package_choice.is_some())
+    });
+    let installed_primary_label = t(
+        locale,
+        if observed_update {
+            "detail.install.update_selected_package"
+        } else {
+            "app.launch"
+        },
+    );
     let is_installing = store.library.installing_app_ids.contains(&key);
     let is_uninstalling = store.library.uninstalling_app_ids.contains(&key);
     let active_task: Option<DownloadTaskItem> = store.downloads.get(&snap.id).cloned();
@@ -301,7 +377,31 @@ pub fn render_install_actions(
         .filter(|t| {
             t.mode == DownloadTaskMode::DownloadOnly
                 && t.status == DownloadTaskStatus::Completed
-                && selected_asset_name.is_none_or(|name| t.requested_asset.as_deref() == Some(name))
+                && primary_asset.is_some_and(|asset| {
+                    use yezi_core::installer::download::source_token;
+                    let origin = source_token(&snap.latest_version, asset);
+                    let same_origin = t
+                        .source_token
+                        .as_ref()
+                        .is_some_and(|token| Some(token) == origin.as_ref());
+                    let claimed = asset
+                        .sha256
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|sha| !sha.is_empty());
+                    t.requested_asset.as_deref().unwrap_or(&t.asset_name) == asset.name
+                        && match claimed {
+                            Some(sha) => {
+                                t.verified == Some(true)
+                                    && sha.len() == 64
+                                    && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                                    && t.sha256
+                                        .as_deref()
+                                        .is_some_and(|actual| actual.eq_ignore_ascii_case(sha))
+                            }
+                            None => same_origin,
+                        }
+                })
         })
         .and_then(|t| t.file_path.clone());
 
@@ -317,6 +417,8 @@ pub fn render_install_actions(
         t(locale, "detail.install.fetching_releases").to_string()
     } else if is_auth_expired {
         t(locale, "detail.install.credentials_expired").to_string()
+    } else if primary_asset.is_none() && !is_installed && total_assets_count > 0 {
+        t(locale, "detail.install.choose_asset").to_string()
     } else if primary_asset.is_none() && !is_installed {
         t(locale, "detail.install.no_matching_asset").to_string()
     } else if is_installed {
@@ -366,7 +468,8 @@ pub fn render_install_actions(
     let app_id_uninstall = snap.id.clone();
     let app_id_install = snap.id.clone();
     let app_id_cancel = snap.id.clone();
-    let selected_for_install = primary_asset.map(|a| a.name.clone());
+    let displayed_asset = primary_asset.map(|a| a.name.clone());
+    let selected_for_install = selected_asset_name.map(str::to_owned);
     let store_launch = snap.app_store.clone();
     let store_uninstall = snap.app_store.clone();
     let store_install = snap.app_store.clone();
@@ -429,40 +532,46 @@ pub fn render_install_actions(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(6.0))
-                .when(total_assets_count > 1, |row| {
-                    let mut btn = Button::new("detail-toggle-all-assets")
-                        .debug_selector(|| "detail-toggle-all-assets".into())
-                        .secondary()
-                        .small()
-                        .h(theme.control(28.0))
-                        .min_w(theme.control(56.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_show_all_assets(cx);
-                        }));
-                    if show_all_assets {
-                        btn = btn.label(SharedString::from(t(
-                            locale,
-                            "detail.install.collapse_assets",
-                        )));
-                    } else {
-                        btn = btn
-                            .tooltip(SharedString::from(t(
+                .when(
+                    total_assets_count > 1
+                        || (total_assets_count > 0
+                            && (primary_asset.is_none() || has_observed_choice)),
+                    |row| {
+                        let mut btn = Button::new("detail-toggle-all-assets")
+                            .debug_selector(|| "detail-toggle-all-assets".into())
+                            .secondary()
+                            .small()
+                            .h(theme.control(28.0))
+                            .min_w(theme.control(56.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_show_all_assets(cx);
+                            }));
+                        if show_all_assets {
+                            btn = btn.label(SharedString::from(t(
                                 locale,
-                                "detail.install.all_assets_title",
-                            )))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(t(locale, "detail.install.all_assets"))
-                                    .child(CountBadge::new(total_assets_count)),
-                            );
-                    }
-                    row.child(btn)
-                })
+                                "detail.install.collapse_assets",
+                            )));
+                        } else {
+                            btn = btn
+                                .tooltip(SharedString::from(t(
+                                    locale,
+                                    "detail.install.all_assets_title",
+                                )))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(t(locale, "detail.install.all_assets"))
+                                        .child(CountBadge::new(total_assets_count)),
+                                );
+                        }
+                        row.child(btn)
+                    },
+                )
                 .when_some(completed_download_path.clone(), |r, path| {
                     r.child(
                         Button::new("detail-reveal-download")
+                            .debug_selector(|| "detail-reveal-download".into())
                             .secondary()
                             .small()
                             .h(theme.control(28.0))
@@ -545,24 +654,41 @@ pub fn render_install_actions(
                     })
                     .child(
                         Button::new("detail-launch-btn")
+                            .debug_selector(|| "detail-launch-btn".into())
                             .primary()
                             .small()
                             .h(theme.control(28.0))
                             .min_w(theme.control(56.0))
-                            .disabled(is_uninstalling)
-                            .accessibility_label(t(locale, "app.launch"))
-                            .child(
-                                div()
-                                    .debug_selector(|| "detail-play-glyph".into())
-                                    .size(theme.space(18.0))
-                                    .child(Icon::new(YeziIcon::Play).size(theme.space(18.0))),
-                            )
-                            .child(t(locale, "app.launch"))
-                            .on_click(move |_, _, cx| {
-                                store_launch.update(cx, |s, cx| {
-                                    s.launch_app(&app_id_launch, cx);
-                                });
-                            }),
+                            .disabled(is_uninstalling || (observed_update && is_busy))
+                            .accessibility_label(installed_primary_label)
+                            .when(!observed_update, |button| {
+                                button.child(
+                                    div()
+                                        .debug_selector(|| "detail-play-glyph".into())
+                                        .size(theme.space(18.0))
+                                        .child(Icon::new(YeziIcon::Play).size(theme.space(18.0))),
+                                )
+                            })
+                            .child(installed_primary_label)
+                            .on_click(cx.listener(move |modal, _, _, cx| {
+                                if let Some((asset, token)) = &observed {
+                                    if modal.selected_observed_package()
+                                        == Some((asset.as_str(), *token))
+                                    {
+                                        store_launch.update(cx, |s, cx| {
+                                            s.update_selected_observed_package(
+                                                &app_id_launch,
+                                                asset.clone(),
+                                                *token,
+                                                cx,
+                                            )
+                                        });
+                                    }
+                                } else {
+                                    store_launch
+                                        .update(cx, |s, cx| s.launch_app(&app_id_launch, cx));
+                                }
+                            })),
                     )
                 })
                 .when(!is_installed && !is_auth_expired, |row| {
@@ -581,7 +707,15 @@ pub fn render_install_actions(
                     } else if is_loading && !has_asset {
                         t(locale, "detail.install.inspecting_version").into()
                     } else if is_unavailable {
-                        t(locale, "detail.install.no_assets_available").into()
+                        t(
+                            locale,
+                            if total_assets_count > 0 {
+                                "detail.install.choose_asset"
+                            } else {
+                                "detail.install.no_assets_available"
+                            },
+                        )
+                        .into()
                     } else if has_completed_download && action_kind == AssetActionKind::DownloadOnly
                     {
                         t(locale, "detail.install.redownload").into()
@@ -600,7 +734,7 @@ pub fn render_install_actions(
                     let mut primary_btn = Button::new(SharedString::from(format!(
                         "detail-primary-action-{}:{}",
                         snap.id,
-                        selected_for_install.as_deref().unwrap_or_default()
+                        displayed_asset.as_deref().unwrap_or_default()
                     )))
                     .debug_selector(|| "detail-primary-action-btn".into())
                     .small()
@@ -622,11 +756,7 @@ pub fn render_install_actions(
                     let primary_action = cx.listener(move |_, _, _, cx| match action_kind {
                         AssetActionKind::DownloadOnly => {
                             store_install.update(cx, |s, cx| {
-                                s.download_asset_only(
-                                    &app_id_install,
-                                    selected_for_install.clone(),
-                                    cx,
-                                );
+                                s.download_asset_only(&app_id_install, displayed_asset.clone(), cx);
                             });
                         }
                         AssetActionKind::Install | AssetActionKind::Portable => {
@@ -691,4 +821,171 @@ pub fn render_install_actions(
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use crate::components::app_card::press_card_key;
+    use crate::stores::{DownloadStore, DownloadTaskMode};
+    use crate::views::installed::download_task_row::render_download_task_row;
+    use gpui::{
+        AppContext as _, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext,
+        Window,
+    };
+
+    struct Diagnostic {
+        task: DownloadTaskItem,
+        app: Entity<AppStore>,
+        row: bool,
+    }
+    impl Render for Diagnostic {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let locale = Locale::current(cx);
+            let theme = YeziTheme::global(cx);
+            div().w_full().child(if self.row {
+                render_download_task_row(&self.task, None, true, self.app.clone(), locale, theme)
+            } else {
+                render_progress_block(&self.task, locale, theme)
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn same_task_row_and_detail_retranslate_during_verify_after_cancel_and_reopen(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::models::DownloadProgressPayload;
+        use yezi_core::services::CancellationStage;
+        let mut tasks = DownloadStore::new();
+        let id = "acme/tool";
+        let at = tasks.begin_command(
+            id,
+            DownloadTaskMode::Install,
+            None,
+            None,
+            None,
+            Default::default(),
+        );
+        tasks.apply_progress(
+            &DownloadProgressPayload {
+                attempt_id: Some(at),
+                task_id: id.into(),
+                downloaded_bytes: 8,
+                total_bytes: 8,
+                speed_bytes_per_sec: 0,
+                state: DownloadState::Verifying,
+                message: None,
+                file_name: None,
+            },
+            Default::default(),
+        );
+        let (view, window) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let app = AppStore::init(cx);
+                let view = cx.new(|_| Diagnostic {
+                    task: tasks.get(id).unwrap().clone(),
+                    app,
+                    row: true,
+                });
+                (view.clone(), gpui_component::Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        for cancelled in [false, true] {
+            if cancelled {
+                tasks.mark_cancelled_at_stage(id, Some(CancellationStage::Authorization));
+            }
+            for row in [true, false, true] {
+                for locale in [Locale::EnUs, Locale::ZhCn] {
+                    view.update(&mut vcx, |v, cx| {
+                        v.task = tasks.get(id).unwrap().clone();
+                        v.row = row;
+                        Locale::set(cx, locale);
+                        cx.notify();
+                    });
+                    vcx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                    let key = if cancelled {
+                        "toast.authorization_cancelled"
+                    } else {
+                        "installed.download_status_verifying"
+                    };
+                    let shown = t(locale, key);
+                    assert!(vcx.debug_bounds(shown).is_some(), "{shown}, row={row}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn focused_existing_diagnostic_copies_full_text_in_row_and_detail_at_large_scale(
+        cx: &mut TestAppContext,
+    ) {
+        let path = format!("Dependency missing: /opt/{}/tool", "module/".repeat(48));
+        let (view, window) =
+            crate::window::test_window(cx, gpui::size(px(360.), px(560.)), |window, cx| {
+                gpui_component::init(cx);
+                crate::modals::init_keybindings(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                crate::theme::set_font_scale(crate::theme::FontScale::Large, Some(window), cx);
+                let store = AppStore::init(cx);
+                let mut ds = DownloadStore::new();
+                ds.begin_command(
+                    "acme/tool",
+                    DownloadTaskMode::Install,
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                );
+                ds.mark_error("acme/tool", &path);
+                let task = ds.get("acme/tool").unwrap().clone();
+                let view = cx.new(|_| Diagnostic {
+                    task,
+                    app: store,
+                    row: true,
+                });
+                (view.clone(), gpui_component::Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.simulate_resize(gpui::size(px(360.), px(560.)));
+        for row in [true, false, true] {
+            view.update(&mut vcx, |v, cx| {
+                v.row = row;
+                cx.notify();
+            });
+            vcx.update(|window, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let bounds = vcx
+                .debug_bounds("installer-focused-diagnostic")
+                .expect("existing status");
+            assert!(
+                bounds.size.width > px(0.) && bounds.left() >= px(0.) && bounds.right() <= px(361.),
+                "{bounds:?}"
+            );
+            vcx.simulate_click(
+                gpui::point(bounds.center().x, bounds.top() + px(3.)),
+                Modifiers::none(),
+            );
+            let key = vcx.update(|_, cx| {
+                if cx.platform_info().is_mac() {
+                    "cmd-c"
+                } else {
+                    "ctrl-c"
+                }
+            });
+            press_card_key(&mut vcx, key);
+            let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some(path.as_str()), "row={row}");
+        }
+    }
 }

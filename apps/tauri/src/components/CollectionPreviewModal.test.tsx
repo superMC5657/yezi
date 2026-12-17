@@ -229,7 +229,7 @@ describe('CollectionPreviewModal', () => {
     resolveSecond('cancelled');
     await waitFor(() => {
       expect(showToast).toHaveBeenCalledWith(
-        expect.stringContaining('成功 1 款，失败或跳过 1 款'),
+        expect.stringContaining('成功 1，待核对 0，失败 0，跳过或取消 1'),
         'warning',
       );
     });

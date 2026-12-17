@@ -28,9 +28,41 @@ const FILE: OFlags = OFlags::RDONLY
 const MAX_INFO: u64 = 8 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 512 * 1024 * 1024;
 
+pub(super) fn prove_for_installer(
+    _state: &dyn super::InstallerHost,
+    app: &InstalledApp,
+) -> AppResult<String> {
+    #[cfg(test)]
+    if let Some(root) = _state.bundle_test_root() {
+        return prove_in(app, &[root.to_owned()]);
+    }
+    prove_in(app, &update_roots(Some(app)))
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn prove(app: &InstalledApp) -> AppResult<String> {
-    prove_in(app, &allowed_roots())
+    prove_in(app, &update_roots(Some(app)))
+}
+
+/// The preview checks permission without creating a probe file. The actual
+/// installer separately rechecks permissions at the place where it writes.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn check_update_parent(path: &Path) -> AppResult<()> {
+    use rustix::fs::{accessat, Access};
+    let parent = path.parent().ok_or("缺少应用程序安装目录")?;
+    let dir = walk(parent)?;
+    if dir.metadata()?.mode() & 0o222 == 0
+        || accessat(
+            &dir,
+            ".",
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )
+        .is_err()
+    {
+        return Err(format!("原应用程序包的父目录不可写：{}", parent.display()).into());
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -44,6 +76,40 @@ fn allowed_roots() -> Vec<PathBuf> {
         roots.push(home.join("Applications"));
     }
     roots
+}
+
+// An explicitly imported, update-only bundle may live in a user-owned directory
+// below HOME. This never adds the directory to uninstall's allowed roots.
+fn update_roots(app: Option<&InstalledApp>) -> Vec<PathBuf> {
+    let mut roots = allowed_roots();
+    if let (Some(app), Some(home)) = (app, super::paths::user_home_dir()) {
+        if let Some(root) = user_update_root(app, &home) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+fn user_update_root(app: &InstalledApp, home: &Path) -> Option<PathBuf> {
+    if app.install_scope != Some(yezi_model::models::InstallScope::ExternalInplace) {
+        return None;
+    }
+    let path = Path::new(&app.install_path);
+    bundle_name(path).ok()?;
+    let parent = path.parent()?;
+    if !home.is_absolute()
+        || !parent.starts_with(home)
+        || super::plan::detect_external_pm(path, None).is_some()
+    {
+        return None;
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    for p in parent.ancestors().take_while(|p| p.starts_with(home)) {
+        let m = walk(p).ok()?.metadata().ok()?;
+        if m.uid() != uid || m.mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    Some(parent.to_owned())
 }
 
 fn read_error(e: Errno) -> crate::AppError {
@@ -114,6 +180,9 @@ struct Snapshot {
     contents: Object,
     macos: Object,
     entry: String,
+    // The exact Info.plist digest is already bound in v1 receipts.
+    #[serde(skip)]
+    product: Option<String>,
     info: Regular,
     executable: Regular,
     info_sha256: String,
@@ -180,96 +249,10 @@ fn source<'a>(app: &'a InstalledApp, roots: &[PathBuf]) -> AppResult<(&'a Path, 
     Ok((path, dir, id))
 }
 
-// Read only an unambiguous, top-level CFBundleExecutable in an XML plist.
-// No external entities or binary-plist fallback is used for authorizing a move.
-fn executable_name(xml: &str) -> Option<&str> {
-    use std::sync::OnceLock;
-    static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
-    let tokens = TOKENS.get_or_init(|| {
-        regex::Regex::new(
-            r"(?s)<!--.*?-->|<\?.*?\?>|<!DOCTYPE [^<>\[\]]*>|</?[a-zA-Z][^<>]*>|[^<]+",
-        )
-        .expect("fixed XML tokenizer")
-    });
-    let mut stack = Vec::new();
-    let mut after = 0;
-    let mut value = None;
-    let mut document = false;
-    let mut candidate = false;
-    let mut expect_string = false;
-    let mut scalar: Option<&str> = None;
-    let mut principal_dict = false;
-    for token in tokens.find_iter(xml) {
-        if token.start() != after {
-            return None;
-        }
-        after = token.end();
-        let s = token.as_str();
-        if s.starts_with("<!--") || s.starts_with("<?") || s.starts_with("<!DOCTYPE ") {
-            continue;
-        }
-        if let Some(closing) = s.strip_prefix("</") {
-            let tag = closing.strip_suffix('>')?.trim();
-            if stack.pop()? != tag {
-                return None;
-            }
-            if stack == ["plist", "dict"] {
-                if tag == "key" && candidate {
-                    expect_string = scalar.take()?.trim() == "CFBundleExecutable";
-                    candidate = false;
-                } else if tag == "string" && expect_string {
-                    let name = scalar.take()?;
-                    if name.trim() != name
-                        || name.contains('&')
-                        || name.starts_with('.')
-                        || !super::single_file::safe_component(name)
-                        || value.replace(name).is_some()
-                    {
-                        return None;
-                    }
-                    expect_string = false;
-                }
-            }
-        } else if let Some(opening) = s.strip_prefix('<') {
-            let content = opening.strip_suffix('>')?.trim();
-            let tag = content
-                .split(|c: char| c.is_ascii_whitespace() || c == '/')
-                .next()?;
-            let top = stack == ["plist", "dict"];
-            if (expect_string && !(top && content == "string")) || candidate {
-                return None;
-            }
-            if stack.is_empty() {
-                if document || tag != "plist" {
-                    return None;
-                }
-                document = true;
-            } else if stack == ["plist"] {
-                if tag != "dict" || principal_dict {
-                    return None;
-                }
-                principal_dict = true;
-            }
-            if top && tag == "key" && !content.ends_with('/') {
-                candidate = true;
-                scalar = None;
-            }
-            if !content.ends_with('/') {
-                stack.push(tag);
-            }
-        } else if candidate || (expect_string && stack == ["plist", "dict", "string"]) {
-            if scalar.replace(s).is_some() {
-                return None;
-            }
-        } else if stack.is_empty() && !s.trim().is_empty() {
-            return None;
-        }
-    }
-    if stack.is_empty() && after == xml.len() && !expect_string {
-        value
-    } else {
-        None
-    }
+fn entry_from_meta(meta: &yezi_scanner::macos::MacBundleMeta) -> Option<String> {
+    yezi_scanner::macos::verified_main_name(meta)
+        .filter(|n| super::single_file::safe_component(n))
+        .map(str::to_owned)
 }
 
 fn same_dir(parent: &File, name: &OsStr, expected: &Object) -> AppResult<bool> {
@@ -303,15 +286,15 @@ fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
     if bytes.len() as u64 != info_id.bytes {
         return Err("应用程序包描述文件已变化".into());
     }
-    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
-    let entry = executable_name(text).ok_or("应用程序包缺少可核实的主程序描述")?;
-    let main = file(&macos, OsStr::new(entry))?;
+    let meta = yezi_scanner::macos::parse_info_plist(&bytes).ok_or("应用程序包描述无效")?;
+    let entry = entry_from_meta(&meta).ok_or("应用程序包缺少可核实的主程序描述")?;
+    let main = file(&macos, OsStr::new(&entry))?;
     let main_id = Regular::read(&main, MAX_EXECUTABLE, true)?;
     let mut hash = Sha256::new();
     let n = io::copy(&mut (&main).take(main_id.bytes + 1), &mut hash)?;
     if n != main_id.bytes
         || Regular::read(&main, MAX_EXECUTABLE, true)? != main_id
-        || Regular::read(&file(&macos, OsStr::new(entry))?, MAX_EXECUTABLE, true)? != main_id
+        || Regular::read(&file(&macos, OsStr::new(&entry))?, MAX_EXECUTABLE, true)? != main_id
         || Regular::read(&info, MAX_INFO, false)? != info_id
         || Regular::read(&file(&contents, info_name)?, MAX_INFO, false)? != info_id
         || !same_dir(&contents, OsStr::new("MacOS"), &macos_id)?
@@ -334,7 +317,8 @@ fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
         bundle: bundle_id,
         contents: contents_id,
         macos: macos_id,
-        entry: entry.into(),
+        entry,
+        product: meta.identifier,
         info: info_id,
         executable: main_id,
         info_sha256: hex::encode(Sha256::digest(&bytes)),
@@ -399,7 +383,107 @@ fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]
     Ok(())
 }
 
-/// Publish a privately staged .app without replacing unrelated live objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Signer {
+    Unsigned,
+    AdHoc,
+    Team(String),
+}
+
+fn verify_publisher_continuity(prior: &Signer, next: &Signer) -> AppResult<()> {
+    match (prior, next) {
+        (Signer::Team(a), Signer::Team(b)) if a == b => Ok(()),
+        (Signer::Unsigned, _) | (Signer::AdHoc, Signer::AdHoc | Signer::Team(_)) => Ok(()),
+        _ => Err("新旧应用的签名发布者不同或签名已丢失，未替换原件".into()),
+    }
+}
+
+// Read-only system observation. For an Apple-issued signing identity, both the
+// declared identifier and the signing team must satisfy an OS-verified requirement.
+#[cfg(target_os = "macos")]
+fn observe_signer(path: &Path, id: &str) -> AppResult<Signer> {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    fn inspect(path: &Path, args: &[&str]) -> AppResult<(bool, String)> {
+        use std::io::{Seek, SeekFrom};
+        let mut log = tempfile::tempfile()?;
+        let mut child = Command::new("/usr/bin/codesign")
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("PATH", "/usr/bin:/bin")
+            .args(args)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log.try_clone()?)
+            .spawn()?;
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if started.elapsed() > Duration::from_secs(25) || log.metadata()?.len() > 262144 {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("原生代码签名检查超时或输出过大，未替换".into());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        log.seek(SeekFrom::Start(0))?;
+        let mut text = String::new();
+        log.take(262145).read_to_string(&mut text)?;
+        if text.len() > 262144 {
+            return Err("原生签名信息超出上限".into());
+        }
+        Ok((status.success(), text))
+    }
+    let (signed, report) = inspect(path, &["--display", "--verbose=4"])?;
+    if !signed {
+        return if report
+            .trim_end()
+            .ends_with(": code object is not signed at all")
+        {
+            Ok(Signer::Unsigned)
+        } else {
+            Err("不能读取应用的原生签名标识".into())
+        };
+    }
+    if report.lines().any(|l| l == "Signature=adhoc") {
+        return if inspect(path, &["--verify", "--strict", "--all-architectures"])?.0 {
+            Ok(Signer::AdHoc)
+        } else {
+            Err("临时签名校验失败".into())
+        };
+    }
+    let team = report
+        .lines()
+        .find_map(|l| l.strip_prefix("TeamIdentifier="))
+        .filter(|v| {
+            v.len() == 10
+                && v.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+        .ok_or("无法核实发布者团队，请手动核对")?;
+    let requirement=format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\" and identifier \"{id}\"");
+    if !inspect(
+        path,
+        &[
+            "--verify",
+            "--strict",
+            "--all-architectures",
+            "-R",
+            &requirement,
+        ],
+    )?
+    .0
+    {
+        return Err("签名无效或签名身份与描述不符".into());
+    }
+    Ok(Signer::Team(team.into()))
+}
+
 /// Only a trusted app root with a verifiable new bundle returns ownership proof.
 pub(super) fn publish(
     staged: &Path,
@@ -413,7 +497,27 @@ pub(super) fn publish(
         dest,
         upgrade,
         app_id,
-        &allowed_roots(),
+        &update_roots(upgrade.map(|(app, _)| app)),
+        journal,
+        || Ok(()),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn publish_in_fixture(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    root: &Path,
+    journal: &super::review::Previous,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    publish_in(
+        staged,
+        dest,
+        upgrade,
+        app_id,
+        &[root.to_owned()],
         journal,
         || Ok(()),
     )
@@ -427,6 +531,39 @@ fn publish_in(
     roots: &[PathBuf],
     journal: &super::review::Previous,
     before_commit: impl FnOnce() -> AppResult<()>,
+) -> AppResult<(Option<PathBuf>, Option<String>)> {
+    publish_with_hooks(
+        staged,
+        dest,
+        upgrade,
+        app_id,
+        roots,
+        journal,
+        PublishHooks {
+            #[cfg(target_os = "macos")]
+            observe_signer: Some(&observe_signer),
+            #[cfg(not(target_os = "macos"))]
+            observe_signer: None,
+            before_commit,
+        },
+    )
+}
+
+type SignerObserver<'a> = dyn Fn(&Path, &str) -> AppResult<Signer> + 'a;
+
+struct PublishHooks<'a, F> {
+    observe_signer: Option<&'a SignerObserver<'a>>,
+    before_commit: F,
+}
+
+fn publish_with_hooks(
+    staged: &Path,
+    dest: &Path,
+    upgrade: Option<(&InstalledApp, &str)>,
+    app_id: &str,
+    roots: &[PathBuf],
+    journal: &super::review::Previous,
+    hooks: PublishHooks<'_, impl FnOnce() -> AppResult<()>>,
 ) -> AppResult<(Option<PathBuf>, Option<String>)> {
     let staged_name = bundle_name(staged)?;
     let dest_name = bundle_name(dest)?;
@@ -453,7 +590,7 @@ fn publish_in(
             Ok(snapshot) if snapshot.bundle == pending_id => Some(snapshot),
             Ok(_) => return Err("暂存应用程序包已变化".into()),
             Err(error) if upgrade.is_some() => return Err(error),
-            Err(_) => None, // E.g. binary plist on first install: publish, don't grant rights.
+            Err(_) => None, // Unattested first install: never grant removal rights.
         }
     } else {
         None
@@ -477,6 +614,26 @@ fn publish_in(
         let prior = inspect(&src_parent, bundle_name(src)?, src_id.dev)?;
         if src_id != root_id || receipt(app, &src_id, &prior)? != expected {
             return Err("原应用程序包与升级凭据不符，未替换".into());
+        }
+        let incoming = new_snapshot.as_ref().ok_or("新版应用程序包无法核实")?;
+        let id = prior
+            .product
+            .as_deref()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 255
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            })
+            .ok_or("旧应用缺少可核实的 Bundle Identifier，请手动核对")?;
+        if incoming.product.as_deref() != Some(id) || prior.entry != incoming.entry {
+            return Err("新旧应用的 Bundle Identifier 或主程序不同，未替换原件".into());
+        }
+        if let Some(observe) = hooks.observe_signer {
+            let old = observe(src, id)?;
+            let new = observe(staged, id)?;
+            verify_publisher_continuity(&old, &new)?;
         }
         let dir = crate::installer::protected::private_builder()
             .prefix(".yezi-bundle-recovery-")
@@ -523,7 +680,7 @@ fn publish_in(
         Err(reason)
     };
     let install = (|| -> AppResult<()> {
-        before_commit()?;
+        (hooks.before_commit)()?;
         if Object::opened(&walk(root_path)?)? != root_id
             || !same_dir(&root, name, &stage_id)?
             || !same_dir(&stage, staged_name, &pending_id)?
@@ -607,7 +764,7 @@ mod tests {
         fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
         fs::write(
             path.join("Contents/Info.plist"),
-            "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+            "<plist><dict><key>CFBundleIdentifier</key><string>org.example.fixture</string><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
         )
         .unwrap();
         fs::set_permissions(
@@ -636,11 +793,32 @@ mod tests {
     }
 
     #[test]
+    fn valid_binary_plist_can_identify_the_same_bound_bundle() {
+        let mut f = fixture();
+        let root = f.root.clone();
+        let path = Path::new(&f.app.install_path);
+        let bytes=hex::decode("62706c6973743030d101025f1012434642756e646c6545786563757461626c655746697874757265080b200000000000000101000000000000000300000000000000000000000000000028").unwrap();
+        fs::write(path.join("Contents/Info.plist"), bytes).unwrap();
+        assert!(prove_in(&f.app, std::slice::from_ref(&root)).is_ok());
+        f.app.install_scope = Some(yezi_model::models::InstallScope::ExternalInplace);
+        assert_eq!(user_update_root(&f.app, &root), Some(root));
+    }
+
+    #[test]
     fn writable_plist_cannot_authorize_a_bundle_move() {
         let f = fixture();
         let plist = Path::new(&f.app.install_path).join("Contents/Info.plist");
-        fs::set_permissions(plist, fs::Permissions::from_mode(0o664)).unwrap();
+        assert_eq!(
+            fs::metadata(&plist).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert!(prove_in(&f.app, std::slice::from_ref(&f.root)).is_ok());
+        fs::set_permissions(&plist, fs::Permissions::from_mode(0o664)).unwrap();
         assert!(prove_in(&f.app, &[f.root]).is_err());
+        assert_eq!(
+            fs::metadata(&plist).unwrap().permissions().mode() & 0o777,
+            0o664
+        );
     }
 
     #[test]
@@ -688,7 +866,7 @@ mod tests {
         fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
         fs::write(
             bundle.join("Contents/Info.plist"),
-            "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+            "<plist><dict><key>CFBundleIdentifier</key><string>org.example.fixture</string><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
         )
         .unwrap();
         fs::set_permissions(
@@ -726,6 +904,37 @@ mod tests {
     }
 
     #[test]
+    fn a_different_product_is_not_an_update_of_the_installed_app() {
+        let fx = fixture();
+        let roots = [fx.root.clone()];
+        let old = prove_in(&fx.app, &roots).unwrap();
+        let stage = new_stage(&fx.root);
+        let path = stage.join("Contents/Info.plist");
+        let xml = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            xml.replace("org.example.fixture", "org.example.viewer"),
+        )
+        .unwrap();
+        let dest = Path::new(&fx.app.install_path);
+        let err = publish_in(
+            &stage,
+            dest,
+            Some((&fx.app, &old)),
+            &fx.app.app_id,
+            &roots,
+            &crate::installer::review::Previous::fixture(),
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Bundle Identifier"), "{err}");
+        assert_eq!(prove_in(&fx.app, &roots).unwrap(), old);
+        assert_eq!(
+            fs::read(dest.join("Contents/MacOS/Fixture")).unwrap(),
+            b"never run fixture"
+        );
+    }
+    #[test]
     fn publish_upgrade_preserves_original_bundle_and_returns_new_receipt() {
         let fx = fixture();
         let roots = [fx.root.clone()];
@@ -752,6 +961,451 @@ mod tests {
     }
 
     #[test]
+    fn staged_bundle_publisher_observations_preserve_original_and_ledger_on_refusal() {
+        use crate::installer::{managed, review, InstallerHost, TestInstallerHost};
+        use std::cell::Cell;
+        let team = || Signer::Team("FIXTURE001".into());
+        let other = || Signer::Team("FIXTURE002".into());
+        let cases = [
+            ("same-verified-team", Some(team()), Some(team()), None, 2),
+            (
+                "unsigned",
+                Some(Signer::Unsigned),
+                Some(Signer::Unsigned),
+                None,
+                2,
+            ),
+            ("ad-hoc", Some(Signer::AdHoc), Some(Signer::AdHoc), None, 2),
+            (
+                "different-team",
+                Some(team()),
+                Some(other()),
+                Some("签名发布者不同"),
+                2,
+            ),
+            (
+                "lost-signature",
+                Some(team()),
+                Some(Signer::Unsigned),
+                Some("签名已丢失"),
+                2,
+            ),
+            ("invalid-old", None, Some(team()), Some("签名无效"), 1),
+            ("invalid-new", Some(team()), None, Some("签名无效"), 2),
+            ("stale", Some(team()), Some(team()), Some("升级凭据不符"), 0),
+            (
+                "wrong-product",
+                Some(team()),
+                Some(team()),
+                Some("Bundle Identifier"),
+                0,
+            ),
+        ];
+        for (case, old_signer, new_signer, denial, expected_observations) in cases {
+            let mut f = fixture();
+            let dest = f.root.join("我的 编辑器.app");
+            std::fs::rename(&f.app.install_path, &dest).unwrap();
+            f.app.install_path = dest.to_str().unwrap().to_owned();
+            let neighbor = f.root.join("用户配置.txt");
+            fs::write(&neighbor, b"leave neighbor").unwrap();
+            let roots = [f.root.clone()];
+            let proof = prove_in(&f.app, &roots).unwrap();
+            let stage = new_stage(&f.root);
+            let entry = "Contents/MacOS/Fixture";
+            if case == "stale" {
+                fs::write(dest.join(entry), b"new local bytes after preview").unwrap();
+            } else if case == "wrong-product" {
+                let info = stage.join("Contents/Info.plist");
+                let xml = fs::read_to_string(&info).unwrap();
+                fs::write(
+                    info,
+                    xml.replace("org.example.fixture", "org.example.different"),
+                )
+                .unwrap();
+            }
+            let old_bytes = fs::read(dest.join(entry)).unwrap();
+            let stage_bytes = fs::read(stage.join(entry)).unwrap();
+            let db_path = f._temp.path().join("publisher.sqlite");
+            let host = TestInstallerHost::new(yezi_db::Database::open(&db_path).unwrap());
+            managed::record_installed(&host.db().unwrap(), &f.app).unwrap();
+            let before = host.db().unwrap().installation(&f.app.app_id).unwrap();
+            let journal = review::Previous::new(&host, Some(&f.app)).unwrap();
+            let observed = Cell::new(0);
+            let observe = |path: &Path, id: &str| {
+                assert_eq!(id, "org.example.fixture");
+                let step = observed.get();
+                observed.set(step + 1);
+                let signer = match step {
+                    0 => {
+                        assert_eq!(path, dest);
+                        &old_signer
+                    }
+                    1 => {
+                        assert_eq!(path, stage);
+                        &new_signer
+                    }
+                    _ => panic!("unexpected OS observation"),
+                };
+                signer
+                    .clone()
+                    .ok_or_else(|| "签名无效或签名身份与描述不符".into())
+            };
+            let result = publish_with_hooks(
+                &stage,
+                &dest,
+                Some((&f.app, &proof)),
+                &f.app.app_id,
+                &roots,
+                &journal,
+                PublishHooks {
+                    observe_signer: Some(&observe),
+                    before_commit: || Ok(()),
+                },
+            );
+            assert_eq!(observed.get(), expected_observations, "{case}");
+            drop(journal);
+            drop(host);
+            let db = yezi_db::Database::open(&db_path).unwrap();
+            assert_eq!(fs::read(&neighbor).unwrap(), b"leave neighbor");
+            let history = db.installation_history_page(0, 10).unwrap();
+            if let Some(reason) = denial {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(reason), "{case}: {error}");
+                assert_eq!(fs::read(dest.join(entry)).unwrap(), old_bytes);
+                assert_eq!(fs::read(stage.join(entry)).unwrap(), stage_bytes);
+                assert_eq!(db.installation(&f.app.app_id).unwrap(), before);
+                let row = db.get_installed_app(&f.app.app_id).unwrap().unwrap();
+                assert_eq!(row.version, f.app.version);
+                assert_eq!(row.install_path, f.app.install_path);
+                assert!(history.is_empty(), "{case} opened a replacement journal");
+            } else {
+                let (backup, receipt) = result.unwrap();
+                assert_eq!(fs::read(dest.join(entry)).unwrap(), stage_bytes);
+                assert_eq!(fs::read(backup.unwrap().join(entry)).unwrap(), old_bytes);
+                assert_eq!(receipt.unwrap(), prove_in(&f.app, &roots).unwrap());
+                assert_eq!(history.len(), 1, "{case} keeps its old copy in recovery");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn external_mac_bundle_public_binding_download_and_two_reopened_updates() {
+        use crate::installer::{
+            actions::{self, LifecycleAction},
+            engine::InstallEngine,
+            managed, tools, InstallMode, InstallRequest, InstallerHost, TestInstallerHost,
+        };
+        use std::io::Write as _;
+        use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+        use yezi_model::models::InstallScope;
+        use yezi_net::test_support::{serve, Reply};
+
+        // Current picker sends the declared main path; root-only imports from
+        // peers enter the exact same preview, apply and update operations.
+        for use_main_path in [true, false] {
+            let mut f = fixture();
+            let root = &f.root;
+            let home = root.parent().unwrap();
+            let downloads = home.join("downloads");
+            fs::create_dir(&downloads).unwrap();
+            let renamed = root.join("My Editor.app");
+            fs::rename(&f.app.install_path, &renamed).unwrap();
+            if use_main_path {
+                fs::write(
+                    renamed.join("Contents/Info.plist"),
+                    include_bytes!("../../tests/fixtures/048_external_editor_info.plist"),
+                )
+                .unwrap();
+            }
+            let entry = renamed.join("Contents/MacOS/Fixture");
+            let wrong = root.join("Fixture.app");
+            fs::create_dir_all(wrong.join("Contents")).unwrap();
+            fs::write(
+                wrong.join("Contents/placeholder"),
+                b"same upstream name, different application",
+            )
+            .unwrap();
+            let aux = renamed.join("Contents/MacOS/NotTheMain");
+            fs::write(&aux, b"not the declared main").unwrap();
+
+            let selected = if use_main_path { &entry } else { &renamed };
+            let db_path = home.join("runtime.sqlite");
+            let open = || {
+                let mut host = TestInstallerHost::new(yezi_db::Database::open(&db_path).unwrap());
+                host.data_dir = Some(home.to_owned());
+                host.bundle_root = Some(root.to_owned());
+                host.db()
+                    .unwrap()
+                    .set_setting("download_dir", downloads.to_str().unwrap())
+                    .unwrap();
+                host
+            };
+            let host = open();
+            f.app.install_method = "system_import".into();
+            f.app.install_scope = Some(InstallScope::ExternalInplace);
+            f.app.install_path = aux.to_string_lossy().into_owned();
+            managed::record_installed(&host.db().unwrap(), &f.app).unwrap();
+            assert!(tools::preview_file_consent(
+                &host,
+                f.app.app_id.clone(),
+                LifecycleAction::BindFile
+            )
+            .is_err());
+            let assert_unbound = |host: &TestInstallerHost| {
+                let db = host.db().unwrap();
+                let installation = db.installation(&f.app.app_id).unwrap();
+                assert!(installation.file_proof.is_none() && installation.removal_grant.is_none());
+            };
+            assert_unbound(&host);
+            let mut app = f.app.clone();
+            app.install_path = selected.to_string_lossy().into_owned();
+            managed::record_installed(&host.db().unwrap(), &app).unwrap();
+
+            fs::set_permissions(root, fs::Permissions::from_mode(0o500)).unwrap();
+            let Err(read_only) =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+            else {
+                panic!("read-only parent accepted the binding");
+            };
+            assert!(
+                read_only.to_string().contains("父目录不可写"),
+                "{read_only}"
+            );
+            fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+
+            let expired =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+                    .unwrap()
+                    .unwrap();
+            let stale =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+                    .unwrap()
+                    .unwrap();
+            assert!(actions::apply(&host, expired.token).await.is_err());
+            fs::write(&entry, b"updated outside before confirmation").unwrap();
+            assert!(actions::apply(&host, stale.token).await.is_err());
+            assert_unbound(&host);
+            assert_eq!(
+                host.db()
+                    .unwrap()
+                    .get_installed_app(&app.app_id)
+                    .unwrap()
+                    .unwrap()
+                    .install_path,
+                selected.to_string_lossy()
+            );
+
+            let preview =
+                tools::preview_file_consent(&host, app.app_id.clone(), LifecycleAction::BindFile)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(Path::new(&preview.target), renamed);
+            actions::apply(&host, preview.token).await.unwrap();
+            {
+                let db = host.db().unwrap();
+                let bound = db.get_installed_app(&app.app_id).unwrap().unwrap();
+                assert_eq!(Path::new(&bound.install_path), renamed);
+                let instance = db.installation(&app.app_id).unwrap();
+                assert_eq!(instance.layout, "bundle");
+                assert!(instance.file_proof.is_some() && instance.removal_grant.is_none());
+            }
+            drop(host);
+
+            for version in ["2.0.0", "3.0.0"] {
+                let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                let options = zip::write::SimpleFileOptions::default();
+                writer
+                    .start_file("Fixture.app/Contents/Info.plist", options)
+                    .unwrap();
+                let plist = format!("<plist><dict><key>CFBundleIdentifier</key><string>org.example.fixture</string><key>CFBundleExecutable</key><string>Fixture</string><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>");
+                writer.write_all(plist.as_bytes()).unwrap();
+                writer
+                    .start_file(
+                        "Fixture.app/Contents/MacOS/Fixture",
+                        options.unix_permissions(0o755),
+                    )
+                    .unwrap();
+                writer.write_all(version.as_bytes()).unwrap();
+                writer
+                    .start_file("Fixture.app/Contents/Resources/readme.txt", options)
+                    .unwrap();
+                writer.write_all(&vec![b'a'; 640 * 1024]).unwrap();
+                let payload = writer.finish().unwrap().into_inner();
+                let amount = payload.len();
+                let sha = yezi_model::sha256_digest_hex(&payload);
+                let server = serve(move |_| Reply::ok(payload.clone())).await;
+                let detail = serde_json::from_value(serde_json::json!({
+                    "id": app.app_id, "name": "Fixture", "owner": "fixture", "repo": "example", "icon": "",
+                    "icon_bg": "", "description": "", "category": "", "category_name": "",
+                    "license": "", "stars": 0, "forks": 0, "latest_version": version,
+                    "is_verified": false, "platforms": ["macos"], "readme_markdown": "", "changelog": "",
+                    "releases": [{
+                        "name": format!("Fixture-{version}-macos-x86_64.app.zip"), "size_bytes": amount,
+                        "os": "macos", "arch": "x86_64", "kind": "portable_zip",
+                        "download_url": format!("{}/archive", server.base), "sha256": sha,
+                    }]
+                })).unwrap();
+                let host = open();
+                host.db()
+                    .unwrap()
+                    .save_app_detail(&app.app_id, &detail)
+                    .unwrap();
+                let installed = InstallEngine::install_or_update_with_env(
+                    None,
+                    &host,
+                    InstallRequest {
+                        app_id: app.app_id.clone(),
+                        mode: InstallMode::Update,
+                        ..Default::default()
+                    },
+                    TargetHost::new(DetectedOs::MacOS, DetectedArch::X86_64),
+                )
+                .await
+                .unwrap();
+                assert_eq!(Path::new(&installed.install_path), renamed);
+                assert_eq!(installed.version, version);
+                assert_eq!(installed.install_scope, Some(InstallScope::ExternalInplace));
+                assert_eq!(fs::read(&entry).unwrap(), version.as_bytes());
+                assert_eq!(
+                    fs::read(wrong.join("Contents/placeholder")).unwrap(),
+                    b"same upstream name, different application"
+                );
+                assert!(server
+                    .requests()
+                    .iter()
+                    .any(|request| request.starts_with("GET /archive ")));
+                drop(host);
+
+                let reopened = open();
+                let db = reopened.db().unwrap();
+                let instance = db.installation(&app.app_id).unwrap();
+                let proof = prove_for_installer(&reopened, &installed).unwrap();
+                assert_eq!(instance.file_proof.as_deref(), Some(proof.as_str()));
+                assert_eq!(instance.ownership, "external");
+                assert!(instance.removal_grant.is_none());
+                assert!(db
+                    .uninstall_history()
+                    .unwrap()
+                    .iter()
+                    .any(|record| record.contains("available")));
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn renamed_external_bundle_is_bound_for_two_updates_without_removal_rights() {
+        use crate::installer::{managed, review::Previous, InstallerHost, TestInstallerHost};
+        use yezi_db::Database;
+        use yezi_model::models::InstallScope;
+
+        let mut f = fixture();
+        let home = f.root.parent().unwrap();
+        let custom = home.join("User Apps");
+        fs::create_dir(&custom).unwrap();
+        let dest = custom.join("My Editor.app");
+        fs::rename(&f.app.install_path, &dest).unwrap();
+        f.app.install_path = dest.to_string_lossy().into_owned();
+        f.app.install_method = "system_import".into();
+        f.app.install_scope = Some(InstallScope::ExternalInplace);
+        let neighbor = f.root.join("My Editor.app");
+        fs::create_dir_all(&neighbor).unwrap();
+        fs::write(neighbor.join("neighbor.txt"), b"not this installation").unwrap();
+
+        let binary = "Contents/MacOS/Fixture";
+        let brew = home.join("Caskroom/editor/Fixture.app");
+        fs::create_dir_all(&brew).unwrap();
+        let mut brew_app = f.app.clone();
+        brew_app.install_path = brew.to_string_lossy().into_owned();
+        assert!(user_update_root(&brew_app, home).is_none());
+        assert!(prove_in(&brew_app, &[brew.parent().unwrap().to_path_buf()]).is_err());
+        assert!(brew.is_dir());
+
+        assert_eq!(user_update_root(&f.app, home), Some(custom.clone()));
+        let entries_before = fs::read_dir(&custom).unwrap().count();
+        fs::set_permissions(&custom, fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = check_update_parent(&dest).unwrap_err();
+        assert!(blocked.to_string().contains("父目录不可写"), "{blocked}");
+        assert_eq!(fs::read_dir(&custom).unwrap().count(), entries_before);
+        fs::set_permissions(&custom, fs::Permissions::from_mode(0o700)).unwrap();
+        check_update_parent(&dest).unwrap();
+        assert_eq!(fs::read_dir(&custom).unwrap().count(), entries_before);
+
+        let roots = [custom.clone()];
+        let ledger = home.join("ledger.sqlite");
+        {
+            let db = Database::open(ledger.clone()).unwrap();
+            managed::record_installed(&db, &f.app).unwrap();
+            let proof = prove_in(&f.app, &roots).unwrap();
+            db.exec_write(
+                "UPDATE installation_instances SET layout='bundle',ownership='external',file_proof=?1 WHERE app_id=?2",
+                rusqlite::params![proof, f.app.app_id],
+            ).unwrap();
+        }
+        for (previous, version, previous_bytes) in [
+            ("1", "2", b"never run fixture".as_slice()),
+            ("2", "3", b"2".as_slice()),
+        ] {
+            let host = TestInstallerHost::new(Database::open(ledger.clone()).unwrap());
+            let (app, instance) = {
+                let db = host.db().unwrap();
+                (
+                    db.get_managed_record(&f.app.app_id).unwrap().unwrap(),
+                    db.installation(&f.app.app_id).unwrap(),
+                )
+            };
+            assert_eq!(app.version, previous);
+            assert!(instance.removal_grant.is_none());
+            let journal = Previous::new(&host, Some(&app)).unwrap();
+            let stage = new_stage(&custom);
+            fs::write(stage.join(binary), version).unwrap();
+            let (backup, new_proof) = publish_in(
+                &stage,
+                &dest,
+                Some((&app, instance.file_proof.as_deref().unwrap())),
+                &app.app_id,
+                &roots,
+                &journal,
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(fs::read(dest.join(binary)).unwrap(), version.as_bytes());
+            let backup = backup.unwrap();
+            assert_eq!(fs::read(backup.join(binary)).unwrap(), previous_bytes);
+            let mut updated = app;
+            updated.version = version.into();
+            let db = host.db().unwrap();
+            db.durable(|| {
+                journal.finish(&db, &backup)?;
+                managed::record_upgrade(&db, &updated)?;
+                db.exec_write(
+                    "UPDATE installation_instances SET layout='bundle',ownership='external',file_proof=?1 WHERE app_id=?2",
+                    rusqlite::params![new_proof, updated.app_id],
+                )?;
+                Ok(())
+            }).unwrap();
+            let next = db.installation(&updated.app_id).unwrap();
+            assert_eq!(
+                next.file_proof.as_deref(),
+                Some(prove_in(&updated, &roots).unwrap().as_str())
+            );
+            assert_eq!(next.ownership, "external");
+            assert!(next.removal_grant.is_none());
+            assert!(db
+                .uninstall_history()
+                .unwrap()
+                .iter()
+                .any(|row| row.contains("available")));
+        }
+        assert_eq!(
+            fs::read(neighbor.join("neighbor.txt")).unwrap(),
+            b"not this installation"
+        );
+        assert!(!custom.join("Fixture.app").exists());
+    }
+
+    #[test]
     fn fresh_bundle_publish_refuses_a_late_even_empty_target() {
         let fx = fixture();
         let roots = [fx.root.clone()];
@@ -775,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_bundle_with_binary_plist_grants_no_removal_proof() {
+    fn fresh_bundle_with_unreadable_plist_grants_no_removal_proof() {
         let fx = fixture();
         let roots = [fx.root.clone()];
         let stage = new_stage(&fx.root);
@@ -851,20 +1505,21 @@ mod tests {
 
     #[test]
     fn package_executable_must_be_unambiguous_and_top_level() {
+        let name = |s: &str| entry_from_meta(&yezi_scanner::macos::parse_info_plist(s.as_bytes())?);
         let key = "<key>CFBundleExecutable</key><string>Fixture</string>";
         assert_eq!(
-            executable_name(&format!(
+            name(&format!(
                 "<plist version=\"1.0\"><dict>{key}</dict></plist>"
             )),
-            Some("Fixture")
+            Some("Fixture".to_string())
         );
-        assert!(executable_name(&format!(
+        assert!(name(&format!(
             "<plist><dict><key>Attributes</key><dict>{key}</dict></dict></plist>"
         ))
         .is_none());
-        assert!(executable_name(&format!("<plist><dict>{key}{key}</dict></plist>")).is_none());
-        assert!(executable_name(&format!("<plist><dict/><dict>{key}</dict></plist>")).is_none());
-        assert!(executable_name(
+        assert!(name(&format!("<plist><dict>{key}{key}</dict></plist>")).is_none());
+        assert!(name(&format!("<plist><dict/><dict>{key}</dict></plist>")).is_none());
+        assert!(name(
             "<plist><dict><key>CFBundleExecutable</key><string>../../other</string></dict></plist>"
         )
         .is_none());

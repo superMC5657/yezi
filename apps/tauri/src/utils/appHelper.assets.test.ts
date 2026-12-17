@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  canInstallRelease,
   detectHostArch,
   detectHostOs,
   isInstallableAssetKind,
@@ -305,4 +306,11 @@ describe('detectHostOs & detectHostArch (AppDetailModal UA cascade)', () => {
     expect(detectHostArch(LINUX_X64_UA)).toBe('x86_64');
     expect(detectHostArch('')).toBe('x86_64');
   });
+});
+
+it('prefers local Core capability over a Linux file extension', () => {
+  const asset = {name:'app.deb',download_url:'/',size_bytes:1,os:'linux',arch:'x86_64',kind:'deb'};
+  const actions = {install:'missing_package_tool',update:'requires_inspection',download:'available',uninstall:'missing_removal_helper'} as const;
+  expect(canInstallRelease({...asset,actions},'linux')).toBe(false);
+  expect(canInstallRelease({...asset,actions:{...actions,install:'requires_inspection'}},'linux')).toBe(true);
 });

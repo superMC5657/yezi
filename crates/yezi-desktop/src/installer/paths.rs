@@ -626,7 +626,7 @@ fn select_uninstaller_from_candidates(
     (!conflicting).then(|| hit.uninstall_string.trim().to_owned())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[derive(PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Registration {
     machine: bool,
@@ -636,10 +636,24 @@ pub(super) struct Registration {
     candidate: RegUninstallCandidate,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl Registration {
+    #[cfg(windows)]
     pub(super) fn current(app: &yezi_model::models::InstalledApp) -> Result<Self, String> {
         let entries = registrations().map_err(|e| format!("无法核实官方卸载注册信息：{e}"))?;
+        Self::for_app(entries, app)
+    }
+
+    fn command_is_bound(key_name: &str, command: &str) -> bool {
+        let (program, args) = super::uninstall::parse_uninstaller_command(command);
+        !matches!(
+            program.to_ascii_lowercase().as_str(),
+            "msiexec" | "msiexec.exe"
+        ) || super::platform::windows::msi_product(&args)
+            .is_some_and(|product| product.eq_ignore_ascii_case(key_name))
+    }
+
+    fn for_app(entries: Vec<Self>, app: &yezi_model::models::InstalledApp) -> Result<Self, String> {
         let candidates = entries
             .iter()
             .map(|r| r.candidate.clone())
@@ -651,17 +665,41 @@ impl Registration {
             &app.install_path,
         )
         .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
-        let mut matches = entries.into_iter().filter(|r| r.command() == cmd);
-        let hit = matches.next().ok_or("未找到当前注册项")?;
+        let mut matches = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.command() == cmd);
+        let (index, hit) = matches.next().ok_or("未找到当前注册项")?;
         if matches.next().is_some() {
             return Err("多个注册项指向相同命令，请手动卸载或选择「从列表移除」".into());
         }
         if !hit.executable_binding_ok {
             return Err("官方卸载命令未绑定原始产品代码".into());
         }
-        Ok(hit)
+        let (program, args) = super::uninstall::parse_uninstaller_command(hit.command());
+        if program.eq_ignore_ascii_case("msiexec") || program.eq_ignore_ascii_case("msiexec.exe") {
+            let code =
+                super::platform::windows::msi_product(&args).ok_or("无法核实 MSI 产品代码")?;
+            // msiexec /x has no hive/view argument. Inspect registry keys
+            // even when another registration has no usable uninstall command.
+            if entries.iter().enumerate().any(|(i, row)| {
+                i != index
+                    && row
+                        .key
+                        .rsplit('\\')
+                        .next()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(code))
+            }) {
+                return Err("同一 MSI 产品代码出现在多个安装范围，请使用 Windows 设置卸载".into());
+            }
+        }
+        entries
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| "未找到当前注册项".into())
     }
 
+    #[cfg(windows)]
     pub(super) fn resource(&self) -> String {
         format!(
             "{}\\{}",
@@ -674,6 +712,7 @@ impl Registration {
         &self.candidate.uninstall_string
     }
 
+    #[cfg(windows)]
     pub(super) fn confirm_absent(&self) -> Result<(), String> {
         use winreg::{enums::*, RegKey};
         let root = if self.machine {
@@ -749,12 +788,7 @@ fn registrations() -> std::io::Result<Vec<Registration>> {
                 field(&app_key, "InstallLocation")?.filter(|v| !v.trim().is_empty());
             let display_icon = field(&app_key, "DisplayIcon")?.filter(|v| !v.trim().is_empty());
             let uninst = command.trim();
-            let (program, args) = super::uninstall::parse_uninstaller_command(uninst);
-            let is_msi = program.eq_ignore_ascii_case("msiexec")
-                || program.eq_ignore_ascii_case("msiexec.exe");
-            let executable_binding_ok = !is_msi
-                || super::platform::windows::msi_product(&args)
-                    .is_some_and(|product| product.eq_ignore_ascii_case(&key_name));
+            let executable_binding_ok = Registration::command_is_bound(&key_name, uninst);
             let key = format!(r"{SUBPATH}\{key_name}");
             collected.push(Registration {
                 machine,

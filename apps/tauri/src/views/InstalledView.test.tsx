@@ -9,6 +9,7 @@ import { handleBuildCollectionDeepLink as build } from '../demo/handlers/collect
 import { ReviewContext, useReviewQueue } from '../app/hooks/useReviewQueue';
 import { UninstallReviewDialog } from '../app/UninstallReviewDialog';
 import { InstalledView } from './InstalledView';
+import debRebuildReceipt from '../../../../tests/fixtures/deb_rebuild_update.json';
 // 预热懒加载的分享弹窗模块：全量并行跑时首次动态 import 的转换耗时可能超过 findBy 默认 1s。
 import '../components/CollectionShareModal';
 import type { InstalledApp, UpdateItem, UpdateRule } from '../types';
@@ -192,6 +193,36 @@ describe('InstalledView redesigned workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByText('查看应用详情'));
     expect(onOpenDetail).toHaveBeenCalledWith('neovim/neovim');
+  });
+
+  it('keeps the actual Debian version and only enables an authoritative rebuilt release', async () => {
+    const app = {
+      ...INSTALLED_LIST[0], app_id: 'acme/review-ide', app_name: 'Review IDE', version: '1.5.0',
+      install_method: 'deb', install_path: '/usr/bin/review-ide', asset_name: 'review-ide_2.0.0_all.deb',
+    };
+    const onApplyUpdate = vi.fn(async () => {});
+    const installed = (updates: UpdateItem[]) => (
+      <InstalledView installedApps={[app]} updates={updates} onApplyUpdate={onApplyUpdate}
+        onLaunch={() => {}} onPreviewUninstall={() => {}} />
+    );
+    const { container, rerender } = render(installed([]));
+    const version = () => container.querySelector('.manage-version-chip.is-neutral')?.textContent;
+    expect(version()).toBe('1.5.0');
+    expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
+    expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
+
+    // The same typed fields are asserted at the real Core event and cache boundaries.
+    rerender(installed([{
+      ...debRebuildReceipt, app_name: app.app_name, changelog: 'Same tag, verified new archive',
+    }]));
+    expect(version()).toBe('1.5.0');
+    expect(screen.getByText('2.0.0')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '更新' }));
+    await waitFor(() => expect(onApplyUpdate).toHaveBeenCalledExactlyOnceWith(app.app_id));
+
+    rerender(installed([]));
+    expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
+    expect(version()).toBe('1.5.0');
   });
 
   it('shows version diff, Update action and banner for rows with an available update', async () => {

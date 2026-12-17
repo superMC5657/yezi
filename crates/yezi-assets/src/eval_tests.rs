@@ -5,6 +5,7 @@ fn mk_raw<'a>(items: &[(&'a str, u64)]) -> Vec<RawAsset<'a>> {
     items
         .iter()
         .map(|&(name, size_bytes)| RawAsset {
+            upstream_id: None,
             name,
             download_url: "https://example.com/dl",
             size_bytes,
@@ -383,10 +384,10 @@ fn eval_yt_dlp_musllinux_and_implicit_win_x64() {
         .iter()
         .position(|a| a.name == "yt-dlp_musllinux")
         .unwrap();
-    assert!(
-        glibc_pos < musl_pos,
-        "glibc binary must rank ahead of musllinux"
-    );
+    let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    if let Some(runtime) = rank::LinuxRuntime::executing(host) {
+        assert_eq!(musl_pos < glibc_pos, runtime == rank::LinuxRuntime::Musl);
+    }
 }
 
 #[test]
@@ -629,6 +630,12 @@ fn eval_classify_asset_fields_msix_and_unknown() {
     assert_eq!(os, "windows");
     assert_eq!(arch, "universal");
 
+    for name in ["Fixture_1.0_x64.APPX", "Fixture_1.0_x64.APPXBUNDLE"] {
+        assert_eq!(
+            classify_asset_fields(name),
+            ("setup_exe".into(), "windows".into(), "x86_64".into())
+        );
+    }
     let (kind, os, _) = classify_asset_fields("setup-x64.exe");
     assert_eq!(kind, "setup_exe");
     assert_eq!(os, "windows");
@@ -740,6 +747,7 @@ fn regression_blockmap_mac_yml_preserves_macos_platform_without_dmg() {
     let mut raw_models: Vec<yezi_model::models::ReleaseAsset> = raw
         .iter()
         .map(|r| yezi_model::models::ReleaseAsset {
+            upstream_id: None,
             name: r.name.to_string(),
             download_url: r.download_url.to_string(),
             size_bytes: r.size_bytes,
@@ -748,6 +756,7 @@ fn regression_blockmap_mac_yml_preserves_macos_platform_without_dmg() {
             arch: String::new(),
             kind: String::new(),
             recommended: false,
+            actions: None,
         })
         .collect();
     let healed_plats = heal_release_assets_with_gate(
@@ -808,6 +817,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
         readme_variants: None,
         releases: vec![
             yezi_model::models::ReleaseAsset {
+                upstream_id: None,
                 name: "Inkscape-1.4-x86_64.AppImage".to_string(),
                 download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-x86_64.AppImage".to_string(),
                 size_bytes: 0,
@@ -816,8 +826,10 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             },
             yezi_model::models::ReleaseAsset {
+                upstream_id: None,
                 name: "Inkscape-1.4-stub.exe".to_string(),
                 download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-stub.exe".to_string(),
                 size_bytes: 512,
@@ -826,6 +838,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             },
         ],
         cached_at: None,
@@ -902,4 +915,274 @@ fn lightweight_windows_setup_exe_above_configured_500kb_gate_is_detected() {
     assert!(SizeGate::Strict.allows_with_min(1, 0));
     assert!(SizeGate::AllowUnknownZero.allows_with_min(0, 256 * 1024));
     assert!(!SizeGate::AllowUnknownZero.allows_with_min(256 * 1024, 256 * 1024));
+}
+
+#[test]
+fn manual_archives_survive_fresh_and_cached_details_without_becoming_installable() {
+    let gate = SizeGate::Strict;
+    let size = 8_000_000;
+    let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let only_signature = mk_raw(&[("Studio-linux-x64.tar.bz2.sig", size)]);
+    let signature = analyze_release(&only_signature, &HashMap::new(), "Studio", host, gate);
+    assert!(signature.assets.is_empty() && signature.platforms.is_empty());
+    for name in [
+        "Studio-linux-x64.7z",
+        "Studio-Windows-x64.rar",
+        "Studio-macos-arm64.tar.bz2",
+    ] {
+        for mixed in [false, true] {
+            let mut files = vec![
+                (name, size),
+                ("Studio-src-linux-x64.7z", size),
+                ("Studio-linux-x64-debug.rar", size),
+                ("Studio-linux-x64.tar.bz2.sig", size),
+                ("Studio-1.0.tar.bz2", size),
+                ("Studio.unknown", size),
+            ];
+            if mixed {
+                files.push(("Studio-linux-x64.AppImage", size));
+            }
+            let raw = mk_raw(&files);
+            let digest = "a".repeat(64);
+            let result = analyze_release(
+                &raw,
+                &HashMap::from([(name.into(), digest.clone())]),
+                "Studio",
+                host,
+                gate,
+            );
+            let manual = find_asset(&result, name);
+            assert_eq!(manual.kind, "other");
+            assert_eq!(manual.sha256.as_ref(), Some(&digest));
+            assert!(!manual.recommended);
+            assert_eq!(result.assets.len(), 1 + usize::from(mixed));
+            assert_eq!(result.platforms, if mixed { vec!["linux"] } else { vec![] });
+            assert_eq!(
+                platforms_and_valid_count(&result.assets, gate),
+                (result.platforms.clone(), usize::from(mixed))
+            );
+            let mut cached = result.assets;
+            for asset in &mut cached {
+                asset.kind = "setup_exe".into();
+                asset.recommended = true;
+            }
+            for _ in 0..2 {
+                assert_eq!(
+                    heal_release_assets_with_gate(&mut cached, "Studio", host, gate),
+                    result.platforms
+                );
+                assert_eq!(cached.len(), 1 + usize::from(mixed));
+                assert_eq!(
+                    cached.iter().filter(|a| a.recommended).count(),
+                    usize::from(mixed)
+                );
+                assert!(cached.iter().any(|a| a.name == name
+                    && !a.recommended
+                    && a.sha256.as_ref() == Some(&digest)));
+            }
+        }
+    }
+}
+
+#[test]
+fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tiebreak() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let run = |names: &[&str], repo: &str| {
+        let check = |it: Vec<&str>| {
+            let raw_files: Vec<_> = it.iter().map(|n| (*n, 8_000_000)).collect();
+            let result = analyze_release(
+                &mk_raw(&raw_files),
+                &HashMap::new(),
+                repo,
+                host,
+                SizeGate::Strict,
+            );
+            result
+                .assets
+                .iter()
+                .find(|a| a.recommended)
+                .map(|a| a.name.clone())
+        };
+        let a = check(names.to_vec());
+        assert_eq!(a, check(names.iter().rev().copied().collect()));
+        a
+    };
+    assert_eq!(
+        run(
+            &[
+                "Studio-win-x64.msi",
+                "Viewer-win-x64.msi",
+                "Studio-canary-win-x64.msi"
+            ],
+            "studio"
+        )
+        .as_deref(),
+        Some("Studio-win-x64.msi")
+    );
+    assert!(run(&["Viewer-win-x64.msi", "Editor-win-x64.msi"], "toolbox").is_none());
+    assert!(run(
+        &["Studio-win-x64-en.msi", "Studio-win-x64-fr.msi"],
+        "studio"
+    )
+    .is_none());
+    assert!(run(&["Studio-win-arm64.msi"], "studio").is_none());
+    assert!(run(&["Studio-win-x86.msi"], "studio").is_none());
+    let raw = mk_raw(&[("Studio-win-x86.msi", 8_000_000)]);
+    let known = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "studio",
+        host.with_confirmed_guest(DetectedArch::X86),
+        SizeGate::Strict,
+    );
+    assert!(known
+        .assets
+        .iter()
+        .any(|asset| asset.recommended && asset.name == "Studio-win-x86.msi"));
+    assert!(rank::same_build_line(
+        "Studio-beta-v1.0-win-x64.zip",
+        "Studio-beta-v2.0-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line(
+        "Studio-beta-v1.0-win-x64.zip",
+        "Studio-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line("Viewer-v1.0.msi", "Studio-v1.1.msi"));
+    assert!(!rank::same_build_line(
+        "Studio-1.0-win-x64.zip",
+        "Studio-2.0-rc1-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line(
+        "Anacli-1.0-win-x64.zip",
+        "Anacli-2.0-win-x64-cli.zip"
+    ));
+    // A version or target triple before the product suffix must not erase the suffix.
+    assert_eq!(
+        run(
+            &["Studio-2.0-win-x64-cli.msi", "Studio-2.0-win-x64.zip"],
+            "studio"
+        )
+        .as_deref(),
+        Some("Studio-2.0-win-x64.zip")
+    );
+    assert!(!rank::same_build_line(
+        "Studio-1.0-win-x64.zip",
+        "Studio-2.0-cli-win-x64.zip"
+    ));
+    assert!(rank::same_build_line(
+        "Studio-cli-1.0-win-x64.zip",
+        "Studio-2.0-cli-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line(
+        "Studio-1.0-win-x64.zip",
+        "Studio-2.0-rc.1-win-x64.zip"
+    ));
+}
+
+#[test]
+fn automatic_linux_abi_preference_requires_runtime_evidence_and_preserves_static_fallback() {
+    use rank::{
+        select_for_runtime,
+        LinuxRuntime::{Glibc, Musl},
+    };
+    for arch in [DetectedArch::X86_64, DetectedArch::Aarch64] {
+        let host = TargetHost::new(DetectedOs::Linux, arch);
+        let names = ["gnu", "musl", "musl-static"]
+            .map(|runtime| format!("Studio-2.0-linux-{}-{runtime}.tar.gz", arch.as_str()));
+        let raw = mk_raw(&[
+            (&names[0], 8_000_000),
+            (&names[1], 8_000_000),
+            (&names[2], 8_000_000),
+        ]);
+        let mut assets =
+            analyze_release(&raw, &HashMap::new(), "Studio", host, SizeGate::Strict).assets;
+        assert_eq!(assets.len(), 3);
+        for _ in 0..2 {
+            for (runtime, index) in [(Glibc, 0), (Musl, 1)] {
+                let picked = select_for_runtime(&assets, "Studio", host, Some(runtime)).unwrap();
+                assert_eq!(picked.name, names[index]);
+                let remaining: Vec<_> = assets
+                    .iter()
+                    .filter(|a| a.name != names[index])
+                    .cloned()
+                    .collect();
+                assert_eq!(
+                    select_for_runtime(&remaining, "Studio", host, Some(runtime))
+                        .unwrap()
+                        .name,
+                    names[2]
+                );
+            }
+            assert!(select_for_runtime(&assets, "Studio", host, None).is_none());
+            assets.reverse();
+        }
+    }
+}
+
+#[test]
+fn native_universal_and_confirmed_guest_order_across_desktop_host_facts() {
+    use DetectedArch::{Aarch64, X86, X86_64};
+    use DetectedOs::{Linux, MacOS, Windows};
+    for (os, arch, guest) in [
+        (Windows, X86, None),
+        (Windows, X86_64, Some(X86)),
+        (Windows, Aarch64, Some(X86_64)),
+        (Windows, Aarch64, Some(X86)),
+        (MacOS, X86_64, None),
+        (MacOS, Aarch64, Some(X86_64)),
+        (Linux, X86_64, None),
+        (Linux, Aarch64, None),
+    ] {
+        let host = TargetHost::new(os, arch);
+        let confirmed = guest.map_or(host, |guest| host.with_confirmed_guest(guest));
+        let make = |cpu| {
+            let name = format!("studio-2.0-{}-{cpu}.zip", os.as_str());
+            let data = [(name.as_str(), 8_000_000)];
+            let mut release = analyze_release(
+                &mk_raw(&data),
+                &HashMap::new(),
+                "studio",
+                host,
+                SizeGate::Strict,
+            );
+            release.assets.pop().unwrap()
+        };
+        let native = make(arch.as_str());
+        let universal = make("universal");
+        let incompatible = make("riscv64");
+        let unknown = make("mystery");
+        let choose = |items: &[yezi_model::models::ReleaseAsset], host| {
+            select_best_asset_for_repo_and_host(items, "studio", host).map(|a| a.name.clone())
+        };
+        assert_eq!(
+            choose(&[universal.clone(), native.clone()], confirmed).as_deref(),
+            Some(native.name.as_str())
+        );
+        assert_eq!(
+            choose(&[incompatible.clone(), universal.clone()], confirmed).as_deref(),
+            Some(universal.name.as_str())
+        );
+        assert!(choose(&[incompatible], confirmed).is_none());
+        // A sole unlabelled archive can be inspected, never preferred over a named universal distribution.
+        assert_eq!(
+            choose(&[unknown.clone(), universal.clone()], confirmed).as_deref(),
+            Some(universal.name.as_str())
+        );
+        assert_eq!(
+            choose(std::slice::from_ref(&unknown), confirmed).as_deref(),
+            Some(unknown.name.as_str())
+        );
+        if let Some(guest) = guest {
+            let guest = make(guest.as_str());
+            assert!(choose(std::slice::from_ref(&guest), host).is_none());
+            assert_eq!(
+                choose(std::slice::from_ref(&guest), confirmed).as_deref(),
+                Some(guest.name.as_str())
+            );
+            assert_eq!(
+                choose(&[guest, universal.clone()], confirmed).as_deref(),
+                Some(universal.name.as_str())
+            );
+        }
+    }
 }

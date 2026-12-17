@@ -1,4 +1,12 @@
 {
+  "card_task": {
+    "blocked": "File blocked",
+    "install_failed": "Install failed",
+    "update_failed": "Update failed",
+    "check": "Needs review",
+    "restart": "Restart required",
+    "transferred": "Transferred"
+  },
   "common": {
     "cancel": "Cancel",
     "save": "Save",
@@ -517,6 +525,7 @@
     "download_status_failed": "Download failed",
     "cancel_download": "Cancel Download",
     "cancel_download_tooltip": "Abort active download and clean up temporary file",
+    "view_dependency_details": "View missing dependency",
     "retry_download": "Retry",
     "remove_download_record": "Remove record",
     "filter_tabs_aria": "My apps filter",
@@ -941,6 +950,17 @@
     "assets_title": "Build Artifacts",
     "asset_host_match": "Host environment match: {{os}} ({{arch}})",
     "asset_current": "Current target",
+    "asset_reason": {
+      "requires_inspection": "Compatibility checked before installation",
+      "wrong_platform": "Built for a different operating system",
+      "wrong_architecture": "Built for a different processor",
+      "unsupported_format": "Installation of this format is not supported",
+      "requires_system_rpm_update": "Update this RPM using your system package manager. You can still download the selected file.",
+      "requires_windows_app_installer": "This Windows app package is download-only. Install it manually with Windows App Installer.",
+      "missing_package_tool": "Required system package tool not found",
+      "missing_authorization_tool": "System authorization tool not found",
+      "missing_removal_helper": "Removal requires the system package manager"
+    },
     "asset_meta": "Target platform: {{os}} ({{arch}}) · Type: {{kind}} · Size: {{size}}",
     "asset_sha_title": "Official checksum: {{sha}}",
     "asset_selected_title": "Current selection",
@@ -952,10 +972,12 @@
     "install": {
       "fetching_releases": "Fetching release...",
       "credentials_expired": "Credentials expired · Please sign in",
+      "choose_asset": "Select a file",
       "no_matching_asset": "No matching package",
       "status_installed": "Installed",
       "confirming_status": "Checking install status…",
       "ready": "Installed and ready",
+      "update_selected_package": "Update selected package",
       "selected_package": "Selected · {{os}} {{arch}}",
       "selected_file_download_only": "Selected file · {{os}} {{arch}} (download only)",
       "recommended_version": "Recommended · {{os}} {{arch}}",
@@ -1025,6 +1047,8 @@
     }
   },
   "uninstall_review": {
+    "restart_required": "Restart required; recheck before retrying",
+    "install_needs_verification": "Installer returned; verify the installed application",
     "deb": "Check the Ubuntu package, architecture and version. Either mode can run package maintainer scripts and request system authorization.",
     "purge": "Also purge package-managed configuration",
     "remove": "Remove package",
@@ -1145,6 +1169,7 @@
     "rule_unlocked": "Version unlocked for {{id}}",
     "rule_hidden": "Hidden {{id}}",
     "rule_unhidden": "Unhidden {{id}}",
+    "batch_with_pending": "Batch: {{success}} succeeded · {{pending}} pending verification · {{failed}} failed · {{skipped}} skipped or cancelled",
     "batch_update_success": "All {{count}} apps updated",
     "batch_update_partial": "Batch update: {{success}} succeeded · {{failed}} failed · {{skipped}} skipped or cancelled",
     "all_latest": "All apps are up to date",

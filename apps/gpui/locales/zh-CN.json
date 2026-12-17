@@ -1,4 +1,12 @@
 {
+  "card_task": {
+    "blocked": "文件已拦截",
+    "install_failed": "安装失败",
+    "update_failed": "更新失败",
+    "check": "待核对",
+    "restart": "待重启",
+    "transferred": "已传输"
+  },
   "common": {
     "cancel": "取消",
     "save": "保存",
@@ -555,6 +563,7 @@
     "download_status_failed": "下载失败",
     "cancel_download": "取消下载",
     "cancel_download_tooltip": "中止当前下载并清理临时文件",
+    "view_dependency_details": "查看缺失依赖",
     "retry_download": "重试",
     "remove_download_record": "移除记录",
     "filter_tabs_aria": "我的应用筛选",
@@ -994,6 +1003,17 @@
     "assets_title": "构建产物",
     "asset_host_match": "宿主环境匹配: {{os}} ({{arch}})",
     "asset_current": "当前目标",
+    "asset_reason": {
+      "requires_inspection": "安装前将核对兼容性",
+      "wrong_platform": "不适用于当前操作系统",
+      "wrong_architecture": "不适用于当前处理器",
+      "unsupported_format": "本机不支持安装此格式",
+      "requires_system_rpm_update": "请使用系统包管理器更新此 RPM。你仍可仅下载所选文件。",
+      "requires_windows_app_installer": "此 Windows 应用包仅可下载。请使用 Windows 应用安装程序手动安装。",
+      "missing_package_tool": "缺少所需的系统包管理工具",
+      "missing_authorization_tool": "缺少系统授权工具",
+      "missing_removal_helper": "卸载需使用系统包管理器"
+    },
     "asset_meta": "目标平台: {{os}} ({{arch}}) · 类型: {{kind}} · 体积: {{size}}",
     "asset_sha_title": "官方校验值: {{sha}}",
     "asset_selected_title": "当前选用",
@@ -1005,10 +1025,12 @@
     "install": {
       "fetching_releases": "正在获取版本...",
       "credentials_expired": "凭据已失效，请重新登录",
+      "choose_asset": "请选择文件",
       "no_matching_asset": "暂无匹配安装包",
       "status_installed": "已安装",
       "confirming_status": "正在确认安装状态…",
       "ready": "已安装就绪",
+      "update_selected_package": "更新所选包",
       "selected_package": "已选安装包 · {{os}} {{arch}}",
       "selected_file_download_only": "已选文件 · {{os}} {{arch}}（仅下载）",
       "recommended_version": "推荐版本 · {{os}} {{arch}}",
@@ -1078,6 +1100,8 @@
     }
   },
   "uninstall_review": {
+    "restart_required": "安装器要求重启，重启后请重新核对",
+    "install_needs_verification": "安装器已返回，请核对实际安装结果",
     "deb": "请核对 Ubuntu 软件包。系统将请求管理员授权，维护脚本会以包管理器权限运行。",
     "purge": "同时清除软件包管理的配置",
     "remove": "卸载软件包",
@@ -1190,6 +1214,7 @@
     "rule_unlocked": "已解除 {{id}} 版本锁定",
     "rule_hidden": "已隐藏 {{id}}",
     "rule_unhidden": "已取消隐藏 {{id}}",
+    "batch_with_pending": "批量结果：成功 {{success}}，待核对 {{pending}}，失败 {{failed}}，跳过或取消 {{skipped}}",
     "batch_update_success": "全部 {{count}} 款应用升级成功",
     "batch_update_partial": "批量升级：成功 {{success}} 款，失败 {{failed}} 款，跳过或取消 {{skipped}} 款",
     "all_latest": "所有应用已是最新版本",

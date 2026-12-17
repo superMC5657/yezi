@@ -42,6 +42,7 @@ import { useAppSelectors, selectMergedCatalogApps } from './app/selectors';
 import { hasIdAliasMatch, isInstalled as selectIsInstalled, isManaged as selectIsManaged } from './app/selectors';
 import { useWatchState } from './app/hooks/useWatchState';
 import { useViewScrollMemory } from './app/hooks/useViewScrollMemory';
+import { CardTaskProvider } from './app/CardTaskStatus';
 import { AppContextProvider, type AppActions, type LibraryState } from './app/AppContext';
 import { useToasts } from './useToasts';
 import { useAppSettings } from './useAppSettings';
@@ -468,6 +469,7 @@ export const App: React.FC = () => {
           pendingCount={pendingFilteredCount}
         />
 
+        <CardTaskProvider tasks={myApps.downloadTasksById}>
         <AppContextProvider
           library={library}
           actions={appActions}
@@ -631,6 +633,7 @@ export const App: React.FC = () => {
             )}
           </main>
         </AppContextProvider>
+        </CardTaskProvider>
       </div>
 
       {/* 深度链接安装确认弹窗（显式用户授权门禁） */}
@@ -710,6 +713,7 @@ export const App: React.FC = () => {
               setSelectedApp(null);
             }}
             onInstall={handleInstallApp}
+            onObservedPackageUpdate={myApps.handleObservedPackageUpdate}
             onLaunch={handleLaunchApp}
             onPreviewUninstall={requestUninstallPreview}
             onToggleFavorite={handleToggleFavorite}

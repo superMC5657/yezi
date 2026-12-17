@@ -8,6 +8,11 @@ use std::{fs, io, path::Path};
 use yezi_db::{lifecycle::Interrupted, Database};
 use yezi_model::models::InstalledApp;
 
+#[cfg(target_os = "linux")]
+pub fn refresh_deb(state: &dyn InstallerHost) -> AppResult<()> {
+    super::deb::reconcile_install(state)
+}
+
 pub fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
     if let Err(error) = super::terminal::reconcile(state) {
         log::warn!("命令入口待核对：{error}");
@@ -17,6 +22,10 @@ pub fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
         if let Err(error) = super::leftovers::reconcile(state) {
             log::warn!("恢复材料待核对：{error}");
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = super::deb::reconcile_install(state) {
+        log::warn!("deb 安装待核对：{error}");
     }
     let rows = state.db()?.interrupted_operations()?;
     for op in rows {

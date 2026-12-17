@@ -6,6 +6,10 @@ license.workspace = true
 description = "Desktop-only execution layer for YeZi: installer, downloader, self-update, window sizing, and protocol registration (zero UI)"
 authors = ["superMC"]
 
+[features]
+# Dev dependency of yezi-core. No IPC, CLI, environment or config override.
+deb-fixture = []
+
 [dependencies]
 yezi-model.workspace = true
 yezi-assets.workspace = true
@@ -27,6 +31,7 @@ hex.workspace = true
 zip.workspace = true
 tar.workspace = true
 flate2.workspace = true
+roxmltree = "0.21.3"
 xz2.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
@@ -49,6 +54,10 @@ tokio = { version = "1", features = ["net"] }
 minisign = "=0.10.0"
 base64 = "0.22"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target."cfg(windows)".dependencies]
 winreg = { workspace = true, features = ["transactions"] }
-windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader", "Win32_Storage_Packaging_Appx", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_SystemInformation"] }
+windows = { version = "=0.57.0", features = ["Win32_Security", "Win32_System_Threading", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Management_Deployment", "Foundation_Collections", "Foundation_Metadata", "ApplicationModel","ApplicationModel_Core", "Storage"] }

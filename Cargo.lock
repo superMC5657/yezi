@@ -10694,12 +10694,14 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hex",
+ "libc",
  "log",
  "minisign",
  "minisign-verify 0.2.5",
  "object",
  "regex",
  "reqwest 0.12.28",
+ "roxmltree",
  "rusqlite",
  "rustix",
  "semver",
@@ -10711,6 +10713,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "urlencoding",
+ "windows 0.57.0",
  "windows-sys 0.59.0",
  "winreg",
  "xz2",
@@ -10797,6 +10800,7 @@ dependencies = [
 name = "yezi-scanner"
 version = "0.3.0"
 dependencies = [
+ "plist",
  "serde",
  "serde_json",
  "tempfile",
@@ -10819,6 +10823,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-log",
  "tauri-plugin-updater",
+ "tempfile",
  "time",
  "tokio",
  "yezi-core",

@@ -12,14 +12,27 @@ pub async fn get_app_details(
     force_refresh: bool,
 ) -> crate::AppResult<AppDetail> {
     let clean_id = crate::services::require_app_id(&id)?;
-    state
+    let mut detail = state
         .scope(detail_service::resolve_app_detail(
             state,
             DetailSources::default(),
             &clean_id,
             force_refresh,
         ))
-        .await
+        .await?;
+    use crate::installer::InstallerHost;
+    let environment = state.install_environment();
+    environment.project(&mut detail, crate::installer::local_target_host());
+    if state
+        .db()?
+        .get_managed_record(&clean_id)?
+        .is_some_and(|app| app.install_method == "rpm")
+    {
+        environment.project_bound_rpm(&mut detail);
+    }
+    let db = state.db()?;
+    crate::installer::managed::project_observed_package_choice(&db, &clean_id, &mut detail)?;
+    Ok(detail)
 }
 
 /// 平台轻量回填：优先命中收录目录与 TTL 内缓存，未命中时仅拉取 latest release 推导平台列表（不写 `app_details`）。
@@ -322,6 +335,7 @@ mod catalog_platform_tests {
 
     fn asset(name: &str) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: name.to_string(),
             download_url: String::new(),
             // is_valid 过滤要求超过最小体积门禁（默认 500KB）：默认给足体积，仅占位/签名类用例显式覆写。
@@ -331,6 +345,7 @@ mod catalog_platform_tests {
             arch: String::new(),
             kind: String::new(),
             recommended: false,
+            actions: None,
         }
     }
 

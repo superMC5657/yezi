@@ -2,10 +2,93 @@ use crate::models::InstalledApp;
 use crate::{AppResult, AppState};
 use std::sync::Arc;
 
+/// Existing cards hydrate only their visible IDs from fresh, public local release
+/// metadata. Host tool presence is probed once per batch; no process or remote
+/// lookup is started per card. Missing or stale facts stay unknown.
+pub async fn cached_card_actions(
+    state: Arc<AppState>,
+    ids: Vec<String>,
+) -> AppResult<std::collections::HashMap<String, crate::models::ActionAvailability>> {
+    if ids.len() > 128 {
+        return Err("安装能力查询最多 128 个应用".into());
+    }
+    let ids: Vec<_> = ids
+        .iter()
+        .filter_map(|s| super::require_app_id(s).ok())
+        .collect();
+    crate::installer::run_blocking(move || {
+        use crate::installer::InstallerHost;
+        let (details, ttl, bound_rpms) = {
+            let db = state.db()?;
+            (
+                db.get_app_detail_summaries_batch(&ids, true)?,
+                db.get_detail_cache_ttl_minutes().saturating_mul(60),
+                ids.iter()
+                    .map(|id| {
+                        Ok((
+                            id.clone(),
+                            db.get_managed_record(id)?
+                                .is_some_and(|r| r.install_method == "rpm"),
+                        ))
+                    })
+                    .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?,
+            )
+        };
+        let now = yezi_model::now_secs();
+        let env = state.install_environment();
+        let host = crate::installer::local_target_host();
+        Ok(details
+            .into_iter()
+            .filter_map(|(id, detail)| {
+                if detail.is_private
+                    || detail
+                        .cached_at
+                        .is_none_or(|ts| ts <= 0 || ts > now || (ttl >= 0 && now - ts >= ttl))
+                {
+                    return None;
+                }
+                if bound_rpms.get(&id) == Some(&true) && !env.permits_bound_rpm_update() {
+                    return Some((
+                        crate::forge::canonical_lookup_id(&id),
+                        crate::models::ActionAvailability::RequiresSystemRpmUpdate,
+                    ));
+                }
+                let actions: Vec<_> = detail
+                    .releases
+                    .iter()
+                    .map(|a| env.actions(a, host).install)
+                    .collect();
+                let action = actions
+                    .iter()
+                    .copied()
+                    .find(|v| v.can_attempt())
+                    .or_else(|| {
+                        actions.iter().copied().find(|v| {
+                            !matches!(v, crate::models::ActionAvailability::WrongPlatform)
+                        })
+                    })
+                    .or_else(|| actions.first().copied())?;
+                Some((crate::forge::canonical_lookup_id(&id), action))
+            })
+            .collect())
+    })
+    .await?
+}
+
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）。
 pub async fn get_installed_apps(state: &AppState) -> AppResult<Vec<InstalledApp>> {
+    get_installed_apps_with_external_evidence(state, Default::default()).await
+}
+
+pub(crate) async fn get_installed_apps_with_external_evidence(
+    state: &AppState,
+    reader: crate::installer::engine::ExternalEvidenceReader,
+) -> AppResult<Vec<InstalledApp>> {
     let _guard = state.inventory_scan.lock().await;
-    crate::installer::managed::load_installed_apps(state).await
+    if let Err(err) = crate::installer::engine::recheck_pending_external(state, reader).await {
+        log::warn!("读取待核对安装记录失败：{err}");
+    }
+    crate::installer::managed::load_inventory_with_external_evidence(state, reader).await
 }
 
 /// 本机安装清单，保留安装路径、卸载命令等原始字段；不属于可导入的用户数据备份。

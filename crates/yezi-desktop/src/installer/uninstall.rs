@@ -206,6 +206,9 @@ fn identify_official(
     native: bool,
     app: &InstalledApp,
 ) -> Result<Official, String> {
+    if super::appx_receipt::is_installed(app) {
+        return Err("请在 Windows 设置中卸载此应用包。YeZi 不会直接删除包文件；重新盘点时会核对当前用户的注册状态".into());
+    }
     let registration = native
         .then(|| super::paths::Registration::current(app))
         .transpose()?;
@@ -546,6 +549,9 @@ pub(super) async fn uninstall_app_by_scope(
         let app = db
             .get_installed_app(app_id)?
             .ok_or("应用已不在已安装列表，请刷新后重试")?;
+        if super::appx_receipt::is_installed(&app) {
+            return Err("请在 Windows 设置中卸载此应用包。YeZi 不会直接删除包文件；重新盘点时会核对当前用户的注册状态".into());
+        }
         let instance = db.installation(app_id)?;
         super::tools::require_path_detached(&db, &instance)?;
         (app, instance, db.get_setting("portable_dir")?)
@@ -555,6 +561,21 @@ pub(super) async fn uninstall_app_by_scope(
     let scope = app
         .install_scope
         .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
+
+    if cfg!(target_os = "linux")
+        && scope == InstallScope::YeziPortable
+        && Path::new(&app.install_path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
+        && (instance.layout != "appimage"
+            || instance.ownership != "yezi"
+            || instance.file_proof.is_none())
+    {
+        return Err(
+            "缺少自管 AppImage 安装凭据。请保留原文件，选择「从列表移除」，再重新扫描并绑定更新。"
+                .into(),
+        );
+    }
 
     let guard = super::coordination::current_guard().ok_or("缺少安装操作锁")?;
     let single = if instance.removal_grant.is_some()
@@ -592,6 +613,30 @@ pub(super) async fn uninstall_app_by_scope(
             windows_binding(state, &app, &instance, scope).await?
         },
     );
+    #[cfg(target_os = "linux")]
+    if matches!(
+        scope,
+        InstallScope::ExternalInplace | InstallScope::SystemInstaller
+    ) {
+        let imported = app.install_method.eq_ignore_ascii_case("system_import");
+        let owner = if imported {
+            let probe = state.package_probe();
+            let path = app.install_path.clone();
+            super::run_blocking(move || probe(&path)).await?
+        } else {
+            None
+        };
+        if app.install_method.eq_ignore_ascii_case("rpm")
+            || matches!(owner, Some(Some(super::AssetKind::Rpm)))
+        {
+            // No native distribution policy has verified an erase. Never issue a
+            // deb confirmation, or present the unrelated generic removal form.
+            return Err("此程序由 RPM 管理，YeZi 尚无法核实发行版的卸载保护策略。请使用系统软件包管理器，或仅从列表移除。".into());
+        }
+        if owner == Some(None) {
+            return Err("系统包管理器归属不明确，请在原系统软件包管理器中核对。".into());
+        }
+    }
     #[cfg(target_os = "linux")]
     let deb = single.is_none()
         && matches!(

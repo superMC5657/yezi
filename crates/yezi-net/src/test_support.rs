@@ -106,6 +106,53 @@ where
     }
 }
 
+/// Loopback fixture for tests that hold one response until another connection
+/// completes. The ordinary `serve` fixture deliberately remains serial.
+pub async fn serve_concurrent<F, Fut>(handler: F) -> TestServer
+where
+    F: Fn(String) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Reply> + Send + 'static,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let handler = Arc::new(handler);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let handler = handler.clone();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let mut used = 0;
+                loop {
+                    let n = sock.read(&mut buf[used..]).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    used += n;
+                    if buf[..used].ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                    if used == buf.len() {
+                        return;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf[..used]).into_owned();
+                if let Ok(mut r) = seen.lock() {
+                    r.push(req.clone());
+                }
+                let response = handler(req).await;
+                let _ = sock.write_all(&response.encode()).await;
+            });
+        }
+    });
+    TestServer {
+        base: format!("http://{addr}"),
+        requests,
+    }
+}
+
 /// 绑定后立即释放的本地端口：连接必然被拒（传输错误样例）。
 pub fn dead_addr() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")

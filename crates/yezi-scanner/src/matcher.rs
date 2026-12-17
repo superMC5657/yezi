@@ -1252,6 +1252,20 @@ impl AppScanner {
                 .map(super::version::unquote_path)
                 .filter(|p| !p.is_empty() && std::path::Path::new(p).is_file())
                 .map(str::to_string)
+        } else if scanned.source_kind == Some(SourceKind::MacosApp) {
+            scanned
+                .display_icon
+                .as_deref()
+                .filter(|program| {
+                    super::macos::verified_scanned_bundle(std::path::Path::new(program))
+                        .is_some_and(|root| {
+                            scanned
+                                .install_location
+                                .as_deref()
+                                .is_some_and(|location| std::path::Path::new(location) == root)
+                        })
+                })
+                .map(str::to_owned)
         } else if matches!(
             scanned.source_kind,
             Some(SourceKind::PortableDir | SourceKind::CustomDir)
@@ -1303,6 +1317,7 @@ impl AppScanner {
         }
 
         MatchedSourceCandidate {
+            deb_entry_choice: None,
             scanned: scanned_entry,
             local_version,
             confidence,
@@ -1318,6 +1333,7 @@ impl AppScanner {
         alternative_sources: Vec<MatchedSourceCandidate>,
     ) -> AppMatchResult {
         AppMatchResult {
+            deb_entry_choice: primary.deb_entry_choice,
             scanned: primary.scanned,
             catalog_id: cat.id.clone(),
             name: cat.name.clone(),

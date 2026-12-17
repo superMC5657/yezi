@@ -14,6 +14,51 @@ pub struct Installation {
 }
 
 impl Database {
+    pub fn deb_pending_intents(&self) -> Result<Vec<(String, String, String, String)>> {
+        let mut stmt=self.conn.prepare("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed') ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
+    }
+    pub fn deb_entry_ids(&self) -> Result<Vec<String>> {
+        self.query_vec("SELECT DISTINCT app_id FROM lifecycle_operations o WHERE kind='deb_install' AND (status='deb_unattributed' OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE o.app_id=i.app_id AND o.installation_id=i.installation_id AND i.generation=o.generation)))",[],|row|row.get(0))
+    }
+    /// A scanner selection may resolve a finished-but-unattributed install;
+    /// it must never replace an operation whose producer still owns recovery.
+    pub fn deb_entry_intent(&self, app: &str) -> Result<Option<(String, String)>> {
+        use rusqlite::OptionalExtension;
+        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations o WHERE kind='deb_install' AND app_id=?1 AND (status IN ('deb_wait','deb_observed','deb_partial','deb_unattributed') OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE i.app_id=?1 AND i.installation_id=o.installation_id AND i.generation=o.generation))) ORDER BY rowid DESC LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+    }
+    pub fn deb_repair_intent(&self, app: &str) -> Result<Option<(String, String)>> {
+        use rusqlite::OptionalExtension;
+        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status IN ('deb_partial','deb_unattributed') ORDER BY rowid LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+    }
+    /// A release build belongs to the exact active instance, not the catalog id.
+    pub fn deployed_deb_release(
+        &self,
+        app: &yezi_model::models::InstalledApp,
+    ) -> Result<Option<String>> {
+        if app.install_method != "deb" || app.asset_sha256.is_empty() || app.asset_name.is_empty() {
+            return Ok(None);
+        }
+        let raw:Option<String>=self.query_scalar_opt("SELECT o.snapshot FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) JOIN receipt_bindings b USING(app_id,installation_id,generation) WHERE o.app_id=?1 AND o.status='deb_done' AND o.kind='deb_install' ORDER BY o.rowid DESC LIMIT 1",[&app.app_id])?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let Ok(obj) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Ok(None);
+        };
+        let saw_bytes = obj["archive_observed"].as_bool().unwrap_or_else(|| {
+            obj["observed"]
+                .get(1)
+                .and_then(|r| r.as_str())
+                .is_some_and(|r| !r.ends_with("|unbound"))
+        });
+        Ok((saw_bytes
+            && obj["asset"].as_str() == Some(&app.asset_name)
+            && obj["digest"].as_str() == Some(&app.asset_sha256))
+        .then(|| obj["release"].as_str().map(str::to_owned))
+        .flatten())
+    }
     pub fn installation(&self, id: &str) -> Result<Installation> {
         self.conn.query_row(
             "SELECT installation_id,generation,preview_epoch,layout,ownership,file_proof,removal_grant
@@ -70,6 +115,19 @@ impl Database {
             log::warn!("could not restore database synchronous mode");
         }
         result
+    }
+
+    /// A corrupt or unrelated history entry must not suppress other pending observations.
+    pub fn pending_external_installations(&self) -> Result<Vec<(String, String)>> {
+        self.query_vec(
+            "SELECT id,detail FROM uninstall_history
+             WHERE kind='external_install_check'
+               AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.status') END
+                   IN ('install_needs_verification','restart_required')
+             ORDER BY created,id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     pub fn installation_history_page(

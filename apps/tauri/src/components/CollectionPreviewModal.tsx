@@ -205,6 +205,8 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
     setIsBatchInstalling(true);
     let success = 0;
     let failed = 0;
+    let pending = 0;
+    let skipped = 0;
 
     try {
       for (let i = 0; i < targets.length; i += 1) {
@@ -220,6 +222,10 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
           const outcome = await onInstallApp(app.id, batch.signal);
           if (outcome === 'installed') {
             success += 1;
+          } else if (outcome === 'pending') {
+            pending++;
+          } else if (outcome === 'cancelled' || outcome === 'skipped') {
+            skipped++;
           } else {
             failed += 1;
           }
@@ -236,8 +242,10 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
       }
     }
 
-    if (!mountedRef.current || (success === 0 && failed === 0)) return;
-    if (failed === 0) {
+    if (!mountedRef.current || success + failed + pending + skipped === 0) return;
+    if (pending || skipped) {
+      showToast?.(t('toast.batch_with_pending', { success, failed, skipped, pending }), 'warning');
+    } else if (failed === 0) {
       showToast?.(t('collection.preview.batch_install_done', { success }), 'success');
     } else {
       showToast?.(

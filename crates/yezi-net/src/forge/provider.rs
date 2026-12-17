@@ -84,6 +84,7 @@ pub(crate) fn parse_assets(
     items
         .into_iter()
         .map(|(name, download_url, size_bytes)| ReleaseAsset {
+            upstream_id: None,
             name,
             download_url,
             size_bytes,
@@ -92,6 +93,7 @@ pub(crate) fn parse_assets(
             arch: String::new(),
             kind: String::new(),
             recommended: false,
+            actions: None,
         })
         .collect()
 }

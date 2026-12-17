@@ -511,9 +511,10 @@ pub async fn cycle_app_icon(
     state: &dyn CatalogHost,
     app_id: String,
 ) -> crate::AppResult<IconCycleResult> {
+    // 将探测状态放到堆上，避免多层 scope 和 IPC 包装在 Windows 小栈上搬运大型 Future。
     state
         .signals()
-        .scope(cycle_app_icon_inner(state, app_id))
+        .scope(Box::pin(cycle_app_icon_inner(state, app_id)))
         .await
 }
 
@@ -799,7 +800,7 @@ pub async fn restore_or_fetch_icon_cycle(
 ) -> crate::AppResult<IconCycleResult> {
     state
         .signals()
-        .scope(restore_or_fetch_icon_cycle_inner(state, app_id))
+        .scope(Box::pin(restore_or_fetch_icon_cycle_inner(state, app_id)))
         .await
 }
 

@@ -764,12 +764,13 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             const isProbing = probingIds.has(app.app_id);
             const isEditingVersion = editingVersionId === app.app_id;
             const canEditVersion = Boolean(onSetVersion) && isInstalledVersionEditable(app);
-            const displayVersion =
-              (update ? update.current_version : app.version).trim() || t('installed.version_unknown');
+            // A Debian release label is independent of the local package version.
+            const installedVersion = app.install_method === 'deb' ? app.version : (update?.current_version ?? app.version);
+            const displayVersion = installedVersion.trim() || t('installed.version_unknown');
             const versionTitle = update
               ? canEditVersion
-                ? `${t('installed.current_version', { version: update.current_version })} — ${t('installed.click_to_edit_version')}`
-                : t('installed.current_version', { version: update.current_version })
+                ? `${t('installed.current_version', { version: installedVersion })} — ${t('installed.click_to_edit_version')}`
+                : t('installed.current_version', { version: installedVersion })
               : canEditVersion
                 ? app.version.trim()
                   ? t('installed.click_to_edit_version')

@@ -175,6 +175,20 @@ fn digest(mut file: &File, remaining: &mut u64) -> io::Result<String> {
     ))?)
 }
 
+/// Keep the exact downloaded bytes and all path components stable across a
+/// possibly delayed Windows consent dialog, without applying leftover scan limits.
+pub(in crate::installer) fn pin_downloaded(path: &Path, sha: &str) -> io::Result<Vec<File>> {
+    let mut pins = parents(path)?;
+    let mut file = open(path, false, 0, FILE_SHARE_READ)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    if !hex::encode(hash.finalize()).eq_ignore_ascii_case(sha) {
+        return Err(unsafe_path());
+    }
+    pins.push(file);
+    Ok(pins)
+}
+
 pub(in crate::installer) fn pin_program(path: &Path, expected: &str) -> io::Result<Vec<File>> {
     let mut pins = parents(path)?;
     let handle = open(path, false, 0, FILE_SHARE_READ)?;

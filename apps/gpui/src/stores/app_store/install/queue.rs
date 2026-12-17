@@ -27,9 +27,11 @@ struct Batch {
     success: usize,
     failed: usize,
     skipped: usize,
+    pending: usize,
 }
 
 enum Outcome {
+    NeedsReview,
     Success,
     Failed,
     Skipped,
@@ -44,6 +46,7 @@ impl Batch {
 
     fn record(&mut self, outcome: Outcome) {
         match outcome {
+            Outcome::NeedsReview => self.pending += 1,
             Outcome::Success => self.success += 1,
             Outcome::Failed => self.failed += 1,
             Outcome::Skipped => self.skipped += 1,
@@ -51,12 +54,17 @@ impl Batch {
     }
 
     fn summary(&self, locale: Locale) -> (String, NoticeTone) {
-        let partial = self.failed + self.skipped > 0;
+        let partial = self.failed + self.skipped + self.pending > 0;
         let key = match (self.collection.is_some(), partial) {
             (true, false) => "collection.preview.batch_install_done",
             (true, true) => "collection.preview.batch_install_partial",
             (false, false) => "toast.batch_update_success",
             (false, true) => "toast.batch_update_partial",
+        };
+        let key = if self.pending > 0 {
+            "toast.batch_with_pending"
+        } else {
+            key
         };
         let success = self.success.to_string();
         let text = t_args(
@@ -67,6 +75,7 @@ impl Batch {
                 ("success", &success),
                 ("failed", &self.failed.to_string()),
                 ("skipped", &self.skipped.to_string()),
+                ("pending", &self.pending.to_string()),
             ],
         );
         (
@@ -143,6 +152,124 @@ impl AppStore {
         );
     }
 
+    pub fn update_selected_observed_package(
+        &mut self,
+        app_id: &str,
+        asset: String,
+        choice: [u8; 32],
+        cx: &mut Context<Self>,
+    ) {
+        self.start_observed_package_update(
+            app_id,
+            asset,
+            format!("appx-choice:{}", hex::encode(choice)),
+            cx,
+        );
+    }
+
+    pub(super) fn retry_observed_package_update(
+        &mut self,
+        task: &crate::stores::DownloadTaskItem,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(choice), Some(asset), Some(attempt)) = (
+            &task.observed_package_choice,
+            &task.requested_asset,
+            task.attempt_id,
+        ) else {
+            return;
+        };
+        let current = self.downloads.get(&task.raw_app_id);
+        if task.mode != DownloadTaskMode::Update
+            || !current.is_some_and(|live| {
+                live.attempt_id == Some(attempt)
+                    && live.mode == DownloadTaskMode::Update
+                    && live.observed_package_choice.as_ref() == Some(choice)
+                    && live.requested_asset.as_ref() == Some(asset)
+                    && matches!(
+                        live.status,
+                        crate::stores::DownloadTaskStatus::Error
+                            | crate::stores::DownloadTaskStatus::Cancelled
+                    )
+                    && !live.is_tampered()
+            })
+        {
+            return;
+        }
+        self.start_observed_package_update(&task.raw_app_id, asset.clone(), choice.clone(), cx);
+    }
+
+    fn start_observed_package_update(
+        &mut self,
+        app_id: &str,
+        asset: String,
+        choice: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(app_id);
+        if !installer_available(cx)
+            || !self.can_install(&key)
+            || !self.library.is_installed(app_id)
+            || self.has_blocking_modal()
+            || self.install_batch_busy()
+        {
+            return;
+        }
+        self.dispatch_install(
+            InstallJob {
+                request: InstallRequest {
+                    app_id: app_id.into(),
+                    asset_name: Some(asset),
+                    mode: InstallMode::Update,
+                    binding_token: Some(choice),
+                    ..Default::default()
+                },
+                directory: None,
+                in_batch: false,
+            },
+            None,
+            cx,
+        );
+    }
+
+    pub(super) fn open_repair_dependency_details(
+        &mut self,
+        raw_id: &str,
+        mode: InstallMode,
+        asset: Option<String>,
+        token: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(raw_id);
+        if !installer_available(cx)
+            || !self.can_install(&key)
+            || self.has_blocking_modal()
+            || self.install_batch_busy()
+            || !self
+                .downloads
+                .get(&key)
+                .and_then(|t| t.package_failure.as_ref())
+                .is_some_and(|report| report.repair_details.as_ref() == Some(&token))
+        {
+            return;
+        }
+        self.dispatch_install(
+            InstallJob {
+                request: InstallRequest {
+                    app_id: raw_id.into(),
+                    asset_name: asset,
+                    mode,
+                    binding_token: Some(token),
+                    ..Default::default()
+                },
+                directory: None,
+                in_batch: false,
+            },
+            None,
+            cx,
+        );
+    }
+
     pub(super) fn can_install(&self, key: &str) -> bool {
         !key.is_empty()
             && !self.library.installing_app_ids.contains(key)
@@ -193,6 +320,7 @@ impl AppStore {
             success: 0,
             failed: 0,
             skipped: 0,
+            pending: 0,
         });
         // 合集按钮的 update 尚未退出，不在同一借用内写回弹窗进度。
         let store = cx.weak_entity();
@@ -220,7 +348,7 @@ impl AppStore {
                 continue;
             }
             if let Some(modal) = &batch.collection {
-                let current = batch.success + batch.failed + batch.skipped + 1;
+                let current = batch.success + batch.failed + batch.skipped + batch.pending + 1;
                 let total = current + batch.remaining.len();
                 let _ = modal.update(cx, |modal, cx| {
                     modal.set_install_progress(Some((current, total, name)), cx);
@@ -285,7 +413,10 @@ impl AppStore {
                 key,
                 update,
                 epoch,
-                Ok(recorder.next_consent.take()),
+                recorder
+                    .next_consent_error
+                    .take()
+                    .map_or_else(|| Ok(recorder.next_consent.take()), Err),
                 cx,
             );
         }
@@ -354,14 +485,26 @@ impl AppStore {
                     ));
             }
             Err(error) => {
-                if !update.as_ref().is_some_and(|job| job.in_batch) {
-                    let label = if update.is_some() {
-                        "toast.update_failed"
-                    } else {
-                        "toast.uninstall_failed"
-                    };
+                let message = yezi_core::services::user_error_detail(&error);
+                let label = if let Some(job) = &update {
+                    let request = &job.request;
+                    let meta = self.resolve_download_meta(&key, &request.app_id);
+                    self.downloads.begin_command(
+                        &request.app_id,
+                        DownloadTaskMode::Update,
+                        request.asset_name.as_deref(),
+                        job.directory.clone(),
+                        request.single_file_name.clone(),
+                        meta,
+                    );
+                    self.downloads.mark_command_error(&key, &error);
+                    (!job.in_batch && !self.detail_visible(&key)).then_some("toast.update_failed")
+                } else {
+                    Some("toast.uninstall_failed")
+                };
+                if let Some(label) = label {
                     self.emit_toast(
-                        t_args(Locale::current(cx), label, &[("error", &error.to_string())]),
+                        t_args(Locale::current(cx), label, &[("error", &message)]),
                         NoticeTone::Error,
                         cx,
                     );
@@ -428,7 +571,14 @@ impl AppStore {
         job.request.allow_unverified = approval.is_some();
         if approval.is_some() {
             // The first attempt already consumed the binding under the installer lock.
-            job.request.binding_token = None;
+            if !job
+                .request
+                .binding_token
+                .as_deref()
+                .is_some_and(|t| t.starts_with("appx-choice:"))
+            {
+                job.request.binding_token = None;
+            }
         }
         let request = &job.request;
         let key = canonical_lookup_id(&request.app_id);
@@ -446,6 +596,14 @@ impl AppStore {
             request.single_file_name.clone(),
             meta,
         );
+        if let Some(choice) = request
+            .binding_token
+            .as_deref()
+            .filter(|t| t.starts_with("appx-choice:"))
+        {
+            self.downloads
+                .remember_observed_package_choice(&request.app_id, attempt_id, choice);
+        }
         self.library.installing_app_ids.insert(key);
         cx.notify();
 
@@ -478,6 +636,10 @@ impl AppStore {
         let id = &job.request.app_id;
         let is_update = job.request.mode == InstallMode::Update;
         let locale = Locale::current(cx);
+        let result = result.map_err(|mut failure| {
+            failure.error = self.prefer_visible_integrity_failure(id, failure.error, locale);
+            failure
+        });
         let outcome = match result {
             Ok(app) => {
                 self.downloads.mark_install_succeeded(id);
@@ -497,7 +659,9 @@ impl AppStore {
                         "toast.install_success"
                     };
                     let msg = t_args(locale, key, &[("name", &self.installed_display_name(id))]);
-                    self.emit_toast(msg, NoticeTone::Success, cx);
+                    if !self.detail_visible(id) {
+                        self.emit_toast(msg, NoticeTone::Success, cx);
+                    }
                 }
                 Outcome::Success
             }
@@ -528,12 +692,45 @@ impl AppStore {
                 self.show_next_gate(cx);
                 return;
             }
+            Err(InstallFailure {
+                error:
+                    error @ (yezi_core::AppError::InstallNeedsVerification
+                    | yezi_core::AppError::RestartRequired(_)),
+                ..
+            }) => {
+                let key = if matches!(error, yezi_core::AppError::RestartRequired(_)) {
+                    "uninstall_review.restart_required"
+                } else {
+                    "uninstall_review.install_needs_verification"
+                };
+                let message = t(locale, key).to_string();
+                self.downloads
+                    .mark_pending(id, matches!(error, yezi_core::AppError::RestartRequired(_)));
+                if let Some(global) = YeziGlobal::try_global(cx) {
+                    self.downloads
+                        .apply_confirmed_installs(&global.core.installer().downloads_snapshot());
+                }
+                if !job.in_batch
+                    && !self.detail_visible(id)
+                    && self
+                        .downloads
+                        .get(id)
+                        .is_some_and(|t| t.status == crate::stores::DownloadTaskStatus::Pending)
+                {
+                    self.emit_toast(message, NoticeTone::Warning, cx);
+                }
+                Outcome::NeedsReview
+            }
             Err(err) => {
-                let message = err.error.to_string();
+                let message = yezi_core::services::user_error_detail(&err.error);
                 if let Some(stage) = yezi_core::services::cancellation_stage(&err.error) {
                     self.finish_cancellation(id, stage, job.in_batch, cx);
                     Outcome::Skipped
-                } else if self.downloads.mark_error(id, &message).is_user_cancel() {
+                } else if self
+                    .downloads
+                    .mark_command_error(id, &err.error)
+                    .is_user_cancel()
+                {
                     Outcome::Skipped
                 } else {
                     if !job.in_batch && !self.detail_visible(id) {

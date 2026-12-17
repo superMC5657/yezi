@@ -6,9 +6,13 @@ use thiserror::Error;
 #[serde(rename_all = "snake_case")]
 pub enum AppErrorKind {
     UnverifiedChecksum,
+    IntegrityMismatch,
+    InstallNeedsVerification,
+    RestartRequired,
     DraftIdConflict,
     Cancelled,
     InvalidInput,
+    PackageCommand,
     Database,
     Io,
     Json,
@@ -25,6 +29,10 @@ pub enum AppError {
     #[error("unverified-asset-required: 该资产未提供官方 SHA-256 校验清单，无法验证文件完整性，已默认拒绝安装。可在确认弹窗了解风险后显式继续，或改用带 checksums 清单的版本 ({asset_name})")]
     UnverifiedChecksum { app_id: String, asset_name: String },
 
+    /// A published digest exists and does not match the downloaded bytes.
+    #[error("{0}")]
+    IntegrityMismatch(String),
+
     #[error("draft-id-conflict: 已存在相同 ID：{0}")]
     DraftIdConflict(String),
 
@@ -35,8 +43,27 @@ pub enum AppError {
     #[error("已取消安装授权")]
     AuthorizationCancelled,
 
+    #[error("外部安装程序已退出，尚未核实目标程序的安装或更新效果；请重新检查已安装应用")]
+    InstallNeedsVerification,
+
+    #[error("系统安装器要求重启（{0}）；重启后请重新检查已安装应用")]
+    RestartRequired(i32),
+
     #[error("{0}")]
     InvalidInput(String),
+
+    /// Status returned by the system package handoff. 127 is intentionally
+    /// ambiguous: authorization denial and a missing executable both use it.
+    #[error("{tool}{}: {diagnostic}", exit_code.map(|c| format!(" (exit {c})")).unwrap_or_default())]
+    PackageCommand {
+        tool: String,
+        exit_code: Option<i32>,
+        diagnostic: String,
+    },
+
+    /// A read-only handoff opportunity; no system change was requested or made.
+    #[error("{message}")]
+    DebRepairDetails { message: String, choice: String },
 
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
@@ -78,9 +105,15 @@ impl AppError {
     pub fn kind(&self) -> AppErrorKind {
         match self {
             Self::UnverifiedChecksum { .. } => AppErrorKind::UnverifiedChecksum,
+            Self::IntegrityMismatch(_) => AppErrorKind::IntegrityMismatch,
             Self::DraftIdConflict(_) => AppErrorKind::DraftIdConflict,
             Self::Cancelled(_) | Self::AuthorizationCancelled => AppErrorKind::Cancelled,
+            Self::InstallNeedsVerification => AppErrorKind::InstallNeedsVerification,
+            Self::RestartRequired(_) => AppErrorKind::RestartRequired,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
+            Self::PackageCommand { .. } | Self::DebRepairDetails { .. } => {
+                AppErrorKind::PackageCommand
+            }
             Self::Database(_) => AppErrorKind::Database,
             Self::Io(_) => AppErrorKind::Io,
             Self::Json(_) => AppErrorKind::Json,

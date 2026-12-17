@@ -21,6 +21,7 @@ pub enum DownloadTaskStatus {
     Downloading,
     Installing,
     Completed,
+    Pending,
     Cancelled,
     Error,
 }
@@ -71,17 +72,22 @@ pub struct DownloadTaskItem {
     pub asset_name: String,
     /// 发起任务时用户显式指定的资产；自动选包的任务为 `None`，安装/更新重试据此原样复现选包。
     pub requested_asset: Option<String>,
+    /// Stored only on a local command, never inferred from progress or a snapshot.
+    pub(crate) observed_package_choice: Option<String>,
     pub mode: DownloadTaskMode,
     pub status: DownloadTaskStatus,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub speed_bytes_per_sec: u64,
     pub message: Option<String>,
+    pub package_failure: Option<yezi_core::services::PackageCommandReport>,
+    pub cancellation_stage: Option<yezi_core::services::CancellationStage>,
     pub is_cancelling: bool,
     pub custom_install_dir: Option<PathBuf>,
     pub single_file_name: Option<String>,
     pub file_path: Option<PathBuf>,
     pub sha256: Option<String>,
+    pub source_token: Option<String>,
     pub verified: Option<bool>,
     /// 最近一次收到的核心侧状态（进度帧或 resync 快照）。
     pub last_core_state: Option<DownloadState>,
@@ -92,7 +98,54 @@ pub struct DownloadTaskItem {
     pub(crate) attempt_id: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardTaskPhase {
+    Busy(&'static str),
+    Inspect(&'static str),
+}
 impl DownloadTaskItem {
+    /// Compact status for the existing card action, not a second task model.
+    pub(crate) fn card_phase(&self) -> Option<CardTaskPhase> {
+        use CardTaskPhase::{Busy, Inspect};
+        use DownloadState as S;
+        Some(match self.status {
+            _ if self.is_tampered() => Inspect("card_task.blocked"),
+            DownloadTaskStatus::Error => Inspect(match self.mode {
+                DownloadTaskMode::Install => "card_task.install_failed",
+                DownloadTaskMode::Update => "card_task.update_failed",
+                DownloadTaskMode::DownloadOnly => "installed.download_status_failed",
+            }),
+            DownloadTaskStatus::Pending => {
+                Inspect(if self.last_core_state == Some(S::RestartRequired) {
+                    "card_task.restart"
+                } else {
+                    "card_task.check"
+                })
+            }
+            DownloadTaskStatus::Installing => Busy("app.installing"),
+            DownloadTaskStatus::Downloading => Busy(if self.is_cancelling {
+                "installed.download_status_cancelling"
+            } else {
+                match self.last_core_state {
+                    Some(S::Verifying) => "installed.download_status_verifying",
+                    Some(S::Verified) => "detail.install.hash_verified",
+                    Some(S::CompletedUnverified) => "card_task.transferred",
+                    _ => "detail.install.downloading",
+                }
+            }),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn cancellation_key(stage: yezi_core::services::CancellationStage) -> &'static str {
+        use yezi_core::services::CancellationStage::*;
+        match stage {
+            Download => "toast.download_cancelled",
+            Authorization => "toast.authorization_cancelled",
+            Installer => "toast.install_cancelled",
+        }
+    }
+
     /// Keep the receipt for late events. Successful installs are already in My Apps.
     pub(crate) fn visible_in_downloads(&self) -> bool {
         self.status != DownloadTaskStatus::Completed
@@ -107,8 +160,20 @@ impl DownloadTaskItem {
     pub(crate) fn transfer_percent(&self) -> Option<u8> {
         (self.status == DownloadTaskStatus::Downloading
             && self.last_core_state == Some(DownloadState::Downloading)
-            && self.downloaded_bytes < self.total_bytes)
-            .then(|| (self.downloaded_bytes.saturating_mul(100) / self.total_bytes) as u8)
+            && self.total_bytes > 0
+            && !self.is_cancelling)
+            .then(|| {
+                ((u128::from(self.downloaded_bytes) * 100 / u128::from(self.total_bytes)).min(100))
+                    as u8
+            })
+    }
+
+    /// Null while transfer is indeterminate; an installation step may follow a
+    /// completed transfer even when the originating source did not give a size.
+    pub(crate) fn accessible_transfer_percent(&self) -> Option<f64> {
+        self.transfer_fraction()
+            .filter(|p| self.total_bytes > 0 || *p >= 1.0)
+            .map(|p| f64::from(p) * 100.0)
     }
 
     /// 只表示文件传输进度。未知总量保留空轨道，失败和取消只显示状态。
@@ -117,7 +182,9 @@ impl DownloadTaskItem {
             return None;
         }
         match self.status {
-            DownloadTaskStatus::Cancelled | DownloadTaskStatus::Error => None,
+            DownloadTaskStatus::Cancelled
+            | DownloadTaskStatus::Error
+            | DownloadTaskStatus::Pending => None,
             DownloadTaskStatus::Installing | DownloadTaskStatus::Completed => Some(1.0),
             DownloadTaskStatus::Downloading => match self.last_core_state {
                 Some(DownloadState::Verifying) if self.total_bytes == 0 => Some(0.0),
@@ -244,6 +311,20 @@ impl DownloadStore {
         self.next_attempt
     }
 
+    pub(crate) fn remember_observed_package_choice(
+        &mut self,
+        id: &str,
+        attempt: u64,
+        choice: &str,
+    ) {
+        if let Some(index) = self.index_by_id.get(&canonical_lookup_id(id)).copied() {
+            let task = &mut self.tasks[index];
+            if task.attempt_id == Some(attempt) && task.mode == DownloadTaskMode::Update {
+                task.observed_package_choice = Some(choice.to_owned());
+            }
+        }
+    }
+
     /// 发起新下载/安装任务。
     pub fn begin_task(
         &mut self,
@@ -272,17 +353,21 @@ impl DownloadStore {
             requested_asset: asset_name
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string),
+            observed_package_choice: None,
             mode,
             status: DownloadTaskStatus::Downloading,
             downloaded_bytes: 0,
             total_bytes: 0,
             speed_bytes_per_sec: 0,
             message: None,
+            package_failure: None,
+            cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir,
             single_file_name: None,
             file_path: None,
             sha256: None,
+            source_token: None,
             verified: None,
             last_core_state: Some(DownloadState::Downloading),
             started_at_ms: now_millis(),
@@ -308,7 +393,7 @@ impl DownloadStore {
             return;
         };
         let item = &mut self.tasks[idx];
-        if item.status == DownloadTaskStatus::Cancelled {
+        if item.status == DownloadTaskStatus::Cancelled || item.is_tampered() {
             return;
         }
         if !res.file_name.is_empty() {
@@ -319,6 +404,7 @@ impl DownloadStore {
         item.is_cancelling = false;
         item.file_path = Some(PathBuf::from(&res.file_path));
         item.sha256 = Some(res.sha256.clone());
+        item.source_token.clone_from(&res.source_token);
         item.verified = Some(res.verified);
         item.finished_at_ms = Some(now_millis());
         item.command_finished = true;
@@ -331,7 +417,7 @@ impl DownloadStore {
             return;
         };
         let item = &mut self.tasks[idx];
-        if item.status == DownloadTaskStatus::Cancelled {
+        if item.status == DownloadTaskStatus::Cancelled || item.is_tampered() {
             return;
         }
         item.status = DownloadTaskStatus::Completed;
@@ -346,10 +432,14 @@ impl DownloadStore {
     }
 
     pub fn mark_cancelled(&mut self, id: &str) {
-        self.mark_cancelled_with_message(id, None);
+        self.mark_cancelled_at_stage(id, None);
     }
 
-    pub(crate) fn mark_cancelled_with_message(&mut self, id: &str, message: Option<String>) {
+    pub(crate) fn mark_cancelled_at_stage(
+        &mut self,
+        id: &str,
+        stage: Option<yezi_core::services::CancellationStage>,
+    ) {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
             return;
@@ -359,7 +449,8 @@ impl DownloadStore {
             item.status = DownloadTaskStatus::Error;
         } else {
             item.status = DownloadTaskStatus::Cancelled;
-            item.message = message;
+            item.message = None;
+            item.cancellation_stage = stage;
         }
         item.speed_bytes_per_sec = 0;
         item.is_cancelling = false;
@@ -369,6 +460,59 @@ impl DownloadStore {
 
     /// New commands use typed cancellation receipts. An attempted cancellation
     /// alone cannot turn a genuine error into a cancellation.
+    pub(crate) fn mark_command_error(
+        &mut self,
+        id: &str,
+        error: &yezi_core::AppError,
+    ) -> TaskFailureOutcome {
+        let key = canonical_lookup_id(id);
+        if let Some(&idx) = self.index_by_id.get(&key) {
+            let item = &mut self.tasks[idx];
+            if !item.is_tampered() {
+                use yezi_core::services::InstallerOperation;
+                let operation = match item.mode {
+                    DownloadTaskMode::Install => InstallerOperation::Install,
+                    DownloadTaskMode::Update => InstallerOperation::Update,
+                    DownloadTaskMode::DownloadOnly => InstallerOperation::Download,
+                };
+                item.package_failure =
+                    yezi_core::services::package_command_report(error, operation);
+            }
+        }
+        if matches!(error, yezi_core::AppError::IntegrityMismatch(_)) {
+            let key = canonical_lookup_id(id);
+            if let Some(&idx) = self.index_by_id.get(&key) {
+                let item = &mut self.tasks[idx];
+                item.last_core_state = Some(DownloadState::Tampered);
+                item.is_cancelling = false;
+                item.status = DownloadTaskStatus::Error;
+                item.message = Some(yezi_core::services::user_error_detail(error));
+            }
+        }
+        self.mark_error(id, yezi_core::services::user_error_detail(error))
+    }
+
+    pub fn mark_pending(&mut self, id: &str, restart: bool) {
+        let Some(&idx) = self.index_by_id.get(&canonical_lookup_id(id)) else {
+            return;
+        };
+        let item = &mut self.tasks[idx];
+        if item.is_tampered() {
+            return;
+        }
+        item.status = DownloadTaskStatus::Pending;
+        item.last_core_state = Some(if restart {
+            DownloadState::RestartRequired
+        } else {
+            DownloadState::InstallNeedsVerification
+        });
+        item.speed_bytes_per_sec = 0;
+        item.message = None;
+        item.is_cancelling = false;
+        item.finished_at_ms = Some(now_millis());
+        item.command_finished = true;
+    }
+
     pub fn mark_error(&mut self, id: &str, message: impl Into<String>) -> TaskFailureOutcome {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
@@ -451,7 +595,13 @@ impl DownloadStore {
         };
         let item = &mut self.tasks[idx];
 
-        if item.last_core_state == Some(DownloadState::Tampered) {
+        if item.last_core_state == Some(DownloadState::Tampered)
+            || (item.attempt_id.is_some()
+                && item
+                    .last_core_state
+                    .is_some_and(|state| state.is_completed())
+                && payload.state == DownloadState::Error)
+        {
             return None;
         }
         let late_transfer = item.attempt_id.is_some()
@@ -536,6 +686,13 @@ impl DownloadStore {
                 item.message = payload.message.clone();
                 item.finished_at_ms = Some(now_millis());
             }
+            DownloadState::InstallNeedsVerification | DownloadState::RestartRequired => {
+                item.status = DownloadTaskStatus::Pending;
+                item.is_cancelling = false;
+                item.speed_bytes_per_sec = 0;
+                item.message = None;
+                item.finished_at_ms = Some(now_millis());
+            }
             DownloadState::Error | DownloadState::Tampered => {
                 item.status = DownloadTaskStatus::Error;
                 item.is_cancelling = false;
@@ -561,12 +718,27 @@ impl DownloadStore {
         Some((key, list_changed || status != item.status))
     }
 
+    pub(crate) fn apply_confirmed_installs(&mut self, snapshot: &[DownloadTask]) {
+        for proof in snapshot {
+            if proof.install_reconciled
+                && proof.state.is_completed()
+                && proof.attempt_id.is_some()
+                && self.get(&proof.task_id).is_some_and(|t| {
+                    t.status == DownloadTaskStatus::Pending && t.attempt_id == proof.attempt_id
+                })
+            {
+                self.mark_install_succeeded(&proof.task_id);
+            }
+        }
+    }
+
     /// 收到 `RecvError::Lagged` 后按 `RuntimeSnapshot::downloads` 重建任务列表，保留全部在途与终态任务。
     pub fn apply_resync_snapshot(
         &mut self,
         snapshot_tasks: &[DownloadTask],
         meta_for: impl Fn(&str) -> DownloadTaskMeta,
     ) {
+        self.apply_confirmed_installs(snapshot_tasks);
         for task in snapshot_tasks {
             let key = canonical_lookup_id(&task.task_id);
             if key.is_empty() {
@@ -612,6 +784,9 @@ impl DownloadStore {
                     Some(false),
                     Some(finished_at),
                 ),
+                DownloadState::InstallNeedsVerification | DownloadState::RestartRequired => {
+                    (DownloadTaskStatus::Pending, None, Some(finished_at))
+                }
                 DownloadState::Cancelled => {
                     (DownloadTaskStatus::Cancelled, None, Some(finished_at))
                 }
@@ -648,6 +823,7 @@ impl DownloadStore {
                     .or_else(|| existing.as_ref().map(|e| e.asset_name.clone()))
                     .unwrap_or_default(),
                 requested_asset: existing.as_ref().and_then(|e| e.requested_asset.clone()),
+                observed_package_choice: None,
                 mode: existing
                     .as_ref()
                     .map(|e| e.mode)
@@ -660,10 +836,13 @@ impl DownloadStore {
                     .message
                     .clone()
                     .or_else(|| existing.as_ref().and_then(|e| e.message.clone())),
+                package_failure: existing.as_ref().and_then(|e| e.package_failure.clone()),
+                cancellation_stage: existing.as_ref().and_then(|e| e.cancellation_stage),
                 is_cancelling: false,
                 single_file_name: existing.as_ref().and_then(|e| e.single_file_name.clone()),
                 custom_install_dir: existing.as_ref().and_then(|e| e.custom_install_dir.clone()),
                 file_path: existing.as_ref().and_then(|e| e.file_path.clone()),
+                source_token: existing.as_ref().and_then(|e| e.source_token.clone()),
                 sha256: existing.as_ref().and_then(|e| e.sha256.clone()),
                 verified: verified.or_else(|| existing.as_ref().and_then(|e| e.verified)),
                 last_core_state: Some(task.state),
@@ -712,17 +891,87 @@ mod lifecycle_tests {
         p.total_bytes = 0;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), Some(0.0));
+        assert_eq!(ds.get(id).unwrap().accessible_transfer_percent(), None);
         p.total_bytes = 40;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), Some(0.25));
+        assert_eq!(
+            ds.get(id).unwrap().accessible_transfer_percent(),
+            Some(25.0)
+        );
         p.state = DownloadState::Installing;
         p.total_bytes = 0;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), Some(1.0));
+        assert_eq!(
+            ds.get(id).unwrap().accessible_transfer_percent(),
+            Some(100.0)
+        );
         ds.mark_error(id, "setup failed");
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), None);
         assert_eq!(ds.get(id).unwrap().message.as_deref(), Some("setup failed"));
+    }
+
+    #[test]
+    fn card_and_featured_status_share_an_actual_byte_phase_and_inspect_terminal_failure() {
+        use crate::components::{resolve_install_action, InstallActionKind, InstallStatus};
+        #[derive(serde::Deserialize)]
+        struct Case {
+            state: DownloadState,
+            bytes: u64,
+            total: u64,
+            label: String,
+            action: String,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/card_task_phases.json"
+        ))
+        .unwrap();
+        for c in cases {
+            let mut ds = DownloadStore::new();
+            let id = "octo/hero";
+            let at = ds.begin_command(
+                id,
+                DownloadTaskMode::Install,
+                None,
+                None,
+                None,
+                Default::default(),
+            );
+            let mut frame = progress(id, c.state);
+            frame.attempt_id = Some(at);
+            frame.downloaded_bytes = c.bytes;
+            frame.total_bytes = c.total;
+            ds.apply_progress(&frame, Default::default());
+            match c.state {
+                DownloadState::Error => {
+                    ds.mark_error(id, "setup failed");
+                }
+                DownloadState::RestartRequired | DownloadState::InstallNeedsVerification => {
+                    ds.mark_pending(id, c.state == DownloadState::RestartRequired);
+                }
+                _ => {}
+            }
+            let task = ds.get(id).unwrap();
+            let mut status = InstallStatus::new(false, Some(false), task.status.is_active())
+                .progress_pct(task.transfer_percent());
+            status.task_phase = task.card_phase();
+            assert_eq!(
+                status.task_label(crate::i18n::Locale::EnUs).as_deref(),
+                Some(c.label.as_str()),
+                "{:?}",
+                c.state
+            );
+            assert_eq!(
+                resolve_install_action(&[], status),
+                if c.action == "detail" {
+                    InstallActionKind::Detail
+                } else {
+                    InstallActionKind::Installing
+                }
+            );
+        }
     }
 
     #[test]
@@ -821,6 +1070,20 @@ mod lifecycle_tests {
         let snapshot = [DownloadTask::from_progress(p.clone(), 1)];
         ds.apply_resync_snapshot(&snapshot, |_| unreachable!());
         assert_eq!(ds.active_count(), 1);
+        for state in [DownloadState::Error, DownloadState::Downloading] {
+            let mut late = p.clone();
+            late.state = state;
+            late.downloaded_bytes = 1;
+            ds.apply_progress(&late, DownloadTaskMeta::default());
+        }
+        assert_eq!(
+            ds.get(id).unwrap().last_core_state,
+            Some(DownloadState::Verified)
+        );
+        assert_eq!(
+            ds.get(id).unwrap().accessible_transfer_percent(),
+            Some(100.0)
+        );
         p.state = DownloadState::Installing;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Installing);
@@ -837,6 +1100,58 @@ mod lifecycle_tests {
         p.attempt_id = Some(second);
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert!(ds.get(id).is_none());
+    }
+
+    #[test]
+    fn late_inventory_requires_committed_evidence_for_the_exact_pending_attempt() {
+        for reboot in [false, true] {
+            let mut ds = DownloadStore::new();
+            let id = "acme/tool";
+            let attempt = ds.begin_command(
+                id,
+                DownloadTaskMode::Update,
+                None,
+                None,
+                None,
+                Default::default(),
+            );
+            ds.mark_pending(id, reboot);
+            let mut frame = progress(id, DownloadState::Verified);
+            frame.attempt_id = Some(attempt);
+            let mut proof = DownloadTask::from_progress(frame, 1);
+            ds.apply_confirmed_installs(std::slice::from_ref(&proof));
+            assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Pending);
+            proof.install_reconciled = true;
+            proof.attempt_id = Some(attempt.wrapping_sub(1));
+            ds.apply_confirmed_installs(std::slice::from_ref(&proof));
+            assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Pending);
+            proof.attempt_id = Some(attempt);
+            ds.apply_resync_snapshot(&[proof], |_| unreachable!());
+            assert!(!ds.get(id).unwrap().visible_in_downloads());
+        }
+    }
+
+    #[test]
+    fn typed_mismatch_receipt_needs_no_terminal_progress_frame() {
+        for mode in [DownloadTaskMode::Install, DownloadTaskMode::DownloadOnly] {
+            let mut store = DownloadStore::new();
+            let id = "acme/tool";
+            let attempt =
+                store.begin_command(id, mode, None, None, None, DownloadTaskMeta::default());
+            store.set_cancelling(id, true);
+            let mismatch = yezi_core::AppError::IntegrityMismatch("digest differs".into());
+            assert_eq!(
+                store.mark_command_error(id, &mismatch),
+                TaskFailureOutcome::Error
+            );
+            let mut late = progress(id, DownloadState::Cancelled);
+            late.attempt_id = Some(attempt);
+            store.apply_progress(&late, DownloadTaskMeta::default());
+            let task = store.get(id).unwrap();
+            assert!(task.is_tampered());
+            assert_eq!(task.status, DownloadTaskStatus::Error);
+            assert_eq!(task.message.as_deref(), Some("digest differs"));
+        }
     }
 
     #[test]

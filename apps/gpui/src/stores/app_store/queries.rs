@@ -422,9 +422,9 @@ impl AppStore {
             || is_dl_active;
         let is_uninstalling = self.library.uninstalling_app_ids.contains(app_id)
             || self.library.uninstalling_app_ids.contains(canon);
-        InstallStatus::new(is_installed, is_managed, is_installing)
-            .uninstalling(is_uninstalling)
-            .progress_pct(pct)
+        let mut status = InstallStatus::new(is_installed, is_managed, is_installing);
+        status.task_phase = dl_task.and_then(|t| t.card_phase());
+        status.uninstalling(is_uninstalling).progress_pct(pct)
     }
 
     /// 已安装且具备启动入口（安装路径或 Node 包管理器）。

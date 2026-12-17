@@ -138,6 +138,7 @@ mod tests {
     fn test_platforms_from_assets_empty_on_source_and_invalid() {
         fn make_asset(name: &str, size_bytes: u64) -> ReleaseAsset {
             ReleaseAsset {
+                upstream_id: None,
                 name: name.to_string(),
                 download_url: "https://example.com/download".to_string(),
                 size_bytes,
@@ -146,6 +147,7 @@ mod tests {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             }
         }
 
@@ -188,6 +190,7 @@ mod tests {
     fn test_platforms_from_assets_derives_valid_platforms() {
         fn make_asset(name: &str, size_bytes: u64) -> ReleaseAsset {
             ReleaseAsset {
+                upstream_id: None,
                 name: name.to_string(),
                 download_url: "https://example.com/download".to_string(),
                 size_bytes,
@@ -196,6 +199,7 @@ mod tests {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             }
         }
 
@@ -369,6 +373,7 @@ mod tests {
     #[test]
     fn test_platforms_with_catalog_priority_prefers_nonempty_catalog_and_falls_back_when_empty() {
         let releases = vec![ReleaseAsset {
+            upstream_id: None,
             name: "app-setup.exe".to_string(),
             download_url: "https://example.com/app-setup.exe".to_string(),
             size_bytes: 20_000_000,
@@ -377,6 +382,7 @@ mod tests {
             arch: String::new(),
             kind: String::new(),
             recommended: false,
+            actions: None,
         }];
 
         // 收录库非空时优先取收录库（保留 android / ios / macos 等）

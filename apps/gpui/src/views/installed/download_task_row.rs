@@ -72,6 +72,21 @@ pub fn render_download_task_row(
             t(locale, "installed.download_status_cancelling").to_string()
         } else if is_verifying_phase(task) {
             t(locale, "installed.download_status_verifying").to_string()
+        } else if task
+            .last_core_state
+            .is_some_and(|state| state.is_completed())
+        {
+            t(
+                locale,
+                if task.verified == Some(true) {
+                    "detail.install.hash_verified"
+                } else if task.mode == DownloadTaskMode::DownloadOnly {
+                    "detail.install.download_complete_saved"
+                } else {
+                    "detail.install.download_ready_install"
+                },
+            )
+            .to_owned()
         } else if task.total_bytes > 0 {
             format!(
                 "{} / {} · {:.1} MB/s",
@@ -100,10 +115,24 @@ pub fn render_download_task_row(
             "installed.install_status_completed"
         };
         t(locale, key).to_string()
+    } else if task.status == DownloadTaskStatus::Pending {
+        t(
+            locale,
+            if task.last_core_state == Some(yezi_core::models::DownloadState::RestartRequired) {
+                "uninstall_review.restart_required"
+            } else {
+                "uninstall_review.install_needs_verification"
+            },
+        )
+        .to_owned()
     } else if is_cancelled {
-        task.message
-            .clone()
-            .unwrap_or_else(|| t(locale, "installed.download_status_cancelled").to_string())
+        t(
+            locale,
+            task.cancellation_stage
+                .map(DownloadTaskItem::cancellation_key)
+                .unwrap_or("installed.download_status_cancelled"),
+        )
+        .to_owned()
     } else {
         let (text, show_badge) = failure_text(task, locale);
         show_tampered_badge = show_badge;
@@ -123,6 +152,10 @@ pub fn render_download_task_row(
 
     let detail_id = task.raw_app_id.clone();
     let store_detail = app_store.clone();
+    let title_id = detail_id.clone();
+    let store_title = app_store.clone();
+    let detail_label = format!("{}: {}", t(locale, "app.view_details"), task.app_name);
+    let transfer_label = format!("{} {}", t(locale, "detail.install.download"), task.app_name);
     let cancel_id = task.raw_app_id.clone();
     let store_cancel = app_store.clone();
     let retry_task = task.clone();
@@ -176,6 +209,25 @@ pub fn render_download_task_row(
                                 .overflow_hidden()
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "dl-detail-{}",
+                                            task.app_id
+                                        )))
+                                        .role(gpui::Role::Button)
+                                        .aria_label(detail_label)
+                                        .tab_index(0)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            store_title.update(cx, |s, cx| {
+                                                s.open_modal(
+                                                    OpenModal::AppDetail {
+                                                        app_id: title_id.clone(),
+                                                        force_refresh: false,
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        })
                                         .min_w(px(56.0))
                                         .truncate()
                                         .text_size(theme.typography.md)
@@ -237,6 +289,22 @@ pub fn render_download_task_row(
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "dl-status-{}",
+                                            task.app_id
+                                        )))
+                                        .map(|label| {
+                                            #[cfg(test)]
+                                            let label =
+                                                label.debug_selector(|| summary_text.clone());
+                                            label
+                                        })
+                                        .when(is_error, |this| {
+                                            crate::components::feedback::copyable_diagnostic(
+                                                this,
+                                                summary_text.clone(),
+                                            )
+                                        })
                                         .min_w_0()
                                         .truncate()
                                         .text_size(theme.typography.xs)
@@ -253,6 +321,20 @@ pub fn render_download_task_row(
                             |this, fraction| {
                                 this.child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "dl-progress-{}",
+                                            task.app_id
+                                        )))
+                                        .role(gpui::Role::ProgressIndicator)
+                                        .aria_label(transfer_label)
+                                        .when_some(
+                                            task.accessible_transfer_percent(),
+                                            |bar, value| {
+                                                bar.aria_min_numeric_value(0.0)
+                                                    .aria_max_numeric_value(100.0)
+                                                    .aria_numeric_value(value)
+                                            },
+                                        )
                                         .w_full()
                                         .max_w(px(360.0))
                                         .h(px(4.0))
@@ -342,15 +424,28 @@ pub fn render_download_task_row(
                     )
                 })
                 .when(
-                    is_cancelled || task.status == DownloadTaskStatus::Error,
+                    !task.is_tampered()
+                        && (is_cancelled || task.status == DownloadTaskStatus::Error),
                     |this| {
                         this.child(
                             Button::new(SharedString::from(format!("dl-retry-{}", task.app_id)))
+                                .debug_selector(|| "download-task-retry".into())
                                 .secondary()
                                 .xsmall()
                                 .compact()
                                 .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
-                                .label(t(locale, "installed.retry_download"))
+                                .label(t(
+                                    locale,
+                                    if task
+                                        .package_failure
+                                        .as_ref()
+                                        .is_some_and(|report| report.repair_details.is_some())
+                                    {
+                                        "installed.view_dependency_details"
+                                    } else {
+                                        "installed.retry_download"
+                                    },
+                                ))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     store_retry.update(cx, |s, cx| {
@@ -414,17 +509,21 @@ mod tests {
             icon_bg: None,
             asset_name: "tool.zip".to_string(),
             requested_asset: None,
+            observed_package_choice: None,
             mode: DownloadTaskMode::Install,
             status: DownloadTaskStatus::Downloading,
             downloaded_bytes: downloaded,
             total_bytes: total,
             speed_bytes_per_sec: 0,
             message: None,
+            package_failure: None,
+            cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir: None,
             single_file_name: None,
             file_path: None,
             sha256: None,
+            source_token: None,
             verified,
             last_core_state: Some(yezi_core::models::DownloadState::Downloading),
             started_at_ms: 0,
@@ -446,6 +545,147 @@ mod tests {
         assert_eq!(failure_text(&item, locale), (summary, false));
         item.message = Some("SHA-256 mismatch".into());
         assert_eq!(failure_text(&item, locale), ("SHA-256 mismatch", true));
+    }
+
+    #[gpui::test]
+    fn keyboard_opens_existing_task_detail_without_firing_neighbor_actions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::components::app_card::press_card_key;
+        use gpui::{AppContext as _, Context, VisualTestContext, Window};
+        struct Row(
+            Entity<AppStore>,
+            Entity<crate::modals::modal_host::ModalHost>,
+        );
+        impl gpui::Render for Row {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(render_download_task_row(
+                        &task(1, 2, None),
+                        None,
+                        true,
+                        self.0.clone(),
+                        Locale::current(cx),
+                        YeziTheme::global(cx),
+                    ))
+                    .child(self.1.clone())
+            }
+        }
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        let store_for_window = store.clone();
+        let window = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let host = cx.new(|cx| {
+                crate::modals::modal_host::ModalHost::new(store_for_window.clone(), window, cx)
+            });
+            let row = cx.new(|_| Row(store_for_window, host));
+            gpui_component::Root::new(row, window, cx)
+        });
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        press_card_key(&mut view, "tab");
+        let origin = view
+            .update(|window, cx| window.focused(cx))
+            .expect("task name has keyboard focus");
+        press_card_key(&mut view, "enter");
+        cx.read(|cx| {
+            assert_eq!(
+                store.read(cx).navigation.top_modal(),
+                Some(&OpenModal::AppDetail {
+                    app_id: "acme/tool".into(),
+                    force_refresh: false,
+                })
+            );
+        });
+        press_card_key(&mut view, "escape");
+        cx.read(|cx| assert!(store.read(cx).navigation.top_modal().is_none()));
+        assert_eq!(view.update(|window, cx| window.focused(cx)), Some(origin));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn retry_button_preserves_the_failed_observed_appx_selection(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Context, VisualTestContext, Window};
+        use yezi_core::models::{InstalledApp, VersionSource};
+        const ID: &str = "acme/tool";
+        const ASSET: &str = "tool-windows-x64.msix";
+        struct Row(Entity<AppStore>);
+        impl gpui::Render for Row {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let Some(task) = self.0.read(cx).downloads.get(ID).cloned() else {
+                    return div();
+                };
+                div().size_full().child(render_download_task_row(
+                    &task,
+                    None,
+                    true,
+                    self.0.clone(),
+                    Locale::current(cx),
+                    YeziTheme::global(cx),
+                ))
+            }
+        }
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            AppStore::capture_install_attempts(cx);
+            AppStore::init(cx)
+        });
+        store.update(cx, |s, cx| {
+            s.library.set_installed_apps(vec![InstalledApp {
+                app_id: ID.into(),
+                app_name: "Tool".into(),
+                version: "2.0.0.0".into(),
+                version_source: VersionSource::Probed,
+                installed_at: 100,
+                install_method: "appx_observed".into(),
+                install_scope: None,
+                install_path: r"C:\WindowsApps\Tool.exe".into(),
+                asset_name: String::new(),
+                asset_sha256: String::new(),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            }]);
+            s.update_selected_observed_package(ID, ASSET.into(), [0xab; 32], cx);
+            s.fail_observed_fixture_attempt("Windows refused the first request", cx);
+        });
+        let original = store.read_with(cx, |s, _| s.downloads.get(ID).unwrap().clone());
+        let for_view = store.clone();
+        let window = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let row = cx.new(|_| Row(for_view));
+            gpui_component::Root::new(row, window, cx)
+        });
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let retry = view
+            .debug_bounds("download-task-retry")
+            .expect("existing Retry button")
+            .center();
+        view.simulate_click(retry, gpui::Modifiers::none());
+        view.simulate_click(retry, gpui::Modifiers::none());
+        store.update(&mut view, |s, cx| {
+            let token = format!("appx-choice:{}", "ab".repeat(32));
+            assert_eq!(
+                AppStore::captured_observed_selection(cx),
+                Some((ASSET.into(), token))
+            );
+            let running = s.downloads.get(ID).unwrap();
+            assert_ne!(running.attempt_id, original.attempt_id);
+            assert_eq!(running.status, DownloadTaskStatus::Downloading);
+            s.fail_observed_fixture_attempt("The observed generation changed; choose again", cx);
+            s.retry_download_task(original.clone(), cx);
+            assert!(
+                AppStore::captured_observed_selection(cx).is_none(),
+                "stale failed task tried to rerun"
+            );
+        });
     }
 
     #[test]

@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ReviewContext, reviewToken, useReviewQueue } from '../../../app/hooks/useReviewQueue';
 import { UninstallReviewDialog } from '../../../app/UninstallReviewDialog';
 import { UninstallHistoryRow } from './UninstallHistoryRow';
+import macHistory from '../../../../../../tests/fixtures/macos_portable_shell_history.json';
 
 const api = vi.hoisted(() => ({
   uninstallHistory: vi.fn(), previewAction: vi.fn(), applyAction: vi.fn(), rescanLeftovers: vi.fn(),
@@ -82,4 +83,27 @@ it('paginates, isolates corrupt rows and leaves legacy backups read-only', async
   expect(screen.getByText(/uninstall_review.corrupt/)).toBeTruthy();
   expect(screen.queryByText('uninstall_review.restore')).toBeNull();
   expect(screen.queryByText('uninstall_review.delete_backup')).toBeNull();
+});
+
+it('walks a renamed macOS CLI restore without exposing actions on its external neighbor', async () => {
+  const [managed, external] = macHistory;
+  api.uninstallHistory.mockResolvedValueOnce([managed, external]).mockResolvedValueOnce([
+    { ...managed, status: 'restored', can_restore: false }, external,
+  ]);
+  api.previewAction.mockResolvedValueOnce({ token: 'restore-managed-only', target: managed.target, detail: 'managed backup' });
+  render(<Storage />);
+  fireEvent.click(screen.getByText('uninstall_review.history'));
+  const owned = (await screen.findByText(managed.target)).closest('section')!;
+  const neighbor = screen.getByText(external.target).closest('section')!;
+  expect(within(neighbor).queryByRole('button')).toBeNull();
+  expect(within(owned).queryByText('uninstall_review.delete_backup')).toBeNull();
+  fireEvent.click(within(owned).getByRole('button', { name: 'uninstall_review.restore' }));
+  expect(api.previewAction).toHaveBeenCalledExactlyOnceWith(managed.id, 'restore');
+  expect(await screen.findByText('managed backup')).toBeTruthy();
+  expect(api.applyAction).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('uninstall_review.confirm_restore'));
+  await waitFor(() => expect(api.applyAction).toHaveBeenCalledExactlyOnceWith('restore-managed-only'));
+  expect(await screen.findByText('uninstall_review.restored')).toBeTruthy();
+  expect(screen.getByText(external.target)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'uninstall_review.restore' })).toBeNull();
 });

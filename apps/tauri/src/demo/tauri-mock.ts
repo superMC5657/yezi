@@ -334,10 +334,15 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
         app: 'YeZi', exported_at: new Date().toISOString(), installed_count: apps.length, apps,
       }, null, 2) : null;
     }
+    case 'cached_card_actions':
+      // The browser demo has no desktop package manager or cached host capabilities.
+      return {};
     case 'get_installed_apps':
       return handleGetInstalledApps();
     case 'install_app':
       return handleInstallApp(a);
+    case 'download_progress_snapshot':
+      return []; // Demo emits its progress directly; it has no persistent queue.
     case 'download_asset':
       return handleDownloadAsset(a);
     case 'cancel_download':

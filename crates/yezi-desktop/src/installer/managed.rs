@@ -220,8 +220,49 @@ fn backfill_install_path(
     }
 }
 
+/// Projection for the existing asset picker, tied to both generations.
+pub fn project_observed_package_choice(
+    db: &Database,
+    id: &str,
+    detail: &mut yezi_model::models::AppDetail,
+) -> rusqlite::Result<()> {
+    let Some(app) = db.get_installed_app(id)? else {
+        return Ok(());
+    };
+    if app.install_method != super::appx_receipt::IMPORTED
+        || super::appx_receipt::Binding::load(db, &app).is_none()
+    {
+        return Ok(());
+    }
+    let revision = db.installation_revision(id)?;
+    let choices: Vec<_> = detail
+        .releases
+        .iter()
+        .map(|asset| {
+            if !asset.actions.is_some_and(|a| a.update.can_attempt()) {
+                return None;
+            }
+            super::appx_receipt::chosen_release(&app, revision, detail, asset)
+        })
+        .collect();
+    for (asset, choice) in detail.releases.iter_mut().zip(choices) {
+        if let Some(actions) = &mut asset.actions {
+            actions.observed_package_choice = choice;
+        }
+    }
+    Ok(())
+}
+
 /// 盘点自愈产物：需回写的变更行、版本被更正的应用、幽灵应用与状态不确定的应用。
 struct InstalledRefresh {
+    #[cfg(any(windows, feature = "deb-fixture"))]
+    appx_observations: BTreeMap<String, super::appx_receipt::Binding>,
+    #[cfg(target_os = "linux")]
+    deb_proofs: BTreeMap<String, String>,
+    #[cfg(target_os = "linux")]
+    rpm_observations: BTreeMap<String, super::rpm_deployment::InventoryBinding>,
+    #[cfg(target_os = "linux")]
+    rpm_missing: HashSet<String>,
     updated: Vec<InstalledApp>,
     /// 本地版本被更正的应用：(app_id, 新版本)，其判定行按新版本重算
     corrected_versions: Vec<(String, String)>,
@@ -232,21 +273,45 @@ struct InstalledRefresh {
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）：
 /// 短锁读库 → 阻塞线程池做注册表枚举与文件系统探测 → 有变更时再取短锁回写。
 pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<InstalledApp>> {
+    load_inventory(state, super::engine::ExternalEvidenceReader::default()).await
+}
+
+/// Only the embedding Core supplies the package-evidence reader; none of
+/// these probes are chosen by the UI, catalog, or a user-supplied path.
+#[doc(hidden)]
+pub async fn load_inventory_with_external_evidence(
+    state: &dyn InstallerHost,
+    reader: super::engine::ExternalEvidenceReader,
+) -> AppResult<Vec<InstalledApp>> {
+    load_inventory(state, reader).await
+}
+
+async fn load_inventory(
+    state: &dyn InstallerHost,
+    reader: super::engine::ExternalEvidenceReader,
+) -> AppResult<Vec<InstalledApp>> {
     // A transient lease conflict or a concurrent commit can invalidate a
     // projection. Retry with a new snapshot, never while holding a DB/OS lock.
     // Inconclusive file evidence alone is not a reason to rescan.
     for delay in [2, 8, 20] {
-        let (visible, retry) = inventory_attempt(state).await?;
+        let (visible, retry) = inventory_attempt(state, reader).await?;
         if !retry {
             return Ok(visible);
         }
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
-    Ok(inventory_attempt(state).await?.0)
+    Ok(inventory_attempt(state, reader).await?.0)
 }
 
-async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<InstalledApp>, bool)> {
-    let (revision, apps, expected, hidden) = {
+async fn inventory_attempt(
+    state: &dyn InstallerHost,
+    #[cfg_attr(
+        not(any(target_os = "linux", windows, feature = "deb-fixture")),
+        allow(unused_variables)
+    )]
+    reader: super::engine::ExternalEvidenceReader,
+) -> AppResult<(Vec<InstalledApp>, bool)> {
+    let (revision, apps, expected, hidden, pending_external) = {
         let db = state.db()?;
         db.in_write_scope(|| {
             let apps = db.get_managed_records()?;
@@ -259,15 +324,60 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                     hidden.insert(id.clone());
                 }
             }
-            Ok((db.inventory_revision(), apps, expected, hidden))
+            let pending = super::external_check::pending_inventory_ids(&db)?;
+            Ok((db.inventory_revision(), apps, expected, hidden, pending))
         })?
     };
+    #[cfg(target_os = "linux")]
+    let evidence = {
+        let db = state.db()?;
+        apps.iter()
+            .filter(|a| a.install_method == "deb" || a.install_method == "system_import")
+            .filter_map(|a| match receipt(&db, a) {
+                Ok(Some(proof)) if super::deb::Identity::parse(&proof).is_ok() => {
+                    Some((a.app_id.clone(), Some(proof)))
+                }
+                Err(_) if a.install_method == "deb" => Some((a.app_id.clone(), None)),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    #[cfg(target_os = "linux")]
+    let rpms = {
+        let db = state.db()?;
+        apps.iter()
+            .filter(|row| row.install_method == "rpm")
+            .map(|row| {
+                (
+                    row.app_id.clone(),
+                    super::rpm_deployment::InventoryBinding::load(&db, row)
+                        .ok()
+                        .flatten(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    #[cfg(any(windows, feature = "deb-fixture"))]
+    let packages = {
+        let db = state.db()?;
+        apps.iter()
+            .filter(|a| super::appx_receipt::is_installed(a))
+            .map(|a| (a.app_id.clone(), super::appx_receipt::Binding::load(&db, a)))
+            .collect::<BTreeMap<_, _>>()
+    };
+    #[cfg(target_os = "linux")]
+    let deb_src = (!evidence.is_empty())
+        .then(|| super::deb::inventory::InventorySource::new(state).ok())
+        .flatten();
     let locks = state.install_locks().coordinator.clone();
     let (refresh, _guards, skipped) = super::run_blocking(move || {
         let mut snapshots = BTreeMap::new();
         let mut skipped = HashSet::new();
         for app in apps {
             let id = app.app_id.clone();
+            if pending_external.contains(&id) {
+                continue;
+            }
             match inventory_lease(&locks, &app).and_then(|guard| guard.revision()) {
                 Ok(stamp) => {
                     snapshots.insert(id, (app, stamp));
@@ -277,8 +387,84 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 }
             }
         }
-        let mut refresh =
-            refresh_installed_apps(snapshots.values().map(|(app, _)| app.clone()).collect());
+        let apps = snapshots.values().map(|(app, _)| app.clone());
+        #[cfg(target_os = "linux")]
+        let apps =
+            apps.filter(|a| !evidence.contains_key(&a.app_id) && !rpms.contains_key(&a.app_id));
+        let mut refresh = refresh_installed_apps(apps.collect());
+        #[cfg(target_os = "linux")]
+        {
+            use super::deb::inventory::Observed;
+            let inventory = deb_src.as_ref().and_then(|sys| sys.read().ok());
+            for (id, proof) in &evidence {
+                let Some((app, _)) = snapshots.get(id) else {
+                    continue;
+                };
+                let seen = inventory
+                    .as_ref()
+                    .zip(proof.as_ref())
+                    .map_or(Observed::Uncertain, |(i, r)| i.app(app, r));
+                match seen {
+                    Observed::Unchanged => {}
+                    Observed::Missing => refresh.ghost_app_ids.push(id.clone()),
+                    Observed::Uncertain => refresh.uncertain.push(id.clone()),
+                    Observed::Changed(row, receipt) => {
+                        refresh.updated.push(*row);
+                        refresh.deb_proofs.insert(id.clone(), receipt);
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        for (id, binding) in &rpms {
+            use super::rpm_deployment::InventoryObservation::*;
+            let Some((row, _)) = snapshots.get(id) else {
+                continue;
+            };
+            match binding.as_ref().map_or(Uncertain, |b| b.observe(reader)) {
+                Present(current, version)
+                    if binding.as_ref() != Some(&current) || row.version != version =>
+                {
+                    refresh.updated.push(current.successor(row, version));
+                    refresh.rpm_observations.insert(id.clone(), current);
+                }
+                Present(..) => {}
+                Missing => {
+                    refresh.ghost_app_ids.push(id.clone());
+                    refresh.rpm_missing.insert(id.clone());
+                }
+                Uncertain => refresh.uncertain.push(id.clone()),
+            }
+        }
+        #[cfg(any(windows, feature = "deb-fixture"))]
+        {
+            for (id, binding) in &packages {
+                let Some((row, _)) = snapshots.get(id) else {
+                    continue;
+                };
+                if !refresh.uncertain.contains(id) {
+                    refresh.uncertain.push(id.clone());
+                }
+                let Some(binding) = binding else { continue };
+                match binding.observe(reader) {
+                    Some(None) => {
+                        refresh.uncertain.retain(|v| v != id);
+                        refresh.ghost_app_ids.push(id.clone());
+                    }
+                    Some(Some(current)) if binding.is_current(&current) => {
+                        refresh.uncertain.retain(|v| v != id);
+                    }
+                    Some(Some(current)) => {
+                        if let Some((new, observed)) = binding.external_successor(row, &current) {
+                            refresh.uncertain.retain(|v| v != id);
+                            refresh.updated.push(new);
+                            refresh.appx_observations.insert(id.clone(), observed);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
         let mut guards = Vec::new();
         for (id, (app, stamp)) in snapshots {
             let updated = refresh.updated.iter().find(|a| a.app_id == id);
@@ -289,8 +475,40 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 if guard.revision()? != stamp {
                     return Err("盘点期间资源已变更".into());
                 }
+                #[cfg(target_os = "linux")]
+                if refresh.rpm_missing.contains(&id) {
+                    use super::rpm_deployment::InventoryObservation::Missing;
+                    if !rpms
+                        .get(&id)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|b| b.observe(reader) == Missing)
+                    {
+                        return Err("RPM 包在盘点期间已改变".into());
+                    }
+                    if !hidden.contains(&id) {
+                        guard.invalidate()?;
+                    }
+                }
                 if let Some(new) = updated {
                     guard.lock_installed(new)?;
+                    #[cfg(target_os = "linux")]
+                    if let Some(binding) = refresh.rpm_observations.get(&id) {
+                        use super::rpm_deployment::InventoryObservation::Present;
+                        if binding.observe(reader) != Present(binding.clone(), new.version.clone())
+                        {
+                            return Err("RPM 包在盘点期间已改变".into());
+                        }
+                    }
+                    #[cfg(any(windows, feature = "deb-fixture"))]
+                    if let Some(binding) = refresh.appx_observations.get(&id) {
+                        let current = binding.observe(reader).flatten();
+                        if !current.is_some_and(|r| {
+                            binding.is_current(&r)
+                                && r.version.as_deref() == Some(new.version.as_str())
+                        }) {
+                            return Err("系统应用包的登记在盘点期间已改变".into());
+                        }
+                    }
                     guard.invalidate()?;
                 }
                 Ok(guard)
@@ -302,6 +520,16 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            refresh.deb_proofs.retain(|id, _| !skipped.contains(id));
+            refresh
+                .rpm_observations
+                .retain(|id, _| !skipped.contains(id));
+            refresh
+                .rpm_missing
+                .retain(|id| !skipped.contains(id) && !hidden.contains(id));
+        }
         refresh.updated.retain(|row| !skipped.contains(&row.app_id));
         refresh
             .corrected_versions
@@ -309,6 +537,7 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
         refresh.ghost_app_ids.retain(|id| !skipped.contains(id));
         let retry = !skipped.is_empty();
         refresh.uncertain.extend(skipped);
+        refresh.uncertain.extend(pending_external);
         (refresh, guards, retry)
     })
     .await?;
@@ -356,6 +585,24 @@ fn commit_inventory(
 fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) -> rusqlite::Result<()> {
     for updated in &refresh.updated {
         db.save_installed_app(updated)?;
+        #[cfg(target_os = "linux")]
+        if let Some(binding) = refresh.rpm_observations.get(&updated.app_id) {
+            binding.save(db, updated)?;
+        }
+        #[cfg(any(windows, feature = "deb-fixture"))]
+        if let Some(binding) = refresh.appx_observations.get(&updated.app_id) {
+            binding.save_observed(db, updated)?;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(proof) = refresh.deb_proofs.get(&updated.app_id) {
+            save_receipt(db, updated, proof)?;
+            db.remove_update_result(&updated.app_id)?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    for id in &refresh.rpm_missing {
+        db.advance_preview(&db.installation(id)?)?;
+        db.remove_update_result(id)?;
     }
     for (app_id, version) in &refresh.corrected_versions {
         rebase_cached_update(db, app_id, version);
@@ -673,6 +920,15 @@ fn refresh_installed_apps_with(
             continue;
         }
 
+        if super::appx_receipt::is_installed(app) {
+            // A package disappearing from the current user's registration does not
+            // authorize a name-based Win32 rescan or removal of another user's files.
+            #[cfg(windows)]
+            {
+                uncertain.push(app.app_id.clone());
+            }
+            continue;
+        }
         let Ok(present) = installed_path_present(app) else {
             uncertain.push(app.app_id.clone());
             continue;
@@ -687,7 +943,9 @@ fn refresh_installed_apps_with(
             }
             // A distro package can share the repository name with an unrelated
             // command (Orca IDE and GNOME Orca). Never rebind it by name.
-            if app.install_method == "deb" {
+            if app.install_method == "deb"
+                || (cfg!(target_os = "linux") && app.install_method == "system_import")
+            {
                 ghost_app_ids.push(app.app_id.clone());
                 continue;
             }
@@ -763,6 +1021,14 @@ fn refresh_installed_apps_with(
     }
 
     InstalledRefresh {
+        #[cfg(any(windows, feature = "deb-fixture"))]
+        appx_observations: Default::default(),
+        #[cfg(target_os = "linux")]
+        deb_proofs: Default::default(),
+        #[cfg(target_os = "linux")]
+        rpm_observations: Default::default(),
+        #[cfg(target_os = "linux")]
+        rpm_missing: Default::default(),
         uncertain,
         updated,
         corrected_versions,
@@ -861,23 +1127,98 @@ pub(crate) fn is_temp_installer_path(path: &str) -> bool {
         .any(|suffix| lower.ends_with(suffix))
 }
 
-fn spawn_in_parent_dir(exe_path: &std::path::Path, err_ctx: &str) -> Result<(), String> {
-    let parent = exe_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    std::process::Command::new(exe_path)
-        .current_dir(parent)
+/// Direct portable programs resolve sibling resources from their own directory.
+pub fn direct_executable_command(exe_path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(exe_path);
+    command.current_dir(
+        exe_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+    );
+    command
+}
+
+fn spawn_in_parent_dir(exe_path: &Path, err_ctx: &str) -> Result<(), String> {
+    direct_executable_command(exe_path)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("{}: {}", err_ctx, e))
 }
 
+fn launch_services_handoff(
+    path: &Path,
+    run: &mut impl FnMut(&mut std::process::Command) -> std::io::Result<std::process::ExitStatus>,
+) -> Result<(), String> {
+    // An absolute argument is never an option. Use the OS executable, not a
+    // similarly named command found on PATH. Do not pass -W: it waits for the
+    // *app* to quit, whereas only the Launch Services acknowledgement matters.
+    let target = std::path::absolute(path).map_err(|err| format!("无法核实启动路径：{err}"))?;
+    let mut command = std::process::Command::new("/usr/bin/open");
+    if let Some(parent) = target.parent() {
+        command.current_dir(parent);
+    }
+    command.arg(target);
+    let status = run(&mut command).map_err(|err| format!("无法请求 macOS 启动应用程序：{err}"))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(_) => Err(format!(
+            "macOS 未接受启动请求（{status}）。请从访达打开应用，查看系统提示后重试。"
+        )),
+        None => Err("未能确认系统是否已接收启动请求。请先查看应用是否已打开。".into()),
+    }
+}
+
 /// 解析并启动应用主程序（阻塞；须在阻塞线程池调用）：记录路径直启 → 真实路径探测 →
 /// 便携目录 → Windows 桌面快捷方式 → Linux desktop Exec / PATH；探测命中的新路径回写记录。
 pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResult<bool> {
+    launch_installed_app_with(state, app_id, cfg!(target_os = "macos"), |command| {
+        command.status()
+    })
+}
+
+fn launch_installed_app_with(
+    state: &dyn InstallerHost,
+    app_id: &str,
+    use_launch_services: bool,
+    mut run_open: impl FnMut(&mut std::process::Command) -> std::io::Result<std::process::ExitStatus>,
+) -> AppResult<bool> {
+    let mut launch = |path: &Path, context: &str| {
+        if use_launch_services {
+            launch_services_handoff(path, &mut run_open)
+        } else {
+            spawn_in_parent_dir(path, context)
+        }
+    };
     let guard = state.install_locks().try_acquire(app_id)?;
     let (installed_app_opt, revision) = {
         let db = state.db()?;
+        if let Some(_packaged) = db
+            .get_managed_record(app_id)?
+            .filter(super::appx_receipt::is_installed)
+        {
+            #[cfg(windows)]
+            let binding = super::appx_receipt::Binding::load(&db, &_packaged);
+            drop(db);
+            #[cfg(windows)]
+            if let Some(binding) = binding {
+                let family = binding
+                    .expected
+                    .product
+                    .strip_prefix("appx:")
+                    .ok_or("缺少包族信息")?;
+                guard.lock_installed(&_packaged)?;
+                super::platform::windows::appx_native::launch(
+                    family,
+                    &binding.expected.publisher,
+                    &binding.full,
+                    &binding.aumid().ok_or("缺少已绑定的应用启动标识")?,
+                    Path::new(&_packaged.install_path),
+                )?;
+                return Ok(true);
+            }
+            return Err("无法核实此 Windows 应用包的启动身份，请从 Windows 开始菜单启动".into());
+        }
         db.in_write_scope(|| {
             Ok((
                 db.get_installed_app(app_id)?,
@@ -890,19 +1231,49 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
     }
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
+        #[cfg(target_os = "linux")]
+        if app.install_method == "rpm" {
+            let binding = {
+                let db = state.db()?;
+                super::rpm_deployment::InventoryBinding::load(&db, app)?
+            };
+            let path = binding
+                .as_ref()
+                .and_then(|b| b.exact_launch_entry(Default::default()))
+                .ok_or("无法核实 RPM 包的程序入口，请从系统软件包管理器核对")?;
+            if state.db()?.installation_revision(app_id)? != revision {
+                return Err("安装状态已变更，请重新打开".into());
+            }
+            // No chmod, installer replay or same-name filesystem discovery.
+            spawn_in_parent_dir(Path::new(path), "启动 RPM 应用程序失败")?;
+            return Ok(true);
+        }
+        #[cfg(target_os = "linux")]
+        if app.install_method == "deb"
+            || (app.install_method == "system_import" && {
+                let db = state.db()?;
+                receipt(&db, app)?
+                    .as_deref()
+                    .is_some_and(|r| super::deb::Identity::parse(r).is_ok())
+            })
+        {
+            return super::deb::launch(state, app);
+        }
+        #[cfg(target_os = "linux")]
+        super::deb::guard_legacy_import(state, app)?;
         let clean_path = app.install_path.trim().trim_matches('"').to_string();
         if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
             super::node_pm::launch_managed_cli(app)?;
             return Ok(true);
         }
         (app.app_name.clone(), clean_path, None)
-    } else if state
-        .db()?
-        .get_managed_record(app_id)?
-        .is_some_and(|a| a.install_method == "deb")
-    {
+    } else if state.db()?.get_managed_record(app_id)?.is_some_and(|a| {
+        a.install_method == "deb"
+            || (cfg!(target_os = "linux")
+                && matches!(a.install_method.as_str(), "rpm" | "system_import"))
+    }) {
         // Hidden records still own the catalog id; discovery by name can launch another package.
-        return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
+        return Err("原系统包的程序入口已失效，请刷新已安装列表".into());
     } else if let Some(c) = state.get_catalog_item(app_id) {
         let p = yezi_scanner::AppScanner::resolve_installed_app_path(&c.name, &c.id, Some(&c.repo))
             .unwrap_or_default();
@@ -916,14 +1287,14 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
     let is_temp_installer = is_temp_installer_path(&target_path);
 
     if !is_temp_installer {
-        #[cfg(target_os = "macos")]
-        if path_obj.exists()
-            && ((path_obj.is_dir() && target_path.ends_with(".app")) || path_obj.is_file())
+        if use_launch_services
+            && ((path_obj.is_dir()
+                && path_obj
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("app")))
+                || path_obj.is_file())
         {
-            std::process::Command::new("open")
-                .arg(&target_path)
-                .spawn()
-                .map_err(|e| format!("启动 macOS 应用程序失败: {}", e))?;
+            launch(path_obj, "启动 macOS 应用程序失败")?;
             return Ok(true);
         }
 
@@ -941,7 +1312,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
                     return Ok(true);
                 }
             } else if ext.eq_ignore_ascii_case("exe") {
-                spawn_in_parent_dir(path_obj, "启动应用程序失败")?;
+                launch(path_obj, "启动应用程序失败")?;
                 return Ok(true);
             } else if ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1") {
                 super::node_pm::launch_cli_in_terminal(&super::node_pm::CliLaunch::Script(
@@ -965,10 +1336,10 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         }
     }
 
-    if installed_app_opt
-        .as_ref()
-        .is_some_and(|a| a.install_method == "deb")
-    {
+    if installed_app_opt.as_ref().is_some_and(|a| {
+        a.install_method == "deb"
+            || (cfg!(target_os = "linux") && a.install_method == "system_import")
+    }) {
         return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
     }
     // 探测真实可执行路径
@@ -992,7 +1363,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         let exe_path = std::path::Path::new(&exe_str);
         if exe_path.is_file() {
             guard.lock_path(exe_path)?;
-            spawn_in_parent_dir(exe_path, "启动应用程序失败")?;
+            launch(exe_path, "启动应用程序失败")?;
             backfill_install_path(
                 state,
                 &installed_app_opt,
@@ -1015,7 +1386,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         ) {
             let exe_path = std::path::Path::new(&exe_str);
             if exe_path.is_file() {
-                spawn_in_parent_dir(exe_path, "启动便携版失败")?;
+                launch(exe_path, "启动便携版失败")?;
                 return Ok(true);
             }
         }
@@ -1098,11 +1469,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
 mod tests;
 
 #[cfg(any(windows, target_os = "linux"))]
-pub(super) fn save_receipt(
-    db: &Database,
-    app: &InstalledApp,
-    receipt: &str,
-) -> rusqlite::Result<()> {
+pub fn save_receipt(db: &Database, app: &InstalledApp, receipt: &str) -> rusqlite::Result<()> {
     db.exec_write(
         "INSERT OR REPLACE INTO installer_evidence VALUES (?1,?2,?3,?4)",
         rusqlite::params![app.app_id, app.installed_at, app.install_path, receipt],

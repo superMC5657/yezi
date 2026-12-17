@@ -60,6 +60,15 @@ pub fn is_app_bundle_tarball(name_lower: &str) -> bool {
         || name_lower.ends_with(".app.tar")
 }
 
+pub(crate) fn is_manual_archive(lower: &str) -> bool {
+    [".7z", ".rar", ".tar.bz2"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+        && !["debug", "symbols", "debuginfo", "dsym", "pdb", "src"]
+            .iter()
+            .any(|word| super::vocab::contains_word(lower, word))
+}
+
 /// 是否为 tarball 扩展名（包含 `.tar.bz2` 等不支持解压的后缀，后者另在 `classify_single` 中归为 `AssetKind::Other` 拦截）。
 pub(crate) fn is_tar_archive(name_lower: &str) -> bool {
     name_lower.ends_with(".tar.gz")
@@ -271,7 +280,7 @@ pub fn classify_single(filename: &str) -> SingleClassification {
             arch_match.arch,
             arch_match.explicit,
         )
-    } else if n.ends_with(".msix") || n.ends_with(".msixbundle") {
+    } else if crate::vocab::is_windows_app_package(n) {
         (
             AssetKind::Other,
             true,
@@ -372,14 +381,18 @@ pub fn classify_single(filename: &str) -> SingleClassification {
                 ),
             }
         }
-    } else if n.ends_with(".7z") || n.ends_with(".tar.bz2") {
+    } else if n.ends_with(".7z") || n.ends_with(".rar") || n.ends_with(".tar.bz2") {
         (
             AssetKind::Other,
             false,
-            DetectedOs::Unknown,
-            OsConfidence::None,
-            DetectedArch::Universal,
-            false,
+            detect_explicit_os(n).unwrap_or(DetectedOs::Unknown),
+            if detect_explicit_os(n).is_some() {
+                OsConfidence::Explicit
+            } else {
+                OsConfidence::None
+            },
+            arch_match.arch,
+            arch_match.explicit,
         )
     } else if n.ends_with(".spk")
         || n.ends_with(".fpk")

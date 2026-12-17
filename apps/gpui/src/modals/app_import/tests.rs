@@ -11,6 +11,7 @@ fn sample_candidate(
     loc: Option<&str>,
 ) -> MatchedSourceCandidate {
     MatchedSourceCandidate {
+        deb_entry_choice: None,
         scanned: ScannedRawApp {
             display_name: "Demo App".to_string(),
             display_version: "1.2.3".to_string(),
@@ -40,6 +41,7 @@ fn sample_match(
     alternatives: Vec<MatchedSourceCandidate>,
 ) -> AppMatchResult {
     AppMatchResult {
+        deb_entry_choice: primary.deb_entry_choice,
         scanned: primary.scanned,
         catalog_id: id.to_string(),
         name: id.to_string(),
@@ -150,5 +152,153 @@ fn app_import_defaults_to_high_confidence_and_switches_alternative_sources(
                 Some("D:/Portable/cli.exe")
             );
         });
+    });
+}
+
+#[gpui::test]
+fn app_import_requires_explicit_deb_source_and_binds_only_the_selected_program(
+    cx: &mut TestAppContext,
+) {
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::EnUs);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
+    modal.update(cx, |m, cx| {
+        let candidate = |entry: &str| {
+            let mut row = sample_candidate(
+                SourceKind::Desktop,
+                0.95,
+                Some("editor:amd64"),
+                Some("/usr/bin/editor"),
+                None,
+            );
+            row.deb_entry_choice = Some(entry.into());
+            row
+        };
+        let id = "acme/editor";
+        m.apply_scan_results(
+            vec![sample_match(
+                id,
+                0.95,
+                candidate("default-entry"),
+                vec![candidate("review-entry")],
+            )],
+            cx,
+        );
+        assert!(m.selected_ids.is_empty());
+        m.toggle_select_all(cx);
+        assert!(m.selected_ids.is_empty());
+        m.toggle_select(id, cx);
+        assert!(m.selected_ids.is_empty());
+        m.select_source(id, 100, cx);
+        assert_eq!(m.eligible_count(), 0);
+        m.select_source(id, 1, cx);
+        m.toggle_select(id, cx);
+        let requests = build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.app_id, id);
+        assert_eq!(request.install_path.as_deref(), Some("/usr/bin/editor"));
+        assert_eq!(request.deb_entry_choice.as_deref(), Some("review-entry"));
+        assert_eq!(request.package_name.as_deref(), Some("editor:amd64"));
+        assert!(request.install_method.is_none());
+        assert!(request.uninstall_command.is_none());
+    });
+}
+
+#[gpui::test]
+fn orca_explicit_gui_and_cli_import_both_keep_the_exact_debian_source(cx: &mut TestAppContext) {
+    let expected: Vec<yezi_core::scanner::ImportAppRequest> = serde_json::from_str(include_str!(
+        "../../../../../crates/yezi-core/tests/fixtures/048_orca_import_requests.json"
+    ))
+    .unwrap();
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
+    modal.update(cx, |m, cx| {
+        let gui = &expected[0];
+        let cli = &expected[1];
+        let reader = &expected[2];
+        let candidate = |row: &yezi_core::scanner::ImportAppRequest| {
+            let mut choice = sample_candidate(
+                SourceKind::Desktop,
+                0.95,
+                row.package_name.as_deref(),
+                row.install_path.as_deref(),
+                None,
+            );
+            choice.scanned.uninstall_string = Some("unverified scanner command".into());
+            choice.local_version.clone_from(&row.version);
+            choice
+        };
+        let mut result = sample_match(&gui.app_id, 0.95, candidate(gui), vec![candidate(cli)]);
+        result.name.clone_from(&gui.app_name);
+        m.apply_scan_results(vec![result], cx);
+        m.toggle_select_all(cx);
+        assert!(m.selected_ids.is_empty());
+        for (index, expected) in [gui, cli].into_iter().enumerate() {
+            m.select_source(&expected.app_id, index, cx);
+            if !m.selected_ids.contains(&expected.app_id) {
+                m.toggle_select(&expected.app_id, cx);
+            }
+            let requests =
+                build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                serde_json::to_value(&requests[0]).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
+            assert_ne!(requests[0].install_path, reader.install_path);
+        }
+    });
+}
+
+#[gpui::test]
+fn macos_import_sends_the_scanner_verified_bundle_main_entry(cx: &mut TestAppContext) {
+    let wire = include_str!(
+        "../../../../../crates/yezi-core/tests/fixtures/048_macos_import_request.json"
+    );
+    let expected: yezi_core::scanner::ImportAppRequest = serde_json::from_str(wire).unwrap();
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
+    modal.update(cx, |m, cx| {
+        let mut bundle = sample_candidate(
+            SourceKind::MacosApp,
+            0.99,
+            None,
+            expected.install_path.as_deref(),
+            Some("/Applications/My Palette.app"),
+        );
+        bundle.local_version.clone_from(&expected.version);
+        bundle
+            .scanned
+            .display_icon
+            .clone_from(&expected.install_path);
+        bundle.scanned.installed_at = expected.installed_at;
+        let mut result = sample_match(&expected.app_id, 0.99, bundle, vec![]);
+        result.name.clone_from(&expected.app_name);
+        m.apply_scan_results(vec![result], cx);
+        assert!(m.selected_ids.contains(&expected.app_id));
+        let requests = build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&requests[0]).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
     });
 }

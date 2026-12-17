@@ -281,6 +281,35 @@ pub async fn probe_installed_version(state: &dyn InstallerHost, app_id: &str) ->
     };
     let app = app.ok_or_else(|| format!("未找到已安装或管理的应用: {app_id}"))?;
     guard.lock_installed(&app)?;
+    if super::appx_receipt::is_installed(&app) {
+        // Package applications are activated through their OS registration;
+        // running the raw executable with --version is not an alternate activation mode.
+        #[cfg(windows)]
+        {
+            let binding = {
+                let db = state.db()?;
+                super::appx_receipt::Binding::load(&db, &app)
+            }
+            .ok_or("缺少此安装代的 Windows 包凭据；未执行程序")?;
+            let observed = super::run_blocking(move || {
+                let family = binding.expected.product.strip_prefix("appx:")?;
+                let [current]: [_; 1] = super::platform::windows::appx_native::current(family)?
+                    .try_into()
+                    .ok()?;
+                (current.full == binding.full
+                    && current.publisher == binding.expected.publisher
+                    && current.entry == std::path::Path::new(&app.install_path)
+                    && binding.aumid().as_deref() == Some(current.aumid.as_str()))
+                .then_some(current.version)
+            })
+            .await?;
+            return observed.ok_or_else(|| {
+                crate::AppError::new("无法核对此 Windows 应用包的当前用户注册版本；未执行程序")
+            });
+        }
+        #[cfg(not(windows))]
+        return Err("只能从 Windows 当前用户的包注册读取版本；未执行程序".into());
+    }
     let target_app = app.clone();
     let exe = guard
         .scope(super::run_blocking(move || {

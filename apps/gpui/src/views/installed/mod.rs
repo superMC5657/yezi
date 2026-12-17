@@ -570,6 +570,7 @@ impl InstalledView {
     ) -> AnyElement {
         let store = self.app_store.clone();
         Button::new("installed-update-all-btn")
+            .debug_selector(|| "installed-update-all-btn".into())
             .primary()
             .xsmall()
             .compact()
@@ -1308,6 +1309,86 @@ mod tests {
             icon: None,
             icon_bg: None,
         }
+    }
+
+    #[gpui::test]
+    fn deb_installed_row_keeps_package_version_when_release_build_changes(cx: &mut TestAppContext) {
+        let id = "acme/review-ide";
+        let mut app = sample_installed(id, "Review IDE");
+        app.version = "1.5.0".into();
+        // Reconciled dpkg rows have an authoritative, non-editable auto version.
+        app.version_source = VersionSource::Auto;
+        app.install_path = "/usr/bin/review-ide".into();
+        app.install_method = "deb".into();
+        app.asset_name = "review-ide_2.0.0_all.deb".into();
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate(ViewType::Installed, cx);
+                    s.library.set_installed_apps(vec![app.clone()]);
+                    cx.notify();
+                });
+                let view = cx.new(|cx| InstalledView::new(store.clone(), window, cx));
+                (store, Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.), px(800.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            // The first pass measures the viewport; the second includes its row.
+            for _ in 0..2 {
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("installed-acme/review-ide").is_some());
+        assert!(vcx
+            .debug_bounds("installed-version-chip-false-1.5.0")
+            .is_some());
+        assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
+
+        let wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/deb_rebuild_update.json"
+        ))
+        .unwrap();
+        let item = UpdateItem {
+            app_id: wire["app_id"].as_str().unwrap().into(),
+            app_name: app.app_name,
+            current_version: wire["current_version"].as_str().unwrap().into(),
+            latest_version: wire["latest_version"].as_str().unwrap().into(),
+            changelog: "Same tag, verified new archive".into(),
+            icon: None,
+            icon_bg: None,
+        };
+        // A retired check for an installation whose *local* version was 2.0.0
+        // cannot update this 1.5.0 row. Do not weaken that stale-event guard.
+        let mut stale = item.clone();
+        stale.current_version.clone_from(&item.latest_version);
+        store.update(&mut vcx, |s, cx| {
+            s.handle_core_event(&CoreEvent::UpdateItemFound(stale), cx)
+        });
+        draw(&mut vcx);
+        assert!(vcx
+            .debug_bounds("installed-version-chip-true-2.0.0")
+            .is_none());
+        assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
+        store.update(&mut vcx, |s, cx| {
+            s.handle_core_event(&CoreEvent::UpdateItemFound(item), cx)
+        });
+        draw(&mut vcx);
+        assert!(vcx
+            .debug_bounds("installed-version-chip-false-1.5.0")
+            .is_some());
+        assert!(vcx
+            .debug_bounds("installed-version-chip-true-2.0.0")
+            .is_some());
+        assert!(vcx.debug_bounds("row-log-acme/review-ide").is_some());
     }
 
     #[gpui::test]

@@ -51,8 +51,56 @@ pub struct AppSummary {
     pub core: AppCore,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Local advisory state, never an authorization to change files or packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionAvailability {
+    Available,
+    RequiresInspection,
+    WrongPlatform,
+    WrongArchitecture,
+    UnsupportedFormat,
+    RequiresWindowsAppInstaller,
+    MissingPackageTool,
+    MissingAuthorizationTool,
+    MissingRemovalHelper,
+    RequiresSystemRpmUpdate,
+}
+impl ActionAvailability {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::RequiresInspection => "requires_inspection",
+            Self::WrongPlatform => "wrong_platform",
+            Self::WrongArchitecture => "wrong_architecture",
+            Self::UnsupportedFormat => "unsupported_format",
+            Self::RequiresWindowsAppInstaller => "requires_windows_app_installer",
+            Self::MissingPackageTool => "missing_package_tool",
+            Self::MissingAuthorizationTool => "missing_authorization_tool",
+            Self::RequiresSystemRpmUpdate => "requires_system_rpm_update",
+            Self::MissingRemovalHelper => "missing_removal_helper",
+        }
+    }
+    pub fn can_attempt(self) -> bool {
+        matches!(self, Self::Available | Self::RequiresInspection)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseActions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_package_choice: Option<[u8; 32]>,
+    pub install: ActionAvailability,
+    pub update: ActionAvailability,
+    pub download: ActionAvailability,
+    pub uninstall: ActionAvailability,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAsset {
+    /// Stable upstream asset identity (a decimal string to preserve all GitHub IDs in JS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_id: Option<String>,
     pub name: String,
     pub download_url: String,
     pub size_bytes: u64,
@@ -63,6 +111,9 @@ pub struct ReleaseAsset {
     /// 后端按宿主平台与仓库名择出的首选资产（至多一个）；前端在同分资产间据此打破平局。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recommended: bool,
+    /// Recomputed locally after loading persisted or remote release metadata.
+    #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<ReleaseActions>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -385,6 +436,8 @@ pub enum DownloadState {
     Installing,
     Verified,
     CompletedUnverified,
+    InstallNeedsVerification,
+    RestartRequired,
     Cancelled,
     Error,
     Tampered,
@@ -398,6 +451,8 @@ impl DownloadState {
             Self::Installing => "installing",
             Self::Verified => "verified",
             Self::CompletedUnverified => "completed_unverified",
+            Self::InstallNeedsVerification => "install_needs_verification",
+            Self::RestartRequired => "restart_required",
             Self::Cancelled => "cancelled",
             Self::Error => "error",
             Self::Tampered => "tampered",
@@ -446,6 +501,11 @@ mod download_state_tests {
             (DownloadState::CompletedUnverified, "completed_unverified"),
             (DownloadState::Cancelled, "cancelled"),
             (DownloadState::Error, "error"),
+            (
+                DownloadState::InstallNeedsVerification,
+                "install_needs_verification",
+            ),
+            (DownloadState::RestartRequired, "restart_required"),
             (DownloadState::Tampered, "tampered"),
         ] {
             let json = serde_json::to_string(&state).unwrap();
@@ -481,6 +541,9 @@ pub struct DownloadProgressPayload {
 pub struct DownloadTask {
     #[serde(flatten)]
     pub progress: DownloadProgressPayload,
+    /// Set only after a pending external deployment is independently observed and committed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub install_reconciled: bool,
     pub updated_at: i64,
 }
 
@@ -488,6 +551,7 @@ impl DownloadTask {
     pub fn from_progress(progress: DownloadProgressPayload, updated_at: i64) -> Self {
         Self {
             progress,
+            install_reconciled: false,
             updated_at,
         }
     }

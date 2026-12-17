@@ -2,13 +2,23 @@
 #![cfg(target_os = "linux")]
 #[cfg(test)]
 pub(super) mod consent;
+mod entry;
 mod install;
+pub use install::import_evidence;
+pub use journal::{prepare_entry_selection, scanner_choices};
+pub(super) mod inventory;
+mod journal;
+pub(in crate::installer) use journal::stop_known_blocked_repair;
+pub(super) use journal::{reconcile as reconcile_install, Target};
 #[cfg(test)]
 mod lifecycle_tests;
-pub(super) use install::{deploy, Identity};
+pub(super) use install::{deploy, guard_legacy_import, launch, Identity};
 mod policy;
-mod system;
-#[cfg(test)]
+#[cfg(any(test, feature = "deb-fixture"))]
+pub(super) mod sandbox;
+mod software_center;
+pub(super) mod system;
+#[cfg(any(test, feature = "deb-fixture"))]
 mod transaction;
 
 use super::InstallerHost;
@@ -46,6 +56,47 @@ fn available_shmem(info: &str) -> Option<u64> {
         .checked_mul(1024)
 }
 
+// A hard cgroup-v2 ceiling is useful only when both memory and swap
+// are finite. Do not subtract current use (it may include reclaimable cache).
+fn cgroup_ceiling(root: &Path, membership: &str) -> Option<u64> {
+    let group = membership.lines().find_map(|l| l.strip_prefix("0::/"))?;
+    let rel = Path::new(group);
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let leaf = root.join(rel);
+    leaf.ancestors()
+        .take_while(|p| p.starts_with(root))
+        .filter_map(|p| {
+            let read = |k| {
+                std::fs::read_to_string(p.join(k))
+                    .ok()?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            };
+            read("memory.max")?.checked_add(read("memory.swap.max")?)
+        })
+        .min()
+}
+
+#[test]
+fn cgroup_upper_bound_needs_two_finite_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("child");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::write(child.join("memory.max"), "4096").unwrap();
+    std::fs::write(child.join("memory.swap.max"), "max").unwrap();
+    assert_eq!(cgroup_ceiling(dir.path(), "0::/child"), None);
+    std::fs::write(dir.path().join("memory.max"), "4000").unwrap();
+    std::fs::write(dir.path().join("memory.swap.max"), "800").unwrap();
+    assert_eq!(cgroup_ceiling(dir.path(), "0::/child"), Some(4800));
+    assert_eq!(cgroup_ceiling(dir.path(), "0::/../"), None);
+}
+
 #[test]
 fn memory_estimate_includes_swap_and_requires_both_fields() {
     assert_eq!(
@@ -55,45 +106,101 @@ fn memory_estimate_includes_swap_and_requires_both_fields() {
     assert_eq!(available_shmem("MemAvailable: 8 kB\n"), None);
 }
 
-impl Archive {
-    pub fn prepare(source: &Path, sha256: &str) -> crate::AppResult<Self> {
-        use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
-        use std::io::Read;
+fn create_archive_fd<T>(
+    mut create: impl FnMut(rustix::fs::MemfdFlags) -> rustix::io::Result<T>,
+) -> rustix::io::Result<T> {
+    use rustix::fs::MemfdFlags;
+    let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
+    create(flags | MemfdFlags::NOEXEC_SEAL).or_else(|e| match e {
+        rustix::io::Errno::INVAL => create(flags),
+        _ => Err(e),
+    })
+}
+fn ensure_capacity(
+    len: u64,
+    hard_limit: Option<u64>,
+    available: Option<u64>,
+) -> crate::AppResult<()> {
+    if hard_limit.is_some_and(|n| len > n) || available.is_some_and(|n| len > n) {
+        Err("可用内存和交换空间不足以封存安装包，请释放内存后重试".into())
+    } else {
+        Ok(())
+    }
+}
+#[test]
+fn memfd_compatibility_only_retries_einval_and_memory_preflight_is_non_destructive() {
+    use rustix::{fs::MemfdFlags, io::Errno};
+    let mut seen = Vec::new();
+    create_archive_fd(|f| {
+        seen.push(f);
+        if f.contains(MemfdFlags::NOEXEC_SEAL) {
+            Err(Errno::INVAL)
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].contains(MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING));
+    assert!(!seen[1].contains(MemfdFlags::NOEXEC_SEAL));
+    let mut calls = 0;
+    assert_eq!(
+        create_archive_fd::<()>(|_| {
+            calls += 1;
+            Err(Errno::NOMEM)
+        }),
+        Err(Errno::NOMEM)
+    );
+    assert_eq!(calls, 1);
+    let tmp = tempfile::tempfile().unwrap();
+    tmp.set_len(2u64 << 30).unwrap();
+    assert!(ensure_capacity(tmp.metadata().unwrap().len(), Some(64 << 20), None).is_err());
+    assert!(ensure_capacity(16 << 10, None, None).is_ok());
+}
 
-        let input = File::open(source)?;
-        let len = input.metadata()?.len();
-        if std::fs::read_to_string("/proc/meminfo")
+/// Keep a verified immutable snapshot alive through metadata inspection and
+/// the interactive system handoff for either Debian or RPM packages.
+pub(super) fn sealed_package(source: &Path, sha256: &str) -> crate::AppResult<(File, PathBuf)> {
+    use rustix::fs::{fcntl_add_seals, memfd_create, SealFlags};
+    use std::io::Read;
+
+    let input = File::open(source)?;
+    let len = input.metadata()?.len();
+    let limit = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|s| cgroup_ceiling(Path::new("/sys/fs/cgroup"), &s));
+    ensure_capacity(
+        len,
+        limit,
+        std::fs::read_to_string("/proc/meminfo")
             .ok()
-            .and_then(|info| available_shmem(&info))
-            .is_some_and(|available| len > available)
-        {
-            return Err("可用内存和交换空间不足以封存 deb 安装包，请释放内存后重试".into());
-        }
-        let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
-        let fd = memfd_create("yezi.deb", flags | MemfdFlags::NOEXEC_SEAL)
-            .or_else(|err| match err {
-                rustix::io::Errno::INVAL => memfd_create("yezi.deb", flags),
-                _ => Err(err),
-            })
-            .map_err(|e| format!("无法创建 deb 封存文件，请检查系统内存或内核支持：{e}"))?;
-        let mut file = File::from(fd);
-        std::io::copy(&mut input.take(len), &mut file)
-            .map_err(|e| format!("无法封存 deb，请检查可用内存和交换空间：{e}"))?;
-        fcntl_add_seals(
-            &file,
-            SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
-        )
-        .map_err(std::io::Error::from)?;
-        let path = PathBuf::from(format!(
-            "/proc/{}/fd/{}",
-            std::process::id(),
-            file.as_raw_fd()
-        ));
-        let (_, digest) = super::downloader_progress::sha256_of_file_blocking(&path)?;
-        if !digest.eq_ignore_ascii_case(sha256) {
-            return Err("deb 安装包与下载时的校验值不符，请重新下载".into());
-        }
-        let identity = archive_identity(&path)?;
+            .and_then(|s| available_shmem(&s)),
+    )?;
+    let fd = create_archive_fd(|flags| memfd_create("yezi-package", flags))
+        .map_err(|e| format!("无法创建软件包封存文件，请检查系统内存或内核支持：{e}"))?;
+    let mut file = File::from(fd);
+    std::io::copy(&mut input.take(len), &mut file)
+        .map_err(|e| format!("无法封存软件包，请检查可用内存和交换空间：{e}"))?;
+    fcntl_add_seals(
+        &file,
+        SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
+    )
+    .map_err(std::io::Error::from)?;
+    let path = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        file.as_raw_fd()
+    ));
+    let (_, digest) = super::downloader_progress::sha256_of_file_blocking(&path)?;
+    if !digest.eq_ignore_ascii_case(sha256) {
+        return Err("安装包与下载时的校验值不符，请重新下载".into());
+    }
+    Ok((file, path))
+}
+impl Archive {
+    fn prepare(sys: &dyn Host, source: &Path, sha256: &str) -> crate::AppResult<Self> {
+        let (file, path) = sealed_package(source, sha256)?;
+        let identity = archive_identity(sys, &path)?;
         Ok(Self {
             _file: file,
             path,
@@ -102,13 +209,14 @@ impl Archive {
     }
 }
 
-fn archive_identity(path: &Path) -> Result<Identity, String> {
+fn archive_identity(sys: &dyn Host, path: &Path) -> Result<Identity, String> {
     let file = path
         .to_str()
         .filter(|_| path.is_absolute())
         .ok_or("无效的 deb 路径")?;
     let field = |key| {
-        let output = system::query_output("/usr/bin/dpkg-deb", &["-f", file, key])
+        let output = sys
+            .output("/usr/bin/dpkg-deb", &["-f", file, key])
             .map_err(|_| "无法使用 dpkg-deb，请检查系统是否支持 deb 或选择其他格式")?;
         if output.code != Some(0) {
             return Err("无法读取 deb 安装包，请检查文件是否完整".to_owned());
@@ -133,6 +241,9 @@ fn archive_and_remove_compete_across_application_ids() {
 }
 
 trait Host: System {
+    fn output(&self, tool: &str, args: &[&str]) -> Result<system::QueryOutput, String> {
+        system::query_output(tool, args)
+    }
     fn root(&self) -> &Path {
         Path::new("/")
     }
@@ -202,6 +313,10 @@ fn authorized(
 }
 
 fn host(_state: &dyn InstallerHost) -> Result<Arc<dyn Host>, String> {
+    #[cfg(feature = "deb-fixture")]
+    if let Some(sys) = _state.deb_test_system().or_else(sandbox::active) {
+        return Ok(sys);
+    }
     #[cfg(test)]
     return _state
         .deb_fixture()
@@ -225,6 +340,9 @@ async fn prepare(
         super::managed::receipt(&db, app)
             .map_err(|_| "安装凭据已失配或不可读，请使用系统包管理器")?
     };
+    if receipt.is_none() {
+        guard_legacy_import(state, app)?;
+    }
     let sys = host(state)?;
     let (plan, direct) = super::run_blocking(move || {
         let path = install::logical_path(&*sys, &path)?;
@@ -298,7 +416,7 @@ pub(super) enum Manager {
     Rpm,
 }
 
-fn classify_ownership(
+pub(super) fn classify_ownership(
     manager: Manager,
     path: &str,
     result: Result<system::QueryOutput, String>,
@@ -508,7 +626,7 @@ fn inspect_ownership(path: &str, mgr: Manager) -> Option<Ownership> {
 fn changed_deb_is_rejected_before_reading_metadata() {
     let source = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(source.path(), b"replaced").unwrap();
-    let err = Archive::prepare(source.path(), &policy::hash("downloaded"))
+    let err = Archive::prepare(&Native, source.path(), &policy::hash("downloaded"))
         .err()
         .unwrap();
     assert!(err.to_string().contains("校验值不符"));
@@ -637,4 +755,19 @@ mod ownership_tests {
         );
         assert_eq!(combine_paths(&paths, |p| Owned(p.into())), Unknown);
     }
+}
+
+#[test]
+fn rpm_sealed_archive_survives_replacement_before_handoff() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("ordinary.rpm");
+    std::fs::write(&source, b"first downloaded fixture").unwrap();
+    let (_, digest) = super::downloader_progress::sha256_of_file_blocking(&source).unwrap();
+    let (_hold, verified) = sealed_package(&source, &digest).unwrap();
+    std::fs::write(&source, b"second fixture").unwrap();
+    assert_eq!(
+        std::fs::read(&verified).unwrap(),
+        b"first downloaded fixture"
+    );
+    assert!(sealed_package(&source, &digest).is_err());
 }

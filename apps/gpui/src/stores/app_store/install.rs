@@ -80,7 +80,17 @@ impl AppStore {
         .detach();
     }
 
+    pub(crate) fn visible_uninstall_review(&self) -> Option<&UninstallReview> {
+        self.library
+            .uninstall_reviews
+            .front()
+            .filter(|_| !self.has_blocking_modal())
+    }
+
     fn detail_visible(&self, id: &str) -> bool {
+        if self.visible_uninstall_review().is_some() {
+            return false;
+        }
         matches!(self.navigation.top_modal(),
             Some(OpenModal::AppDetail { app_id, .. }) if canonical_lookup_id(app_id) == canonical_lookup_id(id))
     }
@@ -92,14 +102,9 @@ impl AppStore {
         batch: bool,
         cx: &mut Context<Self>,
     ) {
-        let key = match stage {
-            CancellationStage::Download => "toast.download_cancelled",
-            CancellationStage::Authorization => "toast.authorization_cancelled",
-            CancellationStage::Installer => "toast.install_cancelled",
-        };
+        let key = crate::stores::DownloadTaskItem::cancellation_key(stage);
         let message = t(Locale::current(cx), key);
-        self.downloads
-            .mark_cancelled_with_message(id, Some(message.to_string()));
+        self.downloads.mark_cancelled_at_stage(id, Some(stage));
         if !batch
             && !self.detail_visible(id)
             && !self
@@ -111,20 +116,59 @@ impl AppStore {
         }
     }
 
+    fn prefer_visible_integrity_failure(
+        &self,
+        id: &str,
+        error: yezi_core::AppError,
+        locale: Locale,
+    ) -> yezi_core::AppError {
+        match self.downloads.get(id).filter(|task| task.is_tampered()) {
+            Some(task) if !matches!(error, yezi_core::AppError::IntegrityMismatch(_)) => {
+                yezi_core::AppError::IntegrityMismatch(
+                    task.message
+                        .clone()
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| t(locale, "detail.install.tamper_blocked").to_owned()),
+                )
+            }
+            _ => error,
+        }
+    }
+
     fn receive_download(
         &mut self,
         id: &str,
         result: yezi_core::AppResult<DownloadAssetResult>,
         cx: &mut Context<Self>,
     ) {
-        match result {
-            Ok(dl) => self.downloads.mark_completed(id, &dl),
+        match result
+            .map_err(|error| self.prefer_visible_integrity_failure(id, error, Locale::current(cx)))
+        {
+            Ok(dl) => {
+                self.downloads.mark_completed(id, &dl);
+                if !self.detail_visible(id)
+                    && self
+                        .downloads
+                        .get(id)
+                        .is_some_and(|t| t.status == crate::stores::DownloadTaskStatus::Completed)
+                {
+                    self.emit_toast(
+                        t(
+                            Locale::current(cx),
+                            "detail.install.download_complete_saved",
+                        )
+                        .to_owned(),
+                        NoticeTone::Success,
+                        cx,
+                    );
+                }
+            }
             Err(err) => {
                 if let Some(stage) = cancellation_stage(&err) {
                     self.finish_cancellation(id, stage, false, cx);
                 } else {
-                    let message = err.to_string();
-                    self.downloads.mark_error(id, &message);
+                    let message = yezi_core::services::user_error_detail(&err);
+                    self.downloads.mark_command_error(id, &err);
                     if !self.detail_visible(id) {
                         self.emit_toast(
                             t_args(
@@ -270,7 +314,16 @@ impl AppStore {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let attempt_id = self.downloads.get(app_id).and_then(|task| task.attempt_id);
+        let Some(task) = self.downloads.get(app_id) else {
+            return;
+        };
+        if task.status != crate::stores::DownloadTaskStatus::Downloading
+            || task.is_tampered()
+            || task.is_cancelling
+        {
+            return;
+        }
+        let attempt_id = task.attempt_id;
         match global
             .core
             .installer()
@@ -297,10 +350,31 @@ impl AppStore {
         task: crate::stores::DownloadTaskItem,
         cx: &mut Context<Self>,
     ) {
+        if task.is_tampered() || task.status == crate::stores::DownloadTaskStatus::Pending {
+            return;
+        }
+        if task.observed_package_choice.is_some() {
+            self.retry_observed_package_update(&task, cx);
+            return;
+        }
         if YeziGlobal::try_global(cx).is_none() {
             return;
         }
         let raw_id = task.raw_app_id;
+        if let Some(token) = task
+            .package_failure
+            .as_ref()
+            .and_then(|f| f.repair_details.clone())
+        {
+            let mode = match task.mode {
+                crate::stores::DownloadTaskMode::Install => install_mode_for_update_flag(false),
+                crate::stores::DownloadTaskMode::Update => install_mode_for_update_flag(true),
+                crate::stores::DownloadTaskMode::DownloadOnly => return,
+            };
+            self.open_repair_dependency_details(&raw_id, mode, task.requested_asset, token, cx);
+            return;
+        }
+
         match task.mode {
             crate::stores::DownloadTaskMode::DownloadOnly => {
                 let asset_name = task.requested_asset;

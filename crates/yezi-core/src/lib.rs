@@ -28,6 +28,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct AppState {
+    #[cfg(all(test, target_os = "linux"))]
+    deb_test_system: std::sync::OnceLock<Arc<crate::installer::DebSandbox>>,
     pub db: Arc<Mutex<Database>>,
     pub catalog: CatalogService,
     pub mirror: Mutex<MirrorManager>,
@@ -82,6 +84,8 @@ impl AppState {
             channel,
             events,
             signals,
+            #[cfg(target_os = "linux")]
+            deb_test_system: Default::default(),
         }
     }
 }
@@ -157,6 +161,15 @@ impl AppState {
 }
 
 impl yezi_catalog::CatalogHost for AppState {
+    fn asset_target_host(&self) -> yezi_assets::TargetHost {
+        #[cfg(test)]
+        if let Ok(host) = crate::installer_e2e_tests::CHECKSUM_HOST_FIXTURE.try_with(|h| *h) {
+            return host;
+        }
+
+        crate::installer::local_target_host()
+    }
+
     fn db_handle(&self) -> &Arc<Mutex<Database>> {
         &self.db
     }
@@ -183,6 +196,10 @@ impl yezi_catalog::CatalogHost for AppState {
 }
 
 impl yezi_desktop::installer::InstallerHost for AppState {
+    #[cfg(all(test, target_os = "linux"))]
+    fn deb_test_system(&self) -> Option<Arc<crate::installer::DebSandbox>> {
+        self.deb_test_system.get().cloned()
+    }
     #[cfg(all(windows, not(any(test, feature = "test-isolated-config"))))]
     fn windows_discovery(&self) -> bool {
         true
@@ -238,6 +255,13 @@ impl yezi_desktop::installer::InstallerHost for AppState {
     > {
         Box::pin(async move {
             let sources = crate::repositories::DetailSources::default();
+            #[cfg(all(test, target_os = "linux"))]
+            let api = installer_e2e_tests::DEB_API.try_with(Clone::clone).ok();
+            #[cfg(all(test, target_os = "linux"))]
+            let sources = crate::repositories::DetailSources {
+                github_api_base: api.as_deref(),
+                ..sources
+            };
             if revalidate {
                 crate::repositories::detail_service::resolve_app_detail_revalidated(
                     self, sources, app_id,

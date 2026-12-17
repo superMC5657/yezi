@@ -13,6 +13,76 @@ pub enum CancellationStage {
     Installer,
 }
 
+/// Human-readable detail, without the transport-only approval fields. Typed gate
+/// data continues to go exclusively through the separate approval path.
+pub fn user_error_detail(error: &crate::AppError) -> String {
+    yezi_net::log_support::installer_diagnostic(&error.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerOperation {
+    Download,
+    Install,
+    Update,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PackageCommandReport {
+    pub kind: crate::AppErrorKind,
+    pub operation: InstallerOperation,
+    pub stage: &'static str,
+    pub reason_code: &'static str,
+    pub tool: String,
+    pub exit_code: Option<i32>,
+    pub diagnostic: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair_details: Option<String>,
+}
+
+pub fn package_command_report(
+    error: &crate::AppError,
+    operation: InstallerOperation,
+) -> Option<PackageCommandReport> {
+    if let crate::AppError::DebRepairDetails { choice, .. } = error {
+        return Some(PackageCommandReport {
+            kind: error.kind(),
+            operation,
+            stage: "system_handoff",
+            reason_code: "dependency_details",
+            tool: "gnome-software".into(),
+            exit_code: None,
+            diagnostic: user_error_detail(error),
+            message: user_error_detail(error),
+            repair_details: Some(choice.clone()),
+        });
+    }
+    let crate::AppError::PackageCommand {
+        tool,
+        exit_code,
+        diagnostic,
+    } = error
+    else {
+        return None;
+    };
+    Some(PackageCommandReport {
+        kind: error.kind(),
+        operation,
+        stage: "system_handoff",
+        reason_code: if *exit_code == Some(127) {
+            "authorization_or_start"
+        } else {
+            "process_exit"
+        },
+        tool: tool.clone(),
+        exit_code: *exit_code,
+        diagnostic: yezi_net::log_support::installer_diagnostic(diagnostic),
+        message: user_error_detail(error),
+        repair_details: None,
+    })
+}
+
 pub fn cancellation_stage(error: &crate::AppError) -> Option<CancellationStage> {
     match error {
         crate::AppError::AuthorizationCancelled => Some(CancellationStage::Authorization),
@@ -74,8 +144,45 @@ pub async fn install_app_attempt(
 
 #[cfg(test)]
 mod unverified_gate_tests {
+    #[test]
+    fn package_process_evidence_keeps_exit_code_while_scrubbing_transport_fields() {
+        use super::*;
+        let e = crate::AppError::PackageCommand {tool: "dpkg".into(), exit_code: Some(127),
+            diagnostic: "vendor 1602; 取消纳管不会修复依赖\ninstall-approval:fixture-private\nBearer vendor-secret\n\x1b[31mwhy\x1b[0m".into()};
+        let report = package_command_report(&e, InstallerOperation::Update).unwrap();
+        assert_eq!(report.reason_code, "authorization_or_start");
+        assert_eq!(report.stage, "system_handoff");
+        assert_eq!(report.exit_code, Some(127));
+        assert!(cancellation_stage(&e).is_none());
+        for s in [&report.diagnostic, &report.message] {
+            assert!(s.contains("1602") && s.contains("why"));
+            assert!(
+                !s.contains("fixture-private")
+                    && !s.contains("vendor-secret")
+                    && !s.contains('\x1b')
+            );
+        }
+    }
+
+    #[test]
+    fn dependency_details_is_a_separate_exact_retry_choice_not_printed_as_text() {
+        use super::{package_command_report, user_error_detail, InstallerOperation};
+        let choice = format!("deb-repair-details:{}", "ab".repeat(32));
+        let error = crate::AppError::DebRepairDetails {
+            message: "View only".into(),
+            choice: choice.clone(),
+        };
+        let report = package_command_report(&error, InstallerOperation::Update).unwrap();
+        assert_eq!(report.reason_code, "dependency_details");
+        assert_eq!(report.repair_details, Some(choice.clone()));
+        assert!(!user_error_detail(&error).contains(&choice));
+    }
+
     #[tokio::test]
     async fn install_app_returns_unverified_checksum_when_manifest_missing() {
+        // The public facade reclassifies saved assets from their filenames.
+        let platform = yezi_assets::TargetHost::current().os.as_str();
+        let asset = format!("app-{platform}-portable.zip");
         let dir = tempfile::tempdir().unwrap();
         let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(dir.path().to_path_buf());
@@ -103,7 +210,7 @@ mod unverified_gate_tests {
                 forge: Some("github".to_string()),
                 forge_host: Some("github.com".to_string()),
                 homepage: None,
-                platforms: vec!["windows".to_string()],
+                platforms: vec![yezi_assets::TargetHost::current().os.as_str().to_owned()],
                 is_cataloged: Some(false),
                 source: None,
                 status: None,
@@ -114,16 +221,18 @@ mod unverified_gate_tests {
             readme_markdown: String::new(),
             readme_variants: None,
             releases: vec![crate::models::ReleaseAsset {
-                name: "app-setup.exe".to_string(),
-                download_url:
-                    "https://github.com/owner/repo/releases/download/v1.0.0/app-setup.exe"
-                        .to_string(),
+                upstream_id: None,
+                name: asset.clone(),
+                download_url: format!(
+                    "https://github.com/owner/repo/releases/download/v1.0.0/{asset}"
+                ),
                 size_bytes: 20_000_000,
                 sha256: None,
-                os: "windows".to_string(),
-                arch: "x86_64".to_string(),
-                kind: "setup_exe".to_string(),
+                os: yezi_assets::TargetHost::current().os.as_str().to_owned(),
+                arch: yezi_assets::TargetHost::current().arch.as_str().to_owned(),
+                kind: "portable_zip".to_string(),
                 recommended: false,
+                actions: None,
             }],
             cached_at: Some(crate::now_secs()),
             is_stale: None,
@@ -137,7 +246,7 @@ mod unverified_gate_tests {
 
         let mut request = crate::installer::InstallRequest {
             app_id: "acme/unverified".to_string(),
-            asset_name: Some("app-setup.exe".to_string()),
+            asset_name: Some(asset.clone()),
             custom_install_dir: None,
             single_file_name: None,
             binding_token: None,
@@ -160,7 +269,7 @@ mod unverified_gate_tests {
         assert!(matches!(
             err,
             crate::AppError::UnverifiedChecksum { ref app_id, ref asset_name }
-                if app_id == "acme/unverified" && asset_name == "app-setup.exe"
+                if app_id == "acme/unverified" && asset_name == &asset
         ));
 
         let denied = rt
@@ -197,7 +306,7 @@ mod unverified_gate_tests {
         let id = "acme/unverified";
         detail.releases[0].sha256 =
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into());
-        std::fs::write(dir.path().join("acmeunverified_app-setup.exe"), b"abc").unwrap();
+        std::fs::write(dir.path().join(format!("acmeunverified_{asset}")), b"abc").unwrap();
         {
             let db = rt.state.db().unwrap();
             db.set_setting("download_dir", dir.path().to_str().unwrap())
@@ -206,7 +315,7 @@ mod unverified_gate_tests {
         }
         let file = rt
             .installer()
-            .download_asset_attempt(id, Some("app-setup.exe"), Some(28))
+            .download_asset_attempt(id, Some(&asset), Some(28))
             .await
             .unwrap();
         assert!(file.verified);

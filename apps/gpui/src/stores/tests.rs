@@ -1571,6 +1571,124 @@ fn requested_asset_survives_progress_updates() {
     );
 }
 
+/// Exercise the real GPUI queue, Tokio command and event pump; a recorder
+/// only proves dispatch and would miss cancellation before backend registration.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn download_and_install_commands_keep_cancellation_and_tamper_separate(cx: &mut TestAppContext) {
+    use crate::test_support::wait_until;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let listener = tokio
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio.spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if buf[..n].starts_with(b"GET /bad ") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
+                        )
+                        .await;
+                } else {
+                    while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+                }
+            });
+        }
+    });
+    let name = "fixture-x86_64.AppImage";
+    let paused = "fixture/pending";
+    let bad = "fixture/corrupt";
+    {
+        let db = core.state.db().unwrap();
+        db.set_setting("download_dir", output.path().to_str().unwrap())
+            .unwrap();
+        for (id, route) in [(paused, "waiting"), (bad, "bad")] {
+            db.save_app_detail(
+                id,
+                &yezi_core::models::AppDetail {
+                    core: make_summary(id, &["linux"]).core,
+                    changelog: String::new(),
+                    readme_markdown: String::new(),
+                    readme_variants: None,
+                    releases: vec![yezi_core::models::ReleaseAsset {
+                        upstream_id: None,
+                        name: name.into(),
+                        download_url: format!("http://{addr}/{route}"),
+                        size_bytes: 1024 * 1024,
+                        sha256: Some("0".repeat(64)),
+                        os: "linux".into(),
+                        arch: "x86_64".into(),
+                        kind: "appimage".into(),
+                        recommended: true,
+                        actions: None,
+                    }],
+                    cached_at: Some(yezi_core::now_secs()),
+                    is_stale: None,
+                    is_private: false,
+                },
+            )
+            .unwrap();
+        }
+    }
+    let (store, _pump) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::ZhCn);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        let pump = crate::app_runtime::spawn_core_event_pump(cx);
+        (AppStore::init(cx), pump)
+    });
+    wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+    store.update(cx, |s, cx| {
+        s.download_asset_only(paused, Some(name.into()), cx);
+        s.install_app_with_options(bad, Some(name.into()), None, false, cx);
+        s.cancel_download(paused, cx);
+    });
+    wait_until(cx, |cx| {
+        [paused, bad].iter().all(|id| {
+            store
+                .read(cx)
+                .downloads
+                .get(id)
+                .is_some_and(|task| task.command_finished)
+        })
+    });
+    cx.update(|cx| {
+        let s = store.read(cx);
+        assert_eq!(
+            s.downloads.get(paused).unwrap().status,
+            DownloadTaskStatus::Cancelled
+        );
+        let task = s.downloads.get(bad).unwrap();
+        assert!(task.is_tampered());
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        assert_ne!(task.attempt_id, s.downloads.get(paused).unwrap().attempt_id);
+    });
+    store.update(cx, |s, cx| {
+        let failure = s.downloads.get(bad).unwrap().clone();
+        let attempt = failure.attempt_id;
+        s.retry_download_task(failure, cx);
+        assert_eq!(s.downloads.get(bad).unwrap().attempt_id, attempt);
+    });
+    assert_eq!(output.path().read_dir().unwrap().count(), 0);
+    assert!(core
+        .state
+        .db()
+        .unwrap()
+        .get_installed_app(bad)
+        .unwrap()
+        .is_none());
+    server.abort();
+}
+
 #[gpui::test]
 async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
     cx: &mut TestAppContext,
@@ -1609,15 +1727,22 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
         })
         .unwrap();
         // 更新门禁只接受仍在盘点中的应用；使用真实存在的旧版入口，而非仅缓存详情。
-        let unverified_exe = dir.path().join("unverified.exe");
+        let platform = std::env::consts::OS;
+        let owned = dir.path().join("yezi-apps").join("acme-unverified");
+        std::fs::create_dir_all(&owned).unwrap();
+        let unverified_exe = owned.join(if cfg!(windows) {
+            "unverified.exe"
+        } else {
+            "unverified"
+        });
         std::fs::write(&unverified_exe, b"installed").unwrap();
         db.save_installed_app(&InstalledApp {
             app_name: "unverified".into(),
             version: "v0.9.0".into(),
-            install_scope: Some(yezi_core::models::InstallScope::SystemInstaller),
+            install_scope: Some(yezi_core::models::InstallScope::YeziPortable),
             install_path: unverified_exe.to_string_lossy().into_owned(),
-            asset_name: "unverified-setup.exe".into(),
-            ..make_installed("acme/unverified", "setup_exe")
+            asset_name: format!("unverified-0.9.0-{platform}.zip"),
+            ..make_installed("acme/unverified", "portable_zip")
         })
         .unwrap();
         db.save_app_detail(
@@ -1627,38 +1752,18 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                 changelog: String::new(),
                 readme_markdown: String::new(),
                 readme_variants: None,
-                releases: vec![
-                    yezi_core::models::ReleaseAsset {
-                        name: "unverified-setup.exe".to_string(),
-                        download_url: "https://example.com/unverified-setup.exe".to_string(),
-                        size_bytes: 20_000_000,
-                        sha256: None,
-                        os: "windows".to_string(),
-                        arch: "x86_64".to_string(),
-                        kind: "setup_exe".to_string(),
-                        recommended: true,
-                    },
-                    yezi_core::models::ReleaseAsset {
-                        name: "unverified.dmg".to_string(),
-                        download_url: "https://example.com/unverified.dmg".to_string(),
-                        size_bytes: 20_000_000,
-                        sha256: None,
-                        os: "macos".to_string(),
-                        arch: "universal".to_string(),
-                        kind: "dmg".to_string(),
-                        recommended: true,
-                    },
-                    yezi_core::models::ReleaseAsset {
-                        name: "unverified.AppImage".to_string(),
-                        download_url: "https://example.com/unverified.AppImage".to_string(),
-                        size_bytes: 20_000_000,
-                        sha256: None,
-                        os: "linux".to_string(),
-                        arch: "x86_64".to_string(),
-                        kind: "appimage".to_string(),
-                        recommended: true,
-                    },
-                ],
+                releases: vec![yezi_core::models::ReleaseAsset {
+                    upstream_id: None,
+                    name: format!("unverified-1.0.0-{platform}.zip"),
+                    download_url: "https://example.invalid/unverified.zip".into(),
+                    size_bytes: 20_000_000,
+                    sha256: None,
+                    os: platform.into(),
+                    arch: "universal".into(),
+                    kind: "portable_zip".into(),
+                    recommended: true,
+                    actions: None,
+                }],
                 cached_at: Some(yezi_core::now_secs()),
                 is_stale: None,
                 is_private: false,
@@ -1742,14 +1847,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
         store.update(cx, |s, cx| {
             s.install_app_with_options(
                 "acme/unverified",
-                Some(
-                    match std::env::consts::OS {
-                        "macos" => "unverified.dmg",
-                        "linux" => "unverified.AppImage",
-                        _ => "unverified-setup.exe",
-                    }
-                    .to_string(),
-                ),
+                Some(format!("unverified-1.0.0-{}.zip", std::env::consts::OS)),
                 None,
                 true,
                 cx,
@@ -1761,6 +1859,9 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
             .modal_stack
             .iter()
             .any(|m| matches!(m, OpenModal::InstallConfirm(_)))
+            || s.downloads
+                .get("acme/unverified")
+                .is_some_and(|t| t.status == DownloadTaskStatus::Error)
     })
     .await;
     cx.update(|cx| {
@@ -1774,7 +1875,16 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                 OpenModal::InstallConfirm(r) => Some(r.clone()),
                 _ => None,
             })
-            .expect("unverified gate modal");
+            .unwrap_or_else(|| {
+                panic!(
+                    "unverified gate modal; task: {:?}",
+                    store
+                        .read(cx)
+                        .downloads
+                        .get("acme/unverified")
+                        .and_then(|r| r.message.as_deref())
+                )
+            });
         assert_eq!(req.app_id, "acme/unverified");
         match req.kind {
             InstallConfirmKind::UnverifiedAsset { is_update, .. } => {

@@ -38,7 +38,7 @@ impl DetailRepository {
         etag_writes: &[EtagWrite],
         expected_revision: Option<u64>,
     ) -> Result<bool> {
-        db.with_immediate_transaction(|| {
+        db.in_write_scope(|| {
             if let Some(expected) = expected_revision {
                 if db.catalog_projection_revision()? != expected {
                     return Ok(false);
@@ -361,6 +361,7 @@ mod tests {
         let mut poisoned_detail = detail_payload("p0deje/maccy");
         poisoned_detail.core.platforms = vec!["windows".to_string()];
         poisoned_detail.releases = vec![crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "Maccy.app.zip".to_string(),
             download_url: "https://github.com/p0deje/Maccy/releases/download/2.8.0/Maccy.app.zip"
                 .to_string(),
@@ -370,6 +371,7 @@ mod tests {
             arch: "universal".to_string(),
             kind: "portable_zip".to_string(),
             recommended: false,
+            actions: None,
         }];
         db.save_app_detail("p0deje/maccy", &poisoned_detail)
             .unwrap();

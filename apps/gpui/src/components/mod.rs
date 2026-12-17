@@ -2,6 +2,7 @@
 
 pub mod app_card;
 pub mod app_icon;
+pub(crate) mod card_capability;
 pub mod count_badge;
 pub mod empty_state;
 pub mod feedback;

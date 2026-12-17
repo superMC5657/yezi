@@ -32,18 +32,37 @@ pub enum PersistError<E> {
 /// 计算已存在文件的 `(大小, SHA-256 hex)`，供“已下载跳过”校验与回填返回哈希。
 /// 在阻塞线程池中经 `BufReader` 顺序读取，避免逐块异步读调度。
 pub async fn sha256_of_file(path: &Path) -> std::io::Result<(u64, String)> {
+    sha256_of_file_cancellable(path, None).await
+}
+
+pub(super) async fn sha256_of_file_cancellable(
+    path: &Path,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> std::io::Result<(u64, String)> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || sha256_of_file_blocking(&path))
-        .await
-        .map_err(std::io::Error::other)?
+    tokio::task::spawn_blocking(move || {
+        hash_chunks(&path, || cancel.as_ref().is_some_and(|rx| *rx.borrow()))
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 pub(super) fn sha256_of_file_blocking(path: &Path) -> std::io::Result<(u64, String)> {
+    hash_chunks(path, || false)
+}
+
+fn hash_chunks(path: &Path, cancelled: impl Fn() -> bool) -> std::io::Result<(u64, String)> {
     use std::io::BufRead;
     let mut reader = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
     let mut hasher = Sha256::new();
     let mut len: u64 = 0;
     loop {
+        if cancelled() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "download cancelled",
+            ));
+        }
         let chunk = reader.fill_buf()?;
         if chunk.is_empty() {
             break;

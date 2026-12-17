@@ -327,3 +327,94 @@ fn another_registration_claiming_the_exact_main_object_blocks_execution() {
     assert!(select(std::slice::from_ref(&exact), "Tool", "test/tool", path).is_some());
     assert!(select(&[exact, contradicted], "Tool", "test/tool", path).is_none());
 }
+
+#[test]
+fn official_win32_removal_resolves_the_exact_product_and_registry_view() {
+    use super::{RegUninstallCandidate, Registration};
+    use yezi_model::models::{InstallScope, InstalledApp, VersionSource};
+    const USER: &str = "{8a083f55-6445-4776-9f34-7f91e1a65452}";
+    const MACHINE_X64: &str = "{d968035b-f111-41bd-a8b4-6e46801a694f}";
+    const MACHINE_X86: &str = "{81933316-2b4e-4178-b469-f2f6930fcbbe}";
+    // Three actual, separate fixture rows for the HKCU shared hive and the
+    // two HKLM views. User is listed last on purpose; names never select it.
+    let entries = [
+        (true, 0x0100, r"C:\Program Files\Fixture", MACHINE_X64),
+        (true, 0x0200, r"C:\Program Files (x86)\Fixture", MACHINE_X86),
+        (
+            false,
+            0x0100,
+            r"C:\Users\Fixture\AppData\Local\Programs\Fixture",
+            USER,
+        ),
+    ];
+    let row = |(machine, view, dir, key): (bool, u32, &str, &str), code: &str| {
+        let cmd = format!("msiexec.exe /x {code}");
+        Registration {
+            machine,
+            view,
+            key: format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}"),
+            executable_binding_ok: Registration::command_is_bound(key, &cmd),
+            candidate: RegUninstallCandidate {
+                display_name: "Fixture".into(),
+                display_icon: Some(format!(r"{dir}\Fixture.exe")),
+                install_location: Some(dir.into()),
+                uninstall_string: cmd,
+            },
+        }
+    };
+    let all = || entries.into_iter().map(|e| row(e, e.3)).collect::<Vec<_>>();
+    for (machine, view, dir, key) in entries {
+        let app = InstalledApp {
+            app_id: "fixture/product".into(),
+            app_name: "Fixture".into(),
+            version: "2.0".into(),
+            version_source: VersionSource::Auto,
+            installed_at: 0,
+            install_method: "msi".into(),
+            install_path: format!(r"{dir}\Fixture.exe"),
+            install_scope: Some(InstallScope::SystemInstaller),
+            asset_name: String::new(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        };
+        let target = Registration::for_app(all(), &app).unwrap();
+        assert_eq!(
+            (target.machine, target.view, target.key.rsplit('\\').next()),
+            (machine, view, Some(key))
+        );
+        assert_eq!(target.command(), format!("msiexec.exe /x {key}"));
+        // If the same ProductCode is also present under another scope, a
+        // bare MSI command cannot choose a scope, even with an exact path.
+        let code = key.to_ascii_uppercase();
+        for other in entries
+            .into_iter()
+            .filter(|o| (o.0, o.1) != (machine, view))
+        {
+            for duplicate_cmd in [
+                format!("msiexec.exe /x {key}"),
+                format!("MsiExec.EXE /X{code}"),
+                format!("MSIEXEC /x {code}"),
+                String::new(),
+            ] {
+                let mut shared = all();
+                shared.retain(|r| r.key.rsplit('\\').next() == Some(key));
+                let mut duplicate = row((other.0, other.1, other.2, &code), key);
+                duplicate.candidate.uninstall_string = duplicate_cmd;
+                duplicate.executable_binding_ok =
+                    Registration::command_is_bound(&code, &duplicate.candidate.uninstall_string);
+                shared.push(duplicate);
+                let error = Registration::for_app(shared, &app)
+                    .err()
+                    .expect("bare MSI command cannot choose a view or hive");
+                assert!(
+                    error.contains("多个注册项") || error.contains("多个安装范围"),
+                    "{error}"
+                );
+            }
+        }
+        let wrong = if machine { USER } else { MACHINE_X86 };
+        assert!(Registration::for_app(vec![row((machine, view, dir, key), wrong)], &app).is_err());
+    }
+}

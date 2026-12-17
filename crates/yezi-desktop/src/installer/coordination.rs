@@ -41,6 +41,20 @@ struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if self.store.root.is_some() {
+            // Close-on-exec covers the child after exec, but an unrelated freshly
+            // forked child can briefly hold a duplicate open-file description.
+            // The last owning Lease, not such a duplicate, ends the operation.
+            #[cfg(unix)]
+            for held in self
+                .keys
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+            {
+                if let Some(file) = held.file.as_ref() {
+                    let _ = file.unlock();
+                }
+            }
             return;
         }
         let mut entries = self.store.local.lock().unwrap_or_else(|e| e.into_inner());
@@ -338,6 +352,32 @@ fn identity(path: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn normal_lease_completion_releases_its_lock_despite_a_transient_duplicate_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = InstallLockRegistry::with_lock_directory(tmp.path().join("locks"));
+        let lease = registry.try_acquire("acme/one").unwrap();
+        // A concurrently starting process can inherit the same open-file description
+        // briefly between fork and exec even though the descriptor is close-on-exec.
+        let _copy = lease
+            .0
+            .keys
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .file
+            .as_ref()
+            .unwrap()
+            .try_clone()
+            .unwrap();
+        assert!(registry.try_acquire("acme/one").is_err());
+        drop(lease);
+        let _next = registry.try_acquire("acme/one").unwrap();
+    }
 
     #[tokio::test]
     async fn cancelling_waiter_does_not_release_busy_worker() {

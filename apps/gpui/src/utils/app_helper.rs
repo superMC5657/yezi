@@ -135,7 +135,11 @@ pub fn is_installable_asset_kind(kind: &str, current_os: &str, asset_os: &str) -
 
 /// 将指定构建资产分流为原生安装 / 便携安装 / 仅下载。
 pub fn classify_asset_action(asset: &ReleaseAsset, current_os: &str) -> AssetActionKind {
-    if !is_installable_asset_kind(&asset.kind, current_os, &asset.os) {
+    if !asset
+        .actions
+        .map(|a| a.install.can_attempt())
+        .unwrap_or_else(|| is_installable_asset_kind(&asset.kind, current_os, &asset.os))
+    {
         return AssetActionKind::DownloadOnly;
     }
     if is_portable_asset_kind(&asset.kind) {
@@ -422,6 +426,7 @@ mod tests {
 
     fn asset(name: &str, os: &str, arch: &str, kind: &str, recommended: bool) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: name.to_string(),
             download_url: format!("https://example.com/{name}"),
             size_bytes: 1024 * 1024,
@@ -430,7 +435,20 @@ mod tests {
             arch: arch.to_string(),
             kind: kind.to_string(),
             recommended,
+            actions: None,
         }
+    }
+
+    #[test]
+    fn core_capabilities_override_the_asset_extension() {
+        let mut a = asset("app.deb", "linux", "x86_64", "deb", false);
+        a.actions = serde_json::from_str(r#"{"install":"missing_package_tool","update":"requires_inspection","download":"available","uninstall":"missing_removal_helper"}"#).unwrap();
+        assert_eq!(
+            classify_asset_action(&a, "linux"),
+            AssetActionKind::DownloadOnly
+        );
+        a.actions = serde_json::from_str(r#"{"install":"requires_inspection","update":"requires_inspection","download":"available","uninstall":"missing_removal_helper"}"#).unwrap();
+        assert_eq!(classify_asset_action(&a, "linux"), AssetActionKind::Install);
     }
 
     #[test]

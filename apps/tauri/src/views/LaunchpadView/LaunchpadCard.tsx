@@ -1,3 +1,4 @@
+import { useCardInstallAction } from '../../services/cardInstallActions';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -143,7 +144,9 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
   const hasPlatforms = app.platforms.length > 0;
   const showUnknown = isInstalled && isManaged === null;
   const showManaged = !showUnknown && isManaged === true;
-  const showDetailOnly = !isInstalled && !hasPlatforms;
+  const locallyAvailable = useCardInstallAction(app.id);
+  const showDetailOnly = (!isInstalled && !hasPlatforms)
+    || (!showManaged && !showUnknown && !isInstalling && locallyAvailable === false);
   const showMoveIn =
     Boolean(onMoveInApp) && resolveMoveInState(app, isCustomExisting) === 'available';
   const makerLogin = entry.maker.login || app.owner;

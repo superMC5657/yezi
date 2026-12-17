@@ -101,7 +101,7 @@ impl LayoutProbeContext {
             }
         }
         Self {
-            host: TargetHost::current(),
+            host: super::local_target_host(),
             owned_portable_dirs: super::paths::resolve_owned_portable_dirs(
                 app_id,
                 custom_portable_dir,
@@ -150,7 +150,7 @@ impl PlanError {
                     available_kinds.join(" / ")
                 };
                 format!(
-                    "最新 Release 未提供与当前安装方式（{}）匹配的更新包（可用格式：{}），请在应用详情页手动选择其他格式安装包",
+                    "最新 Release 未提供与当前安装方式（{}）匹配的更新包（可用格式：{}），请在应用详情页选择兼容的安装包，或仅下载文件",
                     current_family, avail
                 )
             }
@@ -663,7 +663,11 @@ pub fn inspect_existing_layout(
         }
     }
 
-    let method_kind = AssetKind::from_str_opt(&existing.install_method);
+    let method_kind = if existing.install_method == super::appx_receipt::IMPORTED {
+        Some(AssetKind::SetupExe)
+    } else {
+        AssetKind::from_str_opt(&existing.install_method)
+    };
     let is_system_import = existing
         .install_method
         .trim()
@@ -700,8 +704,8 @@ pub fn inspect_existing_layout(
     }
 
     if !raw_path.is_empty() && raw_path.to_ascii_lowercase().ends_with(".appimage") {
-        let is_yezi_managed = existing.install_scope == Some(InstallScope::YeziPortable)
-            || find_yezi_owned_app_dir(&path, ctx).is_some();
+        // Location only discovers candidates; a directory name is never ownership.
+        let is_yezi_managed = existing.install_scope == Some(InstallScope::YeziPortable);
         return InstalledLayout::LinuxAppImage {
             file_path: path,
             is_yezi_managed,
@@ -860,8 +864,12 @@ fn affinity_bonus_for_layout(
                 if !matches!(asset_kind, AssetKind::Msi | AssetKind::SetupExe) {
                     return None;
                 }
-                let exact_match = kind_hint.as_ref() == Some(&asset_kind);
-                Some(if exact_match { 200 } else { 150 })
+                // An MSI registration (or a Setup registration) is not evidence
+                // for updating the same installed instance with the other installer.
+                if kind_hint.as_ref().is_some_and(|kind| *kind != asset_kind) {
+                    return None;
+                }
+                Some(if kind_hint.is_some() { 200 } else { 150 })
             }
             DetectedOs::MacOS => match asset_kind {
                 AssetKind::Pkg => Some(200),
@@ -967,15 +975,32 @@ pub fn select_asset_for_plan<'a>(
     explicit_asset_name: Option<&str>,
 ) -> Result<&'a ReleaseAsset, PlanError> {
     if let Some(target_name) = explicit_asset_name {
-        return assets
+        let asset = assets
             .iter()
             .find(|a| a.name == target_name)
-            .ok_or_else(|| PlanError::AssetNotFound(format!("未找到指定资产: {target_name}")));
+            .ok_or_else(|| PlanError::AssetNotFound(format!("未找到指定资产: {target_name}")))?;
+        // Selecting a file resolves ambiguity, not the layout of an existing
+        // installation. The public download-only command is deliberately separate.
+        if mode == InstallMode::Update
+            && !matches!(layout, InstalledLayout::None)
+            && (!asset_matches_host_os(asset, host)
+                || affinity_bonus_for_layout(asset, host, layout).is_none())
+        {
+            return Err(PlanError::IncompatibleUpdateFormat {
+                current_family: layout_family_label(layout),
+                available_kinds: vec![asset.kind.clone()],
+            });
+        }
+        return Ok(asset);
     }
 
     if mode == InstallMode::Install || matches!(layout, InstalledLayout::None) {
         return yezi_assets::select_best_asset_for_repo_and_host(assets, repo, host).ok_or_else(
-            || PlanError::NoCompatibleAsset("该 Release 未提供匹配当前操作系统的安装包资产".into()),
+            || {
+                PlanError::NoCompatibleAsset(
+                    "没有唯一适合当前设备的构建，请在详情中选择要安装的文件".into(),
+                )
+            },
         );
     }
 
@@ -985,7 +1010,9 @@ pub fn select_asset_for_plan<'a>(
         .filter(|a| {
             !matches!(layout, InstalledLayout::ExternalSingleBinary { .. })
                 || yezi_assets::DetectedArch::parse_exact(&a.arch).is_some_and(|arch| {
-                    arch == host.arch || arch == yezi_assets::DetectedArch::Universal
+                    arch == host.arch
+                        || arch == yezi_assets::DetectedArch::Universal
+                        || host.supports_guest(arch)
                 })
         })
         .collect();
@@ -995,7 +1022,7 @@ pub fn select_asset_for_plan<'a>(
         ));
     }
 
-    let mut compatible: Vec<(&ReleaseAsset, i32)> = os_candidates
+    let compatible: Vec<(&ReleaseAsset, i32)> = os_candidates
         .iter()
         .filter_map(|&a| {
             let bonus = affinity_bonus_for_layout(a, host, layout)?;
@@ -1017,8 +1044,9 @@ pub fn select_asset_for_plan<'a>(
         });
     }
 
-    compatible.sort_by(|(a, sa), (b, sb)| sb.cmp(sa).then_with(|| a.name.cmp(&b.name)));
-    Ok(compatible[0].0)
+    yezi_assets::rank::choose_ranked(compatible, repo).ok_or_else(|| {
+        PlanError::NoCompatibleAsset("无法唯一确定与原安装匹配的构建，请在详情中选择文件".into())
+    })
 }
 
 /// Windows `.exe` 下载后最终裁决（PE 安装器签名 + CUI 子系统 + 当前布局联合判定，参见 ADR-0035）。
@@ -1032,7 +1060,10 @@ pub fn resolve_exe_disposition(
     let lower = filename.to_ascii_lowercase();
     let stem = lower.strip_suffix(".exe").unwrap_or(lower.as_str());
 
-    if inspection.has_installer_signature() || has_explicit_installer_keyword(stem) {
+    if inspection.has_installer_signature()
+        || (has_explicit_installer_keyword(stem)
+            && inspection.subsystem != super::pe_sniff::PeSubsystem::Cui)
+    {
         return ExeDisposition::ExternalInstaller;
     }
 
@@ -1167,6 +1198,19 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
         } else {
             raw_kind
         };
+
+    // A pre-download filename match is only a candidate. Never hand a
+    // standalone program or archive to a system-installation update runner.
+    if effective_mode == InstallMode::Update
+        && host.os == DetectedOs::Windows
+        && matches!(layout, InstalledLayout::SystemInstaller { .. })
+        && !matches!(effective_kind, AssetKind::SetupExe | AssetKind::Msi)
+    {
+        return Err(PlanError::IncompatibleUpdateFormat {
+            current_family: layout_family_label(layout),
+            available_kinds: vec![effective_kind.as_str().into()],
+        });
+    }
 
     // 显式选包也不允许将便携布局切换成安装向导。
     if effective_mode == InstallMode::Update

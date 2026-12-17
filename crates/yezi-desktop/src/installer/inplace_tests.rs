@@ -140,8 +140,8 @@ fn fixture_overlay(
             expected: &expected,
             host: TargetHost::current(),
         },
-        |_, _| Ok(()), // This fixture exercises transaction mechanics with inert bytes.
-        |_| Ok(()),    // SQLite evidence is covered at the engine boundary.
+        |_, _, _| Ok(()), // This fixture exercises transaction mechanics with inert bytes.
+        |_| Ok(()),       // SQLite evidence is covered at the engine boundary.
         relocate,
     )
 }
@@ -268,7 +268,7 @@ fn overlay_respects_journal_failure_and_late_collisions() {
             expected: &expected,
             host: TargetHost::current(),
         },
-        |_, _| Ok(()),
+        |_, _, _| Ok(()),
         |_| Err("journal rejected fixture".into()),
         |_, _, _| panic!("must not mutate before durable intent"),
     )
@@ -452,4 +452,46 @@ fn zip_strips_single_top_level_dir_but_keeps_multi_root_and_app_bundle() {
         .join("Contents")
         .join("Info.plist")
         .is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_executable_destination_distinguishes_actual_mount_options_without_writing() {
+    use rustix::fs::{statvfs, StatVfsMountFlags};
+    let host = TargetHost::current();
+    let dir = tempfile::tempdir().unwrap();
+    assert!(executable_destination(&dir.path().join("not-created"), host).is_ok());
+    assert!(!dir.path().join("not-created").exists());
+    let disabled = Path::new("/proc");
+    assert!(statvfs(disabled)
+        .unwrap()
+        .f_flag
+        .contains(StatVfsMountFlags::NOEXEC));
+    assert!(executable_destination(disabled, host)
+        .unwrap_err()
+        .contains("noexec"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn executable_destination_distinguishes_private_exec_and_real_noexec_mount() {
+    use rustix::fs::{statvfs, StatVfsMountFlags};
+    let t = tempfile::tempdir().unwrap();
+    let host = yezi_assets::TargetHost::current();
+    let normal = t.path().canonicalize().unwrap();
+    let flags = statvfs(&normal).unwrap().f_flag;
+    if !flags.intersects(StatVfsMountFlags::NOEXEC | StatVfsMountFlags::RDONLY) {
+        super::executable_destination(&normal, host).unwrap();
+    }
+    let noexec = ["/proc", "/sys", "/dev/shm"]
+        .into_iter()
+        .map(std::path::Path::new)
+        .find(|p| statvfs(*p).is_ok_and(|m| m.f_flag.contains(StatVfsMountFlags::NOEXEC)));
+    if let Some(dir) = noexec {
+        // Pure inspection: never create files or call any installer here.
+        let err = super::executable_destination(dir, host).unwrap_err();
+        assert!(err.contains("noexec") && err.contains("仅下载"), "{err}");
+    } else {
+        eprintln!("no native noexec mount visible; mount evidence is not available");
+    }
 }

@@ -70,6 +70,7 @@ pub enum InstallActionKind {
 /// 卡片与主操作按钮之间的安装状态快照。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InstallStatus {
+    pub(crate) task_phase: Option<crate::stores::download_store::CardTaskPhase>,
     pub is_installed: bool,
     pub is_managed: Option<bool>,
     pub is_installing: bool,
@@ -81,6 +82,7 @@ pub struct InstallStatus {
 impl InstallStatus {
     pub fn new(is_installed: bool, is_managed: Option<bool>, is_installing: bool) -> Self {
         Self {
+            task_phase: None,
             is_installed,
             is_managed,
             is_installing,
@@ -100,6 +102,14 @@ impl InstallStatus {
         self
     }
 
+    pub(crate) fn task_label(&self, locale: Locale) -> Option<String> {
+        use crate::stores::download_store::CardTaskPhase::*;
+        match (self.task_phase?, self.download_progress_pct) {
+            (Busy("detail.install.downloading"), Some(p)) => Some(format!("{p}%")),
+            (Busy(key) | Inspect(key), _) => Some(t(locale, key).to_string()),
+        }
+    }
+
     pub fn can_launch(mut self, can_launch: bool) -> Self {
         self.can_launch = can_launch;
         self
@@ -108,6 +118,14 @@ impl InstallStatus {
 
 /// 应用主操作的唯一判定（行卡片、货架卡片与精选顶部大卡共用）。
 pub fn resolve_install_action(platforms: &[String], status: InstallStatus) -> InstallActionKind {
+    use crate::stores::download_store::CardTaskPhase::*;
+    if !status.is_uninstalling {
+        match status.task_phase {
+            Some(Busy(_)) => return InstallActionKind::Installing,
+            Some(Inspect(_)) => return InstallActionKind::Detail,
+            None => {}
+        }
+    }
     if status.is_installed && status.is_managed.is_none() {
         return InstallActionKind::Unknown;
     }
@@ -124,6 +142,17 @@ pub fn resolve_install_action(platforms: &[String], status: InstallStatus) -> In
         return InstallActionKind::Managed;
     }
     InstallActionKind::Get
+}
+
+pub(crate) fn projected_install_action(
+    platforms: &[String],
+    status: InstallStatus,
+    available: Option<bool>,
+) -> InstallActionKind {
+    match resolve_install_action(platforms, status) {
+        InstallActionKind::Get if available == Some(false) => InstallActionKind::Detail,
+        other => other,
+    }
 }
 
 pub fn is_install_action_disabled(kind: InstallActionKind) -> bool {
@@ -202,10 +231,11 @@ impl InstallActionButton {
 
 impl RenderOnce for InstallActionButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let capability = super::card_capability::available(&self.app_id, cx);
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let kind = resolve_install_action(&self.platforms, self.status);
+        let kind = projected_install_action(&self.platforms, self.status, capability);
         let is_en = locale == Locale::EnUs;
         let btn_min_w = px((40.0 + 24.0 * theme.font_scale.factor()) * theme.ui_scale.factor());
         let btn_px = px(if is_en { 5.0 } else { 8.0 });
@@ -233,19 +263,24 @@ impl RenderOnce for InstallActionButton {
 
         let (icon, label_text, tooltip_text, is_muted_managed, hide_icon) = match kind {
             InstallActionKind::Detail => {
-                let lbl = t(locale, "app.view_details").to_string();
+                let lbl = self
+                    .status
+                    .task_label(locale)
+                    .unwrap_or_else(|| t(locale, "app.view_details").to_string());
                 (YeziIcon::Eye, lbl.clone(), lbl, false, false)
             }
             InstallActionKind::Installing => {
-                let lbl = match self.status.download_progress_pct {
-                    Some(pct) => format!("{pct}%"),
-                    None => t(locale, "app.installing").to_string(),
-                };
-                let tip = t_args(
-                    locale,
-                    "app.installing_app",
-                    &[("name", self.app_name.as_str())],
-                );
+                let lbl = self
+                    .status
+                    .task_label(locale)
+                    .unwrap_or_else(|| t(locale, "app.installing").to_string());
+                let tip = self.status.task_label(locale).unwrap_or_else(|| {
+                    t_args(
+                        locale,
+                        "app.installing_app",
+                        &[("name", self.app_name.as_str())],
+                    )
+                });
                 (YeziIcon::LoaderCircle, lbl, tip, false, false)
             }
             InstallActionKind::Uninstalling => {

@@ -101,14 +101,27 @@ pub async fn scan_and_match_local_apps(
                 &custom_dirs,
             );
 
+            #[allow(unused_mut)]
+            let mut unmanaged = outcome.unmanaged;
+            #[cfg(target_os = "linux")]
+            for id in {
+                let db = state.db()?;
+                db.deb_entry_ids()?
+            } {
+                unmanaged.retain(|row| row.catalog_id != id);
+                // One removed/unreadable package must not hide unrelated scan results.
+                if let Ok(Some(row)) = crate::installer::deb_scanner_choices(state.as_ref(), &id) {
+                    unmanaged.push(row);
+                }
+            }
             // 汇总一行 info：只记数量，不记路径/名称原文。
             let mut ev =
                 crate::z_log::WideEvent::new("scanner", "scan done").with_started(scan_start);
             ev.field("scanned", outcome.scanned_count)
-                .field("unmanaged", outcome.unmanaged.len());
+                .field("unmanaged", unmanaged.len());
             ev.info();
 
-            Ok(outcome.unmanaged)
+            Ok(unmanaged)
         },
     )
     .await
@@ -143,6 +156,15 @@ impl ImportKind {
         if raw.eq_ignore_ascii_case("portable_zip") {
             let install_path = req.install_path.as_deref().unwrap_or("");
             let path = std::path::Path::new(install_path.trim().trim_matches('"'));
+            // A discovered AppImage is a user file even when it sits in a
+            // directory YeZi would use for a managed portable installation.
+            if cfg!(target_os = "linux")
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
+            {
+                return Ok(Self::System);
+            }
             let in_owned_dir =
                 crate::installer::paths::resolve_owned_portable_dirs(app_id, portable_dir)
                     .iter()
@@ -271,11 +293,23 @@ fn prepare_import_records(
 }
 
 /// 在单一 `IMMEDIATE` 事务内原子提交全部导入记录。
+#[cfg(test)]
 fn commit_imported_apps(
     db: &crate::db::Database,
     records: &[InstalledApp],
     expected: &std::collections::BTreeMap<String, i64>,
 ) -> rusqlite::Result<usize> {
+    commit_imported_with_evidence(db, records, expected, &Default::default(), |_, _| Ok(()))
+}
+fn commit_imported_with_evidence(
+    db: &crate::db::Database,
+    records: &[InstalledApp],
+    expected: &std::collections::BTreeMap<String, i64>,
+    evidence: &std::collections::BTreeMap<String, String>,
+    after: impl Fn(&crate::db::Database, &InstalledApp) -> rusqlite::Result<()>,
+) -> rusqlite::Result<usize> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = evidence;
     if records.is_empty() {
         return Ok(0);
     }
@@ -288,6 +322,11 @@ fn commit_imported_apps(
         let mut count = 0usize;
         for installed in records {
             crate::installer::managed::record_installed(db, installed)?;
+            #[cfg(target_os = "linux")]
+            if let Some(proof) = evidence.get(&installed.app_id) {
+                crate::installer::managed::save_receipt(db, installed, proof)?;
+            }
+            after(db, installed)?;
             count += 1;
         }
         Ok(count)
@@ -298,11 +337,64 @@ pub async fn import_matched_apps(
     state: Arc<AppState>,
     apps: Vec<crate::scanner::ImportAppRequest>,
 ) -> crate::AppResult<usize> {
+    import_matched_apps_on(state, apps, cfg!(target_os = "macos")).await
+}
+
+pub(crate) async fn import_matched_apps_on(
+    state: Arc<AppState>,
+    apps: Vec<crate::scanner::ImportAppRequest>,
+    normalize_macos_bundles: bool,
+) -> crate::AppResult<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::installer::InstallerHost;
+        let probe = state.package_probe();
+        import_matched_apps_impl(
+            state,
+            apps,
+            normalize_macos_bundles,
+            Default::default(),
+            probe,
+        )
+        .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    import_matched_apps_impl(state, apps, normalize_macos_bundles).await
+}
+
+pub(crate) async fn import_matched_apps_impl(
+    state: Arc<AppState>,
+    mut apps: Vec<crate::scanner::ImportAppRequest>,
+    normalize_macos_bundles: bool,
+    #[cfg(target_os = "linux")] rpm_reader: crate::installer::engine::ExternalEvidenceReader,
+    #[cfg(target_os = "linux")] rpm_probe: fn(&str) -> Option<Option<crate::installer::AssetKind>>,
+) -> crate::AppResult<usize> {
     // 逐应用文件系统探测（installed_at 回溯）是慢 IO：与扫描同姿势卸 blocking 线程池，
     // 并在获取全局 SQLite 锁之前完成全部校验与探测，最后在单事务内原子落库。
     let imported_count = tokio::task::spawn_blocking(move || -> crate::AppResult<usize> {
         if apps.is_empty() {
             return Ok(0);
+        }
+        // Normalize before snapshotting and locking, so persistence and lock identity agree.
+        if normalize_macos_bundles {
+            for app in &mut apps {
+                if let Some(path) = app.install_path.as_deref().map(std::path::Path::new) {
+                    if path.ancestors().any(|p| {
+                        p.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+                    }) {
+                        app.install_path = Some(
+                            yezi_scanner::macos::verified_scanned_bundle(path)
+                                .ok_or("应用包的主程序与描述不符，请重新扫描")?
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                        // The actual macOS scanner discovers a bundle, not an
+                        // uninstall program. Keep this record update-only.
+                        app.uninstall_command = None;
+                    }
+                }
+            }
         }
         let now = crate::now_secs();
         // Snapshot before any slow source/metadata lookup. A tombstone also
@@ -336,7 +428,18 @@ pub async fn import_matched_apps(
         };
         let before = acquire()?.revision()?;
         let portable_dir = configured_portable_dir(&state);
-        let records = prepare_import_records(
+        #[cfg(target_os = "linux")]
+        let selections = apps
+            .iter()
+            .map(|app| {
+                (
+                    app.app_id.clone(),
+                    (app.package_name.clone(), app.deb_entry_choice.clone()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        #[allow(unused_mut)]
+        let mut records = prepare_import_records(
             apps,
             now,
             portable_dir.as_deref(),
@@ -359,9 +462,59 @@ pub async fn import_matched_apps(
             guard.lock_installed(app)?;
         }
         guard.invalidate()?;
+        #[allow(unused_mut)]
+        let mut evidence = std::collections::BTreeMap::new();
+        #[cfg(target_os = "linux")]
+        let mut choices = std::collections::BTreeMap::new();
+        #[cfg(target_os = "linux")]
+        let mut rpm_bindings = std::collections::BTreeMap::new();
+        #[cfg(target_os = "linux")]
+        for app in &mut records {
+            let (package, selector) = selections
+                .get(&app.app_id)
+                .map(|(name, key)| (name.as_deref(), key.as_deref()))
+                .unwrap_or_default();
+            if package.is_none() && selector.is_none() {
+                if let Some(binding) =
+                    crate::installer::rpm_deployment::InventoryBinding::prepare_import(
+                        rpm_reader, rpm_probe, app,
+                    )
+                {
+                    rpm_bindings.insert(app.app_id.clone(), binding);
+                    continue;
+                }
+            }
+            if let Some((selection, proof)) = crate::installer::prepare_deb_entry_selection(
+                state.as_ref(),
+                &guard,
+                app,
+                package,
+                selector,
+            )? {
+                choices.insert(app.app_id.clone(), selection);
+                evidence.insert(app.app_id.clone(), proof);
+                continue;
+            }
+            if let Some(proof) =
+                crate::installer::deb_import_evidence(state.as_ref(), app, package)?
+            {
+                evidence.insert(app.app_id.clone(), proof);
+            }
+        }
         let db = state.db()?;
         let imported_count =
-            commit_imported_apps(&db, &records, &expected).map_err(|e| match e {
+            commit_imported_with_evidence(&db, &records, &expected, &evidence, |_db, _app| {
+                #[cfg(target_os = "linux")]
+                if let Some(choice) = choices.get(&_app.app_id) {
+                    choice.finish(_db)?;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(binding) = rpm_bindings.get(&_app.app_id) {
+                    binding.save(_db, _app)?;
+                }
+                Ok(())
+            })
+            .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => stale.to_string(),
                 _ => e.to_string(),
             })?;
@@ -380,6 +533,7 @@ mod import_matched_apps_tests {
 
     fn sample_req(app_id: &str, app_name: &str, installed_at: Option<i64>) -> ImportAppRequest {
         ImportAppRequest {
+            deb_entry_choice: None,
             app_id: app_id.to_string(),
             app_name: app_name.to_string(),
             version: "1.0.0".to_string(),
@@ -546,6 +700,7 @@ mod import_matched_apps_tests {
         std::fs::write(&external_exe, b"fake").unwrap();
         let apps = vec![
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "openai/codex".to_string(),
                 app_name: "Codex".to_string(),
                 version: "0.9.0".to_string(),
@@ -556,6 +711,7 @@ mod import_matched_apps_tests {
                 package_name: Some("@openai/codex".to_string()),
             },
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "anomalyco/opencode".to_string(),
                 app_name: "OpenCode".to_string(),
                 version: "1.0.0".to_string(),
@@ -566,6 +722,7 @@ mod import_matched_apps_tests {
                 package_name: None,
             },
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "anomalyco/opencode".to_string(),
                 app_name: "OpenCode".to_string(),
                 version: "1.0.0".to_string(),
@@ -576,6 +733,7 @@ mod import_matched_apps_tests {
                 package_name: None,
             },
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "videolan/vlc".to_string(),
                 app_name: "VLC".to_string(),
                 version: "3.0.21".to_string(),
@@ -615,6 +773,7 @@ mod import_matched_apps_tests {
         assert_eq!(records[3].asset_name, "system_detected");
 
         let invalid_pkg = vec![ImportAppRequest {
+            deb_entry_choice: None,
             app_id: "openai/codex".to_string(),
             app_name: "Codex".to_string(),
             version: "0.9.0".to_string(),

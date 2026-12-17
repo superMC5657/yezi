@@ -11,7 +11,7 @@ use super::single_file::{self, Deployment, Destination};
 use super::uninstall;
 use super::InstallerHost;
 use super::{AssetKind, InstallMode, InstallScope};
-use crate::AppResult;
+use crate::{AppError, AppResult};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -65,17 +65,46 @@ pub type ExternalInstallerRunner =
         &'a str,
     ) -> Pin<Box<dyn Future<Output = AppResult<()>> + Send + 'a>>;
 
+#[doc(hidden)]
+pub use super::external_identity::{ExpectedProduct, ProductIdentity, ProgramEvidence};
+
+/// Only the embedding application or a test can choose observation sources.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ExternalEvidenceReader {
+    pub installer: fn(&Path, &AssetKind) -> Option<ExpectedProduct>,
+    pub candidates: fn(&ExpectedProduct) -> Option<Vec<PathBuf>>,
+    pub program: fn(&Path) -> Option<ProgramEvidence>,
+    #[cfg(target_os = "linux")]
+    pub rpm_inventory: fn(&ExpectedProduct) -> Option<super::platform::linux::RpmInventory>,
+}
+
+impl Default for ExternalEvidenceReader {
+    fn default() -> Self {
+        Self {
+            installer: super::external_identity::installer_product,
+            candidates: super::external_identity::installed_candidates,
+            program: super::external_identity::program,
+            #[cfg(target_os = "linux")]
+            rpm_inventory: super::platform::linux::rpm_inventory,
+        }
+    }
+}
+
 /// 引擎运行环境：目标宿主平台与外部安装器执行入口。
 #[derive(Clone, Copy)]
 pub struct EngineEnv {
     pub host: TargetHost,
     pub run_external_installer: ExternalInstallerRunner,
+    /// Platform evidence reader. Not exposed to IPC, app manifests or settings.
+    pub external_evidence: ExternalEvidenceReader,
 }
 
 impl From<TargetHost> for EngineEnv {
     fn from(host: TargetHost) -> Self {
         Self {
             host,
+            external_evidence: ExternalEvidenceReader::default(),
             run_external_installer: |path, kind, app_id| {
                 Box::pin(run_external_installer(path, kind, app_id))
             },
@@ -95,10 +124,14 @@ pub fn record_install_outcome<T>(
     let (state_val, message) = match outcome {
         Ok(_) if checksum_verified => (DownloadState::Verified, "安装完成".to_string()),
         Ok(_) => (DownloadState::CompletedUnverified, "安装完成".to_string()),
+        Err(e @ AppError::InstallNeedsVerification) => {
+            (DownloadState::InstallNeedsVerification, e.to_string())
+        }
+        Err(e @ AppError::RestartRequired(_)) => (DownloadState::RestartRequired, e.to_string()),
         Err(e) if e.is_cancelled() => (DownloadState::Cancelled, "安装已取消".to_string()),
         Err(e) => (
             DownloadState::Error,
-            yezi_net::log_support::short_reason(&e.to_string()),
+            yezi_net::log_support::installer_diagnostic(&e.to_string()),
         ),
     };
     state.downloads().record_progress(&DownloadProgressPayload {
@@ -121,7 +154,7 @@ impl InstallEngine {
         state: &dyn InstallerHost,
         req: InstallRequest,
     ) -> AppResult<InstalledApp> {
-        Self::install_or_update_with_env(Some(hub), state, req, TargetHost::current()).await
+        Self::install_or_update_with_env(Some(hub), state, req, super::local_target_host()).await
     }
 
     pub async fn uninstall(state: &dyn InstallerHost, app_id: &str) -> AppResult<bool> {
@@ -222,7 +255,7 @@ impl InstallEngine {
             Some(hub),
             state,
             req,
-            TargetHost::current().into(),
+            super::local_target_host().into(),
             approval,
         )
         .await
@@ -240,7 +273,11 @@ impl InstallEngine {
             .try_acquire(&req.app_id)
             .map_err(crate::AppError::from)?;
         let mut req = req;
-        if let Some(token) = req.binding_token.take() {
+        if let Some(token) = req.binding_token.clone().filter(|t| {
+            !t.starts_with(super::appx_receipt::CHOICE_PREFIX)
+                && !t.starts_with("deb-repair-details:")
+        }) {
+            req.binding_token = None;
             if req.mode != InstallMode::Update
                 || req.allow_unverified
                 || approval.is_some()
@@ -325,9 +362,23 @@ impl InstallEngine {
             let existing = db
                 .get_installed_app(&req.app_id)
                 .map_err(|e| e.to_string())?;
+            if !state.install_environment().permits_bound_rpm_update()
+                && db
+                    .get_managed_record(&req.app_id)?
+                    .is_some_and(|a| a.install_method == "rpm")
+            {
+                return Err(super::capabilities::RPM_SYSTEM_UPDATE.into());
+            }
             // 旧更新入口不能把已卸载/已隐藏的受管软件降为新装，绕过原包管理器。
             if req.mode == InstallMode::Update && existing.is_none() {
                 return Err("应用已不在已安装列表，请刷新后重试".into());
+            }
+            if existing
+                .as_ref()
+                .is_some_and(|a| a.install_method == super::appx_receipt::IMPORTED)
+                && req.asset_name.is_none()
+            {
+                return Err("此应用包已由 Windows 在 YeZi 之外更新。请在详情中选择要安装的应用包，再确认系统部署".into());
             }
             let portable_dir = db.get_setting("portable_dir").ok().flatten().and_then(|s| {
                 let t = s.trim().to_string();
@@ -361,6 +412,25 @@ impl InstallEngine {
             return Err("升级必须保留现有程序名".into());
         }
         req.preview_single_file(host.os)?;
+        let deb_details = req
+            .binding_token
+            .as_deref()
+            .filter(|s| s.starts_with("deb-repair-details:"));
+        if deb_details.is_some()
+            && (host.os != DetectedOs::Linux
+                || req.allow_unverified
+                || req.custom_install_dir.is_some()
+                || req.single_file_name.is_some())
+        {
+            return Err("此操作只用于核对 Linux 软件包依赖；未启动软件中心".into());
+        }
+        #[cfg(target_os = "linux")]
+        if host.os == DetectedOs::Linux {
+            super::deb::stop_known_blocked_repair(state, &req.app_id, deb_details).await?;
+        }
+        if deb_details.is_some() {
+            return Err("此依赖详情选择已过期；未启动软件中心。请重新核对安装记录".into());
+        }
         let mut effective_mode = plan::resolve_effective_mode(
             req.mode,
             existing.is_some(),
@@ -377,13 +447,28 @@ impl InstallEngine {
                 custom_scan_dirs,
             );
             ctx.host = host;
+            #[cfg(target_os = "linux")]
+            if host.os == yezi_assets::DetectedOs::Linux && ex.install_method == "system_import" {
+                let receipt = { super::managed::receipt(&*state.db()?, ex)? };
+                if receipt.is_none() {
+                    super::deb::guard_legacy_import(state, ex)?;
+                } else if receipt
+                    .as_deref()
+                    .is_some_and(|s| super::deb::Identity::parse(s).is_ok())
+                {
+                    // Route using the selected instance's bound package, not a
+                    // new path-only guess. deploy() rechecks the actual owner.
+                    ctx.system_import_owner = Some(Some(AssetKind::Deb));
+                }
+            }
             let ex_cloned = ex.clone();
             let package_probe = state.package_probe();
             super::run_blocking(move || {
-                if ex_cloned
-                    .install_method
-                    .trim()
-                    .eq_ignore_ascii_case("system_import")
+                if ctx.system_import_owner.is_none()
+                    && ex_cloned
+                        .install_method
+                        .trim()
+                        .eq_ignore_ascii_case("system_import")
                     && ex_cloned
                         .uninstall_command
                         .as_deref()
@@ -501,15 +586,41 @@ impl InstallEngine {
         }
 
         // 选包（含更新资产亲和与 Fail-Closed 格式检查）
-        let (detail, asset) = download::select_download_asset_with_plan(
-            state,
-            &req.app_id,
-            effective_mode,
-            &existing_layout,
-            req.asset_name.as_deref(),
-            host,
-        )
-        .await?;
+        let mut session = download::DownloadSession::begin(hub, state, &req.app_id);
+        let (detail, asset) = session
+            .prepare(download::select_download_asset_with_plan(
+                state,
+                &req.app_id,
+                effective_mode,
+                &existing_layout,
+                req.asset_name.as_deref(),
+                host,
+            ))
+            .await?;
+
+        let observed = existing
+            .as_ref()
+            .filter(|a| a.install_method == super::appx_receipt::IMPORTED);
+        if observed.is_some() || req.binding_token.is_some() {
+            let actual = observed
+                .and_then(|row| super::appx_receipt::chosen_release(row, revision, &detail, &asset))
+                .map(|digest| {
+                    format!(
+                        "{}{}",
+                        super::appx_receipt::CHOICE_PREFIX,
+                        hex::encode(digest)
+                    )
+                });
+            if req.mode != InstallMode::Update
+                || req.asset_name.as_deref() != Some(asset.name.as_str())
+                || req.custom_install_dir.is_some()
+                || req.single_file_name.is_some()
+                || actual.is_none()
+                || req.binding_token != actual
+            {
+                return Err("所选 Windows 发行资产或安装实例已变化，请刷新详情并重新选择；也可用 Windows 系统渠道更新".into());
+            }
+        }
 
         let custom_download_dir = download::resolve_download_dir(state);
         attempt.check(
@@ -535,16 +646,10 @@ impl InstallEngine {
         let download_stage = crate::installer::protected::private_builder()
             .prefix("yezi-install-")
             .tempdir()?;
-        let (dest_path, actual_sha256) = download::download_asset_inner(
-            hub,
-            state,
-            &req.app_id,
-            &asset,
-            Some(download_stage.path()),
-            true,
-        )
-        .await
-        .map_err(download::into_app_error)?;
+        let (dest_path, actual_sha256) = session
+            .transfer(&asset, Some(download_stage.path()), true)
+            .await
+            .map_err(download::into_app_error)?;
 
         let checksum_verified = asset
             .sha256
@@ -602,6 +707,14 @@ impl InstallEngine {
             existing_layout,
             portable_dir,
         } = ctx;
+
+        if let Some(old) = existing {
+            let is_package =
+                |name: &str| super::capabilities::is_windows_app_package(Path::new(name));
+            if super::appx_receipt::is_installed(old) != is_package(&asset.name) {
+                return Err("已有应用与更新包使用不同的 Windows 注册方式，未启动安装器".into());
+            }
+        }
 
         // Windows .exe 下载后执行 PE 签名与 CUI 子系统嗅探
         let exe_disposition = if host.os == DetectedOs::Windows
@@ -736,36 +849,6 @@ impl InstallEngine {
             }
         }
 
-        let before_static_ver = match (existing, &install_plan.strategy) {
-            (
-                Some(ex),
-                InstallStrategy::ExternalInstaller {
-                    kind,
-                    verify_static_version: true,
-                    ..
-                },
-            ) if *kind != AssetKind::Deb
-                && ex.version_source == VersionSource::Auto
-                && !ex.version.trim().is_empty() =>
-            {
-                let path = ex.install_path.clone();
-                let pkg_names = linux_package_candidates(
-                    state,
-                    &detail.core.id,
-                    &detail.core.repo,
-                    &detail.core.name,
-                );
-                let kind_c = kind.clone();
-                super::run_blocking(move || {
-                    read_static_version_for_app(&path, Some(&kind_c), &pkg_names)
-                })
-                .await
-                .ok()
-                .flatten()
-            }
-            _ => None,
-        };
-
         #[cfg(windows)]
         let (before, previous) = if state.windows_discovery() {
             let name = detail.core.name.clone();
@@ -830,7 +913,13 @@ impl InstallEngine {
                 env.run_external_installer,
                 dest_path,
                 &actual_sha256,
-                &detail.core.id,
+                super::deb::Target {
+                    id: &detail.core.id,
+                    name: &detail.core.name,
+                    asset: &asset.name,
+                    release: &detail.core.latest_version,
+                    revision,
+                },
                 hints,
                 existing,
             )
@@ -840,10 +929,12 @@ impl InstallEngine {
                     install_path: result.path,
                     override_version: Some(result.version),
                     override_scope: None,
+                    appx_full_name: None,
+                    rpm_instance: None,
                     image_proof: None,
                     backup: None,
                 }),
-                Some(result.receipt),
+                Some((result.receipt, result.intent)),
             )
         } else {
             (None, None)
@@ -860,9 +951,13 @@ impl InstallEngine {
                 dest_path,
                 &install_plan,
                 ExecutionOptions {
-                    #[cfg(target_os = "linux")]
+                    revision,
                     sha256: &actual_sha256,
-                    before_static_ver: before_static_ver.as_deref(),
+                    asset_name: &asset.name,
+                    verifies_download: asset
+                        .sha256
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty()),
                     custom_install_dir: req.custom_install_dir.as_deref(),
                     portable_upgrade,
                     journal: journal.clone(),
@@ -872,7 +967,10 @@ impl InstallEngine {
         };
 
         let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
-        let uninstall_command = if final_scope == InstallScope::ExternalInplace {
+        let appx = super::capabilities::is_windows_app_package(Path::new(&asset.name));
+        let uninstall_command = if appx {
+            None
+        } else if final_scope == InstallScope::ExternalInplace {
             existing.and_then(|ex| ex.uninstall_command.clone())
         } else if final_scope == InstallScope::YeziPortable || final_scope == InstallScope::MacosApp
         {
@@ -888,19 +986,45 @@ impl InstallEngine {
             super::run_blocking(move || resolve(&name, &id, &path, prev_cmd.as_deref())).await?
         };
 
+        let preserve_version = matches!(
+            install_plan.strategy,
+            InstallStrategy::ExternalInstaller { .. }
+        ) && exec_res.override_version.is_none();
+        let previous_version = existing.filter(|_| preserve_version);
+        #[cfg(target_os = "linux")]
+        let saw_archive = receipt
+            .as_ref()
+            .is_none_or(|(_, intent)| intent.archive_observed());
+        #[cfg(not(target_os = "linux"))]
+        let saw_archive = true;
         let installed_app = InstalledApp {
             app_id: detail.core.id.clone(),
             app_name: detail.core.name.clone(),
             version: exec_res
                 .override_version
-                .unwrap_or_else(|| detail.core.latest_version.clone()),
-            version_source: VersionSource::Auto,
+                .or_else(|| previous_version.map(|old| old.version.clone()))
+                .unwrap_or_else(|| {
+                    if preserve_version {
+                        String::new()
+                    } else {
+                        detail.core.latest_version.clone()
+                    }
+                }),
+            version_source: previous_version.map_or(VersionSource::Auto, |old| old.version_source),
             installed_at: yezi_model::now_secs(),
             install_method: install_plan.target_method,
             install_scope: Some(final_scope),
             install_path: exec_res.install_path,
-            asset_name: asset.name.clone(),
-            asset_sha256: actual_sha256,
+            asset_name: if saw_archive {
+                asset.name.clone()
+            } else {
+                String::new()
+            },
+            asset_sha256: if saw_archive {
+                actual_sha256
+            } else {
+                String::new()
+            },
             uninstall_command,
             icon: Some(detail.core.icon.clone()),
             icon_bg: Some(detail.core.icon_bg.clone()),
@@ -921,7 +1045,7 @@ impl InstallEngine {
             )
             .await??;
         #[cfg(windows)]
-        let receipt = if state.windows_discovery() {
+        let receipt = if !appx && state.windows_discovery() {
             let app = installed_app.clone();
             super::run_blocking(move || {
                 super::leftovers::attest(&before, &app, previous.as_deref())
@@ -930,17 +1054,18 @@ impl InstallEngine {
         } else {
             "[]".to_owned()
         };
-        #[cfg(target_os = "macos")]
-        let is_bundle = final_scope == InstallScope::MacosApp
-            || matches!(
-                install_plan.strategy,
-                InstallStrategy::MacAppBundleSwap { .. }
-            );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(unix, test)))]
+        let is_bundle = super::supports_mac_bundles(state)
+            && (final_scope == InstallScope::MacosApp
+                || matches!(
+                    install_plan.strategy,
+                    InstallStrategy::MacAppBundleSwap { .. }
+                ));
+        #[cfg(any(target_os = "macos", all(unix, test)))]
         let bundle_proof = if is_bundle {
             let expected = exec_res.image_proof.clone();
             if let Some(seal) = &expected {
-                if super::bundle::prove(&installed_app)? != *seal {
+                if super::bundle::prove_for_installer(state, &installed_app)? != *seal {
                     return Err("发布后应用包身份变化，未授权自动移除".into());
                 }
             }
@@ -964,7 +1089,7 @@ impl InstallEngine {
             }
         }
         #[cfg(windows)]
-        let official = if final_scope == InstallScope::SystemInstaller {
+        let official = if !appx && final_scope == InstallScope::SystemInstaller {
             uninstall::official_proof(state, &installed_app)
         } else {
             None
@@ -989,16 +1114,19 @@ impl InstallEngine {
             let db = state.db()?;
             db.durable(|| {
                 if db.installation_revision(&installed_app.app_id)?!=revision { return Err(rusqlite::Error::InvalidQuery); }
+                if matches!(install_plan.strategy,InstallStrategy::ExternalInstaller{..}) { super::external_check::complete(&db,&installed_app.app_id, revision)?; }
                 if let Some(backup)=&exec_res.backup {journal.finish(&db,backup)?;}
                 if existing.is_some() && install_plan.mode==InstallMode::Update {
                     managed::record_upgrade(&db, &installed_app)?;
                 } else {
                     managed::record_installed(&db, &installed_app)?;
                 }
+                super::rpm_deployment::bind(&db,&installed_app,revision,exec_res.rpm_instance.as_deref())?;
+                super::appx_receipt::bind(&db,&installed_app,revision,exec_res.appx_full_name.as_deref())?;
                 if let Some(proof)=&appimage_proof {
                     db.exec_write("UPDATE installation_instances SET layout='appimage',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id,if final_scope==InstallScope::YeziPortable{"yezi"}else{"external"}])?;
                 }
-                #[cfg(target_os="macos")]
+                #[cfg(any(target_os="macos", all(unix, test)))]
                 if is_bundle {
                     db.exec_write("UPDATE installation_instances SET layout='bundle',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![bundle_proof,installed_app.app_id,if final_scope==InstallScope::MacosApp{"yezi"}else{"external"}])?;
                 }
@@ -1012,8 +1140,9 @@ impl InstallEngine {
                 #[cfg(windows)]
                 managed::save_receipt(&db, &installed_app, &receipt)?;
                 #[cfg(target_os = "linux")]
-                if let Some(receipt) = receipt {
+                if let Some((receipt,intent)) = receipt {
                     managed::save_receipt(&db, &installed_app, &receipt)?;
+                    intent.finish(&db)?;
                 }
                 Ok(())
             })?;
@@ -1064,9 +1193,10 @@ impl InstallEngine {
         options: ExecutionOptions<'_>,
     ) -> AppResult<StrategyExecutionResult> {
         let ExecutionOptions {
-            #[cfg(target_os = "linux")]
+            revision,
             sha256,
-            before_static_ver,
+            asset_name,
+            verifies_download,
             custom_install_dir,
             portable_upgrade,
             journal,
@@ -1118,6 +1248,8 @@ impl InstallEngine {
                 })
                 .await??;
                 Ok(StrategyExecutionResult {
+                    appx_full_name: None,
+                    rpm_instance: None,
                     image_proof: None,
                     backup: Some(backup),
                     install_path: existing_entry.to_string_lossy().into_owned(),
@@ -1149,11 +1281,15 @@ impl InstallEngine {
                             app_id: app_id.clone(),
                             journal: journal.clone(),
                             old: None,
+                            #[cfg(test)]
+                            fixture_root: None,
                         },
                     )
                     .await?
                     {
                         return Ok(StrategyExecutionResult {
+                            appx_full_name: None,
+                            rpm_instance: None,
                             image_proof: bundle_res.proof,
                             backup: bundle_res.backup,
                             install_path: bundle_res.bundle_path.to_string_lossy().into_owned(),
@@ -1218,6 +1354,8 @@ impl InstallEngine {
                     .map_err(|e| e.to_string())??;
 
                 Ok(StrategyExecutionResult {
+                    appx_full_name: None,
+                    rpm_instance: None,
                     image_proof: Some(entry.proof),
                     backup: entry.backup,
                     install_path: entry.main.to_string_lossy().into_owned(),
@@ -1230,8 +1368,8 @@ impl InstallEngine {
                 existing_bundle,
                 source_kind,
             } => {
-                #[cfg(target_os = "macos")]
-                {
+                #[cfg(any(target_os = "macos", all(unix, test)))]
+                if super::supports_mac_bundles(state) && env.host.os == DetectedOs::MacOS {
                     let old = if let Some(path) = existing_bundle {
                         super::protected::owned(state, &app_id, path)?;
                         let db = state.db()?;
@@ -1259,14 +1397,21 @@ impl InstallEngine {
                         app_id: app_id.clone(),
                         journal,
                         old,
+                        #[cfg(test)]
+                        fixture_root: state.bundle_test_root().map(Path::to_path_buf),
                     };
                     let res = if *source_kind == AssetKind::Dmg {
-                        platform::macos::install_dmg_into(
-                            dest_path,
-                            Some(target_parent_dir),
-                            placement,
-                        )
-                        .await?
+                        #[cfg(target_os = "macos")]
+                        {
+                            platform::macos::install_dmg_into(
+                                dest_path,
+                                Some(target_parent_dir),
+                                placement,
+                            )
+                            .await?
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        return Err("当前系统不支持挂载 DMG".into());
                     } else {
                         platform::macos::install_app_archive_into(
                             dest_path,
@@ -1276,24 +1421,18 @@ impl InstallEngine {
                         )
                         .await?
                     };
-                    Ok(StrategyExecutionResult {
+                    return Ok(StrategyExecutionResult {
+                        appx_full_name: None,
+                        rpm_instance: None,
                         image_proof: res.proof,
                         backup: res.backup,
                         install_path: res.bundle_path.to_string_lossy().into_owned(),
                         override_version: res.detected_version,
                         override_scope: None,
-                    })
+                    });
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = (target_parent_dir, existing_bundle, source_kind);
-                    platform::InstallOutcome::Skipped(format!(
-                        "非 macOS 平台跳过 .app 安装: {:?}",
-                        dest_path
-                    ))
-                    .into_result()?;
-                    unreachable!()
-                }
+                let _ = (target_parent_dir, existing_bundle, source_kind);
+                Err(format!("非 macOS 平台跳过 .app 安装: {dest_path:?}").into())
             }
             InstallStrategy::LinuxAppImagePlace {
                 target_file,
@@ -1310,16 +1449,30 @@ impl InstallEngine {
                         let db = state.db()?;
                         let instance = db.installation(&app_id)?;
                         let old = db.get_installed_app(&app_id)?.ok_or("缺少原安装")?;
-                        if install_plan.target_scope == InstallScope::ExternalInplace {
-                            if instance.ownership != "external" {
-                                return Err("请先核对原 AppImage 的更新位置".into());
-                            }
-                            drop(db);
-                            super::tools::reject_package_entry(state, &old)?;
+                        let bound = matches!(
+                            (
+                                old.install_scope,
+                                instance.ownership.as_str(),
+                                install_plan.target_scope
+                            ),
+                            (
+                                Some(InstallScope::ExternalInplace),
+                                "external",
+                                InstallScope::ExternalInplace
+                            ) | (
+                                Some(InstallScope::YeziPortable),
+                                "yezi",
+                                InstallScope::YeziPortable
+                            )
+                        );
+                        if !bound
+                            || instance.layout != "appimage"
+                            || Path::new(&old.install_path) != dst
+                        {
+                            return Err("无法核实原 AppImage 的归属和位置，请重新核对".into());
                         }
-                        if instance.layout != "appimage" || Path::new(&old.install_path) != dst {
-                            return Err("无法核实原 AppImage 身份，请手动更新".into());
-                        }
+                        drop(db);
+                        super::tools::reject_package_entry(state, &old)?;
                         Some(instance.file_proof.ok_or("缺少旧文件凭据")?)
                     } else {
                         None
@@ -1337,6 +1490,8 @@ impl InstallEngine {
                     })
                     .await??;
                     Ok(StrategyExecutionResult {
+                        appx_full_name: None,
+                        rpm_instance: None,
                         image_proof: Some(identity),
                         backup,
                         install_path: target_file.to_string_lossy().into_owned(),
@@ -1358,63 +1513,264 @@ impl InstallEngine {
             InstallStrategy::ExternalInstaller {
                 kind,
                 existing_install_path,
-                verify_static_version,
+                ..
             } => {
-                // Global discovery may resolve a pre-existing PATH binary or another
-                // installation. Only a new or changed entry can prove a fresh install.
-                let probe = |packages| {
-                    external_candidates(state, &app_id, &app_name, &repo, kind, packages)
-                };
-                let before = probe(true).await?;
-                (env.run_external_installer)(dest_path, kind, &app_id).await?;
-                let mut probed = None;
-                for poll in 0..=5 {
-                    if poll > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    }
-                    let candidates = probe(poll == 5).await?;
-                    if let Some(candidate) =
-                        candidates.into_iter().find(|c| c.changed_since(&before))
-                    {
-                        probed = Some(candidate.path);
-                        break;
-                    }
+                use super::external_check::{FreshBaseline, Receipt};
+                // Explicitly selecting an asset may make the planner call this
+                // an Install. A previously recorded native product remains bound.
+                let appx = super::capabilities::is_windows_app_package(Path::new(asset_name));
+                if appx != super::capabilities::is_windows_app_package(dest_path)
+                    || (appx && *kind != AssetKind::SetupExe)
+                {
+                    return Err("Windows 包类型与本地下载不一致，未启动安装器".into());
                 }
-
-                let resolved_path =
-                    platform::resolve_post_installer_path(probed, existing_install_path.as_deref());
-
-                if *verify_static_version {
-                    let after_static = if !resolved_path.is_empty() {
-                        let p = resolved_path.clone();
-                        let pkg_names = linux_package_candidates(state, &app_id, &repo, &app_name);
-                        let kind_c = kind.clone();
-                        super::run_blocking(move || {
-                            read_static_version_for_app(&p, Some(&kind_c), &pkg_names)
+                if appx
+                    && state.db()?.get_installed_app(&app_id)?.is_some_and(|old| {
+                        old.install_scope != Some(InstallScope::SystemInstaller)
+                            || !super::appx_receipt::is_installed(&old)
+                    })
+                {
+                    return Err("现有记录不是可核对的 Windows 应用包，未启动安装器".into());
+                }
+                let stored = if existing_install_path.is_none()
+                    && (appx || matches!(kind, AssetKind::Pkg | AssetKind::Rpm | AssetKind::Msi))
+                {
+                    state
+                        .db()?
+                        .get_installed_app(&app_id)?
+                        .filter(|app| {
+                            (app.install_method == kind.as_str()
+                                || (appx && super::appx_receipt::is_installed(app)))
+                                && !app.install_path.is_empty()
                         })
-                        .await
-                        .ok()
-                        .flatten()
+                        .map(|app| PathBuf::from(app.install_path))
+                } else {
+                    None
+                };
+                let bound = existing_install_path.as_deref().or(stored.as_deref());
+                let release = &detail.core.latest_version;
+                let reader = env.external_evidence;
+
+                #[cfg(windows)]
+                let _native_pin = if appx || *kind == AssetKind::Msi {
+                    let (source, digest) = (dest_path.to_owned(), sha256.to_owned());
+                    Some(
+                        super::run_blocking(move || {
+                            super::leftovers::pin_downloaded(&source, &digest)
+                        })
+                        .await??,
+                    )
+                } else {
+                    None
+                };
+                // The same sealed bytes define the expected package and reach the OS.
+                #[cfg(target_os = "linux")]
+                let sealed_rpm = if *kind == AssetKind::Rpm {
+                    let (source, digest) = (dest_path.to_owned(), sha256.to_owned());
+                    Some(
+                        super::run_blocking(move || super::deb::sealed_package(&source, &digest))
+                            .await??,
+                    )
+                } else {
+                    None
+                };
+                #[cfg(target_os = "linux")]
+                let dest_path = sealed_rpm.as_ref().map_or(dest_path, |(_, p)| p.as_path());
+                let native_package = appx || matches!(kind, AssetKind::Pkg | AssetKind::Rpm);
+                // Snapshot before launch (the first durable receipt owns this evidence).
+                let bound_before = if let Some(path) = bound {
+                    observe_program(path.to_owned(), &app_name, &app_id, reader).await?
+                } else {
+                    None
+                };
+                let fresh_before = if bound.is_none() || native_package || *kind == AssetKind::Msi {
+                    let installer = dest_path.to_owned();
+                    let kind = kind.clone();
+                    let name = app_name.clone();
+                    let id = app_id.clone();
+                    super::run_blocking(move || {
+                        let expected = (reader.installer)(&installer, &kind)?;
+                        let entries = candidate_entries(reader, &expected, &name, &id)?;
+                        Some(FreshBaseline { expected, entries })
+                    })
+                    .await?
+                } else {
+                    None
+                };
+                let (mut check, replay) = Receipt::prepare(
+                    state,
+                    &app_id,
+                    &app_name,
+                    release,
+                    bound,
+                    bound_before,
+                    fresh_before,
+                    sha256,
+                    super::external_check::ExternalAsset {
+                        name: asset_name.to_owned(),
+                        method: install_plan.target_method.clone(),
+                        verifies_download,
+                        attempt: super::downloader_http::attempt_id(),
+                    },
+                    revision,
+                )?;
+                if appx && !replay {
+                    let prior_registration = if bound.is_some() {
+                        let db = state.db()?;
+                        db.get_managed_record(&app_id)?
+                            .and_then(|a| super::appx_receipt::Binding::load(&db, &a))
                     } else {
                         None
                     };
-                    platform::verify_external_installer_upgrade(
-                        before_static_ver,
-                        after_static.as_deref(),
-                        &detail.core.latest_version,
-                    )?;
+                    let approved = check.fresh_before.as_ref().is_some_and(|base| {
+                        super::appx_receipt::Intent::read(&base.expected).is_some_and(|intent| {
+                            if bound.is_none() {
+                                base.entries.is_empty()
+                            } else {
+                                check.bound_before.as_ref().is_some_and(|old| {
+                                    prior_registration
+                                        .as_ref()
+                                        .is_some_and(|b| b.is_current(old))
+                                        && base.entries.as_slice()
+                                            == std::slice::from_ref(&old.entry)
+                                        && intent.successor(&base.expected, old)
+                                        && !intent.registered(&base.expected, old)
+                                })
+                            }
+                        })
+                    });
+                    if !approved {
+                        let error = AppError::new(
+                            "未能将 Windows 应用包清单与当前用户唯一的应用实例对应；未启动部署",
+                        );
+                        check.returned(state, &error)?;
+                        return Err(error);
+                    }
+                }
+                if !replay
+                    && *kind == AssetKind::Msi
+                    && bound.is_some()
+                    && !check.fresh_before.as_ref().is_some_and(|b| {
+                        check.bound_before.as_ref().is_some_and(|old| {
+                            b.expected.matches(&old.identity)
+                                && old
+                                    .msi_registration
+                                    .as_ref()
+                                    .is_some_and(|r| r.predecessor_of(&b.expected))
+                        })
+                    })
+                {
+                    let error = AppError::new(
+                        "无法核对原 Windows Installer 注册范围或产品代码，未启动安装器",
+                    );
+                    check.returned(state, &error)?;
+                    return Err(error);
+                }
+                if !replay && native_package {
+                    let expected = check.fresh_before.as_ref().map(|b| &b.expected);
+                    if !expected.is_some_and(|e| {
+                        e.native_stamp.is_some()
+                            && (bound.is_none()
+                                || check.bound_before.as_ref().is_some_and(|old| {
+                                    old.native_stamp.is_some() && e.matches(&old.identity)
+                                }))
+                    }) {
+                        let error =
+                            AppError::new("安装包与现有程序的系统身份无法匹配，未启动安装器");
+                        check.returned(state, &error)?;
+                        return Err(error);
+                    }
+                }
+                if !replay {
+                    #[cfg(windows)]
+                    let _wizard_pins = if !appx && *kind == AssetKind::SetupExe {
+                        let source = dest_path.to_path_buf();
+                        let digest = sha256.to_owned();
+                        match super::run_blocking(move || {
+                            super::leftovers::pin_downloaded(&source, &digest)
+                        })
+                        .await?
+                        {
+                            Ok(hold) => Some(hold),
+                            Err(err) => {
+                                let err = crate::AppError::from(err);
+                                check.returned(state, &err)?;
+                                return Err(err);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Err(error) = (env.run_external_installer)(dest_path, kind, &app_id).await
+                    {
+                        // A terminal refusal is retryable only after a full current-user
+                        // read shows the baseline unchanged. Unknown/late results stay pending.
+                        let terminal =
+                            error.is_cancelled() || matches!(error, AppError::InvalidInput(_));
+                        let error =
+                            if appx && terminal && !check.appx_baseline_unchanged(reader).await? {
+                                AppError::InstallNeedsVerification
+                            } else {
+                                error
+                            };
+                        check.returned(state, &error)?;
+                        return Err(error);
+                    }
                 }
 
+                if check.bound_before.is_none() && check.fresh_before.is_none() {
+                    return Err(check.pending_error());
+                }
+                let mut confirmed = None;
+                for delay in [0, 2500] {
+                    if delay != 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    }
+                    confirmed = super::external_check::observe(&check, reader, !replay).await?;
+                    if confirmed.is_some() {
+                        break;
+                    }
+                }
+                let verified = confirmed.ok_or_else(|| check.pending_error())?;
+                if appx {
+                    let guard = super::coordination::current_guard().ok_or("缺少安装锁")?;
+                    guard.lock_path(&verified.entry)?;
+                    super::protected::owned(state, &app_id, &verified.entry)?;
+                    if super::external_check::observe(&check, reader, false)
+                        .await?
+                        .as_ref()
+                        != Some(&verified)
+                    {
+                        return Err(check.pending_error());
+                    }
+                }
+                let install_path = bound
+                    .filter(|_| !appx)
+                    .unwrap_or(&verified.entry)
+                    .to_string_lossy()
+                    .into_owned();
                 Ok(StrategyExecutionResult {
+                    appx_full_name: verified.native_stamp.filter(|_| appx),
+                    rpm_instance: verified.rpm_instance,
                     image_proof: None,
                     backup: None,
-                    install_path: resolved_path,
-                    override_version: None,
+                    install_path,
+                    override_version: verified.version,
                     override_scope: None,
                 })
             }
         }
     }
+}
+
+/// Recheck pending system installs locally before projecting the installed list.
+#[doc(hidden)]
+pub async fn recheck_pending_external(
+    state: &dyn InstallerHost,
+    reader: ExternalEvidenceReader,
+) -> AppResult<()> {
+    super::external_check::reconcile(state, reader).await
 }
 
 /// 已下载并通过完整性校验的资产及其来源详情。
@@ -1436,15 +1792,18 @@ struct PlanContext<'a> {
 }
 
 struct ExecutionOptions<'a> {
-    #[cfg(target_os = "linux")]
+    revision: i64,
     sha256: &'a str,
-    before_static_ver: Option<&'a str>,
+    asset_name: &'a str,
+    verifies_download: bool,
     custom_install_dir: Option<&'a str>,
     portable_upgrade: Option<super::protected::Files>,
     journal: super::review::Previous,
 }
 
 struct StrategyExecutionResult {
+    appx_full_name: Option<String>,
+    rpm_instance: Option<String>,
     image_proof: Option<String>,
     backup: Option<PathBuf>,
     install_path: String,
@@ -1452,119 +1811,103 @@ struct StrategyExecutionResult {
     override_scope: Option<InstallScope>,
 }
 
-#[derive(PartialEq, Eq)]
-struct ProgramStamp {
-    canonical: PathBuf,
-    len: u64,
-    modified: std::time::SystemTime,
-}
-
-struct ExternalCandidate {
-    path: String,
-    stamp: std::io::Result<Option<ProgramStamp>>,
-}
-
-impl ExternalCandidate {
-    fn capture(path: String, name: &str, id: &str) -> Self {
-        // Compare the actual program, never a directory timestamp. An unknown
-        // baseline cannot prove a changed program at that same location.
-        let stamp = managed::program_entry(Path::new(&path), name, id).and_then(|entry| {
-            let Some(entry) = entry else {
-                return Ok(None);
-            };
-            let metadata = entry.metadata()?;
-            Ok(Some(ProgramStamp {
-                canonical: entry.canonicalize()?,
-                len: metadata.len(),
-                modified: metadata.modified()?,
-            }))
-        });
-        Self { path, stamp }
+pub(super) fn matches_release(version: Option<&str>, release: &str) -> bool {
+    fn numeric(raw: &str) -> Option<Vec<u16>> {
+        let raw = raw.trim();
+        let raw = raw.strip_prefix(['v', 'V']).unwrap_or(raw);
+        let mut values: Vec<u16> = raw
+            .split('.')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        if values.len() > 4 {
+            return None;
+        }
+        while values.len() > 1 && values.last() == Some(&0) {
+            values.pop();
+        }
+        Some(values)
     }
-
-    fn changed_since(&self, before: &[Self]) -> bool {
-        let Ok(Some(stamp)) = &self.stamp else {
-            return false;
-        };
-        stamp.len > 0
-            && before.iter().all(|old| match &old.stamp {
-                Ok(Some(previous)) => previous != stamp,
-                Ok(None) => true,
-                Err(_) => old.path != self.path,
-            })
-    }
+    version.is_some_and(|v| {
+        !v.trim().is_empty()
+            && (yezi_scanner::version::same_version(v, release)
+                || numeric(v)
+                    .zip(numeric(release))
+                    .is_some_and(|(a, b)| a == b))
+    })
 }
 
-async fn external_candidates(
-    state: &dyn InstallerHost,
-    id: &str,
+fn program_entry(path: &Path, name: &str, id: &str) -> Option<PathBuf> {
+    if std::fs::symlink_metadata(path).ok()?.is_symlink() {
+        return None;
+    }
+    let entry = managed::program_entry(path, name, id).ok()??;
+    if !std::fs::symlink_metadata(&entry).ok()?.is_file() {
+        return None;
+    }
+    entry.canonicalize().ok()
+}
+
+pub(super) fn program_evidence(
+    entry: &Path,
+    reader: ExternalEvidenceReader,
+) -> Option<super::external_check::Program> {
+    let meta = std::fs::symlink_metadata(entry).ok()?;
+    if !meta.is_file() || entry.canonicalize().ok()? != entry {
+        return None;
+    }
+    let observed = (reader.program)(entry)?;
+    let (size, digest) = super::downloader_progress::sha256_of_file_blocking(entry).ok()?;
+    let after = std::fs::symlink_metadata(entry).ok()?;
+    (after.is_file()
+        && size > 0
+        && size == meta.len()
+        && size == after.len()
+        && meta.modified().ok()? == after.modified().ok()?
+        && entry.canonicalize().ok()? == entry)
+        .then_some(super::external_check::Program {
+            native_stamp: observed.native_stamp,
+            rpm_instance: observed.rpm_instance,
+            msi_registration: observed.msi_registration,
+            entry: entry.to_owned(),
+            sha256: digest,
+            identity: observed.identity,
+            version: observed.version,
+        })
+}
+
+pub(super) async fn observe_program(
+    path: PathBuf,
     name: &str,
-    repo: &str,
-    kind: &AssetKind,
-    packages: bool,
-) -> AppResult<Vec<ExternalCandidate>> {
-    let (id, name, repo) = (id.to_owned(), name.to_owned(), repo.to_owned());
-    #[cfg(target_os = "linux")]
-    let package_probe = (packages && matches!(kind, AssetKind::Deb | AssetKind::Rpm)).then(|| {
-        let identifiers = state
-            .get_catalog_item(&id)
-            .map(|cat| cat.get_native_identifiers())
-            .unwrap_or_default();
-        (kind.clone(), identifiers)
-    });
-    #[cfg(not(target_os = "linux"))]
-    let _ = (state, kind, packages);
+    id: &str,
+    reader: ExternalEvidenceReader,
+) -> AppResult<Option<super::external_check::Program>> {
+    let (name, id) = (name.to_owned(), id.to_owned());
     super::run_blocking(move || {
-        let discovered =
-            yezi_scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo));
-        let candidates = discovered.into_iter();
-        #[cfg(target_os = "linux")]
-        let candidates =
-            candidates.chain(package_probe.into_iter().flat_map(|(kind, identifiers)| {
-                let (pkg_names, bin_names) = yezi_scanner::AppScanner::linux_candidate_names(
-                    &identifiers,
-                    &[repo.clone(), id.clone(), name.clone()],
-                );
-                let system = match kind {
-                    AssetKind::Rpm => {
-                        platform::linux::resolve_rpm_installed_path(&pkg_names, &bin_names)
-                    }
-                    _ => platform::linux::resolve_deb_installed_path(&pkg_names, &bin_names),
-                };
-                system
-                    .into_iter()
-                    .chain(paths::linux_binary_candidates(&bin_names))
-            }));
-        candidates
-            .map(|path| ExternalCandidate::capture(path, &name, &id))
-            .collect()
+        let entry = program_entry(&path, &name, &id)?;
+        program_evidence(&entry, reader)
     })
     .await
 }
 
-fn linux_package_candidates(
-    state: &dyn InstallerHost,
-    app_id: &str,
-    repo: &str,
-    app_name: &str,
-) -> Vec<String> {
-    #[cfg(target_os = "linux")]
-    {
-        let catalog_ids = state
-            .get_catalog_item(app_id)
-            .map(|cat| cat.get_native_identifiers())
-            .unwrap_or_default();
-        let (pkg_names, _) = yezi_scanner::AppScanner::linux_candidate_names(
-            &catalog_ids,
-            &[repo.to_string(), app_id.to_string(), app_name.to_string()],
-        );
-        pkg_names
+pub(super) fn candidate_entries(
+    reader: ExternalEvidenceReader,
+    expected: &ExpectedProduct,
+    name: &str,
+    id: &str,
+) -> Option<Vec<PathBuf>> {
+    let paths = (reader.candidates)(expected)?;
+    if paths.len() > 128 {
+        return None;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (state, app_id, repo, app_name);
-        Vec::new()
+    let mut entries = Vec::new();
+    for candidate in paths {
+        let entry = program_entry(&candidate, name, id)?;
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
     }
+    Some(entries)
 }
 
 fn installing_status_message(plan: &InstallPlan) -> &'static str {
@@ -1579,6 +1922,10 @@ fn installing_status_message(plan: &InstallPlan) -> &'static str {
         | InstallStrategy::LinuxAppImagePlace {
             is_upgrade: true, ..
         } => "正在原地更新...",
+        InstallStrategy::ExternalInstaller {
+            kind: AssetKind::Deb,
+            ..
+        } => "正在等待系统授权或软件包安装完成…",
         InstallStrategy::ExternalInstaller { .. } => "正在调起外部安装程序...",
         InstallStrategy::YeziPortableDir {
             is_upgrade: true, ..
@@ -1590,74 +1937,37 @@ fn installing_status_message(plan: &InstallPlan) -> &'static str {
     }
 }
 
-fn read_static_version_for_app(
-    install_path: &str,
-    kind: Option<&AssetKind>,
-    linux_pkg_names: &[String],
-) -> Option<String> {
-    let clean = install_path.trim().trim_matches('"');
-    if !clean.is_empty() {
-        if let Some(v) =
-            yezi_scanner::AppScanner::read_exe_version(clean).filter(|s| !s.trim().is_empty())
-        {
-            return Some(v);
-        }
-        let entries = yezi_scanner::AppScanner::scan_system_apps();
-        if let Some(v) = yezi_scanner::AppScanner::detect_installed_version(
-            &entries,
-            clean,
-            yezi_scanner::AppScanner::read_exe_version,
-        ) {
-            if !v.trim().is_empty() {
-                return Some(v);
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if !clean.is_empty() {
-            if let Some((_, Some(ver))) = platform::linux::resolve_package_owner_by_path(clean) {
-                if !ver.trim().is_empty() {
-                    return Some(ver);
-                }
-            }
-        }
-        if !linux_pkg_names.is_empty() {
-            let raw = match kind {
-                Some(AssetKind::Rpm) => {
-                    platform::linux::resolve_rpm_installed_version(linux_pkg_names)
-                }
-                Some(AssetKind::Deb) => {
-                    platform::linux::resolve_deb_installed_version(linux_pkg_names)
-                }
-                _ => platform::linux::resolve_deb_installed_version(linux_pkg_names)
-                    .or_else(|| platform::linux::resolve_rpm_installed_version(linux_pkg_names)),
-            };
-            if let Some(v) = raw.map(|s| yezi_scanner::linux::clean_distro_package_version(&s)) {
-                if !v.trim().is_empty() {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (kind, linux_pkg_names);
-
-    None
-}
-
-fn is_msix_package_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("msix") || e.eq_ignore_ascii_case("msixbundle"))
-}
-
 async fn run_external_installer(
     installer_path: &Path,
     kind: &AssetKind,
     app_id: &str,
 ) -> AppResult<()> {
+    if super::capabilities::is_windows_app_package(installer_path) {
+        #[cfg(windows)]
+        if kind == &AssetKind::SetupExe
+            && installer_path.is_absolute()
+            && super::leftovers::is_local_path(installer_path.to_str().unwrap_or(""))
+        {
+            let url = reqwest::Url::from_file_path(installer_path)
+                .map_err(|_| AppError::new("无法生成本地 Windows 应用包地址"))?;
+            if url.scheme() == "file" && url.host().is_none() {
+                return super::run_blocking(move || {
+                    platform::windows::appx_native::request(url.as_str())
+                })
+                .await?
+                .map_err(|e| {
+                    use platform::windows::appx_native::RequestError;
+                    match e {
+                        RequestError::NotStarted(reason) => AppError::new(reason),
+                        RequestError::Cancelled => AppError::AuthorizationCancelled,
+                        RequestError::Rejected(reason) => AppError::invalid_input(reason),
+                        RequestError::Unknown => AppError::InstallNeedsVerification,
+                    }
+                });
+            }
+        }
+        return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
+    }
     let outcome = match kind {
         AssetKind::Msi => {
             #[cfg(target_os = "windows")]
@@ -1676,15 +1986,10 @@ async fn run_external_installer(
         AssetKind::SetupExe => {
             #[cfg(target_os = "windows")]
             {
-                if is_msix_package_path(installer_path) {
-                    platform::windows::install_msix(installer_path).await?
-                } else {
-                    platform::windows::install_setup_exe(installer_path).await?
-                }
+                platform::windows::install_setup_exe(installer_path).await?
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let _ = is_msix_package_path(installer_path);
                 platform::InstallOutcome::Skipped(format!(
                     "非 Windows 平台跳过 SetupExe 安装: {:?}",
                     installer_path
@@ -1789,41 +2094,81 @@ mod tests {
 
     #[test]
     fn installer_evidence_uses_the_program_not_its_parent_directory() {
-        use super::ExternalCandidate;
+        use super::{
+            program_entry, program_evidence, ExternalEvidenceReader, ProductIdentity,
+            ProgramEvidence,
+        };
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("tool.exe");
-        let capture = || {
-            ExternalCandidate::capture(
-                dir.path().to_string_lossy().into_owned(),
-                "Tool",
-                "owner/tool",
-            )
+        let reader = ExternalEvidenceReader {
+            #[cfg(target_os = "linux")]
+            rpm_inventory: |_| None,
+            program: |_| {
+                Some(ProgramEvidence {
+                    msi_registration: None,
+                    rpm_instance: None,
+                    native_stamp: None,
+                    identity: ProductIdentity {
+                        product: "tool".into(),
+                        publisher: "publisher".into(),
+                        component: "main".into(),
+                    },
+                    version: None,
+                })
+            },
+            ..ExternalEvidenceReader::default()
         };
-        let empty_dir = [capture()];
-        assert!(!empty_dir[0].changed_since(&[]));
+        let capture = |path| {
+            program_entry(path, "Tool", "owner/tool")
+                .and_then(|entry| program_evidence(&entry, reader))
+        };
+        assert!(capture(dir.path()).is_none());
         std::fs::write(&file, b"v1").unwrap();
-        let before = [capture()];
-        assert!(before[0].changed_since(&empty_dir));
+        let before = capture(dir.path()).unwrap();
         std::fs::write(dir.path().join("notes.txt"), b"unrelated change").unwrap();
-        assert!(!capture().changed_since(&before));
-        let same_file =
-            ExternalCandidate::capture(file.to_string_lossy().into_owned(), "Tool", "owner/tool");
-        assert!(!same_file.changed_since(&before));
-        std::fs::write(&file, b"version two").unwrap();
-        assert!(capture().changed_since(&before));
+        assert_eq!(capture(dir.path()).unwrap().sha256, before.sha256);
+        assert_eq!(capture(&file).unwrap().entry, before.entry);
+        assert_eq!(capture(&file).unwrap().sha256, before.sha256);
+        std::fs::write(&file, b"v1").unwrap();
+        assert_eq!(
+            capture(dir.path()).unwrap().sha256,
+            before.sha256,
+            "rewriting unchanged bytes is not installation evidence"
+        );
+        std::fs::write(&file, b"v2").unwrap();
+        let after = capture(dir.path()).unwrap();
+        assert_ne!(after.sha256, before.sha256);
+        assert_eq!(after.identity, before.identity);
+    }
+
+    #[tokio::test]
+    async fn win32_runner_rejects_download_only_app_package_before_platform_dispatch() {
+        use crate::installer::AssetKind;
+        use std::path::Path;
+        let error = super::run_external_installer(
+            Path::new("Example.msix"),
+            &AssetKind::SetupExe,
+            "owner/example",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            super::super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED
+        );
     }
 
     #[test]
     fn msix_package_paths_are_detected_case_insensitively() {
-        assert!(super::is_msix_package_path(std::path::Path::new(
-            "App.msix"
-        )));
-        assert!(super::is_msix_package_path(std::path::Path::new(
-            "App.MSIXBUNDLE"
-        )));
-        assert!(!super::is_msix_package_path(std::path::Path::new(
-            "App-Setup.exe"
-        )));
+        assert!(super::super::capabilities::is_windows_app_package(
+            std::path::Path::new("App.msix")
+        ));
+        assert!(super::super::capabilities::is_windows_app_package(
+            std::path::Path::new("App.MSIXBUNDLE")
+        ));
+        assert!(!super::super::capabilities::is_windows_app_package(
+            std::path::Path::new("App-Setup.exe")
+        ));
     }
 
     #[test]

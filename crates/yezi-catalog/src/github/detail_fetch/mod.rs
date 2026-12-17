@@ -27,6 +27,8 @@ pub use yezi_model::homepage::{lowercase_http_scheme, resolve_homepage};
 pub struct DetailEtagPrefetch {
     pub release_etag: Option<String>,
     pub release_payload: Option<String>,
+    pub projected_release_etag: Option<String>,
+    pub(crate) projected_checksum_host: Option<String>,
     pub repo_etag: Option<String>,
     pub repo_payload: Option<String>,
     pub readme_etag: Option<String>,
@@ -39,6 +41,7 @@ pub struct DetailFetchOutput {
     pub detail: AppDetail,
     pub etag_writes: Vec<EtagWrite>,
     pub release_cache_written: bool,
+    pub(crate) release_without_validator: bool,
     pub icon_resolution: Option<crate::icons::DetailIconResolution>,
     pub diag: DetailFetchDiag,
 }
@@ -210,19 +213,79 @@ fn apply_304_repo_refresh(
     }
 }
 
+/// Private cache namespace; never requested from the network. The marker and
+/// the full detail are written together. Lightweight fetches only own the raw ETag.
+pub(crate) fn projection_etag_key(release_endpoint: &str) -> String {
+    format!("{release_endpoint}#full-detail-projection")
+}
+
+/// Include only facts that can change bounded manifest/sidecar eligibility.
+pub(crate) fn checksum_host_stamp(host: yezi_assets::TargetHost) -> String {
+    use yezi_assets::DetectedArch;
+    format!(
+        "v1:{}:{}:{}:{}",
+        host.os.as_str(),
+        host.arch.as_str(),
+        u8::from(host.supports_guest(DetectedArch::X86)),
+        u8::from(host.supports_guest(DetectedArch::X86_64))
+    )
+}
+
+pub(crate) fn permits_cached_checksum_host(
+    raw: &crate::github::models::GitHubReleaseResponse,
+    projected: Option<&str>,
+    current: &str,
+) -> bool {
+    projected == Some(current)
+        || !raw.assets.iter().any(|a| {
+            crate::release_assets::is_checksum_manifest_asset(&a.name.to_ascii_lowercase())
+        })
+}
+
+pub(crate) fn permits_cached_projection(
+    raw: &crate::github::models::GitHubReleaseResponse,
+    actual: Option<&str>,
+    projected: Option<&str>,
+) -> bool {
+    if let Some(projected) = projected {
+        return actual == Some(projected);
+    }
+    // Old rows have no marker. Raw release fields alone can establish equality
+    // except when a checksum came from a separate publisher manifest.
+    !raw.assets
+        .iter()
+        .any(|a| crate::release_assets::is_checksum_manifest_asset(&a.name.to_ascii_lowercase()))
+}
+
 /// 304 零开销复用 seam：仅当 ETag 缓存载荷的版本与本地完整详情一致（且 releases/readme 非空）时直接复用；
 /// 版本漂移（如轻量检查已把 ETag 推进到新版本）时返回 `None`，落入 `decide_detail_release` 用新载荷重建。
 fn reuse_304_cached(
     cached_detail: Option<&AppDetail>,
     catalog_item: Option<&CatalogItem>,
-    release_payload: Option<&str>,
+    prefetch: &DetailEtagPrefetch,
+    checksum_host: &str,
 ) -> Option<AppDetail> {
     let existing = cached_detail?;
-    let payload_tag = release_payload.and_then(super::release_fetch::extract_release_tag)?;
-    if existing.core.latest_version.trim() != payload_tag {
+    let raw = prefetch.release_payload.as_deref()?;
+    let payload: crate::github::models::GitHubReleaseResponse = serde_json::from_str(raw).ok()?;
+    let tag = payload.tag_name.trim();
+    if tag.is_empty()
+        || existing.core.latest_version.trim() != tag
+        || existing.releases.is_empty()
+        || existing.readme_markdown.trim().is_empty()
+    {
         return None;
     }
-    if existing.releases.is_empty() || existing.readme_markdown.trim().is_empty() {
+    if !permits_cached_projection(
+        &payload,
+        prefetch.release_etag.as_deref(),
+        prefetch.projected_release_etag.as_deref(),
+    ) || !permits_cached_checksum_host(
+        &payload,
+        prefetch.projected_checksum_host.as_deref(),
+        checksum_host,
+    ) || !release_projection_matches(existing, &payload)
+    {
         return None;
     }
     let mut detail = existing.clone();
@@ -345,19 +408,85 @@ async fn probe_repo_icon(
     .await
 }
 
-/// release 资产组装 seam：交由 `release_assets::analyze_release` 对完整原始资产列表执行
-/// 集合上下文消歧、有效性门禁过滤、sha 匹配与宿主打分排序。
+/// Compare the *visible* release (not metadata/signature attachments) against
+/// the raw response belonging to the current conditional request. The tag and
+/// local cache timestamp alone cannot identify a same-tag re-upload.
+pub(crate) fn release_projection_matches(
+    existing: &AppDetail,
+    release: &crate::github::models::GitHubReleaseResponse,
+) -> bool {
+    let has_manifest = release.assets.iter().any(|asset| {
+        crate::release_assets::is_checksum_manifest_asset(&asset.name.to_ascii_lowercase())
+    });
+    let prior_manifest = existing
+        .releases
+        .iter()
+        .filter_map(|asset| {
+            has_manifest.then_some(())?;
+            Some((asset.name.clone(), asset.sha256.clone()?))
+        })
+        .collect();
+    let projected = build_release_assets(
+        &release.assets,
+        &prior_manifest,
+        &existing.core.repo,
+        yezi_assets::TargetHost::current(),
+    );
+    let indexed: HashMap<_, _> = existing.releases.iter().map(|a| (&a.name, a)).collect();
+    existing.core.latest_version.trim() == release.tag_name.trim()
+        && indexed.len() == existing.releases.len()
+        && indexed.len() == projected.assets.len()
+        && projected.assets.iter().all(|a| {
+            indexed.get(&a.name).is_some_and(|old| {
+                old.upstream_id == a.upstream_id
+                    && old.download_url == a.download_url
+                    && old.size_bytes == a.size_bytes
+                    && match (&old.sha256, &a.sha256) {
+                        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+        })
+}
+
 fn build_release_assets(
     assets: &[GitHubAssetResponse],
     checksums: &HashMap<String, String>,
     repo: &str,
+    host: yezi_assets::TargetHost,
 ) -> crate::release_assets::AnalyzedRelease {
-    let raw = crate::release_assets::RawAsset::from_github_assets(assets);
+    let mut evidence = checksums.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut ambiguous = std::collections::HashSet::new();
+    for asset in assets {
+        if !seen.insert(asset.name.as_str()) {
+            ambiguous.insert(asset.name.as_str());
+        }
+        if let Some(sha) = asset
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            if evidence
+                .get(&asset.name)
+                .is_some_and(|other| !sha.eq_ignore_ascii_case(other))
+            {
+                ambiguous.insert(asset.name.as_str());
+            }
+            evidence.insert(asset.name.clone(), sha.to_ascii_lowercase());
+        }
+    }
+    // Conflicting published digests or duplicate asset names must not become
+    // an unverified or differently selected download when the list is ranked.
+    let mut raw = crate::release_assets::RawAsset::from_github_assets(assets);
+    raw.retain(|a| !ambiguous.contains(a.name));
     crate::release_assets::analyze_release(
         &raw,
-        checksums,
+        &evidence,
         repo,
-        crate::release_assets::TargetHost::current(),
+        host,
         crate::release_assets::SizeGate::Strict,
     )
 }
@@ -451,12 +580,14 @@ impl CatalogService {
     pub async fn fetch_app_detail(
         &self,
         id: &str,
-        prefetch: DetailEtagPrefetch,
+        mut prefetch: DetailEtagPrefetch,
         cached_detail: Option<AppDetail>,
         token: Option<&str>,
         api_base: Option<&str>,
+        host: yezi_assets::TargetHost,
     ) -> Result<DetailFetchOutput, String> {
         let mut diag = DetailFetchDiag::default();
+        let checksum_host = checksum_host_stamp(host);
         let DetailIdentity {
             owner,
             repo,
@@ -488,7 +619,7 @@ impl CatalogService {
                 &base_headers,
                 &repo_url,
                 prefetch.repo_etag.as_deref(),
-                prefetch.repo_payload,
+                prefetch.repo_payload.take(),
                 id,
             )
         );
@@ -510,7 +641,8 @@ impl CatalogService {
             if let Some(mut detail) = reuse_304_cached(
                 cached_detail.as_ref(),
                 catalog_item.as_ref(),
-                prefetch.release_payload.as_deref(),
+                &prefetch,
+                &checksum_host,
             ) {
                 if let Some(ref ri) = repo_info {
                     apply_304_repo_refresh(&mut detail, ri, catalog_item.as_ref(), &owner, &repo);
@@ -520,6 +652,7 @@ impl CatalogService {
                     detail,
                     etag_writes,
                     release_cache_written: false,
+                    release_without_validator: false,
                     icon_resolution: None,
                     diag,
                 });
@@ -548,6 +681,7 @@ impl CatalogService {
                     detail: *existing,
                     etag_writes,
                     release_cache_written: false,
+                    release_without_validator: false,
                     icon_resolution: None,
                     diag,
                 });
@@ -561,7 +695,27 @@ impl CatalogService {
                 (release, cache_to_save)
             }
         };
+        let full_etag = match &release_outcome {
+            EtagGetOutcome::Fresh { etag, .. } => etag.as_deref(),
+            EtagGetOutcome::NotModified => prefetch.release_etag.as_deref(),
+            _ => None,
+        };
+        let same_projection_generation = permits_cached_projection(
+            &release_resp,
+            full_etag,
+            prefetch.projected_release_etag.as_deref(),
+        );
+        if let Some(etag) = full_etag.filter(|_| !synthesized_empty_failure) {
+            etag_writes.push(EtagWrite {
+                url: projection_etag_key(&release_url),
+                etag: etag.to_owned(),
+                payload: checksum_host.clone(),
+                timestamp: crate::github::http::now_secs(),
+            });
+        }
         let release_cache_written = new_cache.is_some();
+        let release_without_validator =
+            matches!(&release_outcome, EtagGetOutcome::Fresh { etag: None, .. });
         if let Some((rel_etag, rel_payload)) = new_cache {
             etag_writes.push(EtagWrite {
                 url: release_url.clone(),
@@ -605,8 +759,19 @@ impl CatalogService {
             .unwrap_or_else(|| "HEAD".to_string());
         let has_token = token.map(|t| !t.trim().is_empty()).unwrap_or(false);
         let now_secs = crate::github::http::now_secs();
+        let same_asset_projection = same_projection_generation
+            && cached_detail
+                .as_ref()
+                .is_some_and(|old| release_projection_matches(old, &release_resp));
+        let same_checksum_host = permits_cached_checksum_host(
+            &release_resp,
+            prefetch.projected_checksum_host.as_deref(),
+            &checksum_host,
+        );
         let skip_checksum =
-            should_skip_checksum_fetch(cached_detail.as_ref(), version_changed, now_secs);
+            should_skip_checksum_fetch(cached_detail.as_ref(), version_changed, now_secs)
+                && same_asset_projection
+                && same_checksum_host;
         let checksum_candidates: Vec<(&str, &str)> = release_resp
             .assets
             .iter()
@@ -615,7 +780,7 @@ impl CatalogService {
         let (
             (raw_readme, readme_etag_write, readme_step),
             probed_hit,
-            (checksums, chk_step, chk_why),
+            (mut checksums, chk_step, chk_why),
         ) = tokio::join!(
             fetch_readme_markdown(ReadmeFetch {
                 client,
@@ -638,7 +803,7 @@ impl CatalogService {
                 &probe_branch,
                 has_token
             ),
-            fetch_checksum_table(&checksum_candidates, client, skip_checksum)
+            fetch_checksum_table(&checksum_candidates, client, skip_checksum, host)
         );
         if let Some(w) = readme_etag_write {
             etag_writes.push(w);
@@ -667,7 +832,28 @@ impl CatalogService {
         let extracted_logo = Self::extract_logo_from_readme(&raw_readme, &owner, &repo);
         let readme_markdown = Self::rewrite_readme_images(&raw_readme, &owner, &repo);
 
-        let analyzed = build_release_assets(&release_resp.assets, &checksums, &repo);
+        // A change in eligibility is not a new release. Preserve trusted
+        // hashes for the exact same assets from the same validator; freshly
+        // returned manifests still go through normal digest agreement.
+        if same_asset_projection
+            && !same_checksum_host
+            && matches!(&release_outcome, EtagGetOutcome::NotModified)
+        {
+            for asset in cached_detail.iter().flat_map(|d| &d.releases) {
+                if let Some(sha) = asset.sha256.as_ref().filter(|_| {
+                    asset
+                        .upstream_id
+                        .as_deref()
+                        .and_then(|id| id.parse::<std::num::NonZeroU64>().ok())
+                        .is_some()
+                }) {
+                    checksums
+                        .entry(asset.name.clone())
+                        .or_insert_with(|| sha.clone());
+                }
+            }
+        }
+        let analyzed = build_release_assets(&release_resp.assets, &checksums, &repo, host);
         let releases = analyzed.assets;
 
         let final_platforms = super::detail_assets::resolve_platforms_catalog_first(
@@ -751,6 +937,7 @@ impl CatalogService {
             detail,
             etag_writes,
             release_cache_written,
+            release_without_validator,
             icon_resolution: Some(icon_resolution),
             diag,
         })

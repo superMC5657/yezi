@@ -1,3 +1,7 @@
+#[cfg(windows)]
+pub(in crate::installer) mod app_package;
+#[cfg(windows)]
+pub(in crate::installer) mod appx_native;
 #[cfg(target_os = "windows")]
 use super::InstallOutcome;
 #[cfg(target_os = "windows")]
@@ -30,12 +34,51 @@ impl Drop for OwnedProcessHandle {
     }
 }
 
-/// 以 ShellExecuteExW("open") 调起 `.msix` / `.msixbundle` 系统外壳目标并等待进程退出。
+/// Only pre-spawn ERROR_ELEVATION_REQUIRED is eligible for the interactive
+/// system verb. A returned exit code never enters this branch.
+#[cfg(any(test, windows))]
+fn setup_handoff_parameters(error: Option<i32>, args: &[String]) -> Option<String> {
+    if error != Some(740) {
+        return None;
+    }
+    // The application's known installer switches are single ASCII arguments.
+    // Reject unknown syntax rather than reinterpreting it in the shell.
+    args.iter()
+        .all(|arg| {
+            !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_-".contains(&b))
+        })
+        .then(|| args.join(" "))
+}
+
+#[test]
+fn windows_elevation_only_after_createprocess_refusal_preserves_arguments() {
+    let args = vec!["/NORESTART".to_string()];
+    assert_eq!(
+        setup_handoff_parameters(Some(740), &args).as_deref(),
+        Some("/NORESTART")
+    );
+    assert_eq!(
+        setup_handoff_parameters(Some(740), &[]).as_deref(),
+        Some("")
+    );
+    assert_eq!(setup_handoff_parameters(Some(1223), &args), None);
+    assert_eq!(setup_handoff_parameters(None, &args), None);
+    assert_eq!(
+        setup_handoff_parameters(Some(740), &["not a fixed switch".into()]),
+        None
+    );
+}
+
 #[cfg(target_os = "windows")]
-pub(crate) async fn shell_execute_open_wait(
+async fn shell_execute_wait(
     file: &str,
+    verb: &str,
+    params: &str,
     action_label: &str,
-) -> Result<std::process::ExitStatus, String> {
+) -> crate::AppResult<std::process::ExitStatus> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::ExitStatusExt;
     use std::sync::Arc;
@@ -54,31 +97,36 @@ pub(crate) async fn shell_execute_open_wait(
 
     let launched: Arc<OwnedProcessHandle> = {
         let file_w = to_wide(file);
-        let verb_w = to_wide("open");
+        let verb_w = to_wide(verb);
+        let params_w = to_wide(params);
         // SAFETY: 全零值对 SHELLEXECUTEINFOW 合法（指针字段为 null）。
         let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
         info.fMask = SEE_MASK_NOCLOSEPROCESS;
         info.lpVerb = verb_w.as_ptr();
         info.lpFile = file_w.as_ptr();
+        if !params.is_empty() {
+            info.lpParameters = params_w.as_ptr();
+        }
         info.nShow = 1; // SW_SHOWNORMAL
 
         // SAFETY: info 已初始化，宽字符串缓冲存活到本次调用结束。
         if unsafe { ShellExecuteExW(&mut info) } == 0 {
             let err = unsafe { GetLastError() };
             if err == 1223 {
-                return Ok(std::process::ExitStatus::from_raw(err));
+                return Err(crate::AppError::AuthorizationCancelled);
             }
             return Err(format!(
                 "调起{}失败 (Windows 错误码 {}): {}",
                 action_label, err, file
-            ));
+            )
+            .into());
         }
         Arc::new(OwnedProcessHandle(info.hProcess))
     };
 
     if launched.raw().is_null() {
-        return Err(format!("无法跟踪{action_label}进程，请核对结果"));
+        return Err(crate::AppError::InstallNeedsVerification);
     }
 
     loop {
@@ -94,12 +142,10 @@ pub(crate) async fn shell_execute_open_wait(
             (wa, err)
         })
         .await
-        .map_err(|e| format!("等待{}进程失败: {}", action_label, e))?;
+        .map_err(|_| crate::AppError::InstallNeedsVerification)?;
         if wa == WAIT_FAILED {
-            return Err(format!(
-                "等待{}进程失败 (Windows 错误码 {})",
-                action_label, err
-            ));
+            log::warn!("等待{}进程失败 (Windows 错误码 {})", action_label, err);
+            return Err(crate::AppError::InstallNeedsVerification);
         }
         if wa != WAIT_TIMEOUT {
             break;
@@ -110,31 +156,69 @@ pub(crate) async fn shell_execute_open_wait(
     // SAFETY: handle 有效且已收到退出信号。
     let got_code = unsafe { GetExitCodeProcess(launched.raw(), &mut exit_code) };
     if got_code == 0 {
-        return Err(format!("获取{}进程退出码失败", action_label));
+        return Err(crate::AppError::InstallNeedsVerification);
     }
     Ok(std::process::ExitStatus::from_raw(exit_code))
 }
 
 #[cfg(any(test, windows))]
-fn msi_completed(code: Option<i32>) -> bool {
-    matches!(code, Some(0 | 1641 | 3010))
+fn msi_completed(code: Option<i32>) -> crate::AppResult<bool> {
+    match code {
+        Some(code @ (1641 | 3010)) => Err(crate::AppError::RestartRequired(code)),
+        Some(0) => Ok(true),
+        _ => Ok(false),
+    }
 }
 
 #[test]
 fn msi_restart_is_a_success_not_a_wizard_retry() {
-    for code in [0, 1641, 3010] {
-        assert!(msi_completed(Some(code)));
+    assert!(msi_completed(Some(0)).unwrap());
+    for code in [1641, 3010] {
+        assert!(
+            matches!(msi_completed(Some(code)), Err(crate::AppError::RestartRequired(c)) if c==code)
+        );
     }
     for code in [None, Some(1602), Some(1603)] {
-        assert!(!msi_completed(code));
+        assert!(!msi_completed(code).unwrap());
     }
+}
+
+// A process has already run. These values do not prove rollback; leave a
+// durable pending/restart receipt rather than making the action retryable.
+#[cfg(any(test, windows))]
+fn postlaunch(code: Option<i32>, wizard_cancelled: bool) -> crate::AppResult<()> {
+    match code {
+        Some(n @ (1641 | 3010)) => Err(crate::AppError::RestartRequired(n)),
+        None | Some(1602 | 1223) => Err(crate::AppError::InstallNeedsVerification),
+        _ if wizard_cancelled => Err(crate::AppError::InstallNeedsVerification),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn windows_exit_after_launch_is_not_a_prelaunch_uac_denial() {
+    for code in [None, Some(1602), Some(1223)] {
+        assert!(matches!(
+            postlaunch(code, false),
+            Err(crate::AppError::InstallNeedsVerification)
+        ));
+    }
+    assert!(matches!(
+        postlaunch(Some(2), true),
+        Err(crate::AppError::InstallNeedsVerification)
+    ));
+    assert!(matches!(
+        postlaunch(Some(3010), false),
+        Err(crate::AppError::RestartRequired(3010))
+    ));
+    assert!(postlaunch(Some(0), false).is_ok());
 }
 
 /// Windows MSI 安装体。
 #[cfg(target_os = "windows")]
-pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResult<InstallOutcome> {
+pub async fn install_msi(installer_path: &Path, _app_id: &str) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
-    let silent_status = tokio::process::Command::new("msiexec.exe")
+    let silent_status = tokio::process::Command::new(system_dir()?.join("msiexec.exe"))
         .env("MSIFASTINSTALL", "7")
         .arg("/i")
         .arg(installer_path)
@@ -144,45 +228,14 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResul
         .await
         .map_err(|e| format!("调起 MSI 静默安装器失败: {}", e))?;
 
-    if msi_completed(silent_status.code()) {
+    if msi_completed(silent_status.code())? {
         tokio::time::sleep(Duration::from_millis(800)).await;
         return Ok(InstallOutcome::Installed("MSI 静默安装已完成".to_string()));
     }
 
+    postlaunch(silent_status.code(), false)?;
     let code = silent_status.code().unwrap_or(-1);
-    if code == 1602 {
-        return Err(crate::AppError::cancelled("用户取消了 MSI 安装向导"));
-    }
-
-    let mut ev = yezi_net::z_log::WideEvent::new("installer", "msi silent fallback");
-    ev.field("id", app_id)
-        .field("code", code)
-        .dev("mode", "interactive_wizard");
-    ev.warn();
-
-    let mut fallback = tokio::process::Command::new("msiexec.exe")
-        .env("MSIFASTINSTALL", "7")
-        .arg("/i")
-        .arg(installer_path)
-        .spawn()
-        .map_err(|e| format!("静默安装被拒绝且拉起 MSI 向导失败: {}", e))?;
-
-    let fallback_status = fallback
-        .wait()
-        .await
-        .map_err(|e| format!("MSI 向导进程异常: {}", e))?;
-
-    if msi_completed(fallback_status.code()) {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        Ok(InstallOutcome::Installed("MSI 安装已完成".to_string()))
-    } else {
-        let fb_code = fallback_status.code().unwrap_or(-1);
-        if fb_code == 1602 {
-            Err(crate::AppError::cancelled("用户取消了 MSI 安装向导"))
-        } else {
-            Err(format!("MSI 安装未能成功完成 (退出代码: {})", fb_code).into())
-        }
-    }
+    Err(format!("MSI 安装未能成功完成 (退出代码: {code})").into())
 }
 
 #[cfg(any(test, windows))]
@@ -219,11 +272,19 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
         Ok(mut child) => child
             .wait()
             .await
-            .map_err(|e| format!("安装程序运行异常: {e}"))?,
+            .map_err(|_| crate::AppError::InstallNeedsVerification)?,
         // ERROR_ELEVATION_REQUIRED: CreateProcess did not start the installer.
         // Let Windows present UAC through the registered shell verb.
-        Err(e) if e.raw_os_error() == Some(740) && silent_args.is_empty() => {
-            shell_execute_open_wait(&installer_path.to_string_lossy(), "安装向导").await?
+        Err(e) if e.raw_os_error() == Some(740) => {
+            let params = setup_handoff_parameters(e.raw_os_error(), &silent_args)
+                .ok_or("无法安全保留原安装参数，请手动打开安装程序")?;
+            shell_execute_wait(
+                &installer_path.to_string_lossy(),
+                "runas",
+                &params,
+                "安装向导",
+            )
+            .await?
         }
         Err(e) if e.raw_os_error() == Some(1223) => {
             return Err(crate::AppError::AuthorizationCancelled)
@@ -237,60 +298,16 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
         Ok(InstallOutcome::Installed("安装程序已完成".to_string()))
     } else {
         let code = status.code().unwrap_or(-1);
-        if code == 1223 {
-            return Err(crate::AppError::AuthorizationCancelled);
-        }
-        if setup_cancelled(setup_kind, code) {
-            Err(crate::AppError::cancelled(format!(
-                "用户取消了安装向导或安装已中止 (退出代码: {})",
-                code
-            )))
-        } else {
-            Err(format!("安装程序未能成功完成 (退出代码: {})", code).into())
-        }
+        postlaunch(status.code(), setup_cancelled(setup_kind, code))?;
+        Err(format!("安装程序未能成功完成 (退出代码: {})", code).into())
     }
 }
 
-/// Windows MSIX / MSIXBundle 安装体（经 `ShellExecuteExW("open")` 调起系统 App Installer）。
-#[cfg(target_os = "windows")]
-pub async fn install_msix(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
-    if !installer_path.is_file() {
-        return Err(format!("MSIX 安装包不存在: {}", installer_path.display()).into());
-    }
-    let ext = installer_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ext != "msix" && ext != "msixbundle" {
-        return Err(format!("非法的 MSIX 安装包扩展名: {}", installer_path.display()).into());
-    }
-    let status =
-        shell_execute_open_wait(&installer_path.to_string_lossy(), "MSIX 安装程序").await?;
-    if status.success() {
-        Ok(InstallOutcome::Installed("MSIX 安装已完成".to_string()))
-    } else {
-        let code = status.code().unwrap_or(-1);
-        if code == 1223 {
-            return Err(crate::AppError::AuthorizationCancelled);
-        }
-        if code == 1602 {
-            Err(crate::AppError::cancelled(format!(
-                "用户取消了 MSIX 安装或安装已中止 (退出代码: {})",
-                code
-            )))
-        } else {
-            Err(format!("MSIX 安装未能成功完成 (退出代码: {})", code).into())
-        }
-    }
-}
-
-/// 直接以资产路径拉起安装进程（`.msix`/`.msixbundle` 自动转交 `install_msix`）。
+/// Default executable handoff never treats a system app package as a Setup EXE.
 #[cfg(target_os = "windows")]
 pub async fn install_fallback_default(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
-    let lower = installer_path.to_string_lossy().to_ascii_lowercase();
-    if lower.ends_with(".msix") || lower.ends_with(".msixbundle") {
-        return install_msix(installer_path).await;
+    if crate::installer::capabilities::is_windows_app_package(installer_path) {
+        return Err(crate::installer::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
     }
     let status = tokio::process::Command::new(installer_path)
         .status()
@@ -314,14 +331,15 @@ mod fallback_tests {
     }
 
     #[tokio::test]
-    async fn install_msix_rejects_missing_and_wrong_extension() {
-        let missing = std::env::temp_dir().join("yezi-missing.msix");
-        assert!(install_msix(&missing).await.is_err());
-
+    async fn fallback_leaves_windows_app_package_to_manual_system_installation() {
         let dir = tempfile::tempdir().unwrap();
-        let bad = dir.path().join("not-msix.exe");
-        std::fs::write(&bad, b"MZ").unwrap();
-        assert!(install_msix(&bad).await.is_err());
+        let asset = dir.path().join("Example.msixbundle");
+        std::fs::write(&asset, b"not installed").unwrap();
+        let error = install_fallback_default(&asset).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            crate::installer::capabilities::WINDOWS_APP_INSTALLER_REQUIRED
+        );
     }
 }
 

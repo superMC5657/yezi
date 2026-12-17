@@ -2,13 +2,27 @@ pub mod actions;
 mod approval;
 #[cfg(any(target_os = "macos", all(unix, test)))]
 mod bundle;
+pub mod capabilities;
 pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;
+#[cfg(all(target_os = "linux", feature = "deb-fixture"))]
+#[doc(hidden)]
+pub use deb::sandbox::DebSandbox;
+#[cfg(target_os = "linux")]
+pub use deb::{
+    import_evidence as deb_import_evidence, prepare_entry_selection as prepare_deb_entry_selection,
+    scanner_choices as deb_scanner_choices,
+};
+mod appx_receipt;
 pub mod download;
 pub mod downloader_http;
 pub mod downloader_progress;
 pub mod engine;
+mod host_execution;
+pub use host_execution::local_target_host;
+mod external_check;
+mod external_identity;
 pub mod inplace;
 pub mod leftovers;
 pub mod managed;
@@ -21,6 +35,7 @@ pub mod portable;
 mod protected;
 mod recovery;
 mod review;
+pub mod rpm_deployment;
 pub mod single_file;
 pub mod startup;
 mod terminal;
@@ -50,6 +65,35 @@ pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    #[cfg(all(test, unix))]
+    fn bundle_test_root(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
+    fn deb_test_system(&self) -> Option<std::sync::Arc<DebSandbox>> {
+        None
+    }
+
+    fn install_environment(&self) -> capabilities::InstallEnvironment {
+        #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
+        if let Some(sandbox) = self.deb_test_system() {
+            return capabilities::InstallEnvironment {
+                deb_tools: true,
+                pkexec: true,
+                deb_removal_helper: true,
+                foreign_deb_arches: std::fs::read_to_string(
+                    sandbox.root_path().join("var/lib/dpkg/arch"),
+                )
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+                ..Default::default()
+            };
+        }
+        capabilities::InstallEnvironment::local()
+    }
     #[cfg(windows)]
     fn windows_discovery(&self) -> bool {
         false
@@ -96,8 +140,12 @@ pub trait InstallerHost: Sync {
 
 #[cfg(test)]
 pub(crate) struct TestInstallerHost {
+    #[cfg(unix)]
+    pub bundle_root: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
     pub deb: Option<std::sync::Arc<deb::consent::Fixture>>,
+    #[cfg(target_os = "linux")]
+    pub package_probe: fn(&str) -> Option<Option<AssetKind>>,
     pub uninstaller_source: UninstallerSource,
     pub data_dir: Option<std::path::PathBuf>,
     pub db: std::sync::Arc<std::sync::Mutex<yezi_db::Database>>,
@@ -111,8 +159,12 @@ pub(crate) struct TestInstallerHost {
 impl TestInstallerHost {
     pub(crate) fn new(db: yezi_db::Database) -> Self {
         Self {
+            #[cfg(unix)]
+            bundle_root: None,
             #[cfg(target_os = "linux")]
             deb: None,
+            #[cfg(target_os = "linux")]
+            package_probe: |_| None,
             uninstaller_source: |_, _, _, _| None,
             data_dir: None,
             db: std::sync::Arc::new(std::sync::Mutex::new(db)),
@@ -126,9 +178,31 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    #[cfg(unix)]
+    fn bundle_test_root(&self) -> Option<&std::path::Path> {
+        self.bundle_root.as_deref()
+    }
+
+    fn install_environment(&self) -> capabilities::InstallEnvironment {
+        #[cfg(target_os = "linux")]
+        if self.deb.is_some() {
+            return capabilities::InstallEnvironment {
+                deb_tools: true,
+                pkexec: true,
+                deb_removal_helper: true,
+                ..Default::default()
+            };
+        }
+        capabilities::InstallEnvironment::local()
+    }
+
     #[cfg(target_os = "linux")]
     fn deb_fixture(&self) -> Option<std::sync::Arc<deb::consent::Fixture>> {
         self.deb.clone()
+    }
+    #[cfg(target_os = "linux")]
+    fn package_probe(&self) -> fn(&str) -> Option<Option<AssetKind>> {
+        self.package_probe
     }
     fn uninstaller_source(&self) -> UninstallerSource {
         self.uninstaller_source
@@ -178,6 +252,16 @@ impl InstallerHost for TestInstallerHost {
                 .ok_or_else(|| format!("未找到应用详情缓存: {id}"))
         })
     }
+}
+
+/// The non-native adapter exists only for in-crate Unix tests with their own
+/// disposable application root. No IPC or runtime setting can supply it.
+pub(super) fn supports_mac_bundles(_state: &dyn InstallerHost) -> bool {
+    #[cfg(all(test, unix))]
+    if _state.bundle_test_root().is_some() {
+        return true;
+    }
+    cfg!(target_os = "macos")
 }
 
 /// 同步阻塞闭包卸到 Tokio 阻塞线程池（注册表枚举、文件系统探测、解压、进程启动等）。

@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppMatchResult, CustomScanDirEntry, ImportAppRequest } from '../types';
 import i18n from '../i18n';
+import macRequest from '../../../../crates/yezi-core/tests/fixtures/048_macos_import_request.json';
+import orcaRequests from '../../../../crates/yezi-core/tests/fixtures/048_orca_import_requests.json';
 
 const hooks = vi.hoisted(() => ({
   scan: vi.fn<() => Promise<AppMatchResult[]>>(),
@@ -258,5 +260,84 @@ describe('AppImportModal', () => {
       install_method: 'npm',
       package_name: 'opencode-ai',
     });
+  });
+
+  it('sends the verified Mac bundle main entry through the existing import bridge', async () => {
+    const candidate = match(macRequest.app_id, macRequest.app_name, macRequest.app_name, 0.99, 'high', ['bundle_id'], {
+      source_kind: 'macos_app', display_version: macRequest.version,
+      install_location: '/Applications/My Palette.app', display_icon: macRequest.install_path,
+      installed_at: macRequest.installed_at, uninstall_string: undefined,
+    });
+    candidate.local_version = macRequest.version;
+    candidate.resolved_executable_path = macRequest.install_path;
+    hooks.importApps.mockResolvedValue(1);
+    await renderModal([candidate]);
+    expect(checkboxOf(macRequest.app_name).checked).toBe(true);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(hooks.importApps).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(JSON.stringify(hooks.importApps.mock.calls[0][0]))).toEqual([macRequest]);
+  });
+
+  it.each([0, 1])('sends the selected Orca IDE package and exact program through the import bridge (%s)', async (index) => {
+    const [gui, cli, reader] = orcaRequests;
+    const detected = (row: typeof gui) => {
+      const item = match(row.app_id, row.app_name, row.app_name, 0.95, 'high', ['executable'], {
+        source_kind: 'desktop', package_name: row.package_name,
+        installed_at: row.installed_at, uninstall_string: 'unverified scanner command',
+      });
+      return { ...item, resolved_executable_path: row.install_path, local_version: row.version };
+    };
+    const candidate = { ...detected(gui), alternative_sources: [detected(cli)] };
+    hooks.importApps.mockResolvedValue(1);
+    await renderModal([candidate]);
+    const rowCheckbox = checkboxOf(gui.app_name);
+    expect(rowCheckbox.disabled).toBe(true);
+    const switcher = screen.getByLabelText(gui.app_name + ' ' + i18n.t('import_modal.source_switch_label'));
+    const programs = screen.getAllByRole('option').flatMap((opt) => opt.textContent?.split(' · ') ?? []);
+    expect(programs).toContain(gui.install_path);
+    expect(programs).toContain(cli.install_path);
+    expect(programs).not.toContain(reader.install_path);
+    fireEvent.change(switcher, { target: { value: String(index) } });
+    fireEvent.click(rowCheckbox);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(hooks.importApps).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(JSON.stringify(hooks.importApps.mock.calls[0][0]))).toEqual([orcaRequests[index]]);
+    const request = hooks.importApps.mock.calls[0][0][0];
+    expect(request.uninstall_command).toBeUndefined();
+    expect(request.install_method).toBeUndefined();
+  });
+
+  it('requires a named Debian program from the existing source switcher before importing', async () => {
+    const primary = match('acme/editor', 'Editor', 'Editor', 0.91, 'high', ['executable'], {
+      source_kind: 'desktop', package_name: 'editor:amd64', uninstall_string: undefined,
+    });
+    const candidate = {
+      ...primary, deb_entry_choice: 'default-entry', resolved_executable_path: '/usr/bin/editor',
+      alternative_sources: [{
+        scanned: { ...primary.scanned, display_name: 'Editor GUI' }, local_version: '1.0.1',
+        confidence: 0.91, confidence_tier: 'high' as const, deb_entry_choice: 'review-entry', resolved_executable_path: '/usr/bin/editor',
+        match_reasons: ['executable'],
+      }],
+    };
+    hooks.importApps.mockResolvedValue(1);
+    await renderModal([candidate]);
+    const rowCheckbox = checkboxOf('Editor');
+    expect(rowCheckbox.checked).toBe(false);
+    expect(rowCheckbox.disabled).toBe(true);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.select_all')));
+    expect(rowCheckbox.checked).toBe(false);
+    const switcher = screen.getByLabelText('Editor ' + i18n.t('import_modal.source_switch_label')) as HTMLSelectElement;
+    expect(switcher.value).toBe('');
+    expect(screen.getByRole('option', { name: /editor:amd64 · Editor · \/usr\/bin\/editor/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /editor:amd64 · Editor GUI · \/usr\/bin\/editor/ })).toBeTruthy();
+    fireEvent.change(switcher, { target: { value: '1' } });
+    expect(rowCheckbox.disabled).toBe(false);
+    fireEvent.click(rowCheckbox);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(hooks.importApps).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ app_id: 'acme/editor', install_path: '/usr/bin/editor', package_name: 'editor:amd64', deb_entry_choice: 'review-entry' }),
+    ]));
+    expect(hooks.importApps.mock.calls[0][0][0].install_method).toBeUndefined();
+    expect(hooks.importApps.mock.calls[0][0][0].uninstall_command).toBeUndefined();
   });
 });

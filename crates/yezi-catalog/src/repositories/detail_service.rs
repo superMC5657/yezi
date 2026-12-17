@@ -43,6 +43,7 @@ pub struct LightweightRelease {
     pub published_at: Option<i64>,
     /// 仅本次远端返回的版本或经 304 重验的同一份 ETag 载荷可作为更新判定依据。
     pub remote_confirmed: bool,
+    pub asset_digests: std::collections::BTreeMap<String, String>,
 }
 
 /// 详情缓存 TTL（秒）；`0` 表示每次实时校验。
@@ -98,6 +99,11 @@ pub async fn resolve_app_detail_revalidated(
                     known_latest, detail.core.latest_version
                 )));
             }
+            if is_cached_detail_behind_local_truth(state, &db, clean_id, &detail) {
+                return Err(crate::AppError::new(
+                    "无法确认当前发布文件，原缓存已与发布来源不符，请刷新后重试".to_string(),
+                ));
+            }
         }
     }
     Ok(detail)
@@ -126,7 +132,12 @@ async fn resolve_app_detail_inner(
             resolve_forge_detail(state, sources, clean_id, coord, force_refresh, start).await?,
         );
     }
-    Ok(resolve_github_detail(state, sources, clean_id, force_refresh, start).await?)
+    match resolve_github_detail(state, sources, clean_id, force_refresh, start).await {
+        Err(e) if e == RELEASE_CACHE_MOVED => {
+            Ok(resolve_github_detail(state, sources, clean_id, false, start).await?)
+        }
+        result => Ok(result?),
+    }
 }
 
 /// 若非 Node 包管理器应用在 `update_results` 已有严格高于 `current_version` 的新版本，返回该已知最新版本。
@@ -147,6 +158,10 @@ fn known_newer_non_node_update(
     yezi_model::is_version_newer(current_version.trim(), &known_latest).then_some(known_latest)
 }
 
+fn forge_checksum_key(app_id: &str) -> String {
+    format!("yezi:forge-checksum-projection:{app_id}")
+}
+
 /// 读侧版本漂移兜底：若 `api_etag_cache` 或 `update_results` 已记录更新的版本（存量脏库），
 /// 即使 `app_details` 仍在 TTL 内也不再命中，交由条件请求/重拉自愈。
 fn is_cached_detail_behind_local_truth(
@@ -159,14 +174,48 @@ fn is_cached_detail_behind_local_truth(
     if non_github_coord(clean_id).is_none() {
         if let Ok(coords) = state.catalog().get_repo_coordinates(clean_id) {
             let rel_ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
-            if let Ok(Some(payload)) = db.get_cached_payload(&rel_ep) {
-                if let Some(etag_tag) = extract_release_tag(&payload) {
-                    if etag_tag != cached_ver {
+            let marker_ep = crate::github::detail_fetch::projection_etag_key(&rel_ep);
+            // Snapshot both validators in one SQLite statement; do not mix a
+            // lightweight read and another process's later full projection.
+            if let Ok(mut rows) = db.get_detail_etag_rows(&[&rel_ep, &marker_ep]) {
+                if let Some((etag, raw)) = rows.remove(&rel_ep).and_then(|(etag, payload)| {
+                    serde_json::from_str::<crate::github::models::GitHubReleaseResponse>(&payload)
+                        .ok()
+                        .map(|raw| (etag, raw))
+                }) {
+                    let projected = rows.get(&marker_ep);
+                    if raw.tag_name.trim() != cached_ver
+                        || !crate::github::detail_fetch::permits_cached_projection(
+                            &raw,
+                            Some(&etag),
+                            projected.map(|(e, _)| e.as_str()),
+                        )
+                        || !crate::github::detail_fetch::permits_cached_checksum_host(
+                            &raw,
+                            projected.map(|(_, policy)| policy.as_str()),
+                            &crate::github::detail_fetch::checksum_host_stamp(
+                                state.asset_target_host(),
+                            ),
+                        )
+                        || !crate::github::detail_fetch::release_projection_matches(detail, &raw)
+                    {
                         return true;
                     }
                 }
             }
         }
+    }
+    if non_github_coord(clean_id).is_some()
+        && db
+            .get_etag(&forge_checksum_key(clean_id))
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some(&crate::github::detail_fetch::checksum_host_stamp(
+                state.asset_target_host(),
+            ))
+    {
+        return true;
     }
     known_newer_non_node_update(db, clean_id, cached_ver).is_some()
 }
@@ -178,12 +227,24 @@ fn project_from_cache(
     ttl_gated: bool,
 ) -> Option<AppDetail> {
     let db = state.db().ok()?;
-    let ttl_seconds = ttl_gated.then(|| detail_ttl_secs(&db));
-    let detail =
-        DetailRepository::project_detail(&db, state.catalog(), clean_id, ttl_seconds, !ttl_gated)?;
-    if ttl_gated && is_cached_detail_behind_local_truth(state, &db, clean_id, &detail) {
-        return None;
-    }
+    let detail = db
+        .in_read_scope(|| {
+            let ttl_seconds = ttl_gated.then(|| detail_ttl_secs(&db));
+            let row = DetailRepository::project_detail(
+                &db,
+                state.catalog(),
+                clean_id,
+                ttl_seconds,
+                !ttl_gated,
+            );
+            // A different SQLite connection may publish after the first SELECT.
+            // Do not combine its new sidecar marker with our old projected SHA.
+            Ok(row.filter(|d| {
+                !ttl_gated || !is_cached_detail_behind_local_truth(state, &db, clean_id, d)
+            }))
+        })
+        .ok()
+        .flatten()?;
     if ttl_gated && detail.is_stale != Some(true) {
         state
             .catalog()
@@ -259,16 +320,47 @@ async fn resolve_forge_detail(
         .as_ref()
         .map(|c| c.core.latest_version != release_info.tag_name)
         .unwrap_or(true);
-    let skip_checksum = crate::github::detail_fetch::should_skip_checksum_fetch(
-        cached_detail.as_ref(),
-        version_changed,
-        now,
+    let host = state.asset_target_host();
+    let checksum_host = crate::github::detail_fetch::checksum_host_stamp(host);
+    let checksum_key = forge_checksum_key(clean_id);
+    // A repeated release with the same tag can still change its attached
+    // manifests; bind a negative result to the same inputs as well as host.
+    let mut assets = release_info
+        .assets
+        .iter()
+        .map(|a| {
+            (
+                &a.name,
+                &a.download_url,
+                a.size_bytes,
+                &a.sha256,
+                &a.upstream_id,
+            )
+        })
+        .collect::<Vec<_>>();
+    assets.sort_unstable();
+    let fingerprint = yezi_model::sha256_digest_hex(
+        &serde_json::to_vec(&(&release_info.tag_name, assets)).map_err(|e| e.to_string())?,
     );
+    let same_checksum_plan = state
+        .db()
+        .ok()
+        .and_then(|db| db.get_etag_and_payload(&checksum_key).ok().flatten())
+        .is_some_and(|(prior_host, prior_assets)| {
+            prior_host == checksum_host && prior_assets == fingerprint
+        });
+    let skip_checksum = same_checksum_plan
+        && crate::github::detail_fetch::should_skip_checksum_fetch(
+            cached_detail.as_ref(),
+            version_changed,
+            now,
+        );
     let client = crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
     let (chk_step, chk_why) = crate::github::detail_fetch::fill_release_checksums(
         &mut release_info.assets,
         &client,
         skip_checksum,
+        host,
     )
     .await;
 
@@ -276,7 +368,7 @@ async fn resolve_forge_detail(
     let deduced_platforms = crate::release_assets::heal_release_assets_with_gate(
         &mut release_info.assets,
         &coord.repo,
-        crate::release_assets::TargetHost::current(),
+        host,
         size_gate,
     );
 
@@ -355,7 +447,13 @@ async fn resolve_forge_detail(
         if detail.core.icon.trim().is_empty() {
             restore_existing_cycle_icon(&db, clean_id, &mut detail);
         }
-        persist_detail_and_sync_catalog(state, &db, clean_id, &detail, None, &[], version)?;
+        let marker = EtagWrite {
+            url: checksum_key,
+            etag: checksum_host,
+            payload: fingerprint,
+            timestamp: now,
+        };
+        persist_detail_and_sync_catalog(state, &db, clean_id, &detail, None, &[marker], version)?;
         db_ms = Some(start_db.elapsed().as_millis());
     } else {
         state.catalog().stamp_detail(&mut detail);
@@ -381,13 +479,12 @@ fn prefetch_detail_etags(
     db: &crate::db::Database,
     owner: &str,
     repo: &str,
-) -> crate::github::detail_fetch::DetailEtagPrefetch {
+) -> rusqlite::Result<crate::github::detail_fetch::DetailEtagPrefetch> {
     let release_ep = crate::github::github_latest_release_endpoint(owner, repo);
     let repo_ep = crate::github::github_repo_endpoint(owner, repo);
     let readme_ep = crate::github::github_readme_endpoint(owner, repo);
-    let mut rows = db
-        .get_detail_etag_rows(&[&release_ep, &repo_ep, &readme_ep])
-        .unwrap_or_default();
+    let projection_ep = crate::github::detail_fetch::projection_etag_key(&release_ep);
+    let mut rows = db.get_detail_etag_rows(&[&release_ep, &repo_ep, &readme_ep, &projection_ep])?;
     let mut take = |ep: &str| {
         rows.remove(ep)
             .map_or((None, None), |(e, p)| (Some(e), Some(p)))
@@ -395,14 +492,17 @@ fn prefetch_detail_etags(
     let (release_etag, release_payload) = take(&release_ep);
     let (repo_etag, repo_payload) = take(&repo_ep);
     let (readme_etag, readme_payload) = take(&readme_ep);
-    crate::github::detail_fetch::DetailEtagPrefetch {
+    let (projected_release_etag, projected_checksum_host) = take(&projection_ep);
+    Ok(crate::github::detail_fetch::DetailEtagPrefetch {
         release_etag,
         release_payload,
+        projected_release_etag,
+        projected_checksum_host,
         repo_etag,
         repo_payload,
         readme_etag,
         readme_payload,
-    }
+    })
 }
 
 /// GitHub full 段：ETag 条件请求 + repo/README/平台/Checksum 全量组装落库。
@@ -440,14 +540,23 @@ async fn resolve_github_detail(
         crate::github::readme_fetch::invalidate_readme_cache(&coords.owner, &coords.repo, clean_id);
     }
     let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
-    let (prefetch, cached_detail) = if is_force {
-        (Default::default(), None)
-    } else {
+    let (prefetch, cached_detail, release_watch) = {
         let db = state.db()?;
-        (
-            prefetch_detail_etags(&db, &coords.owner, &coords.repo),
-            db.get_app_detail(clean_id, None).ok().flatten(),
-        )
+        db.in_read_scope(|| {
+            let prefetch = prefetch_detail_etags(&db, &coords.owner, &coords.repo)?;
+            let cached = db.get_app_detail(clean_id, None)?;
+            let watch = ReleaseCacheWatch {
+                owner: coords.owner.clone(),
+                repo: coords.repo.clone(),
+                initial: ReleaseCacheSnapshot::new(&prefetch, cached.as_ref()),
+            };
+            Ok(if is_force {
+                (Default::default(), None, watch)
+            } else {
+                (prefetch, cached, watch)
+            })
+        })
+        .map_err(|e| e.to_string())?
     };
     let prev_version = cached_detail
         .as_ref()
@@ -461,6 +570,7 @@ async fn resolve_github_detail(
             cached_detail,
             token.as_deref(),
             sources.github_api_base,
+            state.asset_target_host(),
         )
         .await
     {
@@ -499,8 +609,12 @@ async fn resolve_github_detail(
         &mut out.detail,
         out.icon_resolution.as_ref(),
         &out.etag_writes,
-        now,
-        version,
+        GithubPersist {
+            now,
+            version,
+            watch: Some(&release_watch),
+            clear_validators: out.release_without_validator,
+        },
     )?;
     out.diag.steps.push(if persisted {
         format!("db:{}ms", db_ms)
@@ -692,63 +806,148 @@ fn write_if_current<T>(
     }
 }
 
-/// GitHub 详情落库：空 `releases` 沿用旧行、平台补推、占位简介治愈、图标轮换归并，
-/// 同事务落盘后同步内存目录并后台预热确认图标；stale 结果仅落 ETag。返回 `(是否落盘, 耗时 ms)`。
+const RELEASE_CACHE_MOVED: &str = "发布缓存已并发更新，请刷新应用详情";
+
+#[derive(PartialEq, Eq)]
+struct ReleaseCacheSnapshot {
+    raw_validator: Option<String>,
+    raw_payload: Option<String>,
+    projected_validator: Option<String>,
+    checksum_host: Option<String>,
+    // Compare actual persisted release facts as well, not their cache age.
+    release_row: Option<(String, Vec<crate::models::ReleaseAsset>)>,
+}
+impl ReleaseCacheSnapshot {
+    fn new(
+        etags: &crate::github::detail_fetch::DetailEtagPrefetch,
+        row: Option<&AppDetail>,
+    ) -> Self {
+        Self {
+            raw_validator: etags.release_etag.clone(),
+            raw_payload: etags.release_payload.clone(),
+            projected_validator: etags.projected_release_etag.clone(),
+            checksum_host: etags.projected_checksum_host.clone(),
+            release_row: row.map(|a| (a.core.latest_version.clone(), a.releases.clone())),
+        }
+    }
+}
+struct ReleaseCacheWatch {
+    owner: String,
+    repo: String,
+    initial: ReleaseCacheSnapshot,
+}
+struct GithubPersist<'a> {
+    now: i64,
+    version: CatalogVersion,
+    watch: Option<&'a ReleaseCacheWatch>,
+    clear_validators: bool,
+}
+enum PersistGithub {
+    Stored,
+    Stale,
+    CatalogChanged,
+    ReleaseChanged(Option<Box<AppDetail>>),
+}
+
+/// 与程序开始请求时读取的原始发行和完整 SHA 投影比较，整束 CAS。
+/// Late 304 and 200 cannot overwrite a winner; no SQLite write lock spans HTTP.
 fn persist_github_detail(
     state: &dyn CatalogHost,
     clean_id: &str,
     detail: &mut AppDetail,
     icon_resolution: Option<&crate::icons::DetailIconResolution>,
     etag_writes: &[EtagWrite],
-    now: i64,
-    version: CatalogVersion,
+    context: GithubPersist<'_>,
 ) -> Result<(bool, u128), String> {
+    let GithubPersist {
+        now,
+        version,
+        watch,
+        clear_validators,
+    } = context;
     let start_db = std::time::Instant::now();
-    let Ok(db) = state.db() else {
-        state.catalog().stamp_detail(detail);
-        return Ok((false, start_db.elapsed().as_millis()));
-    };
+    let db = state.db()?;
     check_catalog_generation(state, version)?;
     state.catalog().stamp_detail(detail);
-    if detail.releases.is_empty() {
-        if let Ok(Some(old)) = db.get_app_detail(clean_id, None) {
-            if !old.releases.is_empty()
-                && old.core.latest_version.trim() == detail.core.latest_version.trim()
-            {
-                detail.releases = old.releases;
-            }
-        }
-    }
     if !detail.releases.is_empty() && detail.core.platforms.is_empty() {
         let size_gate =
             crate::release_assets::size_gate_for_app(clean_id, detail.core.forge.as_deref());
         detail.core.platforms =
             crate::release_assets::platforms_from_assets_with_gate(&detail.releases, size_gate);
     }
-    if should_skip_persist(detail.is_stale) {
-        for w in etag_writes {
-            let _ = db.save_etag(&w.url, &w.etag, &w.payload, w.timestamp);
+    let mut staged_cycle = None;
+    let outcome = db
+        .in_write_scope(|| {
+            if db.catalog_projection_revision()? != version.revision {
+                return Ok(PersistGithub::CatalogChanged);
+            }
+            if let Some(watch) = watch {
+                let current = prefetch_detail_etags(&db, &watch.owner, &watch.repo)?;
+                let persisted = db.get_app_detail(clean_id, None)?;
+                if ReleaseCacheSnapshot::new(&current, persisted.as_ref()) != watch.initial {
+                    let winner = persisted
+                        .filter(|a| !is_cached_detail_behind_local_truth(state, &db, clean_id, a));
+                    return Ok(PersistGithub::ReleaseChanged(winner.map(Box::new)));
+                }
+                if clear_validators {
+                    let raw =
+                        crate::github::github_latest_release_endpoint(&watch.owner, &watch.repo);
+                    db.delete_etag(&raw)?;
+                    db.delete_etag(&crate::github::detail_fetch::projection_etag_key(&raw))?;
+                }
+            }
+            if should_skip_persist(detail.is_stale) {
+                for w in etag_writes {
+                    db.save_etag(&w.url, &w.etag, &w.payload, w.timestamp)?;
+                }
+                return Ok(PersistGithub::Stale);
+            }
+            if let Some(is_priv) =
+                crate::repositories::detail_repo::repo_private_flag(&db, &detail.core, etag_writes)
+            {
+                detail.is_private = is_priv;
+            }
+            if state.catalog().get_catalog_item(clean_id).is_none() {
+                heal_placeholder_descriptions(&db, detail);
+            }
+            staged_cycle =
+                stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now);
+            let persisted = DetailRepository::persist_detail_bundle_at_revision(
+                &db,
+                clean_id,
+                detail,
+                staged_cycle.as_ref(),
+                etag_writes,
+                Some(version.revision),
+            )?;
+            Ok(if persisted {
+                PersistGithub::Stored
+            } else {
+                PersistGithub::CatalogChanged
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let persisted = match outcome {
+        PersistGithub::Stored => {
+            state.catalog().update_catalog_item_from_detail(detail);
+            true
         }
-        return Ok((false, start_db.elapsed().as_millis()));
-    }
-    if let Some(is_priv) =
-        crate::repositories::detail_repo::repo_private_flag(&db, &detail.core, etag_writes)
-    {
-        detail.is_private = is_priv;
-    }
-    if state.catalog().get_catalog_item(clean_id).is_none() {
-        heal_placeholder_descriptions(&db, detail);
-    }
-    let staged_cycle = stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now);
-    let persisted = persist_detail_and_sync_catalog(
-        state,
-        &db,
-        clean_id,
-        detail,
-        staged_cycle.as_ref(),
-        etag_writes,
-        version,
-    )?;
+        PersistGithub::Stale => false,
+        PersistGithub::CatalogChanged => {
+            let _ = state.catalog().sync_from_db(&db);
+            return Err(CATALOG_CHANGED.into());
+        }
+        PersistGithub::ReleaseChanged(Some(winner)) => {
+            *detail = *winner;
+            crate::github::detail_assets::heal_cached_detail(
+                detail,
+                state.catalog().get_catalog_item(clean_id).as_ref(),
+            );
+            state.catalog().stamp_detail(detail);
+            false
+        }
+        PersistGithub::ReleaseChanged(None) => return Err(RELEASE_CACHE_MOVED.into()),
+    };
     if persisted {
         if let Some(ref c) = staged_cycle {
             let sel = c.selected_url.trim().to_string();
@@ -1222,17 +1421,51 @@ pub async fn resolve_latest_release_lightweight(
             body: info.body.unwrap_or_default(),
             published_at: info.published_at.as_deref().and_then(parse_rfc3339_unix),
             remote_confirmed: true,
+            asset_digests: Default::default(),
         });
     }
     github_latest_release_lightweight(state, sources, clean_id).await
 }
 
+/// Only exact, unique asset names and validated SHA-256 digests can suppress a
+/// rebuild notification. Do not infer an unchanged artifact from its filename.
+pub fn release_digests(
+    payload: Option<&str>,
+    tag: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut values = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let Some(data) = payload.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) else {
+        return values;
+    };
+    if data["tag_name"].as_str() != Some(tag) {
+        return values;
+    }
+    for asset in data["assets"].as_array().into_iter().flatten() {
+        let Some(name) = asset["name"].as_str() else {
+            continue;
+        };
+        if !seen.insert(name) {
+            values.remove(name);
+            continue;
+        }
+        if let Some(d) = asset["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            values.insert(name.to_owned(), d.to_ascii_lowercase());
+        }
+    }
+    values
+}
 fn local_latest_release(state: &dyn CatalogHost, clean_id: &str) -> Option<LightweightRelease> {
     let release = |tag: String, body: String| LightweightRelease {
         tag,
         body,
         published_at: None,
         remote_confirmed: false,
+        asset_digests: Default::default(),
     };
     if let Ok(db) = state.db() {
         if let Ok(Some((latest, changelog))) = db.get_cached_update_version(clean_id) {
@@ -1283,6 +1516,7 @@ async fn github_latest_release_lightweight(
                     body: fallback.changelog,
                     published_at: None,
                     remote_confirmed: false,
+                    asset_digests: Default::default(),
                 }),
                 None => Err(format!("未识别的应用坐标: {}", clean_id)),
             };
@@ -1344,9 +1578,17 @@ async fn github_latest_release_lightweight(
                 .as_deref()
                 .and_then(|t| release_published_at_from_payload(t, &rel.tag));
             Ok(LightweightRelease {
-                tag: rel.tag,
+                tag: rel.tag.clone(),
                 body: rel.body,
                 published_at,
+                asset_digests: if remote_confirmed {
+                    release_digests(
+                        fresh_text.as_deref().or(probe.cached_payload.as_deref()),
+                        &rel.tag,
+                    )
+                } else {
+                    Default::default()
+                },
                 remote_confirmed,
             })
         }

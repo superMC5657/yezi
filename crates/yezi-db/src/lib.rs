@@ -187,6 +187,17 @@ impl Database {
         }
     }
 
+    /// Run related reads against one deferred SQLite snapshot without a write lock.
+    pub fn in_read_scope<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f();
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let value = f()?;
+        tx.commit()?;
+        Ok(value)
+    }
+
     pub fn require_transaction(&self) -> Result<()> {
         if self.conn.is_autocommit() {
             return Err(rusqlite::Error::InvalidQuery);

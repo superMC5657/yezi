@@ -41,6 +41,7 @@ function candidatesOf(item: AppMatchResult): MatchedSourceCandidate[] {
     local_version: item.local_version,
     confidence: item.confidence,
     confidence_tier: item.confidence_tier,
+    deb_entry_choice: item.deb_entry_choice,
     resolved_executable_path: item.resolved_executable_path,
     match_reasons: item.match_reasons,
   };
@@ -55,14 +56,31 @@ function activeCandidateOf(
 ): { candidates: MatchedSourceCandidate[]; index: number; active: MatchedSourceCandidate } {
   const candidates = candidatesOf(item);
   const requested = selectedSourceById[item.catalog_id] ?? 0;
-  const index = requested < candidates.length ? requested : 0;
+  const index = Number.isInteger(requested) && requested >= 0 && requested < candidates.length ? requested : 0;
   return { candidates, index, active: candidates[index] };
+}
+
+function desktopBindingOf(candidate: MatchedSourceCandidate): string | undefined {
+  return candidate.scanned.source_kind === 'desktop' && candidate.resolved_executable_path?.startsWith('/')
+    ? candidate.scanned.package_name || undefined : undefined;
+}
+
+function requiresDesktopChoice(item: AppMatchResult): boolean {
+  return candidatesOf(item).some((candidate) => desktopBindingOf(candidate) !== undefined);
+}
+
+function canSelectSource(item: AppMatchResult, index?: number): boolean {
+  if (!requiresDesktopChoice(item)) return true;
+  if (index === undefined || !Number.isInteger(index) || index < 0) return false;
+  const chosen = candidatesOf(item)[index];
+  return Boolean(chosen && desktopBindingOf(chosen));
 }
 
 /** 按所选来源生成导入请求：Node 包以包目录为路径并带包名，便携目录来源按 `portable_zip` 纳管。 */
 function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): ImportAppRequest {
   const kind = active.scanned.source_kind;
   const nodePm = isNodePmSource(kind);
+  const bindingPackage = desktopBindingOf(active);
   const req: ImportAppRequest = {
     app_id: item.catalog_id,
     app_name: item.name,
@@ -70,12 +88,15 @@ function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): 
     install_path: nodePm
       ? active.scanned.install_location || active.resolved_executable_path || undefined
       : active.resolved_executable_path || active.scanned.install_location || undefined,
-    uninstall_command: active.scanned.uninstall_string || undefined,
+    uninstall_command: bindingPackage ? undefined : active.scanned.uninstall_string || undefined,
     installed_at: active.scanned.installed_at || undefined,
   };
   if (nodePm) {
     req.install_method = kind;
     if (active.scanned.package_name) req.package_name = active.scanned.package_name;
+  } else if (bindingPackage) {
+    req.package_name = bindingPackage;
+    if (active.deb_entry_choice) req.deb_entry_choice = active.deb_entry_choice;
   } else if (kind === 'portable_dir') {
     req.install_method = 'portable_zip';
   }
@@ -83,7 +104,7 @@ function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): 
 }
 
 function isHighConfidence(r: AppMatchResult): boolean {
-  return r.confidence_tier === 'high' || r.confidence >= HIGH_CONFIDENCE_THRESHOLD;
+  return !requiresDesktopChoice(r) && (r.confidence_tier === 'high' || r.confidence >= HIGH_CONFIDENCE_THRESHOLD);
 }
 
 const TIER_ICON: Record<AppMatchResult['confidence_tier'], typeof ShieldCheck> = {
@@ -185,16 +206,16 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
     });
   };
 
+  const eligibleMatches = matches.filter((item) =>
+    canSelectSource(item, selectedSourceById[item.catalog_id]));
+  const allSelected = eligibleMatches.length > 0 && selectedIds.size === eligibleMatches.length;
+
   const handleSelectAll = () => {
-    if (selectedIds.size === matches.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(matches.map((m) => m.catalog_id)));
-    }
+    setSelectedIds(allSelected ? new Set() : new Set(eligibleMatches.map((m) => m.catalog_id)));
   };
 
   const handleImport = async () => {
-    const toImport: ImportAppRequest[] = matches
+    const toImport: ImportAppRequest[] = eligibleMatches
       .filter((m) => selectedIds.has(m.catalog_id))
       .map((m) => importRequestOf(m, activeCandidateOf(m, selectedSourceById).active));
 
@@ -305,7 +326,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
             <input
               type="checkbox"
               className="import-checkbox"
-              checked={selectedIds.size === matches.length && matches.length > 0}
+              checked={allSelected}
               onChange={handleSelectAll}
             />
             <span>{t('import_modal.select_all')}</span>
@@ -350,6 +371,8 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                 index: selectedIdx,
                 active,
               } = activeCandidateOf(item, selectedSourceById);
+              const explicitChoice = requiresDesktopChoice(item);
+              const awaitingSource = !canSelectSource(item, selectedSourceById[item.catalog_id]);
               const tier = TIER_ICON[active.confidence_tier] ? active.confidence_tier : 'low';
               const TierIcon = TIER_ICON[tier];
               const detectedName = detectedNameOf(active, item.name);
@@ -363,12 +386,13 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                 <div
                   key={item.catalog_id}
                   className={`fluent-list-row import-row ${isSelected ? 'active' : ''}`.trim()}
-                  onClick={() => handleToggleSelect(item.catalog_id)}
+                  onClick={() => { if (!awaitingSource) handleToggleSelect(item.catalog_id); }}
                 >
                   <input
                     type="checkbox"
                     className="import-checkbox"
                     checked={isSelected}
+                    disabled={awaitingSource}
                     onChange={() => {}} // 由行点击事件统一处理
                   />
 
@@ -401,10 +425,10 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                           {t(`import_modal.sources.${sourceKind}`)}
                         </span>
                       )}
-                      {candidates.length > 1 && (
+                      {(candidates.length > 1 || explicitChoice) && (
                         <select
                           aria-label={`${item.name} ${t('import_modal.source_switch_label')}`}
-                          value={selectedIdx}
+                          value={awaitingSource ? '' : selectedIdx}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => {
                             e.stopPropagation();
@@ -412,13 +436,16 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                           }}
                           className="select-fluent select-fluent-compact"
                         >
+                          {explicitChoice && <option value="" disabled>{t('import_modal.source_switch_label')}</option>}
                           {candidates.map((cand, idx) => {
                             const sk = cand.scanned.source_kind ?? 'registry';
                             const label = t(`import_modal.sources.${sk}`);
+                            const pathSuffix = desktopBindingOf(cand) ? ` · ${cand.resolved_executable_path}` : '';
                             const pkgSuffix = cand.scanned.package_name ? ` · ${cand.scanned.package_name}` : '';
+                            const entrySuffix = cand.deb_entry_choice ? ` · ${cand.scanned.display_name}` : '';
                             return (
-                              <option key={`${sk}-${idx}`} value={idx}>
-                                {`${label}${pkgSuffix}`}
+                              <option key={`${sk}-${idx}`} value={idx} disabled={explicitChoice && !desktopBindingOf(cand)}>
+                                {`${label}${pkgSuffix}${entrySuffix}${pathSuffix}`}
                               </option>
                             );
                           })}

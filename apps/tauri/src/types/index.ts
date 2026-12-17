@@ -31,7 +31,12 @@ export interface AppSummary {
   viewed_at?: number;
 }
 
+export type ActionAvailability = 'available' | 'requires_inspection' | 'wrong_platform'
+  | 'wrong_architecture' | 'unsupported_format' | 'requires_windows_app_installer' | 'requires_system_rpm_update' | 'missing_package_tool'
+  | 'missing_authorization_tool' | 'missing_removal_helper';
+
 export interface ReleaseAsset {
+  upstream_id?: string;
   name: string;
   download_url: string;
   size_bytes: number;
@@ -41,6 +46,13 @@ export interface ReleaseAsset {
   kind: string;
   /** 后端按宿主平台与仓库名择出的首选资产（至多一个）；缺省视为 false。 */
   recommended?: boolean;
+  actions?: {
+    install: ActionAvailability;
+    update: ActionAvailability;
+    download: ActionAvailability;
+    uninstall: ActionAvailability;
+    observed_package_choice?: number[];
+  };
 }
 
 export interface ReadmeVariant {
@@ -156,15 +168,31 @@ export interface DownloadProgressPayload {
   total_bytes: number;
   speed_bytes_per_sec: number;
   // 后端实际 emit 的终态为 verified / completed_unverified / cancelled；installing 表示进入原生安装或解压阶段
-  state: 'downloading' | 'verifying' | 'verified' | 'completed_unverified' | 'installing' | 'cancelled' | 'error' | 'tampered';
+  state: 'downloading' | 'verifying' | 'verified' | 'completed_unverified' | 'installing' | 'cancelled' | 'error' | 'tampered' | 'install_needs_verification' | 'restart_required';
   message?: string;
   file_name?: string;
 }
 
 export type DownloadTaskMode = 'install' | 'update' | 'download_only';
-export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'cancelled' | 'error';
+export type PendingInstallStatus = 'install_needs_verification' | 'restart_required';
+export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'cancelled' | 'error' | PendingInstallStatus;
+
+export type CancellationStage = 'download' | 'authorization' | 'installer';
+
+export interface PackageCommandReport {
+  kind: 'package_command'; operation: 'install' | 'update' | 'download'; stage: 'system_handoff';
+  reason_code: 'authorization_or_start' | 'process_exit' | 'dependency_details'; tool: string;
+  repair_details?: string;
+  exit_code: number | null; diagnostic: string; message: string;
+}
 
 export interface DownloadTaskItem {
+  packageFailure?: PackageCommandReport;
+  cancellationStage?: CancellationStage;
+  /** Distinguishes delayed UI acknowledgements, including same-millisecond retries. */
+  commandGeneration?: number;
+  /** In-memory only; this particular Update selected one observed package generation. */
+  observedPackageChoice?: string;
   appId: string;
   rawAppId: string;
   appName: string;
@@ -173,6 +201,9 @@ export interface DownloadTaskItem {
   /** Requested selector, not the resolved or renamed local file. */
   requestedAsset?: string;
   isVerifying?: boolean;
+  fileVerdict?: 'verified' | 'completed_unverified';
+  awaitingTransferFallback?: boolean;
+  pendingAttempt?: number;
   isTampered?: boolean;
   mode: DownloadTaskMode;
   status: DownloadTaskStatus;
@@ -195,6 +226,7 @@ export interface DownloadAssetResult {
   dir: string;
   sha256: string;
   verified: boolean;
+  source_token?: string;
 }
 
 /** 全部合法视图，顺序即侧栏渲染顺序。 */
@@ -464,6 +496,7 @@ export interface ScannedRawApp {
 }
 
 export interface MatchedSourceCandidate {
+  deb_entry_choice?: string;
   scanned: ScannedRawApp;
   local_version: string;
   confidence: number;
@@ -473,6 +506,7 @@ export interface MatchedSourceCandidate {
 }
 
 export interface AppMatchResult {
+  deb_entry_choice?: string;
   scanned: ScannedRawApp;
   catalog_id: string;
   name: string;
@@ -491,6 +525,7 @@ export interface AppMatchResult {
 }
 
 export interface ImportAppRequest {
+  deb_entry_choice?: string;
   app_id: string;
   app_name: string;
   version: string;

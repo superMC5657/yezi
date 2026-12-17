@@ -1,6 +1,7 @@
 use crate::models::{AppDetail, ReleaseAsset};
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use std::collections::HashMap;
+use yezi_assets::TargetHost;
 
 /// 校验清单拉取硬超时：留足跨国系统代理经 `github.com` 302 跳转至
 /// `objects.githubusercontent.com` 的握手时间，避免误判超时触发未校验门禁。
@@ -47,6 +48,7 @@ pub(super) async fn fetch_checksum_table(
     assets: &[(&str, &str)],
     client: &reqwest::Client,
     skip_checksum: bool,
+    host: TargetHost,
 ) -> (HashMap<String, String>, String, Option<String>) {
     if skip_checksum {
         return (
@@ -55,7 +57,7 @@ pub(super) async fn fetch_checksum_table(
             Some("negative_cache_24h".to_string()),
         );
     }
-    extract_checksums_map(assets, client, &checksum_download_headers()).await
+    extract_checksums_map(assets, client, &checksum_download_headers(), host).await
 }
 
 /// 多源 `ForgeProvider` Release 资产的 `Checksum Manifest` 填充：按资产名匹配 `sha256`，
@@ -64,6 +66,7 @@ pub(crate) async fn fill_release_checksums(
     assets: &mut [ReleaseAsset],
     client: &reqwest::Client,
     skip_checksum: bool,
+    host: TargetHost,
 ) -> (String, Option<String>) {
     let projection: Vec<(String, String)> = assets
         .iter()
@@ -73,7 +76,7 @@ pub(crate) async fn fill_release_checksums(
         .iter()
         .map(|(n, u)| (n.as_str(), u.as_str()))
         .collect();
-    let (map, step, why) = fetch_checksum_table(&refs, client, skip_checksum).await;
+    let (map, step, why) = fetch_checksum_table(&refs, client, skip_checksum, host).await;
     for asset in assets.iter_mut() {
         if let Some(hash) = map.get(&asset.name) {
             asset.sha256 = Some(hash.clone());
@@ -262,6 +265,7 @@ pub(crate) async fn extract_checksums_map(
     assets: &[(&str, &str)],
     client: &reqwest::Client,
     headers: &HeaderMap,
+    host: TargetHost,
 ) -> (HashMap<String, String>, String, Option<String>) {
     let start = std::time::Instant::now();
     let mut map = HashMap::new();
@@ -274,7 +278,8 @@ pub(crate) async fn extract_checksums_map(
         if !crate::release_assets::is_checksum_manifest_asset(&n) {
             continue;
         }
-        let (eligible, reason) = crate::release_assets::checksum_asset_platform_eligible(&n);
+        let (eligible, reason) =
+            crate::release_assets::checksum_asset_platform_eligible_for_host(&n, host);
         if !eligible {
             if first_ineligible.is_none() {
                 first_ineligible = Some((name.to_string(), reason));

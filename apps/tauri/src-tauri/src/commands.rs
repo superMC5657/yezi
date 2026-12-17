@@ -170,6 +170,14 @@ pub async fn get_platforms_lite(
 }
 
 #[tauri::command]
+pub async fn cached_card_actions(
+    rt: Rt<'_>,
+    ids: Vec<String>,
+) -> AppResult<HashMap<String, yezi_core::models::ActionAvailability>> {
+    rt.installer().cached_card_actions(ids).await
+}
+
+#[tauri::command]
 pub async fn get_cached_app_details_batch(
     rt: Rt<'_>,
     ids: Vec<String>,
@@ -624,8 +632,111 @@ pub async fn download_asset(
     app_id: String,
     asset_name: Option<String>,
     attempt_id: Option<u64>,
-) -> AppResult<DownloadAssetResult> {
-    services::download_asset_attempt(&rt.state, app_id, asset_name, attempt_id).await
+) -> Result<DownloadAssetResult, serde_json::Value> {
+    services::download_asset_attempt(&rt.state, app_id, asset_name, attempt_id)
+        .await
+        .map_err(|error| installer_receipt(error.into(), services::InstallerOperation::Download))
+}
+
+#[tauri::command]
+pub fn download_progress_snapshot(rt: Rt<'_>) -> Vec<yezi_core::models::DownloadTask> {
+    installer_download_frames(&rt.state.downloads)
+}
+
+fn installer_download_frames(
+    registry: &yezi_core::installer::DownloadRegistry,
+) -> Vec<yezi_core::models::DownloadTask> {
+    registry.snapshot()
+}
+
+#[tokio::test]
+async fn download_snapshot_ipc_serializes_latest_typed_frame_flat_and_per_attempt() {
+    use yezi_core::models::{DownloadProgressPayload, DownloadState};
+    let registry = yezi_core::installer::DownloadRegistry::new();
+    yezi_core::installer::with_download_attempt(Some(48), async {
+        let (_guard, _) = registry.register("Acme/Editor");
+        let mut frame = DownloadProgressPayload {
+            attempt_id: Some(48),
+            task_id: "acme/editor".into(),
+            downloaded_bytes: 1024,
+            total_bytes: 1024,
+            speed_bytes_per_sec: 0,
+            state: DownloadState::Tampered,
+            message: Some("digest differs".into()),
+            file_name: Some("editor.deb".into()),
+        };
+        registry.record_progress(&frame);
+        frame.attempt_id = Some(47);
+        frame.state = DownloadState::Cancelled;
+        registry.record_progress(&frame);
+        let value = serde_json::to_value(installer_download_frames(&registry)).unwrap();
+        let item = &value[0];
+        assert_eq!(item["attempt_id"], 48);
+        assert_eq!(item["task_id"], "acme/editor");
+        assert_eq!(item["state"], "tampered");
+        assert_eq!(item["message"], "digest differs");
+        assert!(item.get("progress").is_none());
+    })
+    .await;
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/fixtures/download_order.rs"]
+mod download_order;
+
+#[cfg(test)]
+#[tokio::test]
+async fn interleaved_command_order_retains_the_correct_core_snapshot_and_ipc_rejection() {
+    use yezi_core::installer::{with_download_attempt, DownloadRegistry};
+    use yezi_core::models::DownloadState;
+    let registry = DownloadRegistry::new();
+    let mut guards = std::collections::HashMap::new();
+    for step in download_order::steps() {
+        let id = step.attempt;
+        match step.op.as_str() {
+            "start" => {
+                let (guard, _) =
+                    with_download_attempt(Some(id), async { registry.register(&step.app) }).await;
+                guards.insert(id, guard);
+            }
+            "event" | "snapshot" => registry.record_progress(&step.frame(id)),
+            "mismatch" | "ok" => {
+                if step.op == "mismatch" {
+                    let error = installer_receipt(
+                        AppError::IntegrityMismatch("digest differs".into()).into(),
+                        services::InstallerOperation::Download,
+                    );
+                    assert_eq!(
+                        error,
+                        serde_json::json!({"kind":"integrity_mismatch","message":"digest differs"})
+                    );
+                }
+                registry.record_progress(&step.frame(id));
+                guards.remove(&id);
+            }
+            _ => unreachable!(),
+        }
+        let snap = installer_download_frames(&registry);
+        let current = snap.iter().find(|f| f.task_id == step.app).unwrap();
+        if step.op == "mismatch" {
+            assert_eq!(current.state, DownloadState::Tampered);
+        }
+        if step.op == "ok" {
+            assert_eq!(current.state, DownloadState::Verified);
+        }
+        if step.op == "snapshot" {
+            assert_eq!(current.state, DownloadState::Verifying);
+        }
+        if id == 11 && step.state == Some(DownloadState::Cancelled) {
+            assert_eq!(current.state, DownloadState::Tampered);
+        }
+        if id == 11 && step.state == Some(DownloadState::Error) {
+            assert_eq!(
+                (current.attempt_id, current.state),
+                (Some(13), DownloadState::Downloading)
+            );
+        }
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -666,12 +777,36 @@ pub async fn install_app(
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
     };
+    let operation = if req.mode == InstallMode::Update {
+        services::InstallerOperation::Update
+    } else {
+        services::InstallerOperation::Install
+    };
     services::install_app_attempt(&rt.state, req, approval, attempt_id)
         .await
-        .map_err(install_failure_payload)
+        .map_err(|failure| installer_receipt(failure, operation))
+}
+
+fn installer_receipt(
+    failure: yezi_core::installer::InstallFailure,
+    operation: services::InstallerOperation,
+) -> serde_json::Value {
+    if let Some(report) = services::package_command_report(&failure.error, operation) {
+        return serde_json::json!(report);
+    }
+    install_failure_payload(failure)
 }
 
 fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> serde_json::Value {
+    if let AppError::IntegrityMismatch(message) = &failure.error {
+        return serde_json::json!({"kind":"integrity_mismatch", "message":message});
+    }
+    if matches!(
+        failure.error,
+        AppError::InstallNeedsVerification | AppError::RestartRequired(_)
+    ) {
+        return serde_json::json!({"kind":failure.error.kind(),"message":failure.error.to_string()});
+    }
     if let Some(stage) = services::cancellation_stage(&failure.error) {
         return serde_json::json!({"kind":"cancelled","stage":stage});
     }
@@ -685,7 +820,26 @@ fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> ser
             failure.error
         ));
     }
-    serde_json::Value::String(failure.error.to_string())
+    serde_json::Value::String(yezi_core::services::user_error_detail(&failure.error))
+}
+
+#[test]
+fn package_command_ipc_keeps_public_fields_separate_from_the_diagnostic() {
+    let payload = installer_receipt(
+        AppError::PackageCommand {
+            tool: "dpkg".into(),
+            exit_code: Some(2),
+            diagnostic: "missing dependency\ninstall-approval:test-secret".into(),
+        }
+        .into(),
+        services::InstallerOperation::Update,
+    );
+    assert_eq!(payload["kind"], "package_command");
+    assert_eq!(payload["operation"], "update");
+    assert_eq!(payload["tool"], "dpkg");
+    assert_eq!(payload["exit_code"], 2);
+    assert_eq!(payload["diagnostic"], "missing dependency");
+    assert!(!payload.to_string().contains("test-secret"));
 }
 
 #[test]
@@ -703,11 +857,33 @@ fn installer_failure_ipc_preserves_cancellation_stage_and_real_failures() {
             serde_json::json!({"kind": "cancelled", "stage": stage})
         );
     }
-    let message = "无法确认归属，请取消纳管";
     assert_eq!(
-        install_failure_payload(AppError::new(message).into()),
-        message
+        install_failure_payload(AppError::IntegrityMismatch("digest differs".into()).into()),
+        serde_json::json!({"kind": "integrity_mismatch", "message":"digest differs"})
     );
+    for (error, kind) in [
+        (
+            AppError::InstallNeedsVerification,
+            "install_needs_verification",
+        ),
+        (AppError::RestartRequired(3010), "restart_required"),
+    ] {
+        let message = error.to_string();
+        assert_eq!(
+            install_failure_payload(error.into()),
+            serde_json::json!({"kind":kind,"message":message})
+        );
+    }
+    for message in [
+        "无法确认归属，请取消纳管",
+        "厂商代码 1602，配置中止",
+        "系统拒绝授权",
+    ] {
+        assert_eq!(
+            install_failure_payload(AppError::new(message).into()),
+            message
+        );
+    }
 }
 
 #[tauri::command]
@@ -1288,4 +1464,15 @@ pub fn set_app_frozen(rt: Rt<'_>, app_id: String, is_frozen: bool) -> AppResult<
 #[tauri::command(rename_all = "camelCase")]
 pub fn set_app_hidden(rt: Rt<'_>, app_id: String, is_hidden: bool) -> AppResult<bool> {
     services::set_app_hidden(&rt.state, app_id, is_hidden)
+}
+
+#[test]
+fn icon_cycle_commands_keep_small_futures() {
+    // IPC 多层包装会放大 Future 的栈占用，给 Windows 默认 1 MiB 栈留出余量。
+    fn check<F>(name: &str, _: impl FnOnce(Rt<'static>, String) -> F) {
+        let size = std::mem::size_of::<F>();
+        assert!(size < 16 * 1024, "{name} future uses {size} bytes");
+    }
+    check("cycle_app_icon", cycle_app_icon);
+    check("restore_or_fetch_icon_cycle", restore_or_fetch_icon_cycle);
 }

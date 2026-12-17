@@ -1087,14 +1087,161 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
     }
     write_zip(
         &archive,
-        &[("Media.exe", &plain), ("private.dll", b"inert")],
+        &[
+            ("Media.exe", &plain),
+            ("readme.txt", b"ordinary release notes"),
+        ],
+    );
+    assert!(install().unwrap_err().contains("private.dll"));
+    assert!(!target.exists());
+    let library = |import| {
+        let mut file = media_tool_pe(import);
+        file[0x96..0x98].copy_from_slice(&0x2022u16.to_le_bytes());
+        file
+    };
+    let leaf = library("kernel32.dll");
+    let middle = library("leaf.dll");
+    let mut wrong = leaf.clone();
+    wrong[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+    {
+        // Non-built-in OS names are not assumed to be the bitness/type of the app.
+        let sys = dir.path().join("system-libraries");
+        std::fs::create_dir(&sys).unwrap();
+        let exe = dir.path().join("Media.exe");
+        let program = object::File::parse(plain.as_slice()).unwrap();
+        let validate = || {
+            super::super::single_file::windows_libraries::check_layout(&program, &exe, Some(&sys))
+        };
+        assert!(validate().is_err());
+        for candidate in [&b"inert"[..], wrong.as_slice(), plain.as_slice()] {
+            std::fs::write(sys.join("private.dll"), candidate).unwrap();
+            assert!(validate().is_err());
+        }
+        std::fs::write(sys.join("private.dll"), &leaf).unwrap();
+        validate().unwrap();
+    }
+    for rejected in [
+        None,
+        Some(&b"inert"[..]),
+        Some(wrong.as_slice()),
+        Some(plain.as_slice()),
+    ] {
+        let mut members = vec![
+            ("Media.exe", plain.as_slice()),
+            ("Private.DLL", middle.as_slice()),
+        ];
+        if let Some(file) = rejected {
+            members.push(("LEAF.DLL", file));
+        }
+        write_zip(&archive, &members);
+        assert!(install().unwrap_err().contains("leaf.dll"));
+        assert!(!target.exists());
+    }
+    write_zip(
+        &archive,
+        &[
+            ("Media.exe", &plain),
+            ("Private.DLL", &middle),
+            ("LEAF.DLL", &leaf),
+        ],
     );
     let entry = install().unwrap();
     assert_eq!(std::fs::read(&entry.main).unwrap(), plain);
-    assert_eq!(std::fs::read(target.join("private.dll")).unwrap(), b"inert");
+    assert_eq!(std::fs::read(target.join("Private.DLL")).unwrap(), middle);
+    assert_eq!(std::fs::read(target.join("LEAF.DLL")).unwrap(), leaf);
     assert!(
         super::super::single_file::validate_binary(&entry.main, windows)
             .unwrap_err()
             .contains("非系统")
     );
+}
+
+#[test]
+#[ignore = "python3 scripts/test-windows-portable-linker.py supplies real COFF linker products"]
+fn linked_windows_release_layouts_preserve_both_private_dlls() {
+    use yezi_assets::{DetectedArch as A, DetectedOs as O, TargetHost};
+    let root = PathBuf::from(std::env::var_os("YEZI_TEST_COFF_RELEASES").unwrap());
+    for (dir, arch, wrong) in [
+        ("x86", A::X86, A::X86_64),
+        ("x64", A::X86_64, A::Aarch64),
+        ("arm64", A::Aarch64, A::X86_64),
+    ] {
+        let input = root.join(dir);
+        let middle = std::fs::read(input.join("middle.dll")).unwrap();
+        let leaf = std::fs::read(input.join("leaf.dll")).unwrap();
+        for subsystem in ["console", "windows"] {
+            let program = std::fs::read(input.join(format!("{subsystem}.exe"))).unwrap();
+            let tmp = yezi_net::test_support::private_tempdir();
+            let archive = tmp.path().join("Media.zip");
+            let target = tmp.path().join("Media");
+            let install = |arch| {
+                install_portable_archive_entry(
+                    &archive,
+                    &super::super::AssetKind::PortableZip,
+                    "Media",
+                    "fixture/media",
+                    &target,
+                    DEFAULT_EXTRACT_LIMITS,
+                    StagingPolicy {
+                        host: TargetHost::new(O::Windows, arch),
+                        destination: DirectoryDestination::Fresh,
+                        journal: super::super::review::Previous::fixture(),
+                        validate: validate_staged_program,
+                        shortcuts: ShortcutPolicy::Never,
+                    },
+                )
+            };
+            write_zip(
+                &archive,
+                &[("Media.exe", &program), ("middle.dll", &middle)],
+            );
+            assert!(install(arch).unwrap_err().contains("leaf.dll"));
+            assert!(!target.exists());
+            write_zip(
+                &archive,
+                &[
+                    ("Media.exe", &program),
+                    ("middle.dll", &middle),
+                    ("leaf.dll", &leaf),
+                ],
+            );
+            assert!(install(wrong).is_err());
+            assert!(!target.exists());
+            assert_eq!(std::fs::read(install(arch).unwrap().main).unwrap(), program);
+            assert_eq!(std::fs::read(target.join("leaf.dll")).unwrap(), leaf);
+            assert_eq!(std::fs::read(target.join("middle.dll")).unwrap(), middle);
+        }
+    }
+}
+
+#[test]
+fn zipped_windows_package_and_bundle_are_not_deployed_as_portable_executables() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let archive = tmp.path().join("Media.zip");
+    let stage = tmp.path().join("stage");
+    std::fs::create_dir(&stage).unwrap();
+    let exe = media_tool_pe("kernel32.dll");
+    for manifest in ["AppxManifest.xml", "AppxMetadata/AppxBundleManifest.xml"] {
+        write_zip(
+            &archive,
+            &[
+                ("Media.exe", &exe),
+                ("[Content_Types].xml", b"<Types/>"),
+                ("AppxBlockMap.xml", b"<BlockMap/>"),
+                (manifest, b"<Package/>"),
+            ],
+        );
+        let error = unpack_zip_to_staging(&archive, &stage, DEFAULT_EXTRACT_LIMITS).unwrap_err();
+        assert!(error.contains("Windows 应用安装程序"), "{error}");
+        assert!(stage.read_dir().unwrap().next().is_none());
+    }
+    write_zip(
+        &archive,
+        &[
+            ("Media.exe", &exe),
+            ("docs/AppxManifest.xml", b"<Package/>"),
+        ],
+    );
+    unpack_zip_to_staging(&archive, &stage, DEFAULT_EXTRACT_LIMITS).unwrap();
+    assert_eq!(std::fs::read(stage.join("Media.exe")).unwrap(), exe);
 }

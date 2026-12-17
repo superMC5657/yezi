@@ -14,6 +14,7 @@ use yezi_model::{AssetKind, GitHubAssetResponse};
 /// 原始 Release 资产输入（未过滤的完整列表，保留 `.blockmap`/`.yml`/`.sig` 供 Stage 2 推理使用）。
 #[derive(Debug, Clone, Copy)]
 pub struct RawAsset<'a> {
+    pub upstream_id: Option<u64>,
     pub name: &'a str,
     pub download_url: &'a str,
     pub size_bytes: u64,
@@ -22,6 +23,7 @@ pub struct RawAsset<'a> {
 impl<'a> RawAsset<'a> {
     pub fn from_release_asset(asset: &'a ReleaseAsset) -> Self {
         Self {
+            upstream_id: asset.upstream_id.as_deref().and_then(|id| id.parse().ok()),
             name: asset.name.as_str(),
             download_url: asset.download_url.as_str(),
             size_bytes: asset.size_bytes,
@@ -34,6 +36,7 @@ impl<'a> RawAsset<'a> {
 
     pub fn from_github_asset(asset: &'a GitHubAssetResponse) -> Self {
         Self {
+            upstream_id: asset.id,
             name: asset.name.as_str(),
             download_url: asset.browser_download_url.as_str(),
             size_bytes: asset.size,
@@ -92,6 +95,7 @@ pub fn size_gate_for_app(app_id: &str, forge: Option<&str>) -> SizeGate {
 pub(crate) struct ContextualAsset {
     pub classification: SingleClassification,
     pub is_valid_installer: bool,
+    pub is_download_only: bool,
 }
 
 fn strip_os_tokens_from_template(template_key: &str) -> String {
@@ -193,10 +197,15 @@ pub(crate) fn refine_release_context(
             }
         }
 
+        // Keep only known distribution archives for manual downloads. Signatures,
+        // source tarballs, symbols and metadata do not become storefront items.
+        let is_download_only =
+            super::single::is_manual_archive(&lower) && size_ok && not_excluded && not_source;
         name_lowers.push(lower);
         items.push(ContextualAsset {
             classification: cls,
             is_valid_installer: is_valid,
+            is_download_only,
         });
     }
 

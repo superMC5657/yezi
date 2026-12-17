@@ -39,6 +39,7 @@ interface InstallActionsProps {
   canCancelDownload?: boolean;
   isCancellingDownload?: boolean;
   onCancelDownload?: () => void;
+  onSelectedPackageUpdate?: () => void;
   onLaunch: (id: string) => void;
   onPreviewUninstall?: (id: string) => Promise<void> | void;
   onOpenAccountSettings?: () => void;
@@ -77,6 +78,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   isCancellingDownload = false,
   onCancelDownload,
   onLaunch,
+  onSelectedPackageUpdate,
   onPreviewUninstall,
   onOpenAccountSettings,
   onClose,
@@ -99,6 +101,8 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       ? t('detail.install.fetching_releases')
       : hasNoReleases && isAuthExpired
       ? t('detail.install.credentials_expired')
+      : !hasNoReleases && !primaryAsset && !isInstalled
+      ? t('detail.install.choose_asset')
       : hasNoReleases
       ? t('detail.install.no_matching_asset')
       : isInstalled
@@ -194,7 +198,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
 
         {errorMessage && (
           <div style={{ marginTop: '8px' }}>
-            <InlineNotice tone="error" role="alert">
+            <InlineNotice tone="error" role="alert" selectableText>
               {!downloadProgress && t(canInstallPrimary ? 'detail.install.install_error_prefix' : 'detail.install.download_error_prefix')}
               {errorMessage}
             </InlineNotice>
@@ -229,6 +233,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                     <span>{downloadProgress.message || t('detail.install.installing')}</span>
                   </>
                 )}
+                {(downloadProgress.state === 'install_needs_verification' || downloadProgress.state === 'restart_required') && (
+                  <span role="status">{t(`uninstall_review.${downloadProgress.state}`)}</span>
+                )}
                 {downloadProgress.state === 'cancelled' && (
                   <span>{downloadProgress.message || t('detail.install.download_cancelled')}</span>
                 )}
@@ -247,7 +254,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               </span>
               {transferDetails && <span>{transferDetails}</span>}
             </div>
-            {downloadProgress.state !== 'cancelled' && (
+            {downloadProgress.state !== 'cancelled' && downloadProgress.state !== 'install_needs_verification' && downloadProgress.state !== 'restart_required' && (
               <DownloadProgressBar
                 downloaded={downloadProgress.downloaded_bytes}
                 total={downloadProgress.total_bytes}
@@ -260,7 +267,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       </div>
 
       <div className="install-action-buttons">
-        {releases && releases.length > 1 && (
+        {releases && (releases.length > 1 || (releases.length === 1 && (!primaryAsset || releases[0].actions?.observed_package_choice))) && (
           <button
             type="button"
             className="btn-fluent btn-compact btn-secondary"
@@ -311,14 +318,14 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
             <button
               type="button"
               className="btn-fluent btn-compact btn-primary"
-              disabled={isUninstallingGlobal || isUnknown}
-              onClick={() => onLaunch(app.id)}
+              disabled={isUninstallingGlobal || isUnknown || (Boolean(onSelectedPackageUpdate) && effectiveIsBusy)}
+              onClick={() => onSelectedPackageUpdate ? onSelectedPackageUpdate() : onLaunch(app.id)}
               style={isUnknown ? { display: 'none' } : undefined}
             >
-              {t('app.launch')}
+              {t(onSelectedPackageUpdate ? 'detail.install.update_selected_package' : 'app.launch')}
             </button>
           </>
-        ) : hasNoReleases && !app.isLoading ? (
+        ) : !primaryAsset && !app.isLoading ? (
           isAuthExpired && onOpenAccountSettings ? (
             <button
               type="button"
@@ -339,7 +346,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               title={t('detail.install.no_matching_asset')}
               style={{ opacity: 0.6 }}
             >
-              {t('detail.install.no_assets_available')}
+              {t(hasNoReleases ? 'detail.install.no_assets_available' : 'detail.install.choose_asset')}
             </button>
           )
         ) : !canInstallPrimary && primaryAsset ? (

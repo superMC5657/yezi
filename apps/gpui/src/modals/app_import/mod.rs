@@ -137,17 +137,36 @@ impl AppImportModal {
     pub fn toggle_select(&mut self, catalog_id: &str, cx: &mut Context<Self>) {
         if self.selected_ids.contains(catalog_id) {
             self.selected_ids.remove(catalog_id);
-        } else {
+        } else if self.matches.iter().any(|m| {
+            m.catalog_id == catalog_id
+                && can_select_source(m, self.selected_source_by_id.get(catalog_id).copied())
+        }) {
             self.selected_ids.insert(catalog_id.to_string());
         }
         cx.notify();
     }
 
+    pub(super) fn eligible_count(&self) -> usize {
+        self.matches
+            .iter()
+            .filter(|m| {
+                can_select_source(m, self.selected_source_by_id.get(&m.catalog_id).copied())
+            })
+            .count()
+    }
+
     pub fn toggle_select_all(&mut self, cx: &mut Context<Self>) {
-        if !self.matches.is_empty() && self.selected_ids.len() == self.matches.len() {
+        if self.selected_ids.len() == self.eligible_count() {
             self.selected_ids.clear();
         } else {
-            self.selected_ids = self.matches.iter().map(|m| m.catalog_id.clone()).collect();
+            self.selected_ids = self
+                .matches
+                .iter()
+                .filter(|m| {
+                    can_select_source(m, self.selected_source_by_id.get(&m.catalog_id).copied())
+                })
+                .map(|m| m.catalog_id.clone())
+                .collect();
         }
         cx.notify();
     }

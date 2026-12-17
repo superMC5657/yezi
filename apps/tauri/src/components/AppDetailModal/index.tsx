@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { cancellationLabel } from '../../utils/downloadFeedback';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
 import {
@@ -9,9 +10,10 @@ import {
   OAuthUser,
   ReleaseAsset,
 } from '../../types';
-import { isCancelledDownloadError, tauriApi } from '../../services/api';
+import { tauriApi } from '../../services/api';
+import { cancellationStage, installErrorMessage } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
-import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, isInstallableAssetKind, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
+import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, canInstallRelease, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
 import { Header, handleOpenExternal } from './Header';
 import { InstallLocation } from './InstallLocation';
 import { InstallActions } from './InstallActions';
@@ -39,6 +41,7 @@ interface AppDetailModalProps {
   platformLoading: boolean;
   oauthUser?: OAuthUser | null;
   onClose: () => void;
+  onObservedPackageUpdate?: (id: string, asset: string, choice: string) => Promise<unknown>;
   onInstall: (id: string, assetName?: string, customInstallDir?: string, singleFileName?: string) => Promise<any>;
   onLaunch: (id: string) => void;
   onPreviewUninstall?: (id: string) => Promise<void> | void;
@@ -72,6 +75,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   oauthUser = null,
   onClose,
   onInstall,
+  onObservedPackageUpdate,
   onLaunch,
   onPreviewUninstall,
   onToggleFavorite,
@@ -92,12 +96,17 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   const [showAllAssets, setShowAllAssets] = useState(false);
   const [selectedAssetName, setSelectedAssetName] = useState<string | null>(null);
+  const [selectedPackage, setSelectedPackage] = useState<{ app: string; name: string; choice: string } | null>(null);
+  const packageChoice = (asset: ReleaseAsset | undefined) => {
+    const v = asset?.actions?.observed_package_choice;
+    return v?.length === 32 ? 'appx-choice:' + v.map(b => b.toString(16).padStart(2, '0')).join('') : undefined;
+  };
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressPayload | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
-  const [locationAsset, setLocationAsset] = useState<string>();
+  const [locationAsset, setLocationAsset] = useState<{ name: string; revision: number }>();
   const [isInstalling, setIsInstalling] = useState(false);
   const [isDownloadingOnly, setIsDownloadingOnly] = useState(false);
-  const [downloadedFile, setDownloadedFile] = useState<DownloadAssetResult | null>(null);
+  const [downloadedFile, setDownloadedFile] = useState<{ choice: number; result: DownloadAssetResult } | null>(null);
   const [isRevealingFolder, setIsRevealingFolder] = useState(false);
   const [resolvedTargetAlts, setResolvedTargetAlts] = useState<{ appId: string; items: string[] } | null>(null);
   const modalBodyRef = useRef<HTMLDivElement | null>(null);
@@ -115,13 +124,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const effectiveIsBusy = effectiveIsInstalling || effectiveIsDownloadingOnly;
   const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading && !activeDownloadTask?.isTampered);
   const isCancellingDownload = Boolean(activeDownloadTask?.isCancelling);
-  const effectiveDownloadedFile =
-    downloadedFile ??
-    (activeDownloadTask?.mode === 'download_only' &&
-    activeDownloadTask.status === 'completed' &&
-    (!selectedAssetName || selectedAssetName === (activeDownloadTask.requestedAsset ?? activeDownloadTask.assetName))
-      ? activeDownloadTask.downloadResult ?? null
-      : null);
   const effectiveDownloadProgress: DownloadProgressPayload | null = useMemo(() => {
     if (activeDownloadTask && activeDownloadTask.status !== 'completed') {
       return {
@@ -130,13 +132,16 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         total_bytes: activeDownloadTask.totalBytes,
         speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
         state: activeDownloadTask.isTampered ? 'tampered'
-          : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
-        message: activeDownloadTask.message,
+          : activeDownloadTask.status === 'downloading' && activeDownloadTask.fileVerdict
+          ? activeDownloadTask.fileVerdict : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
+        message: activeDownloadTask.status === 'cancelled' && activeDownloadTask.cancellationStage
+          ? t(cancellationLabel[activeDownloadTask.cancellationStage])
+          : activeDownloadTask.message,
         file_name: activeDownloadTask.assetName,
       };
     }
     return downloadProgress;
-  }, [activeDownloadTask, downloadProgress]);
+  }, [activeDownloadTask, downloadProgress, t]);
 
   const showInstallErrorForApp = useCallback(
     (reqAppId: string, message: string) => {
@@ -157,6 +162,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     setLocationAsset(undefined);
     setShowAllAssets(false);
     setSelectedAssetName(null);
+    setSelectedPackage(null);
     setInstallError(null);
     setIsInstalling(false);
     setDownloadProgress(null);
@@ -263,14 +269,19 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   const primaryAsset: ReleaseAsset | undefined = useMemo(() => {
     if (selectedAssetName) {
-      const found = releases.find((r) => r.name === selectedAssetName);
-      if (found) return found;
+      return releases.find((r) => r.name === selectedAssetName);
     }
     // 0. 优先：后端结合仓库名/上下文选出的宿主推荐资产
     const backendRecommended = releases.find(
       (r) => r.recommended === true && (r.os === currentOs || r.os === 'all')
     );
     if (backendRecommended) return backendRecommended;
+    // A current Core projection with no default is a decision, not a sorting tie
+    // for the UI to resolve. A sole file may still use its actual allowed action.
+    if (releases.some((r) => r.actions)) {
+      return releases.length === 1 && releases[0].actions?.download === 'available' ? releases[0] : undefined;
+    }
+
 
     // 1. 优先：宿主系统与 CPU 架构精准完全一致 (例如 x86_64 宿主必须精准匹配 x86_64，绝不混入 32 位包)
     const exactArchMatch = releases.find(
@@ -299,9 +310,44 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     return releases[0];
   }, [releases, selectedAssetName, currentOs, currentArch]);
 
+  // A refresh can change the default, URL, digest, or capability without changing
+  // the app ID. A previous command may finish, but must not populate this choice.
+  const choiceKey = JSON.stringify([app.id, app.latest_version, primaryAsset?.upstream_id, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
+    primaryAsset?.size_bytes, primaryAsset?.sha256, primaryAsset?.actions]);
+  const currentChoiceRef = useRef({ key: choiceKey, revision: 0 });
+  if (currentChoiceRef.current.key !== choiceKey) {
+    currentChoiceRef.current = { key: choiceKey, revision: currentChoiceRef.current.revision + 1 };
+  }
+  const choiceRevision = currentChoiceRef.current.revision;
+  const originInput = app.latest_version && primaryAsset?.upstream_id && /^[1-9][0-9]*$/.test(primaryAsset.upstream_id) && primaryAsset.download_url
+    ? JSON.stringify([app.latest_version,primaryAsset.upstream_id,primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes),primaryAsset.sha256?.trim().toLowerCase() ?? ''])
+    : null;
+  const [origin, setOrigin] = useState<{ input:string; token:string } | null>(null);
+  useEffect(() => {
+    if (!originInput || !globalThis.crypto?.subtle) return;
+    let active = true;
+    void globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(originInput)).then(hash => {
+      if (active) setOrigin({ input:originInput, token:[...new Uint8Array(hash)].map(b=> b.toString(16).padStart(2,'0')).join('') });
+    }).catch(() => {});
+    return () => { active=false; };
+  }, [originInput]);
+  const currentOrigin = origin?.input === originInput ? origin?.token : undefined;
+  const receipt = downloadedFile?.choice === choiceRevision ? downloadedFile.result
+    : primaryAsset && activeDownloadTask?.mode === 'download_only' && activeDownloadTask.status === 'completed'
+      && primaryAsset.name === (activeDownloadTask.requestedAsset ?? activeDownloadTask.assetName)
+        ? activeDownloadTask.downloadResult : null;
+  // Strong content evidence works for older signed receipts. A bare filename,
+  // a local file path, or two absent digests are not an unsigned source match.
+  const declared = primaryAsset?.sha256?.trim();
+  const sameSource = Boolean(receipt?.source_token && receipt.source_token === currentOrigin);
+  const sameContent = Boolean(declared && /^[0-9a-f]{64}$/i.test(declared) && receipt?.verified && receipt.sha256.toLowerCase() === declared.toLowerCase());
+  const effectiveDownloadedFile = receipt && (declared ? sameContent : sameSource)
+    ? receipt : null;
+  useEffect(() => { setInstallError(null); }, [choiceKey]);
+
   // 主按钮分流：宿主原生可装（Windows 下 msi/exe/便携 zip，本平台 tar.gz）走安装，其余走应用内仅下载（进度条 + 落盘，不调用安装）
   // tar 类便携包额外传入资产 os 做本平台门控：跨平台 tar 返回 false => 只显示下载按钮
-  const canInstallPrimary = Boolean(primaryAsset && isInstallableAssetKind(primaryAsset.kind, currentOs, primaryAsset.os));
+  const canInstallPrimary = Boolean(primaryAsset && canInstallRelease(primaryAsset, currentOs));
 
   // 应用内仅下载：复用全局下载状态与进度事件，完成后保留文件路径供“打开所在文件夹”
   const handleDownloadPrimary = async () => {
@@ -322,10 +368,10 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         ? await onDownloadAsset(rawAppId, assetName)
         : await tauriApi.downloadAsset(rawAppId, assetName);
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
-      if (res) setDownloadedFile(res);
+      if (res && currentChoiceRef.current.revision === choiceRevision) setDownloadedFile({ choice: choiceRevision, result: res });
     } catch (e) {
-      if (!isCancelledDownloadError(e)) {
-        showInstallErrorForApp(reqAppId, String(e));
+      if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
+        showInstallErrorForApp(reqAppId, installErrorMessage(e, t('install_confirm.unverified_source')));
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
@@ -342,13 +388,34 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     try {
       await tauriApi.showFileInFolder(filePath);
     } catch (e) {
-      showInstallErrorForApp(reqAppId, String(e));
+      showInstallErrorForApp(reqAppId, e instanceof Error ? e.message : String(e));
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsRevealingFolder(false);
       }
     }
   };
+
+  const selectedPackageChoice = isInstalled && isManaged && primaryAsset &&
+    selectedPackage?.app === app.id && selectedPackage.name === primaryAsset.name &&
+    selectedPackage.choice === packageChoice(primaryAsset) && !app.isLoading
+    ? selectedPackage.choice : undefined;
+  const requestSelectedPackageUpdate = selectedPackageChoice && onObservedPackageUpdate && primaryAsset
+    ? async () => {
+        if (currentChoiceRef.current.revision !== choiceRevision || effectiveIsBusy) return;
+        setInstallError(null);
+        try {
+          setIsInstalling(true);
+          await onObservedPackageUpdate(app.id, primaryAsset.name, selectedPackageChoice);
+        } catch (e) {
+          if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
+            showInstallErrorForApp(normalizeId(app.id), installErrorMessage(e, t('install_confirm.unverified_source')));
+          }
+        } finally {
+          if (isMountedRef.current && currentAppIdRef.current === normalizeId(app.id)) setIsInstalling(false);
+        }
+      }
+    : undefined;
 
   const portable = isPortableAssetKind(primaryAsset?.kind || '');
   const handleLaunchOrInstall = async (dir?: string, fileName?: string) => {
@@ -360,15 +427,19 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
     const reqAppId = normalizeId(app.id);
     const rawAppId = app.id;
-    const assetName = primaryAsset?.name;
+    if (!primaryAsset) return;
+    // A recommendation is not a user selection. Default install/retry must
+    // re-resolve the live release, as the homepage and installed list do.
+    // Reviewed destination/entry choices stay bound to the displayed artifact.
+    const assetName = selectedAssetName ?? (dir || fileName ? primaryAsset.name : undefined);
     setInstallError(null);
     try {
       setIsInstalling(true);
       if (fileName) await onInstall(rawAppId, assetName, dir, fileName);
       else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
-      if (!isCancelledDownloadError(e)) {
-        showInstallErrorForApp(reqAppId, String(e));
+      if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
+        showInstallErrorForApp(reqAppId, installErrorMessage(e, t('install_confirm.unverified_source')));
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
@@ -435,12 +506,13 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           isCancellingDownload={isCancellingDownload}
           onCancelDownload={onCancelDownload ? () => void onCancelDownload(app.id) : undefined}
           onLaunch={onLaunch}
+          onSelectedPackageUpdate={requestSelectedPackageUpdate}
           onPreviewUninstall={onPreviewUninstall}
           onOpenAccountSettings={onOpenAccountSettings}
           onClose={onClose}
           onRevealDownload={handleRevealDownload}
           onDownloadPrimary={handleDownloadPrimary}
-          onAction={() => portable ? setLocationAsset(primaryAsset?.name) : void handleLaunchOrInstall()}
+          onAction={() => portable && primaryAsset ? setLocationAsset({ name: primaryAsset.name, revision: choiceRevision }) : void handleLaunchOrInstall()}
         />
 
         {/* 完整发布产物抽屉列表（按宿主相关度排序；列表区独立滚动最多展示 3 行，标题常驻） */}
@@ -448,10 +520,15 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           showAllAssets={showAllAssets}
           releases={releases}
           primaryAsset={primaryAsset}
+          observedSelection={selectedPackageChoice ? primaryAsset?.name : undefined}
           currentOs={currentOs}
           currentArch={currentArch}
           effectiveIsBusy={effectiveIsBusy}
-          onSelectAsset={setSelectedAssetName}
+          onSelectAsset={(name) => {
+            setSelectedAssetName(name);
+            const choice = packageChoice(releases.find(a => a.name === name));
+            setSelectedPackage(choice ? { app: app.id, name, choice } : null);
+          }}
           onOpenExternal={handleOpenExternal}
         />
 
@@ -468,8 +545,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onTargetAlternatives={handleTargetAlternatives}
         />
       </div>
-      {portable && locationAsset && locationAsset === primaryAsset?.name && !isInstalled && canInstallPrimary && (
-        <InstallLocation key={app.id + ':' + locationAsset} asset={locationAsset}
+      {portable && locationAsset && locationAsset.revision === choiceRevision && locationAsset.name === primaryAsset?.name && !isInstalled && canInstallPrimary && (
+        <InstallLocation key={locationAsset.revision} asset={locationAsset.name}
           close={() => setLocationAsset(undefined)}
           install={(dir, fileName) => {
             setLocationAsset(undefined);

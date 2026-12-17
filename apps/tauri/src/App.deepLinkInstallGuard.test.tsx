@@ -279,6 +279,7 @@ describe('collection install guard (real App and modal)', () => {
     const dialog = await screen.findByRole('dialog', { name: '确认安装' });
     expect(within(dialog).getByText(filename)).toBeTruthy();
     expect(dialog.textContent).not.toContain(token);
+    expect(document.body.textContent).not.toContain(token);
     expect(dialog.textContent).not.toContain('install-approval');
     expect(hooks.installApp.mock.calls).toEqual([[first[0], undefined, undefined, false, 'install']]);
     fireEvent.click(within(dialog).getByRole('button', { name: '确认安装' }));

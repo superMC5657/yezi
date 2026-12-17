@@ -1,0 +1,7 @@
+{
+  "app_id": "acme/palette",
+  "app_name": "Palette",
+  "version": "1.2.3",
+  "install_path": "/Applications/My Palette.app/Contents/MacOS/palette",
+  "installed_at": 1700000000
+}

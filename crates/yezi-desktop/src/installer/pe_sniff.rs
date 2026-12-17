@@ -199,8 +199,119 @@ fn sniff_installer_signature(bytes: &[u8]) -> InstallerSignature {
     InstallerSignature::None
 }
 
-/// 从内存字节切片嗅探安装器签名与 PE 子系统。
-pub fn inspect_exe_bytes(bytes: &[u8]) -> ExeInspection {
+// Inno Setup publishes the loader identification in Shared.Struct.pas and
+// finds it by resource type and ID in SetupLdr.dpr, not by a string search.
+// https://github.com/jrsoftware/issrc/blob/is-6_5_4/Projects/Src/Shared.Struct.pas
+// https://github.com/jrsoftware/issrc/blob/is-6_5_4/Projects/SetupLdr.dpr
+// A type and a well-formed record identify the format only, not its publisher
+// or whether it is safe to run.
+const INNO_RESOURCE_ID: u16 = 11111;
+const INNO_TABLE_ID: &[u8; 12] = b"rDlPtS\xcd\xe6\xd7\x7b\x0b\x2a";
+const INNO_TABLE_SIZE: usize = 64;
+
+#[derive(Clone, Copy)]
+struct ResourceExtent {
+    rva: u32,
+    offset: u64,
+    size: usize,
+}
+
+fn inno_resource_extent(header: &[u8]) -> Option<ResourceExtent> {
+    use object::{
+        pe,
+        read::pe::{ImageNtHeaders, PeFile},
+    };
+    fn extent<P: ImageNtHeaders>(file: PeFile<'_, P>) -> Option<ResourceExtent> {
+        let entry = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_RESOURCE)?;
+        let (offset, size) = entry.file_range(&file.section_table()).ok()?;
+        let (rva, _) = entry.address_range();
+        // The section can sit well beyond our small PE header read, but
+        // classification never reads the executable payload or any archive.
+        (size > 0 && size <= 2 * 1024 * 1024).then_some(ResourceExtent {
+            rva,
+            offset: u64::from(offset),
+            size: size as usize,
+        })
+    }
+    match object::FileKind::parse(header).ok()? {
+        object::FileKind::Pe32 => extent(object::read::pe::PeFile32::parse(header).ok()?),
+        object::FileKind::Pe64 => extent(object::read::pe::PeFile64::parse(header).ok()?),
+        _ => None,
+    }
+}
+
+fn recognized_inno_resource(bytes: &[u8], extent: ResourceExtent, file_len: u64) -> Option<()> {
+    use object::{
+        endian::LittleEndian as LE,
+        pe,
+        read::pe::{ResourceDirectory, ResourceDirectoryTable},
+    };
+    fn entry_by_id(
+        table: ResourceDirectoryTable<'_>,
+        id: u16,
+    ) -> Option<&pe::ImageResourceDirectoryEntry> {
+        let mut matches = table
+            .entries
+            .iter()
+            .filter(|entry| entry.name_or_id.get(LE) == u32::from(id));
+        let hit = matches.next()?;
+        matches.next().is_none().then_some(hit)
+    }
+    let resource = ResourceDirectory::new(bytes);
+    let rcdata = entry_by_id(resource.root().ok()?, pe::RT_RCDATA)?;
+    let named = entry_by_id(rcdata.data(resource).ok()?.table()?, INNO_RESOURCE_ID)?;
+    let languages = named.data(resource).ok()?.table()?;
+    if languages.entries.is_empty() || languages.entries.len() > 16 {
+        return None;
+    }
+    for language in languages.entries {
+        if language.name_or_id.get(LE) > u16::MAX.into() {
+            return None;
+        }
+        let data = language.data(resource).ok()?.data()?;
+        if data.size.get(LE) as usize != INNO_TABLE_SIZE {
+            return None;
+        }
+        let start = data.offset_to_data.get(LE).checked_sub(extent.rva)? as usize;
+        let record = bytes.get(start..start.checked_add(INNO_TABLE_SIZE)?)?;
+        if !valid_inno_table(
+            record,
+            extent.offset.checked_add(extent.size as u64)?,
+            file_len,
+        ) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn valid_inno_table(record: &[u8], image_end: u64, file_len: u64) -> bool {
+    if record.len() != INNO_TABLE_SIZE || record.get(..12) != Some(INNO_TABLE_ID) {
+        return false;
+    }
+    let word = |off| u32::from_le_bytes(record[off..off + 4].try_into().expect("fixed table"));
+    let offset = |off| u64::from_le_bytes(record[off..off + 8].try_into().expect("fixed table"));
+    let minimum = offset(16);
+    let setup_exe = offset(24);
+    let setup_0 = offset(40);
+    let setup_1 = offset(48);
+    if word(12) != 2
+        || word(32) == 0
+        || minimum > file_len
+        || minimum <= image_end
+        || ![setup_exe, setup_0]
+            .into_iter()
+            .all(|n| (image_end..minimum).contains(&n))
+        || (setup_1 != 0 && !(image_end..minimum).contains(&setup_1))
+    {
+        return false;
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&record[..60]);
+    crc.sum() == word(60)
+}
+
+fn inspect_header(bytes: &[u8]) -> ExeInspection {
     let (is_pe, subsystem) = parse_pe_subsystem(bytes);
     let signature = sniff_installer_signature(bytes);
     ExeInspection {
@@ -210,7 +321,27 @@ pub fn inspect_exe_bytes(bytes: &[u8]) -> ExeInspection {
     }
 }
 
-/// 从磁盘 `.exe` 文件读取头部（最多 512 KiB）及尾部（超过 512 KiB 时补读 64 KiB）做签名与 PE 子系统嗅探。
+/// 从内存字节切片嗅探安装器签名与 PE 子系统。
+pub fn inspect_exe_bytes(bytes: &[u8]) -> ExeInspection {
+    let mut inspection = inspect_header(bytes);
+    if inspection.signature == InstallerSignature::None && inspection.subsystem == PeSubsystem::Gui
+    {
+        if let Some(extent) = inno_resource_extent(bytes) {
+            let start = extent.offset as usize;
+            if let Some(resource) = start
+                .checked_add(extent.size)
+                .and_then(|end| bytes.get(start..end))
+            {
+                if recognized_inno_resource(resource, extent, bytes.len() as u64).is_some() {
+                    inspection.signature = InstallerSignature::Inno;
+                }
+            }
+        }
+    }
+    inspection
+}
+
+/// 检查头部、PE 声明的有界资源区和尾部，不加载或运行安装器。
 pub fn inspect_exe_file(path: &Path) -> ExeInspection {
     const HEAD_CAP: usize = 512 * 1024;
     const TAIL_CAP: usize = 64 * 1024;
@@ -241,7 +372,28 @@ pub fn inspect_exe_file(path: &Path) -> ExeInspection {
             };
         }
     };
-    let mut inspection = inspect_exe_bytes(&head[..n]);
+    let mut inspection = inspect_header(&head[..n]);
+    if inspection.signature == InstallerSignature::None && inspection.subsystem == PeSubsystem::Gui
+    {
+        if let Some(extent) = inno_resource_extent(&head[..n]) {
+            if let Ok(meta) = file.metadata() {
+                let total = meta.len();
+                if extent
+                    .offset
+                    .checked_add(extent.size as u64)
+                    .is_some_and(|end| end <= total)
+                    && file.seek(SeekFrom::Start(extent.offset)).is_ok()
+                {
+                    let mut resource = vec![0; extent.size];
+                    if file.read_exact(&mut resource).is_ok()
+                        && recognized_inno_resource(&resource, extent, total).is_some()
+                    {
+                        inspection.signature = InstallerSignature::Inno;
+                    }
+                }
+            }
+        }
+    }
 
     if inspection.signature == InstallerSignature::None {
         if let Ok(meta) = file.metadata() {
@@ -404,6 +556,87 @@ mod tests {
         assert_eq!(clean_res.signature, InstallerSignature::None);
         assert_eq!(clean_res.subsystem, PeSubsystem::Cui);
         assert!(!clean_res.has_installer_signature());
+    }
+
+    // Ordinary minimal PE32+ resource tree: the data directory names the
+    // resource section separately from the PE header and overlay.
+    fn inno_resource_fixture() -> (Vec<u8>, usize) {
+        const RES: usize = 768 * 1024;
+        const RVA: u32 = 0x1000;
+        fn put(b: &mut [u8], start: usize, val: u32) {
+            b[start..start + 4].copy_from_slice(&val.to_le_bytes());
+        }
+        let mut b = build_synthetic_pe(true, 2, b"");
+        b.resize(RES + 4096, 0);
+        let pe = 0x80;
+        let opt = pe + 24;
+        b[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+        b[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes());
+        b[pe + 20..pe + 22].copy_from_slice(&240u16.to_le_bytes());
+        put(&mut b, opt + 108, 16);
+        put(&mut b, opt + 128, RVA);
+        put(&mut b, opt + 132, 512);
+        let section = opt + 240;
+        b[section..section + 5].copy_from_slice(b".rsrc");
+        put(&mut b, section + 8, 512);
+        put(&mut b, section + 12, RVA);
+        put(&mut b, section + 16, 512);
+        put(&mut b, section + 20, RES as u32);
+        for (table, id, target) in [
+            (0, 10, 0x8000_0018),
+            (24, 11111, 0x8000_0030),
+            (48, 0x409, 72),
+        ] {
+            b[RES + table + 14] = 1;
+            put(&mut b, RES + table + 16, id);
+            put(&mut b, RES + table + 20, target);
+        }
+        put(&mut b, RES + 72, RVA + 96);
+        put(&mut b, RES + 76, 64);
+        let table = &mut b[RES + 96..RES + 160];
+        table[..12].copy_from_slice(INNO_TABLE_ID);
+        put(table, 12, 2);
+        for (at, off) in [(16, RES + 2048), (24, RES + 1024), (40, RES + 1120)] {
+            table[at..at + 8].copy_from_slice(&(off as u64).to_le_bytes());
+        }
+        put(table, 32, 2048);
+        let mut crc = flate2::Crc::new();
+        crc.update(&table[..60]);
+        put(table, 60, crc.sum());
+        (b, RES)
+    }
+
+    #[test]
+    fn recognizes_bounded_inno_resource_beyond_the_pe_header() {
+        let (data, _) = inno_resource_fixture();
+        assert_eq!(inspect_exe_bytes(&data).signature, InstallerSignature::Inno);
+        let output = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(output.path(), &data).unwrap();
+        assert_eq!(
+            inspect_exe_file(output.path()).signature,
+            InstallerSignature::Inno
+        );
+    }
+
+    #[test]
+    fn unrelated_or_incomplete_resources_are_not_inno() {
+        let (mut data, resource) = inno_resource_fixture();
+        assert_eq!(
+            inspect_exe_bytes(&data[..resource + 600]).signature,
+            InstallerSignature::None
+        );
+        // Same ordinary RCDATA value in a different resource ID is not Inno.
+        data[resource + 40] = 0;
+        assert_eq!(inspect_exe_bytes(&data).signature, InstallerSignature::None);
+        let (mut data, resource) = inno_resource_fixture();
+        // A short data record in an otherwise intact resource table.
+        data[resource + 76] = 32;
+        assert_eq!(inspect_exe_bytes(&data).signature, InstallerSignature::None);
+        let (mut data, resource) = inno_resource_fixture();
+        data[resource + 159] ^= 1;
+        assert_eq!(inspect_exe_bytes(&data).signature, InstallerSignature::None);
+        let text = build_synthetic_pe(true, 2, INNO_TABLE_ID);
+        assert_eq!(inspect_exe_bytes(&text).signature, InstallerSignature::None);
     }
 
     #[test]

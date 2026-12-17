@@ -134,6 +134,7 @@ fn test_tarball_score_bottom_and_no_cross_os_fallback() {
 
     fn mk(os: &str, arch: &str, kind: &str, name: &str) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: name.to_string(),
             download_url: "https://example.com/download".to_string(),
             size_bytes: 20_000_000,
@@ -142,6 +143,7 @@ fn test_tarball_score_bottom_and_no_cross_os_fallback() {
             arch: arch.to_string(),
             kind: kind.to_string(),
             recommended: false,
+            actions: None,
         }
     }
 
@@ -227,20 +229,35 @@ fn test_unix_real_impl_argv_locked() {
             "/usr/bin/dpkg",
             "--root=/",
             "--admindir=/var/lib/dpkg",
+            "--refuse-downgrade",
             "-i",
             "--",
             "/tmp/pkg.deb"
         ]
     );
-    let rpm = platform::linux::rpm_install_argv(Path::new("/tmp/pkg.rpm"));
-    assert_eq!(rpm, vec!["pkexec", "rpm", "-U", "/tmp/pkg.rpm"]);
+    let rpm =
+        platform::linux::rpm_install_argv(Path::new("/tmp/pkg.rpm"), Path::new("/var/lib/rpm"));
+    assert_eq!(
+        rpm,
+        vec![
+            "/usr/bin/pkexec",
+            "/usr/bin/rpm",
+            "--root",
+            "/",
+            "--dbpath",
+            "/var/lib/rpm",
+            "-i",
+            "--",
+            "/tmp/pkg.rpm"
+        ]
+    );
     let chmod = platform::linux::appimage_chmod_argv(Path::new("/home/user/app.AppImage"));
     assert_eq!(chmod, vec!["chmod", "+x", "/home/user/app.AppImage"]);
     let launch = platform::linux::appimage_launch_argv(Path::new("/home/user/app.AppImage"));
     assert_eq!(launch, vec!["/home/user/app.AppImage"]);
 
     let pkg = platform::macos::pkg_open_argv(Path::new("/tmp/app.pkg"));
-    assert_eq!(pkg, vec!["open", "-W", "/tmp/app.pkg"]);
+    assert_eq!(pkg, vec!["/usr/bin/open", "-W", "/tmp/app.pkg"]);
     let attach = platform::macos::dmg_attach_argv(Path::new("/tmp/test-installer.dmg"));
     assert_eq!(
         attach,
@@ -395,6 +412,7 @@ fn test_select_best_asset_fail_closed_no_cross_os_fallback() {
     let foreign_os = "never-matching-os-xyz";
 
     let assets = vec![yezi_model::models::ReleaseAsset {
+        upstream_id: None,
         name: "obs-studio_30.1.2_amd64.deb".to_string(),
         download_url: "https://example.com/obs-studio_30.1.2_amd64.deb".to_string(),
         size_bytes: 12345,
@@ -403,6 +421,7 @@ fn test_select_best_asset_fail_closed_no_cross_os_fallback() {
         arch: "x86_64".to_string(),
         kind: "deb".to_string(),
         recommended: false,
+        actions: None,
     }];
     assert!(
         select_best_asset(&assets).is_none(),
@@ -669,6 +688,7 @@ fn test_portable_binary_score_bottom_and_fail_closed() {
     let target_arch = selector::current_target_arch();
 
     let mk = |os: &str, arch: &str, kind: &str, name: &str| ReleaseAsset {
+        upstream_id: None,
         name: name.to_string(),
         download_url: "https://example.com/download".to_string(),
         size_bytes: 20_000_000,
@@ -677,6 +697,7 @@ fn test_portable_binary_score_bottom_and_fail_closed() {
         arch: arch.to_string(),
         kind: kind.to_string(),
         recommended: false,
+        actions: None,
     };
 
     let tar = mk(target_os, target_arch, "portable_tarball", "app.tar.gz");
@@ -714,6 +735,7 @@ fn test_repo_name_breaks_ties_between_portable_binaries_without_beating_tarball(
     let target_arch = selector::current_target_arch();
 
     let mk = |kind: &str, name: &str| ReleaseAsset {
+        upstream_id: None,
         name: name.to_string(),
         download_url: "https://example.com/download".to_string(),
         size_bytes: 20_000_000,
@@ -722,6 +744,7 @@ fn test_repo_name_breaks_ties_between_portable_binaries_without_beating_tarball(
         arch: target_arch.to_string(),
         kind: kind.to_string(),
         recommended: false,
+        actions: None,
     };
 
     // 配套工具排在最后：同分时 `max_by_key` 取最后一个，没有仓库名加成就会选错
@@ -765,6 +788,7 @@ fn test_mark_recommended_asset_flags_only_the_repo_named_binary() {
     let target_os = selector::current_target_os();
     let target_arch = selector::current_target_arch();
     let mk = |name: &str| ReleaseAsset {
+        upstream_id: None,
         name: name.to_string(),
         download_url: "https://example.com/download".to_string(),
         size_bytes: 20_000_000,
@@ -773,6 +797,7 @@ fn test_mark_recommended_asset_flags_only_the_repo_named_binary() {
         arch: target_arch.to_string(),
         kind: "portable_binary".to_string(),
         recommended: true,
+        actions: None,
     };
     let mut assets = vec![mk("cosign-linux-amd64"), mk("gitsign-linux-amd64")];
     mark_recommended_asset(&mut assets, "cosign");

@@ -51,6 +51,7 @@ fn core(id: &str, owner: &str, repo: &str, forge: &str, host: &str) -> AppCore {
 fn asset(name: &str, url: &str) -> ReleaseAsset {
     let (kind, os, arch) = crate::release_assets::classify_asset_fields(name);
     ReleaseAsset {
+        upstream_id: None,
         name: name.to_string(),
         download_url: url.to_string(),
         size_bytes: 20_000_000,
@@ -59,6 +60,7 @@ fn asset(name: &str, url: &str) -> ReleaseAsset {
         arch,
         kind,
         recommended: false,
+        actions: None,
     }
 }
 
@@ -228,18 +230,18 @@ async fn github_304_reuses_cached_detail_and_refreshes_repo_card_in_one_bundle()
     let state = test_state();
     {
         let db = state.db().unwrap();
-        db.save_app_detail("acme/tool", &detail("acme/tool", "acme", "tool"))
-            .unwrap();
+        let payload = release_json("v1.0.0", "app-setup.exe");
+        let raw: crate::github::models::GitHubReleaseResponse =
+            serde_json::from_str(&payload).unwrap();
+        let mut same = detail("acme/tool", "acme", "tool");
+        same.releases[0]
+            .download_url
+            .clone_from(&raw.assets[0].browser_download_url);
+        db.save_app_detail("acme/tool", &same).unwrap();
         db.exec_write("UPDATE app_details SET cached_at = 1", [])
             .unwrap();
         let rel_ep = crate::github::github_latest_release_endpoint("acme", "tool");
-        db.save_etag(
-            &rel_ep,
-            "\"rel-1\"",
-            &release_json("v1.0.0", "app-setup.exe"),
-            1,
-        )
-        .unwrap();
+        db.save_etag(&rel_ep, "\"rel-1\"", &payload, 1).unwrap();
         let repo_ep = crate::github::github_repo_endpoint("acme", "tool");
         db.save_etag(
             &repo_ep,
@@ -255,6 +257,10 @@ async fn github_304_reuses_cached_detail_and_refreshes_repo_card_in_one_bundle()
         .await
         .unwrap();
     assert_eq!(got.is_stale, None);
+    assert_eq!(
+        got.changelog, "## v1.0.0",
+        "reuse the complete row, not a projection rebuilt from raw notes"
+    );
     assert_eq!(got.core.latest_version, "v1.0.0");
     assert_eq!(
         got.core.stars, 99,
@@ -395,7 +401,7 @@ fn prefetch_reads_all_three_detail_etags() {
     let readme = crate::github::github_readme_endpoint("o", "r");
     db.save_etag(&rel, "e1", "p1", 1).unwrap();
     db.save_etag(&readme, "e3", "p3", 1).unwrap();
-    let got = prefetch_detail_etags(&db, "o", "r");
+    let got = prefetch_detail_etags(&db, "o", "r").unwrap();
     assert_eq!(got.release_etag.as_deref(), Some("e1"));
     assert_eq!(got.release_payload.as_deref(), Some("p1"));
     assert_eq!(got.repo_etag, None);
@@ -608,6 +614,7 @@ fn platforms_lite_stale_row_heals_misclassified_maccy_assets_and_respects_catalo
     let mut maccy_stale = detail("p0deje/maccy", "p0deje", "Maccy");
     maccy_stale.core.platforms = vec!["windows".to_string()];
     maccy_stale.releases = vec![ReleaseAsset {
+        upstream_id: None,
         name: "Maccy.app.zip".to_string(),
         download_url: "https://example.com/Maccy.app.zip".to_string(),
         size_bytes: 5_288_775,
@@ -616,6 +623,7 @@ fn platforms_lite_stale_row_heals_misclassified_maccy_assets_and_respects_catalo
         arch: "universal".to_string(),
         kind: "portable_zip".to_string(),
         recommended: false,
+        actions: None,
     }];
 
     let rel = decide_shallow_release(&EtagGetOutcome::Failed, None, Some(&maccy_stale), None)
@@ -889,6 +897,486 @@ async fn lightweight_update_check_expires_stale_detail_and_304_rebuilds_new_vers
 }
 
 #[tokio::test]
+async fn same_tag_lightweight_advance_then_full_304_reprojects_every_asset_identity_field() {
+    let state = test_state();
+    let tag = "v1.0.0";
+    let rel_ep = crate::github::github_latest_release_endpoint("acme", "tool");
+    let mut old = detail("acme/tool", "acme", "tool");
+    old.releases.clear();
+    let mut assets = Vec::new();
+    let mut expected = Vec::new();
+    for (i, name) in [
+        "studio.msixbundle",
+        "portable.zip",
+        "studio-arm64.zip",
+        "studio-x64.msixbundle",
+        "studio-macos.zip",
+        "stable.zip",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut prev = asset(
+            name,
+            &format!("https://github.com/acme/tool/releases/download/{tag}/{name}"),
+        );
+        prev.upstream_id = Some((101 + i).to_string());
+        prev.sha256 = Some("ab".repeat(32));
+        let mut next = prev.clone();
+        match i {
+            0 => next.upstream_id = Some("804".into()),
+            1 => next.download_url.push_str("?replacement"),
+            2 => next.size_bytes += 83,
+            3 => next.sha256 = Some("cd".repeat(32)),
+            4 => next.sha256 = None,
+            _ => {}
+        }
+        assets.push(
+            serde_json::json!({"id": next.upstream_id.as_deref().unwrap().parse::<u64>().unwrap(),
+            "name":name,"size":next.size_bytes,"browser_download_url":next.download_url,
+            "digest":next.sha256.as_ref().map(|d|format!("sha256:{d}"))}),
+        );
+        old.releases.push(prev);
+        expected.push(next);
+    }
+    let body = serde_json::json!({"tag_name":tag,"body":"same tag, new files","assets":assets})
+        .to_string();
+    state
+        .db()
+        .unwrap()
+        .save_app_detail("acme/tool", &old)
+        .unwrap();
+    let srv = serve(move |req| {
+        if req
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .contains("/releases/latest")
+        {
+            if req
+                .to_ascii_lowercase()
+                .contains("if-none-match: \"changed\"")
+            {
+                Reply::status("304 Not Modified")
+            } else {
+                Reply::ok(body.clone()).header("etag", "\"changed\"")
+            }
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    let light = resolve_latest_release_lightweight(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(light.tag, tag);
+    assert_eq!(
+        state.db().unwrap().get_etag(&rel_ep).unwrap().as_deref(),
+        Some("\"changed\"")
+    );
+    // Lightweight advanced only raw ETag; same-tag old full row is still present.
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_app_detail("acme/tool", None)
+            .unwrap()
+            .unwrap()
+            .releases[0]
+            .upstream_id,
+        old.releases[0].upstream_id
+    );
+    let full = resolve_app_detail(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    assert_eq!(full.releases.len(), expected.len());
+    let stored = state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/tool", None)
+        .unwrap()
+        .unwrap();
+    for next in expected {
+        for row in [&full, &stored] {
+            let actual = row.releases.iter().find(|a| a.name == next.name).unwrap();
+            assert_eq!(
+                (
+                    &actual.upstream_id,
+                    &actual.download_url,
+                    actual.size_bytes,
+                    &actual.sha256
+                ),
+                (
+                    &next.upstream_id,
+                    &next.download_url,
+                    next.size_bytes,
+                    &next.sha256
+                ),
+                "{}",
+                next.name
+            );
+        }
+    }
+    let checks: Vec<_> = srv
+        .requests()
+        .into_iter()
+        .filter(|r| r.lines().next().unwrap().contains("/releases/latest"))
+        .collect();
+    assert_eq!(checks.len(), 2);
+    assert!(checks[1]
+        .to_ascii_lowercase()
+        .contains("if-none-match: \"changed\""));
+}
+
+#[tokio::test]
+async fn unchanged_asset_with_replaced_manifest_requires_current_full_projection_etag() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let state = test_state();
+    let changed = Arc::new(AtomicBool::new(false));
+    let phase = changed.clone();
+    let srv=serve(move |req| {
+        let request=req.lines().next().unwrap_or_default();
+        let replacement=phase.load(Ordering::SeqCst);
+        let etag=if replacement {"\"new\""} else {"\"original\""};
+        if request.contains("/releases/latest") {
+            if req.to_ascii_lowercase().contains(&format!("if-none-match: {etag}")) {
+                return Reply::status("304 Not Modified");
+            }
+            let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+            let data=serde_json::json!({"tag_name":"v1.0.0","body":"notes","assets":[
+                {"name":"tool.zip","id":31,"size":2_000_000,"browser_download_url":"https://github.com/acme/tool/releases/download/v1.0.0/tool.zip"},
+                {"name":"SHA256SUMS","id":if replacement {33}else{32},"size":80,"browser_download_url":format!("http://{host}/sums")}
+            ]});
+            Reply::ok(data.to_string()).header("etag",etag)
+        } else if request.starts_with("GET /sums ") {
+            Reply::ok(format!("{}  tool.zip\n", if replacement {"cd"}else{"ab"}.repeat(32)))
+        } else if request.contains("/readme") { Reply::ok("# Tool") }
+        else { Reply::ok(r#"{"name":"tool","default_branch":"main"}"#) }
+    }).await;
+    let first = resolve_app_detail(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(first.releases[0].sha256, Some("ab".repeat(32)));
+    changed.store(true, Ordering::SeqCst);
+    resolve_latest_release_lightweight(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    let raw_ep = crate::github::github_latest_release_endpoint("acme", "tool");
+    let marker = crate::github::detail_fetch::projection_etag_key(&raw_ep);
+    assert_eq!(
+        state.db().unwrap().get_etag(&raw_ep).unwrap().as_deref(),
+        Some("\"new\"")
+    );
+    assert_eq!(
+        state.db().unwrap().get_etag(&marker).unwrap().as_deref(),
+        Some("\"original\"")
+    );
+    let full = resolve_app_detail(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    assert_eq!(full.releases[0].sha256, Some("cd".repeat(32)));
+    assert_eq!(
+        state.db().unwrap().get_etag(&marker).unwrap().as_deref(),
+        Some("\"new\"")
+    );
+    let same = resolve_app_detail_revalidated(&state, github(&srv.base), "acme/tool")
+        .await
+        .unwrap();
+    assert_eq!(same.releases[0].sha256, full.releases[0].sha256);
+    assert_eq!(
+        srv.requests()
+            .iter()
+            .filter(|r| r.starts_with("GET /sums "))
+            .count(),
+        2
+    );
+    assert_eq!(
+        srv.requests()
+            .iter()
+            .filter(|r| r.contains("/releases/latest")
+                && r.to_ascii_lowercase().contains("if-none-match: \"new\""))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn same_etag_rechecks_newly_eligible_sidecar_without_repeating_stable_plan() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+    const ID: &str = "acme/studio";
+    const GUEST: &str = "studio-win-x86.msi";
+    const NATIVE: &str = "studio-win-x64.msi";
+    const PAYLOAD: &str = "legitimate isolated x86 fixture";
+    let digest = yezi_model::sha256_digest_hex(PAYLOAD.as_bytes());
+    for manifest in [false, true] {
+        let state = test_state();
+        let native = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+        *state.asset_host.lock().unwrap() = native;
+        let changed = Arc::new(AtomicBool::new(false));
+        let phase = changed.clone();
+        let sidecar = digest.clone();
+        let srv=serve(move |req| {
+            let path=req.lines().next().and_then(|r|r.split_ascii_whitespace().nth(1)).unwrap();
+            match path {
+                "/repos/acme/studio/releases/latest" => {
+                    if req.to_ascii_lowercase().contains("if-none-match: \"same-release\"") {return Reply::status("304 Not Modified");}
+                    let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+                    let mut assets=vec![
+                        serde_json::json!({"name":GUEST,"size":2_000_000,"id":41,"browser_download_url":format!("http://{host}/guest.msi")}),
+                        serde_json::json!({"name":NATIVE,"size":2_000_000,"id":42,"browser_download_url":format!("http://{host}/native.msi")}),
+                        serde_json::json!({"name":format!("{GUEST}.sha256"),"size":65,"id":43,"browser_download_url":format!("http://{host}/guest.sha256")}),
+                    ];
+                    if manifest {
+                        assets.push(serde_json::json!({"name":"SHA256SUMS","size":90,"id":44,"browser_download_url":format!("http://{host}/sums")}));
+                    }
+                    Reply::ok(serde_json::json!({"tag_name":"v1","body":"same bytes","assets":assets}).to_string()).header("etag","\"same-release\"")
+                }
+                "/sums" if !phase.load(Ordering::SeqCst) => Reply::ok(format!("{}  {NATIVE}\n","ab".repeat(32))),
+                "/sums" => Reply::status("503 Service Unavailable"),
+                "/guest.sha256" => Reply::ok(format!("{sidecar}\n")),
+                "/guest.msi" => Reply::ok(PAYLOAD),
+                "/repos/acme/studio/readme" => Reply::ok("# Studio"),
+                _ => Reply::ok(r#"{"name":"studio","default_branch":"main"}"#),
+            }
+        }).await;
+        let first = resolve_app_detail(&state, github(&srv.base), ID, false)
+            .await
+            .unwrap();
+        let sha = |detail: &AppDetail, name: &str| {
+            detail
+                .releases
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap()
+                .sha256
+                .clone()
+        };
+        let count = |target: &str| {
+            srv.requests()
+                .iter()
+                .filter(|req| {
+                    req.lines()
+                        .next()
+                        .and_then(|r| r.split_ascii_whitespace().nth(1))
+                        == Some(target)
+                })
+                .count()
+        };
+        assert_eq!(sha(&first, GUEST), None);
+        assert_eq!(sha(&first, NATIVE), manifest.then(|| "ab".repeat(32)));
+        assert_eq!(
+            count("/guest.sha256"),
+            0,
+            "unsupported guests must not expand initial network work"
+        );
+        assert_eq!(count("/repos/acme/studio/releases/latest"), 1);
+        assert!(sha(
+            &resolve_app_detail_revalidated(&state, github(&srv.base), ID)
+                .await
+                .unwrap(),
+            GUEST
+        )
+        .is_none());
+        assert_eq!(count("/guest.sha256"), 0);
+        changed.store(true, Ordering::SeqCst);
+        *state.asset_host.lock().unwrap() = native.with_confirmed_guest(DetectedArch::X86);
+        // The ordinary (non-forced) detail path used for exact file choice must
+        // bypass its fresh TTL despite receiving the same validator.
+        let picked = resolve_app_detail(&state, github(&srv.base), ID, false)
+            .await
+            .unwrap();
+        assert_eq!(count("/repos/acme/studio/releases/latest"), 3);
+        assert_eq!(count("/guest.sha256"), 1);
+        assert_eq!(sha(&picked, GUEST), Some(digest.clone()));
+        assert_eq!(
+            sha(&picked, NATIVE),
+            sha(&first, NATIVE),
+            "same publication retains existing evidence when the manifest is briefly unavailable"
+        );
+        let exact = picked.releases.iter().find(|a| a.name == GUEST).unwrap();
+        let body = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&exact.download_url)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(Some(yezi_model::sha256_digest_hex(&body)), exact.sha256);
+        assert_eq!(count("/guest.msi"), 1);
+        let current = resolve_app_detail(&state, github(&srv.base), ID, false)
+            .await
+            .unwrap();
+        assert_eq!(sha(&current, GUEST), Some(digest.clone()));
+        assert_eq!(
+            count("/repos/acme/studio/releases/latest"),
+            3,
+            "TTL reuses same policy"
+        );
+        let current = resolve_app_detail_revalidated(&state, github(&srv.base), ID)
+            .await
+            .unwrap();
+        assert_eq!(sha(&current, GUEST), Some(digest.clone()));
+        assert_eq!(count("/repos/acme/studio/releases/latest"), 4);
+        assert_eq!(
+            count("/guest.sha256"),
+            1,
+            "same-policy 304 must not get the sidecar again"
+        );
+        assert_eq!(count("/sums"), if manifest { 2 } else { 0 });
+        assert_eq!(count("/native.msi"), 0);
+        assert_eq!(
+            srv.requests()
+                .iter()
+                .filter(|r| r
+                    .to_ascii_lowercase()
+                    .contains("if-none-match: \"same-release\""))
+                .count(),
+            3
+        );
+    }
+}
+
+#[tokio::test]
+async fn late_304_and_200_cannot_replace_current_manifest_across_sqlite_connections() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::time::Duration;
+    const ID: &str = "acme/studio";
+    const PRIMARY: &str = "studio-win-x64.msi";
+    for late_304 in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let dbpath = temp.path().join("release-race.sqlite3");
+        let a = crate::TestCatalogHost::test_with(
+            Database::open(&dbpath).unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        let b = crate::TestCatalogHost::test_with(
+            Database::open(&dbpath).unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let counter = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let handler_entered = entered.clone();
+        let handler_release = release.clone();
+        let handler_phase = counter.clone();
+        let server=crate::test_support::serve_concurrent(move |req| {
+            let delayed=handler_entered.clone();
+            let resume=handler_release.clone();
+            let phase=handler_phase.clone();
+            async move {
+            let path=req.lines().next().and_then(|r|r.split_ascii_whitespace().nth(1)).unwrap();
+            match path {
+                "/repos/acme/studio/releases/latest"=>{
+                    let host=req.lines().find_map(|h|{let (k,v)=h.split_once(':')?;k.eq_ignore_ascii_case("host").then(||v.trim())}).unwrap();
+                    let payload=|validator:&str,manifest:&str,sum_id:u64| Reply::ok(serde_json::json!({
+                        "tag_name":"v1","body":"same tag","assets":[
+                            {"name":PRIMARY,"size":2_000_000,"id":51,"browser_download_url":format!("http://{host}/studio.msi")},
+                            {"name":"SHA256SUMS","size":100,"id":sum_id,"browser_download_url":format!("http://{host}/{manifest}")}
+                        ]
+                    }).to_string()).header("etag",validator);
+                    match phase.fetch_add(1,Ordering::SeqCst) {
+                        0=>payload("\"old\"","old-sums",52),
+                        1=>{
+                            assert!(req.to_ascii_lowercase().contains("if-none-match: \"old\""));
+                            delayed.notify_one();
+                            tokio::time::timeout(Duration::from_secs(12),resume.notified()).await.unwrap();
+                            if late_304 {Reply::status("304 Not Modified")}
+                            else {payload("\"interim\"","old-sums",53)}
+                        }
+                        2=>{
+                            assert!(req.to_ascii_lowercase().contains("if-none-match: \"old\""));
+                            payload("\"win\"","new-sums",54)
+                        },
+                        _=>{
+                            assert!(req.to_ascii_lowercase().contains("if-none-match: \"win\""));
+                            Reply::status("304 Not Modified")
+                        }
+                    }
+                }
+                "/old-sums"=>Reply::ok(format!("{}  {PRIMARY}\n","ab".repeat(32))),
+                "/new-sums"=>Reply::ok(format!("{}  {PRIMARY}\n","cd".repeat(32))),
+                "/repos/acme/studio/readme"=>Reply::ok("# Studio"),
+                _=>Reply::ok(r#"{"name":"studio","default_branch":"main"}"#),
+            }
+            }
+        }).await;
+        let sha = |row: &AppDetail| {
+            row.releases
+                .iter()
+                .find(|r| r.name == PRIMARY)
+                .unwrap()
+                .sha256
+                .clone()
+                .unwrap()
+        };
+        let got = resolve_app_detail(&a, github(&server.base), ID, false)
+            .await
+            .unwrap();
+        assert_eq!(sha(&got), "ab".repeat(32));
+        let lag = async {
+            resolve_app_detail_revalidated(&a, github(&server.base), ID)
+                .await
+                .unwrap()
+        };
+        let win = async {
+            tokio::time::timeout(Duration::from_secs(6), entered.notified())
+                .await
+                .unwrap();
+            let fresh = resolve_app_detail_revalidated(&b, github(&server.base), ID)
+                .await
+                .unwrap();
+            release.notify_one();
+            fresh
+        };
+        let (late, winner) = tokio::join!(lag, win);
+        assert_eq!(sha(&winner), "cd".repeat(32));
+        assert_eq!(
+            sha(&late),
+            sha(&winner),
+            "late {} must return the winner",
+            if late_304 { 304 } else { 200 }
+        );
+        for state in [&a, &b] {
+            let db = state.db().unwrap();
+            let raw = crate::github::github_latest_release_endpoint("acme", "studio");
+            let marker = crate::github::detail_fetch::projection_etag_key(&raw);
+            assert_eq!(db.get_etag(&raw).unwrap().as_deref(), Some("\"win\""));
+            let (validator, host) = db.get_etag_and_payload(&marker).unwrap().unwrap();
+            assert_eq!(validator, "\"win\"");
+            assert_eq!(
+                host,
+                crate::github::detail_fetch::checksum_host_stamp(state.asset_target_host())
+            );
+            assert_eq!(
+                sha(&db.get_app_detail(ID, None).unwrap().unwrap()),
+                sha(&winner)
+            );
+        }
+        let reopened = resolve_app_detail_revalidated(&b, github(&server.base), ID)
+            .await
+            .unwrap();
+        assert_eq!(sha(&reopened), sha(&winner));
+        assert_eq!(counter.load(Ordering::SeqCst), 4);
+    }
+}
+
+#[tokio::test]
 async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
     let srv = serve(|_| Reply::status("304 Not Modified")).await;
 
@@ -973,7 +1461,7 @@ async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
 }
 
 #[test]
-fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
+fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
     let state = test_state();
     {
         let db = state.db().unwrap();
@@ -996,8 +1484,12 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         &mut new_empty,
         None,
         &[],
-        2_000,
-        state.catalog().projection_version(),
+        GithubPersist {
+            now: 2_000,
+            version: state.catalog().projection_version(),
+            watch: None,
+            clear_validators: false,
+        },
     )
     .unwrap();
     assert!(persisted);
@@ -1006,7 +1498,7 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         "must not borrow v0.2.1 assets into v0.2.3"
     );
 
-    // 还原旧版本 v0.2.1 行后，同版本空 releases 仍可沿用缓存资产。
+    // The same tag with a genuinely empty Release is not proof of old assets.
     {
         let db = state.db().unwrap();
         let mut old = detail("acme/tool", "acme", "tool");
@@ -1026,13 +1518,24 @@ fn persist_github_detail_does_not_reuse_old_releases_across_versions() {
         &mut same_empty,
         None,
         &[],
-        3_000,
-        state.catalog().projection_version(),
+        GithubPersist {
+            now: 3_000,
+            version: state.catalog().projection_version(),
+            watch: None,
+            clear_validators: false,
+        },
     )
     .unwrap();
     assert!(persisted_same);
-    assert_eq!(same_empty.releases.len(), 1);
-    assert_eq!(same_empty.releases[0].name, "app-0.2.1-setup.exe");
+    assert!(same_empty.releases.is_empty());
+    assert!(state
+        .db()
+        .unwrap()
+        .get_app_detail("acme/tool", None)
+        .unwrap()
+        .unwrap()
+        .releases
+        .is_empty());
 }
 
 #[tokio::test]
@@ -1407,8 +1910,12 @@ fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change(
         &mut delayed,
         None,
         &[],
-        1_000,
-        generation
+        GithubPersist {
+            now: 1_000,
+            version: generation,
+            watch: None,
+            clear_validators: false
+        }
     )
     .is_err());
     let db = state.db().unwrap();
@@ -1477,8 +1984,20 @@ fn other_connection_cannot_restore_removed_catalog_metadata_from_delayed_detail(
     let mut delayed = detail("acme/tool", "acme", "tool");
     delayed.core.icon = "https://raw.githubusercontent.com/acme/tool/old.png".into();
     assert_eq!(
-        persist_github_detail(&state, "acme/tool", &mut delayed, None, &[], 1000, version)
-            .unwrap_err(),
+        persist_github_detail(
+            &state,
+            "acme/tool",
+            &mut delayed,
+            None,
+            &[],
+            GithubPersist {
+                now: 1000,
+                version,
+                watch: None,
+                clear_validators: false
+            }
+        )
+        .unwrap_err(),
         CATALOG_CHANGED,
     );
     assert!(other.get_app_detail("acme/tool", None).unwrap().is_none());

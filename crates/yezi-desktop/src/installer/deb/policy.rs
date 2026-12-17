@@ -80,6 +80,10 @@ pub struct Package {
 pub fn identify(sys: &dyn System, path: &str) -> Result<Package, String> {
     if ![
         "/usr/bin/",
+        "/usr/sbin/",
+        "/usr/local/sbin/",
+        "/sbin/",
+        "/bin/",
         "/usr/lib/",
         "/usr/libexec/",
         "/usr/games/",
@@ -336,7 +340,10 @@ pub fn inspect(sys: &dyn System, path: &str, purge: bool) -> Result<(Plan, Vec<S
             "-o",
             "APT::Get::Show-User-Simulation-Note=false",
             "-o",
-            "RootDir=/",
+            // APT prefixes even empty cache paths when RootDir is "/".
+            // Explicitly clear the prefix: the status and dpkg paths below
+            // remain absolute and an intentionally disabled cache stays empty.
+            "RootDir=",
             "-o",
             "Dir::State::status=/var/lib/dpkg/status",
             // An immediate second update may have the same status size and

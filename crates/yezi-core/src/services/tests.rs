@@ -4,6 +4,7 @@ use super::*;
 fn test_select_best_asset() {
     let assets = vec![
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "app-macos.dmg".to_string(),
             download_url: "http://example.com/dmg".to_string(),
             size_bytes: 1000,
@@ -12,8 +13,10 @@ fn test_select_best_asset() {
             arch: "universal".to_string(),
             kind: "dmg".to_string(),
             recommended: false,
+            actions: None,
         },
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "app-setup.exe".to_string(),
             download_url: "http://example.com/exe".to_string(),
             size_bytes: 1000,
@@ -22,8 +25,10 @@ fn test_select_best_asset() {
             arch: "x86_64".to_string(),
             kind: "setup_exe".to_string(),
             recommended: false,
+            actions: None,
         },
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "app-linux.AppImage".to_string(),
             download_url: "http://example.com/appimage".to_string(),
             size_bytes: 1000,
@@ -32,6 +37,7 @@ fn test_select_best_asset() {
             arch: "x86_64".to_string(),
             kind: "appimage".to_string(),
             recommended: false,
+            actions: None,
         },
     ];
 
@@ -48,6 +54,7 @@ fn test_select_best_asset() {
 fn test_select_best_asset_arch_priority() {
     let assets = vec![
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "rustdesk-1.4.9-aarch64.exe".to_string(),
             download_url: "http://example.com/aarch64".to_string(),
             size_bytes: 1000,
@@ -56,8 +63,10 @@ fn test_select_best_asset_arch_priority() {
             arch: "aarch64".to_string(),
             kind: "setup_exe".to_string(),
             recommended: false,
+            actions: None,
         },
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "rustdesk-1.4.9-x86_64.msi".to_string(),
             download_url: "http://example.com/x86_64".to_string(),
             size_bytes: 1000,
@@ -66,6 +75,7 @@ fn test_select_best_asset_arch_priority() {
             arch: "x86_64".to_string(),
             kind: "msi".to_string(),
             recommended: false,
+            actions: None,
         },
     ];
 

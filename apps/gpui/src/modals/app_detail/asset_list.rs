@@ -35,9 +35,7 @@ fn select_primary_asset(
     arch: &str,
 ) -> Option<ReleaseAsset> {
     if let Some(sel) = selected_asset_name {
-        if let Some(found) = all_sorted.iter().find(|a| a.name == sel) {
-            return Some(found.clone());
-        }
+        return all_sorted.iter().find(|a| a.name == sel).cloned();
     }
     // 0. 后端选出的宿主推荐资产
     if let Some(found) = all_sorted
@@ -45,6 +43,20 @@ fn select_primary_asset(
         .find(|a| a.recommended && asset_matches_host_os(a, os))
     {
         return Some(found.clone());
+    }
+    // The core explicitly withheld a default. Keep the existing chooser; the
+    // only automatic fallback here is a sole file, using its actual allowed action.
+    if all_sorted.iter().any(|a| a.actions.is_some()) {
+        return match all_sorted {
+            [single]
+                if single
+                    .actions
+                    .is_some_and(|actions| actions.download.can_attempt()) =>
+            {
+                Some(single.clone())
+            }
+            _ => None,
+        };
     }
     // 1. 宿主系统 + 精准架构
     if let Some(found) = all_sorted
@@ -116,10 +128,40 @@ pub(crate) fn prepare_sorted_assets_for_host(
     }
 }
 
+fn capability_reasons(a: &ReleaseAsset, locale: Locale) -> Vec<&'static str> {
+    use yezi_core::models::ActionAvailability as A;
+    let Some(actions) = a.actions else {
+        return Vec::new();
+    };
+    let install = match actions.install {
+        A::Available => None,
+        A::RequiresInspection => Some("detail.asset_reason.requires_inspection"),
+        A::WrongPlatform => Some("detail.asset_reason.wrong_platform"),
+        A::WrongArchitecture => Some("detail.asset_reason.wrong_architecture"),
+        A::UnsupportedFormat => Some("detail.asset_reason.unsupported_format"),
+        A::RequiresWindowsAppInstaller => {
+            Some("detail.asset_reason.requires_windows_app_installer")
+        }
+        A::RequiresSystemRpmUpdate => Some("detail.asset_reason.requires_system_rpm_update"),
+        A::MissingPackageTool => Some("detail.asset_reason.missing_package_tool"),
+        A::MissingAuthorizationTool => Some("detail.asset_reason.missing_authorization_tool"),
+        A::MissingRemovalHelper => Some("detail.asset_reason.missing_removal_helper"),
+    };
+    install
+        .into_iter()
+        .chain(
+            (actions.uninstall == A::MissingRemovalHelper && actions.install != actions.uninstall)
+                .then_some("detail.asset_reason.missing_removal_helper"),
+        )
+        .map(|key| t(locale, key))
+        .collect()
+}
+
 pub fn render_asset_list(
     sorted: &SortedAssetsResult,
     show_all_assets: bool,
     is_busy: bool,
+    observed_selection: Option<&str>,
     scroll_handle: &ScrollHandle,
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
@@ -145,7 +187,14 @@ pub fn render_asset_list(
         .iter()
         .enumerate()
         .map(|(ix, asset)| {
-            let is_selected = asset.name == primary_name;
+            let is_selected = if asset
+                .actions
+                .is_some_and(|a| a.observed_package_choice.is_some())
+            {
+                observed_selection == Some(asset.name.as_str())
+            } else {
+                asset.name == primary_name
+            };
             let name_for_select = asset.name.clone();
             let direct_url = asset.download_url.clone();
             let sha_prefix: Option<(String, String)> = asset
@@ -158,7 +207,7 @@ pub fn render_asset_list(
                     (format!("SHA-256: {short}..."), s.to_string())
                 });
 
-            let meta_line = t_args(
+            let mut meta_line = t_args(
                 locale,
                 "detail.asset_meta",
                 &[
@@ -168,6 +217,13 @@ pub fn render_asset_list(
                     ("size", &format_bytes(asset.size_bytes)),
                 ],
             );
+
+            let reasons = capability_reasons(asset, locale);
+            let has_reason = !reasons.is_empty();
+            for reason in reasons {
+                meta_line.push_str(" · ");
+                meta_line.push_str(reason);
+            }
 
             h_flex()
                 .id(("detail-asset-row", ix))
@@ -218,6 +274,9 @@ pub fn render_asset_list(
                             div()
                                 .text_color(palette.text_tertiary)
                                 .text_size(theme.typography.xs)
+                                .when(has_reason, |label| {
+                                    label.debug_selector(|| "detail-asset-host-reason".into())
+                                })
                                 .child(meta_line),
                         ),
                 )
@@ -255,6 +314,7 @@ pub fn render_asset_list(
                             let tip: SharedString = t(locale, "detail.asset_selected_title").into();
                             h_flex()
                                 .id(("detail-asset-select", ix))
+                                .debug_selector(move || format!("detail-asset-action-{ix}"))
                                 .h(px(28.0))
                                 .min_w(px(56.0))
                                 .px(px(10.0))
@@ -282,6 +342,7 @@ pub fn render_asset_list(
                                 .into_any_element()
                         } else {
                             Button::new(("detail-asset-select", ix))
+                                .debug_selector(move || format!("detail-asset-action-{ix}"))
                                 .secondary()
                                 .small()
                                 .h(px(28.0))
@@ -385,8 +446,72 @@ pub fn render_asset_list(
 mod tests {
     use super::*;
 
+    #[test]
+    fn local_asset_reason_copy_separates_installation_from_removal_in_both_locales() {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let mut item = asset("tool.deb", "linux", "x86_64", false);
+        assert!(capability_reasons(&item, Locale::EnUs).is_empty());
+        item.actions = Some(ReleaseActions {
+            observed_package_choice: None,
+            install: A::MissingPackageTool,
+            update: A::MissingPackageTool,
+            download: A::Available,
+            uninstall: A::MissingRemovalHelper,
+        });
+        assert_eq!(
+            capability_reasons(&item, Locale::EnUs),
+            [
+                "Required system package tool not found",
+                "Removal requires the system package manager"
+            ]
+        );
+        item.actions.as_mut().unwrap().install = A::Available;
+        assert_eq!(
+            capability_reasons(&item, Locale::ZhCn),
+            ["卸载需使用系统包管理器"]
+        );
+    }
+
+    #[test]
+    fn authoritative_default_ambiguity_removal_and_fresh_explicit_choice() {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let mut alpha = asset("demo-alpha-setup.exe", "windows", "x86_64", false);
+        alpha.actions = Some(ReleaseActions {
+            observed_package_choice: None,
+            install: A::Available,
+            update: A::Available,
+            download: A::Available,
+            uninstall: A::RequiresInspection,
+        });
+        let mut beta = alpha.clone();
+        beta.name = "demo-beta-setup.exe".into();
+        let files = [beta.clone(), alpha.clone()];
+        assert!(
+            prepare_sorted_assets_for_host(&files, Some("demo"), None, "windows", "x86_64")
+                .primary
+                .is_none()
+        );
+        let choose = |items: &[ReleaseAsset], file: &str| {
+            prepare_sorted_assets_for_host(items, Some("demo"), Some(file), "windows", "x86_64")
+                .primary
+                .map(|asset| asset.name)
+        };
+        assert_eq!(
+            choose(&files, &alpha.name).as_deref(),
+            Some(alpha.name.as_str())
+        );
+        beta.recommended = true;
+        let remaining = std::slice::from_ref(&beta);
+        assert_eq!(choose(remaining, &alpha.name), None);
+        assert_eq!(
+            choose(remaining, &beta.name).as_deref(),
+            Some(beta.name.as_str())
+        );
+    }
+
     fn asset(name: &str, os: &str, arch: &str, recommended: bool) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: name.to_string(),
             download_url: format!("https://example.com/{name}"),
             size_bytes: 1024,
@@ -395,6 +520,7 @@ mod tests {
             arch: arch.to_string(),
             kind: "portable_zip".to_string(),
             recommended,
+            actions: None,
         }
     }
 

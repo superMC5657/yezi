@@ -406,6 +406,7 @@ mod tests {
             readme_variants: None,
             releases: vec![
                 ReleaseAsset {
+                    upstream_id: None,
                     name: "alpha-win-x64.msi".to_string(),
                     download_url: "https://example.com/alpha.msi".to_string(),
                     size_bytes: 10_000_000,
@@ -414,8 +415,10 @@ mod tests {
                     arch: "x86_64".to_string(),
                     kind: "msi".to_string(),
                     recommended: true,
+                    actions: None,
                 },
                 ReleaseAsset {
+                    upstream_id: None,
                     name: "alpha-linux-x64.AppImage".to_string(),
                     download_url: "https://example.com/alpha.AppImage".to_string(),
                     size_bytes: 12_000_000,
@@ -424,6 +427,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     kind: "appimage".to_string(),
                     recommended: false,
+                    actions: None,
                 },
             ],
             cached_at: Some(1_700_000_000),
@@ -463,6 +467,55 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
+        // The existing primary action stays in the narrow, enlarged detail
+        // even when an installer supplies a long path and dependency list.
+        let diagnostic = format!(
+            "Missing dependencies: {}\n/opt/{}/tool",
+            ["lib-one", "lib-two", "lib-three"].repeat(8).join(", "),
+            "w".repeat(280)
+        );
+        store.update(&mut vcx, |s, cx| {
+            s.downloads.mark_error("acme/alpha", &diagnostic);
+            cx.notify();
+        });
+        vcx.simulate_resize(size(px(360.), px(640.)));
+        vcx.update(|window, cx| {
+            crate::theme::set_font_scale(crate::theme::FontScale::Large, Some(window), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let primary = vcx
+            .debug_bounds("detail-primary-action-btn")
+            .expect("existing detail primary action");
+        assert!(
+            primary.size.width > px(0.) && primary.left() >= px(0.) && primary.right() <= px(360.),
+            "{primary:?}"
+        );
+        let label = vcx
+            .debug_bounds("installer-focused-diagnostic")
+            .expect("visible diagnostic");
+        assert!(
+            label.left() >= px(0.) && label.right() <= px(360.),
+            "{label:?}"
+        );
+        vcx.simulate_click(
+            gpui::point(label.center().x, label.top() + px(2.)),
+            gpui::Modifiers::none(),
+        );
+        let key = vcx.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            }
+        });
+        crate::components::app_card::press_card_key(&mut vcx, key);
+        assert_eq!(
+            vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some(diagnostic.as_str())
+        );
+
         // Toggle assets and select second asset
         modal.update(&mut vcx, |m, cx| {
             m.toggle_show_all_assets(cx);
@@ -472,6 +525,72 @@ mod tests {
             assert!(m.show_all_assets());
             assert_eq!(m.selected_asset_name(), Some("alpha-linux-x64.AppImage"));
         });
+
+        // A completed receipt is available in the task list regardless. A detail
+        // must not attach it to another release just because its filename matches.
+        for signed in [true, false] {
+            let mut original = detail_alpha.clone();
+            let file = &mut original.releases[1];
+            file.upstream_id = Some("9007199254740997".to_string());
+            file.sha256 = signed.then(|| "ad".repeat(32));
+            let token =
+                yezi_core::installer::download::source_token(&original.core.latest_version, file);
+            let filename = file.name.clone();
+            store.update(&mut vcx, |s, cx| {
+                s.downloads.begin_task(
+                    "acme/alpha",
+                    crate::stores::DownloadTaskMode::DownloadOnly,
+                    Some(&filename),
+                    None,
+                    Default::default(),
+                );
+                s.downloads.mark_completed(
+                    "acme/alpha",
+                    &yezi_core::installer::DownloadAssetResult {
+                        file_path: std::path::PathBuf::from("/fixture/released"),
+                        file_name: filename.clone(),
+                        dir: std::path::PathBuf::from("/fixture"),
+                        sha256: "ad".repeat(32),
+                        verified: signed,
+                        source_token: token.clone(),
+                    },
+                );
+                cx.notify();
+            });
+            for (step, expected) in [
+                (0, true),
+                (1, signed),
+                (2, false),
+                (3, true),
+                (4, signed),
+                (5, true),
+            ] {
+                let mut projected = original.clone();
+                match step {
+                    1 => projected.releases[1].download_url.push_str("?other"),
+                    2 if signed => projected.releases[1].sha256 = Some("bc".repeat(32)),
+                    2 => projected.releases[1].upstream_id = Some("9007199254740998".into()),
+                    3 => projected.cached_at = Some(1_700_000_001),
+                    4 => projected.releases[1].size_bytes += 1,
+                    _ => {}
+                }
+                modal.update(&mut vcx, |m, cx| {
+                    assert!(m.apply_loaded_detail(m.req_seq(), projected, cx));
+                });
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                vcx.run_until_parked();
+                assert_eq!(
+                    vcx.debug_bounds("detail-reveal-download").is_some(),
+                    expected
+                );
+                store.read_with(&vcx, |s, _| {
+                    assert!(s.downloads.get("acme/alpha").unwrap().file_path.is_some())
+                });
+            }
+        }
 
         // A synthetic frame with no Core transfer must not hang in “cancelling”.
         store.update(&mut vcx, |s, cx| {

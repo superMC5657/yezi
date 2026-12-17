@@ -328,11 +328,26 @@ pub struct InstallerFacade {
 }
 
 impl InstallerFacade {
+    pub async fn cached_card_actions(
+        &self,
+        ids: Vec<String>,
+    ) -> AppResult<std::collections::HashMap<String, crate::models::ActionAvailability>> {
+        super::installer_query::cached_card_actions(self.state.clone(), ids).await
+    }
+
     pub async fn installed_inventory_json(&self) -> AppResult<Option<String>> {
         super::installer_query::installed_inventory_json(&self.state).await
     }
 
     pub async fn get_installed_apps(&self) -> AppResult<Vec<InstalledApp>> {
+        #[cfg(target_os = "linux")]
+        if !self.state.db()?.deb_pending_intents()?.is_empty() {
+            let state = self.state.clone();
+            crate::installer::run_blocking(move || {
+                crate::installer::startup::refresh_deb(state.as_ref())
+            })
+            .await??;
+        }
         super::installer_query::get_installed_apps(&self.state).await
     }
 

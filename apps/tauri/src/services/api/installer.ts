@@ -1,8 +1,10 @@
 import { listen } from '@tauri-apps/api/event';
 import type {
+  CancellationStage,
   DownloadAssetResult,
   DownloadProgressPayload,
   InstallMode,
+  PackageCommandReport,
   InstalledApp,
   UpdateCheckProgressPayload,
   UpdateItem,
@@ -11,6 +13,10 @@ import type {
 import { CMD } from '../api';
 import { normalizeId } from '../normalizeId';
 import { isTauri, tauriInvoke } from './client';
+
+export async function cachedCardActions(ids: string[]): Promise<Record<string, string>> {
+  return isTauri ? tauriInvoke(CMD.cachedCardActions, {ids}) : {};
+}
 
 export async function installedInventoryJson(): Promise<string | null> {
   return tauriInvoke<string | null>(CMD.installedInventoryJson);
@@ -48,8 +54,9 @@ export async function installApp(
   singleFileName?: string,
   bindingToken?: string,
 ): Promise<InstalledApp> {
-  try {
-    return await withAttempt(appId, (attemptId) => tauriInvoke<InstalledApp>(CMD.installApp, {
+  return withAttempt(appId, async (attemptId) => {
+    try {
+      return await tauriInvoke<InstalledApp>(CMD.installApp, {
       attemptId,
       appId,
       assetName: assetName || null,
@@ -59,10 +66,15 @@ export async function installApp(
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
       approval: approval ?? null,
-    }));
-  } catch (error) {
-    throw normalizeInstallError(error);
-  }
+      });
+    } catch (error) {
+      const publicError = normalizeInstallError(error);
+      if (publicError instanceof Error && installPendingKind(publicError)) {
+        Object.assign(publicError, { attemptId });
+      }
+      throw publicError;
+    }
+  });
 }
 
 /** 后端拒绝无校验清单资产安装的机器可读错误前缀。 */
@@ -86,9 +98,24 @@ class UnverifiedInstallError extends Error {
   }
 }
 
+export function installPendingKind(error: unknown): 'restart_required' | 'install_needs_verification' | undefined {
+  if (error && typeof error === 'object' && 'kind' in error
+    && (error.kind === 'restart_required' || error.kind === 'install_needs_verification')) return error.kind;
+  return undefined;
+}
+
 /** IPC 文案与机器字段分离；缺失或含不安全文件名的旧回包仍拒绝放行。 */
 function normalizeInstallError(error: unknown): unknown {
   if (error instanceof UnverifiedInstallError) return error;
+  if (error && typeof error === 'object' && 'kind' in error &&
+      (error.kind === 'install_needs_verification' || error.kind === 'restart_required') &&
+      'message' in error && typeof error.message === 'string') {
+    return Object.assign(new Error(error.message), {kind: error.kind});
+  }
+  if (error && typeof error === 'object' && 'kind' in error && error.kind === 'package_command'
+    && 'message' in error && typeof error.message === 'string') {
+    return error instanceof Error ? error : Object.assign(new Error(error.message), error);
+  }
   const message = error instanceof Error ? error.message : String(error);
   if (!message.startsWith(UNVERIFIED_ASSET_MARKER)) return error;
 
@@ -116,15 +143,44 @@ export function readInstallApproval(error: unknown): InstallApproval | undefined
 }
 
 /** 用户可见错误禁止包含确认令牌、机器前缀或未经检查的文件名。 */
+function publicInstallerText(text: string): string {
+  // These are private bridge fields, not natural-language vendor prefixes.
+  return text.split(/\r?\n/).map(line => line.split(/install-(?:approval|asset):/, 1)[0].trimEnd())
+    .filter(Boolean).join('\n');
+}
+
+export function packageCommandReport(error: unknown): PackageCommandReport | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const r = error as Partial<PackageCommandReport>;
+  if (r.kind === 'package_command' && r.stage === 'system_handoff' && typeof r.tool === 'string'
+    && (r.operation === 'install' || r.operation === 'update' || r.operation === 'download')
+    && (r.reason_code === 'process_exit' || r.reason_code === 'authorization_or_start' ||
+       (r.reason_code === 'dependency_details' && typeof r.repair_details === 'string' && /^deb-repair-details:[a-f0-9]{64}$/.test(r.repair_details)))
+    && (r.exit_code === null || Number.isSafeInteger(r.exit_code))
+    && typeof r.diagnostic === 'string' && typeof r.message === 'string') {
+      const report = r as PackageCommandReport;
+      return {...report, message: publicInstallerText(report.message), diagnostic: publicInstallerText(report.diagnostic)};
+    }
+  return undefined;
+}
+
+export function integrityFailureMessage(error: unknown): string | undefined {
+  if (error && typeof error === 'object' && 'kind' in error && error.kind === 'integrity_mismatch' &&
+      'message' in error && typeof error.message === 'string') return publicInstallerText(error.message);
+  return undefined;
+}
+
 export function installErrorMessage(error: unknown, unverifiedMessage: string): string {
+  const integrity = integrityFailureMessage(error);
+  if (integrity !== undefined) return integrity;
   const normalized = normalizeInstallError(error);
-  return normalized instanceof UnverifiedInstallError ? unverifiedMessage : String(normalized);
+  return normalized instanceof UnverifiedInstallError ? unverifiedMessage : publicInstallerText(normalized instanceof Error ? normalized.message : String(normalized));
 }
 
 /** 后端主动取消下载的机器可读错误前缀。 */
 export const DOWNLOAD_CANCELLED_MARKER = 'download-cancelled:';
 
-export type CancellationStage = 'download' | 'authorization' | 'installer';
+export type { CancellationStage } from '../../types';
 
 export function cancellationStage(error: unknown): CancellationStage | undefined {
   if (error && typeof error === 'object' && 'kind' in error && error.kind === 'cancelled' && 'stage' in error) {
@@ -149,6 +205,14 @@ export async function downloadAsset(
     attemptId,
     assetName: assetName || null,
   }));
+}
+
+export async function reconciledInstallAttempts(): Promise<Map<string, number>> {
+  type Frame = DownloadProgressPayload & { install_reconciled?: boolean };
+  const frames = await tauriInvoke<Frame[]>(CMD.downloadProgressSnapshot);
+  return new Map((Array.isArray(frames) ? frames : []).flatMap(f =>
+    f.install_reconciled === true && (f.state === 'verified' || f.state === 'completed_unverified')
+      && typeof f.attempt_id === 'number' ? [[normalizeId(f.task_id), f.attempt_id] as const] : []));
 }
 
 export async function cancelDownload(appId: string): Promise<boolean> {
@@ -196,7 +260,7 @@ export interface UninstallHistory {
   target: string;
   created: number;
   status: 'scan' | 'exported' | 'removed' | 'restored' | 'corrupt' | 'quarantined'
-    | 'quarantine_pending' | 'deleting' | 'deleted' | 'restoring' | 'completed' | 'cancelled' | 'pending' | 'needs_review';
+    | 'install_needs_verification' | 'restart_required' | 'quarantine_pending' | 'deleting' | 'deleted' | 'restoring' | 'completed' | 'cancelled' | 'pending' | 'needs_review';
   backup: string | null;
   size_bytes: number | null;
 }
@@ -331,11 +395,45 @@ export async function onDownloadProgress(
   callback: (payload: DownloadProgressPayload) => void,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
-    const { task_id, attempt_id } = e.payload;
-    if (activeAttempts.get(normalizeId(task_id)) !== attempt_id) return;
+  let disposed = false;
+  let racing: Set<string> | undefined;
+  const activeKey = (frame: DownloadProgressPayload) => {
+    const key = normalizeId(frame.task_id);
+    const attempt = activeAttempts.get(key);
+    return attempt !== undefined && attempt === frame.attempt_id ? key : undefined;
+  };
+  const unlisten = await listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
+    const key = activeKey(e.payload);
+    if (disposed || !key) return;
+    racing?.add(key);
     callback(e.payload);
   });
+  const resync = async () => {
+    if (disposed || racing || activeAttempts.size === 0) return;
+    const receivedDuringRead = new Set<string>();
+    racing = receivedDuringRead;
+    try {
+      const snapshot = await tauriInvoke<DownloadProgressPayload[]>(CMD.downloadProgressSnapshot);
+      if (!disposed && Array.isArray(snapshot)) {
+        for (const frame of snapshot) {
+          const key = activeKey(frame);
+          if (key && !receivedDuringRead.has(key)) callback(frame);
+        }
+      }
+    } catch {
+      // A snapshot is advisory; the command receipt still settles the task.
+    } finally {
+      racing = undefined;
+    }
+  };
+  const onVisibility = () => { if (document.visibilityState === 'visible') void resync(); };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+  void resync();
+  return () => {
+    disposed = true;
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+    unlisten();
+  };
 }
 
 export async function getUpdateRules(): Promise<UpdateRule[]> {

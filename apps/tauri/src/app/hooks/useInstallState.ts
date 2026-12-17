@@ -9,17 +9,18 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { cancellationStage, installErrorMessage, readInstallApproval } from '../../services/api/installer';
+import { cancellationStage, installErrorMessage, installPendingKind, integrityFailureMessage, packageCommandReport, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
+import { cancellationLabel } from '../../utils/downloadFeedback';
 import { visibleDetailAppId } from '../../components/useModalA11y';
 
 function hasInlineFeedback(key: string) {
   return normalizeId(visibleDetailAppId() ?? '') === key;
 }
 
-export type BatchInstallOutcome = 'installed' | 'cancelled' | 'skipped';
+export type BatchInstallOutcome = 'pending' | 'installed' | 'cancelled' | 'skipped';
 
 export { isCancelledDownloadError };
 
@@ -47,6 +48,8 @@ interface InstallRunOptions {
   customInstallDir?: string;
   singleFileName?: string;
   approval?: string;
+  observedPackageChoice?: string;
+  repairDetailsChoice?: string;
   batch?: boolean;
   onSuccessToast?: (installed: InstalledApp) => void;
   onError?: (errStr: string) => void;
@@ -58,6 +61,7 @@ type InstallRunResult =
   | { status: 'skipped' }
   | { status: 'unverified'; approval: string; assetFileName: string }
   | { status: 'cancelled' }
+  | { status: 'pending' }
   | { status: 'failed' };
 
 export function useInstallState({
@@ -97,11 +101,14 @@ export function useInstallState({
   const {
     downloadTasks,
     downloadTasksById,
+    currentDownloadTask,
     beginDownloadTask,
     removeDownloadTask,
     markTaskCompleted,
     markTaskCancelled,
     markTaskError,
+    observedIntegrityFailure,
+    markTaskPending,
     handleCancelDownload,
     handleDismissDownloadTask,
     handleClearFinishedDownloads,
@@ -157,7 +164,7 @@ export function useInstallState({
       let started = false;
       let bindingToken: string | undefined;
       try {
-        if (opts.mode === 'update' && !opts.approval) {
+        if (opts.mode === 'update' && !opts.approval && !opts.observedPackageChoice && !opts.repairDetailsChoice) {
           const plan = await tauriApi.previewFileConsent(id, 'bind_file');
           if (plan) {
             const name = latestApps.current.find(app => normalizeId(app.app_id) === key)?.app_name || id;
@@ -173,12 +180,12 @@ export function useInstallState({
             return { status: 'cancelled' };
           }
         }
-        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName);
+        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName, opts.observedPackageChoice);
         started = true;
         const args: Parameters<typeof tauriApi.installApp> = [
           id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
         ];
-        if (bindingToken) args.push(undefined, undefined, bindingToken);
+        if (opts.repairDetailsChoice || opts.observedPackageChoice || bindingToken) args.push(opts.approval, undefined, opts.repairDetailsChoice ?? opts.observedPackageChoice ?? bindingToken);
         else {
           if (opts.approval || opts.singleFileName != null) args.push(opts.approval);
           if (opts.singleFileName != null) args.push(opts.singleFileName);
@@ -189,32 +196,48 @@ export function useInstallState({
         invalidateDetailMemoryCache([id, installed.app_id]);
         onAppInstalled?.(id, installed);
         removeDownloadTask(key);
-        opts.onSuccessToast?.(installed);
+        if (!hasInlineFeedback(key)) opts.onSuccessToast?.(installed);
         return { status: 'installed', app: installed };
       } catch (err) {
         if (bindingToken) revokeUnused(bindingToken);
         if (!mounted.current) return { status: 'cancelled' };
         if (!started) {
-          opts.onError?.(String(err));
-          if (opts.rethrowOnFailure) throw err;
+          // The update preflight failed before any transfer. Retain its reason
+          // on the same task surface as failures after dispatch, including a batch.
+          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName, opts.observedPackageChoice);
+          const message = installErrorMessage(err, t('install_confirm.unverified_source'));
+          markTaskError(key, message);
+          if (!hasInlineFeedback(key)) opts.onError?.(message);
+          if (opts.rethrowOnFailure) {
+            if (message !== String(err) && !(err instanceof Error && message === err.message)) throw new Error(message);
+            throw err;
+          }
           return { status: 'failed' };
         }
-        const gate = readInstallApproval(err);
+        const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
+        const gate = integrity === undefined ? readInstallApproval(err) : undefined;
         if (!opts.approval && gate) {
           removeDownloadTask(key);
           return { status: 'unverified', approval: gate.token, assetFileName: gate.assetFileName };
         }
-        const cancelled = !gate && cancellationStage(err);
+        const pending = integrity === undefined ? installPendingKind(err) : undefined;
+        if (pending) {
+          const message = t(`uninstall_review.${pending}`);
+          const attempt = err && typeof err === 'object' && 'attemptId' in err ? err.attemptId : undefined;
+          markTaskPending(key, pending, typeof attempt === 'number' ? attempt : undefined);
+          if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'warning');
+          return { status: 'pending' };
+        }
+        const cancelled = integrity === undefined && !gate && cancellationStage(err);
         if (cancelled) {
-          const message = t(cancelled === 'download' ? 'toast.download_cancelled'
-            : cancelled === 'authorization' ? 'toast.authorization_cancelled' : 'toast.install_cancelled');
-          markTaskCancelled(key, message);
+          const message = t(cancellationLabel[cancelled]);
+          markTaskCancelled(key, cancelled);
           if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'info');
           if (opts.rethrowOnFailure) throw err;
           return { status: 'cancelled' };
         }
-        const errStr = installErrorMessage(err, t('install_confirm.unverified_source'));
-        markTaskError(key, errStr);
+        const errStr = integrity ?? installErrorMessage(err, t('install_confirm.unverified_source'));
+        markTaskError(key, errStr, integrity !== undefined, packageCommandReport(err));
         // 详情已展示当前任务的错误，离开该应用后才需要全局通知。
         if (!hasInlineFeedback(key)) opts.onError?.(errStr);
         if (opts.rethrowOnFailure) {
@@ -233,6 +256,8 @@ export function useInstallState({
       beginDownloadTask,
       markTaskCancelled,
       markTaskError,
+      observedIntegrityFailure,
+      markTaskPending,
       onAppInstalled,
       showToast,
       removeDownloadTask,
@@ -274,13 +299,20 @@ export function useInstallState({
   );
 
   const handleUpdateApp = useCallback(
-    (id: string) =>
+    (id: string, assetName?: string) =>
       runSingle(id, {
         mode: 'update',
+        assetName,
         onSuccessToast: (updated) => showToast(t('toast.update_success', { name: updated.app_name || id }), 'success'),
         onError: (errStr) => showToast(t('toast.update_failed', { error: errStr }), 'error'),
       }),
     [runSingle, showToast, t],
+  );
+
+  const handleObservedPackageUpdate = useCallback(
+    (id: string, assetName: string, observedPackageChoice: string) =>
+      runSingle(id, { mode: 'update', assetName, observedPackageChoice, rethrowOnFailure: true }),
+    [runSingle],
   );
 
   // 应用内仅下载：纳入全局任务列表与并发锁，支持跨页面展示进度与取消。
@@ -293,16 +325,21 @@ export function useInstallState({
       beginDownloadTask(key, id, 'download_only', assetName);
       try {
         const res = await tauriApi.downloadAsset(id, assetName);
-        markTaskCompleted(key, res);
+        if (mounted.current) {
+          markTaskCompleted(key, res);
+          if (!hasInlineFeedback(key)) showToast(t('detail.install.download_complete_saved'), 'success');
+        }
         return res;
       } catch (err) {
-        if (isCancelledDownloadError(err)) {
+        const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
+        if (integrity === undefined && isCancelledDownloadError(err)) {
           const message = t('toast.download_cancelled');
-          markTaskCancelled(key, message);
+          markTaskCancelled(key, 'download');
           if (!hasInlineFeedback(key)) showToast(message, 'info');
         } else {
-          markTaskError(key, String(err));
-          if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: String(err) }), 'error');
+          const message = integrity ?? installErrorMessage(err, t('install_confirm.unverified_source'));
+          markTaskError(key, message, integrity !== undefined, packageCommandReport(err));
+          if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: message }), 'error');
         }
         throw err;
       } finally {
@@ -315,6 +352,7 @@ export function useInstallState({
       markTaskCancelled,
       markTaskCompleted,
       markTaskError,
+      observedIntegrityFailure,
       removeInstallingId,
       showToast,
       t,
@@ -339,7 +377,7 @@ export function useInstallState({
           if (!confirmed || signal?.aborted || !mounted.current) return 'cancelled';
           result = await run(result.approval);
         }
-        if (result.status === 'cancelled') return 'cancelled';
+        if (result.status === 'cancelled' || result.status === 'pending') return result.status;
         return result.status === 'installed' ? 'installed' : 'skipped';
       } catch (err) {
         if (isCancelledDownloadError(err)) return 'cancelled';
@@ -591,10 +629,28 @@ export function useInstallState({
 
   const handleRetryDownloadTask = useCallback(
     (task: DownloadTaskItem) => {
+      if (task.isTampered || task.status === 'restart_required' || task.status === 'install_needs_verification') return;
+      if (task.observedPackageChoice) {
+        const live = currentDownloadTask(normalizeId(task.rawAppId));
+        if (task.mode !== 'update' || !task.requestedAsset || task.commandGeneration === undefined
+          || !live || live.commandGeneration !== task.commandGeneration
+          || live.observedPackageChoice !== task.observedPackageChoice || live.requestedAsset !== task.requestedAsset
+          || (live.status !== 'error' && live.status !== 'cancelled') || live.isTampered) return;
+        void runSingle(task.rawAppId, { mode: 'update', assetName: task.requestedAsset,
+          observedPackageChoice: task.observedPackageChoice });
+        return;
+      }
+      if (task.mode !== 'download_only' && task.packageFailure?.reason_code === 'dependency_details' && task.packageFailure.repair_details) {
+        const live = downloadTasksById.get(normalizeId(task.rawAppId));
+        if (live?.packageFailure?.repair_details !== task.packageFailure.repair_details) return;
+        void runSingle(task.rawAppId, {mode:task.mode, assetName:task.requestedAsset,
+          repairDetailsChoice:task.packageFailure.repair_details});
+        return;
+      }
       if (task.mode === 'download_only') {
         void handleDownloadAsset(task.rawAppId, task.requestedAsset).catch(() => undefined);
       } else if (task.mode === 'update') {
-        void handleUpdateApp(task.rawAppId);
+        void handleUpdateApp(task.rawAppId, task.requestedAsset);
       } else {
         void handleInstallApp(
           task.rawAppId,
@@ -604,7 +660,7 @@ export function useInstallState({
         ).catch(() => undefined);
       }
     },
-    [handleDownloadAsset, handleInstallApp, handleUpdateApp],
+    [currentDownloadTask, downloadTasksById, handleDownloadAsset, handleInstallApp, handleUpdateApp, runSingle],
   );
 
   return {
@@ -620,6 +676,7 @@ export function useInstallState({
     loadInstalledApps,
     installingRef,
     handleInstallApp,
+    handleObservedPackageUpdate,
     handleUpdateApp,
     handleDownloadAsset,
     handleCancelDownload,

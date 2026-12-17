@@ -25,7 +25,7 @@ pub const SCORE_ASSET_NAME_MATCHES_REPO: i32 = 1;
 /// 配套子组件（`remote-server` / `native-host` / `cli` 等）降权，确保主程序排在前面。
 pub const PENALTY_ASSET_COMPANION: i32 = -8;
 
-/// 同系统同架构同类型下的替代/重量级变体（`fixed_webview2` / `musl`）轻量次序降权。
+/// 同系统同架构同类型下的替代/重量级变体（如 `fixed_webview2`）轻量次序降权。
 pub const PENALTY_ASSET_ALT_VARIANT: i32 = -2;
 
 /// 目标宿主平台与 CPU 架构（支持编译期默认宿主及测试注入）。
@@ -33,22 +33,51 @@ pub const PENALTY_ASSET_ALT_VARIANT: i32 = -2;
 pub struct TargetHost {
     pub os: DetectedOs,
     pub arch: DetectedArch,
+    guest_x86: bool,
+    guest_x64: bool,
 }
 
 impl TargetHost {
     pub const fn new(os: DetectedOs, arch: DetectedArch) -> Self {
-        Self { os, arch }
+        Self {
+            os,
+            arch,
+            guest_x86: false,
+            guest_x64: false,
+        }
     }
 
-    pub fn current() -> Self {
-        Self {
-            os: current_target_os_enum(),
-            arch: current_target_arch_enum(),
+    /// These are confirmed user-mode execution facts, not guesses from the host CPU.
+    pub fn with_confirmed_guest(mut self, guest: DetectedArch) -> Self {
+        match (self.os, self.arch, guest) {
+            (
+                DetectedOs::Windows,
+                DetectedArch::X86_64 | DetectedArch::Aarch64,
+                DetectedArch::X86,
+            ) => self.guest_x86 = true,
+            (
+                DetectedOs::Windows | DetectedOs::MacOS,
+                DetectedArch::Aarch64,
+                DetectedArch::X86_64,
+            ) => self.guest_x64 = true,
+            _ => {}
         }
+        self
+    }
+    pub fn supports_guest(self, arch: DetectedArch) -> bool {
+        match arch {
+            DetectedArch::X86 => self.guest_x86,
+            DetectedArch::X86_64 => self.guest_x64,
+            _ => false,
+        }
+    }
+    /// Compile-time process target only; desktop callers inject observed guest abilities.
+    pub const fn current() -> Self {
+        Self::new(current_target_os_enum(), current_target_arch_enum())
     }
 }
 
-fn current_target_os_enum() -> DetectedOs {
+const fn current_target_os_enum() -> DetectedOs {
     #[cfg(target_os = "windows")]
     {
         DetectedOs::Windows
@@ -67,7 +96,7 @@ fn current_target_os_enum() -> DetectedOs {
     }
 }
 
-fn current_target_arch_enum() -> DetectedArch {
+const fn current_target_arch_enum() -> DetectedArch {
     #[cfg(target_arch = "x86_64")]
     {
         DetectedArch::X86_64
@@ -122,7 +151,7 @@ pub fn current_target_os() -> &'static str {
 
 /// 获取当前 CPU 架构标识字符串。
 pub fn current_target_arch() -> &'static str {
-    current_target_arch_enum().as_str()
+    TargetHost::current().arch.as_str()
 }
 
 /// 根据指定目标宿主与 CPU 架构为资产计算适配匹配度打分。
@@ -141,8 +170,16 @@ pub fn score_asset_for_host(a: &ReleaseAsset, host: TargetHost) -> i32 {
     if asset_arch == Some(host.arch) {
         score += SCORE_ASSET_ARCH_MATCH;
     } else if asset_arch == Some(DetectedArch::Universal) {
-        score += SCORE_ASSET_ARCH_UNIVERSAL;
-    } else if host.arch == DetectedArch::X86_64 && asset_arch == Some(DetectedArch::X86) {
+        // Legacy cache uses "universal" also for unspecified architecture.
+        // Rank an explicitly universal distribution above an unlabeled one.
+        let name = a.name.to_ascii_lowercase();
+        if ["universal", "universal2", "noarch", "all"]
+            .iter()
+            .any(|word| vocab::contains_word(&name, word))
+        {
+            score += SCORE_ASSET_ARCH_UNIVERSAL;
+        }
+    } else if asset_arch.is_some_and(|arch| host.supports_guest(arch)) {
         score += SCORE_ASSET_ARCH_COMPAT_X86;
     } else {
         score += PENALTY_ASSET_ARCH_MISMATCH;
@@ -177,8 +214,56 @@ fn alnum_lower(s: &str) -> String {
         .collect()
 }
 
+/// A preference for similarly packaged builds, never proof that an ELF payload runs.
+/// A dynamically linked YeZi process is evidence for its own runtime. Static
+/// builds and foreign OS/CPU previews cannot make that claim.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinuxRuntime {
+    Glibc,
+    Musl,
+}
+impl LinuxRuntime {
+    pub(crate) fn executing(host: TargetHost) -> Option<Self> {
+        if host.os != DetectedOs::Linux
+            || host != TargetHost::current()
+            || cfg!(target_feature = "crt-static")
+        {
+            return None;
+        }
+        if cfg!(target_env = "gnu") {
+            Some(Self::Glibc)
+        } else if cfg!(target_env = "musl") {
+            Some(Self::Musl)
+        } else {
+            None
+        }
+    }
+    fn advertised(lower: &str) -> Option<Self> {
+        if vocab::contains_word(lower, "static") {
+            return None;
+        }
+        let has = |tokens: &[&str]| tokens.iter().any(|word| vocab::contains_word(lower, word));
+        match (
+            has(&["musl", "musllinux", "musleabi", "musleabihf"]),
+            has(&["glibc", "gnu", "gnueabi", "gnueabihf", "manylinux"]),
+        ) {
+            (true, false) => Some(Self::Musl),
+            (false, true) => Some(Self::Glibc),
+            _ => None,
+        }
+    }
+}
+
 /// 在 [`score_asset_for_host`] 基础上结合 `repo` 名、配套组件惩罚与替代变体轻量降权。
 pub fn score_asset_for_repo_and_host(a: &ReleaseAsset, repo: &str, host: TargetHost) -> i32 {
+    score_with_runtime(a, repo, host, LinuxRuntime::executing(host))
+}
+fn score_with_runtime(
+    a: &ReleaseAsset,
+    repo: &str,
+    host: TargetHost,
+    runtime: Option<LinuxRuntime>,
+) -> i32 {
     let mut score = score_asset_for_host(a, host);
     let repo_key = alnum_lower(repo);
     if a.kind == "portable_binary"
@@ -193,6 +278,11 @@ pub fn score_asset_for_repo_and_host(a: &ReleaseAsset, repo: &str, host: TargetH
     if vocab::is_companion_asset(&name_lower, &repo_lower) {
         score += PENALTY_ASSET_COMPANION;
     }
+    if host.os == DetectedOs::Linux {
+        if let Some((running, packaged)) = runtime.zip(LinuxRuntime::advertised(&name_lower)) {
+            score += if running == packaged { 2 } else { -2 };
+        }
+    }
     if vocab::is_heavy_or_alt_variant(&name_lower) {
         score += PENALTY_ASSET_ALT_VARIANT;
     }
@@ -205,30 +295,139 @@ pub fn score_asset_for_repo(a: &ReleaseAsset, repo: &str) -> i32 {
     score_asset_for_repo_and_host(a, repo, TargetHost::current())
 }
 
-/// 按指定目标宿主选出最优可安装资产；OS 无匹配时 fail-closed 返回 `None`。
+// Archive names are hints, not signatures. A repository can publish several
+// independent products; a host/format score must not break a cross-product tie.
+fn build_line(name: &str) -> (String, &'static str) {
+    let lower = name.to_ascii_lowercase();
+    let (stem, _) = vocab::strip_asset_extension(&lower);
+    let channels = ["nightly", "canary", "alpha", "beta", "preview", "dev", "rc"];
+    let channel = channels
+        .iter()
+        .copied()
+        .find(|s| {
+            stem.split(['-', '_', '.']).any(|part| {
+                part.strip_prefix(s)
+                    .is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+        .unwrap_or("stable");
+    let prefix = stem
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .take_while(|s| {
+            !s.trim_start_matches('v')
+                .starts_with(|c: char| c.is_ascii_digit())
+                && !vocab::is_bare_binary_platform_token(s)
+                && vocab::detect_explicit_os(s).is_none()
+                && !channels.contains(s)
+                && !matches!(
+                    *s,
+                    "stable" | "setup" | "installer" | "portable" | "universal" | "release"
+                )
+        })
+        .collect::<Vec<_>>()
+        .join("-");
+    let mut product = alnum_lower(&prefix);
+    // Version and target tokens end the product prefix, not the identity of a
+    // named companion (e.g. Tool-2.0-win-x64-cli). Keep its role regardless
+    // of placement. Treat a compound role as one token across -/_ spellings.
+    let role_stem = stem.replace('_', "-");
+    for role in vocab::companion_roles() {
+        if vocab::contains_word(&role_stem, role) {
+            let key = alnum_lower(role);
+            if !vocab::contains_word(&prefix, role) {
+                product.push_str(&key);
+            }
+        }
+    }
+    (product, channel)
+}
+
+/// If the previous build identified a product/channel, auto-update stays on it.
+/// An explicitly selected file is handled by the caller and bypasses this hint.
+pub fn same_build_line(previous: &str, next: &str) -> bool {
+    let (old, old_channel) = build_line(previous);
+    let (new, new_channel) = build_line(next);
+    (old.is_empty() || new == old) && old_channel == new_channel
+}
+
+/// Shared resolution after caller-specific filtering (action availability /
+/// installed layout). A conflicting best score has no default at all.
+pub fn choose_ranked<'a>(
+    items: impl IntoIterator<Item = (&'a ReleaseAsset, i32)>,
+    repo: &str,
+) -> Option<&'a ReleaseAsset> {
+    let repo = alnum_lower(repo);
+    let items: Vec<_> = items
+        .into_iter()
+        .map(|(a, score)| {
+            let (product, channel) = build_line(&a.name);
+            (a, score, product, channel)
+        })
+        .collect();
+    let has_main = !repo.is_empty() && items.iter().any(|(_, _, p, _)| p == &repo);
+    let mut product_seen = None;
+    let mut best = None;
+    let mut tied = false;
+    for (asset, score, product, channel) in &items {
+        if has_main && product != &repo {
+            continue;
+        }
+        if !has_main && !product.is_empty() {
+            if product_seen.is_some_and(|prev| prev != product) {
+                return None;
+            }
+            product_seen = Some(product);
+        }
+        let key = (*channel == "stable", *score);
+        match best {
+            Some((prior, _)) if key < prior => {}
+            Some((prior, _)) if key == prior => tied = true,
+            _ => {
+                best = Some((key, *asset));
+                tied = false;
+            }
+        }
+    }
+    if tied {
+        None
+    } else {
+        best.map(|(_, a)| a)
+    }
+}
+
+/// 默认宿主能力；运行时的系统包能力另由桌面层先过滤。
 pub fn select_best_asset_for_repo_and_host<'a>(
     assets: &'a [ReleaseAsset],
     repo: &str,
     host: TargetHost,
 ) -> Option<&'a ReleaseAsset> {
-    let os_matches: Vec<&ReleaseAsset> = assets
-        .iter()
-        .filter(|a| {
-            matches!(
-                DetectedOs::parse_exact(&a.os),
-                Some(os) if os == host.os || os == DetectedOs::Unknown
-            )
-        })
-        .collect();
+    select_for_runtime(assets, repo, host, LinuxRuntime::executing(host))
+}
 
-    if os_matches.is_empty() {
-        return None;
-    }
-
-    // max_by_key 在同分时取最后一个；对配套/同名测试保持既有稳定性。
-    os_matches
-        .into_iter()
-        .max_by_key(|a| score_asset_for_repo_and_host(a, repo, host))
+pub(crate) fn select_for_runtime<'a>(
+    assets: &'a [ReleaseAsset],
+    repo: &str,
+    host: TargetHost,
+    runtime: Option<LinuxRuntime>,
+) -> Option<&'a ReleaseAsset> {
+    choose_ranked(
+        assets
+            .iter()
+            .filter(|a| {
+                let arch = DetectedArch::parse_alias(&a.arch);
+                a.kind != "other"
+                    && matches!(DetectedOs::parse_exact(&a.os),
+            Some(os) if os == host.os || os == DetectedOs::Unknown)
+                    && (arch.is_none()
+                        || arch == Some(host.arch)
+                        || arch == Some(DetectedArch::Universal)
+                        || host.arch == DetectedArch::Universal
+                        || arch.is_some_and(|arch| host.supports_guest(arch)))
+            })
+            .map(|a| (a, score_with_runtime(a, repo, host, runtime))),
+        repo,
+    )
 }
 
 /// 把 [`select_best_asset_for_repo_and_host`] 的选择结果写入 `recommended`（至多一个为 `true`）。

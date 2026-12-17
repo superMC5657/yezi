@@ -42,7 +42,7 @@
   - `detail`：应用详情、Multi-Forge、`platforms-lite` 失败降级、Star 列表分页（`starred page ok/stale`）
   - `trends`：抓榜失败 / 429 限流 / 截断 / enrich 部分缺席汇总；doforce 经系统代理回退的抓取带 `via=proxy`（成功记一行 `fetch ok`）
   - `download`：安装包下载起止、镜像自动兜底、SHA-256 校验失败、本地命中跳过
-  - `installer`：安装/卸载起止、MSI 静默降级向导、用户取消、幽灵应用隐藏
+  - `installer`：安装/卸载起止、MSI 退出及待重启结果、用户取消、幽灵应用隐藏
   - `updater`：批量更新检查汇总、单项失败
   - `self_update`：GPUI 客户端自更新检查、minisign 验签与安装交接
   - `scanner`：本地软件扫描汇总

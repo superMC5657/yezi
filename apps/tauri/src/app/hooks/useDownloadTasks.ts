@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type {
   AppSummary,
+  CancellationStage,
+  PackageCommandReport,
+  PendingInstallStatus,
   DownloadAssetResult,
   DownloadProgressPayload,
   DownloadTaskItem,
@@ -28,8 +31,24 @@ export function useDownloadTasks({
   showToast,
   t,
 }: UseDownloadTasksParams) {
+  const nextCommandGeneration = useRef(0);
   const [downloadTasks, setDownloadTasks] = useState<DownloadTaskItem[]>([]);
-  const downloadTasksRef = useLatestRef(downloadTasks);
+  // Native events and promise receipts can arrive before React renders.
+  const downloadTasksRef = useRef<DownloadTaskItem[]>([]);
+  const updateTasks = useCallback((update: (previous: DownloadTaskItem[]) => DownloadTaskItem[]) => {
+    const next = update(downloadTasksRef.current);
+    if (next === downloadTasksRef.current) return;
+    downloadTasksRef.current = next;
+    setDownloadTasks(next);
+  }, []);
+  const currentDownloadTask = useCallback(
+    (key: string) => downloadTasksRef.current.find(item => item.appId === key),
+    [],
+  );
+  const observedIntegrityFailure = useCallback((key: string) => {
+    const task = downloadTasksRef.current.find((item) => item.appId === key);
+    return task?.isTampered ? task.message || t('detail.install.tamper_blocked') : undefined;
+  }, [t]);
   const appsRef = useLatestRef(apps);
   const appsByIdRef = useLatestRef(appsById);
   const installedAppsRef = useLatestRef(installedApps);
@@ -51,13 +70,14 @@ export function useDownloadTasks({
 
   const upsertTask = useCallback(
     (key: string, updater: (prev: DownloadTaskItem | undefined) => DownloadTaskItem | null) => {
-      setDownloadTasks((prev) => {
+      updateTasks((prev) => {
         const idx = prev.findIndex((item) => item.appId === key);
         const current = idx >= 0 ? prev[idx] : undefined;
         const nextItem = updater(current);
         if (!nextItem) {
           return idx >= 0 ? prev.filter((_, i) => i !== idx) : prev;
         }
+        if (nextItem === current) return prev;
         if (idx >= 0) {
           const next = [...prev];
           next[idx] = nextItem;
@@ -66,7 +86,7 @@ export function useDownloadTasks({
         return [nextItem, ...prev];
       });
     },
-    [],
+    [updateTasks],
   );
 
   const beginDownloadTask = useCallback(
@@ -77,6 +97,7 @@ export function useDownloadTasks({
       assetName?: string,
       customInstallDir?: string,
       singleFileName?: string,
+      observedPackageChoice?: string,
     ) => {
       const meta = resolveTaskMeta(rawId, key);
       const item: DownloadTaskItem = {
@@ -95,6 +116,8 @@ export function useDownloadTasks({
         customInstallDir,
         singleFileName,
         startedAt: Date.now(),
+        commandGeneration: ++nextCommandGeneration.current,
+        ...(observedPackageChoice ? {observedPackageChoice} : {}),
       };
       upsertTask(key, () => item);
     },
@@ -111,7 +134,7 @@ export function useDownloadTasks({
   const markTaskCompleted = useCallback(
     (key: string, res: DownloadAssetResult) => {
       upsertTask(key, (cur) =>
-        cur
+        cur && !cur.isTampered
           ? {
               ...cur,
               assetName: res.file_name || cur.assetName,
@@ -123,14 +146,14 @@ export function useDownloadTasks({
               downloadResult: res,
               finishedAt: Date.now(),
             }
-          : null,
+          : cur ?? null,
       );
     },
     [upsertTask],
   );
 
   const markTaskCancelled = useCallback(
-    (key: string, message: string) => {
+    (key: string, stage: CancellationStage) => {
       upsertTask(key, (cur) =>
         cur
           ? {
@@ -139,7 +162,8 @@ export function useDownloadTasks({
               speedBytesPerSec: 0,
               isCancelling: false,
               isVerifying: false,
-              message: cur.isTampered ? cur.message : message,
+              message: cur.isTampered ? cur.message : undefined,
+              cancellationStage: cur.isTampered ? undefined : stage,
               finishedAt: Date.now(),
             }
           : null,
@@ -148,8 +172,33 @@ export function useDownloadTasks({
     [upsertTask],
   );
 
+  const markTaskPending = useCallback((key: string, status: PendingInstallStatus, pendingAttempt?: number) => {
+    upsertTask(key, cur => !cur || cur.isTampered ? cur ?? null : {
+      ...cur, status, pendingAttempt, message: undefined, speedBytesPerSec: 0, isCancelling: false,
+      isVerifying: false, finishedAt: Date.now(),
+    });
+  }, [upsertTask]);
+
+  // A file verdict or a previously installed version is not deployment proof.
+  // Inventory refresh can commit an earlier pending install after its invoke has settled.
+  const pendingKey = downloadTasks.filter(t => t.pendingAttempt !== undefined).map(t => t.pendingAttempt).join(',');
+  useEffect(() => {
+    if (!pendingKey) return;
+    let current = true;
+    void tauriApi.reconciledInstallAttempts().then(proofs => {
+      if (!current || !proofs.size) return;
+      updateTasks(items => {
+        const kept = items.filter(item => !(item.pendingAttempt !== undefined &&
+          (item.status === 'install_needs_verification' || item.status === 'restart_required') &&
+          proofs.get(item.appId) === item.pendingAttempt));
+        return kept.length === items.length ? items : kept;
+      });
+    }).catch(() => { /* No receipt means stay pending. */ });
+    return () => { current = false; };
+  }, [installedApps, pendingKey, updateTasks]);
+
   const markTaskError = useCallback(
-    (key: string, message: string) => {
+    (key: string, message: string, tampered = false, report?: PackageCommandReport) => {
       upsertTask(key, (cur) =>
         cur
           ? {
@@ -158,6 +207,8 @@ export function useDownloadTasks({
               speedBytesPerSec: 0,
               isCancelling: false,
               isVerifying: false,
+              isTampered: cur.isTampered || tampered,
+              packageFailure: cur.isTampered || tampered ? undefined : report,
               message: cur.isTampered ? cur.message || message : message,
               finishedAt: Date.now(),
             }
@@ -205,13 +256,26 @@ export function useDownloadTasks({
           };
         }
         if (cur.status === 'installing') return cur;
+        if (cur.fileVerdict) return cur;
+        if (payload.state === 'verified' || payload.state === 'completed_unverified') {
+          return {
+            ...cur, assetName, fileVerdict: payload.state, isVerifying: false,
+            downloadedBytes: payload.downloaded_bytes, totalBytes: payload.total_bytes,
+            speedBytesPerSec: 0, message: undefined,
+          };
+        }
+        if (payload.state === 'error') {
+          // A failed transport can be replaced by a fresh mirror transfer under this attempt.
+          return { ...cur, assetName, awaitingTransferFallback: true, speedBytesPerSec: 0 };
+        }
         if (payload.state === 'downloading' || payload.state === 'verifying') {
-          if (payload.downloaded_bytes < cur.downloadedBytes ||
-            (cur.isVerifying && cur.totalBytes > 0 && payload.state === 'downloading')) return cur;
+          if (!cur.awaitingTransferFallback && (payload.downloaded_bytes < cur.downloadedBytes ||
+            (cur.isVerifying && cur.totalBytes > 0 && payload.state === 'downloading'))) return cur;
           return {
             ...cur,
             assetName,
             isVerifying: payload.state === 'verifying',
+            awaitingTransferFallback: false,
             downloadedBytes: payload.downloaded_bytes,
             totalBytes: payload.total_bytes,
             speedBytesPerSec: payload.speed_bytes_per_sec,
@@ -251,7 +315,7 @@ export function useDownloadTasks({
       upsertTask(key, (item) => (item ? { ...item, isCancelling: true } : null));
       const resetCancelling = () => {
         upsertTask(key, (item) =>
-          item && item.status === 'downloading' && item.startedAt === cur.startedAt ? { ...item, isCancelling: false } : item ?? null,
+          item && item.status === 'downloading' && item.commandGeneration === cur.commandGeneration ? { ...item, isCancelling: false } : item ?? null,
         );
       };
       try {
@@ -267,16 +331,16 @@ export function useDownloadTasks({
   const handleDismissDownloadTask = useCallback((id: string) => {
     const key = normalizeId(id);
     if (!key) return;
-    setDownloadTasks((prev) =>
+    updateTasks((prev) =>
       prev.filter((item) => item.appId !== key || item.status === 'downloading' || item.status === 'installing'),
     );
-  }, []);
+  }, [updateTasks]);
 
   const handleClearFinishedDownloads = useCallback(() => {
-    setDownloadTasks((prev) =>
+    updateTasks((prev) =>
       prev.filter((item) => item.status === 'downloading' || item.status === 'installing'),
     );
-  }, []);
+  }, [updateTasks]);
 
   const handleRevealDownloadFile = useCallback(
     async (filePath: string) => {
@@ -301,11 +365,14 @@ export function useDownloadTasks({
   return {
     downloadTasks,
     downloadTasksById,
+    observedIntegrityFailure,
+    currentDownloadTask,
     beginDownloadTask,
     removeDownloadTask,
     markTaskCompleted,
     markTaskCancelled,
     markTaskError,
+    markTaskPending,
     handleCancelDownload,
     handleDismissDownloadTask,
     handleClearFinishedDownloads,

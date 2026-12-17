@@ -1,14 +1,21 @@
 //! macOS 应用包发现：`/Applications` 与 `~/Applications` 下 `*.app/Contents/Info.plist`。
-//! XML plist 解析是纯函数（跨平台可测）；二进制 plist 经 `/usr/bin/plutil` 转 XML。
+//! XML 和二进制 plist 使用同一有界解析器。
 
 /// `Info.plist` 中与匹配相关的字段。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
 pub struct MacBundleMeta {
+    #[serde(rename = "CFBundleDisplayName")]
     pub display_name: Option<String>,
+    #[serde(rename = "CFBundleName")]
     pub name: Option<String>,
+    #[serde(rename = "CFBundleIdentifier")]
     pub identifier: Option<String>,
+    #[serde(rename = "CFBundleShortVersionString")]
     pub short_version: Option<String>,
+    #[serde(rename = "CFBundleVersion")]
     pub version: Option<String>,
+    #[serde(rename = "CFBundleExecutable")]
     pub executable: Option<String>,
 }
 
@@ -24,54 +31,83 @@ impl MacBundleMeta {
     }
 }
 
-/// 反转义 XML 文本中的预定义实体。
-fn xml_unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
+const MAX_INFO: usize = 8 * 1024 * 1024;
 
-/// 解析 XML 形态 `Info.plist` 顶层 dict 中的字符串键值。
-pub fn parse_info_plist_xml(xml: &str) -> Option<MacBundleMeta> {
-    let mut meta = MacBundleMeta::default();
-    let mut found = false;
-    let mut rest = xml;
-    while let Some(k_start) = rest.find("<key>") {
-        let after_key = &rest[k_start + 5..];
-        let k_end = after_key.find("</key>")?;
-        let key = after_key[..k_end].trim();
-        let after = after_key[k_end + 6..].trim_start();
-        rest = after;
-        let Some(value_body) = after.strip_prefix("<string>") else {
-            continue;
-        };
-        let Some(v_end) = value_body.find("</string>") else {
-            break;
-        };
-        let value = xml_unescape(value_body[..v_end].trim());
-        rest = &value_body[v_end + 9..];
-        if value.is_empty() {
-            continue;
-        }
-        let slot = match key {
-            "CFBundleDisplayName" => &mut meta.display_name,
-            "CFBundleName" => &mut meta.name,
-            "CFBundleIdentifier" => &mut meta.identifier,
-            "CFBundleShortVersionString" => &mut meta.short_version,
-            "CFBundleVersion" => &mut meta.version,
-            "CFBundleExecutable" => &mut meta.executable,
-            _ => continue,
-        };
-        if slot.is_none() {
-            *slot = Some(value);
-            found = true;
-        }
+/// Parse only the top-level dictionary; serde's named fields reject duplicates.
+pub fn parse_info_plist(bytes: &[u8]) -> Option<MacBundleMeta> {
+    if bytes.len() > MAX_INFO {
+        return None;
     }
-    found.then_some(meta)
+    let meta: MacBundleMeta = if bytes.starts_with(b"bplist00") {
+        plist::from_bytes(bytes).ok()?
+    } else {
+        plist::from_reader_xml(bytes).ok()?
+    };
+    if meta == MacBundleMeta::default() {
+        None
+    } else {
+        Some(meta)
+    }
 }
 
+pub fn parse_info_plist_xml(xml: &str) -> Option<MacBundleMeta> {
+    parse_info_plist(xml.as_bytes())
+}
+
+pub fn verified_main_name(meta: &MacBundleMeta) -> Option<&str> {
+    let s = meta.executable.as_deref()?;
+    (!s.is_empty()
+        && s.len() <= 255
+        && s.trim() == s
+        && !s.starts_with('.')
+        && !s.contains(['/', '\\', ':'])
+        && !s.chars().any(char::is_control))
+    .then_some(s)
+}
+
+/// The scanner displays the entry as a hint, but imports the bundle itself.
+pub fn checked_bundle_program(
+    root: &std::path::Path,
+    meta: &MacBundleMeta,
+) -> Option<std::path::PathBuf> {
+    if !root.extension()?.eq_ignore_ascii_case("app") || !root.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let contents = root.join("Contents");
+    let macos = contents.join("MacOS");
+    if !contents.symlink_metadata().ok()?.is_dir() || !macos.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let program = macos.join(verified_main_name(meta)?);
+    program
+        .symlink_metadata()
+        .ok()?
+        .is_file()
+        .then_some(program)
+}
+
+/// Reconcile a scanner-provided main entry only when it matches the manifest's
+/// declared entry exactly. Reading a valid path does not authorize removal.
+pub fn verified_scanned_bundle(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let root = if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    {
+        path
+    } else {
+        path.parent()?.parent()?.parent()?
+    };
+    // Nested apps are helpers of another product, not top-level candidates.
+    if root.ancestors().skip(1).any(|part| {
+        part.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    }) {
+        return None;
+    }
+    let meta = read_info_plist(&root.join("Contents/Info.plist"))?;
+    let main = checked_bundle_program(root, &meta)?;
+    (path == root || path == main).then(|| root.to_path_buf())
+}
 #[cfg(target_os = "macos")]
 impl super::AppScanner {
     /// 扫描 `/Applications` 与 `~/Applications` 下一层 `*.app`。
@@ -81,70 +117,69 @@ impl super::AppScanner {
         if let Ok(home) = std::env::var("HOME") {
             roots.push(PathBuf::from(home).join("Applications"));
         }
-        let mut out = Vec::new();
-        for root in roots {
-            let Ok(entries) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let bundle = entry.path();
-                if !bundle.is_dir()
-                    || !bundle
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-                {
-                    continue;
-                }
-                let Some(meta) = read_info_plist(&bundle.join("Contents").join("Info.plist"))
-                else {
-                    continue;
-                };
-                let bundle_str = bundle.to_string_lossy().to_string();
-                let title = meta.title().map(str::to_string).unwrap_or_else(|| {
-                    bundle
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string()
-                });
-                let binary = meta
-                    .executable
-                    .as_deref()
-                    .map(|exe| bundle.join("Contents").join("MacOS").join(exe))
-                    .filter(|p| p.is_file())
-                    .map(|p| p.to_string_lossy().to_string());
-                out.push(super::ScannedRawApp {
-                    display_name: title,
-                    display_version: meta.version_string().unwrap_or("").to_string(),
-                    install_location: Some(bundle_str.clone()),
-                    display_icon: binary.or_else(|| Some(bundle_str.clone())),
-                    installed_at: Self::detect_path_installed_at(&bundle_str),
-                    registry_key: meta.identifier.clone(),
-                    source_kind: Some(super::types::SourceKind::MacosApp),
-                    ..Default::default()
-                });
-            }
-        }
-        out
+        scan_applications(&roots)
     }
 }
 
-/// 读取 `Info.plist`：XML 直接解析，二进制 plist（`bplist00`）先经 `plutil` 转 XML。
-#[cfg(target_os = "macos")]
-pub fn read_info_plist(path: &std::path::Path) -> Option<MacBundleMeta> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.starts_with(b"bplist00") {
-        let out = std::process::Command::new("/usr/bin/plutil")
-            .args(["-convert", "xml1", "-o", "-"])
-            .arg(path)
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
+#[doc(hidden)]
+pub fn scan_applications(roots: &[std::path::PathBuf]) -> Vec<super::ScannedRawApp> {
+    let mut out = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let bundle = entry.path();
+            if !bundle.is_dir()
+                || !bundle
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+            {
+                continue;
+            }
+            let Some(meta) = read_info_plist(&bundle.join("Contents").join("Info.plist")) else {
+                continue;
+            };
+            let bundle_str = bundle.to_string_lossy().to_string();
+            let title = meta.title().map(str::to_string).unwrap_or_else(|| {
+                bundle
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            });
+            let Some(binary) = checked_bundle_program(&bundle, &meta) else {
+                continue;
+            };
+            out.push(super::ScannedRawApp {
+                display_name: title,
+                display_version: meta.version_string().unwrap_or("").to_string(),
+                install_location: Some(bundle_str.clone()),
+                display_icon: Some(binary.to_string_lossy().into_owned()),
+                installed_at: super::AppScanner::detect_path_installed_at(&bundle_str),
+                registry_key: meta.identifier.clone(),
+                source_kind: Some(super::types::SourceKind::MacosApp),
+                ..Default::default()
+            });
         }
-        return parse_info_plist_xml(&String::from_utf8_lossy(&out.stdout));
     }
-    parse_info_plist_xml(&String::from_utf8_lossy(&bytes))
+    out
+}
+
+/// Only read a bounded regular Info.plist; never run a helper program.
+pub fn read_info_plist(path: &std::path::Path) -> Option<MacBundleMeta> {
+    use std::io::Read;
+    let m = path.symlink_metadata().ok()?;
+    if !m.is_file() || m.len() > MAX_INFO as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_INFO as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    parse_info_plist(&bytes)
 }
 
 #[cfg(test)]
@@ -182,6 +217,27 @@ mod tests {
 	<true/>
 </dict>
 </plist>"#;
+
+    #[test]
+    fn binary_and_xml_describe_the_same_root_and_program() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("Example.app");
+        let body = app.join("Contents");
+        std::fs::create_dir_all(body.join("MacOS")).unwrap();
+        let program = body.join("MacOS").join("Electron");
+        std::fs::write(&program, b"never executed").unwrap();
+        let value = plist::Value::from_reader_xml(VSCODE_PLIST.as_bytes()).unwrap();
+        let mut bin = Vec::new();
+        value.to_writer_binary(&mut bin).unwrap();
+        for bytes in [VSCODE_PLIST.as_bytes(), bin.as_slice()] {
+            std::fs::write(body.join("Info.plist"), bytes).unwrap();
+            let meta = read_info_plist(&body.join("Info.plist")).unwrap();
+            assert_eq!(meta.version_string(), Some("1.92.0"));
+            assert_eq!(checked_bundle_program(&app, &meta), Some(program.clone()));
+            assert_eq!(verified_scanned_bundle(&program), Some(app.clone()));
+            assert_eq!(verified_scanned_bundle(&app), Some(app.clone()));
+        }
+    }
 
     #[test]
     fn parses_core_bundle_fields() {
