@@ -227,12 +227,24 @@ fn project_from_cache(
     ttl_gated: bool,
 ) -> Option<AppDetail> {
     let db = state.db().ok()?;
-    let ttl_seconds = ttl_gated.then(|| detail_ttl_secs(&db));
-    let detail =
-        DetailRepository::project_detail(&db, state.catalog(), clean_id, ttl_seconds, !ttl_gated)?;
-    if ttl_gated && is_cached_detail_behind_local_truth(state, &db, clean_id, &detail) {
-        return None;
-    }
+    let detail = db
+        .in_read_scope(|| {
+            let ttl_seconds = ttl_gated.then(|| detail_ttl_secs(&db));
+            let row = DetailRepository::project_detail(
+                &db,
+                state.catalog(),
+                clean_id,
+                ttl_seconds,
+                !ttl_gated,
+            );
+            // A different SQLite connection may publish after the first SELECT.
+            // Do not combine its new sidecar marker with our old projected SHA.
+            Ok(row.filter(|d| {
+                !ttl_gated || !is_cached_detail_behind_local_truth(state, &db, clean_id, d)
+            }))
+        })
+        .ok()
+        .flatten()?;
     if ttl_gated && detail.is_stale != Some(true) {
         state
             .catalog()
@@ -530,7 +542,7 @@ async fn resolve_github_detail(
     let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
     let (prefetch, cached_detail, release_watch) = {
         let db = state.db()?;
-        db.in_write_scope(|| {
+        db.in_read_scope(|| {
             let prefetch = prefetch_detail_etags(&db, &coords.owner, &coords.repo)?;
             let cached = db.get_app_detail(clean_id, None)?;
             let watch = ReleaseCacheWatch {
