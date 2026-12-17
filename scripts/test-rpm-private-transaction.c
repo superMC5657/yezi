@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 int main(int argc, char **argv) {
     if (argc != 3 || (strcmp(argv[1], "preview") && strcmp(argv[1], "erase")))
@@ -47,6 +48,21 @@ int main(int argc, char **argv) {
         rpmps problems = rpmtsProblems(ts);
         if (rpmpsNumProblems(problems)) rc = 8;
         rpmpsFree(problems);
+    }
+    /* Ask DNF 4 for its read-only answer with this very rpmdb generation
+     * locked. This path is exclusively an unprivileged private-root fixture. */
+    const char *scenario = getenv("YEZI_RPM_FIXTURE_POLICY");
+    if (!rc && scenario) {
+        if (strcmp(scenario, "ordinary") && strcmp(scenario, "protected")) return 11;
+        pid_t child = fork();
+        if (!child) {
+            execl("/usr/bin/python3", "python3", "-B", "scripts/test-dnf4-private-policy.py",
+                  "verdict", scenario, (char *)NULL);
+            _exit(12);
+        }
+        int status;
+        if (child < 0 || waitpid(child, &status, 0) != child ||
+            !WIFEXITED(status) || WEXITSTATUS(status) != 0) rc = 11;
     }
     if (!rc && !strcmp(argv[1], "erase")) {
         if (rpmtsOrder(ts) || rpmtsRun(ts, NULL, 0)) rc = 9;

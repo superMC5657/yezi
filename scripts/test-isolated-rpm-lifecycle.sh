@@ -46,8 +46,21 @@ old_stamp=$(rr -q --qf "$stampfmt" -- "$package.noarch")
 private_tx() {
     bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 --cap-add CAP_SYS_CHROOT --ro-bind / / --tmpfs /tmp --dir /tmp/yezi-048-rpm-private --bind "$t/root" /tmp/yezi-048-rpm-private --dev /dev --proc /proc -- "$YEZI_RPM_TRANSACTION_FIXTURE" "$@"
 }
+dnf_policy() {
+    bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --ro-bind / / --tmpfs /tmp --dir /tmp/yezi-048-rpm-private --bind "$t/root" /tmp/yezi-048-rpm-private --dev /dev --proc /proc -- /usr/bin/python3 -B scripts/test-dnf4-private-policy.py "$1"
+}
+if [ "${YEZI_RUN_DNF4_POLICY:-0}" = 1 ]; then
+    : > "$t/root/db/yezi-048-fixture-marker"
+    dnf_policy ordinary
+    dnf_policy protected
+fi
 if [ -n "${YEZI_RPM_TRANSACTION_FIXTURE:-}" ]; then
     : > "$t/root/db/yezi-048-fixture-marker"
+    if [ "${YEZI_RUN_DNF4_POLICY:-0}" = 1 ]; then
+        if YEZI_RPM_FIXTURE_POLICY=protected private_tx erase "$old_stamp"; then exit 1; else [ "$?" = 11 ]; fi
+        [ "$(rr -q --qf "$stampfmt" -- "$package.noarch")" = "$old_stamp" ]
+        export YEZI_RPM_FIXTURE_POLICY=ordinary
+    fi
     private_tx preview "$old_stamp"
 fi
 instance=$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")
@@ -82,6 +95,7 @@ echo neighbor > %{buildroot}/opt/$neighbor/version
 SPEC
 "$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/neighbor.spec" >"$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }
 rr -U -- "$t/build/RPMS/noarch/$neighbor-1-1.noarch.rpm"
+if [ "${YEZI_RUN_DNF4_POLICY:-0}" = 1 ]; then dnf_policy dependency; fi
 if rr -e --test -- "$package.noarch"; then echo 'inconsistent dependency preview' >&2; exit 1; fi
 [ "$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")" = "$replacement" ]
 [ "$(cat "$t/root/opt/$neighbor/version")" = neighbor ]
