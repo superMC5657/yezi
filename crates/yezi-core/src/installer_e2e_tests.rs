@@ -1401,6 +1401,43 @@ async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_e
                 .filter_map(|record| record.backup.as_deref())
                 .any(|path| fs::read(path).is_ok_and(|b| b == previous)));
             previous = bytes;
+            if marker == 2 {
+                // The placeholder is no longer present. A real previous asset
+                // keeps both product and release channel fixed.
+                for different in ["AnotherProduct.AppImage", "AppImageFixture-beta.AppImage"] {
+                    let rejected = start_mock_github(MockReleaseSpec {
+                        tag_name: "2.1.0",
+                        assets: vec![(different, 5_000_000, isolation_appimage(4), true)],
+                    })
+                    .await;
+                    let error = install_or_update_with_sources(
+                        None,
+                        &state,
+                        DetailSources {
+                            github_api_base: Some(&rejected.base),
+                            forge: None,
+                        },
+                        InstallRequest {
+                            app_id: ID.into(),
+                            mode: InstallMode::Update,
+                            ..Default::default()
+                        },
+                        TargetHost::current(),
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(error.to_string().contains("未提供匹配"), "{error}");
+                    assert!(rejected
+                        .requests()
+                        .iter()
+                        .all(|line| !line.contains(&format!("/dl/{different}"))));
+                    let unchanged = state.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+                    assert_eq!(unchanged.version, "2.0.0");
+                    assert_eq!(unchanged.asset_name, "AppImageFixture.AppImage");
+                    assert_eq!(fs::read(&program).unwrap(), previous);
+                    assert_eq!(fs::read(&neighbor).unwrap(), b"user owned");
+                }
+            }
         }
         drop(state);
         let (reopened, _, _) = setup_state(&root);

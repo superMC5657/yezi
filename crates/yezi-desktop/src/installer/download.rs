@@ -241,6 +241,36 @@ pub async fn select_download_asset_with_plan(
     } else {
         None
     };
+    // A scanned AppImage has no upstream asset name yet. Only the exact
+    // update-bound external image can use the first release selection. The
+    // freshly downloaded archive still must satisfy format/architecture and
+    // original-file proof before any replacement; later updates use its real
+    // recorded build line.
+    #[cfg(target_os = "linux")]
+    let bound_scanned_image = match (layout, previous.as_ref()) {
+        (
+            InstalledLayout::LinuxAppImage {
+                file_path,
+                is_yezi_managed: false,
+            },
+            Some(app),
+        ) if host.os == yezi_assets::DetectedOs::Linux
+            && app.install_method == "system_import"
+            && app.install_scope == Some(super::InstallScope::ExternalInplace)
+            && app.asset_name == "system_detected"
+            && app.asset_sha256 == "system_verified"
+            && std::path::Path::new(&app.install_path) == file_path =>
+        {
+            let instance = state
+                .db()?
+                .installation(clean_id)
+                .map_err(|e| e.to_string())?;
+            instance.layout == "appimage"
+                && instance.ownership == "external"
+                && instance.file_proof.is_some()
+        }
+        _ => false,
+    };
     let eligible: Vec<_> = detail
         .releases
         .iter()
@@ -249,6 +279,10 @@ pub async fn select_download_asset_with_plan(
             #[cfg(target_os = "linux")]
             if deb.is_some() && a.kind == "deb" {
                 return true;
+            }
+            #[cfg(target_os = "linux")]
+            if bound_scanned_image {
+                return a.kind == "appimage";
             }
             previous.as_ref().is_none_or(|p| {
                 p.asset_name.is_empty()
