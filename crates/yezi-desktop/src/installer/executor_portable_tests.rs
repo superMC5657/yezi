@@ -1103,6 +1103,23 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
     let middle = library("leaf.dll");
     let mut wrong = leaf.clone();
     wrong[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
+    {
+        // Non-built-in OS names are not assumed to be the bitness/type of the app.
+        let sys = dir.path().join("system-libraries");
+        std::fs::create_dir(&sys).unwrap();
+        let exe = dir.path().join("Media.exe");
+        let program = object::File::parse(plain.as_slice()).unwrap();
+        let validate = || {
+            super::super::single_file::windows_libraries::check_layout(&program, &exe, Some(&sys))
+        };
+        assert!(validate().is_err());
+        for candidate in [&b"inert"[..], wrong.as_slice(), plain.as_slice()] {
+            std::fs::write(sys.join("private.dll"), candidate).unwrap();
+            assert!(validate().is_err());
+        }
+        std::fs::write(sys.join("private.dll"), &leaf).unwrap();
+        validate().unwrap();
+    }
     for rejected in [
         None,
         Some(&b"inert"[..]),

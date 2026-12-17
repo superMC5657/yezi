@@ -29,7 +29,24 @@ fn imports(obj: &object::File<'_>) -> Result<Vec<String>, String> {
 pub(super) fn check(
     program: &object::File<'_>,
     path: &Path,
-    _host: TargetHost,
+    host: TargetHost,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    let system = (host == TargetHost::current())
+        .then(super::super::platform::windows::system_dir)
+        .and_then(Result::ok);
+    #[cfg(not(windows))]
+    let system = {
+        let _ = host;
+        None
+    };
+    check_layout(program, path, system.as_deref())
+}
+
+pub(in crate::installer) fn check_layout(
+    program: &object::File<'_>,
+    path: &Path,
+    system: Option<&Path>,
 ) -> Result<(), String> {
     let mut pending = imports(program)?;
     if pending.is_empty() {
@@ -52,19 +69,22 @@ pub(super) fn check(
         if !checked.insert(name.clone()) {
             continue;
         }
-        let Some(local) = files.get(&name) else {
-            #[cfg(windows)]
-            if _host == TargetHost::current()
-                && super::super::platform::windows::system_dir()
-                    .is_ok_and(|base| base.join(&name).is_file())
-            {
-                continue;
-            }
-            return Err(format!("缺少可核实的程序依赖 {name}，请使用完整发行包"));
-        };
-        let local = local
-            .as_ref()
-            .ok_or_else(|| format!("程序依赖 {name} 的名称不唯一"))?;
+        let local = files
+            .get(&name)
+            .map(|v| {
+                v.as_ref()
+                    .ok_or_else(|| format!("程序依赖 {name} 的名称不唯一"))
+            })
+            .transpose()?;
+        // A file existing in the process's System32 is not proof for a different
+        // PE architecture. Read the OS candidate just like a package member.
+        let from_system = local.is_none();
+        let source = local
+            .cloned()
+            .or_else(|| system.map(|base| base.join(&name)))
+            .filter(|p| p.is_file())
+            .ok_or_else(|| format!("缺少可核实的程序依赖 {name}，请使用完整发行包"))?;
+        let local = &source;
         let meta = local.symlink_metadata().map_err(super::reason)?;
         if !meta.is_file() || meta.len() > 64 * 1024 * 1024 || checked.len() > 128 {
             return Err(format!("无法在检查上限内核实程序依赖 {name}"));
@@ -88,7 +108,9 @@ pub(super) fn check(
         {
             return Err(format!("程序依赖 {name} 并非匹配此程序架构的 DLL"));
         }
-        pending.extend(imports(&dll)?);
+        if !from_system {
+            pending.extend(imports(&dll)?);
+        }
     }
     Ok(())
 }

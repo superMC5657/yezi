@@ -2,7 +2,7 @@
 mod elf_runtime;
 mod macos_libraries;
 mod macos_slices;
-mod windows_libraries;
+pub(super) mod windows_libraries;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
