@@ -7685,3 +7685,104 @@ fn real_rpm_multilib_guard_and_missing_dependency_retry() {
     assert_ne!(old_x64.0, new.0);
     assert_eq!(new.1, b"x86_64-2\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[tokio::test]
+#[ignore = "scripts/test-linux-runtime-releases.sh builds six genuine libc/CPU release files"]
+async fn six_real_elf_runtime_and_architecture_assets_follow_release_selection() {
+    use std::{fs, process::Command};
+    let fixture = PathBuf::from(std::env::var_os("YEZI_TEST_RUNTIME_RELEASES").unwrap());
+    let mut assets = vec![];
+    for cpu in ["x86_64", "aarch64"] {
+        for abi in ["gnu", "musl", "static"] {
+            let name = format!("tool-linux-{cpu}-{abi}.zip");
+            let bytes = fs::read(fixture.join(format!("{cpu}-{abi}"))).unwrap();
+            assets.push((name, bytes));
+        }
+    }
+    let release = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: assets
+            .iter()
+            .map(|(n, b)| {
+                (
+                    n.as_str(),
+                    2_000_000,
+                    make_zip_bytes(&[("tool", b.as_slice())]),
+                    true,
+                )
+            })
+            .collect(),
+    })
+    .await;
+    for (cpu, arch) in [
+        ("x86_64", DetectedArch::X86_64),
+        ("aarch64", DetectedArch::Aarch64),
+    ] {
+        let host = TargetHost::new(DetectedOs::Linux, arch);
+        for explicit in [None, Some("gnu"), Some("musl"), Some("static")] {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let (state, _, _) = setup_state(tmp.path());
+            let chosen = explicit.map(|abi| format!("tool-linux-{cpu}-{abi}.zip"));
+            let result = install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&release.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: "acme/tool".into(),
+                    asset_name: chosen.clone(),
+                    ..Default::default()
+                },
+                host,
+            )
+            .await;
+            if cpu == "x86_64"
+                && explicit == Some("musl")
+                && !Path::new("/lib/ld-musl-x86_64.so.1").exists()
+            {
+                assert!(result.unwrap_err().to_string().contains("加载器"));
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .get_managed_record("acme/tool")
+                    .unwrap()
+                    .is_none());
+                continue;
+            }
+            let installed = result.unwrap();
+            if let Some(chosen) = chosen {
+                assert_eq!(installed.asset_name, chosen);
+            }
+            if explicit.is_none() && cpu == "x86_64" {
+                assert!(
+                    installed.asset_name.ends_with("-gnu.zip"),
+                    "{}",
+                    installed.asset_name
+                );
+            }
+            assert!(installed.asset_name.contains(cpu));
+            let actual = assets
+                .iter()
+                .find(|(n, _)| n == &installed.asset_name)
+                .unwrap();
+            assert_eq!(fs::read(&installed.install_path).unwrap(), actual.1);
+            if cpu == "x86_64" {
+                let run = Command::new(&installed.install_path).output().unwrap();
+                assert!(run.status.success());
+                assert_eq!(run.stdout, b"release-runtime\n");
+            }
+            let (reopened, _, _) = setup_state(tmp.path());
+            let row = reopened
+                .db()
+                .unwrap()
+                .get_managed_record("acme/tool")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.asset_name, installed.asset_name);
+            assert_eq!(row.install_path, installed.install_path);
+        }
+    }
+}
