@@ -254,7 +254,7 @@ mod lifecycle_tests {
             let selected = &mut detail.releases[0];
             selected.os = os.as_str().into();
             selected.arch = arch.as_str().into();
-            selected.kind = "zip".into();
+            selected.kind = yezi_model::AssetKind::PortableZip.as_str().into();
             selected.sha256 = Some(sha.clone());
             selected.size_bytes = bytes.len() as u64;
             let mut compatible = selected.clone();
@@ -294,10 +294,14 @@ mod lifecycle_tests {
                 socket.write_all(&bytes).await.unwrap();
             };
             let installer = rt.installer();
-            let (result, ()) = tokio::join!(
-                installer.download_asset_attempt(id, Some(&name), Some(310)),
-                send
-            );
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                tokio::join!(
+                    installer.download_asset_attempt(id, Some(&name), Some(310)),
+                    send
+                )
+            })
+            .await
+            .expect("both the facade and the single exact GET must finish");
             let result = result.unwrap();
             assert!(result.verified);
             assert_eq!(result.sha256, sha);
