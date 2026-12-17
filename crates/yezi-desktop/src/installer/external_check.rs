@@ -336,10 +336,7 @@ async fn reconcile_one(
                 if !check.row.target.is_empty()
                     && old.install_path == check.row.target
                     && old.install_scope == Some(InstallScope::SystemInstaller)
-                    && db.installation(id)?.installation_id == *instance =>
-            {
-                ()
-            }
+                    && db.installation(id)?.installation_id == *instance => {}
             (None, None) if check.row.target.is_empty() => (),
             _ => return Ok(()),
         }
