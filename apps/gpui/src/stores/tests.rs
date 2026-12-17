@@ -1627,6 +1627,7 @@ fn download_and_install_commands_keep_cancellation_and_tamper_separate(cx: &mut 
                         arch: "x86_64".into(),
                         kind: "appimage".into(),
                         recommended: true,
+                        actions: None,
                     }],
                     cached_at: Some(yezi_core::now_secs()),
                     is_stale: None,
