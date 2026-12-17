@@ -949,6 +949,13 @@ mod tests {
             fs::create_dir(&downloads).unwrap();
             let renamed = root.join("My Editor.app");
             fs::rename(&f.app.install_path, &renamed).unwrap();
+            if use_main_path {
+                fs::write(
+                    renamed.join("Contents/Info.plist"),
+                    include_bytes!("../../tests/fixtures/048_external_editor_info.plist"),
+                )
+                .unwrap();
+            }
             let entry = renamed.join("Contents/MacOS/Fixture");
             let wrong = root.join("Fixture.app");
             fs::create_dir_all(wrong.join("Contents")).unwrap();
