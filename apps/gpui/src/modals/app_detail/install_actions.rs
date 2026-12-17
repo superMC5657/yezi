@@ -145,9 +145,13 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         ),
         DownloadState::Cancelled => (
             Some(YeziIcon::RotateCcw),
-            task.message
-                .clone()
-                .unwrap_or_else(|| t(locale, "detail.install.download_cancelled").to_string()),
+            t(
+                locale,
+                task.cancellation_stage
+                    .map(DownloadTaskItem::cancellation_key)
+                    .unwrap_or("detail.install.download_cancelled"),
+            )
+            .to_owned(),
             String::new(),
             palette.text_tertiary,
         ),

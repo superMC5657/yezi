@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { cancellationLabel } from '../../utils/downloadFeedback';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
 import {
@@ -131,12 +132,14 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
         state: activeDownloadTask.isTampered ? 'tampered'
           : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
-        message: activeDownloadTask.message,
+        message: activeDownloadTask.status === 'cancelled' && activeDownloadTask.cancellationStage
+          ? t(cancellationLabel[activeDownloadTask.cancellationStage])
+          : activeDownloadTask.message,
         file_name: activeDownloadTask.assetName,
       };
     }
     return downloadProgress;
-  }, [activeDownloadTask, downloadProgress]);
+  }, [activeDownloadTask, downloadProgress, t]);
 
   const showInstallErrorForApp = useCallback(
     (reqAppId: string, message: string) => {

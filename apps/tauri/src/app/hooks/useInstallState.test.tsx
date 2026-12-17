@@ -212,7 +212,7 @@ describe('useInstallState：安装流', () => {
       await expect(rendered.result.current.handleInstallApp('acme/tool')).rejects.toBe(cancelled);
     });
     expect(rendered.result.current.downloadTasks[0]).toMatchObject({
-      status: 'cancelled', message: 'toast.authorization_cancelled',
+      status: 'cancelled', cancellationStage: 'authorization', message: undefined,
     });
     const failure = '无法核实安装结果，请取消纳管后重试';
     mocks.installApp.mockRejectedValueOnce(failure).mockRejectedValueOnce(cancelled);

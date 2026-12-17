@@ -77,6 +77,7 @@ pub struct DownloadTaskItem {
     pub total_bytes: u64,
     pub speed_bytes_per_sec: u64,
     pub message: Option<String>,
+    pub cancellation_stage: Option<yezi_core::services::CancellationStage>,
     pub is_cancelling: bool,
     pub custom_install_dir: Option<PathBuf>,
     pub single_file_name: Option<String>,
@@ -93,6 +94,15 @@ pub struct DownloadTaskItem {
 }
 
 impl DownloadTaskItem {
+    pub(crate) fn cancellation_key(stage: yezi_core::services::CancellationStage) -> &'static str {
+        use yezi_core::services::CancellationStage::*;
+        match stage {
+            Download => "toast.download_cancelled",
+            Authorization => "toast.authorization_cancelled",
+            Installer => "toast.install_cancelled",
+        }
+    }
+
     /// Keep the receipt for late events. Successful installs are already in My Apps.
     pub(crate) fn visible_in_downloads(&self) -> bool {
         self.status != DownloadTaskStatus::Completed
@@ -278,6 +288,7 @@ impl DownloadStore {
             total_bytes: 0,
             speed_bytes_per_sec: 0,
             message: None,
+            cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir,
             single_file_name: None,
@@ -346,10 +357,14 @@ impl DownloadStore {
     }
 
     pub fn mark_cancelled(&mut self, id: &str) {
-        self.mark_cancelled_with_message(id, None);
+        self.mark_cancelled_at_stage(id, None);
     }
 
-    pub(crate) fn mark_cancelled_with_message(&mut self, id: &str, message: Option<String>) {
+    pub(crate) fn mark_cancelled_at_stage(
+        &mut self,
+        id: &str,
+        stage: Option<yezi_core::services::CancellationStage>,
+    ) {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
             return;
@@ -359,7 +374,8 @@ impl DownloadStore {
             item.status = DownloadTaskStatus::Error;
         } else {
             item.status = DownloadTaskStatus::Cancelled;
-            item.message = message;
+            item.message = None;
+            item.cancellation_stage = stage;
         }
         item.speed_bytes_per_sec = 0;
         item.is_cancelling = false;
@@ -678,6 +694,7 @@ impl DownloadStore {
                     .message
                     .clone()
                     .or_else(|| existing.as_ref().and_then(|e| e.message.clone())),
+                cancellation_stage: existing.as_ref().and_then(|e| e.cancellation_stage),
                 is_cancelling: false,
                 single_file_name: existing.as_ref().and_then(|e| e.single_file_name.clone()),
                 custom_install_dir: existing.as_ref().and_then(|e| e.custom_install_dir.clone()),

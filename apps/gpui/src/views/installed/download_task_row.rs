@@ -101,9 +101,13 @@ pub fn render_download_task_row(
         };
         t(locale, key).to_string()
     } else if is_cancelled {
-        task.message
-            .clone()
-            .unwrap_or_else(|| t(locale, "installed.download_status_cancelled").to_string())
+        t(
+            locale,
+            task.cancellation_stage
+                .map(DownloadTaskItem::cancellation_key)
+                .unwrap_or("installed.download_status_cancelled"),
+        )
+        .to_owned()
     } else {
         let (text, show_badge) = failure_text(task, locale);
         show_tampered_badge = show_badge;
@@ -421,6 +425,7 @@ mod tests {
             total_bytes: total,
             speed_bytes_per_sec: 0,
             message: None,
+            cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir: None,
             single_file_name: None,

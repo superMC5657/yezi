@@ -13,6 +13,7 @@ import { cancellationStage, installErrorMessage, integrityFailureMessage, readIn
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
+import { cancellationLabel } from '../../utils/downloadFeedback';
 import { visibleDetailAppId } from '../../components/useModalA11y';
 
 function hasInlineFeedback(key: string) {
@@ -206,9 +207,8 @@ export function useInstallState({
         }
         const cancelled = !gate && cancellationStage(err);
         if (cancelled) {
-          const message = t(cancelled === 'download' ? 'toast.download_cancelled'
-            : cancelled === 'authorization' ? 'toast.authorization_cancelled' : 'toast.install_cancelled');
-          markTaskCancelled(key, message);
+          const message = t(cancellationLabel[cancelled]);
+          markTaskCancelled(key, cancelled);
           if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'info');
           if (opts.rethrowOnFailure) throw err;
           return { status: 'cancelled' };
@@ -301,7 +301,7 @@ export function useInstallState({
       } catch (err) {
         if (isCancelledDownloadError(err)) {
           const message = t('toast.download_cancelled');
-          markTaskCancelled(key, message);
+          markTaskCancelled(key, 'download');
           if (!hasInlineFeedback(key)) showToast(message, 'info');
         } else {
           const integrity = integrityFailureMessage(err);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type {
   AppSummary,
+  CancellationStage,
   DownloadAssetResult,
   DownloadProgressPayload,
   DownloadTaskItem,
@@ -132,7 +133,7 @@ export function useDownloadTasks({
   );
 
   const markTaskCancelled = useCallback(
-    (key: string, message: string) => {
+    (key: string, stage: CancellationStage) => {
       upsertTask(key, (cur) =>
         cur
           ? {
@@ -141,7 +142,8 @@ export function useDownloadTasks({
               speedBytesPerSec: 0,
               isCancelling: false,
               isVerifying: false,
-              message: cur.isTampered ? cur.message : message,
+              message: cur.isTampered ? cur.message : undefined,
+              cancellationStage: cur.isTampered ? undefined : stage,
               finishedAt: Date.now(),
             }
           : null,

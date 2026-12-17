@@ -2,6 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, CheckCircle2, FolderOpen, RotateCcw, X } from 'lucide-react';
 import type { AppSummary, DownloadTaskItem } from '../../types';
+import { cancellationLabel } from '../../utils/downloadFeedback';
 import { DownloadProgressBar } from '../../components/DownloadProgressBar';
 import { AppIconFrame } from '../../components/AppIconFrame';
 import { formatBytes, resolveAppIconInfo } from '../../utils/appHelper';
@@ -55,7 +56,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
       : isCompleted
         ? t('installed.download_status_completed')
         : isCancelled
-          ? task.message || t('installed.download_status_cancelled')
+          ? (task.cancellationStage ? t(cancellationLabel[task.cancellationStage]) : t('installed.download_status_cancelled'))
           : task.message || t('installed.download_status_failed');
 
   return (
@@ -79,6 +80,14 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
               <span
                 className={`manage-app-name ${onOpenDetail ? 'is-clickable' : ''}`.trim()}
                 title={onOpenDetail ? t('app.view_details') : undefined}
+                role={onOpenDetail ? 'button' : undefined}
+                tabIndex={onOpenDetail ? 0 : undefined}
+                onKeyDown={onOpenDetail ? (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    onOpenDetail(task.rawAppId);
+                  }
+                } : undefined}
               >
                 {task.appName}
               </span>
@@ -105,7 +114,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
                 {isInstalling && <RotateCcw size={11} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />}
                 {isCompleted && <CheckCircle2 size={11} strokeWidth={1.5} className="download-task-status-icon-success" aria-hidden="true" />}
                 {isError && <AlertTriangle size={11} strokeWidth={1.5} aria-hidden="true" />}
-                <span title={progressSummary} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span title={progressSummary} role={isError ? 'alert' : undefined} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {progressSummary}
                 </span>
               </div>

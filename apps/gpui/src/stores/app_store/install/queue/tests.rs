@@ -138,10 +138,14 @@ fn authorization_and_background_download_use_the_visible_modal(cx: &mut TestAppC
         s.receive_install(job, Err(AppError::AuthorizationCancelled.into()), cx);
         let task = s.downloads.get(id).unwrap();
         assert_eq!(task.status, DownloadTaskStatus::Cancelled);
+        assert!(task.message.is_none());
         assert_eq!(
-            task.message.as_deref(),
-            Some(t(Locale::EnUs, "toast.authorization_cancelled"))
+            task.cancellation_stage,
+            Some(CancellationStage::Authorization)
         );
+        let key =
+            crate::stores::DownloadTaskItem::cancellation_key(task.cancellation_stage.unwrap());
+        assert_ne!(t(Locale::EnUs, key), t(Locale::ZhCn, key));
         for visible in [true, false] {
             if !visible {
                 s.replace_or_open_app_detail("other/tool".into(), false, cx);

@@ -102,14 +102,9 @@ impl AppStore {
         batch: bool,
         cx: &mut Context<Self>,
     ) {
-        let key = match stage {
-            CancellationStage::Download => "toast.download_cancelled",
-            CancellationStage::Authorization => "toast.authorization_cancelled",
-            CancellationStage::Installer => "toast.install_cancelled",
-        };
+        let key = crate::stores::DownloadTaskItem::cancellation_key(stage);
         let message = t(Locale::current(cx), key);
-        self.downloads
-            .mark_cancelled_with_message(id, Some(message.to_string()));
+        self.downloads.mark_cancelled_at_stage(id, Some(stage));
         if !batch
             && !self.detail_visible(id)
             && !self

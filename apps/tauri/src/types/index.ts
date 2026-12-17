@@ -174,7 +174,10 @@ export interface DownloadProgressPayload {
 export type DownloadTaskMode = 'install' | 'update' | 'download_only';
 export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'cancelled' | 'error';
 
+export type CancellationStage = 'download' | 'authorization' | 'installer';
+
 export interface DownloadTaskItem {
+  cancellationStage?: CancellationStage;
   /** Distinguishes delayed UI acknowledgements, including same-millisecond retries. */
   commandGeneration?: number;
   appId: string;

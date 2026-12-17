@@ -1,5 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import type {
+  CancellationStage,
   DownloadAssetResult,
   DownloadProgressPayload,
   InstallMode,
@@ -137,7 +138,7 @@ export function installErrorMessage(error: unknown, unverifiedMessage: string): 
 /** 后端主动取消下载的机器可读错误前缀。 */
 export const DOWNLOAD_CANCELLED_MARKER = 'download-cancelled:';
 
-export type CancellationStage = 'download' | 'authorization' | 'installer';
+export type { CancellationStage } from '../../types';
 
 export function cancellationStage(error: unknown): CancellationStage | undefined {
   if (error && typeof error === 'object' && 'kind' in error && error.kind === 'cancelled' && 'stage' in error) {
