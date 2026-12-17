@@ -306,7 +306,7 @@ fn separate_review_layer_keeps_the_covered_detail_failure_visible(cx: &mut TestA
 }
 
 #[gpui::test]
-fn cancel_download_tracks_only_a_live_transfer_and_waits_for_the_receipt(cx: &mut TestAppContext) {
+fn single_cancel_before_registration_is_delivered_to_the_attempt_and_waits_for_receipt(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());
     let store = setup(cx);
@@ -318,13 +318,12 @@ fn cancel_download_tracks_only_a_live_transfer_and_waits_for_the_receipt(cx: &mu
             let job = Recorder::take(cx, id, InstallMode::Install, None);
             let attempt = s.downloads.get(id).unwrap().attempt_id;
             s.cancel_download(id, cx);
-            assert!(!s.downloads.get(id).unwrap().is_cancelling);
+            assert!(s.downloads.get(id).unwrap().is_cancelling);
             let (guard, rx) = tokio.block_on(yezi_core::installer::with_download_attempt(
                 attempt,
                 async { core.state.downloads.register(id) },
             ));
-            s.cancel_download(id, cx);
-            assert!(*rx.borrow());
+            assert!(*rx.borrow(), "registration must receive the first click");
             assert!(s.downloads.get(id).unwrap().is_cancelling);
             assert!(!s.library.is_installed(id));
             drop(guard);
