@@ -6324,7 +6324,7 @@ async fn host_capability_blocks_cross_platform_install_but_not_explicit_download
     let downloaded = crate::installer::download::download_only(&events, &source, id, Some(name))
         .await
         .unwrap();
-    assert_eq!(downloaded.file_name, name);
+    assert_eq!(downloaded.file_name, "acmedemo_demo-win64-setup.exe");
     assert_eq!(std::fs::read(downloaded.file_path).unwrap(), bytes);
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
 }
