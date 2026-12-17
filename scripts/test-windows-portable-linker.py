@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-def build(root):
+def build(root, edition=0):
     root.mkdir(exist_ok=True)
     lib = C.CDLL(ctypes.util.find_library("LLVM-19") or ctypes.util.find_library("LLVM-17"))
     p, s, i = C.c_void_p, C.c_char_p, C.c_int
@@ -30,7 +30,8 @@ def build(root):
         for name, source in [
             ("leaf", "define dllexport i32 @leaf() { ret i32 0 }"),
             ("middle", "declare dllimport i32 @leaf()\ndefine dllexport i32 @middle() { %r = call i32 @leaf() ret i32 %r }"),
-            ("tool", "declare dllimport i32 @middle()\ndefine i32 @main() { %r = call i32 @middle() ret i32 %r }"),
+            ("standalone", "define i32 @main() { ret i32 " + str(edition) + " }"),
+            ("tool", "declare dllimport i32 @middle()\ndefine i32 @main() { %r = call i32 @middle() %version = add i32 %r, " + str(edition) + " ret i32 %version }"),
         ]:
             ir = source.encode()
             ctx = fn("LLVMContextCreate", p)()
@@ -39,7 +40,9 @@ def build(root):
             assert not fn("LLVMParseIRInContext", i, p, p, C.POINTER(p), C.POINTER(s))(ctx, buf, C.byref(mod), C.byref(err)), err.value
             assert not fn("LLVMTargetMachineEmitToFile", i, p, p, s, i, C.POINTER(s))(tm, mod, os.fsencode(out/(name+".obj")), 1, C.byref(err)), err.value
             args = [linker, "-flavor", "link", "/machine:"+machine, "/nodefaultlib", "/safeseh:no", name+".obj"]
-            if name != "tool":
+            if name == "standalone":
+                subprocess.run([*args, "/entry:main", "/subsystem:console", "/out:standalone.exe"], cwd=out, check=True)
+            elif name != "tool":
                 subprocess.run([*args, "/dll", "/noentry", "/out:"+name+".dll", *(["leaf.lib"] if name=="middle" else [])], cwd=out, check=True)
             else:
                 for subsystem in ["console","windows"]:
@@ -48,9 +51,10 @@ def build(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--generate-only", type=Path, help="keep sample files for native verification")
+    parser.add_argument("--edition", type=int, choices=(0, 1, 2, 3), default=0, help="embed a different real return value")
     args = parser.parse_args()
     if args.generate_only:
-        build(args.generate_only.resolve())
+        build(args.generate_only.resolve(), args.edition)
     else:
         with tempfile.TemporaryDirectory() as d:
             build(Path(d))

@@ -1,3 +1,7 @@
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "installer_e2e_windows_handoff.rs"]
+mod windows_handoff;
+
 use crate::github::CatalogService;
 use crate::installer::download::select_download_asset;
 use crate::installer::engine::{EngineEnv, InstallEngine, InstallRequest};

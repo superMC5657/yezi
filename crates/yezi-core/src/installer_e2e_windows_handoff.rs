@@ -1,0 +1,318 @@
+//! The OS handoff and registry observations are replaced; GitHub release parsing,
+//! asset selection, hashing, PE detection, and on-disk commit are real.
+use super::*;
+use crate::installer::engine::{
+    ExpectedProduct, ExternalEvidenceReader, ProductIdentity, ProgramEvidence,
+};
+use std::{fs, sync::Mutex};
+use yezi_desktop::installer::pe_sniff::{inspect_exe_file, InstallerSignature, PeSubsystem};
+
+const ID: &str = "e2eowner/e2eexttool";
+const MSI_OLD: &str = "{11111111-1111-4111-8111-111111111111}";
+const MSI_NEW: &str = "{22222222-2222-4222-8222-222222222222}";
+
+struct Handoff {
+    path: PathBuf,
+    old: Vec<u8>,
+    new: Vec<u8>,
+    asset: Vec<u8>,
+    kind: AssetKind,
+    signature: InstallerSignature,
+    seen: Option<PathBuf>,
+}
+static CURRENT: Mutex<Option<Handoff>> = Mutex::new(None);
+
+fn product() -> ProductIdentity {
+    ProductIdentity {
+        product: "lab-fixture".into(),
+        publisher: "lab-fixture".into(),
+        component: "Fixture".into(),
+    }
+}
+fn product_observation(path: &Path) -> Option<ProgramEvidence> {
+    let guard = CURRENT.lock().ok()?;
+    let fixture = guard.as_ref()?;
+    let bytes = fs::read(path).ok()?;
+    if path != fixture.path {
+        return None;
+    }
+    let (version, code) = if bytes == fixture.old {
+        ("1.0.0", MSI_OLD)
+    } else if bytes == fixture.new {
+        ("2.0.0", MSI_NEW)
+    } else {
+        return None;
+    };
+    Some(ProgramEvidence {
+        msi_registration: (fixture.kind == AssetKind::Msi).then(|| {
+            serde_json::from_value(serde_json::json!({"scope":"user","code":code})).unwrap()
+        }),
+        rpm_instance: None,
+        native_stamp: None,
+        identity: product(),
+        version: Some(version.into()),
+    })
+}
+fn installer_observation(path: &Path, kind: &AssetKind) -> Option<ExpectedProduct> {
+    if *kind != AssetKind::Msi {
+        return None;
+    }
+    let guard = CURRENT.lock().ok()?;
+    let fx = guard.as_ref()?;
+    if fs::read(path).ok()? != fx.asset {
+        return None;
+    }
+    let identity = product();
+    Some(ExpectedProduct {
+        product: identity.product,
+        publisher: identity.publisher,
+        msi_code: Some(MSI_NEW.into()),
+        msi_related: vec![MSI_OLD.into()],
+        native_stamp: None,
+    })
+}
+fn run_handoff<'a>(
+    path: &'a Path,
+    kind: &'a AssetKind,
+    id: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send + 'a>> {
+    assert_eq!(id, ID);
+    let mut guard = CURRENT.lock().unwrap();
+    let fx = guard.as_mut().unwrap();
+    assert!(fx.seen.is_none());
+    assert_eq!(*kind, fx.kind);
+    assert_eq!(fs::read(path).unwrap(), fx.asset);
+    if *kind == AssetKind::SetupExe {
+        let result = inspect_exe_file(path);
+        assert!(result.is_pe);
+        assert_eq!(result.subsystem, PeSubsystem::Gui);
+        assert_eq!(result.signature, fx.signature);
+    }
+    fx.seen = Some(path.to_owned());
+    // Controlled substitute for the system installer: change our own isolated
+    // product only. Never run these files or touch a registry on Linux.
+    fs::write(&fx.path, &fx.new).unwrap();
+    Box::pin(async { Ok(()) })
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-windows-setup-lifecycle.py generates two actual PE versions and optional installers"]
+async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
+    let fixtures = PathBuf::from(std::env::var_os("YEZI_TEST_WINDOWS_SETUP").unwrap());
+    let old = fs::read(fixtures.join("v1/x64/windows.exe")).unwrap();
+    let new = fs::read(fixtures.join("v2/x64/windows.exe")).unwrap();
+    assert_ne!(old, new, "fixtures must be two independent linker products");
+    let mut cases = vec![
+        (
+            "Fixture-2.0.0-win-x64-Setup.exe",
+            "gui",
+            AssetKind::SetupExe,
+            InstallerSignature::None,
+        ),
+        (
+            "Fixture-2.0.0-NSIS-Setup.exe",
+            "nsis",
+            AssetKind::SetupExe,
+            InstallerSignature::Nsis,
+        ),
+        (
+            "Fixture-2.0.0-Inno-Setup.exe",
+            "inno",
+            AssetKind::SetupExe,
+            InstallerSignature::Inno,
+        ),
+        (
+            "Fixture-2.0.0-win-x64.msi",
+            "msi",
+            AssetKind::Msi,
+            InstallerSignature::None,
+        ),
+    ];
+    for (name, flavor, kind, signature) in cases.drain(..) {
+        let raw = match flavor {
+            "gui" => new.clone(),
+            "nsis" => fs::read(fixtures.join("nsis.exe")).unwrap_or_else(|_| {
+                let mut bytes = new.clone();
+                bytes.extend_from_slice(b"NullsoftInst");
+                bytes
+            }),
+            "inno" => fs::read(fixtures.join("inno.exe")).unwrap_or_else(|_| {
+                let mut bytes = new.clone();
+                bytes.extend_from_slice(b"Inno Setup Setup Data (6.2)");
+                bytes
+            }),
+            "msi" => fs::read(fixtures.join("fixture.msi"))
+                .unwrap_or_else(|_| b"isolated Windows Installer provider fixture".to_vec()),
+            _ => unreachable!(),
+        };
+        for explicit in [false, true] {
+            let scratch = yezi_net::test_support::private_tempdir();
+            let (state, _, portable) = setup_state(scratch.path());
+            let dir = scratch.path().join("Programs").join("Fixture");
+            fs::create_dir_all(&dir).unwrap();
+            let main = dir.join("E2eExtTool.exe");
+            let adjacent = dir.join("user-data.txt");
+            fs::write(&main, &old).unwrap();
+            fs::write(&adjacent, b"untouched").unwrap();
+            seed_installed(
+                &state,
+                InstalledApp {
+                    app_id: ID.into(),
+                    app_name: "E2eExtTool".into(),
+                    version: "1.0.0".into(),
+                    version_source: VersionSource::Auto,
+                    installed_at: 1,
+                    install_method: kind.as_str().into(),
+                    install_scope: Some(InstallScope::SystemInstaller),
+                    install_path: main.to_string_lossy().into_owned(),
+                    asset_name: if kind == AssetKind::Msi {
+                        "Fixture-1.0.0-win-x64.msi"
+                    } else {
+                        "Fixture-1.0.0-win-x64-Setup.exe"
+                    }
+                    .into(),
+                    asset_sha256: "0".repeat(64),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                },
+            );
+            *CURRENT.lock().unwrap() = Some(Handoff {
+                path: main.clone(),
+                old: old.clone(),
+                new: new.clone(),
+                asset: raw.clone(),
+                kind: kind.clone(),
+                signature,
+                seen: None,
+            });
+            let site = start_mock_github(MockReleaseSpec {
+                tag_name: "2.0.0",
+                assets: vec![(name, 5_000_000, raw.clone(), true)],
+            })
+            .await;
+            let mut env = recording_env(win_host(), run_handoff);
+            env.external_evidence = ExternalEvidenceReader {
+                installer: installer_observation,
+                candidates: |_| Some(Vec::new()),
+                program: product_observation,
+            };
+            let done = install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&site.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: ID.into(),
+                    mode: InstallMode::Update,
+                    asset_name: explicit.then(|| name.to_owned()),
+                    ..Default::default()
+                },
+                env,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{flavor}, explicit={explicit}: {error}"));
+            assert_eq!(done.version, "2.0.0");
+            assert_eq!(done.install_scope, Some(InstallScope::SystemInstaller));
+            assert_eq!(Path::new(&done.install_path), main);
+            assert_eq!(done.install_method, kind.as_str());
+            assert_eq!(fs::read(&main).unwrap(), new);
+            assert_eq!(fs::read(&adjacent).unwrap(), b"untouched");
+            assert!(!portable.exists());
+            assert!(CURRENT.lock().unwrap().take().unwrap().seen.is_some());
+            assert!(site
+                .requests()
+                .iter()
+                .any(|r| r.contains(&format!("/dl/{name}"))));
+            drop(state);
+            let (reopened, _, _) = setup_state(scratch.path());
+            let db = reopened.db().unwrap();
+            assert_eq!(db.get_installed_app(ID).unwrap().unwrap().version, "2.0.0");
+            assert!(db.installation(ID).unwrap().removal_grant.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-windows-setup-lifecycle.py generates the actual PE files"]
+async fn real_linked_windows_cui_and_private_dlls_are_deployed_without_system_handoff() {
+    let fixtures = PathBuf::from(std::env::var_os("YEZI_TEST_WINDOWS_SETUP").unwrap());
+    for (folder, arch, label) in [
+        ("x86", DetectedArch::X86, "x86"),
+        ("x64", DetectedArch::X86_64, "x86_64"),
+        ("arm64", DetectedArch::Aarch64, "aarch64"),
+    ] {
+        let bins = fixtures.join("v1").join(folder);
+        let target = TargetHost::new(DetectedOs::Windows, arch);
+        let standalone = fs::read(bins.join("standalone.exe")).unwrap();
+        let tool = fs::read(bins.join("console.exe")).unwrap();
+        let middle = fs::read(bins.join("middle.dll")).unwrap();
+        let leaf = fs::read(bins.join("leaf.dll")).unwrap();
+        let zip = make_zip_bytes(&[
+            ("tools/tool.exe", &tool),
+            ("tools/middle.dll", &middle),
+            ("tools/leaf.dll", &leaf),
+            ("tools/readme.txt", b"ordinary packaged resource"),
+        ]);
+        for (kind, data) in [("exe", standalone), ("zip", zip)] {
+            let name = format!("tool-1.0.0-windows-{label}.{kind}");
+            for explicit in [false, true] {
+                let tmp = yezi_net::test_support::private_tempdir();
+                let (state, _, _) = setup_state(tmp.path());
+                let dir = tmp.path().join("用户 工具");
+                fs::create_dir(&dir).unwrap();
+                let adjacent = dir.join("settings.txt");
+                fs::write(&adjacent, b"keep neighbor").unwrap();
+                let site = start_mock_github(MockReleaseSpec {
+                    tag_name: "1.0.0",
+                    assets: vec![(&name, 5_000_000, data.clone(), true)],
+                })
+                .await;
+                let installed = install_or_update_with_sources(
+                    None,
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(&site.base),
+                        forge: None,
+                    },
+                    InstallRequest {
+                        app_id: "acme/tool".into(),
+                        asset_name: explicit.then(|| name.clone()),
+                        custom_install_dir: (kind == "exe")
+                            .then(|| dir.to_string_lossy().into_owned()),
+                        single_file_name: (kind == "exe").then_some("用户 tool.exe".into()),
+                        ..Default::default()
+                    },
+                    recording_env(target, |_, _, _| {
+                        panic!("portable code must never dispatch an installer")
+                    }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{folder} {kind} explicit={explicit}: {error}"));
+                let main = Path::new(&installed.install_path);
+                assert_eq!(inspect_exe_file(main).subsystem, PeSubsystem::Cui);
+                assert_eq!(fs::read(&adjacent).unwrap(), b"keep neighbor");
+                if kind == "exe" {
+                    assert_eq!(main, dir.join("用户 tool.exe"));
+                    assert_eq!(fs::read(main).unwrap(), data);
+                } else {
+                    let parent = main.parent().unwrap();
+                    assert_eq!(fs::read(main).unwrap(), tool);
+                    assert_eq!(fs::read(parent.join("middle.dll")).unwrap(), middle);
+                    assert_eq!(fs::read(parent.join("leaf.dll")).unwrap(), leaf);
+                    assert_eq!(
+                        fs::read(parent.join("readme.txt")).unwrap(),
+                        b"ordinary packaged resource"
+                    );
+                }
+                assert!(site
+                    .requests()
+                    .iter()
+                    .any(|r| r.contains(&format!("/dl/{name}"))));
+                assert_eq!(installed.asset_name, name);
+            }
+        }
+    }
+}
