@@ -7038,3 +7038,81 @@ async fn portable_releases_survive_two_reopens_db_failure_and_stale_consent_on_e
         assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+#[ignore = "scripts/test-linux-arch-releases.sh provides linked AArch64 and x86-64 CLI files"]
+async fn real_architecture_selects_the_local_release_and_preserves_the_old_elf_on_mislabel() {
+    use std::fs;
+    let fixtures = PathBuf::from(std::env::var_os("YEZI_TEST_LINUX_ARCH_RELEASES").unwrap());
+    let x86 = fs::read(fixtures.join("x86_64")).unwrap();
+    let arm = fs::read(fixtures.join("aarch64")).unwrap();
+    for (arch, name, expected, wrong) in [
+        (DetectedArch::X86_64, "tool-linux-x86_64.zip", &x86, &arm),
+        (DetectedArch::Aarch64, "tool-linux-aarch64.zip", &arm, &x86),
+    ] {
+        let target = TargetHost::new(DetectedOs::Linux, arch);
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(tmp.path());
+        let zip = |bin: &[u8]| make_zip_bytes(&[("tool", bin), ("README.md", b"ordinary CLI")]);
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: "1.0.0",
+            assets: vec![
+                ("tool-linux-x86_64.zip", 2_000_000, zip(&x86), true),
+                ("tool-linux-aarch64.zip", 2_000_000, zip(&arm), true),
+            ],
+        })
+        .await;
+        let req = InstallRequest {
+            app_id: "acme/tool".into(),
+            ..Default::default()
+        };
+        let release = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            req.clone(),
+            target,
+        )
+        .await
+        .unwrap();
+        assert_eq!(release.asset_name, name);
+        let entry = Path::new(&release.install_path);
+        assert_eq!(fs::read(entry).unwrap(), *expected);
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: "2.0.0",
+            assets: vec![(name, 2_000_000, zip(wrong), true)],
+        })
+        .await;
+        let source = DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        };
+        for explicit in [false, true] {
+            let update = InstallRequest {
+                mode: InstallMode::Update,
+                asset_name: explicit.then(|| name.to_owned()),
+                ..req.clone()
+            };
+            assert!(
+                install_or_update_with_sources(None, &state, source, update, target)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fs::read(entry).unwrap(), *expected);
+            assert_eq!(
+                state
+                    .db()
+                    .unwrap()
+                    .get_managed_record("acme/tool")
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                "1.0.0"
+            );
+        }
+    }
+}
