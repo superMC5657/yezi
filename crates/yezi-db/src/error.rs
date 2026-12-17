@@ -61,6 +61,10 @@ pub enum AppError {
         diagnostic: String,
     },
 
+    /// A read-only handoff opportunity; no system change was requested or made.
+    #[error("{message}")]
+    DebRepairDetails { message: String, choice: String },
+
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
 
@@ -107,7 +111,9 @@ impl AppError {
             Self::InstallNeedsVerification => AppErrorKind::InstallNeedsVerification,
             Self::RestartRequired(_) => AppErrorKind::RestartRequired,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
-            Self::PackageCommand { .. } => AppErrorKind::PackageCommand,
+            Self::PackageCommand { .. } | Self::DebRepairDetails { .. } => {
+                AppErrorKind::PackageCommand
+            }
             Self::Database(_) => AppErrorKind::Database,
             Self::Io(_) => AppErrorKind::Io,
             Self::Json(_) => AppErrorKind::Json,

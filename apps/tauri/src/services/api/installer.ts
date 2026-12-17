@@ -154,7 +154,8 @@ export function packageCommandReport(error: unknown): PackageCommandReport | und
   const r = error as Partial<PackageCommandReport>;
   if (r.kind === 'package_command' && r.stage === 'system_handoff' && typeof r.tool === 'string'
     && (r.operation === 'install' || r.operation === 'update' || r.operation === 'download')
-    && (r.reason_code === 'process_exit' || r.reason_code === 'authorization_or_start')
+    && (r.reason_code === 'process_exit' || r.reason_code === 'authorization_or_start' ||
+       (r.reason_code === 'dependency_details' && typeof r.repair_details === 'string' && /^deb-repair-details:[a-f0-9]{64}$/.test(r.repair_details)))
     && (r.exit_code === null || Number.isSafeInteger(r.exit_code))
     && typeof r.diagnostic === 'string' && typeof r.message === 'string') {
       const report = r as PackageCommandReport;

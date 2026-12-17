@@ -183,7 +183,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
                 onClick={() => onRetry(task)}
               >
                 <RotateCcw size={12} strokeWidth={1.5} />
-                <span>{t('installed.retry_download')}</span>
+                <span>{t(task.packageFailure?.reason_code === 'dependency_details' ? 'installed.view_dependency_details' : 'installed.retry_download')}</span>
               </button>
             )}
 

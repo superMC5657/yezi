@@ -28,40 +28,126 @@ pub(super) fn repair_feedback(missing: &[String]) -> String {
 pub(in crate::installer) async fn stop_known_blocked_repair(
     state: &dyn InstallerHost,
     app: &str,
+    selection: Option<&str>,
 ) -> AppResult<()> {
+    use sha2::{Digest, Sha256};
+    let has_selection = selection.is_some();
+    let absent = move || {
+        if has_selection {
+            Err("此依赖详情选择已过期；未启动软件中心。请重新核对安装记录".into())
+        } else {
+            Ok(())
+        }
+    };
     let (pending, revision) = {
         let db = state.db()?;
         (db.deb_repair_intent(app)?, db.installation_revision(app)?)
     };
     let Some((raw, phase)) = pending else {
-        return Ok(());
+        return absent();
     };
     if phase != "deb_partial" {
-        return Ok(());
+        return absent();
     }
     let info: Intent = serde_json::from_str(&raw)?;
     if info.app != app || info.revision != revision {
-        return Ok(());
+        return absent();
     }
     let Ok(identity) = Identity::parse(&info.package) else {
-        return Ok(());
+        return absent();
     };
     let Ok(sys) = super::host(state) else {
-        return Ok(());
+        return absent();
     };
-    let missing = crate::installer::run_blocking(move || {
-        let current = identity.state(&*sys).ok().flatten()?;
-        let (label, status) = current.rsplit_once('|')?;
-        if label != identity.label() || !super::install::partial(status) {
-            return None;
+    #[cfg(feature = "deb-fixture")]
+    let native = state.deb_test_system().is_none();
+    #[cfg(not(feature = "deb-fixture"))]
+    let native = true;
+    let selection = selection.map(str::to_owned);
+    crate::installer::run_blocking(move || {
+        let evidence = || -> Option<Vec<String>> {
+            let current = identity.state(&*sys).ok().flatten()?;
+            let (label, status) = current.rsplit_once('|')?;
+            if label != identity.label() || !super::install::partial(status) { return None; }
+            super::install::missing_plain_dependencies(&*sys, &identity)
+        };
+        let Some(missing) = evidence().filter(|m| !m.is_empty()) else { return absent() };
+        let [dependency] = missing.as_slice() else {
+            return Err(format!("{}。本次未启动安装器。", repair_feedback(&missing)).into());
+        };
+        let digest = Sha256::digest(serde_json::to_vec(&(&info.id, &info.app, info.revision, &info.package, &info.digest, dependency))?);
+        let choice = format!("deb-repair-details:{}",hex::encode(digest));
+        if let Some(requested) = selection.as_deref() {
+            if !native { return Err("未找到可信的软件中心；请在系统中核对依赖".into()); }
+            open_confirmed_dependency(requested, &choice, dependency, evidence, super::software_center::open_exact)?;
+            // The package remains unconfigured. Leave the exact repair intent
+            // in place; the next explicit regular retry rechecks dpkg again.
+            return Err(format!("已请求软件中心显示 {dependency} 的包详情；未请求安装。请在系统中补齐依赖，再用原安装包重试").into());
         }
-        super::install::missing_plain_dependencies(&*sys, &identity)
-    })
-    .await?;
-    if let Some(missing) = missing.filter(|m| !m.is_empty()) {
-        return Err(format!("{}。本次未启动安装器。", repair_feedback(&missing)).into());
+        if native && super::software_center::available() {
+            return Err(crate::AppError::DebRepairDetails {
+                message: format!("{}。可在软件中心查看该依赖的详情；YeZi 不会代你安装",repair_feedback(&missing)),
+                choice,
+            });
+        }
+        Err(format!("{}。本次未启动安装器。",repair_feedback(&missing)).into())
+    }).await?
+}
+
+fn open_confirmed_dependency(
+    requested: &str,
+    expected: &str,
+    dependency: &str,
+    actually_missing: impl FnOnce() -> Option<Vec<String>>,
+    dispatch: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if requested != expected
+        || !actually_missing()
+            .is_some_and(|missing| matches!(missing.as_slice(), [p] if p == dependency))
+    {
+        return Err("依赖或安装记录已变更；未打开软件中心，请重新核对".into());
     }
-    Ok(())
+    dispatch(dependency)
+}
+
+#[test]
+fn only_confirmed_unchanged_deb_dependency_reaches_the_details_receiver() {
+    let requested = "one partial transaction";
+    let target = "ordinary-dependency";
+    for (token, exact) in [
+        ("previous transaction", Some(target)),
+        (requested, None),
+        (requested, Some("replacement")),
+    ] {
+        assert!(open_confirmed_dependency(
+            token,
+            requested,
+            target,
+            || Some(exact.into_iter().map(str::to_owned).collect()),
+            |_| panic!("no actor may receive a stale dependency request")
+        )
+        .is_err());
+    }
+    assert!(open_confirmed_dependency(
+        requested,
+        requested,
+        target,
+        || Some(vec![target.into()]),
+        |observed| {
+            assert_eq!(observed, target);
+            Ok(())
+        }
+    )
+    .is_ok());
+    assert!(open_confirmed_dependency(
+        requested,
+        requested,
+        target,
+        || Some(vec![target.into()]),
+        |_| Err("receiver rejected".into())
+    )
+    .unwrap_err()
+    .contains("receiver rejected"));
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -37,12 +37,27 @@ pub struct PackageCommandReport {
     pub exit_code: Option<i32>,
     pub diagnostic: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair_details: Option<String>,
 }
 
 pub fn package_command_report(
     error: &crate::AppError,
     operation: InstallerOperation,
 ) -> Option<PackageCommandReport> {
+    if let crate::AppError::DebRepairDetails { choice, .. } = error {
+        return Some(PackageCommandReport {
+            kind: error.kind(),
+            operation,
+            stage: "system_handoff",
+            reason_code: "dependency_details",
+            tool: "gnome-software".into(),
+            exit_code: None,
+            diagnostic: user_error_detail(error),
+            message: user_error_detail(error),
+            repair_details: Some(choice.clone()),
+        });
+    }
     let crate::AppError::PackageCommand {
         tool,
         exit_code,
@@ -64,6 +79,7 @@ pub fn package_command_report(
         exit_code: *exit_code,
         diagnostic: yezi_net::log_support::installer_diagnostic(diagnostic),
         message: user_error_detail(error),
+        repair_details: None,
     })
 }
 
@@ -146,6 +162,19 @@ mod unverified_gate_tests {
                     && !s.contains('\x1b')
             );
         }
+    }
+
+    #[test]
+    fn dependency_details_is_a_separate_exact_retry_choice_not_printed_as_text() {
+        let choice = format!("deb-repair-details:{}", "ab".repeat(32));
+        let error = crate::AppError::DebRepairDetails {
+            message: "View only".into(),
+            choice: choice.clone(),
+        };
+        let report = package_command_report(&error, InstallerOperation::Update).unwrap();
+        assert_eq!(report.reason_code, "dependency_details");
+        assert_eq!(report.repair_details, Some(choice.clone()));
+        assert!(!user_error_detail(&error).contains(&choice));
     }
 
     #[tokio::test]

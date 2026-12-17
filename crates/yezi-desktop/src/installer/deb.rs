@@ -16,6 +16,7 @@ pub(super) use install::{deploy, guard_legacy_import, launch, Identity};
 mod policy;
 #[cfg(any(test, feature = "deb-fixture"))]
 pub(super) mod sandbox;
+mod software_center;
 pub(super) mod system;
 #[cfg(any(test, feature = "deb-fixture"))]
 mod transaction;

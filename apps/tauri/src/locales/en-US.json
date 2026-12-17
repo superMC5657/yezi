@@ -525,6 +525,7 @@
     "download_status_failed": "Download failed",
     "cancel_download": "Cancel Download",
     "cancel_download_tooltip": "Abort active download and clean up temporary file",
+    "view_dependency_details": "View missing dependency",
     "retry_download": "Retry",
     "remove_download_record": "Remove record",
     "filter_tabs_aria": "My apps filter",

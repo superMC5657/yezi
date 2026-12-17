@@ -185,6 +185,44 @@ impl AppStore {
         );
     }
 
+    pub(super) fn open_repair_dependency_details(
+        &mut self,
+        raw_id: &str,
+        mode: InstallMode,
+        asset: Option<String>,
+        token: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(raw_id);
+        if !installer_available(cx)
+            || !self.can_install(&key)
+            || self.has_blocking_modal()
+            || self.install_batch_busy()
+            || !self
+                .downloads
+                .get(&key)
+                .and_then(|t| t.package_failure.as_ref())
+                .is_some_and(|report| report.repair_details.as_ref() == Some(&token))
+        {
+            return;
+        }
+        self.dispatch_install(
+            InstallJob {
+                request: InstallRequest {
+                    app_id: raw_id.into(),
+                    asset_name: asset,
+                    mode,
+                    binding_token: Some(token),
+                    ..Default::default()
+                },
+                directory: None,
+                in_batch: false,
+            },
+            None,
+            cx,
+        );
+    }
+
     pub(super) fn can_install(&self, key: &str) -> bool {
         !key.is_empty()
             && !self.library.installing_app_ids.contains(key)

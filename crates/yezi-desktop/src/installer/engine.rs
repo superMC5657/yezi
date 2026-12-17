@@ -269,11 +269,10 @@ impl InstallEngine {
             .try_acquire(&req.app_id)
             .map_err(crate::AppError::from)?;
         let mut req = req;
-        if let Some(token) = req
-            .binding_token
-            .clone()
-            .filter(|t| !t.starts_with(super::appx_receipt::CHOICE_PREFIX))
-        {
+        if let Some(token) = req.binding_token.clone().filter(|t| {
+            !t.starts_with(super::appx_receipt::CHOICE_PREFIX)
+                && !t.starts_with("deb-repair-details:")
+        }) {
             req.binding_token = None;
             if req.mode != InstallMode::Update
                 || req.allow_unverified
@@ -409,9 +408,24 @@ impl InstallEngine {
             return Err("升级必须保留现有程序名".into());
         }
         req.preview_single_file(host.os)?;
+        let deb_details = req
+            .binding_token
+            .as_deref()
+            .filter(|s| s.starts_with("deb-repair-details:"));
+        if deb_details.is_some()
+            && (host.os != DetectedOs::Linux
+                || req.allow_unverified
+                || req.custom_install_dir.is_some()
+                || req.single_file_name.is_some())
+        {
+            return Err("此操作只用于核对 Linux 软件包依赖；未启动软件中心".into());
+        }
         #[cfg(target_os = "linux")]
         if host.os == DetectedOs::Linux {
-            super::deb::stop_known_blocked_repair(state, &req.app_id).await?;
+            super::deb::stop_known_blocked_repair(state, &req.app_id, deb_details).await?;
+        }
+        if deb_details.is_some() {
+            return Err("此依赖详情选择已过期；未启动软件中心。请重新核对安装记录".into());
         }
         let mut effective_mode = plan::resolve_effective_mode(
             req.mode,

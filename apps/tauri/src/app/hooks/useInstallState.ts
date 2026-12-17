@@ -49,6 +49,7 @@ interface InstallRunOptions {
   singleFileName?: string;
   approval?: string;
   observedPackageChoice?: string;
+  repairDetailsChoice?: string;
   batch?: boolean;
   onSuccessToast?: (installed: InstalledApp) => void;
   onError?: (errStr: string) => void;
@@ -162,7 +163,7 @@ export function useInstallState({
       let started = false;
       let bindingToken: string | undefined;
       try {
-        if (opts.mode === 'update' && !opts.approval && !opts.observedPackageChoice) {
+        if (opts.mode === 'update' && !opts.approval && !opts.observedPackageChoice && !opts.repairDetailsChoice) {
           const plan = await tauriApi.previewFileConsent(id, 'bind_file');
           if (plan) {
             const name = latestApps.current.find(app => normalizeId(app.app_id) === key)?.app_name || id;
@@ -183,7 +184,7 @@ export function useInstallState({
         const args: Parameters<typeof tauriApi.installApp> = [
           id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
         ];
-        if (opts.observedPackageChoice || bindingToken) args.push(opts.approval, undefined, opts.observedPackageChoice ?? bindingToken);
+        if (opts.repairDetailsChoice || opts.observedPackageChoice || bindingToken) args.push(opts.approval, undefined, opts.repairDetailsChoice ?? opts.observedPackageChoice ?? bindingToken);
         else {
           if (opts.approval || opts.singleFileName != null) args.push(opts.approval);
           if (opts.singleFileName != null) args.push(opts.singleFileName);
@@ -627,6 +628,13 @@ export function useInstallState({
   const handleRetryDownloadTask = useCallback(
     (task: DownloadTaskItem) => {
       if (task.isTampered || task.status === 'restart_required' || task.status === 'install_needs_verification') return;
+      if (task.mode !== 'download_only' && task.packageFailure?.reason_code === 'dependency_details' && task.packageFailure.repair_details) {
+        const live = downloadTasksById.get(normalizeId(task.rawAppId));
+        if (live?.packageFailure?.repair_details !== task.packageFailure.repair_details) return;
+        void runSingle(task.rawAppId, {mode:task.mode, assetName:task.requestedAsset,
+          repairDetailsChoice:task.packageFailure.repair_details});
+        return;
+      }
       if (task.mode === 'download_only') {
         void handleDownloadAsset(task.rawAppId, task.requestedAsset).catch(() => undefined);
       } else if (task.mode === 'update') {
@@ -640,7 +648,7 @@ export function useInstallState({
         ).catch(() => undefined);
       }
     },
-    [handleDownloadAsset, handleInstallApp, handleUpdateApp],
+    [downloadTasksById, handleDownloadAsset, handleInstallApp, handleUpdateApp, runSingle],
   );
 
   return {

@@ -433,7 +433,18 @@ pub fn render_download_task_row(
                                 .xsmall()
                                 .compact()
                                 .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
-                                .label(t(locale, "installed.retry_download"))
+                                .label(t(
+                                    locale,
+                                    if task
+                                        .package_failure
+                                        .as_ref()
+                                        .is_some_and(|report| report.repair_details.is_some())
+                                    {
+                                        "installed.view_dependency_details"
+                                    } else {
+                                        "installed.retry_download"
+                                    },
+                                ))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     store_retry.update(cx, |s, cx| {

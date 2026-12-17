@@ -357,6 +357,20 @@ impl AppStore {
             return;
         }
         let raw_id = task.raw_app_id;
+        if let Some(token) = task
+            .package_failure
+            .as_ref()
+            .and_then(|f| f.repair_details.clone())
+        {
+            let mode = match task.mode {
+                crate::stores::DownloadTaskMode::Install => install_mode_for_update_flag(false),
+                crate::stores::DownloadTaskMode::Update => install_mode_for_update_flag(true),
+                crate::stores::DownloadTaskMode::DownloadOnly => return,
+            };
+            self.open_repair_dependency_details(&raw_id, mode, task.requested_asset, token, cx);
+            return;
+        }
+
         match task.mode {
             crate::stores::DownloadTaskMode::DownloadOnly => {
                 let asset_name = task.requested_asset;
