@@ -1,6 +1,6 @@
 # Issue 18 · 让仅下载资产从 Release 一直可达下载目录
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15, 17
 
 [S05 · 跨平台选包、仅下载与安装结果](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -28,7 +28,7 @@ Blocked by: 15, 17
 ## 实施验收清单
 
 - [x] 从原始发布数据进入 Core，分别测试仅有 .7z、仅有 .rar、仅有 .tar.bz2、与原生安装包共存、文件名相似的源码压缩包、只有签名。重复读取缓存，确认目标文件未丢失且排除项未被推荐。
-- [ ] 对三平台显式下载其他 OS 或架构的有效构建，核实落盘字节、文件名、目录、校验和与定位。安装、提权、解包、快捷方式、管理记录和卸载凭据的写入次数均为零。
+- [x] 对三平台显式下载其他 OS 或架构的有效构建，核实落盘字节、文件名、目录、校验和与定位。安装、提权、解包、快捷方式、管理记录和卸载凭据的写入次数均为零。
 - [x] 覆盖镜像、缓存命中与失效、无摘要、摘要不符、未知长度、取消、重试及原文件已撤回。两端任务约束与 15 一致，不复用异常文件。
 - [x] 通过 Tauri 命令及 GPUI Facade 尝试强制安装仅下载项，两条调用均在执行前拒绝并给出一致原因。合法 ZIP、Tar、MSIXBundle 和已有仅下载能力不受损。
 
@@ -57,3 +57,5 @@ Blocked by: 15, 17
 限定本项最后一格的检验边界：7z 的 Tauri 实际命令拒绝与 GPUI 实际 Facade 回调均发生在任何取件/执行之前；现有普通 ZIP、Tar 的独立可安装路径仍通过。受保护 Windows MSIXBundle 按当前能力可显式下载原文件，自动部署明确拒绝。b72b476c Core `external_windows_app_packages_are_download_only_before_transfer_and_handoff` 通过。这里不验有 App Installer 宿主的授权部署，不据此关闭整单或 26/36。
 
 374bcb02，`python3 scripts/test-offline-https-manual-archive.py` 成功：临时自签根只加入测试客户端池、保留正常主机名校验，真实 MirrorManager 和 DownloadSession 通过回环 TLS 接收未知长度、无摘要、缓存命中不发请求、源撤回 404、错误校验和后清理临时文件，重新下载正确内容。共四次真实 GET，对照 Core Facade 的缓存/回执与 13/15 双壳取消、退役、完整性终态，第三项通过。未安装系统根证书或放宽生产证书校验。
+
+00cc7549：`foreign_release_for_three_projected_hosts_downloads_only_the_named_real_archive` 通过，Linux/x64、Windows/ARM64、macOS/x64 的真实能力投影分别给出本机可装选项和一个跨系统、跨架构的仅下载 ZIP。随后同一个无宿主入参的公开 Core InstallerFacade 对指定非推荐文件进行真实回环 GET；三份可读取的 ZIP 原字节、文件名、目录及实算 SHA 均精确匹配，每个目录只有原包。独立 SQLite 触发器在 installed_apps、installation_instances、installer_evidence、lifecycle_operations、installation_revisions、uninstall_history、desktop_shortcuts 七表上记录 INSERT/UPDATE/DELETE 次数，全部为零。没有走部署、解包、授权或快捷方式创建；不把替换三种宿主事实描述为三台原生机器，更不以路径回执代替操作系统文件管理器交互。结合第三项私有 HTTPS 镜像和壳端拒绝，本单实施验收完成；Windows/Mac 原生系统部署能力见 26/36/37。
