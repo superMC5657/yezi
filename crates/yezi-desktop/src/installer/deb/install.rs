@@ -622,16 +622,25 @@ pub(in crate::installer) async fn deploy(
         }
         return Err(error);
     }
-    let (path, version, receipt) = run_blocking(move || -> crate::AppResult<_> {
+    let observation = run_blocking(move || -> crate::AppResult<_> {
         let live = Identity::query(&*sys, &identity.id(), false)?;
         if live != identity {
             return Err("系统安装的软件包版本与 deb 归档不符".into());
         }
-        let path = live.locate(&*sys, &hints)?;
+        let path = live
+            .locate(&*sys, &hints)
+            .map_err(|e| format!("系统包已配置，程序入口待核对：{e}"))?;
         let receipt = live.attest(&*sys, &logical_path(&*sys, &path)?)?;
         Ok((path, live.display_version(), receipt))
     })
-    .await??;
+    .await?;
+    let (path, version, receipt) = match observation {
+        Ok(value) => value,
+        Err(e) => {
+            intent.needs_review(state, &e.to_string())?;
+            return Err(e);
+        }
+    };
     intent.observed(state, &path, &receipt)?;
     Ok(Deployment {
         path,

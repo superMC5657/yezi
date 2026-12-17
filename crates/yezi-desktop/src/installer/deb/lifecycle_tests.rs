@@ -14,6 +14,15 @@ use yezi_net::test_support::{serve, Reply};
 
 tokio::task_local! {static ROOT: PathBuf;}
 tokio::task_local! {static INDEPENDENT_PACKAGE_UPDATE: PathBuf;}
+tokio::task_local! {static STOP_AT: (bool, std::sync::Arc<tokio::sync::Notify>);}
+async fn controlled_pause(after: bool) {
+    if let Ok((point, notice)) = STOP_AT.try_with(Clone::clone) {
+        if point == after {
+            notice.notify_one();
+            std::future::pending::<()>().await
+        }
+    }
+}
 const APP: &str = "acme/orca";
 
 pub(super) fn sandbox_dpkg(root: &Path) -> Command {
@@ -61,6 +70,12 @@ fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Ve
         "[Desktop Entry]\nType=Application\nName=Editor Preferences\nExec=abc-tool --preferences\n",
     )
     .unwrap();
+    if matches!(package, "single-cli" | "double-cli") {
+        fs::remove_dir_all(folder.join("usr/share/applications")).unwrap();
+        if package == "single-cli" {
+            fs::remove_file(folder.join("usr/bin/abc-tool")).unwrap();
+        }
+    }
     let target = root.join("fixture.deb");
     assert!(Command::new("/usr/bin/dpkg-deb")
         .arg("--build")
@@ -102,6 +117,7 @@ async fn run(
                     assert!(path.starts_with("/proc"));
                     tokio::task::yield_now().await;
                     assert!(fs::write(path, b"changed").is_err());
+                    controlled_pause(false).await;
                     let root = ROOT.with(Clone::clone);
                     if let Ok(newer) = INDEPENDENT_PACKAGE_UPDATE.try_with(Clone::clone) {
                         assert!(sandbox_dpkg(&root)
@@ -117,6 +133,7 @@ async fn run(
                         .arg(path)
                         .output()
                         .unwrap();
+                    controlled_pause(true).await;
                     if !result.status.success() {
                         return Err(String::from_utf8_lossy(&result.stderr).into_owned().into());
                     }
@@ -308,6 +325,122 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
     assert!(!exe.exists());
     assert!(host.db().unwrap().get_installed_app(APP).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn unique_legacy_cli_launches_and_ambiguous_entries_remain_for_review_after_restart() {
+    for (pkg, ok) in [("single-cli", true), ("double-cli", false)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = super::sandbox::DebSandbox::new().unwrap();
+        let db_path = tmp.path().join("app.db");
+        let mut state = TestInstallerHost::new(yezi_db::Database::open(db_path.clone()).unwrap());
+        state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+            root.root_path().into(),
+        )));
+        let result = run(
+            &state,
+            InstallMode::Install,
+            deb(tmp.path(), pkg, "1.0", "all", ""),
+            true,
+        )
+        .await;
+        if ok {
+            let app = result.unwrap();
+            assert!(app.install_path.ends_with("/real-editor"));
+            assert!(managed::launch_installed_app(&state, APP).unwrap());
+        } else {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("系统包已配置，程序入口待核对"));
+        }
+        state.db = std::sync::Arc::new(std::sync::Mutex::new(
+            yezi_db::Database::open(db_path).unwrap(),
+        ));
+        super::journal::reconcile(&state).unwrap();
+        assert_eq!(
+            managed::load_installed_apps(&state).await.unwrap().len(),
+            usize::from(ok)
+        );
+        if !ok {
+            assert!(managed::launch_installed_app(&state, APP).is_err());
+            let db = state.db().unwrap();
+            let reasons=db.query_scalar_opt::<i64,_>("SELECT count(*) FROM uninstall_history WHERE kind='operation' AND detail LIKE '%程序入口待核对%'",[]).unwrap();
+            assert_eq!(reasons, Some(1));
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_authorization_or_post_dpkg_never_invents_an_installation_receipt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = super::sandbox::DebSandbox::new().unwrap();
+    let db_path = tmp.path().join("app.db");
+    let mut state = TestInstallerHost::new(yezi_db::Database::open(db_path.clone()).unwrap());
+    state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        sandbox.root_path().to_owned(),
+    )));
+    let pkg = deb(tmp.path(), "review-ide", "1.0", "all", "");
+    state.db().unwrap().exec_write("CREATE TRIGGER no_record BEFORE INSERT ON lifecycle_operations BEGIN SELECT RAISE(ABORT,'fault injection'); END",[]).unwrap();
+    assert!(run(&state, InstallMode::Install, pkg.clone(), false)
+        .await
+        .is_err());
+    state
+        .db()
+        .unwrap()
+        .exec_write("DROP TRIGGER no_record", [])
+        .unwrap();
+    for after in [false, true] {
+        let notice = std::sync::Arc::new(tokio::sync::Notify::new());
+        {
+            let installation = STOP_AT.scope(
+                (after, notice.clone()),
+                run(&state, InstallMode::Install, pkg.clone(), true),
+            );
+            tokio::pin!(installation);
+            tokio::select! {
+                early=&mut installation => panic!("did not reach selected boundary: {early:?}"),
+                ()=notice.notified()=>()
+            }
+            // Externally visible committed intent, no application row; both the
+            // same-process mutex and a second SQLite writer remain available.
+            let db = state.db.try_lock().expect("no mutex across authorization");
+            assert!(db.get_managed_record(APP).unwrap().is_none());
+            assert_eq!(
+                db.query_scalar_opt::<i64, _>(
+                    "SELECT count(*) FROM lifecycle_operations WHERE status='deb_wait'",
+                    []
+                )
+                .unwrap(),
+                Some(1)
+            );
+            let other = yezi_db::Database::open(db_path.clone()).unwrap();
+            other.set_setting("unrelated_wait_probe", "ok").unwrap();
+        }
+        // Fresh connection and registry stand in for the subsequent process.
+        state.db = std::sync::Arc::new(std::sync::Mutex::new(
+            yezi_db::Database::open(db_path.clone()).unwrap(),
+        ));
+        let seen = super::System::query(
+            &*sandbox,
+            super::policy::QUERY,
+            &["-W", "-f=${Version}", "--", "review-ide"],
+        );
+        assert_eq!(seen.is_ok(), after);
+        for _ in 0..2 {
+            super::journal::reconcile(&state).unwrap();
+            let db = state.db().unwrap();
+            assert!(db.get_managed_record(APP).unwrap().is_none());
+            assert_eq!(
+                db.query_scalar_opt::<i64, _>(
+                    "SELECT count(*) FROM lifecycle_operations WHERE status='deb_wait'",
+                    []
+                )
+                .unwrap(),
+                Some(i64::from(after))
+            );
+        }
+    }
 }
 
 #[test]

@@ -161,6 +161,11 @@ impl Intent {
         })?;
         Ok(())
     }
+    pub(super) fn needs_review(&self, state: &dyn InstallerHost, reason: &str) -> AppResult<()> {
+        let db = state.db()?;
+        db.durable(|| self.transition(&db, "deb_wait", Some(reason)))?;
+        Ok(())
+    }
     pub(super) fn observed(
         &mut self,
         state: &dyn InstallerHost,
