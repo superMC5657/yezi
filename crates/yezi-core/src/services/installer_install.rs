@@ -289,17 +289,15 @@ mod unverified_gate_tests {
             .unwrap();
         assert!(file.verified);
         assert_eq!(rt.installer().downloads_snapshot()[0].attempt_id, Some(28));
-        assert!(
-            !rt.installer()
-                .cancel_download_attempt(id, Some(27))
-                .unwrap()
-        );
-        assert!(
-            rt.installer()
-                .get_installed_apps()
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(!rt
+            .installer()
+            .cancel_download_attempt(id, Some(27))
+            .unwrap());
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
     }
 }
