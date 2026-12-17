@@ -147,7 +147,32 @@ impl System for Native {
         Ok(result.stdout)
     }
     fn stamp(&self, path: &str) -> Result<String, String> {
-        let m = trusted(path, path != STATUS && !path.ends_with(".desktop"))?;
+        // Only the distribution's exact, root-owned merged-/usr parent alias
+        // is special. Do not canonicalize arbitrary links or the leaf.
+        let alternate = [("/bin", "/usr/bin"), ("/sbin", "/usr/sbin")]
+            .into_iter()
+            .find_map(|(from, to)| {
+                let relative = Path::new(path).strip_prefix(from).ok()?;
+                if !relative
+                    .components()
+                    .all(|p| matches!(p, std::path::Component::Normal(_)))
+                {
+                    return None;
+                }
+                let m = fs::symlink_metadata(from).ok()?;
+                if !m.is_symlink() || m.uid() != 0 {
+                    return None;
+                }
+                let link = fs::read_link(from).ok()?;
+                if link != Path::new(to) && link != Path::new(to.trim_start_matches('/')) {
+                    return None;
+                }
+                Some(Path::new(to).join(relative))
+            });
+        let m = trusted(
+            alternate.as_ref().and_then(|p| p.to_str()).unwrap_or(path),
+            path != STATUS && !path.ends_with(".desktop"),
+        )?;
         Ok(format!(
             "{}:{}:{}:{}:{}",
             m.dev(),

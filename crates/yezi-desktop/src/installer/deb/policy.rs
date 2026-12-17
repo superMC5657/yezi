@@ -80,6 +80,10 @@ pub struct Package {
 pub fn identify(sys: &dyn System, path: &str) -> Result<Package, String> {
     if ![
         "/usr/bin/",
+        "/usr/sbin/",
+        "/usr/local/sbin/",
+        "/sbin/",
+        "/bin/",
         "/usr/lib/",
         "/usr/libexec/",
         "/usr/games/",

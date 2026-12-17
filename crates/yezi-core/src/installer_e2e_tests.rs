@@ -2899,13 +2899,13 @@ mod isolated_deb_facade {
 
     fn build(root: &Path, version: &str) -> Vec<u8> {
         let src = root.join("package");
-        for dir in ["DEBIAN", "usr/bin", "usr/share/applications"] {
+        for dir in ["DEBIAN", "usr/sbin", "usr/share/applications"] {
             fs::create_dir_all(src.join(dir)).unwrap();
         }
         fs::write(src.join("DEBIAN/control"),format!("Package: review-ide\nVersion: {version}\nArchitecture: all\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
-        fs::write(src.join("usr/bin/review-ide"), version).unwrap();
+        fs::write(src.join("usr/sbin/review-ide"), version).unwrap();
         fs::set_permissions(
-            src.join("usr/bin/review-ide"),
+            src.join("usr/sbin/review-ide"),
             fs::Permissions::from_mode(0o755),
         )
         .unwrap();
@@ -2950,7 +2950,7 @@ mod isolated_deb_facade {
         // Keep application data beside, not inside, the package root.
         let data = yezi_net::test_support::private_tempdir();
         let root = sandbox.root_path();
-        let binary = root.join("usr/bin/review-ide");
+        let binary = root.join("usr/sbin/review-ide");
         let log = RequestLog::default();
         for (version, mode) in [
             ("1.0.0", InstallMode::Install),

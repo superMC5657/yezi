@@ -242,6 +242,7 @@ impl Identity {
                         | "/usr/local/bin"
                         | "/usr/games"
                         | "/bin"
+                        | "/sbin"
                         | "/usr/sbin"
                         | "/usr/local/sbin"
                 )
