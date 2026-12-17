@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import struct
 import subprocess
 import tempfile
 from contextlib import nullcontext
@@ -30,7 +31,9 @@ def main():
     parser.add_argument("--inno", type=Path)
     parser.add_argument("--published-inno", type=Path,
                         help="official Inno Setup 6.5.4, verified by pinned size and SHA-256")
-    parser.add_argument("--handoff-only", action="store_true")
+    test = parser.add_mutually_exclusive_group()
+    test.add_argument("--handoff-only", action="store_true")
+    test.add_argument("--versionless-recheck", action="store_true")
     parser.add_argument("--msi", type=Path)
     args = parser.parse_args()
     published = None
@@ -47,6 +50,14 @@ def main():
         build(root / "v1", 1)
         build(root / "v2", 2)
         build(root / "v3", 3)
+        if args.versionless_recheck:
+            entry = (root / "v2/x64/windows.exe").read_bytes()
+            pe, = struct.unpack_from("<I", entry, 0x3c)
+            optional = pe + 24
+            if (entry[pe:pe+4] != b"PE\0\0"
+                    or struct.unpack_from("<H", entry, optional) != (0x20b,)
+                    or struct.unpack_from("<II", entry, optional + 112 + 2 * 8) != (0, 0)):
+                parser.error("versionless fixture must be PE32+ with no resource directory")
         for supplied, name in [(args.nsis, "nsis.exe"), (args.inno, "inno.exe"), (args.msi, "fixture.msi")]:
             if supplied is not None:
                 shutil.copyfile(supplied, root / name)
@@ -57,9 +68,13 @@ def main():
         if not args.generate_only:
             selected = ("real_linked_windows_wizards_reach_only_the_expected_product_handoff"
                         if args.handoff_only else "real_linked_windows_")
+            extra = ["--ignored"]
+            if args.versionless_recheck:
+                selected = "win32_msi_pending_reopens_only_the_original_product_in_its_view"
+                extra = []
             subprocess.run(
                 ["cargo", "test", "--locked", "--offline", "-p", "yezi-core", "--lib",
-                 selected, "--", "--ignored", "--test-threads=1"],
+                 selected, "--", *extra, "--test-threads=1"],
                 env={**os.environ, "YEZI_TEST_WINDOWS_SETUP": str(root)},
                 check=True,
             )

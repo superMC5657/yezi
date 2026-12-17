@@ -8836,6 +8836,11 @@ async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
         let info = fs::read_to_string(path.with_extension("registration")).ok()?;
         let [scope, code, version, vendor]: [&str; 4] =
             info.split('|').collect::<Vec<_>>().try_into().ok()?;
+        if vendor.is_empty() {
+            // A real PE without VERSIONINFO has no independently readable
+            // ProductName/CompanyName/InternalName through the Windows reader.
+            return None;
+        }
         Some(ProgramEvidence {
             msi_registration: Some(
                 serde_json::from_value(serde_json::json!({"scope":scope,"code":code})).ok()?,
@@ -8847,16 +8852,37 @@ async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
                 publisher: vendor.into(),
                 component: "scope-tool".into(),
             },
-            version: Some(version.into()),
+            version: (!version.is_empty()).then(|| version.into()),
         })
     }
     let temp = yezi_net::test_support::private_tempdir();
     let root = temp.path().canonicalize().unwrap();
     ROOT.set(root.clone()).unwrap();
+    let no_version_pe = std::env::var_os("YEZI_TEST_WINDOWS_SETUP")
+        .map(|root| {
+            let path = PathBuf::from(root).join("v2/x64/windows.exe");
+            // The shared linker harness confirms this sample has no resource
+            // directory. Only metadata observations are substituted below.
+            let info = yezi_desktop::installer::pe_sniff::inspect_exe_file(&path);
+            assert!(info.is_pe);
+            assert_eq!(
+                info.subsystem,
+                yezi_desktop::installer::pe_sniff::PeSubsystem::Gui
+            );
+            fs::read(path).unwrap()
+        })
+        .unwrap_or_else(|| synthetic_pe(2, b"ordinary unversioned entry"));
     let row = |dir: &str, scope: &str, code: &str, version: &str, vendor: &str| {
         let p = root.join(dir).join("scope-tool.exe");
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(&p, synthetic_pe(2, version.as_bytes())).unwrap();
+        let generated;
+        let bytes = if version.is_empty() {
+            &no_version_pe
+        } else {
+            generated = synthetic_pe(2, version.as_bytes());
+            &generated
+        };
+        fs::write(&p, bytes).unwrap();
         fs::write(
             p.with_extension("registration"),
             format!("{scope}|{code}|{version}|{vendor}"),
@@ -8990,12 +9016,20 @@ async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
         matches!(again, crate::AppError::RestartRequired(3010)),
         "{again:?}"
     );
+    let original_instance = s.db().unwrap().installation(APP).unwrap().installation_id;
     drop(s);
-    // Distinct, real files model late registration, including an incorrect
-    // transition in the original path and a different same-name product.
+    // The real file appears before sufficient version/product evidence.
+    // No name, pathname, changed file, or guessed upstream tag alone settles it.
     row("machine64", "machine64", NEXT, "2.0.0", "vendor");
-    for scope in ["machine64", "user"] {
-        row("user", scope, NEXT, "2.0.0", "vendor");
+    let total_queries = srv.hits();
+    for (scope, version, publisher, confirmed) in [
+        ("user", "", "", false),
+        ("user", "", "vendor", false),
+        ("user", "2.0.0", "other vendor", false),
+        ("machine64", "2.0.0", "vendor", false),
+        ("user", "2.0.0", "vendor", true),
+    ] {
+        row("user", scope, NEXT, version, publisher);
         let (reopening, _, _) = setup_state(&root);
         crate::services::installer_query::get_installed_apps_with_external_evidence(
             &reopening,
@@ -9009,7 +9043,11 @@ async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
             .get_managed_record(APP)
             .unwrap()
             .unwrap();
-        assert_eq!(app.version, if scope == "user" { "2.0.0" } else { "1.0.0" });
+        assert_eq!(app.version, if confirmed { "2.0.0" } else { "1.0.0" });
+        let installation = reopening.db().unwrap().installation(APP).unwrap();
+        assert_eq!(installation.installation_id, original_instance);
+        assert!(installation.removal_grant.is_none());
+        assert_eq!(srv.hits(), total_queries, "confirmation cannot fetch again");
         assert_eq!(Path::new(&app.install_path), user);
         assert_eq!(
             app.install_scope,
