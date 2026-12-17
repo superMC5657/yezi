@@ -39,3 +39,6 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+- 基线 f55ee5d5，Linux：Release 详情从当前宿主一次读取工具能力，投影按资产返回安装、更新、仅下载和卸载状态。远端和持久化详情中的能力声明会被丢弃。安装/更新在请求资产正文前重验；卸载助手缺失不阻止 deb 安装，未知桌面授权会话仍可尝试。两壳详情主动作读取这一投影；未加载详情的卡片、重试、批量受共用执行入口保护。
+- 隔离回归：`cargo test --locked -p yezi-desktop -p yezi-core --lib capabilit`，本地 HTTP Release、临时 SQLite 和下载目录、可控工具能力：Core 1/1、Desktop 2/2。覆盖矩阵、刷新和远端禁写。Tauri `vitest run src/utils/appHelper.assets.test.ts src/components/AppDetailModal/AppDetailModal.i18n.test.tsx`：60/60。未在此处实跑 GPUI 原生控件、卡片外观和双壳迟到切换，不将这些项计为通过。

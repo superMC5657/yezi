@@ -9,7 +9,7 @@ pub(super) use install::{deploy, Identity};
 mod policy;
 #[cfg(any(test, feature = "deb-fixture"))]
 pub(super) mod sandbox;
-mod system;
+pub(super) mod system;
 #[cfg(any(test, feature = "deb-fixture"))]
 mod transaction;
 

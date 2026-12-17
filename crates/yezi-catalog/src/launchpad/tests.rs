@@ -217,6 +217,7 @@ fn preflight_asset(name: &str, size_bytes: u64) -> crate::models::ReleaseAsset {
         arch: String::new(),
         kind: String::new(),
         recommended: false,
+        actions: None,
     }
 }
 

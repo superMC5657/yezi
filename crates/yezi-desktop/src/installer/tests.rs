@@ -142,6 +142,7 @@ fn test_tarball_score_bottom_and_no_cross_os_fallback() {
             arch: arch.to_string(),
             kind: kind.to_string(),
             recommended: false,
+            actions: None,
         }
     }
 
@@ -403,6 +404,7 @@ fn test_select_best_asset_fail_closed_no_cross_os_fallback() {
         arch: "x86_64".to_string(),
         kind: "deb".to_string(),
         recommended: false,
+        actions: None,
     }];
     assert!(
         select_best_asset(&assets).is_none(),
@@ -677,6 +679,7 @@ fn test_portable_binary_score_bottom_and_fail_closed() {
         arch: arch.to_string(),
         kind: kind.to_string(),
         recommended: false,
+        actions: None,
     };
 
     let tar = mk(target_os, target_arch, "portable_tarball", "app.tar.gz");
@@ -722,6 +725,7 @@ fn test_repo_name_breaks_ties_between_portable_binaries_without_beating_tarball(
         arch: target_arch.to_string(),
         kind: kind.to_string(),
         recommended: false,
+        actions: None,
     };
 
     // 配套工具排在最后：同分时 `max_by_key` 取最后一个，没有仓库名加成就会选错
@@ -773,6 +777,7 @@ fn test_mark_recommended_asset_flags_only_the_repo_named_binary() {
         arch: target_arch.to_string(),
         kind: "portable_binary".to_string(),
         recommended: true,
+        actions: None,
     };
     let mut assets = vec![mk("cosign-linux-amd64"), mk("gitsign-linux-amd64")];
     mark_recommended_asset(&mut assets, "cosign");

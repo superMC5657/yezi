@@ -146,6 +146,7 @@ mod tests {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             }
         }
 
@@ -196,6 +197,7 @@ mod tests {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             }
         }
 
@@ -377,6 +379,7 @@ mod tests {
             arch: String::new(),
             kind: String::new(),
             recommended: false,
+            actions: None,
         }];
 
         // 收录库非空时优先取收录库（保留 android / ios / macos 等）

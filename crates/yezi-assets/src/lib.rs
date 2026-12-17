@@ -93,6 +93,7 @@ pub fn analyze_release(
             arch,
             kind,
             recommended: false,
+            actions: None,
         });
     }
 

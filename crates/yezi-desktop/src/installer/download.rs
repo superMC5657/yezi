@@ -141,7 +141,27 @@ pub async fn select_download_asset_with_plan(
     host: TargetHost,
 ) -> Result<(AppDetail, ReleaseAsset), String> {
     let detail = fetch_detail_for_install(state, clean_id, explicit_asset_name).await?;
-    let releases = &detail.releases;
+    // Do not acquire or download a payload that we know the host cannot install.
+    // The download-only path deliberately does not call this planner.
+    let environment = state.install_environment();
+    if let Some(requested) = explicit_asset_name {
+        if let Some(a) = detail.releases.iter().find(|a| a.name == requested) {
+            let availability = environment.actions(a, host).install;
+            if !availability.can_attempt() {
+                return Err(format!(
+                    "此构建无法在当前设备安装（{}）；仍可仅下载",
+                    availability.code()
+                ));
+            }
+        }
+    }
+    let eligible: Vec<_> = detail
+        .releases
+        .iter()
+        .filter(|a| environment.actions(a, host).install.can_attempt())
+        .cloned()
+        .collect();
+    let releases = &eligible;
     #[cfg(target_os = "linux")]
     let preferred = if explicit_asset_name.is_none()
         && mode == InstallMode::Update
@@ -308,6 +328,7 @@ mod tests {
             arch: "x86_64".to_string(),
             kind: "portable_zip".to_string(),
             recommended: false,
+            actions: None,
         }
     }
 

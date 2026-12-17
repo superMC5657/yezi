@@ -748,6 +748,7 @@ fn regression_blockmap_mac_yml_preserves_macos_platform_without_dmg() {
             arch: String::new(),
             kind: String::new(),
             recommended: false,
+            actions: None,
         })
         .collect();
     let healed_plats = heal_release_assets_with_gate(
@@ -816,6 +817,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             },
             yezi_model::models::ReleaseAsset {
                 name: "Inkscape-1.4-stub.exe".to_string(),
@@ -826,6 +828,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
                 arch: String::new(),
                 kind: String::new(),
                 recommended: false,
+                actions: None,
             },
         ],
         cached_at: None,

@@ -1637,6 +1637,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                         arch: "x86_64".to_string(),
                         kind: "setup_exe".to_string(),
                         recommended: true,
+                        actions: None,
                     },
                     yezi_core::models::ReleaseAsset {
                         name: "unverified.dmg".to_string(),
@@ -1647,6 +1648,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                         arch: "universal".to_string(),
                         kind: "dmg".to_string(),
                         recommended: true,
+                        actions: None,
                     },
                     yezi_core::models::ReleaseAsset {
                         name: "unverified.AppImage".to_string(),
@@ -1657,6 +1659,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                         arch: "x86_64".to_string(),
                         kind: "appimage".to_string(),
                         recommended: true,
+                        actions: None,
                     },
                 ],
                 cached_at: Some(yezi_core::now_secs()),

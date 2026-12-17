@@ -170,6 +170,7 @@ mod tests {
             arch: "x86_64".into(),
             kind: "zip".into(),
             recommended: true,
+            actions: None,
         }
     }
 

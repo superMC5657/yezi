@@ -32,6 +32,7 @@ fn mk_asset(name: &str, os: &str, arch: &str, kind: &str) -> ReleaseAsset {
         arch: arch.to_string(),
         kind: kind.to_string(),
         recommended: false,
+        actions: None,
     }
 }
 

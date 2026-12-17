@@ -31,6 +31,10 @@ export interface AppSummary {
   viewed_at?: number;
 }
 
+export type ActionAvailability = 'available' | 'requires_inspection' | 'wrong_platform'
+  | 'wrong_architecture' | 'unsupported_format' | 'missing_package_tool'
+  | 'missing_authorization_tool' | 'missing_removal_helper';
+
 export interface ReleaseAsset {
   name: string;
   download_url: string;
@@ -41,6 +45,12 @@ export interface ReleaseAsset {
   kind: string;
   /** 后端按宿主平台与仓库名择出的首选资产（至多一个）；缺省视为 false。 */
   recommended?: boolean;
+  actions?: {
+    install: ActionAvailability;
+    update: ActionAvailability;
+    download: ActionAvailability;
+    uninstall: ActionAvailability;
+  };
 }
 
 export interface ReadmeVariant {

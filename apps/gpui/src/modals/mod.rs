@@ -414,6 +414,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     kind: "msi".to_string(),
                     recommended: true,
+                    actions: None,
                 },
                 ReleaseAsset {
                     name: "alpha-linux-x64.AppImage".to_string(),
@@ -424,6 +425,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     kind: "appimage".to_string(),
                     recommended: false,
+                    actions: None,
                 },
             ],
             cached_at: Some(1_700_000_000),

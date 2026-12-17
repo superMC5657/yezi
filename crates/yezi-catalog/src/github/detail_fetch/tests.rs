@@ -601,6 +601,7 @@ fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_
             arch: "universal".to_string(),
             kind: "portable_zip".to_string(),
             recommended: false,
+            actions: None,
         }],
         cached_at: Some(12345),
         is_stale: Some(true),

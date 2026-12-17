@@ -199,6 +199,14 @@ export function isPortableAssetKind(kind: string): boolean {
   return k === 'portable_zip' || k === 'portable_tarball' || k === 'portable_binary';
 }
 
+/** Local Core projection wins over legacy/demo classification. */
+export function canInstallRelease(asset: import('../types').ReleaseAsset, hostOs: string): boolean {
+  if (asset.actions) {
+    return asset.actions.install === 'available' || asset.actions.install === 'requires_inspection';
+  }
+  return isInstallableAssetKind(asset.kind, hostOs, asset.os);
+}
+
 /** 判断资产类型是否支持在当前宿主原生安装或便携接入（便携包仅限与宿主同 OS 或 `all`）。 */
 export function isInstallableAssetKind(kind: string, hostOs: string, assetOs?: string): boolean {
   const k = (kind || '').toLowerCase();

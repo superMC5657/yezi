@@ -1,0 +1,240 @@
+//! Read-only preflight. One snapshot per detail request, a fresh one per install.
+//! The package, instance and authorization are still checked by the installer.
+use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+use yezi_model::models::{ActionAvailability as A, ReleaseActions, ReleaseAsset};
+use yezi_model::AssetKind;
+
+#[derive(Debug, Default)]
+pub struct InstallEnvironment {
+    pub deb_tools: bool,
+    pub rpm_tool: bool,
+    pub pkexec: bool,
+    pub deb_removal_helper: bool,
+    pub foreign_deb_arches: Vec<String>,
+}
+
+impl InstallEnvironment {
+    /// Detail readback projects a fresh, local decision; this is not persisted or accepted from feeds.
+    pub fn project(&self, detail: &mut yezi_model::models::AppDetail, host: TargetHost) {
+        for asset in &mut detail.releases {
+            asset.actions = Some(self.actions(asset, host));
+        }
+        let eligible: Vec<_> = detail
+            .releases
+            .iter()
+            .filter(|a| {
+                a.actions
+                    .is_some_and(|actions| actions.install.can_attempt())
+            })
+            .cloned()
+            .collect();
+        let recommended =
+            yezi_assets::select_best_asset_for_repo_and_host(&eligible, &detail.core.repo, host)
+                .map(|a| &a.name);
+        for asset in &mut detail.releases {
+            asset.recommended = recommended == Some(&asset.name);
+        }
+    }
+
+    pub fn local() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let tool = |p| super::deb::system::trusted(p, true).is_ok();
+            let guard = match yezi_net::config::active_process_app_config().channel {
+                yezi_model::ReleaseChannel::Stable => "/usr/libexec/yezi-deb-guard",
+                yezi_model::ReleaseChannel::Preview => "/usr/libexec/yezi-deb-guard-preview",
+            };
+            use std::os::unix::fs::PermissionsExt;
+            let foreign_deb_arches = std::fs::read_to_string("/var/lib/dpkg/arch")
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            Self {
+                deb_tools: ["/usr/bin/dpkg", "/usr/bin/dpkg-deb", "/usr/bin/dpkg-query"]
+                    .into_iter()
+                    .all(tool),
+                rpm_tool: tool("/usr/bin/rpm"),
+                pkexec: tool("/usr/bin/pkexec"),
+                deb_removal_helper: super::deb::system::trusted(guard, true)
+                    .is_ok_and(|m| m.permissions().mode() & 0o6000 == 0),
+                foreign_deb_arches,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self::default()
+    }
+
+    pub fn actions(&self, a: &ReleaseAsset, host: TargetHost) -> ReleaseActions {
+        use AssetKind::*;
+        let kind = AssetKind::from_str_opt(&a.kind);
+        let os = host.os;
+        let recognized = matches!(
+            (os, &kind),
+            (DetectedOs::Linux, Some(Deb | Rpm | AppImage))
+                | (DetectedOs::Windows, Some(Msi | SetupExe))
+                | (DetectedOs::MacOS, Some(Dmg | Pkg))
+        ) || kind.as_ref().is_some_and(AssetKind::is_portable);
+        let arch = DetectedArch::parse_alias(&a.arch);
+        let foreign_deb = matches!(kind, Some(Deb))
+            && arch.is_some_and(|a| {
+                self.foreign_deb_arches
+                    .iter()
+                    .any(|s| DetectedArch::parse_alias(s) == Some(a))
+            });
+        let install = if !os.is_desktop() || (a.os != "all" && a.os != os.as_str()) {
+            A::WrongPlatform
+        } else if !recognized {
+            A::UnsupportedFormat
+        } else if !foreign_deb
+            && host.arch != DetectedArch::Universal
+            && arch.is_some_and(|v| {
+                v != host.arch
+                    && v != DetectedArch::Universal
+                    && !(os == DetectedOs::Windows
+                        && host.arch == DetectedArch::X86_64
+                        && v == DetectedArch::X86)
+            })
+        {
+            A::WrongArchitecture
+        } else if (matches!(kind, Some(Deb)) && !self.deb_tools)
+            || (matches!(kind, Some(Rpm)) && !self.rpm_tool)
+        {
+            A::MissingPackageTool
+        } else if matches!(kind, Some(Deb | Rpm)) && !self.pkexec {
+            A::MissingAuthorizationTool
+        } else if arch.is_none()
+            || host.arch == DetectedArch::Universal
+            || matches!(kind, Some(Deb | Rpm))
+        {
+            // A registered desktop authorization agent cannot reliably be detected here.
+            A::RequiresInspection
+        } else {
+            A::Available
+        };
+        // Format support alone supplies neither an update target nor removal consent.
+        let update = if install.can_attempt() {
+            A::RequiresInspection
+        } else {
+            install
+        };
+        let uninstall = if matches!(kind, Some(Deb)) && os == DetectedOs::Linux {
+            if !self.deb_tools {
+                A::MissingPackageTool
+            } else if !self.pkexec {
+                A::MissingAuthorizationTool
+            } else if !self.deb_removal_helper {
+                A::MissingRemovalHelper
+            } else {
+                A::RequiresInspection
+            }
+        } else {
+            A::RequiresInspection
+        };
+        ReleaseActions {
+            install,
+            update,
+            download: A::Available,
+            uninstall,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn asset(kind: &str, os: &str, arch: &str) -> ReleaseAsset {
+        ReleaseAsset {
+            name: format!("sample.{kind}"),
+            kind: kind.into(),
+            os: os.into(),
+            arch: arch.into(),
+            download_url: "https://example.invalid/sample".into(),
+            size_bytes: 1024,
+            sha256: None,
+            recommended: false,
+            actions: None,
+        }
+    }
+    #[test]
+    fn tool_presence_architecture_and_removal_are_independent() {
+        let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+        let (deb, rpm) = (
+            asset("deb", "linux", "x86_64"),
+            asset("rpm", "linux", "x86_64"),
+        );
+        for (dpkg, rpm_present) in [(false, false), (true, false), (false, true), (true, true)] {
+            let tools = InstallEnvironment {
+                deb_tools: dpkg,
+                rpm_tool: rpm_present,
+                pkexec: true,
+                ..Default::default()
+            };
+            assert_eq!(tools.actions(&deb, host).install.can_attempt(), dpkg);
+            assert_eq!(tools.actions(&rpm, host).install.can_attempt(), rpm_present);
+            if dpkg {
+                assert_eq!(tools.actions(&deb, host).uninstall, A::MissingRemovalHelper);
+            }
+        }
+        let tools = InstallEnvironment {
+            deb_tools: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            tools.actions(&deb, host).install,
+            A::MissingAuthorizationTool
+        );
+        let tools = InstallEnvironment {
+            pkexec: true,
+            ..tools
+        };
+        assert_eq!(
+            tools.actions(&asset("deb", "linux", "arm64"), host).install,
+            A::WrongArchitecture
+        );
+        assert_eq!(
+            tools
+                .actions(&asset("deb", "linux", "unknown"), host)
+                .install,
+            A::RequiresInspection
+        );
+        assert_eq!(
+            tools
+                .actions(&asset("deb", "linux", "arm64"), host)
+                .download,
+            A::Available
+        );
+        assert_eq!(
+            tools
+                .actions(&asset("setup_exe", "windows", "x86_64"), host)
+                .install,
+            A::WrongPlatform
+        );
+        let win = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+        assert!(tools
+            .actions(&asset("setup_exe", "windows", "x86"), win)
+            .install
+            .can_attempt());
+        assert!(tools
+            .actions(&asset("portable_tarball", "linux", "universal"), host)
+            .install
+            .can_attempt());
+    }
+
+    #[test]
+    fn remote_action_claims_do_not_survive_deserialization() {
+        let mut a = asset("deb", "linux", "arm64");
+        a.actions = Some(ReleaseActions {
+            install: A::Available,
+            update: A::Available,
+            uninstall: A::Available,
+            download: A::Available,
+        });
+        let json = serde_json::to_value(a).unwrap();
+        assert_eq!(json["actions"]["install"], "available");
+        assert!(serde_json::from_value::<ReleaseAsset>(json)
+            .unwrap()
+            .actions
+            .is_none());
+    }
+}

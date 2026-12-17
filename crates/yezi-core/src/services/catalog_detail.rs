@@ -12,14 +12,19 @@ pub async fn get_app_details(
     force_refresh: bool,
 ) -> crate::AppResult<AppDetail> {
     let clean_id = crate::services::require_app_id(&id)?;
-    state
+    let mut detail = state
         .scope(detail_service::resolve_app_detail(
             state,
             DetailSources::default(),
             &clean_id,
             force_refresh,
         ))
-        .await
+        .await?;
+    use crate::installer::InstallerHost;
+    state
+        .install_environment()
+        .project(&mut detail, yezi_assets::TargetHost::current());
+    Ok(detail)
 }
 
 /// 平台轻量回填：优先命中收录目录与 TTL 内缓存，未命中时仅拉取 latest release 推导平台列表（不写 `app_details`）。
@@ -331,6 +336,7 @@ mod catalog_platform_tests {
             arch: String::new(),
             kind: String::new(),
             recommended: false,
+            actions: None,
         }
     }
 

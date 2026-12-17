@@ -395,6 +395,7 @@ mod tests {
             arch: arch.to_string(),
             kind: "portable_zip".to_string(),
             recommended,
+            actions: None,
         }
     }
 

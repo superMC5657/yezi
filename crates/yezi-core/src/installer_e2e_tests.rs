@@ -27,9 +27,18 @@ tokio::task_local! {pub(crate) static DEB_API: String;}
 struct SourcesHost<'a> {
     state: &'a AppState,
     sources: DetailSources<'a>,
+    system_tools: bool,
 }
 
 impl InstallerHost for SourcesHost<'_> {
+    fn install_environment(&self) -> crate::installer::capabilities::InstallEnvironment {
+        crate::installer::capabilities::InstallEnvironment {
+            deb_tools: self.system_tools,
+            rpm_tool: self.system_tools,
+            pkexec: self.system_tools,
+            ..Default::default()
+        }
+    }
     fn uninstaller_source(&self) -> crate::installer::UninstallerSource {
         // This simulated installation reports its own uninstaller. Never scan
         // the machine or fall back to an unrelated product.
@@ -105,7 +114,11 @@ async fn install_or_update_with_sources(
     req: InstallRequest,
     env: impl Into<EngineEnv>,
 ) -> AppResult<InstalledApp> {
-    let host = SourcesHost { state, sources };
+    let host = SourcesHost {
+        state,
+        sources,
+        system_tools: true,
+    };
     InstallEngine::install_or_update_with_env(hub, &host, req, env).await
 }
 
@@ -1962,6 +1975,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         arch: "aarch64".to_string(),
         kind: AssetKind::PortableZip.as_str().to_string(),
         recommended: true,
+        actions: None,
     };
     let mac_plan = build_install_plan(PlanInput {
         app_id: "acme/foo",
@@ -2046,6 +2060,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
         arch: "x86_64".to_string(),
         kind: AssetKind::AppImage.as_str().to_string(),
         recommended: true,
+        actions: None,
     };
 
     let update_plan = build_install_plan(PlanInput {
@@ -2302,6 +2317,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
             arch: "x86_64".to_string(),
             kind: "portable_zip".to_string(),
             recommended: false,
+            actions: None,
         }
     }
 
@@ -2392,6 +2408,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
     })
     .await;
     let host_ok = SourcesHost {
+        system_tools: true,
         state: &state,
         sources: DetailSources {
             github_api_base: Some(&srv_ok.base),
@@ -2434,6 +2451,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
     }
     let srv_fail = serve(|_| Reply::status("500 Internal Server Error")).await;
     let host_fail = SourcesHost {
+        system_tools: true,
         state: &state_offline,
         sources: DetailSources {
             github_api_base: Some(&srv_fail.base),
@@ -2972,4 +2990,70 @@ mod isolated_deb_facade {
             })
             .await;
     }
+}
+
+#[tokio::test]
+async fn host_capability_prevents_an_unusable_download_and_tracks_refresh() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, downloads, _) = setup_state(tmp.path());
+    let name = "demo_1.0_amd64.deb";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0",
+        assets: vec![(name, 5_000_000, vec![1, 2, 3, 4], true)],
+    })
+    .await;
+    let mut source = SourcesHost {
+        state: &state,
+        system_tools: false,
+        sources: DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+    };
+    let target = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let id = "acme/demo";
+    let mut detail = source.resolve_detail(id, false).await.unwrap();
+    source.install_environment().project(&mut detail, target);
+    let disabled = detail
+        .releases
+        .iter()
+        .find(|a| a.name == name)
+        .unwrap()
+        .actions
+        .unwrap();
+    assert!(!disabled.install.can_attempt());
+    assert!(disabled.download.can_attempt());
+    let result = crate::installer::download::select_download_asset_with_plan(
+        &source,
+        id,
+        InstallMode::Install,
+        &InstalledLayout::None,
+        Some(name),
+        target,
+    )
+    .await;
+    assert!(result.unwrap_err().contains("missing_package_tool"));
+    assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
+    source.system_tools = true;
+    source.install_environment().project(&mut detail, target);
+    assert!(detail
+        .releases
+        .iter()
+        .find(|a| a.name == name)
+        .unwrap()
+        .actions
+        .unwrap()
+        .install
+        .can_attempt());
+    let (_, asset) = crate::installer::download::select_download_asset_with_plan(
+        &source,
+        id,
+        InstallMode::Install,
+        &InstalledLayout::None,
+        Some(name),
+        target,
+    )
+    .await
+    .unwrap();
+    assert_eq!(asset.name, name);
 }

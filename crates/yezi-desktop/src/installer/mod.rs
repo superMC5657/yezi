@@ -2,6 +2,7 @@ pub mod actions;
 mod approval;
 #[cfg(any(target_os = "macos", all(unix, test)))]
 mod bundle;
+pub mod capabilities;
 pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;
@@ -58,6 +59,18 @@ pub trait InstallerHost: Sync {
         None
     }
 
+    fn install_environment(&self) -> capabilities::InstallEnvironment {
+        #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
+        if self.deb_test_system().is_some() {
+            return capabilities::InstallEnvironment {
+                deb_tools: true,
+                pkexec: true,
+                deb_removal_helper: true,
+                ..Default::default()
+            };
+        }
+        capabilities::InstallEnvironment::local()
+    }
     #[cfg(windows)]
     fn windows_discovery(&self) -> bool {
         false

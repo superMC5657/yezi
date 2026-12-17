@@ -1760,6 +1760,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 kind: "portable_zip".to_string(),
                 recommended: i == 0,
+                actions: None,
             })
             .collect();
 

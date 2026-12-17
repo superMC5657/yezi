@@ -11,7 +11,7 @@ import {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
-import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, isInstallableAssetKind, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
+import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, canInstallRelease, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
 import { Header, handleOpenExternal } from './Header';
 import { InstallLocation } from './InstallLocation';
 import { InstallActions } from './InstallActions';
@@ -301,7 +301,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   // 主按钮分流：宿主原生可装（Windows 下 msi/exe/便携 zip，本平台 tar.gz）走安装，其余走应用内仅下载（进度条 + 落盘，不调用安装）
   // tar 类便携包额外传入资产 os 做本平台门控：跨平台 tar 返回 false => 只显示下载按钮
-  const canInstallPrimary = Boolean(primaryAsset && isInstallableAssetKind(primaryAsset.kind, currentOs, primaryAsset.os));
+  const canInstallPrimary = Boolean(primaryAsset && canInstallRelease(primaryAsset, currentOs));
 
   // 应用内仅下载：复用全局下载状态与进度事件，完成后保留文件路径供“打开所在文件夹”
   const handleDownloadPrimary = async () => {

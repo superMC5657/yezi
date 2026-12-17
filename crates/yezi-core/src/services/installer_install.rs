@@ -124,6 +124,7 @@ mod unverified_gate_tests {
                 arch: "x86_64".to_string(),
                 kind: "setup_exe".to_string(),
                 recommended: false,
+                actions: None,
             }],
             cached_at: Some(crate::now_secs()),
             is_stale: None,

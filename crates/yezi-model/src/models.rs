@@ -51,6 +51,45 @@ pub struct AppSummary {
     pub core: AppCore,
 }
 
+/// Local advisory state, never an authorization to change files or packages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionAvailability {
+    Available,
+    RequiresInspection,
+    WrongPlatform,
+    WrongArchitecture,
+    UnsupportedFormat,
+    MissingPackageTool,
+    MissingAuthorizationTool,
+    MissingRemovalHelper,
+}
+impl ActionAvailability {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::RequiresInspection => "requires_inspection",
+            Self::WrongPlatform => "wrong_platform",
+            Self::WrongArchitecture => "wrong_architecture",
+            Self::UnsupportedFormat => "unsupported_format",
+            Self::MissingPackageTool => "missing_package_tool",
+            Self::MissingAuthorizationTool => "missing_authorization_tool",
+            Self::MissingRemovalHelper => "missing_removal_helper",
+        }
+    }
+    pub fn can_attempt(self) -> bool {
+        matches!(self, Self::Available | Self::RequiresInspection)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseActions {
+    pub install: ActionAvailability,
+    pub update: ActionAvailability,
+    pub download: ActionAvailability,
+    pub uninstall: ActionAvailability,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     pub name: String,
@@ -63,6 +102,9 @@ pub struct ReleaseAsset {
     /// 后端按宿主平台与仓库名择出的首选资产（至多一个）；前端在同分资产间据此打破平局。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recommended: bool,
+    /// Recomputed locally after loading persisted or remote release metadata.
+    #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<ReleaseActions>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
