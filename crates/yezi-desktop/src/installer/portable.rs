@@ -313,6 +313,7 @@ pub(crate) struct ExtractTracker {
     strict: bool,
     spellings: std::collections::HashMap<String, PathBuf>,
     names_budget: usize,
+    bundle_links: Option<Vec<(PathBuf, PathBuf)>>,
 }
 
 impl ExtractTracker {
@@ -326,6 +327,7 @@ impl ExtractTracker {
             strict: false,
             spellings: Default::default(),
             names_budget: 64 * 1024 * 1024,
+            bundle_links: None,
         }
     }
 
@@ -362,6 +364,23 @@ impl ExtractTracker {
         Ok(())
     }
 
+    fn defer_bundle_link(&mut self, path: &Path, target: PathBuf) -> Result<(), String> {
+        if path.as_os_str().is_empty()
+            || is_unsafe_archive_path(path)
+            || target.as_os_str().is_empty()
+            || target.as_os_str().len() > 4096
+            || target.is_absolute()
+        {
+            return Err("无法确认应用包内的相对链接".into());
+        }
+        self.check_name(path)?;
+        let list = self.bundle_links.as_mut().ok_or("格式不支持链接")?;
+        if list.len() >= 4096 {
+            return Err("应用包链接数量超过上限".into());
+        }
+        list.push((path.to_owned(), target));
+        Ok(())
+    }
     fn count_entry(&mut self) -> Result<(), String> {
         self.entries += 1;
         check_extract_quota(self.limits, self.total_bytes, 0, self.entries)
@@ -1070,7 +1089,7 @@ pub(crate) fn unpack_zip_to_staging(
     staging_dir: &Path,
     limits: ExtractLimits,
 ) -> Result<PathBuf, String> {
-    unpack_zip_checked(installer_path, staging_dir, limits, false)
+    unpack_zip_checked(installer_path, staging_dir, limits, false, false)
 }
 
 // ZipArchive indexes by filename and may collapse duplicate names. Check
@@ -1106,6 +1125,7 @@ fn unpack_zip_checked(
     staging_dir: &Path,
     limits: ExtractLimits,
     strict: bool,
+    bundle: bool,
 ) -> Result<PathBuf, String> {
     let file = open_buffered(installer_path)?;
     let expected = strict
@@ -1123,10 +1143,14 @@ fn unpack_zip_checked(
     }
     let mut tracker = ExtractTracker::new(limits);
     tracker.strict = strict;
+    tracker.bundle_links = bundle.then(Vec::new);
     unpack_zip_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
         tracker.rollback();
         abort_message(&reason)
     })?;
+    if let Some(links) = tracker.bundle_links.take() {
+        materialize_bundle_links(staging_dir, links)?;
+    }
     let promote_dir =
         single_top_level_dir(staging_dir)?.unwrap_or_else(|| staging_dir.to_path_buf());
     Ok(promote_dir)
@@ -1139,12 +1163,23 @@ pub(crate) fn unpack_archive_to_staging(
     archive_kind: &super::AssetKind,
     staging_dir: &Path,
 ) -> Result<PathBuf, String> {
-    unpack_archive_with_limits(
-        archive_path,
-        archive_kind,
-        staging_dir,
-        DEFAULT_EXTRACT_LIMITS,
-    )
+    match archive_kind {
+        super::AssetKind::PortableZip => unpack_zip_checked(
+            archive_path,
+            staging_dir,
+            DEFAULT_EXTRACT_LIMITS,
+            true,
+            true,
+        ),
+        super::AssetKind::PortableTarball => unpack_tarball_checked(
+            archive_path,
+            staging_dir,
+            DEFAULT_EXTRACT_LIMITS,
+            true,
+            true,
+        ),
+        _ => Err("不支持的应用包归档类型".into()),
+    }
 }
 
 pub(super) fn unpack_single(
@@ -1154,10 +1189,10 @@ pub(super) fn unpack_single(
 ) -> Result<PathBuf, String> {
     match kind {
         super::AssetKind::PortableZip => {
-            unpack_zip_checked(archive, stage, DEFAULT_EXTRACT_LIMITS, true)
+            unpack_zip_checked(archive, stage, DEFAULT_EXTRACT_LIMITS, true, false)
         }
         super::AssetKind::PortableTarball => {
-            unpack_tarball_checked(archive, stage, DEFAULT_EXTRACT_LIMITS, true)
+            unpack_tarball_checked(archive, stage, DEFAULT_EXTRACT_LIMITS, true, false)
         }
         _ => Err("不支持该归档类型".into()),
     }
@@ -1189,6 +1224,19 @@ fn unpack_zip_entries<R: Read + io::Seek>(
         let mut file = archive
             .by_index(i)
             .map_err(|e| format!("读取 ZIP 条目 #{} 失败: {}", i, e))?;
+        if file.is_symlink() && tracker.bundle_links.is_some() {
+            if file.size() > 4096 || is_unsafe_archive_path(Path::new(file.name())) {
+                return Err("应用包链接无效".into());
+            }
+            let rel = file.enclosed_name().ok_or("缺少应用包内相对路径")?;
+            let mut target = String::new();
+            (&mut file)
+                .take(4097)
+                .read_to_string(&mut target)
+                .map_err(|e| e.to_string())?;
+            tracker.defer_bundle_link(&rel, PathBuf::from(target))?;
+            continue;
+        }
         if file.is_symlink()
             || is_unsafe_archive_path(Path::new(file.name()))
             || file
@@ -1218,6 +1266,83 @@ fn unpack_zip_entries<R: Read + io::Seek>(
         }
     }
     Ok(())
+}
+
+/// Runs only after ordinary files have been written into a private empty staging
+/// tree. No archive file can subsequently be opened through one of these links.
+pub(super) fn materialize_bundle_links(
+    root: &Path,
+    mut links: Vec<(PathBuf, PathBuf)>,
+) -> Result<(), String> {
+    if links.is_empty() {
+        return Ok(());
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, &mut links);
+        Err("当前平台无法还原应用包内链接".into())
+    }
+    #[cfg(unix)]
+    {
+        let err = |e: io::Error| e.to_string();
+        let base = root.canonicalize().map_err(err)?;
+        for _ in 0..64 {
+            let mut deferred = Vec::new();
+            let prior = links.len();
+            for (rel, target) in links {
+                let link = base.join(&rel);
+                let app = link
+                    .ancestors()
+                    .find(|p| {
+                        p.starts_with(&base)
+                            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"))
+                    })
+                    .ok_or("应用包链接不在 .app 内")?;
+                let parent = link.parent().ok_or("应用包链接目录无效")?;
+                if is_unsafe_archive_path(&rel)
+                    || target.is_absolute()
+                    || target.as_os_str().is_empty()
+                    || link == app
+                    || !parent.starts_with(app)
+                    || parent.canonicalize().map_err(err)? != parent
+                    || !link
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                {
+                    return Err("应用包链接与其他项目冲突".into());
+                }
+                let mut depth = parent
+                    .strip_prefix(app)
+                    .map_err(|_| "应用包链接目录错误")?
+                    .components()
+                    .count();
+                for part in target.components() {
+                    match part {
+                        Component::Normal(_) => depth += 1,
+                        Component::CurDir => (),
+                        Component::ParentDir if depth > 0 => depth -= 1,
+                        _ => return Err("链接不能指向应用包外".into()),
+                    }
+                }
+                // Resolve in dependency order, including Versions/Current links.
+                match parent.join(&target).canonicalize() {
+                    Ok(dest) if dest.starts_with(app) && !parent.starts_with(&dest) => {
+                        std::os::unix::fs::symlink(&target, &link).map_err(err)?;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => deferred.push((rel, target)),
+                    _ => return Err("应用包链接终点不明确".into()),
+                }
+            }
+            if deferred.is_empty() {
+                return Ok(());
+            }
+            if prior == deferred.len() {
+                break;
+            }
+            links = deferred;
+        }
+        Err("应用包有无法还原的链接链".into())
+    }
 }
 
 fn is_unsafe_archive_path(entry_path: &Path) -> bool {
@@ -1264,6 +1389,14 @@ fn unpack_tar_entries<R: Read>(
         let mut entry = entry_res.map_err(|e| e.to_string())?;
         let entry_path = entry.path().map_err(|e| e.to_string())?.into_owned();
         let entry_type = entry.header().entry_type();
+        if entry_type.is_symlink() && tracker.bundle_links.is_some() {
+            let to = entry
+                .link_name()
+                .map_err(|e| e.to_string())?
+                .ok_or("应用包链接缺少目标")?;
+            tracker.defer_bundle_link(&entry_path, to.into_owned())?;
+            continue;
+        }
         if !(entry_type.is_dir() || entry_type.is_file()) || is_unsafe_archive_path(&entry_path) {
             tracker.omitted()?;
             continue;
@@ -1355,7 +1488,7 @@ pub(crate) fn unpack_tarball_to_staging(
     staging_dir: &Path,
     limits: ExtractLimits,
 ) -> Result<PathBuf, String> {
-    unpack_tarball_checked(installer_path, staging_dir, limits, false)
+    unpack_tarball_checked(installer_path, staging_dir, limits, false, false)
 }
 
 fn unpack_tarball_checked(
@@ -1363,6 +1496,7 @@ fn unpack_tarball_checked(
     staging_dir: &Path,
     limits: ExtractLimits,
     strict: bool,
+    bundle: bool,
 ) -> Result<PathBuf, String> {
     let lower = installer_path.as_os_str().to_string_lossy().to_lowercase();
 
@@ -1393,6 +1527,7 @@ fn unpack_tarball_checked(
     let mut archive = tar::Archive::new(reader);
     let mut tracker = ExtractTracker::new(limits);
     tracker.strict = strict;
+    tracker.bundle_links = bundle.then(Vec::new);
     unpack_tar_entries(&mut archive, staging_dir, &mut tracker).map_err(|reason| {
         tracker.rollback();
         format!(
@@ -1403,6 +1538,9 @@ fn unpack_tarball_checked(
         )
     })?;
 
+    if let Some(links) = tracker.bundle_links.take() {
+        materialize_bundle_links(staging_dir, links)?;
+    }
     let promote_dir =
         single_top_level_dir(staging_dir)?.unwrap_or_else(|| staging_dir.to_path_buf());
     Ok(promote_dir)

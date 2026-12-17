@@ -250,37 +250,34 @@ where
 }
 
 fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst)
-        .map_err(|e| format!("创建暂存应用目录失败 ({}): {}", dst.display(), e))?;
-    let entries = std::fs::read_dir(src)
-        .map_err(|e| format!("读取应用包目录失败 ({}): {}", src.display(), e))?;
-    for entry in entries.flatten() {
-        let s = entry.path();
-        let d = dst.join(entry.file_name());
-        let Ok(meta) = std::fs::symlink_metadata(&s) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            copy_dir_recursive_sync(&s, &d)?;
-        } else if meta.is_file() {
-            std::fs::copy(&s, &d).map_err(|e| {
-                format!(
-                    "复制应用文件失败 ({} -> {}): {}",
-                    s.display(),
-                    d.display(),
-                    e
-                )
-            })?;
-            #[cfg(unix)]
-            {
-                let _ = std::fs::set_permissions(&d, meta.permissions());
+    fn copy(
+        src: &Path,
+        dst: &Path,
+        rel: &Path,
+        links: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> std::io::Result<()> {
+        use std::fs;
+        fs::create_dir(dst.join(rel))?;
+        for entry in fs::read_dir(src.join(rel))? {
+            let entry = entry?;
+            let child = rel.join(entry.file_name());
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                copy(src, dst, &child, links)?;
+            } else if meta.is_file() {
+                fs::copy(&path, dst.join(&child))?;
+            } else if meta.file_type().is_symlink() {
+                links.push((child, fs::read_link(path)?));
+            } else {
+                return Err(std::io::Error::other("应用包包含不支持的文件类型"));
             }
         }
+        Ok(())
     }
-    Ok(())
+    let mut links = Vec::new();
+    copy(src, dst, Path::new(""), &mut links).map_err(|e| e.to_string())?;
+    super::super::portable::materialize_bundle_links(dst, links)
 }
 
 /// 若归档顶层包含 `.app` 包，则解包并原子安装/替换到指定父目录；未包含 `.app` 时返回 `Ok(None)` 以便调用方回退便携目录安装。
@@ -515,6 +512,62 @@ mod app_bundle_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tar_framework_preserves_relative_chain_after_staging_and_publication() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("Kit.app.tar.gz");
+        let out = flate2::write::GzEncoder::new(
+            std::fs::File::create(&archive).unwrap(),
+            flate2::Compression::default(),
+        );
+        let mut writer = tar::Builder::new(out);
+        let fw = "Kit.app/Contents/Frameworks/Kit.framework";
+        for (name, target) in [
+            (format!("{fw}/Kit"), "Versions/Current/Kit"),
+            (format!("{fw}/Versions/Current"), "A"),
+        ] {
+            let mut head = tar::Header::new_gnu();
+            head.set_entry_type(tar::EntryType::Symlink);
+            head.set_mode(0o777);
+            head.set_size(0);
+            writer.append_link(&mut head, name, target).unwrap();
+        }
+        let mut head = tar::Header::new_gnu();
+        head.set_size(3);
+        head.set_mode(0o755);
+        head.set_cksum();
+        writer
+            .append_data(&mut head, format!("{fw}/Versions/A/Kit"), &b"lib"[..])
+            .unwrap();
+        writer.into_inner().unwrap().finish().unwrap();
+        let dst = tmp.path().join("Apps");
+        let installed = install_app_archive_into(
+            &archive,
+            &AssetKind::PortableTarball,
+            &dst,
+            Placement::default(),
+        )
+        .await
+        .unwrap();
+        let key = installed
+            .bundle_path
+            .join("Contents/Frameworks/Kit.framework");
+        assert_eq!(
+            std::fs::read_link(key.join("Kit")).unwrap(),
+            Path::new("Versions/Current/Kit")
+        );
+        assert_eq!(
+            std::fs::read_link(key.join("Versions/Current")).unwrap(),
+            Path::new("A")
+        );
+        assert_eq!(std::fs::read(key.join("Kit")).unwrap(), b"lib");
+        assert_ne!(
+            key.join("Kit").metadata().unwrap().permissions().mode() & 0o111,
+            0
+        );
+    }
     #[tokio::test]
     async fn archive_collision_retains_old_bundle_and_fresh_install_reads_version() {
         let dir = yezi_net::test_support::private_tempdir();
@@ -538,6 +591,17 @@ mod app_bundle_tests {
             .unwrap();
             zw.start_file("Foo.app/Contents/MacOS/Foo", opts).unwrap();
             zw.write_all(b"bin-v2").unwrap();
+            #[cfg(unix)]
+            {
+                let fw = "Foo.app/Contents/Frameworks/Kit.framework";
+                zw.add_symlink(format!("{fw}/Kit"), "Versions/Current/Kit", opts)
+                    .unwrap();
+                zw.add_symlink(format!("{fw}/Versions/Current"), "A", opts)
+                    .unwrap();
+                zw.start_file(format!("{fw}/Versions/A/Kit"), opts.unix_permissions(0o755))
+                    .unwrap();
+                zw.write_all(b"framework").unwrap();
+            }
             zw.finish().unwrap();
         }
 
@@ -561,6 +625,19 @@ mod app_bundle_tests {
         .unwrap();
 
         let v1_app = fresh.join("Foo.app");
+        #[cfg(unix)]
+        {
+            let fw = v1_app.join("Contents/Frameworks/Kit.framework");
+            assert_eq!(
+                std::fs::read_link(fw.join("Versions/Current")).unwrap(),
+                Path::new("A")
+            );
+            assert_eq!(
+                std::fs::read_link(fw.join("Kit")).unwrap(),
+                Path::new("Versions/Current/Kit")
+            );
+            assert_eq!(std::fs::read(fw.join("Kit")).unwrap(), b"framework");
+        }
         assert_eq!(res.bundle_path, v1_app);
         assert_eq!(res.detected_version.as_deref(), Some("2.4.1"));
         assert!(!v1_app.join("Contents").join("old").exists());

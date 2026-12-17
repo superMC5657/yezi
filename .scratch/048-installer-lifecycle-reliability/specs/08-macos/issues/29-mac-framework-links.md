@@ -36,3 +36,5 @@ Bar.framework 中的 Versions/Current 指向 A，Bar 指向 Versions/Current/Bar
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+ZIP 与 tar.gz 测试从真实归档解包、暂存并发布到独立目录，法定相对 Framework 链 Kit -> Versions/Current/Kit、Versions/Current -> A 均原样可读；保留成员执行位。文件写完后才创建链接，仅允许解析到同一应用包内已有目标；普通便携包沿用原策略。Linux 的 installer::platform::macos 10/10；没有运行 macOS 动态加载、DMG 挂载或原生签名验收。
