@@ -19,6 +19,75 @@ pub(in crate::installer) struct Identity {
 
 const FIELDS: &str = "-f=${Package}|${Architecture}|${Version}|${db:Status-Status}";
 
+/// Bounded advisory evidence: report only mandatory, unqualified dependencies
+/// whose name (including virtual providers) is absent from a complete local
+/// inventory. Versioned/alternative/architecture expressions remain dpkg's
+/// responsibility. No resolver or system mutation is invoked here.
+pub(super) fn missing_plain_dependencies(sys: &dyn Host, id: &Identity) -> Option<Vec<String>> {
+    const INVENTORY: &str =
+        "-f=${Package}\t${Architecture}\t${Version}\t${db:Status-Status}\t${Pre-Depends}\t${Depends}\t${Provides}\n";
+    let inventory = sys.query(QUERY, &["-W", INVENTORY]).ok()?;
+    let mut required = None;
+    let mut anchor = false;
+    let mut available = std::collections::BTreeSet::new();
+    for row in inventory.lines() {
+        let mut fields = row.split('\t');
+        let (
+            Some(name),
+            Some(arch),
+            Some(version),
+            Some(status),
+            Some(pre),
+            Some(deps),
+            Some(provides),
+            None,
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
+            return None;
+        };
+        if name == id.name && arch == id.arch && version == id.version && partial(status) {
+            if required.replace([pre, deps]).is_some() {
+                return None;
+            }
+        }
+        if name == "dpkg" && status == "installed" {
+            anchor = true;
+        }
+        if !matches!(
+            status,
+            "installed" | "triggers-pending" | "triggers-awaited"
+        ) {
+            continue;
+        }
+        available.insert(name);
+        for part in provides.split(',') {
+            if let Some(name) = part.split_ascii_whitespace().next() {
+                available.insert(name.split_once(':').map_or(name, |(base, _)| base));
+            }
+        }
+    }
+    let candidates = required?
+        .into_iter()
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+        .filter(|name| !available.contains(name) && policy::valid(&format!("{name}:all"), "0"))
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+    // If the set is too large, it is incomplete for the UI; do not imply an
+    // exhaustive recommendation or construct a package-manager command.
+    (anchor && candidates.len() <= 12 && candidates.iter().map(String::len).sum::<usize>() <= 256)
+        .then(|| candidates.into_iter().collect())
+}
+
 pub(super) fn partial(status: &str) -> bool {
     matches!(status, "unpacked" | "half-configured" | "half-installed")
 }
@@ -789,15 +858,27 @@ pub(in crate::installer) async fn deploy(
     let identity = archive.identity;
     drop(archive._file);
     if let Err(error) = outcome {
-        let status = run_blocking(move || identity.state(&*sys)).await?;
-        let partial = status
-            .as_ref()
-            .ok()
-            .and_then(|s| s.as_deref())
-            .is_some_and(|s| s.rsplit_once('|').is_some_and(|(_, v)| partial(v)));
-        intent.failed(state, status)?;
+        let (status, partial, missing) = run_blocking(move || {
+            let status = identity.state(&*sys);
+            let partial = status
+                .as_ref()
+                .ok()
+                .and_then(|s| s.as_deref())
+                .is_some_and(|s| {
+                    s.rsplit_once('|')
+                        .is_some_and(|(label, v)| label == identity.label() && partial(v))
+                });
+            let missing = if partial {
+                missing_plain_dependencies(&*sys, &identity).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (status, partial, missing)
+        })
+        .await?;
+        intent.failed(state, status, &missing)?;
         if partial {
-            return Err(format!("软件包已部分安装，尚未完成配置。{error}").into());
+            return Err(format!("{}。{error}", super::journal::repair_feedback(&missing)).into());
         }
         return Err(error);
     }

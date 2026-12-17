@@ -8,6 +8,7 @@ pub use install::import_evidence;
 pub use journal::{prepare_entry_selection, scanner_choices};
 pub(super) mod inventory;
 mod journal;
+pub(in crate::installer) use journal::stop_known_blocked_repair;
 pub(super) use journal::{reconcile as reconcile_install, Target};
 #[cfg(test)]
 mod lifecycle_tests;

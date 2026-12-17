@@ -390,6 +390,10 @@ impl InstallEngine {
             return Err("升级必须保留现有程序名".into());
         }
         req.preview_single_file(host.os)?;
+        #[cfg(target_os = "linux")]
+        if host.os == DetectedOs::Linux {
+            super::deb::stop_known_blocked_repair(state, &req.app_id).await?;
+        }
         let mut effective_mode = plan::resolve_effective_mode(
             req.mode,
             existing.is_some(),

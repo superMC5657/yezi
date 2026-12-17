@@ -11,6 +11,59 @@ use yezi_db::Database;
 use yezi_model::models::{InstallScope, InstalledApp, VersionSource};
 
 const BLOCKED: &str = "之前的 deb 安装仍待核对。请刷新已安装列表或使用原包管理器。";
+pub(super) fn repair_feedback(missing: &[String]) -> String {
+    if missing.is_empty() {
+        "软件包已部分安装，尚未完成配置。请在系统包管理器中核对依赖，再用原安装包重试".to_owned()
+    } else {
+        format!(
+            "软件包已部分安装，尚未完成配置。缺少依赖：{}。请在系统包管理器中补齐后，再用原安装包重试",
+            missing.join("、")
+        )
+    }
+}
+
+/// Avoid another download or authorization prompt for a known incomplete
+/// configuration. Without conclusive local evidence the original checksum and
+/// exact package checks still govern the normal, explicit retry.
+pub(in crate::installer) async fn stop_known_blocked_repair(
+    state: &dyn InstallerHost,
+    app: &str,
+) -> AppResult<()> {
+    let (pending, revision) = {
+        let db = state.db()?;
+        (db.deb_repair_intent(app)?, db.installation_revision(app)?)
+    };
+    let Some((raw, phase)) = pending else {
+        return Ok(());
+    };
+    if phase != "deb_partial" {
+        return Ok(());
+    }
+    let info: Intent = serde_json::from_str(&raw)?;
+    if info.app != app || info.revision != revision {
+        return Ok(());
+    }
+    let Ok(identity) = Identity::parse(&info.package) else {
+        return Ok(());
+    };
+    let Ok(sys) = super::host(state) else {
+        return Ok(());
+    };
+    let missing = crate::installer::run_blocking(move || {
+        let current = identity.state(&*sys).ok().flatten()?;
+        let (label, status) = current.rsplit_once('|')?;
+        if label != identity.label() || !super::install::partial(status) {
+            return None;
+        }
+        super::install::missing_plain_dependencies(&*sys, &identity)
+    })
+    .await?;
+    if let Some(missing) = missing.filter(|m| !m.is_empty()) {
+        return Err(format!("{}。本次未启动安装器。", repair_feedback(&missing)).into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(in crate::installer) struct Intent {
     id: String,
@@ -142,6 +195,7 @@ impl Intent {
         &self,
         state: &dyn InstallerHost,
         after: Result<Option<String>, String>,
+        missing: &[String],
     ) -> AppResult<()> {
         let db = state.db()?;
         db.durable(|| match after.as_ref() {
@@ -152,11 +206,7 @@ impl Intent {
                     })
                 }) =>
             {
-                self.transition(
-                    &db,
-                    "deb_partial",
-                    Some("软件包部分安装，请补齐依赖后用同一安装包重试"),
-                )
+                self.transition(&db, "deb_partial", Some(&repair_feedback(missing)))
             }
             Ok(v) if v == &self.before => self.transition(&db, "deb_unchanged", None),
             _ => self.transition(&db, "deb_wait", Some("软件包状态已变或未知，请刷新核对")),
@@ -484,13 +534,11 @@ pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()
         if let Some((label, status)) = actual.as_deref().and_then(|s| s.rsplit_once('|')) {
             if label == info.package && super::install::partial(status) {
                 if phase != "deb_partial" {
+                    let missing = super::install::missing_plain_dependencies(&*sys, &ident)
+                        .unwrap_or_default();
                     let db = state.db()?;
                     row_write(db.durable(|| {
-                        info.transition(
-                            &db,
-                            "deb_partial",
-                            Some("包管理器报告部分安装，请补齐依赖后用原摘要安装包重试"),
-                        )
+                        info.transition(&db, "deb_partial", Some(&repair_feedback(&missing)))
                     }))?;
                 }
                 continue;

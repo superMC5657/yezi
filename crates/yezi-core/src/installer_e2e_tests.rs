@@ -5139,6 +5139,7 @@ mod isolated_deb_facade {
             .status()
             .unwrap()
             .success());
+        let requests = RequestLog::default();
         let site = start_mock_github_logged(
             MockReleaseSpec {
                 tag_name: "2.0",
@@ -5149,24 +5150,39 @@ mod isolated_deb_facade {
                     true,
                 )],
             },
-            Some(RequestLog::default()),
+            Some(requests.clone()),
             false,
         )
         .await;
         let first = boot(data.path(), &s).await;
-        assert!(DEB_API
+        let initial_error = DEB_API
             .scope(
                 site.base.clone(),
                 s.scope(first.installer().install_app_attempt(
                     req(InstallMode::Install),
                     None,
-                    Some(7)
-                ))
+                    Some(7),
+                )),
             )
             .await
             .unwrap_err()
-            .to_string()
-            .contains("部分安装"));
+            .to_string();
+        assert!(
+            initial_error.contains("部分安装") && initial_error.contains("repair-addon"),
+            "{initial_error}"
+        );
+        assert!(first
+            .state
+            .db()
+            .unwrap()
+            .uninstall_history()
+            .unwrap()
+            .iter()
+            .filter_map(|row| serde_json::from_str::<serde_json::Value>(row).ok())
+            .any(|row| row["status"] == "needs_review"
+                && row["target"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("repair-addon"))));
         assert!(first
             .installer()
             .get_installed_apps()
@@ -5175,6 +5191,27 @@ mod isolated_deb_facade {
             .is_empty());
         drop(first);
         let rt = boot(data.path(), &s).await;
+        let log = root.join("var/log/dpkg.log");
+        let before_blocked = fs::read_to_string(&log).unwrap();
+        let remote_before = requests.lock().unwrap().len();
+        let blocked = DEB_API
+            .scope(
+                site.base.clone(),
+                s.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(71),
+                )),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            blocked.contains("repair-addon") && blocked.contains("未启动安装器"),
+            "{blocked}"
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), before_blocked);
+        assert_eq!(requests.lock().unwrap().len(), remote_before);
         let dep = root.join("repair-addon.deb");
         fs::write(
             &dep,
@@ -5182,7 +5219,6 @@ mod isolated_deb_facade {
         )
         .unwrap();
         independent_dpkg(&s, &["-i", "--", dep.to_str().unwrap()]);
-        let log = root.join("var/log/dpkg.log");
         let before = fs::read_to_string(&log).unwrap();
         let f = rt.installer();
         let fix = |attempt| {
