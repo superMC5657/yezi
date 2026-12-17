@@ -40,6 +40,38 @@ rr -U -- "$archive"
 [ "$(cat "$t/root/opt/$package/version")" = "$v" ]
 [ "$(rr -qf /opt/$package/version --qf '%{NAME}')" = "$package" ]
 done
+# Same archive and NEVRA need not identify the same installed instance.
+instance=$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")
+rr -U --replacepkgs -- "$archive"
+replacement=$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")
+case "$instance:$replacement" in *[!0-9:]*|:*|*:) exit 1;; esac
+[ "$instance" != "$replacement" ]
+[ "$(rr -q --qf "$fmt" -- "$package.noarch")" = "$desired" ]
+# A benign neighbour needs this package. The native dry run refuses and
+# both survive. Never use dependency overrides or an automatic cascade.
+neighbor=yezi-048-neighbor
+cat > "$t/neighbor.spec" <<SPEC
+Name: $neighbor
+Version: 1
+Release: 1
+Summary: ordinary reverse dependency
+License: MIT
+BuildArch: noarch
+Requires: $package
+%description
+Scriptless fixture for a native read-only removal preview.
+%install
+mkdir -p %{buildroot}/opt/$neighbor
+echo neighbor > %{buildroot}/opt/$neighbor/version
+%files
+/opt/$neighbor/version
+SPEC
+"$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/neighbor.spec" >"$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }
+rr -U -- "$t/build/RPMS/noarch/$neighbor-1-1.noarch.rpm"
+if rr -e --test -- "$package.noarch"; then echo 'inconsistent dependency preview' >&2; exit 1; fi
+[ "$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")" = "$replacement" ]
+[ "$(cat "$t/root/opt/$neighbor/version")" = neighbor ]
+rr -e -- "$neighbor.noarch"
 rr -e -- "$package.noarch"
 [ ! -e "$t/root/opt/$package/version" ]
 if rr -q -- "$package.noarch"; then exit 1; fi
