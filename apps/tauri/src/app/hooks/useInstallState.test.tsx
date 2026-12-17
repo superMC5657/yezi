@@ -351,8 +351,12 @@ describe('useInstallState：安装流', () => {
       expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(status);
       expect(rendered.result.current.installedApps.find(row => row.app_id === id)?.version).toBe('1.0');
     }
+    // A native invoke returns a fresh deserialized list even when its rows are unchanged.
+    const reads = mocks.reconciledInstallAttempts.mock.calls.length;
+    mocks.getInstalledApps.mockResolvedValueOnce([{ ...first }]);
     mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 76]]));
     await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(mocks.reconciledInstallAttempts).toHaveBeenCalledTimes(reads + 1);
     expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe('install_needs_verification');
     mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 77]]));
     mocks.getInstalledApps.mockResolvedValueOnce([{ ...first, version: '2.0' }]);
