@@ -3,6 +3,8 @@
 #[cfg(test)]
 pub(super) mod consent;
 mod install;
+mod journal;
+pub(super) use journal::{reconcile as reconcile_install, Target};
 #[cfg(test)]
 mod lifecycle_tests;
 pub(super) use install::{deploy, Identity};

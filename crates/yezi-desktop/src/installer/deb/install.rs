@@ -19,7 +19,7 @@ pub(in crate::installer) struct Identity {
 
 const FIELDS: &str = "-f=${Package}|${Architecture}|${Version}|${db:Status-Status}";
 
-fn partial(status: &str) -> bool {
+pub(super) fn partial(status: &str) -> bool {
     matches!(status, "unpacked" | "half-configured" | "half-installed")
 }
 
@@ -69,7 +69,41 @@ impl Identity {
         named && compatible
     }
 
-    fn id(&self) -> String {
+    pub(super) fn label(&self) -> String {
+        format!("{}|{}|{}", self.name, self.arch, self.version)
+    }
+    pub(super) fn display_version(&self) -> String {
+        yezi_scanner::linux::clean_distro_package_version(&self.version)
+    }
+    pub(super) fn state(&self, sys: &dyn Host) -> Result<Option<String>, String> {
+        // dpkg-query exit 1 covers both a real miss and diagnostic errors. Only
+        // a complete, valid listing containing the system's own dpkg is useful.
+        let fmt = format!("{FIELDS}\n");
+        let rows = sys.query(QUERY, &["-W", &fmt])?;
+        let mut sentinel = false;
+        let mut found = None;
+        for line in rows.lines() {
+            let mut f = line.split('|');
+            let (Some(n), Some(a), Some(v), Some(s), None) =
+                (f.next(), f.next(), f.next(), f.next(), f.next())
+            else {
+                return Err("系统包库记录不完整".into());
+            };
+            if n == "dpkg" && s == "installed" {
+                sentinel = true;
+            }
+            if n == self.name && a == self.arch && !matches!(s, "config-files" | "not-installed") {
+                if v.is_empty() || found.replace(line.to_owned()).is_some() {
+                    return Err("系统包库记录不唯一".into());
+                }
+            }
+        }
+        if !sentinel {
+            return Err("无法核实系统 dpkg 数据库".into());
+        }
+        Ok(found)
+    }
+    pub(super) fn id(&self) -> String {
         format!("{}:{}", self.name, self.arch)
     }
 
@@ -210,7 +244,7 @@ impl Identity {
         self.check_system_version(sys)
     }
 
-    fn locate(&self, sys: &dyn Host, hints: &[String]) -> Result<String, String> {
+    pub(super) fn locate(&self, sys: &dyn Host, hints: &[String]) -> Result<String, String> {
         let list = sys.query(QUERY, &["-L", "--", &self.id()])?;
         let paths: std::collections::HashSet<_> = list
             .lines()
@@ -317,6 +351,7 @@ pub(in crate::installer) struct Deployment {
     pub path: String,
     pub version: String,
     pub receipt: String,
+    pub intent: super::journal::Intent,
 }
 
 pub(in crate::installer) async fn deploy(
@@ -324,7 +359,7 @@ pub(in crate::installer) async fn deploy(
     runner: ExternalInstallerRunner,
     source: &Path,
     digest: &str,
-    id: &str,
+    target: super::Target<'_>,
     mut hints: Vec<String>,
     existing: Option<&InstalledApp>,
 ) -> crate::AppResult<Deployment> {
@@ -339,48 +374,53 @@ pub(in crate::installer) async fn deploy(
         None
     };
     let source = source.to_owned();
-    let digest = digest.to_owned();
+    let sealed_digest = digest.to_owned();
     let guard = coordination::current_guard().ok_or("缺少安装锁")?;
     let check = Arc::clone(&sys);
-    let archive = run_blocking(move || -> crate::AppResult<Archive> {
-        let file = Archive::prepare(&*check, &source, &digest)?;
+    let (archive, before) = run_blocking(move || -> crate::AppResult<(Archive, Option<String>)> {
+        let file = Archive::prepare(&*check, &source, &sealed_digest)?;
         guard.lock_package(&file.identity.id())?;
         file.identity.check_target(&*check, previous)?;
         guard.invalidate()?;
-        Ok(file)
+        let before = file.identity.state(&*check)?;
+        Ok((file, before))
     })
     .await??;
+    let id = target.id;
+    hints.push(id.rsplit('/').next().unwrap_or(id).to_owned());
+    let mut intent =
+        super::journal::Intent::begin(state, &target, &archive.identity, digest, before, &hints)?;
     let outcome = runner(&archive.path, &AssetKind::Deb, id).await;
     let identity = archive.identity;
     drop(archive._file);
     if let Err(error) = outcome {
-        if error.is_cancelled() {
-            return Err(error);
-        }
-        let status =
-            run_blocking(move || sys.query(QUERY, &["-W", FIELDS, "--", &identity.id()])).await?;
-        if status.is_ok_and(|s| {
-            s.trim_end()
-                .rsplit_once('|')
-                .is_some_and(|(_, s)| partial(s))
-        }) {
+        let status = run_blocking(move || identity.state(&*sys)).await?;
+        let partial = status
+            .as_ref()
+            .ok()
+            .and_then(|s| s.as_deref())
+            .is_some_and(|s| s.rsplit_once('|').is_some_and(|(_, v)| partial(v)));
+        intent.failed(state, status)?;
+        if partial {
             return Err(format!("软件包已部分安装，尚未完成配置。{error}").into());
         }
         return Err(error);
     }
-    hints.push(id.rsplit('/').next().unwrap_or(id).to_owned());
-    run_blocking(move || -> crate::AppResult<Deployment> {
+    let (path, version, receipt) = run_blocking(move || -> crate::AppResult<_> {
         let live = Identity::query(&*sys, &identity.id(), false)?;
         if live != identity {
             return Err("系统安装的软件包版本与 deb 归档不符".into());
         }
         let path = live.locate(&*sys, &hints)?;
         let receipt = live.attest(&*sys, &logical_path(&*sys, &path)?)?;
-        Ok(Deployment {
-            path,
-            version: yezi_scanner::linux::clean_distro_package_version(&live.version),
-            receipt,
-        })
+        Ok((path, live.display_version(), receipt))
     })
-    .await?
+    .await??;
+    intent.observed(state, &path, &receipt)?;
+    Ok(Deployment {
+        path,
+        version,
+        receipt,
+        intent,
+    })
 }

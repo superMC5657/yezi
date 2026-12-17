@@ -826,7 +826,13 @@ impl InstallEngine {
                 env.run_external_installer,
                 dest_path,
                 &actual_sha256,
-                &detail.core.id,
+                super::deb::Target {
+                    id: &detail.core.id,
+                    name: &detail.core.name,
+                    asset: &asset.name,
+                    release: &detail.core.latest_version,
+                    revision,
+                },
                 hints,
                 existing,
             )
@@ -839,7 +845,7 @@ impl InstallEngine {
                     image_proof: None,
                     backup: None,
                 }),
-                Some(result.receipt),
+                Some((result.receipt, result.intent)),
             )
         } else {
             (None, None)
@@ -1014,8 +1020,9 @@ impl InstallEngine {
                 #[cfg(windows)]
                 managed::save_receipt(&db, &installed_app, &receipt)?;
                 #[cfg(target_os = "linux")]
-                if let Some(receipt) = receipt {
+                if let Some((receipt,intent)) = receipt {
                     managed::save_receipt(&db, &installed_app, &receipt)?;
+                    intent.finish(&db)?;
                 }
                 Ok(())
             })?;

@@ -22,6 +22,10 @@ pub struct DebSandbox {
 }
 
 impl DebSandbox {
+    #[cfg(feature = "deb-fixture")]
+    pub fn current() -> Option<Arc<Self>> {
+        active()
+    }
     pub fn new() -> Result<Arc<Self>, String> {
         for exe in [DPKG, QUERY, APT, "/usr/bin/dpkg-deb"] {
             if !Path::new(exe).is_file() {

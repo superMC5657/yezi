@@ -14,6 +14,11 @@ pub struct Installation {
 }
 
 impl Database {
+    pub fn deb_pending_intents(&self) -> Result<Vec<(String, String, String, String)>> {
+        let mut stmt=self.conn.prepare("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed') ORDER BY rowid")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
+    }
     pub fn installation(&self, id: &str) -> Result<Installation> {
         self.conn.query_row(
             "SELECT installation_id,generation,preview_epoch,layout,ownership,file_proof,removal_grant

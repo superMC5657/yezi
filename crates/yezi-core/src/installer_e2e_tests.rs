@@ -3081,21 +3081,91 @@ mod isolated_deb_facade {
             .success());
         fs::read(out).unwrap()
     }
-    fn boot(data: &Path, sandbox: &Arc<DebSandbox>) -> Arc<crate::runtime::CoreRuntime> {
+    async fn boot(data: &Path, sandbox: &Arc<DebSandbox>) -> Arc<crate::runtime::CoreRuntime> {
         let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(data.to_owned());
         opts.register_protocol = false;
         opts.background_tasks = false;
         opts.init_logger = false;
-        let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
-        assert!(rt.state.deb_test_system.set(sandbox.clone()).is_ok());
-        rt
+        sandbox
+            .scope(async move { crate::runtime::CoreRuntime::bootstrap(opts).unwrap() })
+            .await
     }
     fn req(mode: InstallMode) -> InstallRequest {
         InstallRequest {
             app_id: "acme/review-ide".into(),
             mode,
             ..Default::default()
+        }
+    }
+    #[tokio::test]
+    async fn failed_receipt_commit_recovers_only_once_without_rerunning_dpkg() {
+        let sandbox = DebSandbox::new().unwrap();
+        let data = yezi_net::test_support::private_tempdir();
+        let root = sandbox.root_path();
+        let rt = boot(data.path(), &sandbox).await;
+        let release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "review-ide_1.0_all.deb",
+                    5_000_000,
+                    build(root, "1.0"),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        rt.state.db().unwrap().exec_write("CREATE TRIGGER deny_test_receipt BEFORE INSERT ON installer_evidence BEGIN SELECT RAISE(ABORT,'simulated receipt failure'); END",[]).unwrap();
+        let err = DEB_API
+            .scope(
+                release.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(9),
+                )),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("simulated receipt failure"),
+            "{err}"
+        );
+        let logs = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("usr/sbin/review-ide")).unwrap(),
+            "1.0"
+        );
+        {
+            let db = rt.state.db().unwrap();
+            assert!(db.get_managed_record("acme/review-ide").unwrap().is_none());
+            assert_eq!(db.deb_pending_intents().unwrap()[0].3, "deb_observed");
+            assert!(db
+                .record_exists("SELECT 1 FROM uninstall_history WHERE kind='operation'", [])
+                .unwrap());
+            db.exec_write("DROP TRIGGER deny_test_receipt", []).unwrap();
+        }
+        drop(rt);
+        let mut rev = None;
+        for _ in 0..2 {
+            let rt = boot(data.path(), &sandbox).await;
+            let apps = rt.installer().get_installed_apps().await.unwrap();
+            assert!(apps
+                .iter()
+                .any(|a| a.app_id == "acme/review-ide" && a.version == "1.0"));
+            let db = rt.state.db().unwrap();
+            let r = db.installation_revision("acme/review-ide").unwrap();
+            assert_eq!(r, *rev.get_or_insert(r));
+            assert!(db.deb_pending_intents().unwrap().is_empty());
+            assert_eq!(
+                db.query_scalar_opt::<i64, _>("SELECT count(*) FROM installer_evidence", [])
+                    .unwrap(),
+                Some(1)
+            );
+            assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), logs);
         }
     }
     #[tokio::test]
@@ -3139,7 +3209,7 @@ mod isolated_deb_facade {
                 false,
             )
             .await;
-            let rt = boot(data.path(), &sandbox);
+            let rt = boot(data.path(), &sandbox).await;
             if mode == InstallMode::Update {
                 let found = sandbox
                     .scope(rt.installer().get_installed_apps())
@@ -3185,7 +3255,7 @@ mod isolated_deb_facade {
         )
         .await;
         let before = fs::read(root.join("var/log/dpkg.log")).unwrap();
-        let rt = boot(data.path(), &sandbox);
+        let rt = boot(data.path(), &sandbox).await;
         assert!(DEB_API
             .scope(
                 bad.base.clone(),
@@ -3212,7 +3282,7 @@ mod isolated_deb_facade {
         assert!(!log.iter().any(|r| r.lines().next().is_some_and(
             |s| s.contains("GET /dl/") && (s.contains("debian12") || s.contains("canary"))
         )));
-        let rt = boot(data.path(), &sandbox);
+        let rt = boot(data.path(), &sandbox).await;
         sandbox
             .scope(async {
                 use crate::services::UninstallOutcome;

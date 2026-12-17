@@ -333,6 +333,14 @@ impl InstallerFacade {
     }
 
     pub async fn get_installed_apps(&self) -> AppResult<Vec<InstalledApp>> {
+        #[cfg(target_os = "linux")]
+        if !self.state.db()?.deb_pending_intents()?.is_empty() {
+            let state = self.state.clone();
+            crate::installer::run_blocking(move || {
+                crate::installer::startup::refresh_deb(state.as_ref())
+            })
+            .await??;
+        }
         super::installer_query::get_installed_apps(&self.state).await
     }
 
