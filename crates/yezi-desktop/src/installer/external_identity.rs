@@ -1,0 +1,311 @@
+//! Installer observations, not authorization. Never use a scanner name match,
+//! a path or a digest by itself to identify an installed product.
+use super::AssetKind;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProductIdentity {
+    pub product: String,
+    pub publisher: String,
+    pub component: String,
+}
+
+impl ProductIdentity {
+    #[cfg(any(windows, target_os = "macos"))]
+    fn new(product: &str, publisher: &str, component: &str) -> Option<Self> {
+        let field = |s: &str| {
+            let s = s.trim();
+            (!s.is_empty() && s.len() <= 512).then(|| s.to_lowercase())
+        };
+        Some(Self {
+            product: field(product)?,
+            publisher: field(publisher)?,
+            component: field(component)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExpectedProduct {
+    pub product: String,
+    pub publisher: String,
+    pub msi_code: Option<String>,
+}
+
+impl ExpectedProduct {
+    pub(super) fn matches(&self, proof: &ProductIdentity) -> bool {
+        self.product == proof.product && self.publisher == proof.publisher
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProgramEvidence {
+    pub identity: ProductIdentity,
+    pub version: Option<String>,
+}
+
+pub(super) fn installer_product(path: &Path, kind: &AssetKind) -> Option<ExpectedProduct> {
+    #[cfg(windows)]
+    return win::installer_product(path, kind);
+    #[cfg(not(windows))]
+    {
+        let _ = (path, kind);
+        None
+    }
+}
+
+pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
+    #[cfg(windows)]
+    return win::installed_candidates(expected);
+    #[cfg(not(windows))]
+    {
+        let _ = expected;
+        None
+    }
+}
+
+pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
+    #[cfg(windows)]
+    return win::program(path);
+    #[cfg(target_os = "macos")]
+    {
+        let parent = path.parent()?.parent()?;
+        let meta = yezi_scanner::macos::read_info_plist(&parent.join("Info.plist"))?;
+        if path.parent()?.file_name()?.to_str()? != "MacOS"
+            || parent.file_name()?.to_str()? != "Contents"
+            || path.file_name()?.to_str()? != yezi_scanner::macos::verified_main_name(&meta)?
+        {
+            return None;
+        }
+        let id = meta.identifier.as_deref()?;
+        // The product namespace is the bundle identifier, not the display name.
+        Some(ProgramEvidence {
+            identity: ProductIdentity::new(id, id, meta.executable.as_deref()?)?,
+            version: meta.version_string().map(str::to_owned),
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    use winreg::{enums::*, RegKey};
+    use yezi_scanner::AppScanner;
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn version_strings(path: &Path, fields: &[&str]) -> Option<Vec<String>> {
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut handle = 0;
+        // SAFETY: Windows APIs receive valid null-terminated strings and a sized output buffer.
+        let len = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), &mut handle) };
+        if len == 0 || len > 1024 * 1024 {
+            return None;
+        }
+        let mut data = vec![0u8; len as usize];
+        if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, len, data.as_mut_ptr().cast()) } == 0 {
+            return None;
+        }
+        let query = |key: &str, unit: usize| -> Option<&[u8]> {
+            let mut ptr = std::ptr::null_mut();
+            let mut len: u32 = 0;
+            if unsafe {
+                VerQueryValueW(data.as_ptr().cast(), wide(key).as_ptr(), &mut ptr, &mut len)
+            } == 0
+                || ptr.is_null()
+            {
+                return None;
+            }
+            let start = (ptr as usize).checked_sub(data.as_ptr() as usize)?;
+            data.get(start..start.checked_add((len as usize).checked_mul(unit)?)?)
+        };
+        let translations = query(r"\VarFileInfo\Translation", 1)?;
+        let mut proven: Option<Vec<String>> = None;
+        for lang in translations.chunks_exact(4).take(64) {
+            let language = u16::from_le_bytes([lang[0], lang[1]]);
+            let codepage = u16::from_le_bytes([lang[2], lang[3]]);
+            let entry = fields
+                .iter()
+                .map(|field| {
+                    let key = format!(r"\StringFileInfo\{language:04x}{codepage:04x}\{field}");
+                    let raw = query(&key, 2)?;
+                    let utf16: Vec<_> = raw
+                        .chunks_exact(2)
+                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                        .take_while(|v| *v != 0)
+                        .collect();
+                    let text = String::from_utf16(&utf16).ok()?;
+                    let text = text.trim();
+                    (!text.is_empty() && text.len() <= 512).then(|| text.to_lowercase())
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(entry) = entry {
+                if proven.as_ref().is_some_and(|prior| prior != &entry) {
+                    return None;
+                }
+                proven = Some(entry);
+            }
+        }
+        proven
+    }
+
+    pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
+        let fields = version_strings(path, &["ProductName", "CompanyName", "InternalName"])?;
+        Some(ProgramEvidence {
+            identity: ProductIdentity::new(&fields[0], &fields[1], &fields[2])?,
+            version: AppScanner::read_exe_version(path.to_str()?),
+        })
+    }
+
+    // MSI metadata is opened read-only. None of these APIs executes any installer action.
+    #[link(name = "msi")]
+    extern "system" {
+        fn MsiOpenDatabaseW(path: *const u16, mode: *const u16, out: *mut u32) -> u32;
+        fn MsiDatabaseOpenViewW(db: u32, query: *const u16, out: *mut u32) -> u32;
+        fn MsiViewExecute(view: u32, params: u32) -> u32;
+        fn MsiViewFetch(view: u32, out: *mut u32) -> u32;
+        fn MsiRecordGetStringW(record: u32, field: u32, out: *mut u16, size: *mut u32) -> u32;
+        fn MsiCloseHandle(handle: u32) -> u32;
+    }
+
+    struct Handle(u32);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                // SAFETY: unique, Windows-issued handle.
+                unsafe { MsiCloseHandle(self.0) };
+            }
+        }
+    }
+
+    fn msi_properties(path: &Path) -> Option<ExpectedProduct> {
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut db = Handle(0);
+        // SAFETY: null is MSIDBOPEN_READONLY. Out parameters are initialized and
+        // owned by RAII guards. Queries below are constant and never execute package code.
+        if unsafe { MsiOpenDatabaseW(path.as_ptr(), std::ptr::null(), &mut db.0) } != 0 {
+            return None;
+        }
+        let property = |query: &str| -> Option<String> {
+            let mut view = Handle(0);
+            let mut row = Handle(0);
+            let mut value = [0u16; 513];
+            let mut len = value.len() as u32;
+            if unsafe {
+                MsiDatabaseOpenViewW(db.0, wide(query).as_ptr(), &mut view.0) != 0
+                    || MsiViewExecute(view.0, 0) != 0
+                    || MsiViewFetch(view.0, &mut row.0) != 0
+                    || MsiRecordGetStringW(row.0, 1, value.as_mut_ptr(), &mut len) != 0
+            } {
+                return None;
+            }
+            let raw = String::from_utf16(value.get(..len as usize)?).ok()?;
+            let s = raw.trim();
+            (!s.is_empty()).then(|| s.to_lowercase())
+        };
+        Some(ExpectedProduct {
+            product: property("SELECT `Value` FROM `Property` WHERE `Property`='ProductName'")?,
+            publisher: property("SELECT `Value` FROM `Property` WHERE `Property`='Manufacturer'")?,
+            msi_code: Some(msi_product_code(property(
+                "SELECT `Value` FROM `Property` WHERE `Property`='ProductCode'",
+            )?)?),
+        })
+    }
+
+    fn msi_product_code(code: String) -> Option<String> {
+        let raw = code.as_bytes();
+        (raw.len() == 38
+            && raw[0] == b'{'
+            && raw[37] == b'}'
+            && raw[1..37].iter().enumerate().all(|(index, byte)| {
+                if [8, 13, 18, 23].contains(&index) {
+                    *byte == b'-'
+                } else {
+                    byte.is_ascii_hexdigit()
+                }
+            }))
+        .then_some(code)
+    }
+
+    pub(super) fn installer_product(path: &Path, kind: &AssetKind) -> Option<ExpectedProduct> {
+        match kind {
+            AssetKind::Msi => msi_properties(path),
+            AssetKind::SetupExe => {
+                let fields = version_strings(path, &["ProductName", "CompanyName"])?;
+                Some(ExpectedProduct {
+                    product: fields[0].clone(),
+                    publisher: fields[1].clone(),
+                    msi_code: None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+                let root = match RegKey::predef(hive).open_subkey_with_flags(
+                    r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                    KEY_READ | view,
+                ) {
+                    Ok(root) => root,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return None,
+                };
+                for key in root.enum_keys() {
+                    let key = key.ok()?;
+                    if expected
+                        .msi_code
+                        .as_ref()
+                        .is_some_and(|code| !key.eq_ignore_ascii_case(code))
+                    {
+                        continue;
+                    }
+                    let row = root.open_subkey_with_flags(&key, KEY_READ | view).ok()?;
+                    let read = |name| row.get_value::<String, _>(name).ok();
+                    if !read("DisplayName")
+                        .is_some_and(|v| v.trim().to_lowercase() == expected.product)
+                        || !read("Publisher")
+                            .is_some_and(|v| v.trim().to_lowercase() == expected.publisher)
+                        || expected.msi_code.is_some()
+                            && row.get_value::<u32, _>("WindowsInstaller").ok() != Some(1)
+                    {
+                        continue;
+                    }
+                    let target = read("DisplayIcon")
+                        .and_then(|v| AppScanner::clean_display_icon(&v))
+                        .filter(|path| {
+                            path.is_file()
+                                && path
+                                    .extension()
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                                && AppScanner::is_valid_app_executable(path, &[])
+                        })
+                        .or_else(|| read("InstallLocation").map(PathBuf::from))?;
+                    if !target.is_absolute() {
+                        return None;
+                    }
+                    paths.push(target);
+                    if paths.len() > 128 {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(paths)
+    }
+}

@@ -1,6 +1,10 @@
 //! Read-only rechecks survive app/process restarts. A platform exit that requests
 //! a reboot must never be interpreted as permission to launch the runner again.
-use super::{leftovers::History, InstallerHost};
+use super::{
+    external_identity::{ExpectedProduct, ProductIdentity},
+    leftovers::History,
+    InstallerHost,
+};
 use crate::{AppError, AppResult};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -9,11 +13,30 @@ use std::path::{Path, PathBuf};
 use yezi_db::Database;
 
 const KIND: &str = "external_install_check";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Program {
+    pub entry: PathBuf,
+    pub sha256: String,
+    pub identity: ProductIdentity,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct FreshBaseline {
+    pub expected: ExpectedProduct,
+    pub entries: Vec<PathBuf>,
+}
 #[derive(Serialize, Deserialize)]
 pub(super) struct Receipt {
     #[serde(flatten)]
     pub row: History,
-    pub observed: Option<(PathBuf, String)>,
+    // Older receipts intentionally deserialize without evidence. They remain
+    // pending and never inherit a replacement's identity or get relaunched.
+    #[serde(default)]
+    pub bound_before: Option<Program>,
+    #[serde(default)]
+    pub fresh_before: Option<FreshBaseline>,
     asset_sha256: String,
     revision: i64,
     pub restart_code: Option<i32>,
@@ -34,7 +57,8 @@ impl Receipt {
         name: &str,
         release: &str,
         target: Option<&Path>,
-        observed: Option<(PathBuf, String)>,
+        bound_before: Option<Program>,
+        fresh_before: Option<FreshBaseline>,
         asset_sha256: &str,
         revision: i64,
     ) -> AppResult<(Self, bool)> {
@@ -78,7 +102,8 @@ impl Receipt {
                 can_delete: false,
                 can_rescan: false,
             },
-            observed,
+            bound_before,
+            fresh_before,
             asset_sha256: asset_sha256.into(),
             revision,
             restart_code: None,

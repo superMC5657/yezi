@@ -65,20 +65,42 @@ pub type ExternalInstallerRunner =
         &'a str,
     ) -> Pin<Box<dyn Future<Output = AppResult<()>> + Send + 'a>>;
 
+#[doc(hidden)]
+pub use super::external_identity::{ExpectedProduct, ProductIdentity, ProgramEvidence};
+
+/// Only the embedding application or a test can choose observation sources.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ExternalEvidenceReader {
+    pub installer: fn(&Path, &AssetKind) -> Option<ExpectedProduct>,
+    pub candidates: fn(&ExpectedProduct) -> Option<Vec<PathBuf>>,
+    pub program: fn(&Path) -> Option<ProgramEvidence>,
+}
+
+impl Default for ExternalEvidenceReader {
+    fn default() -> Self {
+        Self {
+            installer: super::external_identity::installer_product,
+            candidates: super::external_identity::installed_candidates,
+            program: super::external_identity::program,
+        }
+    }
+}
+
 /// 引擎运行环境：目标宿主平台与外部安装器执行入口。
 #[derive(Clone, Copy)]
 pub struct EngineEnv {
     pub host: TargetHost,
     pub run_external_installer: ExternalInstallerRunner,
     /// Platform evidence reader. Not exposed to IPC, app manifests or settings.
-    pub read_static_version: fn(&str, Option<&AssetKind>, &[String]) -> Option<String>,
+    pub external_evidence: ExternalEvidenceReader,
 }
 
 impl From<TargetHost> for EngineEnv {
     fn from(host: TargetHost) -> Self {
         Self {
             host,
-            read_static_version: read_static_version_for_app,
+            external_evidence: ExternalEvidenceReader::default(),
             run_external_installer: |path, kind, app_id| {
                 Box::pin(run_external_installer(path, kind, app_id))
             },
@@ -739,36 +761,6 @@ impl InstallEngine {
             }
         }
 
-        let before_static_ver = match (existing, &install_plan.strategy) {
-            (
-                Some(ex),
-                InstallStrategy::ExternalInstaller {
-                    kind,
-                    verify_static_version: true,
-                    ..
-                },
-            ) if *kind != AssetKind::Deb
-                && ex.version_source == VersionSource::Auto
-                && !ex.version.trim().is_empty() =>
-            {
-                let path = ex.install_path.clone();
-                let pkg_names = linux_package_candidates(
-                    state,
-                    &detail.core.id,
-                    &detail.core.repo,
-                    &detail.core.name,
-                );
-                let kind_c = kind.clone();
-                super::run_blocking(move || {
-                    (env.read_static_version)(&path, Some(&kind_c), &pkg_names)
-                })
-                .await
-                .ok()
-                .flatten()
-            }
-            _ => None,
-        };
-
         #[cfg(windows)]
         let (before, previous) = if state.windows_discovery() {
             let name = detail.core.name.clone();
@@ -871,7 +863,6 @@ impl InstallEngine {
                 ExecutionOptions {
                     revision,
                     sha256: &actual_sha256,
-                    before_static_ver: before_static_ver.as_deref(),
                     custom_install_dir: req.custom_install_dir.as_deref(),
                     portable_upgrade,
                     journal: journal.clone(),
@@ -1089,7 +1080,6 @@ impl InstallEngine {
         let ExecutionOptions {
             revision,
             sha256,
-            before_static_ver,
             custom_install_dir,
             portable_upgrade,
             journal,
@@ -1395,49 +1385,44 @@ impl InstallEngine {
             InstallStrategy::ExternalInstaller {
                 kind,
                 existing_install_path,
-                verify_static_version,
+                ..
             } => {
-                // Global discovery may resolve a pre-existing PATH binary or another
-                // installation. Only a new or changed entry can prove a fresh install.
-                let probe = |packages, with_digest| {
-                    external_candidates(
-                        state,
-                        &app_id,
-                        &app_name,
-                        &repo,
-                        kind,
-                        packages,
-                        with_digest,
-                    )
-                };
-                let before = if existing_install_path.is_none() {
-                    probe(true, true).await?
-                } else {
-                    Vec::new()
-                };
-                // Discovery may not include the bound installation; observe that exact
-                // entry on both sides, and never let another same-named copy attest it.
+                use super::external_check::{FreshBaseline, Receipt};
                 let bound = existing_install_path.as_deref();
-                let old_content = if let Some(path) = bound {
-                    bound_program_content(path, &app_name, &app_id).await
+                let release = &detail.core.latest_version;
+                let reader = env.external_evidence;
+
+                // Snapshot before launch (the first durable receipt owns this evidence).
+                let bound_before = if let Some(path) = bound {
+                    observe_program(path.to_owned(), &app_name, &app_id, reader).await?
                 } else {
                     None
                 };
-                let (mut check, replay) = super::external_check::Receipt::prepare(
+                let fresh_before = if bound.is_none() {
+                    let installer = dest_path.to_owned();
+                    let kind = kind.clone();
+                    let name = app_name.clone();
+                    let id = app_id.clone();
+                    super::run_blocking(move || {
+                        let expected = (reader.installer)(&installer, &kind)?;
+                        let entries = candidate_entries(reader, &expected, &name, &id)?;
+                        Some(FreshBaseline { expected, entries })
+                    })
+                    .await?
+                } else {
+                    None
+                };
+                let (mut check, replay) = Receipt::prepare(
                     state,
                     &app_id,
                     &app_name,
-                    &detail.core.latest_version,
+                    release,
                     bound,
-                    old_content,
+                    bound_before,
+                    fresh_before,
                     sha256,
                     revision,
                 )?;
-                // A pending (possibly interrupted) run is observed again, never relaunched.
-                // Without an original path or a product-specific receipt, do not guess a fresh target.
-                if replay && bound.is_none() {
-                    return Err(check.pending_error());
-                }
                 if !replay {
                     #[cfg(windows)]
                     let _wizard_pins =
@@ -1485,101 +1470,75 @@ impl InstallEngine {
                         return Err(error);
                     }
                 }
-                let old_content = &check.observed;
-                let mut probed = None;
-                if let Some(path) = bound {
-                    let Some((original_entry, expected)) = old_content else {
-                        return Err(check.pending_error());
-                    };
-                    // Confirmation is conservative. Only a replacement of the
-                    // bound program, not an unrelated registry/PATH hit or mtime,
-                    // proves that the update changed it.
-                    // Hash immediately and at most once more for deferred writes,
-                    // rather than re-reading large binaries on every polling tick.
-                    for delay in [0, 2500] {
-                        if delay != 0 {
-                            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                        }
-                        if let Some((entry, digest)) =
-                            bound_program_content(path, &app_name, &app_id).await
-                        {
-                            if original_entry == &entry && expected != &digest {
-                                probed = Some(path.to_string_lossy().into_owned());
-                                break;
-                            }
-                        }
-                    }
-                    if probed.is_none() {
-                        return Err(check.pending_error());
-                    }
-                } else {
-                    for poll in 0..=5 {
-                        if poll > 0 {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                        }
-                        let candidates = probe(poll == 5, poll == 5).await?;
-                        let mut changed =
-                            candidates.into_iter().filter(|c| c.changed_since(&before));
-                        if let Some(candidate) = changed.next() {
-                            // Various native sources may report the same program. Two
-                            // distinct new programs are ambiguous, not a first-row win.
-                            let entry = candidate.stamp.as_ref().ok().and_then(Option::as_ref);
-                            if changed.any(|other| {
-                                other
-                                    .stamp
-                                    .as_ref()
-                                    .ok()
-                                    .and_then(Option::as_ref)
-                                    .map(|v| &v.canonical)
-                                    != entry.map(|v| &v.canonical)
-                            }) {
-                                return Err(check.pending_error());
-                            }
-                            probed = Some(candidate.path);
-                            break;
-                        }
-                    }
-                }
-                let resolved_path = platform::resolve_post_installer_path(probed, None);
-                if resolved_path.is_empty() {
+
+                if check.bound_before.is_none() && check.fresh_before.is_none() {
                     return Err(check.pending_error());
                 }
-                let mut observed_version = None;
-                if *verify_static_version {
-                    let after_static = if !resolved_path.is_empty() {
-                        let p = resolved_path.clone();
-                        let pkg_names = linux_package_candidates(state, &app_id, &repo, &app_name);
-                        let kind_c = kind.clone();
-                        super::run_blocking(move || {
-                            (env.read_static_version)(&p, Some(&kind_c), &pkg_names)
-                        })
-                        .await
-                        .ok()
-                        .flatten()
-                    } else {
-                        None
-                    };
-                    platform::verify_external_installer_upgrade(
-                        before_static_ver,
-                        after_static.as_deref(),
-                        &detail.core.latest_version,
-                    )?;
-                    observed_version = after_static;
+                let mut confirmed = None;
+                for delay in [0, 2500] {
+                    if delay != 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    }
+                    if let (Some(path), Some(original)) = (bound, check.bound_before.as_ref()) {
+                        if let Some(after) =
+                            observe_program(path.to_owned(), &app_name, &app_id, reader).await?
+                        {
+                            if original.entry == after.entry
+                                && original.sha256 != after.sha256
+                                && original.identity == after.identity
+                                && (matches_release(after.version.as_deref(), release)
+                                    || (!replay && after.version.is_none()))
+                                && super::platform::verify_external_installer_upgrade(
+                                    original.version.as_deref(),
+                                    after.version.as_deref(),
+                                    release,
+                                )
+                                .is_ok()
+                            {
+                                confirmed = Some(after);
+                            }
+                        }
+                    } else if bound.is_none() {
+                        if let Some(baseline) = &check.fresh_before {
+                            let name = app_name.clone();
+                            let id = app_id.clone();
+                            let expected = baseline.expected.clone();
+                            let excluded = baseline.entries.clone();
+                            let release = release.clone();
+                            confirmed = super::run_blocking(move || {
+                                let entries = candidate_entries(reader, &expected, &name, &id)?;
+                                let mut matches = Vec::new();
+                                for entry in entries {
+                                    if excluded.contains(&entry) {
+                                        continue;
+                                    }
+                                    // Unreadable matching candidates are ambiguous, not absent.
+                                    let proof = program_evidence(&entry, reader)?;
+                                    if expected.matches(&proof.identity) {
+                                        matches.push(proof);
+                                    }
+                                }
+                                let [only]: [super::external_check::Program; 1] =
+                                    matches.try_into().ok()?;
+                                matches_release(only.version.as_deref(), &release).then_some(only)
+                            })
+                            .await?;
+                        }
+                    }
+                    if confirmed.is_some() {
+                        break;
+                    }
                 }
-
-                if replay
-                    && !observed_version.as_deref().is_some_and(|v| {
-                        v.trim_start_matches('v')
-                            == detail.core.latest_version.trim_start_matches('v')
-                    })
-                {
-                    return Err(crate::AppError::InstallNeedsVerification);
-                }
+                let verified = confirmed.ok_or_else(|| check.pending_error())?;
+                let install_path = bound
+                    .unwrap_or(&verified.entry)
+                    .to_string_lossy()
+                    .into_owned();
                 Ok(StrategyExecutionResult {
                     image_proof: None,
                     backup: None,
-                    install_path: resolved_path,
-                    override_version: observed_version,
+                    install_path,
+                    override_version: verified.version,
                     override_scope: None,
                 })
             }
@@ -1608,7 +1567,6 @@ struct PlanContext<'a> {
 struct ExecutionOptions<'a> {
     revision: i64,
     sha256: &'a str,
-    before_static_ver: Option<&'a str>,
     custom_install_dir: Option<&'a str>,
     portable_upgrade: Option<super::protected::Files>,
     journal: super::review::Previous,
@@ -1622,166 +1580,100 @@ struct StrategyExecutionResult {
     override_scope: Option<InstallScope>,
 }
 
-#[derive(PartialEq, Eq)]
-struct ProgramStamp {
-    canonical: PathBuf,
-    len: u64,
-    digest: Option<String>,
-}
-
-async fn bound_program_content(path: &Path, name: &str, id: &str) -> Option<(PathBuf, String)> {
-    let (path, name, id) = (path.to_owned(), name.to_owned(), id.to_owned());
-    super::run_blocking(move || {
-        if std::fs::symlink_metadata(&path).ok()?.is_symlink() {
+fn matches_release(version: Option<&str>, release: &str) -> bool {
+    fn numeric(raw: &str) -> Option<Vec<u16>> {
+        let raw = raw.trim();
+        let raw = raw.strip_prefix(['v', 'V']).unwrap_or(raw);
+        let mut values: Vec<u16> = raw
+            .split('.')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        if values.len() > 4 {
             return None;
         }
-        let entry = managed::program_entry(&path, &name, &id).ok()??;
-        let meta = std::fs::symlink_metadata(&entry).ok()?;
-        if !meta.is_file() || meta.len() == 0 {
-            return None;
+        while values.len() > 1 && values.last() == Some(&0) {
+            values.pop();
         }
-        let canonical = entry.canonicalize().ok()?;
-        let (size, digest) =
-            super::downloader_progress::sha256_of_file_blocking(&canonical).ok()?;
-        let after = std::fs::symlink_metadata(&entry).ok()?;
-        (after.is_file()
-            && size == meta.len()
-            && size == after.len()
-            && meta.modified().ok()? == after.modified().ok()?
-            && entry.canonicalize().ok()? == canonical)
-            .then_some((canonical, digest))
+        Some(values)
+    }
+    version.is_some_and(|v| {
+        !v.trim().is_empty()
+            && (yezi_scanner::version::same_version(v, release)
+                || numeric(v)
+                    .zip(numeric(release))
+                    .is_some_and(|(a, b)| a == b))
     })
-    .await
-    .ok()
-    .flatten()
 }
 
-struct ExternalCandidate {
-    path: String,
-    stamp: std::io::Result<Option<ProgramStamp>>,
-}
-
-impl ExternalCandidate {
-    fn capture(path: String, name: &str, id: &str, with_digest: bool) -> Self {
-        // Compare the actual program, never a directory timestamp. An unknown
-        // baseline cannot prove a changed program at that same location.
-        let stamp = managed::program_entry(Path::new(&path), name, id).and_then(|entry| {
-            let Some(entry) = entry else {
-                return Ok(None);
-            };
-            let canonical = entry.canonicalize()?;
-            let metadata = std::fs::symlink_metadata(&entry)?;
-            if !metadata.is_file() {
-                return Ok(None);
-            }
-            let digest = if with_digest {
-                let (len, digest) =
-                    super::downloader_progress::sha256_of_file_blocking(&canonical)?;
-                if len != metadata.len() || entry.canonicalize()? != canonical {
-                    return Ok(None);
-                }
-                Some(digest)
-            } else {
-                None
-            };
-            Ok(Some(ProgramStamp {
-                canonical,
-                len: metadata.len(),
-                digest,
-            }))
-        });
-        Self { path, stamp }
+fn program_entry(path: &Path, name: &str, id: &str) -> Option<PathBuf> {
+    if std::fs::symlink_metadata(path).ok()?.is_symlink() {
+        return None;
     }
-
-    fn changed_since(&self, before: &[Self]) -> bool {
-        let Ok(Some(stamp)) = &self.stamp else {
-            return false;
-        };
-        stamp.len > 0
-            && before.iter().all(|old| match &old.stamp {
-                Ok(Some(previous)) if previous.canonical == stamp.canonical => previous
-                    .digest
-                    .as_ref()
-                    .zip(stamp.digest.as_ref())
-                    .is_some_and(|(a, b)| a != b),
-                Ok(Some(_)) => true,
-                Ok(None) => true,
-                Err(_) => old.path != self.path,
-            })
+    let entry = managed::program_entry(path, name, id).ok()??;
+    if !std::fs::symlink_metadata(&entry).ok()?.is_file() {
+        return None;
     }
+    entry.canonicalize().ok()
 }
 
-async fn external_candidates(
-    state: &dyn InstallerHost,
-    id: &str,
+fn program_evidence(
+    entry: &Path,
+    reader: ExternalEvidenceReader,
+) -> Option<super::external_check::Program> {
+    let meta = std::fs::symlink_metadata(entry).ok()?;
+    if !meta.is_file() || entry.canonicalize().ok()? != entry {
+        return None;
+    }
+    let observed = (reader.program)(entry)?;
+    let (size, digest) = super::downloader_progress::sha256_of_file_blocking(entry).ok()?;
+    let after = std::fs::symlink_metadata(entry).ok()?;
+    (after.is_file()
+        && size > 0
+        && size == meta.len()
+        && size == after.len()
+        && meta.modified().ok()? == after.modified().ok()?
+        && entry.canonicalize().ok()? == entry)
+        .then_some(super::external_check::Program {
+            entry: entry.to_owned(),
+            sha256: digest,
+            identity: observed.identity,
+            version: observed.version,
+        })
+}
+
+async fn observe_program(
+    path: PathBuf,
     name: &str,
-    repo: &str,
-    kind: &AssetKind,
-    packages: bool,
-    with_digest: bool,
-) -> AppResult<Vec<ExternalCandidate>> {
-    let (id, name, repo) = (id.to_owned(), name.to_owned(), repo.to_owned());
-    #[cfg(target_os = "linux")]
-    let package_probe = (packages && matches!(kind, AssetKind::Deb | AssetKind::Rpm)).then(|| {
-        let identifiers = state
-            .get_catalog_item(&id)
-            .map(|cat| cat.get_native_identifiers())
-            .unwrap_or_default();
-        (kind.clone(), identifiers)
-    });
-    #[cfg(not(target_os = "linux"))]
-    let _ = (state, kind, packages);
+    id: &str,
+    reader: ExternalEvidenceReader,
+) -> AppResult<Option<super::external_check::Program>> {
+    let (name, id) = (name.to_owned(), id.to_owned());
     super::run_blocking(move || {
-        let discovered =
-            yezi_scanner::AppScanner::resolve_installed_app_path(&name, &id, Some(&repo));
-        let candidates = discovered.into_iter();
-        #[cfg(target_os = "linux")]
-        let candidates =
-            candidates.chain(package_probe.into_iter().flat_map(|(kind, identifiers)| {
-                let (pkg_names, bin_names) = yezi_scanner::AppScanner::linux_candidate_names(
-                    &identifiers,
-                    &[repo.clone(), id.clone(), name.clone()],
-                );
-                let system = match kind {
-                    AssetKind::Rpm => {
-                        platform::linux::resolve_rpm_installed_path(&pkg_names, &bin_names)
-                    }
-                    _ => platform::linux::resolve_deb_installed_path(&pkg_names, &bin_names),
-                };
-                system
-                    .into_iter()
-                    .chain(paths::linux_binary_candidates(&bin_names))
-            }));
-        candidates
-            .map(|path| ExternalCandidate::capture(path, &name, &id, with_digest))
-            .collect()
+        let entry = program_entry(&path, &name, &id)?;
+        program_evidence(&entry, reader)
     })
     .await
 }
 
-fn linux_package_candidates(
-    state: &dyn InstallerHost,
-    app_id: &str,
-    repo: &str,
-    app_name: &str,
-) -> Vec<String> {
-    #[cfg(target_os = "linux")]
-    {
-        let catalog_ids = state
-            .get_catalog_item(app_id)
-            .map(|cat| cat.get_native_identifiers())
-            .unwrap_or_default();
-        let (pkg_names, _) = yezi_scanner::AppScanner::linux_candidate_names(
-            &catalog_ids,
-            &[repo.to_string(), app_id.to_string(), app_name.to_string()],
-        );
-        pkg_names
+fn candidate_entries(
+    reader: ExternalEvidenceReader,
+    expected: &ExpectedProduct,
+    name: &str,
+    id: &str,
+) -> Option<Vec<PathBuf>> {
+    let paths = (reader.candidates)(expected)?;
+    if paths.len() > 128 {
+        return None;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (state, app_id, repo, app_name);
-        Vec::new()
+    let mut entries = Vec::new();
+    for candidate in paths {
+        let entry = program_entry(&candidate, name, id)?;
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
     }
+    Some(entries)
 }
 
 fn installing_status_message(plan: &InstallPlan) -> &'static str {
@@ -1809,63 +1701,6 @@ fn installing_status_message(plan: &InstallPlan) -> &'static str {
         | InstallStrategy::LinuxAppImagePlace { .. } => "正在解压至便携目录...",
         InstallStrategy::NodePmUpgrade => "正在处理...",
     }
-}
-
-fn read_static_version_for_app(
-    install_path: &str,
-    kind: Option<&AssetKind>,
-    linux_pkg_names: &[String],
-) -> Option<String> {
-    let clean = install_path.trim().trim_matches('"');
-    if !clean.is_empty() {
-        if let Some(v) =
-            yezi_scanner::AppScanner::read_exe_version(clean).filter(|s| !s.trim().is_empty())
-        {
-            return Some(v);
-        }
-        let entries = yezi_scanner::AppScanner::scan_system_apps();
-        if let Some(v) = yezi_scanner::AppScanner::detect_installed_version(
-            &entries,
-            clean,
-            yezi_scanner::AppScanner::read_exe_version,
-        ) {
-            if !v.trim().is_empty() {
-                return Some(v);
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        if !clean.is_empty() {
-            if let Some((_, Some(ver))) = platform::linux::resolve_package_owner_by_path(clean) {
-                if !ver.trim().is_empty() {
-                    return Some(ver);
-                }
-            }
-        }
-        if !linux_pkg_names.is_empty() {
-            let raw = match kind {
-                Some(AssetKind::Rpm) => {
-                    platform::linux::resolve_rpm_installed_version(linux_pkg_names)
-                }
-                Some(AssetKind::Deb) => {
-                    platform::linux::resolve_deb_installed_version(linux_pkg_names)
-                }
-                _ => platform::linux::resolve_deb_installed_version(linux_pkg_names)
-                    .or_else(|| platform::linux::resolve_rpm_installed_version(linux_pkg_names)),
-            };
-            if let Some(v) = raw.map(|s| yezi_scanner::linux::clean_distro_package_version(&s)) {
-                if !v.trim().is_empty() {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (kind, linux_pkg_names);
-
-    None
 }
 
 fn is_msix_package_path(path: &Path) -> bool {

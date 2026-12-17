@@ -16,6 +16,7 @@ pub mod downloader_http;
 pub mod downloader_progress;
 pub mod engine;
 mod external_check;
+mod external_identity;
 pub mod inplace;
 pub mod leftovers;
 pub mod managed;

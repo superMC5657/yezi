@@ -1851,13 +1851,49 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
 /// 且不在 YeZi 便携目录落盘任何副本。
 #[tokio::test]
 async fn e2e_external_installer_update_must_change_the_recorded_program() {
-    external_installer_update_case(false, false).await;
-    external_installer_update_case(true, false).await;
-    external_installer_update_case(false, true).await;
+    external_installer_update_case(None, false).await;
+    for marker in [
+        b"updated-tool".as_slice(),
+        b"same-version-other-product",
+        b"unversioned",
+        b"unidentified",
+        b"low-version",
+    ] {
+        external_installer_update_case(Some(marker), false).await;
+    }
+    external_installer_update_case(None, true).await;
 }
-static EXTERNAL_UPDATE_FIXTURE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static EXTERNAL_UPDATE_FIXTURE: std::sync::Mutex<Option<(PathBuf, &'static [u8])>> =
+    std::sync::Mutex::new(None);
 
-async fn external_installer_update_case(mutate: bool, reboot: bool) {
+fn product_evidence(path: &Path) -> Option<crate::installer::engine::ProgramEvidence> {
+    use crate::installer::engine::{ProductIdentity, ProgramEvidence};
+    let actual = std::fs::read(path).ok()?;
+    let cases = [
+        (b"exttool-v1".as_slice(), "e2e", Some("1.0.0")),
+        (b"updated-tool".as_slice(), "e2e", Some("2.0.0")),
+        (
+            b"same-version-other-product".as_slice(),
+            "different",
+            Some("2.0.0"),
+        ),
+        (b"unversioned".as_slice(), "e2e", None),
+        (b"low-version".as_slice(), "e2e", Some("1.5.0")),
+    ];
+    let (_, product, version) = cases
+        .into_iter()
+        .find(|(marker, _, _)| actual == synthetic_pe(2, marker))?;
+    Some(ProgramEvidence {
+        identity: ProductIdentity {
+            product: product.into(),
+            publisher: "fixture".into(),
+            component: "main".into(),
+        },
+        version: version.map(str::to_owned),
+    })
+}
+
+async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: bool) {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());
 
@@ -1888,6 +1924,22 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
         },
     );
 
+    state
+        .db()
+        .unwrap()
+        .save_update_check(&yezi_db::update_results::UpdateCheckRow {
+            app_id: "e2eowner/e2eexttool".into(),
+            app_name: "E2eExtTool".into(),
+            installed_version: "1.0.0".into(),
+            latest_version: "2.0.0".into(),
+            has_update: true,
+            changelog: String::new(),
+            icon: None,
+            icon_bg: None,
+            checked_at: 1_700_000_000,
+        })
+        .unwrap();
+
     let srv = start_mock_github(MockReleaseSpec {
         tag_name: "2.0.0",
         assets: vec![(
@@ -1900,7 +1952,7 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
     .await;
 
     EXTERNAL_INSTALLER_CALLS.lock().unwrap().clear();
-    *EXTERNAL_UPDATE_FIXTURE.lock().unwrap() = mutate.then(|| main_exe.clone());
+    *EXTERNAL_UPDATE_FIXTURE.lock().unwrap() = marker.map(|data| (main_exe.clone(), data));
     let mut env = recording_env(win_host(), |path, kind, _app_id| {
         // Isolated downloads are retired after the runner returns. Check the
         // actual input while the installer owns it, not a stale cache path.
@@ -1916,12 +1968,13 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
             .lock()
             .unwrap()
             .push((path.to_path_buf(), kind.clone()));
-        if let Some(entry) = EXTERNAL_UPDATE_FIXTURE.lock().unwrap().take() {
-            std::fs::write(entry, synthetic_pe(2, b"updated-tool")).unwrap();
+        if let Some((entry, data)) = EXTERNAL_UPDATE_FIXTURE.lock().unwrap().take() {
+            std::fs::write(entry, synthetic_pe(2, data)).unwrap();
         }
         Box::pin(async { Ok(()) })
     });
 
+    env.external_evidence.program = product_evidence;
     if reboot {
         env.run_external_installer = |path, kind, _| {
             EXTERNAL_INSTALLER_CALLS
@@ -2001,18 +2054,44 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
                 .version,
             "1.0.0"
         );
-        // The native system may apply the verified change after the restart.
-        // The only substitution here is the platform's static-version reader;
-        // SQLite, the previous digest, on-disk bytes and installer entry are real.
-        let post_reboot = synthetic_pe(2, b"after-reboot-release");
-        std::fs::write(&main_exe, &post_reboot).unwrap();
+        // A different product at the exact old location and target version is not proof.
         let mut observe = recording_env(win_host(), |_, _, _| {
             panic!("reconciliation must never invoke the installer")
         });
-        observe.read_static_version = |path, _, _| {
-            (std::fs::read(path).ok()? == synthetic_pe(2, b"after-reboot-release"))
-                .then(|| "2.0.0".to_owned())
-        };
+        observe.external_evidence.program = product_evidence;
+        std::fs::write(&main_exe, synthetic_pe(2, b"same-version-other-product")).unwrap();
+        let still_pending = install_or_update_with_sources(
+            None,
+            &reopened,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/e2eexttool".into(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            observe,
+        )
+        .await;
+        assert!(matches!(
+            still_pending,
+            Err(crate::AppError::RestartRequired(3010))
+        ));
+        assert_eq!(
+            reopened
+                .db()
+                .unwrap()
+                .get_installed_app("e2eowner/e2eexttool")
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+        // Only the native resource reader is substituted. Independent product
+        // evidence, changed installed bytes and the target version must agree.
+        std::fs::write(&main_exe, synthetic_pe(2, b"updated-tool")).unwrap();
         let confirmed = install_or_update_with_sources(
             None,
             &reopened,
@@ -2039,6 +2118,10 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
                 .version,
             "2.0.0"
         );
+        assert!(db
+            .get_cached_update_version("e2eowner/e2eexttool")
+            .unwrap()
+            .is_none());
         drop(db);
         let rows = crate::installer::leftovers::history(&reopened).unwrap();
         assert!(rows
@@ -2046,10 +2129,10 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
             .all(|row| row.app_id != "e2eowner/e2eexttool" || row.status != "restart_required"));
         return;
     }
-    if !mutate {
+    if !matches!(marker, Some(b"updated-tool" | b"unversioned")) {
         assert!(
             matches!(updated, Err(crate::AppError::InstallNeedsVerification)),
-            "a no-op process cannot prove an update: {updated:?}"
+            "unconfirmed installer result must not register an update: {updated:?}"
         );
         let old = state
             .db()
@@ -2059,6 +2142,16 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
             .unwrap();
         assert_eq!(old.version, "1.0.0");
         assert_eq!(old.asset_name, "E2eExtTool-1.0.0-Setup.exe");
+        assert_eq!(
+            registry_state(&state, "e2eowner/e2eexttool"),
+            Some(DownloadState::InstallNeedsVerification)
+        );
+        assert!(state
+            .db()
+            .unwrap()
+            .get_cached_update_version("e2eowner/e2eexttool")
+            .unwrap()
+            .is_some());
         return;
     }
     let updated = updated.expect("changed program at the bound location");
@@ -2068,8 +2161,12 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
         updated.uninstall_command.as_deref(),
         Some(uninstall_cmd.as_str())
     );
-    // This fixture has no static version. A release tag is not observed program metadata.
-    assert_eq!(updated.version, "1.0.0");
+    let expected_version = if marker == Some(b"unversioned") {
+        "1.0.0"
+    } else {
+        "2.0.0"
+    };
+    assert_eq!(updated.version, expected_version);
     assert!(!portable_dir.exists());
 
     let persisted = state
@@ -2079,10 +2176,126 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
         .unwrap()
         .expect("db row persisted");
     assert_eq!(persisted.install_path, updated.install_path);
+    assert_eq!(persisted.version, expected_version);
+    assert!(state
+        .db()
+        .unwrap()
+        .get_cached_update_version("e2eowner/e2eexttool")
+        .unwrap()
+        .is_none());
     assert_eq!(
         registry_state(&state, "e2eowner/e2eexttool"),
         Some(DownloadState::Verified)
     );
+}
+
+static FRESH_EXTERNAL_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static FRESH_EXTERNAL_LAUNCHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[tokio::test]
+async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products() {
+    use crate::installer::engine::{ExpectedProduct, ExternalEvidenceReader};
+    use std::sync::atomic::Ordering;
+
+    let id = "e2eowner/freshtool";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let existing = tmp.path().join("old-freshtool.exe");
+    let new = tmp.path().join("new-freshtool.exe");
+    let other = tmp.path().join("another-freshtool.exe");
+    let wrong = tmp.path().join("different-product.exe");
+    std::fs::write(&existing, synthetic_pe(2, b"updated-tool")).unwrap();
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(
+            "FreshTool-2.0.0-Setup.exe",
+            5_000_000,
+            synthetic_pe(2, b"NullsoftInst"),
+            true,
+        )],
+    })
+    .await;
+    let sources = || DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    let request = || InstallRequest {
+        app_id: id.to_owned(),
+        ..Default::default()
+    };
+    let evidence = ExternalEvidenceReader {
+        installer: |_, _| {
+            Some(ExpectedProduct {
+                product: "e2e".into(),
+                publisher: "fixture".into(),
+                msi_code: None,
+            })
+        },
+        candidates: |_| Some(FRESH_EXTERNAL_PATHS.lock().unwrap().clone()),
+        program: product_evidence,
+    };
+    for restart in [true, false] {
+        let fixture = yezi_net::test_support::private_tempdir();
+        *FRESH_EXTERNAL_PATHS.lock().unwrap() = vec![existing.clone()];
+        FRESH_EXTERNAL_LAUNCHES.store(0, Ordering::SeqCst);
+        let (state, _, _) = setup_state(fixture.path());
+        let mut env = recording_env(win_host(), |_, _, _| {
+            FRESH_EXTERNAL_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(crate::AppError::RestartRequired(3010)) })
+        });
+        if !restart {
+            env.run_external_installer = |_, _, _| {
+                FRESH_EXTERNAL_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(crate::AppError::InstallNeedsVerification) })
+            };
+        }
+        env.external_evidence = evidence;
+        let pending = |answer: crate::AppResult<InstalledApp>| {
+            if restart {
+                assert!(
+                    matches!(answer, Err(crate::AppError::RestartRequired(3010))),
+                    "{answer:?}"
+                );
+            } else {
+                assert!(
+                    matches!(answer, Err(crate::AppError::InstallNeedsVerification)),
+                    "{answer:?}"
+                );
+            }
+        };
+        pending(install_or_update_with_sources(None, &state, sources(), request(), env).await);
+        drop(state);
+        let (reopened, _, _) = setup_state(fixture.path());
+        env.run_external_installer = |_, _, _| panic!("fresh recheck must not run the installer");
+        // Same released version at a new path, but from a different product.
+        std::fs::write(&wrong, synthetic_pe(2, b"same-version-other-product")).unwrap();
+        FRESH_EXTERNAL_PATHS.lock().unwrap().push(wrong.clone());
+        pending(install_or_update_with_sources(None, &reopened, sources(), request(), env).await);
+
+        // Independent discovery is ambiguous until exactly one new, proven candidate remains.
+        std::fs::write(&other, synthetic_pe(2, b"updated-tool")).unwrap();
+        std::fs::write(&new, synthetic_pe(2, b"updated-tool")).unwrap();
+        FRESH_EXTERNAL_PATHS
+            .lock()
+            .unwrap()
+            .extend([new.clone(), other.clone()]);
+        pending(install_or_update_with_sources(None, &reopened, sources(), request(), env).await);
+        assert!(reopened
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .is_none());
+
+        FRESH_EXTERNAL_PATHS.lock().unwrap().retain(|p| p != &other);
+        let result = install_or_update_with_sources(None, &reopened, sources(), request(), env)
+            .await
+            .unwrap();
+        assert_eq!(result.version, "2.0.0");
+        assert_eq!(Path::new(&result.install_path), new);
+        assert_eq!(registry_state(&reopened, id), Some(DownloadState::Verified));
+        assert_eq!(FRESH_EXTERNAL_LAUNCHES.load(Ordering::SeqCst), 1);
+    }
 }
 
 /// 外部安装向导被用户关闭：错误以 [`crate::AppError::Cancelled`] 结构化返回，记录保持不变，
