@@ -423,6 +423,7 @@ async fn reconcile_one(
                 [id],
             )?;
             complete(&db, id, check.revision)?;
+            super::rpm_deployment::bind(&db, &app, check.revision)?;
             Ok(())
         })?;
     }
