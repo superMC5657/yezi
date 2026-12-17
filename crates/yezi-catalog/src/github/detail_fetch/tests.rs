@@ -671,3 +671,38 @@ fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_
     assert_eq!(cached.core.stars, 0);
     assert_eq!(cached.core.forks, 0);
 }
+
+#[test]
+fn published_release_digest_requires_unique_name_and_agreement_with_manifest() {
+    let sha = "ab".repeat(32);
+    let release = |id: u64, name: &str| {
+        serde_json::from_value::<super::GitHubAssetResponse>(
+        serde_json::json!({"id":id,"name":name,"size":2_000_000,
+            "browser_download_url":format!("https://github.com/acme/tool/releases/download/v1/{name}"),
+            "digest":format!("sha256:{sha}")})).unwrap()
+    };
+    let assets = [
+        release(1, "ok.zip"),
+        release(2, "conflict.zip"),
+        release(3, "duplicate.zip"),
+        release(4, "duplicate.zip"),
+        release(5, "raw-only.zip"),
+    ];
+    let sidecars = std::collections::HashMap::from([
+        ("ok.zip".into(), sha.to_uppercase()),
+        ("conflict.zip".into(), "cd".repeat(32)),
+    ]);
+    let projected = super::build_release_assets(&assets, &sidecars, "tool");
+    let names = projected
+        .assets
+        .iter()
+        .map(|a| {
+            assert_eq!(a.sha256.as_ref(), Some(&sha));
+            a.name.as_str()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["ok.zip", "raw-only.zip"])
+    );
+}
