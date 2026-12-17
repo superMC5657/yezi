@@ -358,6 +358,13 @@ impl InstallEngine {
             if req.mode == InstallMode::Update && existing.is_none() {
                 return Err("应用已不在已安装列表，请刷新后重试".into());
             }
+            if existing
+                .as_ref()
+                .is_some_and(|a| a.install_method == super::appx_receipt::IMPORTED)
+                && req.asset_name.is_none()
+            {
+                return Err("此应用包已由 Windows 在 YeZi 之外更新。请在详情中选择要安装的应用包，再确认系统部署".into());
+            }
             let portable_dir = db.get_setting("portable_dir").ok().flatten().and_then(|s| {
                 let t = s.trim().to_string();
                 (!t.is_empty()).then_some(t)
@@ -650,7 +657,7 @@ impl InstallEngine {
         if let Some(old) = existing {
             let is_package =
                 |name: &str| super::capabilities::is_windows_app_package(Path::new(name));
-            if is_package(&old.asset_name) != is_package(&asset.name) {
+            if super::appx_receipt::is_installed(old) != is_package(&asset.name) {
                 return Err("已有应用与更新包使用不同的 Windows 注册方式，未启动安装器".into());
             }
         }
@@ -1466,9 +1473,7 @@ impl InstallEngine {
                 if appx
                     && state.db()?.get_installed_app(&app_id)?.is_some_and(|old| {
                         old.install_scope != Some(InstallScope::SystemInstaller)
-                            || !super::capabilities::is_windows_app_package(Path::new(
-                                &old.asset_name,
-                            ))
+                            || !super::appx_receipt::is_installed(&old)
                     })
                 {
                     return Err("现有记录不是可核对的 Windows 应用包，未启动安装器".into());
@@ -1480,7 +1485,9 @@ impl InstallEngine {
                         .db()?
                         .get_installed_app(&app_id)?
                         .filter(|app| {
-                            app.install_method == kind.as_str() && !app.install_path.is_empty()
+                            (app.install_method == kind.as_str()
+                                || (appx && super::appx_receipt::is_installed(app)))
+                                && !app.install_path.is_empty()
                         })
                         .map(|app| PathBuf::from(app.install_path))
                 } else {

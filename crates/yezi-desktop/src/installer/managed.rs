@@ -222,6 +222,8 @@ fn backfill_install_path(
 
 /// 盘点自愈产物：需回写的变更行、版本被更正的应用、幽灵应用与状态不确定的应用。
 struct InstalledRefresh {
+    #[cfg(windows)]
+    appx_observations: BTreeMap<String, super::appx_receipt::Binding>,
     #[cfg(target_os = "linux")]
     deb_proofs: BTreeMap<String, String>,
     updated: Vec<InstalledApp>,
@@ -283,7 +285,7 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
     let packages = {
         let db = state.db()?;
         apps.iter()
-            .filter(|a| super::capabilities::is_windows_app_package(Path::new(&a.asset_name)))
+            .filter(|a| super::appx_receipt::is_installed(a))
             .map(|a| (a.app_id.clone(), super::appx_receipt::Binding::load(&db, a)))
             .collect::<BTreeMap<_, _>>()
     };
@@ -358,6 +360,18 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 && binding.aumid().as_deref() == Some(rows[0].aumid.as_str())
             {
                 refresh.uncertain.retain(|v| v != id);
+            } else if let [unique] = rows.as_slice() {
+                // Reopen the exact OS-reported entry and get its full identity/current-user scope again.
+                let reader = super::engine::ExternalEvidenceReader::default();
+                if let Some(current) = super::engine::program_evidence(&unique.entry, reader) {
+                    if current.native_stamp.as_deref() == Some(unique.full.as_str()) {
+                        if let Some((new, observed)) = binding.external_successor(row, &current) {
+                            refresh.uncertain.retain(|v| v != id);
+                            refresh.updated.push(new);
+                            refresh.appx_observations.insert(id.clone(), observed);
+                        }
+                    }
+                }
             }
         }
         let mut guards = Vec::new();
@@ -372,6 +386,17 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                 }
                 if let Some(new) = updated {
                     guard.lock_installed(new)?;
+                    #[cfg(windows)]
+                    if let Some(binding) = refresh.appx_observations.get(&id) {
+                        let current = binding.expected.product.strip_prefix("appx:")
+                            .and_then(super::platform::windows::appx_native::current);
+                        if !current.as_deref().is_some_and(|rows| matches!(rows, [r]
+                            if r.full == binding.full && r.publisher == binding.expected.publisher &&
+                            r.entry == Path::new(&new.install_path) && r.version == new.version &&
+                            binding.aumid().as_deref() == Some(r.aumid.as_str()))) {
+                            return Err("系统应用包的登记在盘点期间已改变".into());
+                        }
+                    }
                     guard.invalidate()?;
                 }
                 Ok(guard)
@@ -440,6 +465,10 @@ fn commit_inventory(
 fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) -> rusqlite::Result<()> {
     for updated in &refresh.updated {
         db.save_installed_app(updated)?;
+        #[cfg(windows)]
+        if let Some(binding) = refresh.appx_observations.get(&updated.app_id) {
+            binding.save_observed(db, updated)?;
+        }
         #[cfg(target_os = "linux")]
         if let Some(proof) = refresh.deb_proofs.get(&updated.app_id) {
             save_receipt(db, updated, proof)?;
@@ -762,7 +791,7 @@ fn refresh_installed_apps_with(
             continue;
         }
 
-        if super::capabilities::is_windows_app_package(Path::new(&app.asset_name)) {
+        if super::appx_receipt::is_installed(app) {
             // A package disappearing from the current user's registration does not
             // authorize a name-based Win32 rescan or removal of another user's files.
             #[cfg(windows)]
@@ -863,6 +892,8 @@ fn refresh_installed_apps_with(
     }
 
     InstalledRefresh {
+        #[cfg(windows)]
+        appx_observations: Default::default(),
         #[cfg(target_os = "linux")]
         deb_proofs: Default::default(),
         uncertain,
@@ -982,7 +1013,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         let db = state.db()?;
         if let Some(_packaged) = db
             .get_managed_record(app_id)?
-            .filter(|app| super::capabilities::is_windows_app_package(Path::new(&app.asset_name)))
+            .filter(|app| super::appx_receipt::is_installed(app))
         {
             #[cfg(windows)]
             let binding = super::appx_receipt::Binding::load(&db, &_packaged);

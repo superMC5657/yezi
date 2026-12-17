@@ -663,7 +663,11 @@ pub fn inspect_existing_layout(
         }
     }
 
-    let method_kind = AssetKind::from_str_opt(&existing.install_method);
+    let method_kind = if existing.install_method == super::appx_receipt::IMPORTED {
+        Some(AssetKind::SetupExe)
+    } else {
+        AssetKind::from_str_opt(&existing.install_method)
+    };
     let is_system_import = existing
         .install_method
         .trim()

@@ -281,7 +281,7 @@ pub async fn probe_installed_version(state: &dyn InstallerHost, app_id: &str) ->
     };
     let app = app.ok_or_else(|| format!("未找到已安装或管理的应用: {app_id}"))?;
     guard.lock_installed(&app)?;
-    if super::capabilities::is_windows_app_package(std::path::Path::new(&app.asset_name)) {
+    if super::appx_receipt::is_installed(&app) {
         // Package applications are activated through their OS registration;
         // running the raw executable with --version is not an alternate activation mode.
         #[cfg(windows)]

@@ -206,7 +206,7 @@ fn identify_official(
     native: bool,
     app: &InstalledApp,
 ) -> Result<Official, String> {
-    if super::capabilities::is_windows_app_package(Path::new(&app.asset_name)) {
+    if super::appx_receipt::is_installed(app) {
         return Err("请在 Windows 设置中卸载此应用包。YeZi 不会直接删除包文件；重新盘点时会核对当前用户的注册状态".into());
     }
     let registration = native
@@ -549,7 +549,7 @@ pub(super) async fn uninstall_app_by_scope(
         let app = db
             .get_installed_app(app_id)?
             .ok_or("应用已不在已安装列表，请刷新后重试")?;
-        if super::capabilities::is_windows_app_package(Path::new(&app.asset_name)) {
+        if super::appx_receipt::is_installed(&app) {
             return Err("请在 Windows 设置中卸载此应用包。YeZi 不会直接删除包文件；重新盘点时会核对当前用户的注册状态".into());
         }
         let instance = db.installation(app_id)?;
