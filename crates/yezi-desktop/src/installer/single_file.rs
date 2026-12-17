@@ -449,9 +449,46 @@ fn inspect_binary(
         return Err("无法确认有效可执行入口".into());
     }
     let mut vc_imports = BTreeSet::new();
+    let mut bundled_dlls: Option<BTreeSet<String>> = None;
     for import in obj.import_libraries().map_err(reason)? {
         let name = std::str::from_utf8(import.map_err(reason)?.name()).map_err(reason)?;
-        if bundled || system_library(host.os, name) {
+        if system_library(host.os, name) {
+            continue;
+        }
+        if bundled {
+            if host.os == DetectedOs::Windows {
+                if !safe_component(name) {
+                    return Err("PE 导入库名不是本地文件名".into());
+                }
+                // The loader searches the application's directory, not all
+                // subdirectories of the package. Never load a DLL to test it.
+                if bundled_dlls.is_none() {
+                    let mut names = BTreeSet::new();
+                    for item in
+                        fs::read_dir(path.parent().ok_or("程序缺少父目录")?).map_err(reason)?
+                    {
+                        let item = item.map_err(reason)?;
+                        if item.file_type().map_err(reason)?.is_file() {
+                            if let Some(name) = item.file_name().to_str() {
+                                names.insert(name.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                    bundled_dlls = Some(names);
+                }
+                let in_package = bundled_dlls
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&name.to_ascii_lowercase()));
+                #[cfg(windows)]
+                let in_system = host == TargetHost::current()
+                    && super::platform::windows::system_dir()
+                        .is_ok_and(|base| base.join(name).is_file());
+                #[cfg(not(windows))]
+                let in_system = false;
+                if !in_package && !in_system {
+                    return Err(format!("缺少可核实的程序依赖 {name}，请使用完整发行包"));
+                }
+            }
             continue;
         }
         if host.os == DetectedOs::Windows {

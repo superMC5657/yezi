@@ -38,3 +38,6 @@ Blocked by: 17, 24
 先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
 
 ## Comments
+
+- Linux 隔离 ZIP 生产入口回归 `strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll`：普通 PE 发行包若漏装其直接导入的私有 DLL，则在发布暂存目录前提示具体库名；含 DLL 的目录完整保留，不能拆成单文件。只读检查导入表与同目录文件，未在 Linux 加载 DLL。
+- 此处能证明直接依赖存在，不等于验证每个 DLL 的导出、传递依赖、Windows 原生加载或文件锁；这些仍归 36 的 Windows 矩阵。

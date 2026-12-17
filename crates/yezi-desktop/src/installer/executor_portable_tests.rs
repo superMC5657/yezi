@@ -1087,6 +1087,15 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
     }
     write_zip(
         &archive,
+        &[
+            ("Media.exe", &plain),
+            ("readme.txt", b"ordinary release notes"),
+        ],
+    );
+    assert!(install().unwrap_err().contains("private.dll"));
+    assert!(!target.exists());
+    write_zip(
+        &archive,
         &[("Media.exe", &plain), ("private.dll", b"inert")],
     );
     let entry = install().unwrap();
