@@ -61,6 +61,8 @@ if [ -n "${YEZI_RPM_TRANSACTION_FIXTURE:-}" ]; then
         [ "$(rr -q --qf "$stampfmt" -- "$package.noarch")" = "$old_stamp" ]
         export YEZI_RPM_FIXTURE_POLICY=ordinary
     fi
+    private_tx lock-check "$old_stamp"
+    [ "$(rr -q --qf "$stampfmt" -- "$package.noarch")" = "$old_stamp" ]
     private_tx preview "$old_stamp"
 fi
 instance=$(rr -q --qf '%{DBINSTANCE}' -- "$package.noarch")

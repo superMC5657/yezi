@@ -8,6 +8,8 @@
 #include <rpm/rpmts.h>
 #include <rpm/rpmte.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +17,8 @@
 #include <sys/wait.h>
 
 int main(int argc, char **argv) {
-    if (argc != 3 || (strcmp(argv[1], "preview") && strcmp(argv[1], "erase")))
+    if (argc != 3 || (strcmp(argv[1], "preview") && strcmp(argv[1], "erase") &&
+        strcmp(argv[1], "lock-check") && strcmp(argv[1], "contender")))
         return 2;
     /* invoker mounts ONLY its new private root at this exact path; ordinary
      * callers cannot change which package or database is targeted. */
@@ -27,8 +30,49 @@ int main(int argc, char **argv) {
     if (!ts || rpmtsSetRootDir(ts, root)) return 4;
     /* Read the database only after the same transaction set holds its write
      * lock. Keep that handle through verification, erase, and readback. */
+    if (!strcmp(argv[1], "contender") && write(STDOUT_FILENO, "R", 1) != 1) return 12;
     rpmtxn txn = rpmtxnBegin(ts, RPMTXN_WRITE);
     if (!txn || rpmtsOpenDB(ts, O_RDWR)) return 5;
+    if (!strcmp(argv[1], "lock-check")) {
+        int fds[2], status = 0, rc = 12;
+        if (pipe(fds)) return 12;
+        pid_t child = fork();
+        if (!child) {
+            close(fds[0]);
+            if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(12);
+            close(fds[1]);
+            execl(argv[0], argv[0], "contender", argv[2], (char *)NULL);
+            _exit(12);
+        }
+        close(fds[1]);
+        if (child < 0) return 12;
+        struct pollfd ready = {.fd=fds[0], .events=POLLIN};
+        char marker;
+        int started = poll(&ready, 1, 5000) == 1 && read(fds[0], &marker, 1) == 1 && marker == 'R';
+        close(fds[0]);
+        pid_t done = 0;
+        if (started) for (int i=0; i<40 && !done; i++) {
+            done = waitpid(child, &status, WNOHANG);
+            if (!done) usleep(25000);
+        }
+        if (done == child) {
+            /* A nonwaiting RPM reports failure to obtain the foreign lock. */
+            if (WIFEXITED(status) && WEXITSTATUS(status)==5) rc=0;
+        } else if (started && done==0) {
+            /* Some RPM configurations wait: only releasing the holder can make
+             * this independent preview finish. No participant requests erasure. */
+            rpmtxnEnd(txn); txn = NULL;
+            for (int i=0; i<200 && !done; i++) {
+                done = waitpid(child,&status,WNOHANG);
+                if (!done) usleep(25000);
+            }
+            if (done==child && WIFEXITED(status) && !WEXITSTATUS(status)) rc=0;
+        }
+        if (!done) { kill(child,SIGTERM); waitpid(child,NULL,0); }
+        if (txn) rpmtxnEnd(txn);
+        rpmtsFree(ts);
+        return rc;
+    }
     const char *name = "yezi-048-sample";
     rpmdbMatchIterator it = rpmtsInitIterator(ts, RPMDBI_NAME, name, 0);
     Header h = it ? rpmdbNextIterator(it) : NULL;
