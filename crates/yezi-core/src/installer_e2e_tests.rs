@@ -6886,3 +6886,155 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
     assert_eq!(rows[0].latest_version, "3.0.0");
     assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn portable_releases_survive_two_reopens_db_failure_and_stale_consent_on_elf_and_pe() {
+    use crate::services::{
+        apply_action, preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome,
+    };
+    use std::{fs, process::Command};
+    const ID: &str = "acme/tool";
+    for (target, platform, renamed, member) in [
+        (TargetHost::current(), "linux-x86_64", "改名 tool", "tool"),
+        (win_host(), "windows-x86_64", "改名 tool.exe", "tool.exe"),
+    ] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let shared = tmp.path().join("工具 bin");
+        fs::create_dir(&shared).unwrap();
+        let path = shared.join(renamed);
+        let neighbor = shared.join("settings.json");
+        fs::write(&neighbor, b"user preferences").unwrap();
+        let mut previous = Vec::new();
+        let mut outdated = None;
+        for version in ["1.0.0", "2.0.0", "3.0.0"] {
+            let program = if target.os == DetectedOs::Linux {
+                let src = tmp.path().join("version.c");
+                let out = tmp.path().join("fixture");
+                fs::write(
+                    &src,
+                    format!("#include <stdio.h>\nint main(void){{puts(\"{version}\");return 0;}}"),
+                )
+                .unwrap();
+                assert!(Command::new("cc")
+                    .arg(&src)
+                    .arg("-o")
+                    .arg(&out)
+                    .status()
+                    .unwrap()
+                    .success());
+                fs::read(out).unwrap()
+            } else {
+                synthetic_pe(3, version.as_bytes())
+            };
+            let archive = make_zip_bytes(&[(member, &program), ("README.md", b"release notes")]);
+            let name = format!("tool-{version}-{platform}.zip");
+            let srv = start_mock_github(MockReleaseSpec {
+                tag_name: version,
+                assets: vec![(&name, 2_000_000, archive, true)],
+            })
+            .await;
+            let sources = DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            };
+            let (state, _, _) = setup_state(tmp.path());
+            let fresh = previous.is_empty();
+            let request = InstallRequest {
+                app_id: ID.into(),
+                mode: if fresh {
+                    InstallMode::Install
+                } else {
+                    InstallMode::Update
+                },
+                custom_install_dir: fresh.then(|| shared.to_string_lossy().into_owned()),
+                single_file_name: fresh.then(|| renamed.to_owned()),
+                ..Default::default()
+            };
+            if version == "2.0.0" {
+                state.db().unwrap().conn().execute_batch("CREATE TEMP TRIGGER stop_fixture BEFORE UPDATE ON installed_apps BEGIN SELECT RAISE(ABORT,'fixture ledger unavailable'); END;").unwrap();
+                let err =
+                    install_or_update_with_sources(None, &state, sources, request.clone(), target)
+                        .await
+                        .unwrap_err();
+                assert!(
+                    err.to_string().contains("fixture ledger unavailable"),
+                    "{err}"
+                );
+                assert_eq!(fs::read(&path).unwrap(), previous);
+                assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+                drop(state);
+                // New connection: no fault injection, rolls back on exactly the old generation.
+                let (check, _, _) = setup_state(tmp.path());
+                let apps = crate::services::get_installed_apps(&check).await.unwrap();
+                assert!(apps.iter().any(|a| a.app_id == ID
+                    && a.version == "1.0.0"
+                    && Path::new(&a.install_path) == path));
+                drop(check);
+            }
+            let (state, _, _) = setup_state(tmp.path());
+            let installed = install_or_update_with_sources(None, &state, sources, request, target)
+                .await
+                .unwrap();
+            assert_eq!(installed.version, version);
+            assert_eq!(Path::new(&installed.install_path), path);
+            assert_eq!(fs::read(&path).unwrap(), program);
+            if target.os == DetectedOs::Linux {
+                let ran = Command::new(&path)
+                    .arg("--version")
+                    .current_dir(&shared)
+                    .output()
+                    .unwrap();
+                assert!(ran.status.success());
+                assert_eq!(std::str::from_utf8(&ran.stdout).unwrap().trim(), version);
+            }
+            let state = Arc::new(state);
+            if version == "2.0.0" {
+                let UninstallOutcome::Confirm { token, .. } =
+                    uninstall_reviewed(&state, ID.into(), None, false)
+                        .await
+                        .unwrap()
+                else {
+                    panic!()
+                };
+                outdated = Some(token);
+            }
+            if version == "3.0.0" {
+                assert!(
+                    uninstall_reviewed(&state, ID.into(), outdated.take(), false)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(fs::read(&path).unwrap(), program);
+            }
+            previous = program;
+        }
+        let (state, _, _) = setup_state(tmp.path());
+        let state = Arc::new(state);
+        let apps = crate::services::get_installed_apps(&state).await.unwrap();
+        assert!(apps.iter().any(|a| a.app_id == ID && a.version == "3.0.0"));
+        let UninstallOutcome::Confirm { token, .. } =
+            uninstall_reviewed(&state, ID.into(), None, false)
+                .await
+                .unwrap()
+        else {
+            panic!()
+        };
+        uninstall_reviewed(&state, ID.into(), Some(token), false)
+            .await
+            .unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+        let record = crate::services::uninstall_history_page(&state, 0, 20)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.app_id == ID && r.status == "removed")
+            .unwrap();
+        let restore = preview_action(&state, record.id, LifecycleAction::Restore)
+            .await
+            .unwrap();
+        apply_action(&state, restore.token).await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+    }
+}
