@@ -64,6 +64,20 @@ mod tests {
         );
         let fat = root.join("tool-universal");
         let expected = hex::encode(Sha256::digest(std::fs::read(&fat).unwrap()));
+        let bytes = std::fs::read(&fat).unwrap();
+        // Either ordinary FAT/FAT64 direction; the original second slice
+        // remains stored but is no longer advertised as a supported target.
+        assert_eq!(&bytes[4..8], &2u32.to_be_bytes());
+        let mut single = bytes.clone();
+        single[4..8].copy_from_slice(&1u32.to_be_bytes());
+        let first = u32::from_be_bytes(bytes[8..12].try_into().unwrap());
+        let missing = if first == 0x0100_0007 {
+            A::Aarch64
+        } else {
+            A::X86_64
+        };
+        assert!(super::native(&single, missing).is_err());
+        assert!(super::native(&bytes[..12], A::X86_64).is_err());
         for (name, arch, other) in [
             ("tool-x86_64", A::X86_64, A::Aarch64),
             ("tool-arm64", A::Aarch64, A::X86_64),

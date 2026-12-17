@@ -26,7 +26,7 @@ Blocked by: 17, 21
 
 ## 实施验收清单
 
-- [ ] 用最小真实 Mach-O 和 Universal 文件分别核实本机切片、缺失本机切片、错误架构和损坏文件。为 37 交付原生和兼容启动样例。
+- [x] 用最小真实 Mach-O 和 Universal 文件分别核实本机切片、缺失本机切片、错误架构和损坏文件。为 37 交付原生和兼容启动样例。
 - [ ] 裸 CLI、单文件归档、含私有动态库的归档经隔离下载、安装、盘点、启动规划、两次更新和卸载预览。核对私有依赖的相对路径和工作目录，.app 仍走应用包核验。
 - [ ] 用系统检查结果样例及临时文件覆盖受系统隔离、签名异常、只读父目录、无执行位和备份后失败，未绕过系统保护，也未以错误更新替换可用旧件。重启核实恢复与实际版本。
 - [ ] 改名后的外部程序保持位置和授权范围，用户 PATH 文件及同目录邻居保持不变。两个壳均能显示实际允许的启动、恢复和移除动作。
@@ -41,3 +41,5 @@ Blocked by: 17, 21
 
 - 新增 FAT32/FAT64 入口：按本机 CPU 解析真实切片，复核切片内 Mach-O 架构、类型、入口及依赖；校验摘要仍覆盖整个文件，不抽换切片、不启动或改签。Linux 用 LLVM 19 与 Darwin lld 交叉生成 x86_64 和 arm64 的最小 CLI，再组成 Universal；手动运行 native_and_universal_linker_products_are_inspected_without_launching，验证两个原生切片、拒绝错误架构以及完整文件哈希，1/1。没有在 Linux 执行 Mach-O。
 - 在隔离 Mac 执行 `scripts/test-macos-portable-fixture.sh` 可用 Apple clang/lipo 生成同类样本再现这一检查。真实启动、Gatekeeper/签名、转译、跨重启更新仍归 37 原生验收。
+
+- scripts/test-macos-portable-linux-fixture.py 用系统 LLVM 和 Darwin 链接器实际生成 x86_64、arm64 及 FAT 可执行夹具。程序检查本机切片、声明不含本机、薄程序架构错误、截断 FAT 和整个文件摘要。Mac 准备脚本也提供可用主机上的原生/已安装转译运行步骤（Linux 未运行它们）。

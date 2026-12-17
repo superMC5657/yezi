@@ -2,7 +2,9 @@
 
 #[cfg(target_os = "macos")]
 use super::InstallOutcome;
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod pkg;
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod pkg_archive;
 use crate::installer::inplace::preflight_parent_writable;
 use crate::installer::portable::unpack_archive_to_staging;
