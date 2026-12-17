@@ -19,7 +19,7 @@ pub fn deb_install_argv(path: &Path) -> Vec<String> {
 }
 
 /// 首装用 -i（不授予替换授权），唯一同架构旧实例才可使用 -U。
-fn rpm_install_argv(path: &Path, db: &Path, fresh: bool) -> Vec<String> {
+pub(in crate::installer) fn rpm_install_argv(path: &Path, db: &Path, fresh: bool) -> Vec<String> {
     vec![
         "/usr/bin/pkexec".to_string(),
         "/usr/bin/rpm".to_string(),
