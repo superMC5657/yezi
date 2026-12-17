@@ -39,6 +39,7 @@ pub(in crate::installer) fn pkg_archive_evidence(path: &Path) -> Option<Expected
     Some(ExpectedProduct {
         product: id,
         publisher: SOURCE.into(),
+        msi_related: Vec::new(),
         msi_code: None,
         native_stamp: Some(version),
     })
@@ -192,6 +193,7 @@ fn owner_with(
     let comp = eligible_entry(path, apps)?;
     let (id, ver) = file_receipt(path, query)?;
     Some(ProgramEvidence {
+        msi_registration: None,
         rpm_instance: None,
         identity: ProductIdentity {
             product: id,
@@ -224,6 +226,7 @@ fn pkg_file_list_is_relative_to_the_receipted_location_and_uses_the_declared_pro
     let expect = ExpectedProduct {
         product: "org.example.package".into(),
         publisher: SOURCE.into(),
+        msi_related: Vec::new(),
         msi_code: None,
         native_stamp: Some("2.0".into()),
     };

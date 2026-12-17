@@ -20,11 +20,13 @@ impl RpmIdentity {
             product: self.label(),
             publisher: SOURCE.into(),
             native_stamp: Some(self.stamp()),
+            msi_related: Vec::new(),
             msi_code: None,
         }
     }
     fn evidence(&self, path: &Path, instance: String) -> Option<ProgramEvidence> {
         Some(ProgramEvidence {
+            msi_registration: None,
             rpm_instance: Some(instance),
             identity: ProductIdentity {
                 product: self.label(),

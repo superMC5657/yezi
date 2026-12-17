@@ -1438,7 +1438,7 @@ impl InstallEngine {
                 // Explicitly selecting an asset may make the planner call this
                 // an Install. A previously recorded native product remains bound.
                 let stored = if existing_install_path.is_none()
-                    && matches!(kind, AssetKind::Pkg | AssetKind::Rpm)
+                    && matches!(kind, AssetKind::Pkg | AssetKind::Rpm | AssetKind::Msi)
                 {
                     state
                         .db()?
@@ -1454,6 +1454,18 @@ impl InstallEngine {
                 let release = &detail.core.latest_version;
                 let reader = env.external_evidence;
 
+                #[cfg(windows)]
+                let _msi_pin = if *kind == AssetKind::Msi {
+                    let (source, digest) = (dest_path.to_owned(), sha256.to_owned());
+                    Some(
+                        super::run_blocking(move || {
+                            super::leftovers::pin_downloaded(&source, &digest)
+                        })
+                        .await??,
+                    )
+                } else {
+                    None
+                };
                 // The same sealed bytes define the expected package and reach the OS.
                 #[cfg(target_os = "linux")]
                 let sealed_rpm = if *kind == AssetKind::Rpm {
@@ -1474,7 +1486,7 @@ impl InstallEngine {
                 } else {
                     None
                 };
-                let fresh_before = if bound.is_none() || native_package {
+                let fresh_before = if bound.is_none() || native_package || *kind == AssetKind::Msi {
                     let installer = dest_path.to_owned();
                     let kind = kind.clone();
                     let name = app_name.clone();
@@ -1505,6 +1517,25 @@ impl InstallEngine {
                     },
                     revision,
                 )?;
+                if !replay
+                    && *kind == AssetKind::Msi
+                    && bound.is_some()
+                    && !check.fresh_before.as_ref().is_some_and(|b| {
+                        check.bound_before.as_ref().is_some_and(|old| {
+                            b.expected.matches(&old.identity)
+                                && old
+                                    .msi_registration
+                                    .as_ref()
+                                    .is_some_and(|r| r.predecessor_of(&b.expected))
+                        })
+                    })
+                {
+                    let error = AppError::new(
+                        "无法核对原 Windows Installer 注册范围或产品代码，未启动安装器",
+                    );
+                    check.returned(state, &error)?;
+                    return Err(error);
+                }
                 if !replay && native_package {
                     let expected = check.fresh_before.as_ref().map(|b| &b.expected);
                     if !expected.is_some_and(|e| {
@@ -1522,7 +1553,7 @@ impl InstallEngine {
                 }
                 if !replay {
                     #[cfg(windows)]
-                    let _wizard_pins = if matches!(kind, AssetKind::SetupExe | AssetKind::Msi) {
+                    let _wizard_pins = if *kind == AssetKind::SetupExe {
                         let source = dest_path.to_path_buf();
                         let digest = sha256.to_owned();
                         match super::run_blocking(move || {
@@ -1682,6 +1713,7 @@ pub(super) fn program_evidence(
         .then_some(super::external_check::Program {
             native_stamp: observed.native_stamp,
             rpm_instance: observed.rpm_instance,
+            msi_registration: observed.msi_registration,
             entry: entry.to_owned(),
             sha256: digest,
             identity: observed.identity,
@@ -1893,6 +1925,7 @@ mod tests {
         let reader = ExternalEvidenceReader {
             program: |_| {
                 Some(ProgramEvidence {
+                    msi_registration: None,
                     rpm_instance: None,
                     native_stamp: None,
                     identity: ProductIdentity {

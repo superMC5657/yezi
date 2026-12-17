@@ -20,6 +20,8 @@ const KIND: &str = "external_install_check";
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Program {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msi_registration: Option<super::external_identity::MsiRegistration>,
     #[serde(default)]
     pub rpm_instance: Option<String>,
     #[serde(default)]
@@ -220,6 +222,19 @@ pub(super) async fn observe(
         if before.entry != after.entry || before.identity != after.identity {
             return Ok(None);
         }
+        if check.asset.as_ref().is_some_and(|a| a.method == "msi")
+            && !check.fresh_before.as_ref().is_some_and(|b| {
+                b.expected.matches(&after.identity)
+                    && before.msi_registration.as_ref().is_some_and(|old| {
+                        after
+                            .msi_registration
+                            .as_ref()
+                            .is_some_and(|now| now.confirms(&b.expected, Some(old)))
+                    })
+            })
+        {
+            return Ok(None);
+        }
         let valid = if native {
             check
                 .fresh_before
@@ -259,6 +274,14 @@ pub(super) async fn observe(
             }
             // Matching but unreadable registry/receipt candidates are ambiguous.
             let proof = program_evidence(&entry, reader)?;
+            if expected.msi_code.is_some()
+                && !proof
+                    .msi_registration
+                    .as_ref()
+                    .is_some_and(|r| r.confirms(&expected, None))
+            {
+                continue;
+            }
             if (native && proof.confirms_native(&expected, None))
                 || (!native && expected.matches(&proof.identity))
             {

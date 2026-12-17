@@ -31,6 +31,9 @@ pub struct ExpectedProduct {
     pub product: String,
     pub publisher: String,
     pub msi_code: Option<String>,
+    /// Prior product codes enumerated by Windows for the archive's UpgradeCode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub msi_related: Vec<String>,
     /// Exact platform package version (e.g. RPM epoch:version-release).
     #[serde(default)]
     pub native_stamp: Option<String>,
@@ -42,8 +45,24 @@ impl ExpectedProduct {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MsiRegistration {
+    pub scope: String,
+    pub code: String,
+}
+impl MsiRegistration {
+    pub(super) fn predecessor_of(&self, expected: &ExpectedProduct) -> bool {
+        expected.msi_code.as_deref() == Some(&self.code)
+            || expected.msi_related.contains(&self.code)
+    }
+    pub(super) fn confirms(&self, expected: &ExpectedProduct, before: Option<&Self>) -> bool {
+        expected.msi_code.as_deref() == Some(&self.code)
+            && before.is_none_or(|old| old.scope == self.scope && old.predecessor_of(expected))
+    }
+}
 #[derive(Clone, Debug)]
 pub struct ProgramEvidence {
+    pub msi_registration: Option<MsiRegistration>,
     /// RPM database instance and transaction observed in the same file-owner query.
     pub rpm_instance: Option<String>,
     pub native_stamp: Option<String>,
@@ -104,6 +123,7 @@ pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
         let id = meta.identifier.as_deref()?;
         // The product namespace is the bundle identifier, not the display name.
         Some(ProgramEvidence {
+            msi_registration: None,
             rpm_instance: None,
             native_stamp: None,
             identity: ProductIdentity::new(id, id, meta.executable.as_deref()?)?,
@@ -189,6 +209,7 @@ mod win {
     pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
         let fields = version_strings(path, &["ProductName", "CompanyName", "InternalName"])?;
         Some(ProgramEvidence {
+            msi_registration: registration(path, &fields[0], &fields[1]),
             rpm_instance: None,
             native_stamp: None,
             identity: ProductIdentity::new(&fields[0], &fields[1], &fields[2])?,
@@ -204,6 +225,12 @@ mod win {
         fn MsiViewExecute(view: u32, params: u32) -> u32;
         fn MsiViewFetch(view: u32, out: *mut u32) -> u32;
         fn MsiRecordGetStringW(record: u32, field: u32, out: *mut u16, size: *mut u32) -> u32;
+        fn MsiEnumRelatedProductsW(
+            upgrade: *const u16,
+            reserved: u32,
+            index: u32,
+            product: *mut u16,
+        ) -> u32;
         fn MsiCloseHandle(handle: u32) -> u32;
     }
 
@@ -242,7 +269,10 @@ mod win {
             let s = raw.trim();
             (!s.is_empty()).then(|| s.to_lowercase())
         };
+        let upgrade = property("SELECT `Value` FROM `Property` WHERE `Property`='UpgradeCode'")
+            .and_then(msi_product_code);
         Some(ExpectedProduct {
+            msi_related: upgrade.and_then(related_products).unwrap_or_default(),
             native_stamp: None,
             product: property("SELECT `Value` FROM `Property` WHERE `Property`='ProductName'")?,
             publisher: property("SELECT `Value` FROM `Property` WHERE `Property`='Manufacturer'")?,
@@ -250,6 +280,24 @@ mod win {
                 "SELECT `Value` FROM `Property` WHERE `Property`='ProductCode'",
             )?)?),
         })
+    }
+
+    fn related_products(upgrade: String) -> Option<Vec<String>> {
+        let upgrade = wide(&upgrade);
+        let mut related = Vec::new();
+        for index in 0..128 {
+            let mut code = [0u16; 39];
+            // Windows writes a 38-character product GUID and its terminator.
+            match unsafe { MsiEnumRelatedProductsW(upgrade.as_ptr(), 0, index, code.as_mut_ptr()) }
+            {
+                259 => return Some(related), // ERROR_NO_MORE_ITEMS
+                0 if code[38] == 0 => related.push(msi_product_code(
+                    String::from_utf16(&code[..38]).ok()?.to_ascii_lowercase(),
+                )?),
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn msi_product_code(code: String) -> Option<String> {
@@ -276,6 +324,7 @@ mod win {
                     native_stamp: None,
                     product: fields[0].clone(),
                     publisher: fields[1].clone(),
+                    msi_related: Vec::new(),
                     msi_code: None,
                 })
             }
@@ -284,17 +333,58 @@ mod win {
     }
 
     pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
+        Some(
+            registry_rows(expected)?
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect(),
+        )
+    }
+    fn registration(path: &Path, product: &str, publisher: &str) -> Option<MsiRegistration> {
+        let expected = ExpectedProduct {
+            product: product.into(),
+            publisher: publisher.into(),
+            msi_code: None,
+            msi_related: vec![],
+            native_stamp: None,
+        };
+        let mut matches = Vec::new();
+        for (target, row) in registry_rows(&expected)? {
+            let Some(evidence) = row else {
+                continue;
+            };
+            if (target.is_file() && target.canonicalize().ok()?.as_path() == path)
+                || (target.is_dir() && target.canonicalize().ok()?.as_path() == path.parent()?)
+            {
+                matches.push(evidence);
+            }
+        }
+        let [one]: [MsiRegistration; 1] = matches.try_into().ok()?;
+        Some(one)
+    }
+    fn registry_rows(
+        expected: &ExpectedProduct,
+    ) -> Option<Vec<(PathBuf, Option<MsiRegistration>)>> {
         let mut paths = Vec::new();
         for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
             for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
-                let root = match RegKey::predef(hive).open_subkey_with_flags(
+                // HKCU's uninstall subtree is shared between the two views.
+                if hive == HKEY_CURRENT_USER && view == KEY_WOW64_32KEY {
+                    continue;
+                }
+                let root = match RegKey::predef(hive).open_subkey_with_options_flags(
                     r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                    REG_OPTION_OPEN_LINK,
                     KEY_READ | view,
                 ) {
                     Ok(root) => root,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => return None,
                 };
+                let plain = |r: &RegKey| matches!(r.get_raw_value("SymbolicLinkValue"),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
+                if !plain(&root) {
+                    return None;
+                }
                 for key in root.enum_keys() {
                     let key = key.ok()?;
                     if expected
@@ -304,7 +394,12 @@ mod win {
                     {
                         continue;
                     }
-                    let row = root.open_subkey_with_flags(&key, KEY_READ | view).ok()?;
+                    let row = root
+                        .open_subkey_with_options_flags(&key, REG_OPTION_OPEN_LINK, KEY_READ | view)
+                        .ok()?;
+                    if !plain(&row) {
+                        return None;
+                    }
                     let read = |name| row.get_value::<String, _>(name).ok();
                     if !read("DisplayName")
                         .is_some_and(|v| v.trim().to_lowercase() == expected.product)
@@ -328,7 +423,21 @@ mod win {
                     if !target.is_absolute() {
                         return None;
                     }
-                    paths.push(target);
+                    let msi = (row.get_value::<u32, _>("WindowsInstaller").ok() == Some(1))
+                        .then(|| msi_product_code(key.to_ascii_lowercase()))
+                        .flatten()
+                        .map(|code| MsiRegistration {
+                            scope: if hive == HKEY_CURRENT_USER {
+                                "user"
+                            } else if view == KEY_WOW64_64KEY {
+                                "machine64"
+                            } else {
+                                "machine32"
+                            }
+                            .into(),
+                            code,
+                        });
+                    paths.push((target, msi));
                     if paths.len() > 128 {
                         return None;
                     }
@@ -337,4 +446,28 @@ mod win {
         }
         Some(paths)
     }
+}
+
+#[test]
+fn msi_major_upgrade_requires_related_codes_and_the_same_registry_scope() {
+    let expected = ExpectedProduct {
+        product: "media".into(),
+        publisher: "vendor".into(),
+        msi_code: Some("new".into()),
+        msi_related: vec!["old".into()],
+        native_stamp: None,
+    };
+    let row = |scope: &str, code: &str| MsiRegistration {
+        scope: scope.into(),
+        code: code.into(),
+    };
+    let before = row("user", "old");
+    let after = row("user", "new");
+    assert!(after.confirms(&expected, Some(&before)));
+    assert!(after.confirms(&expected, Some(&after)));
+    assert!(after.confirms(&expected, None));
+    assert!(!row("machine64", "new").confirms(&expected, Some(&before)));
+    assert!(!row("machine32", "new").confirms(&expected, Some(&row("machine64", "old"))));
+    assert!(!after.confirms(&expected, Some(&row("user", "different"))));
+    assert!(!before.confirms(&expected, Some(&before)));
 }
