@@ -332,6 +332,37 @@ fn select_deb_build(
     Ok(winners)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn unknown_deb_metadata_allows_a_single_candidate_but_not_an_ambiguous_build() {
+    let host = TargetHost {
+        os: yezi_assets::DetectedOs::Linux,
+        arch: yezi_assets::DetectedArch::X86_64,
+    };
+    let asset = |name: &str, arch: &str| {
+        serde_json::from_value::<ReleaseAsset>(serde_json::json!({"name":name,"arch":arch,"os":"linux","size_bytes":5000000,"download_url":"https://example.invalid/file","kind":"deb"})).unwrap()
+    };
+    let a = asset("ChangedBrand_2.0_all.deb", "universal");
+    let amd = asset("ChangedBrand_2.0_amd64.deb", "x86_64");
+    let arm = asset("ChangedBrand_2.0_arm64.deb", "arm64");
+    let identity = super::deb::Identity::parse("native-editor|amd64|1.0").unwrap();
+    let pick = |assets: &[ReleaseAsset]| {
+        select_deb_build(assets, "OldBrand_1.0_all.deb", Some(&identity), host)
+            .map(|v| v[0].name.clone())
+    };
+    assert_eq!(pick(std::slice::from_ref(&a)).unwrap(), a.name);
+    assert_eq!(
+        pick(&[arm.clone(), a.clone(), amd.clone()]).unwrap(),
+        amd.name
+    );
+    assert_eq!(
+        pick(&[amd.clone(), a.clone(), arm.clone()]).unwrap(),
+        amd.name
+    );
+    assert!(pick(&[a.clone(), asset("OtherProduct_2.0_all.deb", "universal")]).is_err());
+    assert!(pick(&[arm]).is_err());
+}
+
 /// 仅下载择包的字符串错误兼容入口。
 pub async fn select_download_asset(
     state: &dyn InstallerHost,

@@ -3614,26 +3614,20 @@ mod isolated_deb_facade {
         for (version, mode) in [
             ("1.0.0", InstallMode::Install),
             ("2.0.0", InstallMode::Update),
+            ("2.0.1", InstallMode::Update),
         ] {
-            let asset_name = format!("review-ide_{version}_ubuntu22.04_all.deb");
+            let asset_name = format!("WezTerm-{version}-Ubuntu22.04.deb");
             let bytes = build(root, version);
             let mut assets = vec![(asset_name.as_str(), 5_000_000, bytes.clone(), true)];
             if mode == InstallMode::Update {
                 assets.insert(
                     0,
-                    (
-                        "review-ide_2.0.0_debian12_all.deb",
-                        5_000_000,
-                        bytes.clone(),
-                        true,
-                    ),
+                    ("WezTerm-2.0-Debian12.deb", 5_000_000, bytes.clone(), true),
                 );
-                assets.push((
-                    "review-ide-canary_2.0.0_ubuntu22.04_all.deb",
-                    5_000_000,
-                    bytes,
-                    true,
-                ));
+                assets.push(("WezTerm-canary-2.0-Ubuntu22.04.deb", 5_000_000, bytes, true));
+            }
+            if version == "2.0.1" {
+                assets.reverse();
             }
             let release = start_mock_github_logged(
                 MockReleaseSpec {
@@ -3650,9 +3644,8 @@ mod isolated_deb_facade {
                     .scope(rt.installer().get_installed_apps())
                     .await
                     .unwrap();
-                assert!(found
-                    .iter()
-                    .any(|a| a.app_id == "acme/review-ide" && a.version == "1.0.0"));
+                assert!(found.iter().any(|a| a.app_id == "acme/review-ide"
+                    && a.version == if version == "2.0.0" { "1.0.0" } else { "2.0.0" }));
             }
             DEB_API
                 .scope(
@@ -3668,7 +3661,7 @@ mod isolated_deb_facade {
                         assert_eq!(fs::read_to_string(&binary).unwrap(), version);
                         // Explicit reinstall exercises conditional GETs with the same live Release.
                         rt.installer()
-                            .install_app_attempt(req(InstallMode::Install), None, Some(101))
+                            .install_app_attempt(req(mode), None, Some(101))
                             .await
                             .unwrap();
                     }),
@@ -3703,20 +3696,21 @@ mod isolated_deb_facade {
             .await
             .is_err());
         assert_eq!(before, fs::read(root.join("var/log/dpkg.log")).unwrap());
-        assert_eq!(fs::read_to_string(&binary).unwrap(), "2.0.0");
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "2.0.1");
         drop(rt);
         let log = log.lock().unwrap().clone();
         assert!(log.iter().any(|s| s == "→304"));
         assert!(log.iter().any(|s| s.contains("/dl/SHA256SUMS")));
         assert!(log
             .iter()
-            .any(|s| s.contains("/dl/review-ide_2.0.0_ubuntu22.04_all.deb")));
+            .any(|s| s.contains("/dl/WezTerm-2.0.0-Ubuntu22.04.deb")));
         assert!(log
             .iter()
             .any(|s| s.to_ascii_lowercase().contains("if-none-match:")));
-        assert!(!log.iter().any(|r| r.lines().next().is_some_and(
-            |s| s.contains("GET /dl/") && (s.contains("debian12") || s.contains("canary"))
-        )));
+        assert!(!log
+            .iter()
+            .any(|r| r.lines().next().is_some_and(|s| s.contains("GET /dl/")
+                && (s.to_ascii_lowercase().contains("debian12") || s.contains("canary")))));
         let rt = boot(data.path(), &sandbox).await;
         sandbox
             .scope(async {

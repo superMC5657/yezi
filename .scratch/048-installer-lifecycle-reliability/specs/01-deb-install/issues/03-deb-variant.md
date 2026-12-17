@@ -1,6 +1,6 @@
 # Issue 03 · 自动更新保留已安装的发行版和构建变体
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 [S01 · deb 选包、封存与系统授权](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -26,9 +26,9 @@ Blocked by: 01
 
 ## 实施验收清单
 
-- [ ] 固定 WezTerm 多发行版和同名 stable/canary 输入，打乱 Release 顺序，验证最终 HTTP 实际请求文件。
-- [ ] 验证仓库名、deb 包名、资产前缀不同，只有一个通用包，旧资产消失，以及 all、amd64、arm64 并存。
-- [ ] 缺少变体信息的单一正常包可安装。存在真实冲突时无错误自动安装，错误包或架构在授权前停止。
+- [x] 固定 WezTerm 多发行版和同名 stable/canary 输入，打乱 Release 顺序，验证最终 HTTP 实际请求文件。
+- [x] 验证仓库名、deb 包名、资产前缀不同，只有一个通用包，旧资产消失，以及 all、amd64、arm64 并存。
+- [x] 缺少变体信息的单一正常包可安装。存在真实冲突时无错误自动安装，错误包或架构在授权前停止。
 
 ## 边界与交付
 
@@ -40,3 +40,5 @@ Blocked by: 01
 
 - 从原资产名读取发行版/版本与频道，共享资产解析支持 Debian、Ubuntu 常见代号和独立版本段；缺少原发行版时再参照系统 os-release。结合已登记包名、原产品名和架构，无法区分时提示明确选包，封存后仍按真实 control 字段复核。
 - 真实 Facade/HTTP 回归 1/1：合成包由 1.0→2.0，新增在前的 Debian 12 和在后的 Canary；请求日志确认只下载原 Ubuntu 22.04 通道，并实际配置/卸载。资产解析定向测试 1/1 含 WezTerm 命名；不是在真实 Ubuntu 上安装 WezTerm。
+
+- 真实 HTTP 回归以 WezTerm-Ubuntu22.04、Debian12、Canary 为名，底层合成控制包为 review-ide。从 1.0.0 到 2.0.0 再到 2.0.1 翻转 Release 顺序，未请求错误资产。另验四名可不同、原文件消失、唯一通用包、amd64/arm64/all、多个不等价候选和控制字段不匹配。隔离 Core 5/5、Desktop deb 25/25，择包定向 1/1。
