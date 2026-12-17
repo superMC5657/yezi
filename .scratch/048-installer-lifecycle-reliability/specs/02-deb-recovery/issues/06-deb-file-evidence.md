@@ -25,7 +25,7 @@ Blocked by: 01
 
 ## 实施验收清单
 
-- [ ] 真实隔离包覆盖 /usr/bin、/usr/sbin、/opt、/bin→/usr/bin、同包链接、alternatives、硬链接和模式 0775，分别断言安装、启动选择和预览结果。
+- [x] 真实隔离包覆盖 /usr/bin、/usr/sbin、/opt、/bin→/usr/bin、同包链接、alternatives、硬链接和模式 0775，分别断言安装、启动选择和预览结果。
 - [ ] 正常独占 sbin 包可以预览及移除。共享入口不能移除解释器或其他包。缺 Priority 的正常包可用，Essential、Protected、反向依赖保护仍生效。
 - [ ] 切换 remove/purge 后旧计划失效。连续更新相同大小且时间相近的状态文件，真实 apt-get -s 使用最新包版本。
 
@@ -38,3 +38,5 @@ Blocked by: 01
 ## Comments
 
 048 本轮记录：Linux 真实隔离 dpkg 下的二进制位于 /usr/sbin；CoreRuntime 安装、重启、升级、卸载全链 1/1 通过。仅对可信 /bin、/sbin 合并目录放行，叶子文件仍须保留独占证据。尚未逐项验证全部目录、链接和权限矩阵，维持开放。
+
+- 生产与临时根共用相同的属主、父目录、叶子链接和模式检查（生产固定 / 与 uid=0）；八种实际安装包经 CoreRuntime、dpkg、启动和预览。普通 bin、sbin、opt、合并 /usr 父别名、可独立核实的同包链接都能实际启动及移除；alternatives 指向的外部程序未启动/移除；硬链接和 0775 仅能启动，未授权移除。八个隔离 Core 回归全过。

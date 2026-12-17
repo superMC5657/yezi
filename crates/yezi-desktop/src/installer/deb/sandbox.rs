@@ -176,24 +176,11 @@ impl System for DebSandbox {
         }
     }
     fn stamp(&self, path: &str) -> Result<String, String> {
-        let p = self.root.join(path.trim_start_matches('/'));
-        let m = fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
-        let canonical = p.canonicalize().map_err(|e| e.to_string())?;
-        if !canonical.starts_with(&self.root)
-            || !m.is_file()
-            || m.nlink() != 1
-            || m.mode() & 0o022 != 0
-        {
-            return Err(MANUAL.into());
-        }
-        Ok(format!(
-            "{}:{}:{}:{}:{}",
-            m.dev(),
-            m.ino(),
-            m.ctime(),
-            m.ctime_nsec(),
-            m.len()
-        ))
+        system::file_stamp(
+            &self.root,
+            fs::metadata(&self.root).map_err(|_| MANUAL)?.uid(),
+            path,
+        )
     }
     fn desktop(&self, path: &str) -> Result<String, String> {
         self.stamp(path)?;

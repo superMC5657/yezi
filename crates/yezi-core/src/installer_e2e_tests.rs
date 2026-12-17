@@ -3466,6 +3466,153 @@ mod isolated_deb_facade {
             .success());
     }
     #[tokio::test]
+    async fn real_layout_matrix_separates_launch_from_exclusive_remove_evidence() {
+        for (case, logical, launch, remove) in [
+            ("normal", "usr/bin/main-tool", true, true),
+            ("sbin", "usr/sbin/main-tool", true, true),
+            ("opt", "opt/example/main-tool", true, true),
+            ("merged", "bin/main-tool", true, true),
+            ("same-link", "usr/bin/main-tool", true, true),
+            ("alternatives", "usr/bin/main-tool", false, false),
+            ("hardlink", "usr/bin/main-tool", true, false),
+            ("group-write", "usr/bin/main-tool", true, false),
+        ] {
+            let sandbox = DebSandbox::new().unwrap();
+            let root = sandbox.root_path();
+            let data = yezi_net::test_support::private_tempdir();
+            let src = yezi_net::test_support::private_tempdir();
+            fs::create_dir_all(src.path().join("DEBIAN")).unwrap();
+            fs::write(src.path().join("DEBIAN/control"),"Package: scoped-layout\nVersion: 1.0\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: File evidence\n").unwrap();
+            let packaged = src.path().join(logical);
+            fs::create_dir_all(packaged.parent().unwrap()).unwrap();
+            let write = |p: &Path| {
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(
+                    p,
+                    "#!/bin/sh\nprintf ok > marker.tmp && /usr/bin/mv marker.tmp marker\n",
+                )
+                .unwrap();
+                fs::set_permissions(
+                    p,
+                    fs::Permissions::from_mode(if case == "group-write" { 0o775 } else { 0o755 }),
+                )
+                .unwrap();
+            };
+            match case {
+                "same-link" => {
+                    write(&src.path().join("opt/example/owned"));
+                    std::os::unix::fs::symlink("../../opt/example/owned", &packaged).unwrap();
+                }
+                "alternatives" => {
+                    write(&root.join("opt/companion/external"));
+                    fs::create_dir_all(root.join("etc/alternatives")).unwrap();
+                    std::os::unix::fs::symlink(
+                        "../../opt/companion/external",
+                        root.join("etc/alternatives/companion"),
+                    )
+                    .unwrap();
+                    std::os::unix::fs::symlink("../../etc/alternatives/companion", &packaged)
+                        .unwrap();
+                }
+                "hardlink" => {
+                    write(&packaged);
+                    fs::hard_link(&packaged, src.path().join("usr/bin/another-name")).unwrap();
+                }
+                "merged" => {
+                    fs::create_dir_all(root.join("usr/bin")).unwrap();
+                    std::os::unix::fs::symlink("usr/bin", root.join("bin")).unwrap();
+                    write(&packaged);
+                }
+                _ => write(&packaged),
+            }
+            let desktops = src.path().join("usr/share/applications");
+            fs::create_dir_all(&desktops).unwrap();
+            fs::write(
+                desktops.join("layout.desktop"),
+                format!("[Desktop Entry]\nType=Application\nName=Review IDE\nExec=/{logical} %U\n"),
+            )
+            .unwrap();
+            let archive = root.join("layout.deb");
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src.path())
+                .arg(&archive)
+                .status()
+                .unwrap()
+                .success());
+            let site = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: "1.0",
+                    assets: vec![(
+                        "scoped-layout_1.0_all.deb",
+                        5_000_000,
+                        fs::read(&archive).unwrap(),
+                        true,
+                    )],
+                },
+                None,
+                false,
+            )
+            .await;
+            let rt = boot(data.path(), &sandbox).await;
+            let result = DEB_API
+                .scope(
+                    site.base,
+                    sandbox.scope(rt.installer().install_app_attempt(
+                        req(InstallMode::Install),
+                        None,
+                        Some(1),
+                    )),
+                )
+                .await;
+            let id = "acme/review-ide";
+            if !launch {
+                assert!(result.is_err(), "{case}: {result:?}");
+                assert!(rt.installer().launch_app(id).await.is_err());
+                assert!(rt
+                    .installer()
+                    .uninstall_reviewed(id, None, false)
+                    .await
+                    .is_err());
+                assert!(!root.join("opt/companion/marker").exists());
+                continue;
+            }
+            let app = result.unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert!(rt.installer().launch_app(id).await.unwrap(), "{case}");
+            let marker = Path::new(&app.install_path)
+                .parent()
+                .unwrap()
+                .join("marker");
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while !marker.exists() {
+                    tokio::task::yield_now().await
+                }
+            })
+            .await
+            .unwrap();
+            let preview = rt.installer().uninstall_reviewed(id, None, false).await;
+            if remove {
+                let Ok(crate::services::UninstallOutcome::Confirm { token, .. }) = preview else {
+                    panic!("{case}: {preview:?}")
+                };
+                assert!(
+                    matches!(
+                        rt.installer()
+                            .uninstall_reviewed(id, Some(token), false)
+                            .await
+                            .unwrap(),
+                        crate::services::UninstallOutcome::Done { .. }
+                    ),
+                    "{case}"
+                );
+            } else {
+                assert!(preview.is_err(), "{case}: {preview:?}");
+                assert!(root.join(logical).exists());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn imported_ide_never_rebinds_to_another_package_with_the_repo_name() {
         let sandbox = DebSandbox::new().unwrap();
         let root = sandbox.root_path();

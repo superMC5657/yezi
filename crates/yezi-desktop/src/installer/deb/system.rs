@@ -12,17 +12,32 @@ use std::{
 pub struct Native;
 
 pub fn trusted(path: &str, executable: bool) -> Result<fs::Metadata, String> {
-    let leaf = Path::new(path);
-    for parent in leaf.ancestors().skip(1) {
+    trusted_at(Path::new("/"), 0, path, executable)
+}
+fn trusted_at(
+    root: &Path,
+    owner: u32,
+    path: &str,
+    executable: bool,
+) -> Result<fs::Metadata, String> {
+    let relative = Path::new(path).strip_prefix("/").map_err(|_| MANUAL)?;
+    if !relative
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(MANUAL.into());
+    }
+    let leaf = root.join(relative);
+    for parent in leaf.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
         let m = fs::symlink_metadata(parent).map_err(|_| MANUAL)?;
-        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
+        if !m.is_dir() || m.uid() != owner || m.mode() & 0o022 != 0 {
             return Err(MANUAL.into());
         }
     }
-    let m = fs::symlink_metadata(path).map_err(|_| MANUAL)?;
+    let m = fs::symlink_metadata(leaf).map_err(|_| MANUAL)?;
     if !m.is_file()
         || m.nlink() != 1
-        || m.uid() != 0
+        || m.uid() != owner
         || m.mode() & 0o022 != 0
         || (executable && m.mode() & 0o111 == 0)
     {
@@ -147,40 +162,7 @@ impl System for Native {
         Ok(result.stdout)
     }
     fn stamp(&self, path: &str) -> Result<String, String> {
-        // Only the distribution's exact, root-owned merged-/usr parent alias
-        // is special. Do not canonicalize arbitrary links or the leaf.
-        let alternate = [("/bin", "/usr/bin"), ("/sbin", "/usr/sbin")]
-            .into_iter()
-            .find_map(|(from, to)| {
-                let relative = Path::new(path).strip_prefix(from).ok()?;
-                if !relative
-                    .components()
-                    .all(|p| matches!(p, std::path::Component::Normal(_)))
-                {
-                    return None;
-                }
-                let m = fs::symlink_metadata(from).ok()?;
-                if !m.is_symlink() || m.uid() != 0 {
-                    return None;
-                }
-                let link = fs::read_link(from).ok()?;
-                if link != Path::new(to) && link != Path::new(to.trim_start_matches('/')) {
-                    return None;
-                }
-                Some(Path::new(to).join(relative))
-            });
-        let m = trusted(
-            alternate.as_ref().and_then(|p| p.to_str()).unwrap_or(path),
-            path != STATUS && !path.ends_with(".desktop"),
-        )?;
-        Ok(format!(
-            "{}:{}:{}:{}:{}",
-            m.dev(),
-            m.ino(),
-            m.ctime(),
-            m.ctime_nsec(),
-            m.len()
-        ))
+        file_stamp(Path::new("/"), 0, path)
     }
     fn desktop(&self, path: &str) -> Result<String, String> {
         if trusted(path, false)?.len() > 256 * 1024 {
@@ -188,4 +170,45 @@ impl System for Native {
         }
         fs::read_to_string(path).map_err(|_| MANUAL.into())
     }
+}
+
+/// The privileged helper always supplies the real root and uid zero. The
+/// fixture uses the same file-identity algorithm on its own disposable tree.
+pub(super) fn file_stamp(root: &Path, owner: u32, path: &str) -> Result<String, String> {
+    // Only the distribution's exact, root-owned merged-/usr parent alias
+    // is special. Do not canonicalize arbitrary links or the leaf.
+    let alternate = [("/bin", "/usr/bin"), ("/sbin", "/usr/sbin")]
+        .into_iter()
+        .find_map(|(from, to)| {
+            let relative = Path::new(path).strip_prefix(from).ok()?;
+            if !relative
+                .components()
+                .all(|p| matches!(p, std::path::Component::Normal(_)))
+            {
+                return None;
+            }
+            let m = fs::symlink_metadata(root.join(from.trim_start_matches('/'))).ok()?;
+            if !m.is_symlink() || m.uid() != owner {
+                return None;
+            }
+            let link = fs::read_link(root.join(from.trim_start_matches('/'))).ok()?;
+            if link != Path::new(to) && link != Path::new(to.trim_start_matches('/')) {
+                return None;
+            }
+            Some(Path::new(to).join(relative))
+        });
+    let m = trusted_at(
+        root,
+        owner,
+        alternate.as_ref().and_then(|p| p.to_str()).unwrap_or(path),
+        path != STATUS && !path.ends_with(".desktop"),
+    )?;
+    Ok(format!(
+        "{}:{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.ctime(),
+        m.ctime_nsec(),
+        m.len()
+    ))
 }
