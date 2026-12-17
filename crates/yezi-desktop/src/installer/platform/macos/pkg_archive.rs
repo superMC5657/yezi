@@ -141,7 +141,7 @@ fn metadata(
         return None;
     }
     file.seek(SeekFrom::Start(start)).ok()?;
-    let stored = (&mut file).take(length);
+    let stored = file.take(length);
     match data
         .children()
         .find(|n| n.has_tag_name("encoding"))
