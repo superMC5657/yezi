@@ -373,6 +373,7 @@ async fn cancelling_real_release_request_releases_both_command_paths() {
         let id = "acme/tool";
         let host = SourcesHost {
             state: &state,
+            system_tools: true,
             sources: DetailSources {
                 github_api_base: Some(&base),
                 forge: None,
