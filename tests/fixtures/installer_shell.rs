@@ -38,3 +38,46 @@ pub fn assert_rejection(
     );
     assert_eq!(downloads.read_dir().unwrap().count(), 0);
 }
+
+// Process exit and reboot are isolated at the persisted receipt boundary.
+// No trusted matching program has appeared when either shell reopens the DB.
+pub fn seed_pending(core: &yezi_core::runtime::CoreRuntime) {
+    let db = core.state.db().unwrap();
+    for (id, key, status, code) in [
+        (
+            "fixture/restart",
+            "79dc09f629981d68c3186868d1433f0ec095795c9e54deec2115afa693189815",
+            "restart_required",
+            Some(3010),
+        ),
+        (
+            "fixture/recheck",
+            "1759620c9ad85f506b21945f7dbea0860c80a2d57e605187955823383ed56c3d",
+            "install_needs_verification",
+            None,
+        ),
+    ] {
+        assert_eq!(db.installation_revision(id).unwrap(), 0);
+        let key = format!("external-{key}");
+        let row = serde_json::json!({
+          "id":key,"app_id":id,"name":"Fixture","created":1,"target":"","status":status,"version":"2.0",
+          "asset_sha256":"a".repeat(64),"revision":0,"restart_code":code,
+          "asset":{"name":"fixture.msi","method":"msi","verifies_download":true,"attempt":77}
+        });
+        db.save_uninstall_history(&key, "external_install_check", &row.to_string())
+            .unwrap();
+    }
+}
+pub fn assert_pending(rows: &[yezi_core::services::UninstallHistory]) {
+    for (id, status) in [
+        ("fixture/restart", "restart_required"),
+        ("fixture/recheck", "install_needs_verification"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|r| r.app_id == id)
+            .expect("original install receipt");
+        assert_eq!(row.status, status);
+        assert!(!row.can_restore && !row.can_delete && !row.can_rescan);
+    }
+}

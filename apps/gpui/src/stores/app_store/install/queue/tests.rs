@@ -1182,6 +1182,10 @@ async fn manual_archive_returns_real_facade_rejection_to_gpui_task(cx: &mut Test
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let downloads = tempfile::tempdir().unwrap();
+    {
+        let (_runtime, original) = make_test_core(dir.path());
+        fixture::seed_pending(&original);
+    }
     let (runtime, core) = make_test_core(dir.path());
     let listener = fixture::seed(&core, downloads.path());
     let store = cx.update(|cx| {
@@ -1189,6 +1193,23 @@ async fn manual_archive_returns_real_facade_rejection_to_gpui_task(cx: &mut Test
         YeziGlobal::init(cx, core.clone(), runtime);
         cx.new(|cx| AppStore::new(cx))
     });
+    for _ in 0..2 {
+        store.update(cx, |s, cx| {
+            s.library.installed_loaded = false;
+            s.refresh_installed_apps(cx);
+        });
+        cx.condition(&store, |s, _| s.library.installed_loaded)
+            .await;
+        store.update(cx, |s, _| {
+            assert!(s.library.install_load_error.is_none());
+            assert!(
+                !s.library.is_installed("fixture/restart")
+                    && !s.library.is_installed("fixture/recheck")
+            );
+        });
+        fixture::assert_pending(&core.installer().uninstall_history_page(0, 25).unwrap());
+        assert!(core.installer().downloads_snapshot().is_empty());
+    }
     store.update(cx, |s, cx| {
         s.install_app_with_options(fixture::APP, Some(fixture::ASSET.into()), None, false, cx)
     });
