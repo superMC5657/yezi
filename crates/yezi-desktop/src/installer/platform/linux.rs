@@ -18,8 +18,8 @@ pub fn deb_install_argv(path: &Path) -> Vec<String> {
     ]
 }
 
-/// Linux rpm 提权安装/升级 argv 纯函数（使用 `-U` 同时支持首次安装与原地升级）。
-pub fn rpm_install_argv(path: &Path, db: &Path) -> Vec<String> {
+/// 首装用 -i（不授予替换授权），唯一同架构旧实例才可使用 -U。
+fn rpm_install_argv(path: &Path, db: &Path, fresh: bool) -> Vec<String> {
     vec![
         "/usr/bin/pkexec".to_string(),
         "/usr/bin/rpm".to_string(),
@@ -27,7 +27,7 @@ pub fn rpm_install_argv(path: &Path, db: &Path) -> Vec<String> {
         "/".into(),
         "--dbpath".into(),
         db.to_string_lossy().into_owned(),
-        "-U".to_string(),
+        if fresh { "-i" } else { "-U" }.into(),
         "--".into(),
         path.to_string_lossy().to_string(),
     ]
@@ -718,13 +718,14 @@ pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutco
     use crate::installer::run_blocking;
     use rpm_native::FORMAT;
     let target = installer_path.to_owned();
-    let (db, identity) = run_blocking(move || -> Result<_, String> {
+    let (db, identity, fresh) = run_blocking(move || -> Result<_, String> {
         let db = rpm_native::database()?;
         let id = rpm_native::archive(&db, &target).ok_or("无法读取唯一的 RPM 包身份")?;
-        Ok((db, id))
+        let action = rpm_native::install_mode(&db, &target, &id)?;
+        Ok((db, id, action == rpm_native::InstallMode::Fresh))
     })
     .await??;
-    let argv = rpm_install_argv(installer_path, &db);
+    let argv = rpm_install_argv(installer_path, &db, fresh);
     let outcome = run_pkexec_package_installer(&argv, "rpm", "rpm").await?;
     let confirmed = run_blocking(move || {
         let name_arch = format!("{}.{}", identity.name, identity.arch);
@@ -827,7 +828,7 @@ mod tests {
     #[test]
     fn rpm_uses_upgrade_flag_and_query_argvs_match() {
         assert_eq!(
-            rpm_install_argv(Path::new("/tmp/app.rpm"), Path::new("/var/lib/rpm")),
+            rpm_install_argv(Path::new("/tmp/app.rpm"), Path::new("/var/lib/rpm"), false),
             vec![
                 "/usr/bin/pkexec",
                 "/usr/bin/rpm",

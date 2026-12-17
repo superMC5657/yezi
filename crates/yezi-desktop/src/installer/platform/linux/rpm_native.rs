@@ -66,6 +66,54 @@ pub(super) fn archive(db: &Path, path: &Path) -> Option<RpmIdentity> {
     let r = query(db, &["-qp", "--qf", FORMAT, "--", path.to_str()?]).ok()?;
     RpmIdentity::from_query(r.code, &r.stdout)
 }
+/// rpm -U removes other compatible arches on some multilib configurations.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum InstallMode {
+    Fresh,
+    Upgrade,
+}
+impl InstallMode {
+    #[cfg(feature = "deb-fixture")]
+    pub(super) fn flag(&self) -> &'static str {
+        match self {
+            Self::Fresh => "-i",
+            Self::Upgrade => "-U",
+        }
+    }
+}
+fn mode_with(
+    path: &Path,
+    id: &RpmIdentity,
+    run: impl Fn(&[&str]) -> Option<QueryOutput>,
+) -> Result<InstallMode, String> {
+    let path = path.to_str().ok_or("RPM 路径无效")?;
+    let obsolete = run(&["-qp", "--qf", "[%{OBSOLETENAME}\n]", "--", path])
+        .ok_or("无法检查 RPM 的替换规则")?;
+    if obsolete.code != Some(0) || !obsolete.stdout.is_empty() {
+        return Err("此 RPM 声明替换其他软件包或无法确认替换范围，请在系统包管理器中审阅".into());
+    }
+    let existing =
+        run(&["-q", "--qf", FORMAT, "--", &id.name]).ok_or("无法盘点已安装的同名 RPM 实例")?;
+    if existing.code == Some(1)
+        && existing.stderr.trim().is_empty()
+        && existing.stdout.trim() == format!("package {} is not installed", id.name)
+    {
+        return Ok(InstallMode::Fresh);
+    }
+    if RpmIdentity::from_query(existing.code, &existing.stdout)
+        .is_some_and(|old| old.name == id.name && old.arch == id.arch)
+    {
+        return Ok(InstallMode::Upgrade);
+    }
+    Err("当前 RPM 数据库中同名实例或架构不唯一匹配，系统升级可能移除另一实例；请到系统包管理器中审阅".into())
+}
+pub(super) fn install_mode(
+    db: &Path,
+    path: &Path,
+    id: &RpmIdentity,
+) -> Result<InstallMode, String> {
+    mode_with(path, id, |args| query(db, args).ok())
+}
 pub(in crate::installer) fn rpm_archive_evidence(path: &Path) -> Option<ExpectedProduct> {
     Some(archive(&database().ok()?, path)?.expected())
 }
@@ -183,6 +231,14 @@ pub mod fixture {
             std::fs::copy(path, tmp.path()).ok()?;
             let r = self.run(&["-qp", "--qf", FORMAT, "--", tmp.path().to_str()?])?;
             Some(RpmIdentity::from_query(r.code, &r.stdout)?.expected())
+        }
+        pub fn install_flag(&self, path: &Path) -> Result<&'static str, String> {
+            let pathstr = path.to_str().ok_or("RPM fixture path")?;
+            let r = self
+                .run(&["-qp", "--qf", FORMAT, "--", pathstr])
+                .ok_or("RPM fixture query")?;
+            let id = RpmIdentity::from_query(r.code, &r.stdout).ok_or("RPM fixture identity")?;
+            Ok(mode_with(path, &id, |args| self.run(args))?.flag())
         }
         pub fn candidates(&self, expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
             candidates_with(expected, self.root, |a| self.run(a))
