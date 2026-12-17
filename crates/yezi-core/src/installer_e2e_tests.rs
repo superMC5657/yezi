@@ -236,6 +236,16 @@ async fn start_mock_github_retirable(
     damaged_payload: bool,
     retired: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> TestServer {
+    start_mock_github_asset_identity(spec, log, damaged_payload, retired, None).await
+}
+
+async fn start_mock_github_asset_identity(
+    spec: MockReleaseSpec<'_>,
+    log: Option<RequestLog>,
+    damaged_payload: bool,
+    retired: Option<Arc<std::sync::atomic::AtomicBool>>,
+    asset_delta: Option<Arc<std::sync::atomic::AtomicU64>>,
+) -> TestServer {
     let tag = spec.tag_name.to_string();
     let mut checksums = String::new();
     let mut payloads: HashMap<String, Vec<u8>> = HashMap::new();
@@ -290,7 +300,10 @@ async fn start_mock_github_retirable(
         }
 
         if path.contains("/releases") {
-            let tag_header = revision_header.clone();
+            let asset_delta = asset_delta.as_ref().map_or(0, |n| n.load(std::sync::atomic::Ordering::SeqCst));
+            let tag_header = if asset_delta == 0 { revision_header.clone() } else {
+                format!("\"asset-change-{asset_delta}-{}\"", revision_header.trim_matches('"'))
+            };
             if log.is_some()
                 && req.lines().any(|s| {
                     s.split_once(':').is_some_and(|(key, value)| {
@@ -307,7 +320,7 @@ async fn start_mock_github_retirable(
                 .iter().enumerate()
                 .map(|(index,(name, size))| {
                     serde_json::json!({
-                        "id":9_007_199_254_740_993u64 + index as u64,
+                        "id":9_007_199_254_740_993u64 + index as u64 + asset_delta,
                         "name": name,
                         "size": size,
                         "digest": payloads.get(name).map(|data|format!("sha256:{}",sha256_hex(data))),
@@ -7958,7 +7971,9 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     let msi = "Fixture-x64.msi";
     let setup = "Fixture-setup-x64.exe";
     let requests = RequestLog::default();
-    let released = start_mock_github_logged(
+    let delta = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let released = start_mock_github_asset_identity(
         MockReleaseSpec {
             tag_name: "v3",
             assets: vec![
@@ -7987,6 +8002,8 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         },
         Some(requests.clone()),
         false,
+        Some(retired.clone()),
+        Some(delta.clone()),
     )
     .await;
     let (state, _, _) = setup_state(tmp.path());
@@ -8082,6 +8099,46 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     assert!(!requests.lock().unwrap().iter().any(|entry| [msi, setup]
         .iter()
         .any(|filename| entry.starts_with(&format!("GET /dl/{filename} ")))));
+    let original = InstallRequest {
+        app_id: id.into(),
+        mode: InstallMode::Update,
+        asset_name: Some(name.into()),
+        binding_token: Some(choice.clone()),
+        ..Default::default()
+    };
+    // Do not manually reload detail between the old selection and the click.
+    // Upstream can reuse the exact same filename and bytes under a new asset ID.
+    delta.store(50, Ordering::SeqCst);
+    let origin_changed = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, original.clone(), env),
+        )
+        .await
+        .unwrap_err();
+    assert!(origin_changed.to_string().contains("重新选择"));
+    retired.store(true, Ordering::SeqCst);
+    let withdrawn = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, original, env),
+        )
+        .await
+        .unwrap_err();
+    assert!(withdrawn.to_string().contains("重新选择") || withdrawn.to_string().contains("410"));
+    retired.store(false, Ordering::SeqCst);
+    delta.store(0, Ordering::SeqCst);
+    assert!(!requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.starts_with(&format!("GET /dl/{name} "))));
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 2);
+    // Reload the originally displayed generation to prime its unchanged
+    // ETag; the ensuing real click must use a verifying HTTP 304.
+    crate::repositories::detail_service::resolve_app_detail(&state, sources, id, true)
+        .await
+        .unwrap();
     // Only a new, explicit selection sends this package to Windows. The
     // deployment completes immediately and must bind the new release digest.
     env.run_external_installer = |_, _, _| {
@@ -8116,6 +8173,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         )
         .await
         .unwrap();
+    assert!(requests.lock().unwrap().iter().any(|row| row == "→304"));
     assert_eq!(done.version, version);
     assert_eq!(done.asset_sha256, declared);
     assert_eq!(Path::new(&done.install_path), app(version));
