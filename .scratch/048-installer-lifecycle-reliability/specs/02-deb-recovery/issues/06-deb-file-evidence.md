@@ -1,6 +1,6 @@
 # Issue 06 · 统一 deb 入口归属与卸载证据
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 [S02 · deb 入口、安装记账与失败恢复](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -26,8 +26,8 @@ Blocked by: 01
 ## 实施验收清单
 
 - [x] 真实隔离包覆盖 /usr/bin、/usr/sbin、/opt、/bin→/usr/bin、同包链接、alternatives、硬链接和模式 0775，分别断言安装、启动选择和预览结果。
-- [ ] 正常独占 sbin 包可以预览及移除。共享入口不能移除解释器或其他包。缺 Priority 的正常包可用，Essential、Protected、反向依赖保护仍生效。
-- [ ] 切换 remove/purge 后旧计划失效。连续更新相同大小且时间相近的状态文件，真实 apt-get -s 使用最新包版本。
+- [x] 正常独占 sbin 包可以预览及移除。共享入口不能移除解释器或其他包。缺 Priority 的正常包可用，Essential、Protected、反向依赖保护仍生效。
+- [x] 切换 remove/purge 后旧计划失效。连续更新相同大小且时间相近的状态文件，真实 apt-get -s 使用最新包版本。
 
 ## 边界与交付
 
@@ -40,3 +40,5 @@ Blocked by: 01
 048 本轮记录：Linux 真实隔离 dpkg 下的二进制位于 /usr/sbin；CoreRuntime 安装、重启、升级、卸载全链 1/1 通过。仅对可信 /bin、/sbin 合并目录放行，叶子文件仍须保留独占证据。尚未逐项验证全部目录、链接和权限矩阵，维持开放。
 
 - 生产与临时根共用相同的属主、父目录、叶子链接和模式检查（生产固定 / 与 uid=0）；八种实际安装包经 CoreRuntime、dpkg、启动和预览。普通 bin、sbin、opt、合并 /usr 父别名、可独立核实的同包链接都能实际启动及移除；alternatives 指向的外部程序未启动/移除；硬链接和 0775 仅能启动，未授权移除。八个隔离 Core 回归全过。
+
+- 真实无 Priority 的 /usr/sbin 包经双阶段确认移除（上面的路径矩阵）；单独真实 Protected、单独 Essential 仅做预览且 dpkg 日志不变。真实反向 Depends 阻止预览。两次真实 dpkg 更新用等长且复原相同 mtime 的私有状态库；真实 apt-get -s 的输出必须精确匹配当代版本。切换 remove→purge 和版本改变分别使旧 token 失效，复取新版本预览成功。隔离 Core 11/11。

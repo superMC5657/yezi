@@ -3699,6 +3699,144 @@ mod isolated_deb_facade {
     }
 
     #[tokio::test]
+    async fn consent_uses_live_equal_size_status_and_rejects_protected_or_dependent_packages() {
+        let s = DebSandbox::new().unwrap();
+        let root = s.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &s).await;
+        let id = "acme/review-ide";
+        // Every protected package below exists only in the disposable dpkg root.
+        // Exercise read-only consent for those cases; never invoke removal.
+        let make = |name: &str, ver: &str, extra: &str| {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let src = tmp.path();
+            for d in ["DEBIAN", "usr/sbin", "usr/share/applications"] {
+                fs::create_dir_all(src.join(d)).unwrap();
+            }
+            fs::write(src.join("DEBIAN/control"),format!("Package: {name}\nVersion: {ver}\nArchitecture: all\n{extra}Maintainer: Test <test@example.invalid>\nDescription: Independent consent fixture\n")).unwrap();
+            let bin = src.join("usr/sbin").join(name);
+            fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(src.join("usr/share/applications").join(format!("{name}.desktop")),format!("[Desktop Entry]\nType=Application\nName=Review IDE\nExec=/usr/sbin/{name} %U\n")).unwrap();
+            let p = root.join(format!("{name}-{ver}.deb"));
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src)
+                .arg(&p)
+                .status()
+                .unwrap()
+                .success());
+            p
+        };
+        let base = make("review-ide", "1.1", "");
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.1",
+                assets: vec![(
+                    "review-ide_1.1_all.deb",
+                    5_000_000,
+                    fs::read(&base).unwrap(),
+                    true,
+                )],
+            },
+            None,
+            false,
+        )
+        .await;
+        DEB_API
+            .scope(
+                site.base.clone(),
+                s.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap();
+        let status = root.join("var/lib/dpkg/status");
+        let fixed =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let stamp = || {
+            fs::File::options()
+                .write(true)
+                .open(&status)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(fixed))
+                .unwrap();
+            fs::metadata(&status).unwrap().len()
+        };
+        let length = stamp();
+        use crate::services::UninstallOutcome;
+        let UninstallOutcome::Confirm { token: remove, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, Some(remove), true)
+            .await
+            .is_err());
+        let UninstallOutcome::Confirm { token: old, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let next = make("review-ide", "1.2", "");
+        independent_dpkg(&s, &["-i", "--", next.to_str().unwrap()]);
+        assert_eq!(length, stamp());
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, Some(old), false)
+            .await
+            .is_err());
+        assert_eq!(
+            rt.installer().get_installed_apps().await.unwrap()[0].version,
+            "1.2"
+        );
+        let UninstallOutcome::Confirm { .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let consumer = make("locked-consumer", "1.0", "Depends: review-ide\n");
+        independent_dpkg(&s, &["-i", "--", consumer.to_str().unwrap()]);
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("依赖"));
+        independent_dpkg(&s, &["--remove", "--", "locked-consumer"]);
+        // Exercise each policy independently. Only request previews.
+        for (v, flags) in [
+            ("1.3", "Protected: yes\n"),
+            ("1.4", "Essential: yes\n"),
+        ] {
+            let package = make("review-ide", v, flags);
+            independent_dpkg(&s, &["-i", "--", package.to_str().unwrap()]);
+            rt.installer().get_installed_apps().await.unwrap();
+            let before = fs::read(root.join("var/log/dpkg.log")).unwrap();
+            assert!(rt
+                .installer()
+                .uninstall_reviewed(id, None, false)
+                .await
+                .is_err());
+            assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), before);
+        }
+    }
+    #[tokio::test]
     async fn curated_gui_cli_hidden_launcher_and_legacy_reader_remain_separate() {
         let sandbox = DebSandbox::new().unwrap();
         let root = sandbox.root_path();
