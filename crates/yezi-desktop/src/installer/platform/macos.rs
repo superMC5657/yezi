@@ -614,6 +614,46 @@ mod app_bundle_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn incomplete_framework_chain_cannot_publish_over_the_existing_bundle() {
+        let temp = yezi_net::test_support::private_tempdir();
+        let root = temp.path().join("Applications");
+        let original = root.join("Foo.app/Contents/MacOS/Foo");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"existing app bytes").unwrap();
+        let archive = temp.path().join("Foo.app.zip");
+        let file = std::fs::File::create(&archive).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        let fw = "Foo.app/Contents/Frameworks/Kit.framework";
+        zip.add_symlink(format!("{fw}/Kit"), "Versions/Current/Kit", opts)
+            .unwrap();
+        // An ordinary packaging mistake: Current points at an omitted version.
+        zip.add_symlink(format!("{fw}/Versions/Current"), "B", opts)
+            .unwrap();
+        zip.start_file(format!("{fw}/Versions/A/Kit"), opts)
+            .unwrap();
+        zip.write_all(b"the only version shipped").unwrap();
+        zip.start_file("Foo.app/Contents/MacOS/Foo", opts).unwrap();
+        zip.write_all(b"new app bytes").unwrap();
+        zip.finish().unwrap();
+        let result = install_app_archive_into(
+            &archive,
+            &AssetKind::PortableZip,
+            &root,
+            super::Placement::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            result.contains("链接") || result.contains("link"),
+            "{result}"
+        );
+        assert_eq!(std::fs::read(&original).unwrap(), b"existing app bytes");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
     #[tokio::test]
     async fn archive_collision_retains_old_bundle_and_fresh_install_reads_version() {
         let dir = yezi_net::test_support::private_tempdir();
