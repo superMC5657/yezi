@@ -107,6 +107,36 @@ function makeApp(id: string, name: string, releases: ReleaseAsset[]): AppDetailV
 }
 
 describe('AppDetailModal in-place app switch', () => {
+  it('updates only an explicitly selected MSIX from the current instance and release', async () => {
+    const update = vi.fn(async () => {});
+    const launch = vi.fn();
+    const install = vi.fn(async () => {});
+    const asset = (n: number): ReleaseAsset => makeAsset({ name:'tool-x64.msixbundle', kind:'setup_exe',
+      actions: {install:'requires_inspection', update:'requires_inspection', download:'available',
+        uninstall:'requires_windows_app_installer', observed_package_choice:Array(32).fill(n)}});
+    const jsx = (n: number, id = 'Org/Tool') => <AppDetailModal
+       app={makeApp(id, 'Tool', [asset(n)])} isInstalled isManaged onClose={() => {}}
+       onInstall={install} onLaunch={launch} onObservedPackageUpdate={update}/>;
+    const view = render(jsx(1));
+    const main = () => view.container.querySelector('.install-action-buttons .btn-primary')!;
+    const pick = () => fireEvent.click(view.container.querySelector('.asset-list-scroll .settings-row button')!);
+    fireEvent.click(main());
+    expect(launch).toHaveBeenCalledWith('Org/Tool');
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(view.container.querySelector('.install-action-buttons button')!);
+    pick();
+    expect(screen.getByRole('button', {name:/更新所选包|Update selected package/i})).toBeTruthy();
+    view.rerender(jsx(2));
+    fireEvent.click(main());
+    expect(update).not.toHaveBeenCalled();
+    pick();
+    await act(async () => fireEvent.click(main()));
+    expect(update).toHaveBeenCalledExactlyOnceWith('Org/Tool', asset(2).name, 'appx-choice:' + '02'.repeat(32));
+    expect(install).not.toHaveBeenCalled();
+    view.rerender(jsx(2, 'Other/Tool'));
+    expect(screen.queryByRole('button', {name:/更新所选包|Update selected package/i})).toBeNull();
+  });
+
   it('requires an actual file choice after ambiguity or removal without losing the existing single-row chooser', async () => {
     const onInstall = vi.fn(async () => {});
     const actions: ReleaseAsset['actions'] = { install: 'available', update: 'available', download: 'available', uninstall: 'requires_inspection' };

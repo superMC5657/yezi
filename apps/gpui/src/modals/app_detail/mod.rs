@@ -1939,6 +1939,77 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn observed_package_update_reuses_launch_slot_and_requires_current_asset_click(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
+        let id = "acme/scrollable";
+        store.update(&mut vcx, |s, cx| {
+            s.library
+                .set_installed_apps(vec![yezi_core::models::InstalledApp {
+                    app_id: id.into(),
+                    app_name: "Tool".into(),
+                    version: "2.0.0.0".into(),
+                    version_source: yezi_core::models::VersionSource::Probed,
+                    installed_at: 100,
+                    install_method: "appx_observed".into(),
+                    install_scope: None,
+                    install_path: r"C:\WindowsApps\Tool.exe".into(),
+                    asset_name: String::new(),
+                    asset_sha256: String::new(),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                }]);
+            cx.notify();
+        });
+        let choose = |m: &mut AppDetailModal, cx: &mut Context<AppDetailModal>, n| {
+            let mut d = m.detail().unwrap().clone();
+            d.releases.truncate(1);
+            d.releases[0].name = "tool-x64.msixbundle".into();
+            d.releases[0].actions = Some(ReleaseActions {
+                observed_package_choice: Some([n; 32]),
+                install: A::RequiresInspection,
+                update: A::RequiresInspection,
+                download: A::Available,
+                uninstall: A::RequiresWindowsAppInstaller,
+            });
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+        };
+        modal.update(&mut vcx, |m, cx| choose(m, cx, 1));
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-play-glyph").is_some());
+        click_detail(&mut vcx, "detail-toggle-all-assets");
+        click_detail(&mut vcx, "detail-asset-action-0");
+        assert!(vcx.debug_bounds("detail-play-glyph").is_none());
+        modal.update(&mut vcx, |m, cx| choose(m, cx, 2));
+        draw_detail(&mut vcx);
+        assert!(
+            vcx.debug_bounds("detail-play-glyph").is_some(),
+            "same name but stale receipt cannot update"
+        );
+        click_detail(&mut vcx, "detail-asset-action-0");
+        assert!(vcx.debug_bounds("detail-play-glyph").is_none());
+        click_detail(&mut vcx, "detail-launch-btn");
+        store.read_with(&vcx, |s, cx| {
+            assert_eq!(
+                AppStore::captured_observed_selection(cx),
+                Some((
+                    "tool-x64.msixbundle".into(),
+                    format!("appx-choice:{}", "02".repeat(32))
+                ))
+            );
+            assert_eq!(
+                s.downloads.get(id).unwrap().mode,
+                crate::stores::DownloadTaskMode::Update
+            );
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn asset_drawer_projects_local_block_only_on_affected_rows(cx: &mut TestAppContext) {
         use yezi_core::models::{ActionAvailability as A, ReleaseActions};
         let (mut vcx, modal) = portable_detail(cx);

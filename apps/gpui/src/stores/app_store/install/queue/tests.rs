@@ -20,6 +20,19 @@ impl AppStore {
     }
 }
 
+impl AppStore {
+    pub(crate) fn captured_observed_selection(cx: &App) -> Option<(String, String)> {
+        let recorder = cx.global::<Recorder>();
+        let recorded = recorder.attempt.borrow();
+        let (job, _) = recorded.as_ref()?;
+        assert_eq!(job.request.mode, InstallMode::Update);
+        Some((
+            job.request.asset_name.clone()?,
+            job.request.binding_token.clone()?,
+        ))
+    }
+}
+
 impl Recorder {
     pub(super) fn record(&self, job: InstallJob, approval: Option<String>) {
         assert!(

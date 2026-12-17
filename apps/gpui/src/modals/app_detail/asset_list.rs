@@ -306,6 +306,7 @@ pub fn render_asset_list(
                             let tip: SharedString = t(locale, "detail.asset_selected_title").into();
                             h_flex()
                                 .id(("detail-asset-select", ix))
+                                .debug_selector(move || format!("detail-asset-action-{ix}"))
                                 .h(px(28.0))
                                 .min_w(px(56.0))
                                 .px(px(10.0))
@@ -333,6 +334,7 @@ pub fn render_asset_list(
                                 .into_any_element()
                         } else {
                             Button::new(("detail-asset-select", ix))
+                                .debug_selector(move || format!("detail-asset-action-{ix}"))
                                 .secondary()
                                 .small()
                                 .h(px(28.0))
