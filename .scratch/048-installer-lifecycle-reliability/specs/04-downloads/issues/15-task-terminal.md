@@ -53,3 +53,5 @@ Blocked by: 13
 Tauri 的实际快照 IPC 按匹配的活跃 attempt 序列化；前端订阅先立后读且实时更新优先。GPUI 真实回调在核验失败后接收迟到取消/普通错误保持校验失败，单项和整仓通过。应用重开后的下载续传及全部视图的同一事件矩阵没有在此关闭。
 
 双端继续核验：同一命令的首段传输失败、后续从较低字节数重传，Tauri 原先停在首段高水位（80 而非 10）；修正后只在传输报错后允许重置。只收到文件已校验或无摘要已完成帧时，详情和任务行显示文件结果，仍以命令回执决定是否安装成功。Tauri 三套定向 Vitest 89/89；GPUI 快照归约回归 `command_receipt_owns_completion_across_verification_resync_and_retry` 补充已校验后迟到普通错误、下载帧组合，待集成复验。
+
+ec3d74b3、82ac35f3：双端分开文件回执与操作结果；三种可见面（卡片、首页、列表/详情）不把文件传完等同于安装成功。11 条共用输入见 `tests/fixtures/card_task_phases.json`：Tauri HeroBanner、紧凑主按钮与任务行定向 27/27、tsc 通过；GPUI 卡片和首页共享 `InstallStatus::task_label`，运行 `card_and_featured_status_share_an_actual_byte_phase_and_inspect_terminal_failure` 交叉核对。遇拦截或失败点击既有卡片操作进入详情，不会自动重用旧文件。Linux eb352b45 的 Core 真实 SHA 错误清理、实际 Tauri IPC 错误与快照、GPUI 实际回调及不同 attempt 通过；取消、普通迟到错误不能冲掉 tampered。各层时序/场景测试不是同一个全链路原生录制。

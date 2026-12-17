@@ -51,3 +51,5 @@ Blocked by: 15, 17
 2. 部分验证：Linux 通过 Core 对其他平台资源显式下载，落盘位置、名称、内容和 SHA 属实；没有在 Windows、macOS 真机各重跑，也未统计三个原生系统的全部系统副作用。
 3. 部分验证：本组只直接测了正常下载/校验及缓存重分类；镜像、撤回、取消、零长度等的联合回归不能由这两项推导。
 4. 部分验证：Core 的强制安装请求在执行前拒绝；尚无两套发行桌面 UI 逐项操作的同等证据。MSIXBundle 的实际能力以 26 的实现及对应回归为准。
+
+1b50c536、0ce7d8ee、316bcf1b：真实 Linux Core Facade 对无摘要未知长度 RAR、缓存命中/过期、原文件撤回 404、摘要不符、随后全新 attempt 正确取件均经本地受控 HTTP，绝无系统交接。eb352b45 的 `cargo test -p yezi-tauri --test manual_archive_ipc` 与 GPUI `manual_archive_returns_real_facade_rejection_to_gpui_task` 使用同一正常 7z 原始条目，前者走 Tauri 命令分发和实际拒绝值，后者不代替 Facade、经队列写任务错误；同一拒绝原因、零取件、零安装登记。仍缺三平台实机、经信任 HTTPS 镜像的同一路径；Windows MSIXBundle 自动部署当前明确禁用，不把正确的拒绝记为“合法 MSIXBundle 安装不受损”。

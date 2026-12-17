@@ -1,6 +1,6 @@
 # Issue 32 · 仅在同应用反馈确实可见时抑制 Toast
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [S09 · 双壳反馈、错误分类与可访问性](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -27,7 +27,7 @@ Blocked by: none
 ## 实施验收清单
 
 - [x] 用真实 ModalShell 与真实安装 Hook 复现先开确认、再挂载详情的顺序，也测相反顺序。GPUI 走真实导航与审核层判定。
-- [ ] 同应用内联可见时 Toast=0。被遮挡、已关闭、切换到其他应用时 Toast=1 且可见。覆盖仅下载、安装、更新、授权取消及安装器取消。
+- [x] 同应用内联可见时 Toast=0。被遮挡、已关闭、切换到其他应用时 Toast=1 且可见。覆盖仅下载、安装、更新、授权取消及安装器取消。
 - [x] 延迟重放或视图重开不重复通知。批量混合成功、失败、取消后只产生一份汇总，能定位每个失败。
 
 ## 边界与交付
@@ -50,3 +50,5 @@ GPUI 由实际 ReviewLayer 的同一可见判定决定是否抑制 Toast；真�
 独立运行 GPUI 真实 AppStore 回执，下载/授权/安装器取消在四个界面位置组成的 12 种组合及关闭重开通过；每个场景单独使用 ToastStore 并核对消息 ID。Tauri 单 worker 真 Hook/Modal、独立 GPUI 混合批次都验证一份汇总和可定位失败。非原生 GUI 绘制；未把未独立实测的所有操作/位置笛卡尔积计为通过。
 
 更新预检（读取既有文件、尚未下载）失败现在同样保留失败应用和原因，再按回执到达时的可见性通知。真实 Tauri Hook 分别测试详情可见、后台和批量，Toast 为 0/1/0；批量继续由外层统一汇总。GPUI 同一预检队列新增 update_preflight_failure_remains_locatable_without_dispatch，两项中第一项预检失败、第二项成功且仅一个批量汇总。
+
+9442a52c、27add128，Linux eb352b45：Tauri 真 ModalShell+Hook、GPUI 真队列和覆盖层分别对 安装/升级/仅下载 × 成功/普通包错误 × 同应用可见/被覆盖/已关/另一应用 做 24 案，另跑三种取消 × 四种可见状态。验证内联可见时 Toast=0，其余为一次、颜色/所属应用/原因正确；迟到帧/重开不重复。预检与下载错误也保留逐应用可定位原因；混合批次只有一条汇总。Tauri 定向 95/95、tsc；GPUI `noncancelled_receipts_follow_actual_visible_detail_and_do_not_repeat`、`cancellation_toast_follows_focus_for_download_authorization_and_installer_stages` 及 `update_preflight_failure_remains_locatable_without_dispatch` 已通过。不宣称实际系统授权窗口或原生绘制已测。
