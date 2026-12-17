@@ -141,8 +141,19 @@ pub fn score_asset_for_host(a: &ReleaseAsset, host: TargetHost) -> i32 {
     if asset_arch == Some(host.arch) {
         score += SCORE_ASSET_ARCH_MATCH;
     } else if asset_arch == Some(DetectedArch::Universal) {
-        score += SCORE_ASSET_ARCH_UNIVERSAL;
-    } else if host.arch == DetectedArch::X86_64 && asset_arch == Some(DetectedArch::X86) {
+        // Legacy cache uses "universal" also for unspecified architecture.
+        // Rank an explicitly universal distribution above an unlabeled one.
+        let name = a.name.to_ascii_lowercase();
+        if ["universal", "universal2", "noarch", "all"]
+            .iter()
+            .any(|word| vocab::contains_word(&name, word))
+        {
+            score += SCORE_ASSET_ARCH_UNIVERSAL;
+        }
+    } else if host.os == DetectedOs::Windows
+        && host.arch == DetectedArch::X86_64
+        && asset_arch == Some(DetectedArch::X86)
+    {
         score += SCORE_ASSET_ARCH_COMPAT_X86;
     } else {
         score += PENALTY_ASSET_ARCH_MISMATCH;
@@ -205,31 +216,113 @@ pub fn score_asset_for_repo(a: &ReleaseAsset, repo: &str) -> i32 {
     score_asset_for_repo_and_host(a, repo, TargetHost::current())
 }
 
-/// 按指定目标宿主选出最优可安装资产；OS 无匹配时 fail-closed 返回 `None`。
+// Archive names are hints, not signatures. A repository can publish several
+// independent products; a host/format score must not break a cross-product tie.
+fn build_line(name: &str) -> (String, &'static str) {
+    let lower = name.to_ascii_lowercase();
+    let (stem, _) = vocab::strip_asset_extension(&lower);
+    let channels = ["nightly", "canary", "alpha", "beta", "preview", "dev"];
+    let channel = channels
+        .iter()
+        .copied()
+        .find(|s| vocab::contains_word(stem, s))
+        .unwrap_or("stable");
+    let product = stem
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .take_while(|s| {
+            !s.trim_start_matches('v')
+                .starts_with(|c: char| c.is_ascii_digit())
+                && !vocab::is_bare_binary_platform_token(s)
+                && vocab::detect_explicit_os(s).is_none()
+                && !channels.contains(s)
+                && !matches!(
+                    *s,
+                    "stable" | "setup" | "installer" | "portable" | "universal" | "release"
+                )
+        })
+        .collect::<String>();
+    (product, channel)
+}
+
+/// If the previous build identified a product/channel, auto-update stays on it.
+/// An explicitly selected file is handled by the caller and bypasses this hint.
+pub fn same_build_line(previous: &str, next: &str) -> bool {
+    let (old, old_channel) = build_line(previous);
+    let (new, new_channel) = build_line(next);
+    (old.is_empty() || new == old) && old_channel == new_channel
+}
+
+/// Shared resolution after caller-specific filtering (action availability /
+/// installed layout). A conflicting best score has no default at all.
+pub fn choose_ranked<'a>(
+    items: impl IntoIterator<Item = (&'a ReleaseAsset, i32)>,
+    repo: &str,
+) -> Option<&'a ReleaseAsset> {
+    let repo = alnum_lower(repo);
+    let items: Vec<_> = items
+        .into_iter()
+        .map(|(a, score)| {
+            let (product, channel) = build_line(&a.name);
+            (a, score, product, channel)
+        })
+        .collect();
+    let has_main = !repo.is_empty() && items.iter().any(|(_, _, p, _)| p == &repo);
+    let mut product_seen = None;
+    let mut best = None;
+    let mut tied = false;
+    for (asset, score, product, channel) in &items {
+        if has_main && product != &repo {
+            continue;
+        }
+        if !has_main && !product.is_empty() {
+            if product_seen.is_some_and(|prev| prev != product) {
+                return None;
+            }
+            product_seen = Some(product);
+        }
+        let key = (*channel == "stable", *score);
+        match best {
+            Some((prior, _)) if key < prior => {}
+            Some((prior, _)) if key == prior => tied = true,
+            _ => {
+                best = Some((key, *asset));
+                tied = false;
+            }
+        }
+    }
+    if tied {
+        None
+    } else {
+        best.map(|(_, a)| a)
+    }
+}
+
+/// 默认宿主能力；运行时的系统包能力另由桌面层先过滤。
 pub fn select_best_asset_for_repo_and_host<'a>(
     assets: &'a [ReleaseAsset],
     repo: &str,
     host: TargetHost,
 ) -> Option<&'a ReleaseAsset> {
-    let os_matches: Vec<&ReleaseAsset> = assets
-        .iter()
-        .filter(|a| a.kind != "other")
-        .filter(|a| {
-            matches!(
-                DetectedOs::parse_exact(&a.os),
-                Some(os) if os == host.os || os == DetectedOs::Unknown
-            )
-        })
-        .collect();
-
-    if os_matches.is_empty() {
-        return None;
-    }
-
-    // max_by_key 在同分时取最后一个；对配套/同名测试保持既有稳定性。
-    os_matches
-        .into_iter()
-        .max_by_key(|a| score_asset_for_repo_and_host(a, repo, host))
+    choose_ranked(
+        assets
+            .iter()
+            .filter(|a| {
+                let arch = DetectedArch::parse_alias(&a.arch);
+                a.kind != "other"
+                    && matches!(DetectedOs::parse_exact(&a.os),
+            Some(os) if os == host.os || os == DetectedOs::Unknown)
+                    && (arch.is_none()
+                        || arch == Some(host.arch)
+                        || arch == Some(DetectedArch::Universal)
+                        || host.arch == DetectedArch::Universal
+                        || (host.os == DetectedOs::Windows
+                            && host.arch == DetectedArch::X86_64
+                            && arch == Some(DetectedArch::X86)))
+            })
+            .map(|a| (a, score_asset_for_repo_and_host(a, repo, host))),
+        repo,
+    )
 }
 
 /// 把 [`select_best_asset_for_repo_and_host`] 的选择结果写入 `recommended`（至多一个为 `true`）。

@@ -206,10 +206,25 @@ pub async fn select_download_asset_with_plan(
             }
         }
     }
+    let previous = if mode == InstallMode::Update && explicit_asset_name.is_none() {
+        state
+            .db()?
+            .get_installed_app(clean_id)
+            .map_err(|err| err.to_string())?
+            .map(|app| app.asset_name)
+            .filter(|name| !name.is_empty())
+    } else {
+        None
+    };
     let eligible: Vec<_> = detail
         .releases
         .iter()
         .filter(|a| environment.actions(a, host).install.can_attempt())
+        .filter(|a| {
+            previous
+                .as_deref()
+                .is_none_or(|old| yezi_assets::rank::same_build_line(old, &a.name))
+        })
         .cloned()
         .collect();
     let releases = &eligible;

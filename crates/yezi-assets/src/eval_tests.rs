@@ -970,3 +970,60 @@ fn manual_archives_survive_fresh_and_cached_details_without_becoming_installable
         }
     }
 }
+
+#[test]
+fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tiebreak() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let run = |names: &[&str], repo: &str| {
+        let check = |it: Vec<&str>| {
+            let raw_files: Vec<_> = it.iter().map(|n| (*n, 8_000_000)).collect();
+            let result = analyze_release(
+                &mk_raw(&raw_files),
+                &HashMap::new(),
+                repo,
+                host,
+                SizeGate::Strict,
+            );
+            result
+                .assets
+                .iter()
+                .find(|a| a.recommended)
+                .map(|a| a.name.clone())
+        };
+        let a = check(names.to_vec());
+        assert_eq!(a, check(names.iter().rev().copied().collect()));
+        a
+    };
+    assert_eq!(
+        run(
+            &[
+                "Studio-win-x64.msi",
+                "Viewer-win-x64.msi",
+                "Studio-canary-win-x64.msi"
+            ],
+            "studio"
+        )
+        .as_deref(),
+        Some("Studio-win-x64.msi")
+    );
+    assert!(run(&["Viewer-win-x64.msi", "Editor-win-x64.msi"], "toolbox").is_none());
+    assert!(run(
+        &["Studio-win-x64-en.msi", "Studio-win-x64-fr.msi"],
+        "studio"
+    )
+    .is_none());
+    assert!(run(&["Studio-win-arm64.msi"], "studio").is_none());
+    assert_eq!(
+        run(&["Studio-win-x86.msi"], "studio").as_deref(),
+        Some("Studio-win-x86.msi")
+    );
+    assert!(rank::same_build_line(
+        "Studio-beta-v1.0-win-x64.zip",
+        "Studio-beta-v2.0-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line(
+        "Studio-beta-v1.0-win-x64.zip",
+        "Studio-win-x64.zip"
+    ));
+    assert!(!rank::same_build_line("Viewer-v1.0.msi", "Studio-v1.1.msi"));
+}

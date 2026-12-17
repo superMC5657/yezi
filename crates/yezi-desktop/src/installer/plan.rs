@@ -975,7 +975,11 @@ pub fn select_asset_for_plan<'a>(
 
     if mode == InstallMode::Install || matches!(layout, InstalledLayout::None) {
         return yezi_assets::select_best_asset_for_repo_and_host(assets, repo, host).ok_or_else(
-            || PlanError::NoCompatibleAsset("该 Release 未提供匹配当前操作系统的安装包资产".into()),
+            || {
+                PlanError::NoCompatibleAsset(
+                    "没有唯一适合当前设备的构建，请在详情中选择要安装的文件".into(),
+                )
+            },
         );
     }
 
@@ -995,7 +999,7 @@ pub fn select_asset_for_plan<'a>(
         ));
     }
 
-    let mut compatible: Vec<(&ReleaseAsset, i32)> = os_candidates
+    let compatible: Vec<(&ReleaseAsset, i32)> = os_candidates
         .iter()
         .filter_map(|&a| {
             let bonus = affinity_bonus_for_layout(a, host, layout)?;
@@ -1017,8 +1021,9 @@ pub fn select_asset_for_plan<'a>(
         });
     }
 
-    compatible.sort_by(|(a, sa), (b, sb)| sb.cmp(sa).then_with(|| a.name.cmp(&b.name)));
-    Ok(compatible[0].0)
+    yezi_assets::rank::choose_ranked(compatible, repo).ok_or_else(|| {
+        PlanError::NoCompatibleAsset("无法唯一确定与原安装匹配的构建，请在详情中选择文件".into())
+    })
 }
 
 /// Windows `.exe` 下载后最终裁决（PE 安装器签名 + CUI 子系统 + 当前布局联合判定，参见 ADR-0035）。

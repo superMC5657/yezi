@@ -38,3 +38,6 @@ Blocked by: 03, 05
 先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
 
 ## Comments
+
+- 默认候选覆盖 `cargo test -p yezi-assets --lib automatic_choice_is_independent`：倒序输入、同仓库多产品、beta/canary、同得分本地化包、明确不兼容 CPU、Windows x86 兼容构建；无法区分的文件请用户选择。自动更新使用已记录的发布资产名作为产品和频道约束；首次安装不据此将不同产品混为一组。
+- 文件名是规划证据，不替代实际文件、安装身份或运行时 ABI 核对。原生发行版、Windows 兼容层、双壳批量与 304 实际请求矩阵仍需在 35–38 独立验收。
