@@ -41,3 +41,10 @@ Blocked by: 17, 24
 
 - Linux 隔离 ZIP 生产入口回归 `strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll`：普通 PE 发行包若漏装其直接导入的私有 DLL，则在发布暂存目录前提示具体库名；含 DLL 的目录完整保留，不能拆成单文件。只读检查导入表与同目录文件，未在 Linux 加载 DLL。
 - 此处能证明直接依赖存在，不等于验证每个 DLL 的导出、传递依赖、Windows 原生加载或文件锁；这些仍归 36 的 Windows 矩阵。
+
+### 原始验收逐项对照
+
+1. 部分验证：ZIP/PE 的主程序静态校验与同目录私有 DLL 存在性；未在 Windows 加载 DLL 或完成三个 CPU GUI/CLI 的真实运行，传递依赖、DLL 导出的完整性未实现。
+2. 未整体验证：自管/外部/改名路径的两次更新与重启后的真实 Windows 入口、配置和邻居联合矩阵待 36。
+3. 未整体验证：Windows 文件锁、恢复和 SQLite 写入失败处在不同阶段，不能由 Linux 归档验证推出。
+4. 未整体验证：同名新实例、快捷方式变更、外部移除权需在原生预览和恢复时对照。
