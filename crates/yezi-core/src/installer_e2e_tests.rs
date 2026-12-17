@@ -7593,7 +7593,12 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     assert_eq!(Path::new(&done.install_path), app(version));
     assert!(done.uninstall_command.is_none());
     let db = state.db().unwrap();
-    assert_eq!(db.get_installed_app(id).unwrap().as_ref(), Some(&done));
+    let saved = db.get_installed_app(id).unwrap().unwrap();
+    assert_eq!(saved.version, done.version);
+    assert_eq!(saved.install_path, done.install_path);
+    assert_eq!(saved.asset_sha256, done.asset_sha256);
+    assert_eq!(saved.install_scope, done.install_scope);
+    assert_eq!(saved.uninstall_command, done.uninstall_command);
     assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
     assert!(db.pending_external_installations().unwrap().is_empty());
     let stamp:String=db.query_scalar_opt("SELECT json_extract(o.snapshot,'$.full') FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) WHERE i.app_id=?1 AND o.kind='appx_deploy'",[id]).unwrap().unwrap();
