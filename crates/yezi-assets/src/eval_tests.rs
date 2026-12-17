@@ -629,6 +629,12 @@ fn eval_classify_asset_fields_msix_and_unknown() {
     assert_eq!(os, "windows");
     assert_eq!(arch, "universal");
 
+    for name in ["Fixture_1.0_x64.APPX", "Fixture_1.0_x64.APPXBUNDLE"] {
+        assert_eq!(
+            classify_asset_fields(name),
+            ("setup_exe".into(), "windows".into(), "x86_64".into())
+        );
+    }
     let (kind, os, _) = classify_asset_fields("setup-x64.exe");
     assert_eq!(kind, "setup_exe");
     assert_eq!(os, "windows");

@@ -280,7 +280,7 @@ pub fn classify_single(filename: &str) -> SingleClassification {
             arch_match.arch,
             arch_match.explicit,
         )
-    } else if n.ends_with(".msix") || n.ends_with(".msixbundle") {
+    } else if crate::vocab::is_windows_app_package(n) {
         (
             AssetKind::Other,
             true,

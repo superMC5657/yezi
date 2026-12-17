@@ -58,7 +58,7 @@ fn collect_platforms<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>) -> V
             set.insert(os.to_string());
         } else {
             let lower = name.to_lowercase();
-            if lower.ends_with(".msix") || lower.ends_with(".msixbundle") {
+            if crate::vocab::is_windows_app_package(&lower) {
                 set.insert("windows".to_string());
             }
         }

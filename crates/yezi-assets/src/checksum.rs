@@ -9,6 +9,8 @@ pub fn is_checksum_manifest_asset(lower_name: &str) -> bool {
         ".msi",
         ".msix",
         ".msixbundle",
+        ".appx",
+        ".appxbundle",
         ".dmg",
         ".pkg",
         ".appimage",
@@ -160,7 +162,9 @@ fn detect_checksum_os(lower_name: &str) -> Option<DetectedOs> {
     }
     if contains_word(lower_name, "msi")
         || contains_word(lower_name, "exe")
-        || contains_word(lower_name, "msix")
+        || ["msix", "msixbundle", "appx", "appxbundle"]
+            .iter()
+            .any(|word| contains_word(lower_name, word))
     {
         return Some(DetectedOs::Windows);
     }

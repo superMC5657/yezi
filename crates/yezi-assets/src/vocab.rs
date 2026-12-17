@@ -315,6 +315,8 @@ const SINGLE_EXTENSIONS: &[&str] = &[
     ".appimage",
     ".flatpak",
     ".pacman",
+    ".appxbundle",
+    ".appx",
     ".msixbundle",
     ".msix",
     ".dmg",
@@ -436,4 +438,11 @@ pub fn is_heavy_or_alt_variant(name_lower: &str) -> bool {
     HEAVY_OR_ALT_VARIANTS
         .iter()
         .any(|tok| contains_word(name_lower, tok))
+}
+
+/// Traditional AppX and MSIX share the Windows package deployment contract.
+pub(crate) fn is_windows_app_package(lowercase_name: &str) -> bool {
+    [".msix", ".msixbundle", ".appx", ".appxbundle"]
+        .iter()
+        .any(|suffix| lowercase_name.ends_with(suffix))
 }
