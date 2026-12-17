@@ -104,6 +104,7 @@ pub fn import_request_of(
     };
 
     ImportAppRequest {
+        deb_entry_choice: desktop_binding_of(active).and(active.deb_entry_choice.clone()),
         app_id: item.catalog_id.clone(),
         app_name: item.name.clone(),
         version: active.local_version.clone(),

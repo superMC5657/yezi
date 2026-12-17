@@ -372,6 +372,11 @@ impl Render for AppImportModal {
                                 } else {
                                     base.to_string()
                                 };
+                                let label = if cand.deb_entry_choice.is_some() {
+                                    format!("{label} · {}", cand.scanned.display_name)
+                                } else {
+                                    label
+                                };
                                 let label = if desktop_binding_of(cand).is_some() {
                                     format!(
                                         "{label} · {}",

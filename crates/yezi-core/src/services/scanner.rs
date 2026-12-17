@@ -398,7 +398,12 @@ pub async fn import_matched_apps(
         #[cfg(target_os = "linux")]
         let selections = apps
             .iter()
-            .map(|app| (app.app_id.clone(), app.package_name.clone()))
+            .map(|app| {
+                (
+                    app.app_id.clone(),
+                    (app.package_name.clone(), app.deb_entry_choice.clone()),
+                )
+            })
             .collect::<std::collections::BTreeMap<_, _>>();
         #[allow(unused_mut)]
         let mut records = prepare_import_records(
@@ -430,22 +435,24 @@ pub async fn import_matched_apps(
         let mut choices = std::collections::BTreeMap::new();
         #[cfg(target_os = "linux")]
         for app in &mut records {
-            let selected = selections.get(&app.app_id).and_then(|v| v.as_deref());
+            let (package, selector) = selections
+                .get(&app.app_id)
+                .map(|(name, key)| (name.as_deref(), key.as_deref()))
+                .unwrap_or_default();
             if let Some((selection, proof)) = crate::installer::prepare_deb_entry_selection(
                 state.as_ref(),
                 &guard,
                 app,
-                selected,
+                package,
+                selector,
             )? {
                 choices.insert(app.app_id.clone(), selection);
                 evidence.insert(app.app_id.clone(), proof);
                 continue;
             }
-            if let Some(proof) = crate::installer::deb_import_evidence(
-                state.as_ref(),
-                app,
-                selections.get(&app.app_id).and_then(|v| v.as_deref()),
-            )? {
+            if let Some(proof) =
+                crate::installer::deb_import_evidence(state.as_ref(), app, package)?
+            {
                 evidence.insert(app.app_id.clone(), proof);
             }
         }
@@ -477,6 +484,7 @@ mod import_matched_apps_tests {
 
     fn sample_req(app_id: &str, app_name: &str, installed_at: Option<i64>) -> ImportAppRequest {
         ImportAppRequest {
+            deb_entry_choice: None,
             app_id: app_id.to_string(),
             app_name: app_name.to_string(),
             version: "1.0.0".to_string(),
@@ -643,6 +651,7 @@ mod import_matched_apps_tests {
         std::fs::write(&external_exe, b"fake").unwrap();
         let apps = vec![
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "openai/codex".to_string(),
                 app_name: "Codex".to_string(),
                 version: "0.9.0".to_string(),
@@ -653,6 +662,7 @@ mod import_matched_apps_tests {
                 package_name: Some("@openai/codex".to_string()),
             },
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "anomalyco/opencode".to_string(),
                 app_name: "OpenCode".to_string(),
                 version: "1.0.0".to_string(),
@@ -663,6 +673,7 @@ mod import_matched_apps_tests {
                 package_name: None,
             },
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "anomalyco/opencode".to_string(),
                 app_name: "OpenCode".to_string(),
                 version: "1.0.0".to_string(),
@@ -673,6 +684,7 @@ mod import_matched_apps_tests {
                 package_name: None,
             },
             ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "videolan/vlc".to_string(),
                 app_name: "VLC".to_string(),
                 version: "3.0.21".to_string(),
@@ -712,6 +724,7 @@ mod import_matched_apps_tests {
         assert_eq!(records[3].asset_name, "system_detected");
 
         let invalid_pkg = vec![ImportAppRequest {
+            deb_entry_choice: None,
             app_id: "openai/codex".to_string(),
             app_name: "Codex".to_string(),
             version: "0.9.0".to_string(),

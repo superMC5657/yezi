@@ -20,13 +20,13 @@ impl Database {
         rows.collect()
     }
     pub fn deb_entry_ids(&self) -> Result<Vec<String>> {
-        self.query_vec("SELECT DISTINCT app_id FROM lifecycle_operations o WHERE kind='deb_install' AND (status='deb_unattributed' OR (status='deb_entry_selected' AND EXISTS(SELECT 1 FROM installation_instances i WHERE o.app_id=i.app_id AND o.installation_id=i.installation_id AND i.generation=o.generation)))",[],|row|row.get(0))
+        self.query_vec("SELECT DISTINCT app_id FROM lifecycle_operations o WHERE kind='deb_install' AND (status='deb_unattributed' OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE o.app_id=i.app_id AND o.installation_id=i.installation_id AND i.generation=o.generation)))",[],|row|row.get(0))
     }
     /// A scanner selection may resolve a finished-but-unattributed install;
     /// it must never replace an operation whose producer still owns recovery.
     pub fn deb_entry_intent(&self, app: &str) -> Result<Option<(String, String)>> {
         use rusqlite::OptionalExtension;
-        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND (status IN ('deb_wait','deb_observed','deb_partial','deb_unattributed') OR (status='deb_entry_selected' AND EXISTS(SELECT 1 FROM installation_instances i WHERE i.app_id=?1 AND i.installation_id=lifecycle_operations.installation_id AND i.generation=lifecycle_operations.generation))) ORDER BY rowid DESC LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations o WHERE kind='deb_install' AND app_id=?1 AND (status IN ('deb_wait','deb_observed','deb_partial','deb_unattributed') OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE i.app_id=?1 AND i.installation_id=o.installation_id AND i.generation=o.generation))) ORDER BY rowid DESC LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
     }
     pub fn deb_repair_intent(&self, app: &str) -> Result<Option<(String, String)>> {
         use rusqlite::OptionalExtension;

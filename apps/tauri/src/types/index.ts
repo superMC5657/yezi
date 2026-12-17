@@ -489,6 +489,7 @@ export interface ScannedRawApp {
 }
 
 export interface MatchedSourceCandidate {
+  deb_entry_choice?: string;
   scanned: ScannedRawApp;
   local_version: string;
   confidence: number;
@@ -498,6 +499,7 @@ export interface MatchedSourceCandidate {
 }
 
 export interface AppMatchResult {
+  deb_entry_choice?: string;
   scanned: ScannedRawApp;
   catalog_id: string;
   name: string;
@@ -516,6 +518,7 @@ export interface AppMatchResult {
 }
 
 export interface ImportAppRequest {
+  deb_entry_choice?: string;
   app_id: string;
   app_name: string;
   version: string;

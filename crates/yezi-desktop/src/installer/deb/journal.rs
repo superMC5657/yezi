@@ -1,6 +1,6 @@
 //! A database commit can fail after dpkg exits. Never infer ownership from a
 //! version, never re-run dpkg on startup, and never hold SQLite across polkit.
-use super::install::{logical_path, Identity};
+use super::install::{logical_path, selected_entry_key, selected_entry_receipt, Identity};
 use crate::{
     installer::{leftovers::History, managed, review, InstallerHost},
     AppResult,
@@ -196,23 +196,6 @@ impl Intent {
     }
 }
 
-/// Only paths which identify exactly one validated command are selectable by
-/// the existing path picker; two distinct argv arrays at the same path need a
-/// richer explicit choice, never an arbitrary tie break.
-fn selectable(
-    ident: &Identity,
-    sys: &dyn super::Host,
-    hints: &[String],
-) -> Result<Vec<String>, String> {
-    let mut counts = std::collections::BTreeMap::new();
-    for (path, _) in ident.ranked_entries(sys, hints)? {
-        *counts.entry(path).or_insert(0usize) += 1;
-    }
-    Ok(counts
-        .into_iter()
-        .filter_map(|(path, n)| (n == 1).then_some(path))
-        .collect())
-}
 pub fn scanner_choices(
     state: &dyn InstallerHost,
     id: &str,
@@ -224,12 +207,15 @@ pub fn scanner_choices(
     let Some((raw, phase)) = state.db()?.deb_entry_intent(id)? else {
         return Ok(None);
     };
-    if !matches!(phase.as_str(), "deb_unattributed" | "deb_entry_selected") {
+    if !matches!(
+        phase.as_str(),
+        "deb_unattributed" | "deb_entry_selected" | "deb_done"
+    ) {
         return Ok(None);
     }
     let intent: Intent = serde_json::from_str(&raw)?;
     if intent.app != id
-        || (phase != "deb_entry_selected"
+        || (phase == "deb_unattributed"
             && state.db()?.installation_revision(id)? != intent.revision)
     {
         return Ok(None);
@@ -239,35 +225,51 @@ pub fn scanner_choices(
     if ident.state(&*sys)?.as_deref() != Some(&format!("{}|installed", ident.label())) {
         return Ok(None);
     }
-    if phase == "deb_entry_selected" {
-        let Some(app) = state.db()?.get_managed_record(id)? else {
+    if phase != "deb_unattributed" {
+        let db = state.db()?;
+        let Some(app) = db.get_managed_record(id)? else {
             return Ok(None);
         };
+        let prior = managed::receipt(&db, &app)?;
+        drop(db);
         let old = logical_path(&*sys, &app.install_path)?;
-        if ident.locate(&*sys, &[old]).as_deref() == Ok(app.install_path.as_str()) {
+        if ident
+            .choose_explicit(&*sys, &[old], prior.as_deref().and_then(selected_entry_key))
+            .is_ok_and(|(path, _)| path == app.install_path)
+        {
             return Ok(None);
         }
     }
-    let mut rows = selectable(&ident, &*sys, &intent.hints)?
+    let mut rows = ident
+        .ranked_entries(&*sys, &intent.hints)?
         .into_iter()
-        .map(|path| MatchedSourceCandidate {
-            local_version: ident.display_version(),
-            scanned: ScannedRawApp {
-                display_name: std::path::Path::new(&path)
+        .filter_map(|(path, entry)| {
+            let logical = logical_path(&*sys, &path).ok()?;
+            let display_name = if let Some(file) = &entry.desktop_file {
+                format!("{} ({file})", entry.name)
+            } else {
+                std::path::Path::new(&path)
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(&intent.name)
-                    .to_string(),
-                display_version: ident.display_version(),
-                install_location: Some(path.clone()),
-                source_kind: Some(SourceKind::Desktop),
-                package_name: Some(ident.id()),
-                ..Default::default()
-            },
-            confidence: 0.75,
-            confidence_tier: ConfidenceTier::Medium,
-            resolved_executable_path: Some(path),
-            match_reasons: vec![MatchReason::Executable],
+                    .to_owned()
+            };
+            Some(MatchedSourceCandidate {
+                deb_entry_choice: Some(entry.selector(&logical)),
+                local_version: ident.display_version(),
+                scanned: ScannedRawApp {
+                    display_name,
+                    display_version: ident.display_version(),
+                    install_location: Some(path.clone()),
+                    source_kind: Some(SourceKind::Desktop),
+                    package_name: Some(ident.id()),
+                    ..Default::default()
+                },
+                confidence: 0.75,
+                confidence_tier: ConfidenceTier::Medium,
+                resolved_executable_path: Some(path),
+                match_reasons: vec![MatchReason::Executable],
+            })
         });
     let Some(first) = rows.next() else {
         return Ok(None);
@@ -276,6 +278,7 @@ pub fn scanner_choices(
     let (owner, repo) = id.split_once('/').ok_or("无效的应用标识")?;
     let cat = state.get_catalog_item(id);
     Ok(Some(AppMatchResult {
+        deb_entry_choice: first.deb_entry_choice,
         scanned: first.scanned,
         catalog_id: id.into(),
         name: intent.name,
@@ -303,11 +306,17 @@ pub struct DebEntrySelection {
     intent: Intent,
     snapshot: String,
     phase: String,
+    updated_snapshot: String,
 }
 impl DebEntrySelection {
     pub fn finish(&self, db: &Database) -> rusqlite::Result<()> {
         let current = db.installation(&self.intent.app)?;
-        let changed=db.exec_write("UPDATE lifecycle_operations SET status='deb_entry_selected',installation_id=?4,generation=?5 WHERE id=?1 AND status=?2 AND snapshot=?3",params![self.intent.id,self.phase,self.snapshot,current.installation_id,current.generation])?;
+        let next = if self.phase == "deb_done" {
+            "deb_done"
+        } else {
+            "deb_entry_selected"
+        };
+        let changed=db.exec_write("UPDATE lifecycle_operations SET status=?6,installation_id=?4,generation=?5,snapshot=?7 WHERE id=?1 AND status=?2 AND snapshot=?3",params![self.intent.id,self.phase,self.snapshot,current.installation_id,current.generation,next,self.updated_snapshot])?;
         if changed != 1 {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
@@ -319,23 +328,30 @@ pub fn prepare_entry_selection(
     guard: &crate::installer::coordination::InstallLockGuard,
     app: &mut InstalledApp,
     selected_package: Option<&str>,
+    selector: Option<&str>,
 ) -> AppResult<Option<(DebEntrySelection, String)>> {
+    let not_selectable = || -> AppResult<Option<(DebEntrySelection, String)>> {
+        if selector.is_some() {
+            Err("所选 deb 启动入口已过期，请重新扫描".into())
+        } else {
+            Ok(None)
+        }
+    };
     if app.install_method != "system_import" {
-        return Ok(None);
+        return not_selectable();
     }
     let pending = state.db()?.deb_entry_intent(&app.app_id)?;
     let Some((snapshot, phase)) = pending else {
-        return Ok(None);
+        return not_selectable();
     };
     match phase.as_str() {
-        "deb_unattributed" => {}
-        "deb_entry_selected" => {}
+        "deb_unattributed" | "deb_entry_selected" | "deb_done" => {}
         "deb_partial" => return Err("软件包尚未完整配置，请先完成修复".into()),
         _ => return Err("上次安装仍待核对，请先刷新已安装列表".into()),
     }
-    let intent: Intent = serde_json::from_str(&snapshot)?;
+    let mut intent: Intent = serde_json::from_str(&snapshot)?;
     if intent.app != app.app_id
-        || (phase != "deb_entry_selected"
+        || (phase == "deb_unattributed"
             && intent.revision != state.db()?.installation_revision(&app.app_id)?)
     {
         return Err("待选择的软件包安装实例已变化，请重新扫描".into());
@@ -349,48 +365,71 @@ pub fn prepare_entry_selection(
     if ident.state(&*sys)?.as_deref() != Some(&format!("{}|installed", ident.label())) {
         return Err("此 deb 安装实例已变化，请重新核对".into());
     }
-    if phase == "deb_entry_selected" {
+    let previous = if phase != "deb_unattributed" {
         // The DB query bound the earlier choice to the live generation. Keep
         // that choice until its actual entry goes away or ceases to be valid.
-        let old = state
-            .db()?
+        let db = state.db()?;
+        let old = db
             .get_managed_record(&app.app_id)?
             .ok_or("旧入口记录已消失，请重新扫描")?;
-        let previous = logical_path(&*sys, &old.install_path)?;
+        let prior = managed::receipt(&db, &old)?;
+        drop(db);
+        let logical = logical_path(&*sys, &old.install_path)?;
         if ident
-            .locate(&*sys, std::slice::from_ref(&previous))
-            .as_deref()
-            == Ok(&old.install_path)
+            .choose_explicit(
+                &*sys,
+                &[logical],
+                prior.as_deref().and_then(selected_entry_key),
+            )
+            .is_ok_and(|(path, _)| path == old.install_path)
         {
             return Err("这个安装实例已有有效的所选入口".into());
         }
-    }
+        Some(old)
+    } else {
+        None
+    };
     let logical = logical_path(&*sys, &app.install_path)?;
-    // A path alone must not skip desktop Exec/argv validation or accept an
-    // unrelated executable. Existing launch validation rechecks it on every use.
-    let path = ident.locate(&*sys, std::slice::from_ref(&logical))?;
-    if path != app.install_path
-        || !selectable(&ident, &*sys, &intent.hints)?.contains(&path)
-        || !ident.owns(&*sys, &path)?
-    {
-        return Err("所选路径不是这个软件包的有效入口".into());
+    // Re-enumeration is authoritative. Older clients may send a path only
+    // where one verified command exists; ambiguous argv requires the selector.
+    let mut matching = ident
+        .ranked_entries(&*sys, &intent.hints)?
+        .into_iter()
+        .filter(|(path, entry)| {
+            path == &app.install_path && selector.is_none_or(|key| entry.selector(&logical) == key)
+        });
+    let (_, entry) = matching.next().ok_or("所选路径不是这个软件包的有效入口")?;
+    if matching.next().is_some() {
+        return Err("同一程序有多个启动入口，请明确选择".into());
     }
+    let proof = selected_entry_receipt(&ident, &entry.selector(&logical));
     app.install_method = "deb".into();
     app.install_scope = Some(InstallScope::SystemInstaller);
     app.version = ident.display_version();
     app.version_source = VersionSource::Auto;
     app.app_name = intent.name.clone();
     app.installed_at = intent.created;
-    app.asset_name.clear();
-    app.asset_sha256.clear();
+    if let Some(old) = previous.filter(|_| phase == "deb_done") {
+        // This entry choice is not permission for removal, nor evidence for
+        // new Release bytes. Retain only the already witnessed deployment.
+        app.asset_name = old.asset_name;
+        app.asset_sha256 = old.asset_sha256;
+        intent.archive_observed = Some(intent.archive_observed());
+        intent.observed = Some((app.install_path.clone(), proof.clone()));
+    } else {
+        app.asset_name.clear();
+        app.asset_sha256.clear();
+    }
     app.uninstall_command = None;
+    let updated_snapshot = serde_json::to_string(&intent)?;
     Ok(Some((
         DebEntrySelection {
             intent,
             snapshot,
             phase,
+            updated_snapshot,
         },
-        format!("{}|choice|unbound", ident.label()),
+        proof,
     )))
 }
 

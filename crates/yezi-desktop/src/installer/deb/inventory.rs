@@ -74,14 +74,20 @@ impl Inventory<'_> {
         {
             return Observed::Unchanged;
         }
-        let selected = prior.ends_with("|choice|unbound") && &old == current;
-        let located = current.locate(self.sys, &[old_path, app.app_name.clone()]);
+        let key = super::install::selected_entry_key(prior);
+        let selected = (prior.ends_with("|choice|unbound") || key.is_some()) && &old == current;
+        let located = current
+            .choose_explicit(self.sys, &[old_path, app.app_name.clone()], key)
+            .map(|(path, _)| path);
         if selected && located.as_ref().is_ok_and(|p| p != &app.install_path) {
             // A hidden row retains the instance-bound choice. Only an explicit,
             // reverified scanner selection can associate a new launch target.
             return Observed::Missing;
         }
         let Ok(path) = located else {
+            if key.is_some() {
+                return Observed::Missing;
+            }
             // dpkg has the package, but do not keep a stale executable visible.
             return match std::fs::metadata(&app.install_path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Observed::Missing,
@@ -102,7 +108,9 @@ impl Inventory<'_> {
         let Ok(mut proof) = current.attest(self.sys, &logical) else {
             return Observed::Uncertain;
         };
-        if prior.ends_with("|unbound") {
+        if let Some(key) = key {
+            proof = super::install::selected_entry_receipt(current, key);
+        } else if prior.ends_with("|unbound") {
             proof = format!("{}|unbound", current.label());
         }
         let mut next = app.clone();

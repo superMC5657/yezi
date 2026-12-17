@@ -11,6 +11,7 @@ fn sample_candidate(
     loc: Option<&str>,
 ) -> MatchedSourceCandidate {
     MatchedSourceCandidate {
+        deb_entry_choice: None,
         scanned: ScannedRawApp {
             display_name: "Demo App".to_string(),
             display_version: "1.2.3".to_string(),
@@ -40,6 +41,7 @@ fn sample_match(
     alternatives: Vec<MatchedSourceCandidate>,
 ) -> AppMatchResult {
     AppMatchResult {
+        deb_entry_choice: primary.deb_entry_choice,
         scanned: primary.scanned,
         catalog_id: id.to_string(),
         name: id.to_string(),
@@ -166,22 +168,24 @@ fn app_import_requires_explicit_deb_source_and_binds_only_the_selected_program(
     });
     let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
     modal.update(cx, |m, cx| {
-        let candidate = |path| {
-            sample_candidate(
+        let candidate = |entry: &str| {
+            let mut row = sample_candidate(
                 SourceKind::Desktop,
                 0.95,
                 Some("editor:amd64"),
-                Some(path),
+                Some("/usr/bin/editor"),
                 None,
-            )
+            );
+            row.deb_entry_choice = Some(entry.into());
+            row
         };
         let id = "acme/editor";
         m.apply_scan_results(
             vec![sample_match(
                 id,
                 0.95,
-                candidate("/usr/bin/editor"),
-                vec![candidate("/opt/editor/gui")],
+                candidate("default-entry"),
+                vec![candidate("review-entry")],
             )],
             cx,
         );
@@ -198,7 +202,8 @@ fn app_import_requires_explicit_deb_source_and_binds_only_the_selected_program(
         assert_eq!(requests.len(), 1);
         let request = &requests[0];
         assert_eq!(request.app_id, id);
-        assert_eq!(request.install_path.as_deref(), Some("/opt/editor/gui"));
+        assert_eq!(request.install_path.as_deref(), Some("/usr/bin/editor"));
+        assert_eq!(request.deb_entry_choice.as_deref(), Some("review-entry"));
         assert_eq!(request.package_name.as_deref(), Some("editor:amd64"));
         assert!(request.install_method.is_none());
         assert!(request.uninstall_command.is_none());

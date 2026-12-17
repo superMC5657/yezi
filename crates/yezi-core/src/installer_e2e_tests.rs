@@ -1319,6 +1319,7 @@ async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_e
         let imported = crate::services::scanner::import_matched_apps(
             state.clone(),
             vec![crate::scanner::ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: ID.into(),
                 app_name: "AppImageFixture".into(),
                 version: scanned.display_version,
@@ -4354,6 +4355,7 @@ mod isolated_deb_facade {
         let reader = make("orca", "reader", "1.0");
         independent_dpkg(&sandbox, &["-i", "--", reader.to_str().unwrap()]);
         let selected = |p: &str, pkg: &str| crate::scanner::ImportAppRequest {
+            deb_entry_choice: None,
             app_id: id.to_string(),
             app_name: "Orca".into(),
             version: "1.0".into(),
@@ -4497,6 +4499,7 @@ mod isolated_deb_facade {
         let data = yezi_net::test_support::private_tempdir();
         let rt = boot(data.path(), &sandbox).await;
         let import = |app: &str, name: &str, binary: &str| crate::scanner::ImportAppRequest {
+            deb_entry_choice: None,
             app_id: app.into(),
             app_name: name.into(),
             version: "1.0".into(),
@@ -4972,6 +4975,7 @@ mod isolated_deb_facade {
             .unwrap()
             .is_empty());
         let req = crate::scanner::ImportAppRequest {
+            deb_entry_choice: None,
             app_id: id.into(),
             app_name: "Review IDE".into(),
             version: "3.0".into(),
@@ -5397,6 +5401,238 @@ mod isolated_deb_facade {
         assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
     }
     #[tokio::test]
+    async fn scanner_selects_same_executable_with_distinct_desktop_argv_across_upgrade_and_restart()
+    {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let build = |version: &str| {
+            let src = yezi_net::test_support::private_tempdir();
+            fs::create_dir_all(src.path().join("DEBIAN")).unwrap();
+            fs::create_dir_all(src.path().join("usr/bin")).unwrap();
+            fs::create_dir_all(src.path().join("usr/share/applications")).unwrap();
+            fs::write(
+                src.path().join("DEBIAN/control"),
+                format!(
+                    "Package: multi-argv
+Version: {version}
+Architecture: all
+Maintainer: Test <test@example.invalid>
+Description: fixture
+"
+                ),
+            )
+            .unwrap();
+            let binary = src.path().join("usr/bin/picked-editor");
+            fs::write(
+                &binary,
+                r#"#!/bin/sh
+printf %s "$1" > './argument.tmp' && /usr/bin/mv './argument.tmp' './argument.called'
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+            for variant in ["plain", "review"] {
+                fs::write(
+                    src.path()
+                        .join("usr/share/applications")
+                        .join(format!("{variant}.desktop")),
+                    format!(
+                        "[Desktop Entry]
+Type=Application
+Name=Review IDE
+Exec=/usr/bin/picked-editor --{variant}
+"
+                    ),
+                )
+                .unwrap();
+            }
+            let archive = root.join(format!("fixtures-{version}.deb"));
+            assert!(Command::new("/usr/bin/dpkg-deb")
+                .arg("--build")
+                .arg(src.path())
+                .arg(&archive)
+                .status()
+                .unwrap()
+                .success());
+            fs::read(archive).unwrap()
+        };
+        let initial = start_mock_github(MockReleaseSpec {
+            tag_name: "1.0",
+            assets: vec![("multi-argv_1.0_all.deb", 5_000_000, build("1.0"), true)],
+        })
+        .await;
+        let mut rt = boot(data.path(), &sandbox).await;
+        let first = DEB_API
+            .scope(
+                initial.base,
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap_err();
+        assert!(first.to_string().contains("入口待核对"), "{first}");
+        let id = "acme/review-ide";
+        let collect = |item: crate::scanner::AppMatchResult| {
+            std::iter::once(item.primary_candidate())
+                .chain(item.alternative_sources)
+                .collect::<Vec<_>>()
+        };
+        let found = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.catalog_id == id)
+            .expect("same path may have multiple valid launch choices");
+        let choices = collect(found);
+        assert_eq!(choices.len(), 2, "{choices:?}");
+        assert_eq!(
+            choices[0].resolved_executable_path,
+            choices[1].resolved_executable_path
+        );
+        assert_ne!(choices[0].deb_entry_choice, choices[1].deb_entry_choice);
+        let request = |candidate: &crate::scanner::MatchedSourceCandidate, key| {
+            crate::scanner::ImportAppRequest {
+                deb_entry_choice: key,
+                app_id: id.into(),
+                app_name: "Review IDE".into(),
+                version: "1.0".into(),
+                install_path: candidate.resolved_executable_path.clone(),
+                uninstall_command: None,
+                installed_at: None,
+                install_method: None,
+                package_name: candidate.scanned.package_name.clone(),
+            }
+        };
+        let review = choices
+            .iter()
+            .find(|c| c.scanned.display_name.ends_with("(review.desktop)"))
+            .unwrap();
+        for key in [None, Some("0".repeat(64))] {
+            assert!(rt
+                .scanner()
+                .import_matched_apps(vec![request(review, key)])
+                .await
+                .is_err());
+        }
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![request(review, review.deb_entry_choice.clone())])
+                .await
+                .unwrap(),
+            1
+        );
+        drop(rt);
+        rt = boot(data.path(), &sandbox).await;
+        let marker = root.join("usr/bin/argument.called");
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--review");
+        fs::remove_file(&marker).unwrap();
+        let new = start_mock_github(MockReleaseSpec {
+            tag_name: "2.0",
+            assets: vec![("multi-argv_2.0_all.deb", 5_000_000, build("2.0"), true)],
+        })
+        .await;
+        let upgraded = DEB_API
+            .scope(
+                new.base,
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(2),
+                )),
+            )
+            .await
+            .unwrap();
+        assert_eq!(upgraded.version, "2.0");
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .deployed_deb_release(&upgraded)
+                .unwrap()
+                .as_deref(),
+            Some("2.0")
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--review");
+        fs::remove_file(&marker).unwrap();
+        // Leaving the executable unchanged cannot silently select other argv.
+        fs::remove_file(root.join("usr/share/applications/review.desktop")).unwrap();
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(!marker.exists());
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|app| app.app_id == id));
+        let still_valid = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.catalog_id == id)
+            .expect("valid alternate choice still available");
+        let only = still_valid.primary_candidate();
+        assert!(only.scanned.display_name.ends_with("(plain.desktop)"));
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![request(&only, only.deb_entry_choice.clone())])
+                .await
+                .unwrap(),
+            1
+        );
+        let row = rt
+            .state
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.asset_sha256, upgraded.asset_sha256);
+        assert_eq!(
+            rt.state
+                .db()
+                .unwrap()
+                .deployed_deb_release(&row)
+                .unwrap()
+                .as_deref(),
+            Some("2.0")
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"--plain");
+    }
+
+    #[tokio::test]
     async fn scanner_entry_choice_resolves_two_clis_for_one_generation_without_new_removal_rights()
     {
         let sandbox = DebSandbox::new().unwrap();
@@ -5471,6 +5707,7 @@ mod isolated_deb_facade {
                     .is_some_and(|p| Path::new(p).is_absolute())
         ));
         let selection = |file: &str, pkg: &str| crate::scanner::ImportAppRequest {
+            deb_entry_choice: None,
             app_id: id.into(),
             app_name: "Review IDE".into(),
             version: String::new(),
@@ -5736,6 +5973,7 @@ mod isolated_deb_facade {
         independent_dpkg(&sandbox, &["-i", "--", other.to_str().unwrap()]);
         rt.scanner()
             .import_matched_apps(vec![crate::scanner::ImportAppRequest {
+                deb_entry_choice: None,
                 app_id: "studio/neighbor".into(),
                 app_name: "Neighbor Desk".into(),
                 version: "1.0".into(),

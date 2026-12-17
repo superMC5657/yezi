@@ -1303,6 +1303,7 @@ impl AppScanner {
         }
 
         MatchedSourceCandidate {
+            deb_entry_choice: None,
             scanned: scanned_entry,
             local_version,
             confidence,
@@ -1318,6 +1319,7 @@ impl AppScanner {
         alternative_sources: Vec<MatchedSourceCandidate>,
     ) -> AppMatchResult {
         AppMatchResult {
+            deb_entry_choice: primary.deb_entry_choice,
             scanned: primary.scanned,
             catalog_id: cat.id.clone(),
             name: cat.name.clone(),

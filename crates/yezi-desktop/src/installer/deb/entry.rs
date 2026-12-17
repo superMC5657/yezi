@@ -7,8 +7,20 @@ pub(super) struct Entry {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub name: String,
+    pub desktop_file: Option<String>,
     pub try_exec: Option<String>,
 }
+impl Entry {
+    /// Only immutable launch inputs matter; a display-name/localization change
+    /// does not invalidate the selector unless it changes the actual argv.
+    pub(super) fn selector(&self, logical_path: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let bytes = serde_json::to_vec(&(logical_path, &self.args, &self.env))
+            .expect("strings and their maps always serialize");
+        format!("{:x}", Sha256::digest(bytes))
+    }
+}
+
 fn words(s: &str) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut word = String::new();
@@ -116,6 +128,10 @@ pub(super) fn parse(file: &str, text: &str) -> Option<Entry> {
         }
     }
     Some(Entry {
+        desktop_file: std::path::Path::new(file)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned),
         exe,
         args,
         env,

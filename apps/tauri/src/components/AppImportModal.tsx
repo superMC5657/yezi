@@ -41,6 +41,7 @@ function candidatesOf(item: AppMatchResult): MatchedSourceCandidate[] {
     local_version: item.local_version,
     confidence: item.confidence,
     confidence_tier: item.confidence_tier,
+    deb_entry_choice: item.deb_entry_choice,
     resolved_executable_path: item.resolved_executable_path,
     match_reasons: item.match_reasons,
   };
@@ -95,6 +96,7 @@ function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): 
     if (active.scanned.package_name) req.package_name = active.scanned.package_name;
   } else if (bindingPackage) {
     req.package_name = bindingPackage;
+    if (active.deb_entry_choice) req.deb_entry_choice = active.deb_entry_choice;
   } else if (kind === 'portable_dir') {
     req.install_method = 'portable_zip';
   }
@@ -440,9 +442,10 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                             const label = t(`import_modal.sources.${sk}`);
                             const pathSuffix = desktopBindingOf(cand) ? ` · ${cand.resolved_executable_path}` : '';
                             const pkgSuffix = cand.scanned.package_name ? ` · ${cand.scanned.package_name}` : '';
+                            const entrySuffix = cand.deb_entry_choice ? ` · ${cand.scanned.display_name}` : '';
                             return (
                               <option key={`${sk}-${idx}`} value={idx} disabled={explicitChoice && !desktopBindingOf(cand)}>
-                                {`${label}${pkgSuffix}${pathSuffix}`}
+                                {`${label}${pkgSuffix}${entrySuffix}${pathSuffix}`}
                               </option>
                             );
                           })}

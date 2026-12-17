@@ -265,10 +265,10 @@ describe('AppImportModal', () => {
       source_kind: 'desktop', package_name: 'editor:amd64', uninstall_string: undefined,
     });
     const candidate = {
-      ...primary, resolved_executable_path: '/usr/bin/editor',
+      ...primary, deb_entry_choice: 'default-entry', resolved_executable_path: '/usr/bin/editor',
       alternative_sources: [{
         scanned: { ...primary.scanned, display_name: 'Editor GUI' }, local_version: '1.0.1',
-        confidence: 0.91, confidence_tier: 'high' as const, resolved_executable_path: '/opt/editor/gui',
+        confidence: 0.91, confidence_tier: 'high' as const, deb_entry_choice: 'review-entry', resolved_executable_path: '/usr/bin/editor',
         match_reasons: ['executable'],
       }],
     };
@@ -281,14 +281,14 @@ describe('AppImportModal', () => {
     expect(rowCheckbox.checked).toBe(false);
     const switcher = screen.getByLabelText('Editor ' + i18n.t('import_modal.source_switch_label')) as HTMLSelectElement;
     expect(switcher.value).toBe('');
-    expect(screen.getByRole('option', { name: /editor:amd64.*\/usr\/bin\/editor/ })).toBeTruthy();
-    expect(screen.getByRole('option', { name: /editor:amd64.*\/opt\/editor\/gui/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /editor:amd64 · Editor · \/usr\/bin\/editor/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /editor:amd64 · Editor GUI · \/usr\/bin\/editor/ })).toBeTruthy();
     fireEvent.change(switcher, { target: { value: '1' } });
     expect(rowCheckbox.disabled).toBe(false);
     fireEvent.click(rowCheckbox);
     fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
     await waitFor(() => expect(hooks.importApps).toHaveBeenCalledExactlyOnceWith([
-      expect.objectContaining({ app_id: 'acme/editor', install_path: '/opt/editor/gui', package_name: 'editor:amd64' }),
+      expect.objectContaining({ app_id: 'acme/editor', install_path: '/usr/bin/editor', package_name: 'editor:amd64', deb_entry_choice: 'review-entry' }),
     ]));
     expect(hooks.importApps.mock.calls[0][0][0].install_method).toBeUndefined();
     expect(hooks.importApps.mock.calls[0][0][0].uninstall_command).toBeUndefined();

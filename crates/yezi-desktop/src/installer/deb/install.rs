@@ -301,6 +301,30 @@ impl Identity {
             _ => Err("软件包有多个不同的启动入口，请核对后选择".into()),
         }
     }
+    pub(super) fn choose_explicit(
+        &self,
+        sys: &dyn Host,
+        hints: &[String],
+        selector: Option<&str>,
+    ) -> Result<(String, super::entry::Entry), String> {
+        let Some(selector) = selector else {
+            return self.choose(sys, hints);
+        };
+        let mut matching = self
+            .ranked_entries(sys, hints)?
+            .into_iter()
+            .filter(|(path, entry)| {
+                logical_path(sys, path).is_ok_and(|logical| entry.selector(&logical) == selector)
+            });
+        let (path, entry) = matching
+            .next()
+            .ok_or("所选 deb 启动入口已变化，请重新扫描")?;
+        if matching.next().is_some() {
+            return Err("所选 deb 启动入口不唯一，请重新扫描".into());
+        }
+        Ok((path, entry))
+    }
+
     pub(super) fn ranked_entries(
         &self,
         sys: &dyn Host,
@@ -433,9 +457,13 @@ impl Identity {
             if let Ok(path) = logical_path(sys, &real) {
                 if Self::owner(sys, &path, false).as_ref() == Ok(self) {
                     best = Some(r);
-                    let item = (real.into_owned(), entry_spec);
-                    if !winners.contains(&item) {
-                        winners.push(item);
+                    let repeated = winners
+                        .iter()
+                        .any(|(p, e): &(String, super::entry::Entry)| {
+                            p == &real && e.args == entry_spec.args && e.env == entry_spec.env
+                        });
+                    if !repeated {
+                        winners.push((real.into_owned(), entry_spec));
                     }
                 }
             }
@@ -612,6 +640,20 @@ pub(in crate::installer) fn guard_legacy_import(
     Ok(())
 }
 
+pub(super) fn selected_entry_key(receipt: &str) -> Option<&str> {
+    let key = receipt.split('|').nth(3)?.strip_prefix("choice:")?;
+    (receipt.ends_with("|unbound")
+        && key.len() == 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    .then_some(key)
+}
+
+pub(super) fn selected_entry_receipt(identity: &Identity, key: &str) -> String {
+    format!("{}|choice:{key}|unbound", identity.label())
+}
+
 pub(in crate::installer) fn launch(
     state: &dyn InstallerHost,
     app: &InstalledApp,
@@ -626,7 +668,11 @@ pub(in crate::installer) fn launch(
     if Identity::owner(&*sys, &old, false).as_ref() != Ok(&id) {
         return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
     }
-    let (p, mut entry) = id.choose(&*sys, &[old.clone(), app.app_name.clone()])?;
+    let (p, mut entry) = id.choose_explicit(
+        &*sys,
+        &[old.clone(), app.app_name.clone()],
+        selected_entry_key(&rec),
+    )?;
     let path = if p == app.install_path {
         Path::new(&p)
     } else {
@@ -707,6 +753,11 @@ pub(in crate::installer) async fn deploy(
             hints.push(old);
         }
     }
+    let chosen = previous
+        .as_ref()
+        .and_then(|(_, proof)| proof.as_deref())
+        .and_then(selected_entry_key)
+        .map(str::to_owned);
     let source = source.to_owned();
     let repair = super::journal::Intent::repair_digest(state, &target, digest)?;
     let resuming = repair.as_ref().is_some_and(|(_, partial)| *partial);
@@ -755,10 +806,12 @@ pub(in crate::installer) async fn deploy(
         if live != identity {
             return Err("系统安装的软件包版本与 deb 归档不符".into());
         }
-        let path = live
-            .locate(&*sys, &hints)
+        let (path, _) = live
+            .choose_explicit(&*sys, &hints, chosen.as_deref())
             .map_err(|e| format!("系统包已配置，程序入口待核对：{e}"))?;
-        let receipt = if configured {
+        let receipt = if let Some(key) = &chosen {
+            selected_entry_receipt(&live, key)
+        } else if configured {
             // An outside package manager completed configuration. Identity can
             // recover accounting, but does not establish exclusive removal rights.
             format!("{}|unbound", live.label())

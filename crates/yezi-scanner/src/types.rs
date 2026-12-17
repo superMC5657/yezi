@@ -189,6 +189,10 @@ pub struct ScannedRawApp {
 /// 同一收录项下可切换的次优来源候选。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchedSourceCandidate {
+    /// Opaque selector for a validated Debian launch entry, not a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deb_entry_choice: Option<String>,
+
     pub scanned: ScannedRawApp,
     pub local_version: String,
     pub confidence: f32,
@@ -200,6 +204,10 @@ pub struct MatchedSourceCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppMatchResult {
+    /// Opaque selector for a validated Debian launch entry, not a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deb_entry_choice: Option<String>,
+
     pub scanned: ScannedRawApp,
     pub catalog_id: String,
     pub name: String,
@@ -225,6 +233,7 @@ impl AppMatchResult {
     /// 主来源的候选视图。
     pub fn primary_candidate(&self) -> MatchedSourceCandidate {
         MatchedSourceCandidate {
+            deb_entry_choice: self.deb_entry_choice.clone(),
             scanned: self.scanned.clone(),
             local_version: self.local_version.clone(),
             confidence: self.confidence,
@@ -236,6 +245,7 @@ impl AppMatchResult {
 
     /// 以候选覆盖主来源字段（收录项字段与备选列表不变）。
     pub fn set_primary(&mut self, c: MatchedSourceCandidate) {
+        self.deb_entry_choice = c.deb_entry_choice;
         self.scanned = c.scanned;
         self.local_version = c.local_version;
         self.confidence = c.confidence;
@@ -247,6 +257,10 @@ impl AppMatchResult {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportAppRequest {
+    /// Opaque selector for a validated Debian launch entry, not a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deb_entry_choice: Option<String>,
+
     pub app_id: String,
     pub app_name: String,
     pub version: String,
