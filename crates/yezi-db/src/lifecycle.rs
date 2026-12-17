@@ -37,7 +37,7 @@ impl Database {
         &self,
         app: &yezi_model::models::InstalledApp,
     ) -> Result<Option<String>> {
-        if app.install_method != "deb" {
+        if app.install_method != "deb" || app.asset_sha256.is_empty() || app.asset_name.is_empty() {
             return Ok(None);
         }
         let raw:Option<String>=self.query_scalar_opt("SELECT o.snapshot FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) JOIN receipt_bindings b USING(app_id,installation_id,generation) WHERE o.app_id=?1 AND o.status='deb_done' AND o.kind='deb_install' ORDER BY o.rowid DESC LIMIT 1",[&app.app_id])?;
@@ -47,7 +47,14 @@ impl Database {
         let Ok(obj) = serde_json::from_str::<serde_json::Value>(&raw) else {
             return Ok(None);
         };
-        Ok((obj["asset"].as_str() == Some(&app.asset_name)
+        let saw_bytes = obj["archive_observed"].as_bool().unwrap_or_else(|| {
+            obj["observed"]
+                .get(1)
+                .and_then(|r| r.as_str())
+                .is_some_and(|r| !r.ends_with("|unbound"))
+        });
+        Ok((saw_bytes
+            && obj["asset"].as_str() == Some(&app.asset_name)
             && obj["digest"].as_str() == Some(&app.asset_sha256))
         .then(|| obj["release"].as_str().map(str::to_owned))
         .flatten())

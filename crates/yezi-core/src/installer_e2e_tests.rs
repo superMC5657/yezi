@@ -4127,6 +4127,86 @@ mod isolated_deb_facade {
         assert!(root.join("usr/sbin/new-review").is_file());
     }
     #[tokio::test]
+    async fn outside_configured_same_version_rebuild_is_not_a_deployed_release() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        let archive = root.join("external.deb");
+        fs::write(&archive, build(root, "1:1.5.0-2")).unwrap();
+        let layer = root.join("incoming");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("-R")
+            .arg(&archive)
+            .arg(&layer)
+            .status()
+            .unwrap()
+            .success());
+        let control = layer.join("DEBIAN/control");
+        let mut metadata = fs::read_to_string(&control).unwrap();
+        metadata.push_str("Depends: private-missing-dependency\n");
+        fs::write(control, metadata).unwrap();
+        let signed = root.join("published.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("--build")
+            .arg(layer)
+            .arg(&signed)
+            .status()
+            .unwrap()
+            .success());
+        let original = fs::read(&signed).unwrap();
+        assert_ne!(
+            sha256_hex(&original),
+            sha256_hex(&fs::read(&archive).unwrap())
+        );
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![("review-ide_2.0_all.deb", 5_000_000, original, true)],
+            },
+            Some(RequestLog::default()),
+            false,
+        )
+        .await;
+        let facade = rt.installer();
+        let install = |attempt| {
+            DEB_API.scope(
+                site.base.clone(),
+                sandbox.scope(facade.install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(attempt),
+                )),
+            )
+        };
+        assert!(install(1)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("部分安装"));
+        independent_dpkg(&sandbox, &["-i", "--", archive.to_str().unwrap()]);
+        let log = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        let app = install(2).await.unwrap();
+        assert_eq!(app.version, "1.5.0");
+        assert!(app.asset_sha256.is_empty() && app.asset_name.is_empty());
+        assert_eq!(
+            rt.state.db().unwrap().deployed_deb_release(&app).unwrap(),
+            None
+        );
+        assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), log);
+        let source = DetailSources {
+            github_api_base: Some(&site.base),
+            forge: None,
+        };
+        let updates =
+            crate::services::updates_check::check_for_updates_inner(&rt.state, true, source)
+                .await
+                .unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].latest_version, "2.0");
+        assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
+    }
+    #[tokio::test]
     async fn deployed_release_and_raw_package_version_remain_distinct_across_restarts() {
         let sandbox = DebSandbox::new().unwrap();
         let data = yezi_net::test_support::private_tempdir();

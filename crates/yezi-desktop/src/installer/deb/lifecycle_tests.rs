@@ -514,8 +514,24 @@ async fn interrupted_partial_dpkg_is_repairable_only_with_the_original_archive()
         .is_err());
         install_dependency(tmp.path(), sandbox.root_path());
         if external_configures {
+            // A different archive from another installer may have the very same
+            // package/arch/version. Its bytes cannot be inferred from the old intent.
+            let repacked = deb(
+                tmp.path(),
+                "review-ide",
+                "1.0",
+                "all",
+                "Priority: optional\n",
+            );
+            assert_ne!(
+                yezi_model::sha256_digest_hex(&repacked),
+                yezi_model::sha256_digest_hex(&bytes)
+            );
+            let external = tmp.path().join("external-rebuild.deb");
+            fs::write(&external, repacked).unwrap();
             assert!(sandbox_dpkg(sandbox.root_path())
-                .args(["--configure", "--", "review-ide"])
+                .args(["-i", "--"])
+                .arg(&external)
                 .status()
                 .unwrap()
                 .success());
@@ -532,6 +548,12 @@ async fn interrupted_partial_dpkg_is_repairable_only_with_the_original_archive()
             .unwrap();
         assert_eq!(query("-f=${db:Status-Status}"), "installed");
         let db = state.db().unwrap();
+        assert_eq!(app.asset_sha256.is_empty(), external_configures);
+        assert_eq!(app.asset_name.is_empty(), external_configures);
+        assert_eq!(
+            db.deployed_deb_release(&app).unwrap().is_none(),
+            external_configures
+        );
         assert_eq!(
             managed::receipt(&db, &app)
                 .unwrap()

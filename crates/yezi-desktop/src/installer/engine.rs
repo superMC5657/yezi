@@ -893,6 +893,12 @@ impl InstallEngine {
             InstallStrategy::ExternalInstaller { .. }
         ) && exec_res.override_version.is_none();
         let previous_version = existing.filter(|_| preserve_version);
+        #[cfg(target_os = "linux")]
+        let saw_archive = receipt
+            .as_ref()
+            .is_none_or(|(_, intent)| intent.archive_observed());
+        #[cfg(not(target_os = "linux"))]
+        let saw_archive = true;
         let installed_app = InstalledApp {
             app_id: detail.core.id.clone(),
             app_name: detail.core.name.clone(),
@@ -911,8 +917,16 @@ impl InstallEngine {
             install_method: install_plan.target_method,
             install_scope: Some(final_scope),
             install_path: exec_res.install_path,
-            asset_name: asset.name.clone(),
-            asset_sha256: actual_sha256,
+            asset_name: if saw_archive {
+                asset.name.clone()
+            } else {
+                String::new()
+            },
+            asset_sha256: if saw_archive {
+                actual_sha256
+            } else {
+                String::new()
+            },
             uninstall_command,
             icon: Some(detail.core.icon.clone()),
             icon_bg: Some(detail.core.icon_bg.clone()),

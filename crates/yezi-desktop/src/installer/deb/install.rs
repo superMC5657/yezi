@@ -665,7 +665,7 @@ pub(in crate::installer) async fn deploy(
             return Err(e);
         }
     };
-    intent.observed(state, &path, &receipt)?;
+    intent.observed(state, &path, &receipt, !configured)?;
     Ok(Deployment {
         path,
         version,

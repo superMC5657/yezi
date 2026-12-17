@@ -25,6 +25,8 @@ pub(in crate::installer) struct Intent {
     before: Option<String>,
     hints: Vec<String>,
     observed: Option<(String, String)>,
+    #[serde(default)]
+    archive_observed: Option<bool>,
 }
 pub(in crate::installer) struct Target<'a> {
     pub id: &'a str,
@@ -87,6 +89,7 @@ impl Intent {
             before,
             hints: hints.to_vec(),
             observed: None,
+            archive_observed: None,
         };
         let raw = serde_json::to_string(&info)?;
         db.durable(||{
@@ -170,11 +173,20 @@ impl Intent {
         state: &dyn InstallerHost,
         path: &str,
         proof: &str,
+        archive_observed: bool,
     ) -> AppResult<()> {
+        self.archive_observed = Some(archive_observed);
         self.observed = Some((path.to_owned(), proof.to_owned()));
         let db = state.db()?;
         db.durable(|| self.transition(&db, "deb_observed", Some("安装已完成，等待保存管理记录")))?;
         Ok(())
+    }
+    pub(in crate::installer) fn archive_observed(&self) -> bool {
+        self.archive_observed.unwrap_or_else(|| {
+            self.observed
+                .as_ref()
+                .is_some_and(|(_, r)| !r.ends_with("|unbound"))
+        })
     }
     pub(in crate::installer) fn finish(&self, db: &Database) -> rusqlite::Result<()> {
         self.transition(db, "deb_done", None)?;
@@ -497,8 +509,16 @@ pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()
             install_method: "deb".into(),
             install_scope: Some(InstallScope::SystemInstaller),
             install_path: path,
-            asset_name: info.asset.clone(),
-            asset_sha256: info.digest.clone(),
+            asset_name: if info.archive_observed() {
+                info.asset.clone()
+            } else {
+                String::new()
+            },
+            asset_sha256: if info.archive_observed() {
+                info.digest.clone()
+            } else {
+                String::new()
+            },
             uninstall_command: None,
             icon: None,
             icon_bg: None,
