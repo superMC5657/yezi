@@ -7323,6 +7323,29 @@ async fn isolated_rpm_writes() {
             .unwrap()
             .unwrap();
     assert!(receipt.confirmed_release(env.external_evidence).is_none());
+    let original_generation = state.db().unwrap().installation(id).unwrap().generation;
+    let visible = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    let replaced = visible.iter().find(|r| r.app_id == id).unwrap();
+    assert!(replaced.asset_sha256.is_empty());
+    assert_eq!(replaced.version, "2.0.0");
+    let after_reinstall = state.db().unwrap().installation(id).unwrap();
+    assert!(after_reinstall.generation > original_generation);
+    let visible = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert!(visible.iter().any(|r| r.app_id == id));
+    assert_eq!(
+        state.db().unwrap().installation(id).unwrap().generation,
+        after_reinstall.generation
+    );
     let previous = scratch.join("yezi-048-cli-1.0.0-linux-x86_64.rpm");
     assert!(std::process::Command::new(tool)
         .args(["-e", "--", "yezi-048-cli.x86_64"])
@@ -7356,6 +7379,76 @@ async fn isolated_rpm_writes() {
     .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].latest_version, "3.0.0");
+    let installed = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        installed.iter().find(|r| r.app_id == id).unwrap().version,
+        "1.0.0"
+    );
+    let lower_generation = state.db().unwrap().installation(id).unwrap().generation;
+    // An ordinary external rpm upgrade, never a privileged YeZi transaction.
+    assert!(std::process::Command::new(tool)
+        .args(["-U", "--"])
+        .arg(same)
+        .status()
+        .unwrap()
+        .success());
+    drop(state);
+    let (state, _, _) = setup_state(fixture_state.path());
+    let installed = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        installed.iter().find(|r| r.app_id == id).unwrap().version,
+        "2.0.0"
+    );
+    let latest = state.db().unwrap().installation(id).unwrap();
+    assert!(latest.generation > lower_generation);
+    let refusal = crate::installer::InstallEngine::uninstall(&state, id)
+        .await
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("RPM") && refusal.to_string().contains("系统软件包管理器")
+    );
+    assert!(fixture().owner(&entry).is_some());
+    assert!(std::process::Command::new(tool)
+        .args(["-e", "--", "yezi-048-cli.x86_64"])
+        .status()
+        .unwrap()
+        .success());
+    // The same path is now owned by a different real RPM, not the original tool.
+    assert!(std::process::Command::new(tool)
+        .args(["-i", "--"])
+        .arg(scratch.join("wrong.rpm"))
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        fixture().owner(&entry).unwrap().identity.product,
+        "yezi-048-other.x86_64"
+    );
+    let rows = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert!(!rows.iter().any(|r| r.app_id == id));
+    let db = state.db().unwrap();
+    assert!(db.get_managed_record(id).unwrap().is_some());
+    assert!(db.get_cached_update_version(id).unwrap().is_none());
+    assert!(db.installation(id).unwrap().preview_epoch > latest.preview_epoch);
+    assert_eq!(
+        std::fs::read(&entry).unwrap().get(..4),
+        Some(b"\x7fELF".as_slice())
+    );
     assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 
@@ -7936,7 +8029,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     let old_generation = state.db().unwrap().installation(id).unwrap().generation;
     for (owner, aid) in [("CN=Other", AUMID), ("CN=Fixture", "Other!App")] {
         register(external_version, "x64", owner, aid);
-        crate::installer::managed::load_inventory_with_appx_fixture(&state, evidence)
+        crate::installer::managed::load_inventory_with_external_evidence(&state, evidence)
             .await
             .unwrap();
         assert_eq!(
@@ -7955,12 +8048,13 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         );
     }
     register(external_version, "x64", "CN=Fixture", AUMID);
-    let observed = crate::installer::managed::load_inventory_with_appx_fixture(&state, evidence)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|a| a.app_id == id)
-        .unwrap();
+    let observed =
+        crate::installer::managed::load_inventory_with_external_evidence(&state, evidence)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.app_id == id)
+            .unwrap();
     assert_eq!(observed.version, external_version);
     assert_eq!(Path::new(&observed.install_path), external_entry);
     assert!(observed.asset_name.is_empty() && observed.asset_sha256.is_empty());

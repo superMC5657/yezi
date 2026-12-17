@@ -88,7 +88,7 @@ pub(crate) async fn get_installed_apps_with_external_evidence(
     if let Err(err) = crate::installer::engine::recheck_pending_external(state, reader).await {
         log::warn!("读取待核对安装记录失败：{err}");
     }
-    crate::installer::managed::load_installed_apps(state).await
+    crate::installer::managed::load_inventory_with_external_evidence(state, reader).await
 }
 
 /// 本机安装清单，保留安装路径、卸载命令等原始字段；不属于可导入的用户数据备份。

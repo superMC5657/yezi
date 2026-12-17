@@ -259,6 +259,10 @@ struct InstalledRefresh {
     appx_observations: BTreeMap<String, super::appx_receipt::Binding>,
     #[cfg(target_os = "linux")]
     deb_proofs: BTreeMap<String, String>,
+    #[cfg(target_os = "linux")]
+    rpm_observations: BTreeMap<String, super::rpm_deployment::InventoryBinding>,
+    #[cfg(target_os = "linux")]
+    rpm_missing: HashSet<String>,
     updated: Vec<InstalledApp>,
     /// 本地版本被更正的应用：(app_id, 新版本)，其判定行按新版本重算
     corrected_versions: Vec<(String, String)>,
@@ -269,46 +273,43 @@ struct InstalledRefresh {
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）：
 /// 短锁读库 → 阻塞线程池做注册表枚举与文件系统探测 → 有变更时再取短锁回写。
 pub async fn load_installed_apps(state: &dyn InstallerHost) -> AppResult<Vec<InstalledApp>> {
-    #[cfg(windows)]
-    let appx = Some(super::engine::ExternalEvidenceReader::default());
-    #[cfg(not(windows))]
-    let appx = None;
-    load_inventory(state, appx).await
+    load_inventory(state, super::engine::ExternalEvidenceReader::default()).await
 }
 
-/// Test seam accepts a substitute current-user package reader, not arbitrary
-/// paths, and runs the same inventory and SQLite commit as native Windows.
-#[cfg(feature = "deb-fixture")]
+/// Only the embedding Core supplies the package-evidence reader; none of
+/// these probes are chosen by the UI, catalog, or a user-supplied path.
 #[doc(hidden)]
-pub async fn load_inventory_with_appx_fixture(
+pub async fn load_inventory_with_external_evidence(
     state: &dyn InstallerHost,
     reader: super::engine::ExternalEvidenceReader,
 ) -> AppResult<Vec<InstalledApp>> {
-    load_inventory(state, Some(reader)).await
+    load_inventory(state, reader).await
 }
 
 async fn load_inventory(
     state: &dyn InstallerHost,
-    appx: Option<super::engine::ExternalEvidenceReader>,
+    reader: super::engine::ExternalEvidenceReader,
 ) -> AppResult<Vec<InstalledApp>> {
     // A transient lease conflict or a concurrent commit can invalidate a
     // projection. Retry with a new snapshot, never while holding a DB/OS lock.
     // Inconclusive file evidence alone is not a reason to rescan.
     for delay in [2, 8, 20] {
-        let (visible, retry) = inventory_attempt(state, appx).await?;
+        let (visible, retry) = inventory_attempt(state, reader).await?;
         if !retry {
             return Ok(visible);
         }
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
-    Ok(inventory_attempt(state, appx).await?.0)
+    Ok(inventory_attempt(state, reader).await?.0)
 }
 
 async fn inventory_attempt(
     state: &dyn InstallerHost,
-    #[cfg_attr(not(any(windows, feature = "deb-fixture")), allow(unused_variables))] appx: Option<
-        super::engine::ExternalEvidenceReader,
-    >,
+    #[cfg_attr(
+        not(any(target_os = "linux", windows, feature = "deb-fixture")),
+        allow(unused_variables)
+    )]
+    reader: super::engine::ExternalEvidenceReader,
 ) -> AppResult<(Vec<InstalledApp>, bool)> {
     let (revision, apps, expected, hidden, pending_external) = {
         let db = state.db()?;
@@ -341,15 +342,28 @@ async fn inventory_attempt(
             })
             .collect::<BTreeMap<_, _>>()
     };
+    #[cfg(target_os = "linux")]
+    let rpms = {
+        let db = state.db()?;
+        apps.iter()
+            .filter(|row| row.install_method == "rpm")
+            .map(|row| {
+                (
+                    row.app_id.clone(),
+                    super::rpm_deployment::InventoryBinding::load(&db, row)
+                        .ok()
+                        .flatten(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
     #[cfg(any(windows, feature = "deb-fixture"))]
-    let packages = if appx.is_some() {
+    let packages = {
         let db = state.db()?;
         apps.iter()
             .filter(|a| super::appx_receipt::is_installed(a))
             .map(|a| (a.app_id.clone(), super::appx_receipt::Binding::load(&db, a)))
             .collect::<BTreeMap<_, _>>()
-    } else {
-        BTreeMap::new()
     };
     #[cfg(target_os = "linux")]
     let deb_src = (!evidence.is_empty())
@@ -375,7 +389,8 @@ async fn inventory_attempt(
         }
         let apps = snapshots.values().map(|(app, _)| app.clone());
         #[cfg(target_os = "linux")]
-        let apps = apps.filter(|a| !evidence.contains_key(&a.app_id));
+        let apps =
+            apps.filter(|a| !evidence.contains_key(&a.app_id) && !rpms.contains_key(&a.app_id));
         let mut refresh = refresh_installed_apps(apps.collect());
         #[cfg(target_os = "linux")]
         {
@@ -400,8 +415,29 @@ async fn inventory_attempt(
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        for (id, binding) in &rpms {
+            use super::rpm_deployment::InventoryObservation::*;
+            let Some((row, _)) = snapshots.get(id) else {
+                continue;
+            };
+            match binding.as_ref().map_or(Uncertain, |b| b.observe(reader)) {
+                Present(current, version)
+                    if binding.as_ref() != Some(&current) || row.version != version =>
+                {
+                    refresh.updated.push(current.successor(row, version));
+                    refresh.rpm_observations.insert(id.clone(), current);
+                }
+                Present(..) => {}
+                Missing => {
+                    refresh.ghost_app_ids.push(id.clone());
+                    refresh.rpm_missing.insert(id.clone());
+                }
+                Uncertain => refresh.uncertain.push(id.clone()),
+            }
+        }
         #[cfg(any(windows, feature = "deb-fixture"))]
-        if let Some(reader) = appx {
+        {
             for (id, binding) in &packages {
                 let Some((row, _)) = snapshots.get(id) else {
                     continue;
@@ -439,11 +475,33 @@ async fn inventory_attempt(
                 if guard.revision()? != stamp {
                     return Err("盘点期间资源已变更".into());
                 }
+                #[cfg(target_os = "linux")]
+                if refresh.rpm_missing.contains(&id) {
+                    use super::rpm_deployment::InventoryObservation::Missing;
+                    if !rpms
+                        .get(&id)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|b| b.observe(reader) == Missing)
+                    {
+                        return Err("RPM 包在盘点期间已改变".into());
+                    }
+                    if !hidden.contains(&id) {
+                        guard.invalidate()?;
+                    }
+                }
                 if let Some(new) = updated {
                     guard.lock_installed(new)?;
+                    #[cfg(target_os = "linux")]
+                    if let Some(binding) = refresh.rpm_observations.get(&id) {
+                        use super::rpm_deployment::InventoryObservation::Present;
+                        if binding.observe(reader) != Present(binding.clone(), new.version.clone())
+                        {
+                            return Err("RPM 包在盘点期间已改变".into());
+                        }
+                    }
                     #[cfg(any(windows, feature = "deb-fixture"))]
                     if let Some(binding) = refresh.appx_observations.get(&id) {
-                        let current = appx.and_then(|reader| binding.observe(reader)).flatten();
+                        let current = binding.observe(reader).flatten();
                         if !current.is_some_and(|r| {
                             binding.is_current(&r)
                                 && r.version.as_deref() == Some(new.version.as_str())
@@ -463,7 +521,15 @@ async fn inventory_attempt(
             }
         }
         #[cfg(target_os = "linux")]
-        refresh.deb_proofs.retain(|id, _| !skipped.contains(id));
+        {
+            refresh.deb_proofs.retain(|id, _| !skipped.contains(id));
+            refresh
+                .rpm_observations
+                .retain(|id, _| !skipped.contains(id));
+            refresh
+                .rpm_missing
+                .retain(|id| !skipped.contains(id) && !hidden.contains(id));
+        }
         refresh.updated.retain(|row| !skipped.contains(&row.app_id));
         refresh
             .corrected_versions
@@ -519,6 +585,10 @@ fn commit_inventory(
 fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) -> rusqlite::Result<()> {
     for updated in &refresh.updated {
         db.save_installed_app(updated)?;
+        #[cfg(target_os = "linux")]
+        if let Some(binding) = refresh.rpm_observations.get(&updated.app_id) {
+            binding.save(db, updated)?;
+        }
         #[cfg(any(windows, feature = "deb-fixture"))]
         if let Some(binding) = refresh.appx_observations.get(&updated.app_id) {
             binding.save_observed(db, updated)?;
@@ -528,6 +598,11 @@ fn apply_refresh_writes(db: &Database, refresh: &InstalledRefresh) -> rusqlite::
             save_receipt(db, updated, proof)?;
             db.remove_update_result(&updated.app_id)?;
         }
+    }
+    #[cfg(target_os = "linux")]
+    for id in &refresh.rpm_missing {
+        db.advance_preview(&db.installation(id)?)?;
+        db.remove_update_result(id)?;
     }
     for (app_id, version) in &refresh.corrected_versions {
         rebase_cached_update(db, app_id, version);
@@ -950,6 +1025,10 @@ fn refresh_installed_apps_with(
         appx_observations: Default::default(),
         #[cfg(target_os = "linux")]
         deb_proofs: Default::default(),
+        #[cfg(target_os = "linux")]
+        rpm_observations: Default::default(),
+        #[cfg(target_os = "linux")]
+        rpm_missing: Default::default(),
         uncertain,
         updated,
         corrected_versions,

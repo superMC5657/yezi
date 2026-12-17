@@ -75,3 +75,116 @@ impl RpmReleaseProof {
         Some(self.release)
     }
 }
+
+/// Same package identity as the deployment, but not proof of any release archive.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub(super) struct InventoryBinding {
+    product: String,
+    stamp: String,
+    instance: String,
+    entry: String,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq)]
+pub(super) enum InventoryObservation {
+    Present(InventoryBinding, String),
+    Missing,
+    Uncertain,
+}
+
+#[cfg(target_os = "linux")]
+impl InventoryBinding {
+    pub(super) fn load(db: &Database, app: &InstalledApp) -> rusqlite::Result<Option<Self>> {
+        let raw: Option<String> = db.query_scalar_opt(
+            "SELECT o.snapshot FROM installation_instances i JOIN lifecycle_operations o USING(app_id,installation_id,generation)
+             WHERE i.app_id=?1 AND o.kind='rpm_observation' AND o.status='observed' ORDER BY o.rowid DESC LIMIT 1",
+            [&app.app_id],
+        )?;
+        if let Some(raw) = raw {
+            return Ok(serde_json::from_str::<Self>(&raw)
+                .ok()
+                .filter(|v| v.entry == app.install_path));
+        }
+        Ok(RpmReleaseProof::load(db, app)?.and_then(|p| {
+            Some(Self {
+                product: p.expected.product,
+                stamp: p.expected.native_stamp?,
+                instance: p.rpm_instance,
+                entry: p.entry,
+            })
+        }))
+    }
+
+    pub(super) fn observe(&self, reader: ExternalEvidenceReader) -> InventoryObservation {
+        use InventoryObservation::*;
+        let expected = ExpectedProduct {
+            product: self.product.clone(),
+            publisher: "system:rpmdb".into(),
+            native_stamp: None,
+            msi_related: vec![],
+            msi_code: None,
+        };
+        let inspect = || -> Option<InventoryObservation> {
+            let candidates = (reader.candidates)(&expected)?;
+            if candidates.is_empty() {
+                return Some(Missing);
+            }
+            let old = Path::new(&self.entry);
+            // Prefer the exact old entry; never resolve a relocated tool by a fuzzy
+            // name. If it has moved there must be a single eligible owned entry.
+            let candidate = if let Some(same) = candidates.iter().find(|p| p.as_path() == old) {
+                same
+            } else {
+                let [only] = candidates.as_slice() else {
+                    return None;
+                };
+                only
+            };
+            if !candidate.is_absolute()
+                || !candidate.symlink_metadata().ok()?.is_file()
+                || candidate.canonicalize().ok()? != *candidate
+            {
+                return None;
+            }
+            let proof = (reader.program)(candidate)?;
+            let entry = candidate.to_str()?;
+            if proof.identity.component != entry || !expected.matches(&proof.identity) {
+                return None;
+            }
+            Some(Present(
+                Self {
+                    product: self.product.clone(),
+                    stamp: proof.native_stamp?,
+                    instance: proof.rpm_instance?,
+                    entry: entry.into(),
+                },
+                proof.version?,
+            ))
+        };
+        inspect().unwrap_or(Uncertain)
+    }
+
+    pub(super) fn save(&self, db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
+        let raw = serde_json::to_string(self).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let n = db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,status,snapshot)
+          SELECT 'rpm-observed-'||i.installation_id||'-'||i.generation,i.app_id,i.installation_id,i.generation,'rpm_observation','observed',?2
+          FROM installation_instances i WHERE i.app_id=?1 AND i.removal_grant IS NULL",params![app.app_id,raw])?;
+        if n != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        db.remove_update_result(&app.app_id)?;
+        Ok(())
+    }
+
+    pub(super) fn successor(&self, old: &InstalledApp, version: String) -> InstalledApp {
+        let mut row = old.clone();
+        row.install_path.clone_from(&self.entry);
+        row.version = version;
+        row.version_source = yezi_model::models::VersionSource::Probed;
+        row.asset_sha256.clear();
+        row.uninstall_command = None;
+        row
+    }
+}
