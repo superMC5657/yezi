@@ -76,7 +76,9 @@ fn manual_archive_returns_the_real_ipc_rejection_without_fetch_or_registration()
             ),
         },
     );
-    let value = response.err().expect("an IPC rejection");
+    let Err(value) = response else {
+        panic!("expected an IPC rejection");
+    };
     fixture::assert_rejection(value.as_str().unwrap(), &listener, downloads.path());
     assert!(core
         .state
