@@ -94,7 +94,7 @@ impl InstallConfirmDialog {
         .detach();
     }
 
-    fn resolve_display_fields(&self, cx: &App) -> InstallConfirmDisplay {
+    pub(crate) fn resolve_display_fields(&self, cx: &App) -> InstallConfirmDisplay {
         let locale = Locale::current(cx);
         let store = self.app_store.read(cx);
         let summary = store.catalog.find_by_id(&self.request.app_id);
@@ -152,21 +152,25 @@ impl InstallConfirmDialog {
                         .filter(|s| !s.trim().is_empty())
                 });
                 InstallConfirmDisplay {
+                    title: t(locale, "install_confirm.title").to_string(),
                     intro,
                     app_name,
                     repo_line,
                     source,
+                    asset_name: None,
                     sha256,
                 }
             }
-            InstallConfirmKind::UnverifiedAsset { .. } => {
+            InstallConfirmKind::UnverifiedAsset { asset_name, .. } => {
                 let intro = t(locale, "install_confirm.unverified_intro").to_string();
                 let source = t(locale, "install_confirm.unverified_source").to_string();
                 InstallConfirmDisplay {
+                    title: t(locale, "install_confirm.title").to_string(),
                     intro,
                     app_name,
                     repo_line,
                     source,
+                    asset_name: asset_name.clone(),
                     sha256: None,
                 }
             }
@@ -196,7 +200,10 @@ impl InstallConfirmDialog {
     }
 }
 
-struct InstallConfirmDisplay {
+#[derive(Debug)]
+pub(crate) struct InstallConfirmDisplay {
+    title: String,
+    asset_name: Option<String>,
     intro: String,
     app_name: String,
     repo_line: String,
@@ -246,7 +253,7 @@ impl Render for InstallConfirmDialog {
         let palette = &theme.palette;
         let fields = self.resolve_display_fields(cx);
 
-        let title: SharedString = t(locale, "install_confirm.title").into();
+        let title: SharedString = fields.title.into();
         let cancel_label: SharedString = t(locale, "install_confirm.cancel").into();
         let confirm_label: SharedString = t(locale, "install_confirm.confirm").into();
 
@@ -286,22 +293,14 @@ impl Render for InstallConfirmDialog {
                         false,
                         cx,
                     ))
-                    .when_some(
-                        match &self.request.kind {
-                            InstallConfirmKind::UnverifiedAsset { asset_name, .. } => {
-                                asset_name.clone()
-                            }
-                            InstallConfirmKind::DeepLink => None,
-                        },
-                        |col, asset| {
-                            col.child(info_row(
-                                t(locale, "modal_copy.asset_label"),
-                                asset,
-                                true,
-                                cx,
-                            ))
-                        },
-                    )
+                    .when_some(fields.asset_name, |col, asset| {
+                        col.child(info_row(
+                            t(locale, "modal_copy.asset_label"),
+                            asset,
+                            true,
+                            cx,
+                        ))
+                    })
                     .when_some(fields.sha256, |col, sha| {
                         col.child(info_row(
                             t(locale, "install_confirm.sha256_label"),

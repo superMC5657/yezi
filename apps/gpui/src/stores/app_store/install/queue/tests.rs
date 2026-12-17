@@ -1406,3 +1406,66 @@ fn interleaved_command_order_through_real_gpui_receipts_and_event_pump(cx: &mut 
         }
     });
 }
+
+#[gpui::test]
+fn checksum_gate_window_uses_public_copy_but_retries_the_private_ticket(cx: &mut TestAppContext) {
+    use crate::modals::install_confirm::InstallConfirmDialog;
+    use gpui::{AppContext as _, VisualTestContext};
+    let id = "acme/tool";
+    let token = "a".repeat(64);
+    let store = setup(cx);
+    let gate = store.update(cx, |s, cx| {
+        s.install_app_with_options(id, Some("tool.zip".into()), None, false, cx);
+        let job = Recorder::take(cx, id, InstallMode::Install, None);
+        deny(s, job, &token, cx)
+    });
+    let (dialog, window) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx);
+            let dialog = cx.new(|cx| InstallConfirmDialog::new(store.clone(), gate, window, cx));
+            (
+                dialog.clone(),
+                gpui_component::Root::new(dialog, window, cx),
+            )
+        });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let shown = format!("{:?}", dialog.read(cx).resolve_display_fields(cx));
+        for expected in [
+            "tool.zip",
+            id,
+            t(Locale::EnUs, "install_confirm.title"),
+            t(Locale::EnUs, "install_confirm.unverified_source"),
+        ] {
+            assert!(
+                shown.contains(expected),
+                "missing public display field {expected}"
+            );
+        }
+        assert!(!shown.contains(&token) && !shown.contains("install-approval"));
+        dialog.update(cx, |dialog, cx| dialog.trigger_confirm(window, cx));
+    });
+    store.update(&mut vcx, |s, cx| {
+        let job = Recorder::take(cx, id, InstallMode::Install, Some(&token));
+        s.receive_install(
+            job,
+            Err(AppError::PackageCommand {
+                tool: "pkexec".into(),
+                exit_code: Some(127),
+                diagnostic: format!("authorization denied\ninstall-approval:{token}"),
+            }
+            .into()),
+            cx,
+        );
+        let task = s.downloads.get(id).unwrap();
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        assert!(!task.message.as_deref().unwrap().contains(&token));
+        let toasts = s.toast_store().unwrap().read(cx).toasts();
+        assert_eq!(toasts.len(), 1);
+        assert!(
+            toasts[0].text.contains("authorization denied") && !toasts[0].text.contains(&token)
+        );
+    });
+}
