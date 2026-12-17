@@ -38,6 +38,11 @@ export const AssetList: React.FC<AssetListProps> = ({
       <div className="asset-list-scroll">
         {releases.map((asset) => {
           const isSelected = asset.name === primaryAsset?.name;
+          const actions = asset.actions;
+          const reasons = [];
+          if (actions && actions.install !== 'available') reasons.push(t(`detail.asset_reason.${actions.install}`));
+          if (actions?.uninstall === 'missing_removal_helper' && actions.install !== actions.uninstall)
+            reasons.push(t('detail.asset_reason.missing_removal_helper'));
           return (
             <div key={asset.name} className="settings-row" style={{ padding: '12px 20px' }}>
               <div>
@@ -54,6 +59,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                 </div>
                 <div style={{ fontSize: 'var(--font-xs)', color: 'var(--text-tertiary)' }}>
                   {t('detail.asset_meta', { os: asset.os, arch: asset.arch, kind: asset.kind, size: formatBytes(asset.size_bytes) })}
+                  {reasons.map(reason => <span key={reason}>{' · '}{reason}</span>)}
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

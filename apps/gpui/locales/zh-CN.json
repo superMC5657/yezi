@@ -994,6 +994,15 @@
     "assets_title": "构建产物",
     "asset_host_match": "宿主环境匹配: {{os}} ({{arch}})",
     "asset_current": "当前目标",
+    "asset_reason": {
+      "requires_inspection": "安装前将核对兼容性",
+      "wrong_platform": "不适用于当前操作系统",
+      "wrong_architecture": "不适用于当前处理器",
+      "unsupported_format": "本机不支持安装此格式",
+      "missing_package_tool": "缺少所需的系统包管理工具",
+      "missing_authorization_tool": "缺少系统授权工具",
+      "missing_removal_helper": "卸载需使用系统包管理器"
+    },
     "asset_meta": "目标平台: {{os}} ({{arch}}) · 类型: {{kind}} · 体积: {{size}}",
     "asset_sha_title": "官方校验值: {{sha}}",
     "asset_selected_title": "当前选用",

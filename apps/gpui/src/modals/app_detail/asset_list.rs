@@ -116,6 +116,31 @@ pub(crate) fn prepare_sorted_assets_for_host(
     }
 }
 
+fn capability_reasons(a: &ReleaseAsset, locale: Locale) -> Vec<&'static str> {
+    use yezi_core::models::ActionAvailability as A;
+    let Some(actions) = a.actions else {
+        return Vec::new();
+    };
+    let install = match actions.install {
+        A::Available => None,
+        A::RequiresInspection => Some("detail.asset_reason.requires_inspection"),
+        A::WrongPlatform => Some("detail.asset_reason.wrong_platform"),
+        A::WrongArchitecture => Some("detail.asset_reason.wrong_architecture"),
+        A::UnsupportedFormat => Some("detail.asset_reason.unsupported_format"),
+        A::MissingPackageTool => Some("detail.asset_reason.missing_package_tool"),
+        A::MissingAuthorizationTool => Some("detail.asset_reason.missing_authorization_tool"),
+        A::MissingRemovalHelper => Some("detail.asset_reason.missing_removal_helper"),
+    };
+    install
+        .into_iter()
+        .chain(
+            (actions.uninstall == A::MissingRemovalHelper && actions.install != actions.uninstall)
+                .then_some("detail.asset_reason.missing_removal_helper"),
+        )
+        .map(|key| t(locale, key))
+        .collect()
+}
+
 pub fn render_asset_list(
     sorted: &SortedAssetsResult,
     show_all_assets: bool,
@@ -158,7 +183,7 @@ pub fn render_asset_list(
                     (format!("SHA-256: {short}..."), s.to_string())
                 });
 
-            let meta_line = t_args(
+            let mut meta_line = t_args(
                 locale,
                 "detail.asset_meta",
                 &[
@@ -168,6 +193,13 @@ pub fn render_asset_list(
                     ("size", &format_bytes(asset.size_bytes)),
                 ],
             );
+
+            let reasons = capability_reasons(asset, locale);
+            let has_reason = !reasons.is_empty();
+            for reason in reasons {
+                meta_line.push_str(" · ");
+                meta_line.push_str(reason);
+            }
 
             h_flex()
                 .id(("detail-asset-row", ix))
@@ -218,6 +250,9 @@ pub fn render_asset_list(
                             div()
                                 .text_color(palette.text_tertiary)
                                 .text_size(theme.typography.xs)
+                                .when(has_reason, |label| {
+                                    label.debug_selector(|| "detail-asset-host-reason".into())
+                                })
                                 .child(meta_line),
                         ),
                 )
@@ -384,6 +419,31 @@ pub fn render_asset_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_asset_reason_copy_separates_installation_from_removal_in_both_locales() {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let mut item = asset("tool.deb", "linux", "x86_64", false);
+        assert!(capability_reasons(&item, Locale::EnUs).is_empty());
+        item.actions = Some(ReleaseActions {
+            install: A::MissingPackageTool,
+            update: A::MissingPackageTool,
+            download: A::Available,
+            uninstall: A::MissingRemovalHelper,
+        });
+        assert_eq!(
+            capability_reasons(&item, Locale::EnUs),
+            [
+                "Required system package tool not found",
+                "Removal requires the system package manager"
+            ]
+        );
+        item.actions.as_mut().unwrap().install = A::Available;
+        assert_eq!(
+            capability_reasons(&item, Locale::ZhCn),
+            ["卸载需使用系统包管理器"]
+        );
+    }
 
     fn asset(name: &str, os: &str, arch: &str, recommended: bool) -> ReleaseAsset {
         ReleaseAsset {

@@ -1911,6 +1911,34 @@ mod tests {
         });
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn asset_drawer_projects_local_block_only_on_affected_rows(cx: &mut TestAppContext) {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        modal.update(&mut vcx, |m, cx| {
+            let mut d = m.detail().unwrap().clone();
+            d.releases.truncate(1);
+            d.releases[0].actions = Some(ReleaseActions {
+                install: A::MissingPackageTool,
+                update: A::MissingPackageTool,
+                download: A::Available,
+                uninstall: A::MissingRemovalHelper,
+            });
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+            m.toggle_show_all_assets(cx);
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_some());
+        modal.update(&mut vcx, |m, cx| {
+            let mut d = m.detail().unwrap().clone();
+            d.releases[0].actions = None;
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-asset-host-reason").is_none());
+    }
+
     #[gpui::test]
     fn detail_modal_body_and_asset_drawer_scroll_with_wheel(cx: &mut TestAppContext) {
         use gpui::{ScrollDelta, ScrollEvent};

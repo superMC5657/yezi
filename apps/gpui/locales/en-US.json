@@ -994,6 +994,15 @@
     "assets_title": "Build Artifacts",
     "asset_host_match": "Host environment match: {{os}} ({{arch}})",
     "asset_current": "Current target",
+    "asset_reason": {
+      "requires_inspection": "Compatibility checked before installation",
+      "wrong_platform": "Built for a different operating system",
+      "wrong_architecture": "Built for a different processor",
+      "unsupported_format": "Installation of this format is not supported",
+      "missing_package_tool": "Required system package tool not found",
+      "missing_authorization_tool": "System authorization tool not found",
+      "missing_removal_helper": "Removal requires the system package manager"
+    },
     "asset_meta": "Target platform: {{os}} ({{arch}}) · Type: {{kind}} · Size: {{size}}",
     "asset_sha_title": "Official checksum: {{sha}}",
     "asset_selected_title": "Current selection",

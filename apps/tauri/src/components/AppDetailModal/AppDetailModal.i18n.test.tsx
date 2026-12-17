@@ -290,6 +290,21 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     expect(screen.getByTitle('Successfully synced the latest release and readme data')).toBeTruthy();
   });
 
+  it('shows why this machine cannot install while keeping download and removal separate on the asset row', async () => {
+    const asset: ReleaseAsset = { ...FIXTURE_ASSETS[0],actions:{install:'missing_package_tool',update:'missing_package_tool',download:'available',uninstall:'missing_removal_helper'} };
+    const props={showAllAssets:true,releases:[asset],primaryAsset:asset,currentOs:'linux',currentArch:'x64',effectiveIsBusy:false,onSelectAsset:vi.fn(),onOpenExternal:vi.fn()};
+    await i18n.changeLanguage('en-US');
+    const view=render(<AssetList {...props}/>);
+    expect(screen.getByText(/Required system package tool not found/)).toBeTruthy();
+    expect(screen.getByText(/Removal requires the system package manager/)).toBeTruthy();
+    await act(async()=>{await i18n.changeLanguage('zh-CN');});
+    expect(screen.getByText(/缺少所需的系统包管理工具/)).toBeTruthy();
+    const ok:ReleaseAsset={...asset,actions:{...asset.actions!,install:'available'}};
+    view.rerender(<AssetList {...props} releases={[ok]} primaryAsset={ok}/>);
+    expect(screen.queryByText(/缺少所需的系统包管理工具/)).toBeNull();
+    expect(screen.getByText(/卸载需使用系统包管理器/)).toBeTruthy();
+  });
+
   it('switches AssetList titles, badges, and actions between Chinese and English', async () => {
     const commonProps = {
       showAllAssets: true,
