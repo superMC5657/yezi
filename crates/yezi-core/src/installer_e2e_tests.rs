@@ -765,46 +765,60 @@ async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
                 forge: None,
             },
         };
-        FIXTURE_APPX_DEPLOYMENT
-            .scope(true, async {
-                for denied in [other.as_str(), bad_arch.as_str(), crossed] {
-                    let result = select_download_asset_with_plan(
-                        &source,
-                        id,
-                        InstallMode::Update,
-                        &layout,
-                        Some(denied),
-                        host,
-                    )
-                    .await;
-                    assert!(result.is_err(), "unexpected {denied} for {old}: {result:?}");
-                }
-                assert!(!log
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s.starts_with("GET /dl/") && !s.starts_with("GET /dl/SHA256SUMS ")));
-                for explicit in [None, Some(correct)] {
-                    let (_, asset) = select_download_asset_with_plan(
-                        &source,
-                        id,
-                        InstallMode::Update,
-                        &layout,
-                        explicit,
-                        host,
-                    )
-                    .await
-                    .unwrap_or_else(|e| panic!("{old} -> {correct} ({explicit:?}): {e}"));
-                    assert_eq!(asset.name, correct);
-                    assert_eq!(asset.sha256.as_deref(), Some(sha256_hex(&data).as_str()));
-                }
-                let result = download_only(&EventHub::new(16), &source, id, Some(correct))
-                    .await
-                    .unwrap();
-                assert!(result.verified);
-                assert_eq!(result.sha256, sha256_hex(&data));
-                assert_eq!(std::fs::read(result.file_path).unwrap(), data);
-            })
+        if method == "rpm" {
+            let error = select_download_asset_with_plan(
+                &source,
+                id,
+                InstallMode::Update,
+                &layout,
+                Some(correct),
+                host,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("系统包管理器更新此 RPM"), "{error}");
+        }
+        let matrix = async {
+            for denied in [other.as_str(), bad_arch.as_str(), crossed] {
+                let result = select_download_asset_with_plan(
+                    &source,
+                    id,
+                    InstallMode::Update,
+                    &layout,
+                    Some(denied),
+                    host,
+                )
+                .await;
+                assert!(result.is_err(), "unexpected {denied} for {old}: {result:?}");
+            }
+            assert!(!log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.starts_with("GET /dl/") && !s.starts_with("GET /dl/SHA256SUMS ")));
+            for explicit in [None, Some(correct)] {
+                let (_, asset) = select_download_asset_with_plan(
+                    &source,
+                    id,
+                    InstallMode::Update,
+                    &layout,
+                    explicit,
+                    host,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("{old} -> {correct} ({explicit:?}): {e}"));
+                assert_eq!(asset.name, correct);
+                assert_eq!(asset.sha256.as_deref(), Some(sha256_hex(&data).as_str()));
+            }
+            let result = download_only(&EventHub::new(16), &source, id, Some(correct))
+                .await
+                .unwrap();
+            assert!(result.verified);
+            assert_eq!(result.sha256, sha256_hex(&data));
+            assert_eq!(std::fs::read(result.file_path).unwrap(), data);
+        };
+        PRIVATE_RPM_TRANSACTIONS
+            .scope(true, FIXTURE_APPX_DEPLOYMENT.scope(true, matrix))
             .await;
         let payloads: Vec<_> = log
             .lock()
