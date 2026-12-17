@@ -145,7 +145,7 @@ impl Identity {
                     self.id()
                 ));
             }
-            let comparison = super::system::query_output(
+            let comparison = sys.output(
                 DPKG,
                 &["--compare-versions", &self.version, "ge", &current.version],
             )?;
@@ -294,7 +294,7 @@ pub(in crate::installer) async fn deploy(
     let guard = coordination::current_guard().ok_or("缺少安装锁")?;
     let check = Arc::clone(&sys);
     let archive = run_blocking(move || -> crate::AppResult<Archive> {
-        let file = Archive::prepare(&source, &digest)?;
+        let file = Archive::prepare(&*check, &source, &digest)?;
         guard.lock_package(&file.identity.id())?;
         file.identity.check_target(&*check, previous)?;
         guard.invalidate()?;

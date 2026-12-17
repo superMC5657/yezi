@@ -7,8 +7,10 @@ mod install;
 mod lifecycle_tests;
 pub(super) use install::{deploy, Identity};
 mod policy;
+#[cfg(any(test, feature = "deb-fixture"))]
+pub(super) mod sandbox;
 mod system;
-#[cfg(test)]
+#[cfg(any(test, feature = "deb-fixture"))]
 mod transaction;
 
 use super::InstallerHost;
@@ -56,7 +58,7 @@ fn memory_estimate_includes_swap_and_requires_both_fields() {
 }
 
 impl Archive {
-    pub fn prepare(source: &Path, sha256: &str) -> crate::AppResult<Self> {
+    fn prepare(sys: &dyn Host, source: &Path, sha256: &str) -> crate::AppResult<Self> {
         use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
         use std::io::Read;
 
@@ -93,7 +95,7 @@ impl Archive {
         if !digest.eq_ignore_ascii_case(sha256) {
             return Err("deb 安装包与下载时的校验值不符，请重新下载".into());
         }
-        let identity = archive_identity(&path)?;
+        let identity = archive_identity(sys, &path)?;
         Ok(Self {
             _file: file,
             path,
@@ -102,13 +104,14 @@ impl Archive {
     }
 }
 
-fn archive_identity(path: &Path) -> Result<Identity, String> {
+fn archive_identity(sys: &dyn Host, path: &Path) -> Result<Identity, String> {
     let file = path
         .to_str()
         .filter(|_| path.is_absolute())
         .ok_or("无效的 deb 路径")?;
     let field = |key| {
-        let output = system::query_output("/usr/bin/dpkg-deb", &["-f", file, key])
+        let output = sys
+            .output("/usr/bin/dpkg-deb", &["-f", file, key])
             .map_err(|_| "无法使用 dpkg-deb，请检查系统是否支持 deb 或选择其他格式")?;
         if output.code != Some(0) {
             return Err("无法读取 deb 安装包，请检查文件是否完整".to_owned());
@@ -133,6 +136,9 @@ fn archive_and_remove_compete_across_application_ids() {
 }
 
 trait Host: System {
+    fn output(&self, tool: &str, args: &[&str]) -> Result<system::QueryOutput, String> {
+        system::query_output(tool, args)
+    }
     fn root(&self) -> &Path {
         Path::new("/")
     }
@@ -202,6 +208,10 @@ fn authorized(
 }
 
 fn host(_state: &dyn InstallerHost) -> Result<Arc<dyn Host>, String> {
+    #[cfg(feature = "deb-fixture")]
+    if let Some(sys) = _state.deb_test_system().or_else(sandbox::active) {
+        return Ok(sys);
+    }
     #[cfg(test)]
     return _state
         .deb_fixture()
@@ -508,7 +518,7 @@ fn inspect_ownership(path: &str, mgr: Manager) -> Option<Ownership> {
 fn changed_deb_is_rejected_before_reading_metadata() {
     let source = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(source.path(), b"replaced").unwrap();
-    let err = Archive::prepare(source.path(), &policy::hash("downloaded"))
+    let err = Archive::prepare(&Native, source.path(), &policy::hash("downloaded"))
         .err()
         .unwrap();
     assert!(err.to_string().contains("校验值不符"));

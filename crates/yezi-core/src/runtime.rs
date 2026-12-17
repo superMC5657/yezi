@@ -319,6 +319,8 @@ impl CoreRuntime {
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
+            #[cfg(all(test, target_os = "linux"))]
+            deb_test_system: Default::default(),
             db: Arc::clone(&db_arc),
             catalog,
             mirror: Mutex::new(mirror),

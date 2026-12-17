@@ -5,6 +5,9 @@ mod bundle;
 pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;
+#[cfg(all(target_os = "linux", feature = "deb-fixture"))]
+#[doc(hidden)]
+pub use deb::sandbox::DebSandbox;
 pub mod download;
 pub mod downloader_http;
 pub mod downloader_progress;
@@ -50,6 +53,11 @@ pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
+    fn deb_test_system(&self) -> Option<std::sync::Arc<DebSandbox>> {
+        None
+    }
+
     #[cfg(windows)]
     fn windows_discovery(&self) -> bool {
         false

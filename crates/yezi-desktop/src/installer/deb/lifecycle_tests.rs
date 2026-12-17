@@ -46,7 +46,7 @@ fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Ve
     .unwrap();
     let target = root.join("fixture.deb");
     assert!(Command::new("/usr/bin/dpkg-deb")
-        .args(["--build", "--root-owner-group"])
+        .arg("--build")
         .arg(folder)
         .arg(&target)
         .status()
@@ -122,26 +122,10 @@ async fn run(
 
 #[tokio::test]
 async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
-    if ["/usr/bin/dpkg-deb", "/usr/bin/dpkg", "/usr/bin/dpkg-query"]
-        .iter()
-        .any(|tool| !Path::new(tool).is_file())
-    {
-        eprintln!("Skipping isolated dpkg test: Debian tools unavailable");
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("isolated-root");
-    for dir in [
-        "var/lib/dpkg",
-        "lists/partial",
-        "archives/partial",
-        "empty",
-        "log",
-    ] {
-        fs::create_dir_all(root.join(dir)).unwrap();
-    }
-    // Verification requires an installed dpkg sentinel, as on a live Debian root.
-    fs::write(root.join("var/lib/dpkg/status"),"Package: dpkg\nStatus: install ok installed\nArchitecture: all\nVersion: 1.0\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Fixture\n\n").unwrap();
+    let sandbox = super::sandbox::DebSandbox::new()
+        .expect("Debian lifecycle test requires real dpkg, dpkg-deb, dpkg-query and apt-get");
+    let root = sandbox.root_path().to_owned();
     let mut host =
         TestInstallerHost::new(yezi_db::Database::open(dir.path().join("app.db")).unwrap());
     host.data_dir = Some(dir.path().to_owned());
@@ -269,4 +253,22 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
     assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
     assert!(!exe.exists());
     assert!(host.db().unwrap().get_installed_app(APP).unwrap().is_none());
+}
+
+#[test]
+fn sealed_archive_survives_source_replacement_until_handoff_ends() {
+    use std::os::unix::fs::MetadataExt;
+    let t = tempfile::tempdir().unwrap();
+    let sandbox = super::sandbox::DebSandbox::new().unwrap();
+    let data = deb(t.path(), "review-ide", "1.0", "all", "");
+    let source = t.path().join("fixture.deb");
+    let archive =
+        super::Archive::prepare(&*sandbox, &source, &yezi_model::sha256_digest_hex(&data)).unwrap();
+    let handle = archive.path.clone();
+    let inode = fs::metadata(&handle).unwrap().ino();
+    fs::write(source, b"replacement").unwrap();
+    assert_eq!(fs::read(&handle).unwrap(), data);
+    assert!(fs::write(&handle, b"changed").is_err());
+    drop(archive);
+    assert_ne!(fs::metadata(handle).ok().map(|m| m.ino()), Some(inode));
 }

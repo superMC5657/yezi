@@ -21,6 +21,9 @@ use yezi_model::models::{DownloadState, InstalledApp, ReleaseAsset, VersionSourc
 use yezi_net::events::EventHub;
 use yezi_net::test_support::{serve, Reply, TestServer};
 
+#[cfg(target_os = "linux")]
+tokio::task_local! {pub(crate) static DEB_API: String;}
+
 struct SourcesHost<'a> {
     state: &'a AppState,
     sources: DetailSources<'a>,
@@ -191,6 +194,11 @@ struct MockReleaseSpec<'a> {
 }
 
 async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
+    start_mock_github_logged(spec, Default::default()).await
+}
+
+type RequestLog = Arc<std::sync::Mutex<Vec<String>>>;
+async fn start_mock_github_logged(spec: MockReleaseSpec<'_>, log: RequestLog) -> TestServer {
     let tag = spec.tag_name.to_string();
     let mut checksums = String::new();
     let mut payloads: HashMap<String, Vec<u8>> = HashMap::new();
@@ -210,6 +218,7 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
     let payloads = Arc::new(payloads);
 
     serve(move |req| {
+        log.lock().unwrap().push(req.to_string());
         let first_line = req.lines().next().unwrap_or("");
         let path = first_line.split_whitespace().nth(1).unwrap_or("");
         let base_host = req
@@ -234,6 +243,14 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
         }
 
         if path.contains("/releases") {
+            let tag_header = format!("\"{tag}\"");
+            if req.lines().any(|s| {
+                s.split_once(':').is_some_and(|(key, value)| {
+                    key.eq_ignore_ascii_case("if-none-match") && value.trim() == tag_header
+                })
+            }) {
+                return Reply::status("304 Not Modified").header("ETag", tag_header);
+            }
             let mut json_assets: Vec<serde_json::Value> = meta
                 .iter()
                 .map(|(name, size)| {
@@ -257,7 +274,7 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
                 "assets": json_assets
             });
             if path.ends_with("/releases/latest") {
-                return Reply::ok(release.to_string());
+                return Reply::ok(release.to_string()).header("ETag", tag_header);
             }
             return Reply::ok(serde_json::json!([release]).to_string());
         }
@@ -1498,6 +1515,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
         eprintln!("Skipping deb test: Debian tools unavailable");
         return;
     }
+    let sandbox = crate::installer::DebSandbox::new().unwrap();
     let tmp = yezi_net::test_support::private_tempdir();
     let dir = tmp.path().join("fixture");
     std::fs::create_dir_all(dir.join("DEBIAN")).unwrap();
@@ -1507,7 +1525,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
     ).unwrap();
     let deb = tmp.path().join("fixture.deb");
     assert!(Command::new("/usr/bin/dpkg-deb")
-        .args(["--build", "--root-owner-group"])
+        .arg("--build")
         .arg(dir)
         .arg(&deb)
         .status()
@@ -1541,7 +1559,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
     );
     for mode in [InstallMode::Install, InstallMode::Update] {
         if mode == InstallMode::Update {
-            let installed = tmp.path().join("fixture-ide");
+            let installed = sandbox.root_path().join("fixture-ide");
             std::fs::write(&installed, b"previous version").unwrap();
             seed_installed(
                 &state,
@@ -1562,23 +1580,24 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
                 },
             );
         }
-        let err = install_or_update_with_sources(
-            None,
-            &state,
-            DetailSources {
-                github_api_base: Some(&srv.base),
-                forge: None,
-            },
-            InstallRequest {
-                app_id: id.into(),
-                mode,
-                asset_name: (mode == InstallMode::Install).then(|| asset.into()),
-                ..Default::default()
-            },
-            env,
-        )
-        .await
-        .unwrap_err();
+        let err = sandbox
+            .scope(install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&srv.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: id.into(),
+                    mode,
+                    asset_name: (mode == InstallMode::Install).then(|| asset.into()),
+                    ..Default::default()
+                },
+                env,
+            ))
+            .await
+            .unwrap_err();
         let reason = if mode == InstallMode::Install {
             "simulated dpkg failure"
         } else {
@@ -2809,4 +2828,148 @@ async fn e2e_single_file_rejects_layout_drift_ambiguous_archive_and_replaced_obj
     assert_eq!(std::fs::read(bin.join("config.json")).unwrap(), b"user");
     assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2);
     assert!(!portable.exists());
+}
+
+#[cfg(target_os = "linux")]
+mod isolated_deb_facade {
+    use super::*;
+    use crate::installer::DebSandbox;
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    fn build(root: &Path, version: &str) -> Vec<u8> {
+        let src = root.join("package");
+        for dir in ["DEBIAN", "usr/bin", "usr/share/applications"] {
+            fs::create_dir_all(src.join(dir)).unwrap();
+        }
+        fs::write(src.join("DEBIAN/control"),format!("Package: review-ide\nVersion: {version}\nArchitecture: all\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
+        fs::write(src.join("usr/bin/review-ide"), version).unwrap();
+        fs::set_permissions(
+            src.join("usr/bin/review-ide"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fs::write(
+            src.join("usr/share/applications/review-ide.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Review IDE\nExec=review-ide %U\n",
+        )
+        .unwrap();
+        let out = root.join("fixture.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(root)
+            .arg("--build")
+            .arg(src)
+            .arg(&out)
+            .status()
+            .unwrap()
+            .success());
+        fs::read(out).unwrap()
+    }
+    fn boot(data: &Path, sandbox: &Arc<DebSandbox>) -> Arc<crate::runtime::CoreRuntime> {
+        let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(data.to_owned());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
+        assert!(rt.state.deb_test_system.set(sandbox.clone()).is_ok());
+        rt
+    }
+    fn req(mode: InstallMode) -> InstallRequest {
+        InstallRequest {
+            app_id: "acme/review-ide".into(),
+            mode,
+            ..Default::default()
+        }
+    }
+    #[tokio::test]
+    async fn install_restart_update_and_remove_using_real_package_database() {
+        let sandbox = DebSandbox::new().unwrap();
+        // Keep application data beside, not inside, the package root.
+        let data = yezi_net::test_support::private_tempdir();
+        let root = sandbox.root_path();
+        let binary = root.join("usr/bin/review-ide");
+        let log = RequestLog::default();
+        for (version, mode) in [
+            ("1.0.0", InstallMode::Install),
+            ("2.0.0", InstallMode::Update),
+        ] {
+            let asset_name = format!("review-ide_{version}_all.deb");
+            let release = start_mock_github_logged(
+                MockReleaseSpec {
+                    tag_name: version,
+                    assets: vec![(asset_name.as_str(), 5_000_000, build(root, version), true)],
+                },
+                log.clone(),
+            )
+            .await;
+            let rt = boot(data.path(), &sandbox);
+            if mode == InstallMode::Update {
+                let found = sandbox
+                    .scope(rt.installer().get_installed_apps())
+                    .await
+                    .unwrap();
+                assert!(found
+                    .iter()
+                    .any(|a| a.app_id == "acme/review-ide" && a.version == "1.0.0"));
+            }
+            DEB_API
+                .scope(
+                    release.base.clone(),
+                    sandbox.scope(async {
+                        let app = rt
+                            .installer()
+                            .install_app_attempt(req(mode), None, Some(100))
+                            .await
+                            .unwrap();
+                        assert_eq!(app.version, version);
+                        assert_eq!(Path::new(&app.install_path), binary);
+                        assert_eq!(fs::read_to_string(&binary).unwrap(), version);
+                        // Explicit reinstall exercises conditional GETs with the same live Release.
+                        rt.installer()
+                            .install_app_attempt(req(InstallMode::Install), None, Some(101))
+                            .await
+                            .unwrap();
+                    }),
+                )
+                .await;
+        }
+        let log = log.lock().unwrap().clone();
+        assert!(log.iter().any(|s| s.contains("/dl/SHA256SUMS")));
+        assert!(log
+            .iter()
+            .any(|s| s.contains("/dl/review-ide_2.0.0_all.deb")));
+        assert!(log
+            .iter()
+            .any(|s| s.to_ascii_lowercase().contains("if-none-match:")));
+        let rt = boot(data.path(), &sandbox);
+        sandbox
+            .scope(async {
+                use crate::services::UninstallOutcome;
+                let UninstallOutcome::Confirm { token, .. } = rt
+                    .installer()
+                    .uninstall_reviewed("acme/review-ide", None, false)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected removal review");
+                };
+                assert!(matches!(
+                    rt.installer()
+                        .uninstall_reviewed("acme/review-ide", Some(token), false)
+                        .await
+                        .unwrap(),
+                    UninstallOutcome::Done { .. }
+                ));
+                assert!(!binary.exists());
+                assert!(rt
+                    .state
+                    .db()
+                    .unwrap()
+                    .get_installed_app("acme/review-ide")
+                    .unwrap()
+                    .is_none());
+            })
+            .await;
+    }
 }

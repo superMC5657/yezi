@@ -50,7 +50,7 @@ pub struct QueryOutput {
     pub stderr: String,
 }
 
-fn bounded(cmd: &mut Command) -> Result<QueryOutput, String> {
+pub(super) fn bounded(cmd: &mut Command) -> Result<QueryOutput, String> {
     const LIMIT: usize = 16 * 1024 * 1024;
     let mut child = cmd
         .stdout(Stdio::piped())

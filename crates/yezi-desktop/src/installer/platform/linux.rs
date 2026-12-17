@@ -419,6 +419,17 @@ async fn run_pkexec_package_installer(
     use std::io::IsTerminal;
     let mut command = tokio::process::Command::new(program);
     command.args(args);
+    #[cfg(feature = "deb-fixture")]
+    if let Some(sandbox) = crate::installer::deb::sandbox::active() {
+        let root = sandbox.root_path();
+        command
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("LC_ALL", "C")
+            .env("HOME", root.join("home"))
+            .env("XDG_CONFIG_HOME", root.join("xdg"))
+            .current_dir(root.join("work"));
+    }
     // A terminal Polkit agent must be able to display its own challenge.
     if !std::io::stderr().is_terminal() {
         command.stderr(std::process::Stdio::piped());
@@ -477,6 +488,11 @@ fn package_result(code: Option<i32>, tool: &str, kind: &str) -> crate::AppResult
 
 #[cfg(target_os = "linux")]
 pub async fn install_deb(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
+    #[cfg(feature = "deb-fixture")]
+    if let Some(fixture) = crate::installer::deb::sandbox::active() {
+        let args = fixture.install_args(installer_path)?;
+        return run_pkexec_package_installer(&args, "dpkg", "deb").await;
+    }
     let argv = deb_install_argv(installer_path);
     run_pkexec_package_installer(&argv, "dpkg", "deb").await
 }

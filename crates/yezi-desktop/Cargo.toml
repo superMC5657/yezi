@@ -6,6 +6,10 @@ license.workspace = true
 description = "Desktop-only execution layer for YeZi: installer, downloader, self-update, window sizing, and protocol registration (zero UI)"
 authors = ["superMC"]
 
+[features]
+# Dev dependency of yezi-core. No IPC, CLI, environment or config override.
+deb-fixture = []
+
 [dependencies]
 yezi-model.workspace = true
 yezi-assets.workspace = true
