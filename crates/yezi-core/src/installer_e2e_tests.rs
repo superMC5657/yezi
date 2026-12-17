@@ -7752,6 +7752,20 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
                 assert_eq!(STEP.load(Ordering::SeqCst), n + 1);
             }
         }
+        if i == 1 {
+            // Windows returned a refusal, but another registration has appeared
+            // meanwhile. That cannot be treated as an unchanged, retryable cancellation.
+            env.run_external_installer = |_, _, _| {
+                Box::pin(async {
+                    HANDOFFS.fetch_add(1, Ordering::SeqCst);
+                    let path = app("2.0.0.0");
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(&path, synthetic_pe(2, b"2.0.0.0")).unwrap();
+                    register("2.0.0.0", "x86", "CN=Fixture", AUMID);
+                    Err(crate::AppError::invalid_input("系统拒绝了此次部署"))
+                })
+            };
+        }
         let pending = FIXTURE_APPX_DEPLOYMENT
             .scope(
                 true,

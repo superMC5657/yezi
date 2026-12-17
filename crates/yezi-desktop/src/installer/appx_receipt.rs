@@ -70,12 +70,10 @@ mod native {
     pub(in crate::installer) fn candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
         Intent::read(expected)?;
         let family = expected.product.strip_prefix("appx:")?;
-        Some(
-            appx_native::current(family)?
-                .into_iter()
-                .map(|r| r.entry)
-                .collect(),
-        )
+        let current = appx_native::current(family)?;
+        // Generic program candidate resolution deduplicates paths; two distinct
+        // registrations must never become one even if their entry paths coincide.
+        (current.len() <= 1).then(|| current.into_iter().map(|r| r.entry).collect())
     }
     pub(in crate::installer) fn program(path: &Path) -> Option<ProgramEvidence> {
         let family = app_package::registered_family(path)?;
