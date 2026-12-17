@@ -60,6 +60,15 @@ pub fn init_keybindings(cx: &mut App) {
     }
     cx.set_global(ModalKeybindingsInitialized);
     cx.bind_keys([
+        KeyBinding::new(
+            if cx.platform_info().is_mac() {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            gpui_component::input::Copy,
+            Some("YeziInstallerDiagnostic"),
+        ),
         KeyBinding::new("escape", ModalEscape, Some("YeziModal")),
         KeyBinding::new("tab", ModalFocusNext, Some("YeziModal")),
         KeyBinding::new("shift-tab", ModalFocusPrev, Some("YeziModal")),

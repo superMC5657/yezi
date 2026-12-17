@@ -20,6 +20,26 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// The existing error label is a focus stop and the scope of the platform's
+/// Copy command; the rest of the row/modal retains its normal shortcuts.
+pub(crate) fn copyable_diagnostic(
+    label: gpui::Stateful<gpui::Div>,
+    text: String,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::StatefulInteractiveElement as _;
+    label
+        .key_context("YeziInstallerDiagnostic")
+        .debug_selector(|| "installer-focused-diagnostic".into())
+        .role(gpui::Role::Alert)
+        .aria_label(text.clone())
+        .tab_index(0)
+        .focus_visible(|s| s.underline())
+        .on_action(move |_: &gpui_component::input::Copy, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+            cx.stop_propagation();
+        })
+}
+
 /// `Toast` 四档自动消失时长（毫秒，对应 `docs/guides/notifications.md`）。
 pub const TOAST_DURATION_INFO_MS: u64 = 3800;
 pub const TOAST_DURATION_SUCCESS_MS: u64 = 3800;

@@ -256,7 +256,11 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                                 .id("detail-download-status")
                                 .min_w_0()
                                 .when(core_state.is_failure(), |label| {
-                                    label.role(gpui::Role::Alert).aria_label(msg_text.clone())
+                                    crate::components::feedback::copyable_diagnostic(
+                                        label,
+                                        msg_text.clone(),
+                                    )
+                                    .whitespace_normal()
                                 })
                                 .when(!core_state.is_failure(), |label| label.truncate())
                                 .font_weight(FONT_WEIGHT_MEDIUM)
@@ -740,4 +744,100 @@ pub fn render_install_actions(
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    use crate::components::app_card::press_card_key;
+    use crate::stores::{DownloadStore, DownloadTaskMode};
+    use crate::views::installed::download_task_row::render_download_task_row;
+    use gpui::{
+        AppContext as _, Context, Entity, Modifiers, Render, TestAppContext, VisualTestContext,
+        Window,
+    };
+
+    struct Diagnostic {
+        task: DownloadTaskItem,
+        app: Entity<AppStore>,
+        row: bool,
+    }
+    impl Render for Diagnostic {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let locale = Locale::current(cx);
+            let theme = YeziTheme::global(cx);
+            div().w_full().child(if self.row {
+                render_download_task_row(&self.task, None, true, self.app.clone(), locale, theme)
+            } else {
+                render_progress_block(&self.task, locale, theme)
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn focused_existing_diagnostic_copies_full_text_in_row_and_detail_at_large_scale(
+        cx: &mut TestAppContext,
+    ) {
+        let path = format!("Dependency missing: /opt/{}/tool", "module/".repeat(48));
+        let (view, window) =
+            crate::window::test_window(cx, gpui::size(px(360.), px(560.)), |window, cx| {
+                gpui_component::init(cx);
+                crate::modals::init_keybindings(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                crate::theme::set_font_scale(crate::theme::FontScale::Large, Some(window), cx);
+                let store = AppStore::init(cx);
+                let mut ds = DownloadStore::new();
+                ds.begin_command(
+                    "acme/tool",
+                    DownloadTaskMode::Install,
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                );
+                ds.mark_error("acme/tool", &path);
+                let task = ds.get("acme/tool").unwrap().clone();
+                let view = cx.new(|_| Diagnostic {
+                    task,
+                    app: store,
+                    row: true,
+                });
+                (view.clone(), gpui_component::Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.simulate_resize(gpui::size(px(360.), px(560.)));
+        for row in [true, false, true] {
+            view.update(&mut vcx, |v, cx| {
+                v.row = row;
+                cx.notify();
+            });
+            vcx.update(|window, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let bounds = vcx
+                .debug_bounds("installer-focused-diagnostic")
+                .expect("existing status");
+            assert!(
+                bounds.size.width > px(0.) && bounds.left() >= px(0.) && bounds.right() <= px(361.),
+                "{bounds:?}"
+            );
+            vcx.simulate_click(
+                gpui::point(bounds.center().x, bounds.top() + px(3.)),
+                Modifiers::none(),
+            );
+            let key = vcx.update(|_, cx| {
+                if cx.platform_info().is_mac() {
+                    "cmd-c"
+                } else {
+                    "ctrl-c"
+                }
+            });
+            press_card_key(&mut vcx, key);
+            let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some(path.as_str()), "row={row}");
+        }
+    }
 }

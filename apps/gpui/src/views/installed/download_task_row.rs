@@ -294,8 +294,10 @@ pub fn render_download_task_row(
                                             task.app_id
                                         )))
                                         .when(is_error, |this| {
-                                            this.role(gpui::Role::Alert)
-                                                .aria_label(summary_text.clone())
+                                            crate::components::feedback::copyable_diagnostic(
+                                                this,
+                                                summary_text.clone(),
+                                            )
                                         })
                                         .min_w_0()
                                         .truncate()
