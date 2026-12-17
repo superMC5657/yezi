@@ -13,6 +13,29 @@ pub struct InstallEnvironment {
     pub foreign_deb_arches: Vec<String>,
 }
 
+pub(super) const WINDOWS_APP_INSTALLER_REQUIRED: &str =
+    "YeZi 无法核实此 Windows 应用包的注册和部署结果，请仅下载，再由 Windows 应用安装程序手动安装";
+
+pub(super) fn is_windows_app_package(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["msix", "msixbundle", "appx", "appxbundle"]
+                .iter()
+                .any(|format| ext.eq_ignore_ascii_case(format))
+        })
+}
+
+fn advertised_windows_app_package(asset: &ReleaseAsset) -> bool {
+    use std::path::Path;
+    is_windows_app_package(Path::new(&asset.name))
+        || reqwest::Url::parse(&asset.download_url)
+            .ok()
+            .and_then(|url| url.path_segments()?.next_back().map(str::to_owned))
+            .and_then(|leaf| urlencoding::decode(&leaf).ok().map(|s| s.into_owned()))
+            .is_some_and(|leaf| is_windows_app_package(Path::new(&leaf)))
+}
+
 impl InstallEnvironment {
     /// Detail readback projects a fresh, local decision; this is not persisted or accepted from feeds.
     pub fn project(&self, detail: &mut yezi_model::models::AppDetail, host: TargetHost) {
@@ -84,6 +107,10 @@ impl InstallEnvironment {
             });
         let install = if !os.is_desktop() || (a.os != "all" && a.os != os.as_str()) {
             A::WrongPlatform
+        } else if os == DetectedOs::Windows && advertised_windows_app_package(a) {
+            // The ordinary Setup EXE receipt cannot attest a user-specific
+            // package registration, even when the OS shell exits successfully.
+            A::RequiresWindowsAppInstaller
         } else if !recognized {
             A::UnsupportedFormat
         } else if !foreign_deb
@@ -118,7 +145,9 @@ impl InstallEnvironment {
         } else {
             install
         };
-        let uninstall = if matches!(kind, Some(Deb)) && os == DetectedOs::Linux {
+        let uninstall = if install == A::RequiresWindowsAppInstaller {
+            A::RequiresWindowsAppInstaller
+        } else if matches!(kind, Some(Deb)) && os == DetectedOs::Linux {
             if !self.deb_tools {
                 A::MissingPackageTool
             } else if !self.pkexec {
@@ -156,6 +185,32 @@ mod tests {
             actions: None,
         }
     }
+    #[test]
+    fn windows_app_packages_do_not_inherit_setup_exe_install_actions() {
+        let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+        let env = InstallEnvironment::default();
+        let mut item = asset("setup_exe", "windows", "x86_64");
+        for (name, url) in [
+            ("Example.MSIX", "https://example.invalid/opaque"),
+            ("Example.msixbundle", "https://example.invalid/opaque"),
+            (
+                "Example.exe",
+                "https://example.invalid/Example%2eAPPXBUNDLE?download=1",
+            ),
+        ] {
+            item.name = name.into();
+            item.download_url = url.into();
+            let action = env.actions(&item, host);
+            assert_eq!(action.install, A::RequiresWindowsAppInstaller);
+            assert_eq!(action.update, action.install);
+            assert_eq!(action.uninstall, action.install);
+            assert_eq!(action.download, A::Available);
+        }
+        item.name = "Example-x64.exe".into();
+        item.download_url = "https://example.invalid/Example-x64.exe".into();
+        assert!(env.actions(&item, host).install.can_attempt());
+    }
+
     #[test]
     fn tool_presence_architecture_and_removal_are_independent() {
         let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);

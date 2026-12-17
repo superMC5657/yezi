@@ -946,6 +946,7 @@
       "wrong_platform": "不适用于当前操作系统",
       "wrong_architecture": "不适用于当前处理器",
       "unsupported_format": "本机不支持安装此格式",
+      "requires_windows_app_installer": "此 Windows 应用包仅可下载。请使用 Windows 应用安装程序手动安装。",
       "missing_package_tool": "缺少所需的系统包管理工具",
       "missing_authorization_tool": "缺少系统授权工具",
       "missing_removal_helper": "卸载需使用系统包管理器"

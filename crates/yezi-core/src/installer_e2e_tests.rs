@@ -1687,6 +1687,71 @@ async fn system_update_rechecks_console_exe_after_download_before_starting() {
     }
 }
 
+#[tokio::test]
+async fn external_windows_app_packages_are_download_only_before_transfer_and_handoff() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![
+            (
+                "Packaged-2.0.0-x64.msix",
+                5_000_000,
+                b"not an executable".to_vec(),
+                true,
+            ),
+            (
+                "Packaged-2.0.0.msixbundle",
+                5_000_000,
+                b"another package".to_vec(),
+                true,
+            ),
+        ],
+    })
+    .await;
+    for asset in [
+        None,
+        Some("Packaged-2.0.0-x64.msix"),
+        Some("Packaged-2.0.0.msixbundle"),
+    ] {
+        let result = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/packaged".into(),
+                asset_name: asset.map(str::to_owned),
+                ..Default::default()
+            },
+            recording_env(win_host(), |_, _, _| {
+                panic!("download-only package must never reach a runner")
+            }),
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Windows 应用安装程序"));
+    }
+    assert!(
+        srv.requests().iter().all(|req| {
+            let path = req.lines().next().unwrap_or_default();
+            !(path.contains("/dl/") && path.contains(".msix"))
+        }),
+        "{:?}",
+        srv.requests()
+    );
+    assert!(state
+        .db()
+        .unwrap()
+        .get_installed_app("e2eowner/packaged")
+        .unwrap()
+        .is_none());
+}
+
 static EXTERNAL_INSTALLER_CALLS: std::sync::Mutex<Vec<(PathBuf, AssetKind)>> =
     std::sync::Mutex::new(Vec::new());
 

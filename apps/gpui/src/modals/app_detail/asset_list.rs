@@ -127,6 +127,9 @@ fn capability_reasons(a: &ReleaseAsset, locale: Locale) -> Vec<&'static str> {
         A::WrongPlatform => Some("detail.asset_reason.wrong_platform"),
         A::WrongArchitecture => Some("detail.asset_reason.wrong_architecture"),
         A::UnsupportedFormat => Some("detail.asset_reason.unsupported_format"),
+        A::RequiresWindowsAppInstaller => {
+            Some("detail.asset_reason.requires_windows_app_installer")
+        }
         A::MissingPackageTool => Some("detail.asset_reason.missing_package_tool"),
         A::MissingAuthorizationTool => Some("detail.asset_reason.missing_authorization_tool"),
         A::MissingRemovalHelper => Some("detail.asset_reason.missing_removal_helper"),

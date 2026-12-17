@@ -939,6 +939,11 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
     let guard = state.install_locks().try_acquire(app_id)?;
     let (installed_app_opt, revision) = {
         let db = state.db()?;
+        if db.get_managed_record(app_id)?.is_some_and(|app| {
+            super::capabilities::is_windows_app_package(Path::new(&app.asset_name))
+        }) {
+            return Err("无法核实此 Windows 应用包的启动身份，请从 Windows 开始菜单启动".into());
+        }
         db.in_write_scope(|| {
             Ok((
                 db.get_installed_app(app_id)?,

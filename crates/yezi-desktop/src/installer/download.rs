@@ -198,6 +198,9 @@ pub async fn select_download_asset_with_plan(
     if let Some(requested) = explicit_asset_name {
         if let Some(a) = detail.releases.iter().find(|a| a.name == requested) {
             let availability = environment.actions(a, host).install;
+            if availability == yezi_model::models::ActionAvailability::RequiresWindowsAppInstaller {
+                return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
+            }
             if !availability.can_attempt() {
                 return Err(format!(
                     "此构建无法在当前设备安装（{}）；仍可仅下载",
@@ -254,6 +257,14 @@ pub async fn select_download_asset_with_plan(
         })
         .cloned()
         .collect();
+    if eligible.is_empty()
+        && detail.releases.iter().any(|asset| {
+            environment.actions(asset, host).install
+                == yezi_model::models::ActionAvailability::RequiresWindowsAppInstaller
+        })
+    {
+        return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
+    }
     #[cfg(target_os = "linux")]
     let preferred = if let Some(app) = previous.as_ref().filter(|_| {
         matches!(

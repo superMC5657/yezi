@@ -30,15 +30,6 @@ impl Drop for OwnedProcessHandle {
     }
 }
 
-/// 以 ShellExecuteExW("open") 调起 `.msix` / `.msixbundle` 系统外壳目标并等待进程退出。
-#[cfg(target_os = "windows")]
-pub(crate) async fn shell_execute_open_wait(
-    file: &str,
-    action_label: &str,
-) -> crate::AppResult<std::process::ExitStatus> {
-    shell_execute_wait(file, "open", "", action_label).await
-}
-
 /// Only pre-spawn ERROR_ELEVATION_REQUIRED is eligible for the interactive
 /// system verb. A returned exit code never enters this branch.
 #[cfg(any(test, windows))]
@@ -308,37 +299,11 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
     }
 }
 
-/// Windows MSIX / MSIXBundle 安装体（经 `ShellExecuteExW("open")` 调起系统 App Installer）。
-#[cfg(target_os = "windows")]
-pub async fn install_msix(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
-    if !installer_path.is_file() {
-        return Err(format!("MSIX 安装包不存在: {}", installer_path.display()).into());
-    }
-    let ext = installer_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if ext != "msix" && ext != "msixbundle" {
-        return Err(format!("非法的 MSIX 安装包扩展名: {}", installer_path.display()).into());
-    }
-    let status =
-        shell_execute_open_wait(&installer_path.to_string_lossy(), "MSIX 安装程序").await?;
-    if status.success() {
-        Ok(InstallOutcome::Installed("MSIX 安装已完成".to_string()))
-    } else {
-        let code = status.code().unwrap_or(-1);
-        postlaunch(status.code(), false)?;
-        Err(format!("MSIX 安装未能成功完成 (退出代码: {})", code).into())
-    }
-}
-
-/// 直接以资产路径拉起安装进程（`.msix`/`.msixbundle` 自动转交 `install_msix`）。
+/// Default executable handoff never treats a system app package as a Setup EXE.
 #[cfg(target_os = "windows")]
 pub async fn install_fallback_default(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
-    let lower = installer_path.to_string_lossy().to_ascii_lowercase();
-    if lower.ends_with(".msix") || lower.ends_with(".msixbundle") {
-        return install_msix(installer_path).await;
+    if crate::installer::capabilities::is_windows_app_package(installer_path) {
+        return Err(crate::installer::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
     }
     let status = tokio::process::Command::new(installer_path)
         .status()
@@ -362,14 +327,15 @@ mod fallback_tests {
     }
 
     #[tokio::test]
-    async fn install_msix_rejects_missing_and_wrong_extension() {
-        let missing = std::env::temp_dir().join("yezi-missing.msix");
-        assert!(install_msix(&missing).await.is_err());
-
+    async fn fallback_leaves_windows_app_package_to_manual_system_installation() {
         let dir = tempfile::tempdir().unwrap();
-        let bad = dir.path().join("not-msix.exe");
-        std::fs::write(&bad, b"MZ").unwrap();
-        assert!(install_msix(&bad).await.is_err());
+        let asset = dir.path().join("Example.msixbundle");
+        std::fs::write(&asset, b"not installed").unwrap();
+        let error = install_fallback_default(&asset).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            crate::installer::capabilities::WINDOWS_APP_INSTALLER_REQUIRED
+        );
     }
 }
 

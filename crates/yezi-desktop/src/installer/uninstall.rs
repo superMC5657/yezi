@@ -206,6 +206,9 @@ fn identify_official(
     native: bool,
     app: &InstalledApp,
 ) -> Result<Official, String> {
+    if super::capabilities::is_windows_app_package(Path::new(&app.asset_name)) {
+        return Err("无法核实此 Windows 应用包的卸载身份，请在 Windows 设置中手动卸载".into());
+    }
     let registration = native
         .then(|| super::paths::Registration::current(app))
         .transpose()?;
@@ -546,6 +549,9 @@ pub(super) async fn uninstall_app_by_scope(
         let app = db
             .get_installed_app(app_id)?
             .ok_or("应用已不在已安装列表，请刷新后重试")?;
+        if super::capabilities::is_windows_app_package(Path::new(&app.asset_name)) {
+            return Err("无法核实此 Windows 应用包的卸载身份，请在 Windows 设置中手动卸载".into());
+        }
         let instance = db.installation(app_id)?;
         super::tools::require_path_detached(&db, &instance)?;
         (app, instance, db.get_setting("portable_dir")?)

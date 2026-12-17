@@ -32,7 +32,7 @@ export interface AppSummary {
 }
 
 export type ActionAvailability = 'available' | 'requires_inspection' | 'wrong_platform'
-  | 'wrong_architecture' | 'unsupported_format' | 'missing_package_tool'
+  | 'wrong_architecture' | 'unsupported_format' | 'requires_windows_app_installer' | 'missing_package_tool'
   | 'missing_authorization_tool' | 'missing_removal_helper';
 
 export interface ReleaseAsset {

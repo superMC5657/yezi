@@ -1736,17 +1736,14 @@ fn installing_status_message(plan: &InstallPlan) -> &'static str {
     }
 }
 
-fn is_msix_package_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("msix") || e.eq_ignore_ascii_case("msixbundle"))
-}
-
 async fn run_external_installer(
     installer_path: &Path,
     kind: &AssetKind,
     app_id: &str,
 ) -> AppResult<()> {
+    if super::capabilities::is_windows_app_package(installer_path) {
+        return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
+    }
     let outcome = match kind {
         AssetKind::Msi => {
             #[cfg(target_os = "windows")]
@@ -1765,15 +1762,10 @@ async fn run_external_installer(
         AssetKind::SetupExe => {
             #[cfg(target_os = "windows")]
             {
-                if is_msix_package_path(installer_path) {
-                    platform::windows::install_msix(installer_path).await?
-                } else {
-                    platform::windows::install_setup_exe(installer_path).await?
-                }
+                platform::windows::install_setup_exe(installer_path).await?
             }
             #[cfg(not(target_os = "windows"))]
             {
-                let _ = is_msix_package_path(installer_path);
                 platform::InstallOutcome::Skipped(format!(
                     "非 Windows 平台跳过 SetupExe 安装: {:?}",
                     installer_path
@@ -1921,17 +1913,34 @@ mod tests {
         assert_eq!(after.identity, before.identity);
     }
 
+    #[tokio::test]
+    async fn win32_runner_rejects_download_only_app_package_before_platform_dispatch() {
+        use crate::installer::AssetKind;
+        use std::path::Path;
+        let error = super::run_external_installer(
+            Path::new("Example.msix"),
+            &AssetKind::SetupExe,
+            "owner/example",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            super::super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED
+        );
+    }
+
     #[test]
     fn msix_package_paths_are_detected_case_insensitively() {
-        assert!(super::is_msix_package_path(std::path::Path::new(
-            "App.msix"
-        )));
-        assert!(super::is_msix_package_path(std::path::Path::new(
-            "App.MSIXBUNDLE"
-        )));
-        assert!(!super::is_msix_package_path(std::path::Path::new(
-            "App-Setup.exe"
-        )));
+        assert!(super::super::capabilities::is_windows_app_package(
+            std::path::Path::new("App.msix")
+        ));
+        assert!(super::super::capabilities::is_windows_app_package(
+            std::path::Path::new("App.MSIXBUNDLE")
+        ));
+        assert!(!super::super::capabilities::is_windows_app_package(
+            std::path::Path::new("App-Setup.exe")
+        ));
     }
 
     #[test]

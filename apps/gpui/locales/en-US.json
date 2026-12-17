@@ -999,6 +999,7 @@
       "wrong_platform": "Built for a different operating system",
       "wrong_architecture": "Built for a different processor",
       "unsupported_format": "Installation of this format is not supported",
+      "requires_windows_app_installer": "This Windows app package is download-only. Install it manually with Windows App Installer.",
       "missing_package_tool": "Required system package tool not found",
       "missing_authorization_tool": "System authorization tool not found",
       "missing_removal_helper": "Removal requires the system package manager"
