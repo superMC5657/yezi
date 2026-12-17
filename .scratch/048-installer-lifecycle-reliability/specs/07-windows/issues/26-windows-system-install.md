@@ -26,8 +26,8 @@ Blocked by: 16, 17, 24
 
 ## 实施验收清单
 
-- [ ] 在隔离注册表和包状态样例中构造同名两项及相同产品不同范围，验证用户级、全机版本的安装和更新计划。核实启动目标、实际版本与官方卸载预览只指向本次实例，另一项不变。
-- [ ] 用受控进程和前后状态快照测试安装器先退出、子进程稍后写入、完全无变化、重启后生效、拒绝和取消。结合实际调用次数、注册表或包部署证据，断言不会重复打开安装向导。
+- [x] 在隔离注册表和包状态样例中构造同名两项及相同产品不同范围，验证用户级、全机版本的安装和更新计划。核实启动目标、实际版本与官方卸载预览只指向本次实例，另一项不变。
+- [x] 用受控进程和前后状态快照测试安装器先退出、子进程稍后写入、完全无变化、重启后生效、拒绝和取消。结合实际调用次数、注册表或包部署证据，断言不会重复打开安装向导。
 - [ ] 核对 x86 兼容模式、x64、ARM64、MSIXBundle 设备选择、无版本资源和入口晚到的样例。真实部署和系统重启交给 36。
 - [ ] 通过两壳正常入口和隔离执行器核对安装、启动、再次更新、重启盘点及官方卸载或系统处理结果。卸载未完成时保留记录，旧凭据不能移除另一范围的同名程序。
 
@@ -59,3 +59,5 @@ Blocked by: 16, 17, 24
 - 系统外升版：当前用户唯一且原产品家族、发布者、AUMID 都相同、版本实际提高，允许盘点为新的系统观察代；清空旧发行资产和 SHA，不授予卸载权。继续升级须由用户在详情重新选包，经官方系统确认。公开共享测试先经两次正常更新记录，再模拟 Windows 外部升到 v2，调用正式盘点、SQLite 重开并断言旧 SHA 已清；自动尝试、显式 MSI/EXE 不交接，显式选 v3 MSIX 异常前后能按新的发行凭据核对登记。替代点仅为 Windows 当前用户包服务；真实 Windows 外部升级、官方应用激活和当前用户独立登记仍由 36 接收。
 
 - 第 4 项的两壳动作边界已有独立覆盖。Tauri `apps/tauri/src/app/hooks/useInstallState.test.tsx` 的 `keeps the targeted Windows instance when the official uninstall is unfinished` 对同名用户级/全机 MSI 条目实际调用安装管理 hook：预览保留原路径，只向该 app ID 提交原 token；系统返回未完成时，两条记录均保留、不发删除回调。GPUI `apps/gpui/src/stores/app_store/install/queue/tests.rs` 的 `unfinished_official_windows_uninstall_keeps_both_scope_rows` 通过生产状态入口核对原路径 + token、拒绝/失败后两范围都保留。共享 Core 另有 `win32_msi_pending_reopens_only_the_original_product_in_its_view` 与真实 PE/MSI 文件回环交接；不把壳侧替代结果当成已调用 Microsoft 系统卸载、启动或完成另一范围的拒绝验证。
+
+**最终隔离验收（第 1、2 项）。** `official_win32_removal_resolves_the_exact_product_and_registry_view` 核对用户、机器 32/64 位视图、同 GUID 用不同字符串表示以及缺官方命令的重复注册；无法指定确切视图的通用 MSI 命令会拒绝。Core 的 `win32_msi_pending_reopens_only_the_original_product_in_its_view` 实际经过本地 Release、受控进程和 SQLite，关闭再打开、延迟登记、未改变、拒绝与系统待重启等均不重复打开向导，邻居不变。另跑 `current_user_appx_release_requires_the_exact_registered_member_across_two_reopens`，确认外部换代后显式请求和已登记成员匹配，不能把错架构、签名或 AUMID 认作成功。模拟系统登记不等于在 Windows 原生执行。双壳卸载未结束的相同界面合同已测试，不能由此宣布全部动作在同一真实 Windows 会话跑通。
