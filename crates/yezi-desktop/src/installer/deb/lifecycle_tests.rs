@@ -329,6 +329,63 @@ fn sealed_archive_survives_source_replacement_until_handoff_ends() {
 }
 
 #[tokio::test]
+async fn hidden_or_unreadable_dpkg_state_never_authorizes_a_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = super::sandbox::DebSandbox::new().unwrap();
+    let root = system.root_path();
+    let mut state =
+        TestInstallerHost::new(yezi_db::Database::open(dir.path().join("app.db")).unwrap());
+    state.data_dir = Some(dir.path().into());
+    state.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        root.into(),
+    )));
+    let pkg = |version| deb(dir.path(), "review-ide", version, "all", "");
+    run(&state, InstallMode::Install, pkg("3.0-1"), true)
+        .await
+        .unwrap();
+    state
+        .db()
+        .unwrap()
+        .publish_inventory(&[APP.to_owned()], &[]);
+    assert!(state
+        .db()
+        .unwrap()
+        .get_installed_app(APP)
+        .unwrap()
+        .is_none());
+    let older = pkg("1.0-9");
+    assert!(run(&state, InstallMode::Install, older.clone(), false)
+        .await
+        .is_err());
+    assert_eq!(
+        super::System::query(
+            &*system,
+            super::policy::QUERY,
+            &["-W", "-f=${Version}", "--", "review-ide"]
+        )
+        .unwrap(),
+        "3.0-1"
+    );
+    // Unknown database is not an empty one. Only this temporary fixture is changed.
+    let status = root.join("var/lib/dpkg/status");
+    let backup = root.join("work/test-status-backup");
+    fs::rename(&status, &backup).unwrap();
+    let failed = run(&state, InstallMode::Install, older, false).await;
+    fs::rename(&backup, &status).unwrap();
+    assert!(failed.is_err());
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_managed_record(APP)
+            .unwrap()
+            .unwrap()
+            .version,
+        "3.0"
+    );
+}
+
+#[tokio::test]
 async fn external_install_and_change_during_consent_never_downgrade() {
     let dir = tempfile::tempdir().unwrap();
     let system = super::sandbox::DebSandbox::new().unwrap();

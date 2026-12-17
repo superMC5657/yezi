@@ -100,10 +100,12 @@ impl Identity {
             if n == "dpkg" && s == "installed" {
                 sentinel = true;
             }
-            if n == self.name && a == self.arch && !matches!(s, "config-files" | "not-installed") {
-                if v.is_empty() || found.replace(line.to_owned()).is_some() {
-                    return Err("系统包库记录不唯一".into());
-                }
+            if n == self.name
+                && a == self.arch
+                && !matches!(s, "config-files" | "not-installed")
+                && (v.is_empty() || found.replace(line.to_owned()).is_some())
+            {
+                return Err("系统包库记录不唯一".into());
             }
         }
         if !sentinel {

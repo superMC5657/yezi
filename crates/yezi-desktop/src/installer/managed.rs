@@ -318,7 +318,7 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                     Observed::Missing => refresh.ghost_app_ids.push(id.clone()),
                     Observed::Uncertain => refresh.uncertain.push(id.clone()),
                     Observed::Changed(row, receipt) => {
-                        refresh.updated.push(row);
+                        refresh.updated.push(*row);
                         refresh.deb_proofs.insert(id.clone(), receipt);
                     }
                 }

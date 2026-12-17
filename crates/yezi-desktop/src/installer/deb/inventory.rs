@@ -47,7 +47,7 @@ impl InventorySource {
 pub(in crate::installer) enum Observed {
     Unchanged,
     Missing,
-    Changed(InstalledApp, String),
+    Changed(Box<InstalledApp>, String),
     Uncertain,
 }
 pub(in crate::installer) struct Inventory<'a> {
@@ -101,6 +101,6 @@ impl Inventory<'_> {
         if next.install_method == "deb" {
             next.asset_sha256.clear();
         }
-        Observed::Changed(next, proof)
+        Observed::Changed(Box::new(next), proof)
     }
 }
