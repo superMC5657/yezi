@@ -32,7 +32,7 @@ pub(super) fn check(
     host: TargetHost,
 ) -> Result<(), String> {
     #[cfg(windows)]
-    let system = (host == TargetHost::current())
+    let system = (host == crate::installer::local_target_host())
         .then(super::super::platform::windows::system_dir)
         .and_then(Result::ok);
     #[cfg(not(windows))]

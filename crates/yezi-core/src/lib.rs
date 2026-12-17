@@ -161,6 +161,10 @@ impl AppState {
 }
 
 impl yezi_catalog::CatalogHost for AppState {
+    fn asset_target_host(&self) -> yezi_assets::TargetHost {
+        crate::installer::local_target_host()
+    }
+
     fn db_handle(&self) -> &Arc<Mutex<Database>> {
         &self.db
     }

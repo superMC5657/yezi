@@ -36,7 +36,7 @@ pub async fn cached_card_actions(
         };
         let now = yezi_model::now_secs();
         let env = state.install_environment();
-        let host = yezi_assets::TargetHost::current();
+        let host = crate::installer::local_target_host();
         Ok(details
             .into_iter()
             .filter_map(|(id, detail)| {

@@ -3,7 +3,6 @@ pub mod context;
 pub mod deb_variant;
 #[cfg(test)]
 mod eval_tests;
-mod host_execution;
 pub mod rank;
 pub mod single;
 pub mod vocab;

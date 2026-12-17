@@ -875,7 +875,7 @@ pub(super) fn validate_staged_program(
 
 fn standalone_policy(shortcuts: ShortcutPolicy) -> StagingPolicy {
     StagingPolicy {
-        host: yezi_assets::TargetHost::current(),
+        host: super::local_target_host(),
         shortcuts,
         // Production upgrades need the installation's DB-bound file receipt.
         destination: DirectoryDestination::Fresh,

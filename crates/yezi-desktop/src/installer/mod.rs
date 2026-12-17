@@ -19,6 +19,8 @@ pub mod download;
 pub mod downloader_http;
 pub mod downloader_progress;
 pub mod engine;
+mod host_execution;
+pub use host_execution::local_target_host;
 mod external_check;
 mod external_identity;
 pub mod inplace;

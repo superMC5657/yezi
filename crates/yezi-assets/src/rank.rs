@@ -71,15 +71,13 @@ impl TargetHost {
             _ => false,
         }
     }
-    pub fn current() -> Self {
-        crate::host_execution::observe(Self::new(
-            current_target_os_enum(),
-            current_target_arch_enum(),
-        ))
+    /// Compile-time process target only; desktop callers inject observed guest abilities.
+    pub const fn current() -> Self {
+        Self::new(current_target_os_enum(), current_target_arch_enum())
     }
 }
 
-fn current_target_os_enum() -> DetectedOs {
+const fn current_target_os_enum() -> DetectedOs {
     #[cfg(target_os = "windows")]
     {
         DetectedOs::Windows
@@ -98,7 +96,7 @@ fn current_target_os_enum() -> DetectedOs {
     }
 }
 
-fn current_target_arch_enum() -> DetectedArch {
+const fn current_target_arch_enum() -> DetectedArch {
     #[cfg(target_arch = "x86_64")]
     {
         DetectedArch::X86_64

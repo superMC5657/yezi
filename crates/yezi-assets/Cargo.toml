@@ -8,9 +8,3 @@ authors = ["superMC"]
 
 [dependencies]
 yezi-model.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"

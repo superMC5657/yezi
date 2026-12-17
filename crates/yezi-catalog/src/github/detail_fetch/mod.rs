@@ -396,7 +396,12 @@ pub(crate) fn release_projection_matches(
             Some((asset.name.clone(), asset.sha256.clone()?))
         })
         .collect();
-    let projected = build_release_assets(&release.assets, &prior_manifest, &existing.core.repo);
+    let projected = build_release_assets(
+        &release.assets,
+        &prior_manifest,
+        &existing.core.repo,
+        yezi_assets::TargetHost::current(),
+    );
     let indexed: HashMap<_, _> = existing.releases.iter().map(|a| (&a.name, a)).collect();
     existing.core.latest_version.trim() == release.tag_name.trim()
         && indexed.len() == existing.releases.len()
@@ -419,6 +424,7 @@ fn build_release_assets(
     assets: &[GitHubAssetResponse],
     checksums: &HashMap<String, String>,
     repo: &str,
+    host: yezi_assets::TargetHost,
 ) -> crate::release_assets::AnalyzedRelease {
     let mut evidence = checksums.clone();
     let mut seen = std::collections::HashSet::new();
@@ -450,7 +456,7 @@ fn build_release_assets(
         &raw,
         &evidence,
         repo,
-        crate::release_assets::TargetHost::current(),
+        host,
         crate::release_assets::SizeGate::Strict,
     )
 }
@@ -548,6 +554,7 @@ impl CatalogService {
         cached_detail: Option<AppDetail>,
         token: Option<&str>,
         api_base: Option<&str>,
+        host: yezi_assets::TargetHost,
     ) -> Result<DetailFetchOutput, String> {
         let mut diag = DetailFetchDiag::default();
         let DetailIdentity {
@@ -751,7 +758,7 @@ impl CatalogService {
                 &probe_branch,
                 has_token
             ),
-            fetch_checksum_table(&checksum_candidates, client, skip_checksum)
+            fetch_checksum_table(&checksum_candidates, client, skip_checksum, host)
         );
         if let Some(w) = readme_etag_write {
             etag_writes.push(w);
@@ -780,7 +787,7 @@ impl CatalogService {
         let extracted_logo = Self::extract_logo_from_readme(&raw_readme, &owner, &repo);
         let readme_markdown = Self::rewrite_readme_images(&raw_readme, &owner, &repo);
 
-        let analyzed = build_release_assets(&release_resp.assets, &checksums, &repo);
+        let analyzed = build_release_assets(&release_resp.assets, &checksums, &repo, host);
         let releases = analyzed.assets;
 
         let final_platforms = super::detail_assets::resolve_platforms_catalog_first(

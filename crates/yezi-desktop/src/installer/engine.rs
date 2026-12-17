@@ -154,7 +154,7 @@ impl InstallEngine {
         state: &dyn InstallerHost,
         req: InstallRequest,
     ) -> AppResult<InstalledApp> {
-        Self::install_or_update_with_env(Some(hub), state, req, TargetHost::current()).await
+        Self::install_or_update_with_env(Some(hub), state, req, super::local_target_host()).await
     }
 
     pub async fn uninstall(state: &dyn InstallerHost, app_id: &str) -> AppResult<bool> {
@@ -255,7 +255,7 @@ impl InstallEngine {
             Some(hub),
             state,
             req,
-            TargetHost::current().into(),
+            super::local_target_host().into(),
             approval,
         )
         .await

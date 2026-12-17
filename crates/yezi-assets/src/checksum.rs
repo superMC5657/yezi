@@ -81,6 +81,7 @@ fn checksum_asset_eligible_impl(
     lower_name: &str,
     host_os: Option<DetectedOs>,
     host_arch: Option<DetectedArch>,
+    confirmed_guest: impl Fn(DetectedArch) -> bool,
 ) -> (bool, &'static str) {
     let os_hint = detect_checksum_os(lower_name);
     let has_any_os = os_hint.is_some();
@@ -99,16 +100,9 @@ fn checksum_asset_eligible_impl(
     let arch_match = detect_arch(lower_name);
     let has_any_arch = arch_match.explicit && arch_match.arch != DetectedArch::Universal;
     if has_any_arch {
-        let arch_ok = match host_arch {
-            Some(DetectedArch::X86_64) => {
-                arch_match.arch == DetectedArch::X86_64
-                    || (host_os == Some(DetectedOs::Windows)
-                        && arch_match.arch == DetectedArch::X86)
-            }
-            Some(DetectedArch::Universal) => true,
-            Some(target_arch) => arch_match.arch == target_arch,
-            None => false,
-        };
+        let arch_ok = host_arch == Some(DetectedArch::Universal)
+            || host_arch == Some(arch_match.arch)
+            || confirmed_guest(arch_match.arch);
         if !arch_ok {
             let reason = match arch_match.arch {
                 DetectedArch::Aarch64 => "arm64",
@@ -137,7 +131,9 @@ pub fn checksum_asset_platform_eligible_for_host(
     } else {
         Some(host.os)
     };
-    checksum_asset_eligible_impl(lower_name, host_os, Some(host.arch))
+    checksum_asset_eligible_impl(lower_name, host_os, Some(host.arch), |arch| {
+        host.supports_guest(arch)
+    })
 }
 
 /// 按指定宿主 OS/Arch 字符串判断 checksum 文件名是否与目标宿主相关（入参 `lower_name` 须为小写）。
@@ -153,7 +149,7 @@ pub fn checksum_asset_platform_eligible_for(
         Some(os) => Some(os),
     };
     let parsed_arch = DetectedArch::parse_alias(host_arch);
-    checksum_asset_eligible_impl(lower_name, parsed_os, parsed_arch)
+    checksum_asset_eligible_impl(lower_name, parsed_os, parsed_arch, |_| false)
 }
 
 fn detect_checksum_os(lower_name: &str) -> Option<DetectedOs> {
@@ -195,4 +191,38 @@ fn detect_checksum_os(lower_name: &str) -> Option<DetectedOs> {
 /// checksum 文件名平台相关性判定（按编译期当前宿主 `target_os`/`target_arch` 过滤）。
 pub fn checksum_asset_platform_eligible(lower_name: &str) -> (bool, &'static str) {
     checksum_asset_platform_eligible_for_host(lower_name, TargetHost::current())
+}
+
+#[cfg(test)]
+mod host_facts_tests {
+    use super::*;
+    #[test]
+    fn sidecar_follows_confirmed_compatibility_not_host_arch_guess() {
+        let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+        let w32 = "tool-windows-x86.exe.sha256";
+        assert!(!checksum_asset_platform_eligible_for_host(w32, windows).0);
+        assert!(
+            checksum_asset_platform_eligible_for_host(
+                w32,
+                windows.with_confirmed_guest(DetectedArch::X86)
+            )
+            .0
+        );
+        let mac = TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64);
+        let translated = mac.with_confirmed_guest(DetectedArch::X86_64);
+        assert!(!checksum_asset_platform_eligible_for_host("tool-darwin-x64.dmg.sha256", mac).0);
+        assert!(
+            checksum_asset_platform_eligible_for_host("tool-darwin-x64.dmg.sha256", translated).0
+        );
+        assert!(!checksum_asset_platform_eligible_for_host(w32, translated).0);
+        let linux = TargetHost::new(DetectedOs::Linux, DetectedArch::Aarch64);
+        assert!(
+            !checksum_asset_platform_eligible_for_host(
+                "tool-linux-x64.tar.gz.sha256",
+                linux.with_confirmed_guest(DetectedArch::X86_64)
+            )
+            .0
+        );
+        assert!(checksum_asset_platform_eligible_for_host("sha256sums", linux).0);
+    }
 }

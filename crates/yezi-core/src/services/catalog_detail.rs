@@ -22,7 +22,7 @@ pub async fn get_app_details(
         .await?;
     use crate::installer::InstallerHost;
     let environment = state.install_environment();
-    environment.project(&mut detail, yezi_assets::TargetHost::current());
+    environment.project(&mut detail, crate::installer::local_target_host());
     if state
         .db()?
         .get_managed_record(&clean_id)?

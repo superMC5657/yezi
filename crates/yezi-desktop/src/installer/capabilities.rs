@@ -321,8 +321,17 @@ mod tests {
             A::WrongPlatform
         );
         let win = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+        let x86 = asset("setup_exe", "windows", "x86");
+        assert_eq!(tools.actions(&x86, win).install, A::WrongArchitecture);
         assert!(tools
-            .actions(&asset("setup_exe", "windows", "x86"), win)
+            .actions(&x86, win.with_confirmed_guest(DetectedArch::X86))
+            .install
+            .can_attempt());
+        let arm = TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64);
+        let intel = asset("dmg", "macos", "x86_64");
+        assert_eq!(tools.actions(&intel, arm).install, A::WrongArchitecture);
+        assert!(tools
+            .actions(&intel, arm.with_confirmed_guest(DetectedArch::X86_64))
             .install
             .can_attempt());
         assert!(tools

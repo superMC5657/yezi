@@ -7,7 +7,13 @@ async fn test_checksum_manifest_fetch_via_unified_interface_degrades_to_empty() 
     let assets = [("x.sha256", url)];
     let client = reqwest::Client::new();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, _, _) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, _, _) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert!(map.is_empty());
 }
 
@@ -20,7 +26,9 @@ async fn test_checksum_table_sends_clean_download_headers() {
     let url = format!("{}/o/r/checksums.sha256", server.base);
     let assets = [("checksums.sha256", url.as_str())];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let (map, _, _) = super::fetch_checksum_table(&assets, &client, false).await;
+    let (map, _, _) =
+        super::fetch_checksum_table(&assets, &client, false, yezi_assets::TargetHost::current())
+            .await;
     assert_eq!(map.get("app.msi").map(String::as_str), Some(hash.as_str()));
     let req = server.requests().join("\n").to_ascii_lowercase();
     assert!(!req.contains("authorization:"), "{req}");
@@ -47,7 +55,13 @@ async fn test_checksum_manifest_fetched_from_original_url_never_mirrored() {
     let assets = [("checksums.sha256", url.as_str())];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, step, reason) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, step, reason) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert_eq!(
         map.get("app.msi").map(String::as_str),
         Some(hash.as_str()),
@@ -149,7 +163,13 @@ async fn test_extract_checksums_excludes_binaries_and_fetches_multiple_per_asset
     ];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, step, reason) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, step, reason) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert_eq!(
         map.get("My App One.zip").map(String::as_str),
         Some(h1.as_str()),
@@ -175,7 +195,13 @@ async fn test_extract_checksums_rejects_oversized_manifest_over_1mb() {
     let assets = [("SHA256SUMS", url.as_str())];
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let headers = reqwest::header::HeaderMap::new();
-    let (map, step, reason) = super::extract_checksums_map(&assets, &client, &headers).await;
+    let (map, step, reason) = super::extract_checksums_map(
+        &assets,
+        &client,
+        &headers,
+        yezi_assets::TargetHost::current(),
+    )
+    .await;
     assert!(map.is_empty());
     assert!(step.starts_with("chk:too_large"), "{step}");
     assert_eq!(reason.as_deref(), Some("exceeds_1mb"));
@@ -692,7 +718,12 @@ fn published_release_digest_requires_unique_name_and_agreement_with_manifest() {
         ("ok.zip".into(), sha.to_uppercase()),
         ("conflict.zip".into(), "cd".repeat(32)),
     ]);
-    let projected = super::build_release_assets(&assets, &sidecars, "tool");
+    let projected = super::build_release_assets(
+        &assets,
+        &sidecars,
+        "tool",
+        yezi_assets::TargetHost::current(),
+    );
     let names = projected
         .assets
         .iter()

@@ -110,7 +110,7 @@ fn exact(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
         }
     }
     protected::owned(state, &app.app_id, path)?;
-    let inspection = single_file::validate_binary(path, yezi_assets::TargetHost::current())?;
+    let inspection = single_file::validate_binary(path, super::local_target_host())?;
     if app.install_scope == Some(InstallScope::ExternalInplace) {
         inspection.reject_local_runtime(path)?;
     }

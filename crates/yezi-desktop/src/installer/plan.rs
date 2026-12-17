@@ -101,7 +101,7 @@ impl LayoutProbeContext {
             }
         }
         Self {
-            host: TargetHost::current(),
+            host: super::local_target_host(),
             owned_portable_dirs: super::paths::resolve_owned_portable_dirs(
                 app_id,
                 custom_portable_dir,

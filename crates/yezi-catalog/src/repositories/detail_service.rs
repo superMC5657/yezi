@@ -286,10 +286,12 @@ async fn resolve_forge_detail(
         now,
     );
     let client = crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
+    let host = state.asset_target_host();
     let (chk_step, chk_why) = crate::github::detail_fetch::fill_release_checksums(
         &mut release_info.assets,
         &client,
         skip_checksum,
+        host,
     )
     .await;
 
@@ -297,7 +299,7 @@ async fn resolve_forge_detail(
     let deduced_platforms = crate::release_assets::heal_release_assets_with_gate(
         &mut release_info.assets,
         &coord.repo,
-        crate::release_assets::TargetHost::current(),
+        host,
         size_gate,
     );
 
@@ -484,6 +486,7 @@ async fn resolve_github_detail(
             cached_detail,
             token.as_deref(),
             sources.github_api_base,
+            state.asset_target_host(),
         )
         .await
     {
