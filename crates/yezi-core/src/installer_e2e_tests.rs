@@ -8570,3 +8570,216 @@ async fn six_real_elf_runtime_and_architecture_assets_follow_release_selection()
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
+    use crate::installer::engine::{
+        ExpectedProduct, ExternalEvidenceReader, ProductIdentity, ProgramEvidence,
+    };
+    use std::{
+        fs,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            OnceLock,
+        },
+    };
+    const APP: &str = "fixture/scope-tool";
+    const OLD: &str = "{f6e0de79-f120-4f8e-a6a5-453424df6978}";
+    const NEXT: &str = "{f1fb5efb-1f69-4dd7-b7b9-dd33a4882519}";
+    const OTHER: &str = "{af63c4df-ffcc-44e3-8877-6659dde43fab}";
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn registration(path: &Path) -> Option<ProgramEvidence> {
+        let info = fs::read_to_string(path.with_extension("registration")).ok()?;
+        let [scope, code, version, vendor]: [&str; 4] =
+            info.split('|').collect::<Vec<_>>().try_into().ok()?;
+        Some(ProgramEvidence {
+            msi_registration: Some(
+                serde_json::from_value(serde_json::json!({"scope":scope,"code":code})).ok()?,
+            ),
+            native_stamp: None,
+            rpm_instance: None,
+            identity: ProductIdentity {
+                product: "scope tool".into(),
+                publisher: vendor.into(),
+                component: "scope-tool".into(),
+            },
+            version: Some(version.into()),
+        })
+    }
+    let temp = yezi_net::test_support::private_tempdir();
+    let root = temp.path().canonicalize().unwrap();
+    ROOT.set(root.clone()).unwrap();
+    let row = |dir: &str, scope: &str, code: &str, version: &str, vendor: &str| {
+        let p = root.join(dir).join("scope-tool.exe");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, synthetic_pe(2, version.as_bytes())).unwrap();
+        fs::write(
+            p.with_extension("registration"),
+            format!("{scope}|{code}|{version}|{vendor}"),
+        )
+        .unwrap();
+        p
+    };
+    let user = row("user", "user", OLD, "1.0.0", "vendor");
+    let other = row("machine32", "machine32", OTHER, "2.0.0", "other vendor");
+    let stable = fs::read(&other).unwrap();
+    let other_registry = fs::read(other.with_extension("registration")).unwrap();
+    let env = EngineEnv {
+        host: win_host(),
+        external_evidence: ExternalEvidenceReader {
+            installer: |file, kind| {
+                if kind != &AssetKind::Msi
+                    || fs::read(file).ok()?.as_slice() != b"fixture MSI metadata"
+                {
+                    return None;
+                }
+                Some(ExpectedProduct {
+                    product: "scope tool".into(),
+                    publisher: "vendor".into(),
+                    msi_code: Some(NEXT.into()),
+                    msi_related: vec![OLD.into()],
+                    native_stamp: None,
+                })
+            },
+            candidates: |_| {
+                Some(
+                    ["user", "machine32", "machine64"]
+                        .iter()
+                        .map(|d| ROOT.get().unwrap().join(d).join("scope-tool.exe"))
+                        .filter(|p| p.with_extension("registration").is_file())
+                        .collect(),
+                )
+            },
+            program: registration,
+        },
+        run_external_installer: |_, kind, _| {
+            assert_eq!(kind, &AssetKind::Msi);
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                // The tested status comes from a controlled handoff process,
+                // not actual UAC or a Windows runtime on the Linux runner.
+                let action = fs::read_to_string(ROOT.get().unwrap().join("result")).unwrap();
+                let status = std::process::Command::new("/bin/sh")
+                    .args(["-c", "exit \"$1\"", "fixture", &action])
+                    .status()
+                    .unwrap();
+                match status.code() {
+                    Some(1) => Err(crate::AppError::invalid_input("authorization denied")),
+                    Some(2) => Err(crate::AppError::AuthorizationCancelled),
+                    Some(0) => Err(crate::AppError::RestartRequired(3010)),
+                    unexpected => panic!("unexpected fixture status: {unexpected:?}"),
+                }
+            })
+        },
+    };
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(
+            "scope-tool-2.0.0-windows-x64.msi",
+            5_000_000,
+            b"fixture MSI metadata".to_vec(),
+            true,
+        )],
+    })
+    .await;
+    let source = || DetailSources {
+        github_api_base: Some(&srv.base),
+        forge: None,
+    };
+    let req = || InstallRequest {
+        app_id: APP.into(),
+        mode: InstallMode::Update,
+        ..Default::default()
+    };
+    let (s, _, _) = setup_state(&root);
+    crate::installer::managed::record_installed(
+        &s.db().unwrap(),
+        &InstalledApp {
+            app_id: APP.into(),
+            app_name: "Scope Tool".into(),
+            version: "1.0.0".into(),
+            version_source: crate::models::VersionSource::Auto,
+            installed_at: 1,
+            install_method: "msi".into(),
+            install_path: user.display().to_string(),
+            install_scope: Some(crate::models::InstallScope::SystemInstaller),
+            asset_name: String::new(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    )
+    .unwrap();
+    for action in ["1", "2", "0"] {
+        fs::write(root.join("result"), action).unwrap();
+        let result = install_or_update_with_sources(None, &s, source(), req(), env)
+            .await
+            .unwrap_err();
+        match action {
+            "1" => assert!(
+                result.to_string().contains("authorization denied"),
+                "{result:?}"
+            ),
+            "2" => assert!(result.is_cancelled()),
+            _ => assert!(
+                matches!(result, crate::AppError::RestartRequired(3010)),
+                "{result:?}"
+            ),
+        }
+        assert_eq!(
+            s.db()
+                .unwrap()
+                .get_managed_record(APP)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+    }
+    let again = install_or_update_with_sources(None, &s, source(), req(), env)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(again, crate::AppError::RestartRequired(3010)),
+        "{again:?}"
+    );
+    drop(s);
+    // Distinct, real files model late registration, including an incorrect
+    // transition in the original path and a different same-name product.
+    row("machine64", "machine64", NEXT, "2.0.0", "vendor");
+    for scope in ["machine64", "user"] {
+        row("user", scope, NEXT, "2.0.0", "vendor");
+        let (reopening, _, _) = setup_state(&root);
+        crate::services::installer_query::get_installed_apps_with_external_evidence(
+            &reopening,
+            env.external_evidence,
+        )
+        .await
+        .unwrap();
+        let app = reopening
+            .db()
+            .unwrap()
+            .get_managed_record(APP)
+            .unwrap()
+            .unwrap();
+        assert_eq!(app.version, if scope == "user" { "2.0.0" } else { "1.0.0" });
+        assert_eq!(Path::new(&app.install_path), user);
+        assert_eq!(
+            app.install_scope,
+            Some(crate::models::InstallScope::SystemInstaller)
+        );
+    }
+    assert_eq!(fs::read(&other).unwrap(), stable);
+    assert_eq!(
+        fs::read(other.with_extension("registration")).unwrap(),
+        other_registry
+    );
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        3,
+        "explicit deny/cancel may be retried but a pending install may not relaunch"
+    );
+}

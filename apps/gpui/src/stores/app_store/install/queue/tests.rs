@@ -1321,14 +1321,33 @@ fn pkg_gui_and_cli_use_the_same_pending_and_late_confirmed_receipts(cx: &mut Tes
     use yezi_core::models::{DownloadProgressPayload, DownloadState, DownloadTask, InstallScope};
     let store = setup(cx);
     store.update(cx, |s, cx| {
-        for (id, path) in [
+        for (id, path, method, asset) in [
             (
                 "sample/pkg-gui",
                 "/Applications/Fixture.app/Contents/MacOS/Fixture",
+                "pkg",
+                "Fixture.pkg",
             ),
-            ("sample/pkg-cli", "/usr/local/bin/fixture"),
+            (
+                "sample/pkg-cli",
+                "/usr/local/bin/fixture",
+                "pkg",
+                "Fixture.pkg",
+            ),
+            (
+                "sample/msi-user",
+                r"C:\Users\Test\AppData\Local\Programs\Fixture\Fixture.exe",
+                "msi",
+                "Fixture.msi",
+            ),
+            (
+                "sample/msi-machine",
+                r"C:\Program Files\Fixture\Fixture.exe",
+                "msi",
+                "Fixture.msi",
+            ),
         ] {
-            let mut installed = make_installed(id, "pkg");
+            let mut installed = make_installed(id, method);
             installed.install_scope = Some(InstallScope::SystemInstaller);
             installed.install_path = path.into();
             installed.version = "1.0".into();
@@ -1347,7 +1366,7 @@ fn pkg_gui_and_cli_use_the_same_pending_and_late_confirmed_receipts(cx: &mut Tes
                     DownloadTaskStatus::Pending,
                 ),
             ] {
-                s.install_app_with_options(id, Some("Fixture.pkg".into()), None, true, cx);
+                s.install_app_with_options(id, Some(asset.into()), None, true, cx);
                 let job = Recorder::take(cx, id, InstallMode::Update, None);
                 s.receive_install(job, Err(error.into()), cx);
                 assert_eq!(s.downloads.get(id).unwrap().status, status);
@@ -1371,7 +1390,7 @@ fn pkg_gui_and_cli_use_the_same_pending_and_late_confirmed_receipts(cx: &mut Tes
                     total_bytes: 100,
                     speed_bytes_per_sec: 0,
                     message: None,
-                    file_name: Some("Fixture.pkg".into()),
+                    file_name: Some(asset.into()),
                 },
                 1,
             );
@@ -1841,4 +1860,55 @@ async fn linux_portable_queue_reopens_installs_updates_and_recovers(cx: &mut Tes
     }
     let (runtime, core) = make_test_core(dir.path());
     runtime.block_on(portable::remove_and_restore(&core, &path));
+}
+
+#[gpui::test]
+fn unfinished_official_windows_uninstall_keeps_both_scope_rows(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        let mut target = make_installed("sample/user", "msi");
+        let mut other = make_installed("sample/machine", "msi");
+        for row in [&mut target, &mut other] {
+            row.app_name = "Fixture".into();
+            row.install_scope = Some(yezi_core::models::InstallScope::SystemInstaller);
+        }
+        target.install_path = r"C:\Users\Test\AppData\Local\Programs\Fixture\Fixture.exe".into();
+        other.install_path = r"C:\Program Files\Fixture\Fixture.exe".into();
+        for row in [&target, &other] {
+            s.library.upsert_installed(row.clone());
+        }
+        let id = target.app_id.clone();
+        s.library.uninstalling_app_ids.insert(id.clone());
+        s.finish_uninstall(
+            id.clone(),
+            target.app_name.clone(),
+            Ok(UninstallOutcome::Confirm {
+                app_id: id.clone(),
+                name: target.app_name.clone(),
+                version: target.version.clone(),
+                source: "windows".into(),
+                external_single_file: false,
+                target: target.install_path.clone(),
+                package: None,
+                token: "original-user-instance".into(),
+                purge: false,
+            }),
+            cx,
+        );
+        assert!(
+            matches!(s.library.uninstall_reviews.front().map(|r|&r.plan),
+            Some(ReviewPlan::Removal(UninstallOutcome::Confirm{app_id,target:p,token,..}))
+            if app_id==&id && p==&target.install_path && token=="original-user-instance")
+        );
+        s.respond_uninstall(false, cx);
+        s.library.uninstalling_app_ids.insert(id.clone());
+        s.finish_uninstall(
+            id,
+            target.app_name.clone(),
+            Err(AppError::new("original registration still present")),
+            cx,
+        );
+        assert!(s.library.is_installed(&target.app_id));
+        assert!(s.library.is_installed(&other.app_id));
+    });
 }

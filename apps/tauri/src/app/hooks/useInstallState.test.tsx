@@ -335,12 +335,14 @@ describe('useInstallState：安装流', () => {
   });
 
   it.each([
-    ['gui', '/Applications/Fixture.app/Contents/MacOS/Fixture'],
-    ['cli', '/usr/local/bin/fixture'],
-  ])('keeps old PKG %s until the exact late installation receipt', async (variant, path) => {
+    ['pkg-gui', '/Applications/Fixture.app/Contents/MacOS/Fixture', 'pkg'],
+    ['pkg-cli', '/usr/local/bin/fixture', 'pkg'],
+    ['msi-user', 'C:/Users/Test/AppData/Local/Programs/Fixture/Fixture.exe', 'msi'],
+    ['msi-machine', 'C:/Program Files/Fixture/Fixture.exe', 'msi'],
+  ])('keeps old system installer %s until the exact late installation receipt', async (variant, path, method) => {
     const { rendered } = renderInstall();
-    const id = 'sample/pkg-' + variant;
-    const first = makeInstalled(id, { version: '1.0', install_method: 'pkg', install_path: path, asset_name: 'Fixture.pkg' });
+    const id = 'sample/' + variant;
+    const first = makeInstalled(id, { version: '1.0', install_method: method, install_path: path, asset_name: 'Fixture.' + method });
     mocks.getInstalledApps.mockResolvedValue([first]);
     await act(async () => { await rendered.result.current.loadInstalledApps(true); });
     for (const [error, status] of [
@@ -349,7 +351,7 @@ describe('useInstallState：安装流', () => {
       [Object.assign(new Error('安装器已结束，仍待核对'), { kind: 'install_needs_verification', attemptId: 77 }), 'install_needs_verification'],
     ] as const) {
       mocks.installApp.mockRejectedValueOnce(error);
-      await act(async () => { await rendered.result.current.handleUpdateApp(id); });
+      await act(async () => { await rendered.result.current.handleUpdateApp(id, first.asset_name); });
       expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(status);
       expect(rendered.result.current.installedApps.find(row => row.app_id === id)?.version).toBe('1.0');
     }
@@ -365,7 +367,7 @@ describe('useInstallState：安装流', () => {
     await act(async () => { await rendered.result.current.loadInstalledApps(true); });
     expect(rendered.result.current.downloadTasksById.has(id)).toBe(false);
     expect(rendered.result.current.installedApps.find(row => row.app_id === id)).toMatchObject({
-      version: '2.0', install_method: 'pkg', install_path: path,
+      version: '2.0', install_method: method, install_path: path,
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(3);
   });
@@ -516,6 +518,25 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     expect(mocks.revokeReview).toHaveBeenCalledWith('acme/a');
     act(() => { window.dispatchEvent(new Event('pagehide')); });
     expect(mocks.revokeReview).toHaveBeenCalledWith('acme/b');
+  });
+
+  it('keeps the targeted Windows instance when the official uninstall is unfinished', async () => {
+    const target = makeInstalled('sample/user', {app_name:'Fixture', install_method:'msi', install_path:'C:/Users/Test/AppData/Local/Programs/Fixture/Fixture.exe'});
+    const other = makeInstalled('sample/machine', {app_name:'Fixture', install_method:'msi', install_path:'C:/Program Files/Fixture/Fixture.exe'});
+    const {rendered, deps} = renderInstall();
+    mocks.getInstalledApps.mockResolvedValue([target, other]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    const token = 'official-user-instance';
+    mocks.previewUninstall.mockResolvedValueOnce({kind:'confirm', app_id:target.app_id, name:target.app_name,
+      source:'windows', version:target.version, package:'', purge:false, token, target:target.install_path});
+    await act(async () => { await rendered.result.current.requestUninstallPreview(target.app_id); });
+    expect(rendered.result.current.uninstallReview?.outcome).toMatchObject({target:target.install_path, token});
+    expect(mocks.uninstallApp).not.toHaveBeenCalled();
+    mocks.uninstallApp.mockRejectedValueOnce(new Error('The original registration still exists'));
+    await act(async () => { await rendered.result.current.confirmUninstall(); });
+    expect(mocks.uninstallApp).toHaveBeenCalledExactlyOnceWith(target.app_id, token, false);
+    expect(deps.onAppRemoved).not.toHaveBeenCalled();
+    expect(rendered.result.current.installedApps).toEqual([target, other]);
   });
 
   it('deb 预览不移除应用，确认后仍等待实际卸载结果', async () => {
