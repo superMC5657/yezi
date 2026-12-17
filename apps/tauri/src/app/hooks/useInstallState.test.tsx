@@ -1,6 +1,8 @@
+import { DownloadTaskRow } from '../../views/InstalledView/DownloadTaskRow';
+import i18n from '../../i18n';
 /** 测试 `useInstallState` 的安装/卸载、无校验资产确认门禁与加载错误状态。 */
 import { ModalShell } from '../../components/ModalShell';
-import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadAssetResult, DownloadProgressPayload, InstalledApp } from '../../types';
 import { DOWNLOAD_CANCELLED_MARKER, UNVERIFIED_ASSET_MARKER } from '../../services/api';
@@ -1040,6 +1042,36 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     });
     await act(async () => { fail('deployment failed'); await pending.catch(() => {}); });
     expect(rendered.result.current.downloadTasks[0]).toMatchObject({ status: 'error', message: 'deployment failed' });
+  });
+
+  it('retries the failed selected MSIX from the existing download row once and rejects the previous row', async () => {
+    await i18n.changeLanguage('en-US');
+    const { rendered } = renderInstall();
+    const id = 'acme/observed';
+    const asset = 'tool-windows-x64.msix';
+    const choice = 'appx-choice:' + 'a1'.repeat(32);
+    let rejectRetry!: (error: string) => void;
+    mocks.installApp.mockRejectedValueOnce('Windows refused the first request')
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
+    await act(async () => {
+      await expect(rendered.result.current.handleObservedPackageUpdate(id, asset, choice)).rejects.toBeTruthy();
+    });
+    const failed = rendered.result.current.downloadTasksById.get(id)!;
+    expect(failed).toMatchObject({ status:'error', requestedAsset:asset, observedPackageChoice:choice });
+    const onRetry = rendered.result.current.handleRetryDownloadTask;
+    const row = render(<DownloadTaskRow task={failed} apps={[]} onRetry={onRetry}/>);
+    const button = screen.getByRole('button', { name:i18n.t('installed.retry_download') });
+    act(() => { fireEvent.click(button); fireEvent.click(button); });
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'update', undefined, undefined, choice);
+    expect(mocks.previewFileConsent).not.toHaveBeenCalled();
+    await act(async () => rejectRetry('The observed generation changed; choose again'));
+    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({status:'error', message:'The observed generation changed; choose again'});
+    // A callback from the previous render cannot start another command, even
+    // after the replacement attempt has finished and the same token remains.
+    fireEvent.click(button);
+    expect(mocks.installApp).toHaveBeenCalledTimes(2);
+    row.unmount();
   });
 
   it('shows the exact missing Debian dependency and retries the same archive only on click', async () => {

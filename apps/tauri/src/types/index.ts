@@ -191,6 +191,8 @@ export interface DownloadTaskItem {
   cancellationStage?: CancellationStage;
   /** Distinguishes delayed UI acknowledgements, including same-millisecond retries. */
   commandGeneration?: number;
+  /** In-memory only; this particular Update selected one observed package generation. */
+  observedPackageChoice?: string;
   appId: string;
   rawAppId: string;
   appName: string;

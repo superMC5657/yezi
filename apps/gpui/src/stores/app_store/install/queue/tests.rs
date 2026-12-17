@@ -21,6 +21,21 @@ impl AppStore {
 }
 
 impl AppStore {
+    pub(crate) fn fail_observed_fixture_attempt(&mut self, message: &str, cx: &mut Context<Self>) {
+        let (job, approval) = cx
+            .global::<Recorder>()
+            .attempt
+            .take()
+            .expect("one observed attempt");
+        assert!(approval.is_none());
+        assert!(job
+            .request
+            .binding_token
+            .as_deref()
+            .is_some_and(|t| t.starts_with("appx-choice:")));
+        self.receive_install(job, Err(AppError::new(message).into()), cx);
+    }
+
     pub(crate) fn captured_observed_selection(cx: &App) -> Option<(String, String)> {
         let recorder = cx.global::<Recorder>();
         let recorded = recorder.attempt.borrow();

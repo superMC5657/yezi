@@ -101,6 +101,7 @@ export function useInstallState({
   const {
     downloadTasks,
     downloadTasksById,
+    currentDownloadTask,
     beginDownloadTask,
     removeDownloadTask,
     markTaskCompleted,
@@ -179,7 +180,7 @@ export function useInstallState({
             return { status: 'cancelled' };
           }
         }
-        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName);
+        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName, opts.observedPackageChoice);
         started = true;
         const args: Parameters<typeof tauriApi.installApp> = [
           id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
@@ -203,7 +204,7 @@ export function useInstallState({
         if (!started) {
           // The update preflight failed before any transfer. Retain its reason
           // on the same task surface as failures after dispatch, including a batch.
-          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName);
+          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName, opts.observedPackageChoice);
           const message = installErrorMessage(err, t('install_confirm.unverified_source'));
           markTaskError(key, message);
           if (!hasInlineFeedback(key)) opts.onError?.(message);
@@ -629,6 +630,16 @@ export function useInstallState({
   const handleRetryDownloadTask = useCallback(
     (task: DownloadTaskItem) => {
       if (task.isTampered || task.status === 'restart_required' || task.status === 'install_needs_verification') return;
+      if (task.observedPackageChoice) {
+        const live = currentDownloadTask(normalizeId(task.rawAppId));
+        if (task.mode !== 'update' || !task.requestedAsset || task.commandGeneration === undefined
+          || !live || live.commandGeneration !== task.commandGeneration
+          || live.observedPackageChoice !== task.observedPackageChoice || live.requestedAsset !== task.requestedAsset
+          || (live.status !== 'error' && live.status !== 'cancelled') || live.isTampered) return;
+        void runSingle(task.rawAppId, { mode: 'update', assetName: task.requestedAsset,
+          observedPackageChoice: task.observedPackageChoice });
+        return;
+      }
       if (task.mode !== 'download_only' && task.packageFailure?.reason_code === 'dependency_details' && task.packageFailure.repair_details) {
         const live = downloadTasksById.get(normalizeId(task.rawAppId));
         if (live?.packageFailure?.repair_details !== task.packageFailure.repair_details) return;
@@ -649,7 +660,7 @@ export function useInstallState({
         ).catch(() => undefined);
       }
     },
-    [downloadTasksById, handleDownloadAsset, handleInstallApp, handleUpdateApp, runSingle],
+    [currentDownloadTask, downloadTasksById, handleDownloadAsset, handleInstallApp, handleUpdateApp, runSingle],
   );
 
   return {

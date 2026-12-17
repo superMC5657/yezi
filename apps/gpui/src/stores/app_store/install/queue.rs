@@ -159,6 +159,53 @@ impl AppStore {
         choice: [u8; 32],
         cx: &mut Context<Self>,
     ) {
+        self.start_observed_package_update(
+            app_id,
+            asset,
+            format!("appx-choice:{}", hex::encode(choice)),
+            cx,
+        );
+    }
+
+    pub(super) fn retry_observed_package_update(
+        &mut self,
+        task: &crate::stores::DownloadTaskItem,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(choice), Some(asset), Some(attempt)) = (
+            &task.observed_package_choice,
+            &task.requested_asset,
+            task.attempt_id,
+        ) else {
+            return;
+        };
+        let current = self.downloads.get(&task.raw_app_id);
+        if task.mode != DownloadTaskMode::Update
+            || !current.is_some_and(|live| {
+                live.attempt_id == Some(attempt)
+                    && live.mode == DownloadTaskMode::Update
+                    && live.observed_package_choice.as_ref() == Some(choice)
+                    && live.requested_asset.as_ref() == Some(asset)
+                    && matches!(
+                        live.status,
+                        crate::stores::DownloadTaskStatus::Error
+                            | crate::stores::DownloadTaskStatus::Cancelled
+                    )
+                    && !live.is_tampered()
+            })
+        {
+            return;
+        }
+        self.start_observed_package_update(&task.raw_app_id, asset.clone(), choice.clone(), cx);
+    }
+
+    fn start_observed_package_update(
+        &mut self,
+        app_id: &str,
+        asset: String,
+        choice: String,
+        cx: &mut Context<Self>,
+    ) {
         let key = canonical_lookup_id(app_id);
         if !installer_available(cx)
             || !self.can_install(&key)
@@ -174,7 +221,7 @@ impl AppStore {
                     app_id: app_id.into(),
                     asset_name: Some(asset),
                     mode: InstallMode::Update,
-                    binding_token: Some(format!("appx-choice:{}", hex::encode(choice))),
+                    binding_token: Some(choice),
                     ..Default::default()
                 },
                 directory: None,
@@ -549,6 +596,14 @@ impl AppStore {
             request.single_file_name.clone(),
             meta,
         );
+        if let Some(choice) = request
+            .binding_token
+            .as_deref()
+            .filter(|t| t.starts_with("appx-choice:"))
+        {
+            self.downloads
+                .remember_observed_package_choice(&request.app_id, attempt_id, choice);
+        }
         self.library.installing_app_ids.insert(key);
         cx.notify();
 

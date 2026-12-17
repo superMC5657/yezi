@@ -41,6 +41,10 @@ export function useDownloadTasks({
     downloadTasksRef.current = next;
     setDownloadTasks(next);
   }, []);
+  const currentDownloadTask = useCallback(
+    (key: string) => downloadTasksRef.current.find(item => item.appId === key),
+    [],
+  );
   const observedIntegrityFailure = useCallback((key: string) => {
     const task = downloadTasksRef.current.find((item) => item.appId === key);
     return task?.isTampered ? task.message || t('detail.install.tamper_blocked') : undefined;
@@ -93,6 +97,7 @@ export function useDownloadTasks({
       assetName?: string,
       customInstallDir?: string,
       singleFileName?: string,
+      observedPackageChoice?: string,
     ) => {
       const meta = resolveTaskMeta(rawId, key);
       const item: DownloadTaskItem = {
@@ -112,6 +117,7 @@ export function useDownloadTasks({
         singleFileName,
         startedAt: Date.now(),
         commandGeneration: ++nextCommandGeneration.current,
+        ...(observedPackageChoice ? {observedPackageChoice} : {}),
       };
       upsertTask(key, () => item);
     },
@@ -360,6 +366,7 @@ export function useDownloadTasks({
     downloadTasks,
     downloadTasksById,
     observedIntegrityFailure,
+    currentDownloadTask,
     beginDownloadTask,
     removeDownloadTask,
     markTaskCompleted,

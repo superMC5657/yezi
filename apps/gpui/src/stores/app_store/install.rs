@@ -350,10 +350,14 @@ impl AppStore {
         task: crate::stores::DownloadTaskItem,
         cx: &mut Context<Self>,
     ) {
-        if task.is_tampered()
-            || task.status == crate::stores::DownloadTaskStatus::Pending
-            || YeziGlobal::try_global(cx).is_none()
-        {
+        if task.is_tampered() || task.status == crate::stores::DownloadTaskStatus::Pending {
+            return;
+        }
+        if task.observed_package_choice.is_some() {
+            self.retry_observed_package_update(&task, cx);
+            return;
+        }
+        if YeziGlobal::try_global(cx).is_none() {
             return;
         }
         let raw_id = task.raw_app_id;

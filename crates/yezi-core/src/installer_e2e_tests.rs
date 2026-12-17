@@ -8139,11 +8139,22 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     crate::repositories::detail_service::resolve_app_detail(&state, sources, id, true)
         .await
         .unwrap();
-    // Only a new, explicit selection sends this package to Windows. The
-    // deployment completes immediately and must bind the new release digest.
+    // The existing failed task may explicitly retry the same selection after
+    // Windows definitively rejected it and the complete baseline still matches.
+    let retryable = InstallRequest {
+        app_id: id.into(),
+        mode: InstallMode::Update,
+        asset_name: Some(name.into()),
+        binding_token: Some(choice.clone()),
+        ..Default::default()
+    };
     env.run_external_installer = |_, _, _| {
         Box::pin(async {
-            HANDOFFS.fetch_add(1, Ordering::SeqCst);
+            if HANDOFFS.fetch_add(1, Ordering::SeqCst) == 2 {
+                return Err(crate::AppError::invalid_input(
+                    "Windows declined the first request",
+                ));
+            }
             let path = app("3.0.0.0");
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, synthetic_pe(2, b"3.0.0.0")).unwrap();
@@ -8151,6 +8162,24 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
             Ok(())
         })
     };
+    let refused = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, retryable.clone(), env),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("declined the first request"));
+    {
+        let db = state.db().unwrap();
+        assert!(db.pending_external_installations().unwrap().is_empty());
+        assert_eq!(
+            db.get_installed_app(id).unwrap().unwrap().version,
+            external_version
+        );
+        assert_eq!(db.installation(id).unwrap().generation, binding.generation);
+    }
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
     let done = FIXTURE_APPX_DEPLOYMENT
         .scope(
             true,
@@ -8161,13 +8190,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
                     github_api_base: Some(&released.base),
                     forge: None,
                 },
-                InstallRequest {
-                    app_id: id.into(),
-                    mode: InstallMode::Update,
-                    asset_name: Some(name.into()),
-                    binding_token: Some(choice.clone()),
-                    ..Default::default()
-                },
+                retryable,
                 env,
             ),
         )
@@ -8186,7 +8209,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         assert_eq!(saved.asset_sha256, done.asset_sha256);
         assert_eq!(saved.install_scope, done.install_scope);
         assert_eq!(saved.uninstall_command, done.uninstall_command);
-        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 4);
         assert!(db.pending_external_installations().unwrap().is_empty());
         let stamp:String=db.query_scalar_opt("SELECT json_extract(o.snapshot,'$.full') FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) WHERE i.app_id=?1 AND o.kind='appx_deploy'",[id]).unwrap().unwrap();
         assert_eq!(stamp, full(version, "x64"));
@@ -8211,7 +8234,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         .await
         .unwrap_err();
     assert!(stale.to_string().contains("重新选择"));
-    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 4);
 }
 
 #[cfg(target_os = "linux")]

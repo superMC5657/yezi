@@ -429,6 +429,7 @@ pub fn render_download_task_row(
                     |this| {
                         this.child(
                             Button::new(SharedString::from(format!("dl-retry-{}", task.app_id)))
+                                .debug_selector(|| "download-task-retry".into())
                                 .secondary()
                                 .xsmall()
                                 .compact()
@@ -508,6 +509,7 @@ mod tests {
             icon_bg: None,
             asset_name: "tool.zip".to_string(),
             requested_asset: None,
+            observed_package_choice: None,
             mode: DownloadTaskMode::Install,
             status: DownloadTaskStatus::Downloading,
             downloaded_bytes: downloaded,
@@ -603,6 +605,87 @@ mod tests {
         press_card_key(&mut view, "escape");
         cx.read(|cx| assert!(store.read(cx).navigation.top_modal().is_none()));
         assert_eq!(view.update(|window, cx| window.focused(cx)), Some(origin));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn retry_button_preserves_the_failed_observed_appx_selection(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Context, VisualTestContext, Window};
+        use yezi_core::models::{InstalledApp, VersionSource};
+        const ID: &str = "acme/tool";
+        const ASSET: &str = "tool-windows-x64.msix";
+        struct Row(Entity<AppStore>);
+        impl gpui::Render for Row {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let Some(task) = self.0.read(cx).downloads.get(ID).cloned() else {
+                    return div();
+                };
+                div().size_full().child(render_download_task_row(
+                    &task,
+                    None,
+                    true,
+                    self.0.clone(),
+                    Locale::current(cx),
+                    YeziTheme::global(cx),
+                ))
+            }
+        }
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            AppStore::capture_install_attempts(cx);
+            AppStore::init(cx)
+        });
+        store.update(cx, |s, cx| {
+            s.library.set_installed_apps(vec![InstalledApp {
+                app_id: ID.into(),
+                app_name: "Tool".into(),
+                version: "2.0.0.0".into(),
+                version_source: VersionSource::Probed,
+                installed_at: 100,
+                install_method: "appx_observed".into(),
+                install_scope: None,
+                install_path: r"C:\WindowsApps\Tool.exe".into(),
+                asset_name: String::new(),
+                asset_sha256: String::new(),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            }]);
+            s.update_selected_observed_package(ID, ASSET.into(), [0xab; 32], cx);
+            s.fail_observed_fixture_attempt("Windows refused the first request", cx);
+        });
+        let original = store.read_with(cx, |s, _| s.downloads.get(ID).unwrap().clone());
+        let for_view = store.clone();
+        let window = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let row = cx.new(|_| Row(for_view));
+            gpui_component::Root::new(row, window, cx)
+        });
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let retry = view
+            .debug_bounds("download-task-retry")
+            .expect("existing Retry button")
+            .center();
+        view.simulate_click(retry, gpui::Modifiers::none());
+        view.simulate_click(retry, gpui::Modifiers::none());
+        store.update(&mut view, |s, cx| {
+            let token = format!("appx-choice:{}", "ab".repeat(32));
+            assert_eq!(
+                AppStore::captured_observed_selection(cx),
+                Some((ASSET.into(), token))
+            );
+            let running = s.downloads.get(ID).unwrap();
+            assert_ne!(running.attempt_id, original.attempt_id);
+            assert_eq!(running.status, DownloadTaskStatus::Downloading);
+            s.fail_observed_fixture_attempt("The observed generation changed; choose again", cx);
+            s.retry_download_task(original.clone(), cx);
+            assert!(
+                AppStore::captured_observed_selection(cx).is_none(),
+                "stale failed task tried to rerun"
+            );
+        });
     }
 
     #[test]
