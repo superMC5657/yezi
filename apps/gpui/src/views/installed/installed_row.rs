@@ -859,6 +859,7 @@ fn render_update_action_buttons(
         )
         .child(
             Button::new(SharedString::from(format!("row-upd-{}", app.app_id)))
+                .debug_selector(|| format!("row-upd-{}", app.app_id))
                 .secondary()
                 .xsmall()
                 .compact()

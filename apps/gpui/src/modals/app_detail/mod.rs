@@ -1828,6 +1828,15 @@ mod tests {
         let row = vcx.debug_bounds("detail-install-actions").unwrap();
         let assets = vcx.debug_bounds("detail-toggle-all-assets").unwrap();
         let install = vcx.debug_bounds("detail-primary-action-btn").unwrap();
+        modal.read_with(&vcx, |m, _| {
+            let detail = m.detail.as_ref().unwrap();
+            let shown = crate::modals::app_detail::asset_list::prepare_sorted_assets(
+                &detail.releases,
+                Some("scrollable"),
+                m.selected_asset_name.as_deref(),
+            );
+            assert_eq!(shown.primary.unwrap().name, "scrollable-v1.0.0-asset-0.zip");
+        });
         // The full row must fit exactly the two controls and their 6 px gap.
         assert!((row.size.width - assets.size.width - install.size.width - px(6.)).abs() <= px(1.));
         click_detail(&mut vcx, "detail-primary-action-btn");
@@ -1844,10 +1853,9 @@ mod tests {
         draw_detail(&mut vcx);
         store.read_with(&vcx, |s, _| {
             let task = s.downloads.get("acme/scrollable").unwrap();
-            assert_eq!(
-                task.requested_asset.as_deref(),
-                Some("scrollable-v1.0.0-asset-0.zip")
-            );
+            // The managed default still displays the recommendation but does
+            // not pin it across the live release fetch.
+            assert_eq!(task.requested_asset, None);
             assert!(task.custom_install_dir.is_none() && task.single_file_name.is_none());
         });
     }

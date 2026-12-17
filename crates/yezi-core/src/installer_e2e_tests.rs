@@ -371,15 +371,19 @@ async fn start_mock_github_asset_identity(
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
 async fn same_default_asset_survives_304_cache_healing_and_refresh_before_download() {
-    const ID: &str = "acme/studio";
-    const MAIN: &str = "studio-2.0-linux-x64.zip";
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/selection_entry_release.json"
+    ))
+    .unwrap();
+    let app_id = fixture["app_id"].as_str().unwrap();
+    let primary = fixture["primary"].as_str().unwrap();
     for reversed in [false, true] {
         let tmp = yezi_net::test_support::private_tempdir();
         let (state, _, _) = setup_state(tmp.path());
-        let expected_bytes = b"release fixture for the stable main product";
-        let expected_hash = sha256_hex(expected_bytes);
+        let expected_bytes = fixture["payload"].as_str().unwrap().as_bytes();
+        let expected_hash = fixture["sha256"].as_str().unwrap();
         let mut assets = vec![
-            (MAIN, 8_000_000, expected_bytes.to_vec(), true),
+            (primary, 8_000_000, expected_bytes.to_vec(), true),
             (
                 "studio-2.0-linux-x64-cli.AppImage",
                 8_000_000,
@@ -405,7 +409,7 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
         let log = RequestLog::default();
         let server = start_mock_github_logged(
             MockReleaseSpec {
-                tag_name: "2.0",
+                tag_name: fixture["tag"].as_str().unwrap(),
                 assets,
             },
             Some(log.clone()),
@@ -424,20 +428,20 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
         let assert_default = |detail: &crate::models::AppDetail| {
             let defaults: Vec<_> = detail.releases.iter().filter(|a| a.recommended).collect();
             assert_eq!(defaults.len(), 1, "{:?}", detail.releases);
-            assert_eq!(defaults[0].name, MAIN);
-            assert_eq!(defaults[0].sha256.as_deref(), Some(expected_hash.as_str()));
+            assert_eq!(defaults[0].name, primary);
+            assert_eq!(defaults[0].sha256.as_deref(), Some(expected_hash));
         };
-        let mut fresh = host.resolve_detail(ID, false).await.unwrap();
+        let mut fresh = host.resolve_detail(app_id, false).await.unwrap();
         assert_default(&fresh);
         let source_id = |detail: &crate::models::AppDetail| {
             let mut asset = detail
                 .releases
                 .iter()
-                .find(|a| a.name == MAIN)
+                .find(|a| a.name == primary)
                 .unwrap()
                 .clone();
             assert!(asset.upstream_id.is_some());
-            // The unverified case must not use a SHA or a cache timestamp as a surrogate ID.
+            // The unverified case must not use a SHA or a cache timestamp as a surrogate app_id.
             asset.sha256 = None;
             crate::installer::download::source_token(&detail.core.latest_version, &asset).unwrap()
         };
@@ -450,11 +454,11 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
             a.os = "windows".into();
         }
         fresh.releases.reverse();
-        state.db().unwrap().save_app_detail(ID, &fresh).unwrap();
+        state.db().unwrap().save_app_detail(app_id, &fresh).unwrap();
         let before = server.hits();
-        assert_default(&host.resolve_detail(ID, false).await.unwrap());
+        assert_default(&host.resolve_detail(app_id, false).await.unwrap());
         assert_eq!(server.hits(), before);
-        let refreshed = host.resolve_detail(ID, true).await.unwrap();
+        let refreshed = host.resolve_detail(app_id, true).await.unwrap();
         assert_default(&refreshed);
         assert!(log.lock().unwrap().iter().any(|r| r == "→304"));
         assert_eq!(source_id(&refreshed), origin);
@@ -464,40 +468,80 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
         changed
             .releases
             .iter_mut()
-            .find(|a| a.name == MAIN)
+            .find(|a| a.name == primary)
             .unwrap()
             .upstream_id = Some("123".into());
         assert_ne!(source_id(&changed), origin);
         let forced =
-            crate::repositories::detail_service::resolve_app_detail(&state, sources, ID, true)
+            crate::repositories::detail_service::resolve_app_detail(&state, sources, app_id, true)
                 .await
                 .unwrap();
         assert_default(&forced);
-        let (_, planned) = crate::installer::download::select_download_asset_with_plan(
-            &host,
-            ID,
-            InstallMode::Install,
-            &InstalledLayout::None,
-            None,
-            TargetHost::current(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(planned.name, MAIN);
-        let hub = EventHub::new(16);
-        let got = crate::installer::download::download_only(&hub, &host, ID, None)
+        let old_path = tmp.path().join("studio");
+        let layout = InstalledLayout::YeziPortableDir {
+            app_dir: tmp.path().into(),
+            entry_path: old_path.clone(),
+            kind_hint: Some(AssetKind::PortableZip),
+        };
+        let old = InstalledApp {
+            app_id: app_id.into(),
+            app_name: "Studio".into(),
+            version: "1.0".into(),
+            installed_at: 1,
+            version_source: crate::models::VersionSource::Auto,
+            install_method: "portable_zip".into(),
+            install_scope: Some(crate::models::InstallScope::YeziPortable),
+            install_path: old_path.to_string_lossy().into(),
+            asset_name: "studio-1.0-linux-x64.zip".into(),
+            asset_sha256: "original".into(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        };
+        for entry in ["home", "list", "batch"] {
+            let intent = &fixture["intents"][entry];
+            let mode = match intent["mode"].as_str().unwrap() {
+                "install" => InstallMode::Install,
+                "update" => InstallMode::Update,
+                _ => unreachable!(),
+            };
+            if mode == InstallMode::Update {
+                state.db().unwrap().save_installed_app(&old).unwrap();
+            }
+            let target_layout = if mode == InstallMode::Update {
+                &layout
+            } else {
+                &InstalledLayout::None
+            };
+            let (_, planned) = crate::installer::download::select_download_asset_with_plan(
+                &host,
+                app_id,
+                mode,
+                target_layout,
+                intent["asset"].as_str(),
+                TargetHost::current(),
+            )
             .await
-            .unwrap();
-        assert!(got.verified);
-        assert_eq!(got.sha256, expected_hash);
-        assert_eq!(std::fs::read(got.file_path).unwrap(), expected_bytes);
-        let calls = log.lock().unwrap();
-        let payloads = calls
-            .iter()
-            .filter_map(|s| s.lines().next()?.split_whitespace().nth(1))
-            .filter(|path| path.starts_with("/dl/") && *path != "/dl/SHA256SUMS")
-            .collect::<Vec<_>>();
-        assert_eq!(payloads, [format!("/dl/{MAIN}")]);
+            .unwrap_or_else(|e| panic!("{entry}: {e}"));
+            assert_eq!(planned.name, primary, "{entry}");
+            assert_eq!(planned.sha256.as_deref(), Some(expected_hash), "{entry}");
+            let hub = EventHub::new(16);
+            log.lock().unwrap().clear();
+            let got =
+                crate::installer::download::download_only(&hub, &host, app_id, Some(&planned.name))
+                    .await
+                    .unwrap();
+            assert!(got.verified);
+            assert_eq!(got.sha256, expected_hash);
+            assert_eq!(std::fs::read(got.file_path).unwrap(), expected_bytes);
+            let calls = log.lock().unwrap();
+            let gets = calls
+                .iter()
+                .filter_map(|s| s.lines().next()?.split_whitespace().nth(1))
+                .filter(|path| path.starts_with("/dl/") && *path != "/dl/SHA256SUMS")
+                .collect::<Vec<_>>();
+            assert_eq!(gets, [format!("/dl/{primary}")], "{entry}");
+        }
     }
 }
 

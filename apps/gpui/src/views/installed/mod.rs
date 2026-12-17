@@ -570,6 +570,7 @@ impl InstalledView {
     ) -> AnyElement {
         let store = self.app_store.clone();
         Button::new("installed-update-all-btn")
+            .debug_selector(|| "installed-update-all-btn".into())
             .primary()
             .xsmall()
             .compact()

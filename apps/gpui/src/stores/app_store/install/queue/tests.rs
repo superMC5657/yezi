@@ -2,7 +2,7 @@
 use super::*;
 use crate::stores::tests::{make_installed, make_summary, make_test_core, make_update};
 use crate::stores::DownloadTaskStatus;
-use gpui::TestAppContext;
+use gpui::{IntoElement, Render, TestAppContext, Window};
 use std::cell::RefCell;
 use yezi_core::AppError;
 
@@ -1911,4 +1911,86 @@ fn unfinished_official_windows_uninstall_keeps_both_scope_rows(cx: &mut TestAppC
         assert!(s.library.is_installed(&target.app_id));
         assert!(s.library.is_installed(&other.app_id));
     });
+}
+
+#[derive(Clone)]
+struct FeaturedActionFixture(Entity<AppStore>, String);
+impl Render for FeaturedActionFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::views::featured::HeroBanner::new(
+            "fixture-hero",
+            make_summary(&self.1, &[crate::utils::app_helper::host_os()]),
+            "Fixture",
+            self.0.clone(),
+        )
+    }
+}
+
+#[gpui::test]
+fn featured_and_installed_actions_emit_common_release_intents(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, VisualTestContext};
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../../tests/fixtures/selection_entry_release.json"
+    ))
+    .unwrap();
+    let id = fixture["app_id"].as_str().unwrap();
+    let store = setup(cx);
+    let (_, home) = crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        gpui_component::init(cx);
+        crate::theme::init(cx);
+        let fixture = cx.new(|_| FeaturedActionFixture(store.clone(), id.into()));
+        ((), gpui_component::Root::new(fixture, window, cx))
+    });
+    fn click(vcx: &mut VisualTestContext, selector: &str) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let bounds = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+    let assert_request = |entry: &str, s: &mut AppStore, cx: &mut Context<AppStore>| {
+        let expected = &fixture["intents"][entry];
+        let mode = if expected["mode"] == "install" {
+            InstallMode::Install
+        } else {
+            InstallMode::Update
+        };
+        let job = Recorder::take(cx, id, mode, None);
+        assert_eq!(
+            job.request.asset_name.as_deref(),
+            expected["asset"].as_str(),
+            "{entry}"
+        );
+        assert_eq!(job.in_batch, entry == "batch");
+        s.receive_install(job, Err(AppError::new("fixture boundary").into()), cx);
+    };
+    let mut home = VisualTestContext::from_window(home.into(), cx);
+    click(&mut home, "featured-hero-install");
+    store.update(&mut home, |s, cx| {
+        assert_request("home", s, cx);
+        s.downloads.dismiss_task(id);
+    });
+    store.update(cx, |s, cx| {
+        s.library
+            .set_installed_apps(vec![make_installed(id, "portable_zip")]);
+        s.library.replace_updates(vec![make_update(id)]);
+        cx.notify();
+    });
+    let (_, list) = crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        let v = cx.new(|cx| crate::views::installed::InstalledView::new(store.clone(), window, cx));
+        ((), gpui_component::Root::new(v, window, cx))
+    });
+    let mut list = VisualTestContext::from_window(list.into(), cx);
+    click(&mut list, &format!("row-upd-{id}"));
+    store.update(&mut list, |s, cx| {
+        assert_request("list", s, cx);
+        s.downloads.dismiss_task(id);
+    });
+    click(&mut list, "installed-update-all-btn");
+    store.update(&mut list, |s, cx| assert_request("batch", s, cx));
 }

@@ -174,6 +174,7 @@ impl RenderOnce for HeroBanner {
                 let id_for_install = action_app_id.clone();
                 h_flex()
                     .id(SharedString::from(install_action_id.clone()))
+                    .debug_selector(|| "featured-hero-install".into())
                     .h(theme.space(30.0))
                     .px(px(12.0))
                     .gap(px(6.0))
