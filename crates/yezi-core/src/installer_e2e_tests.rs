@@ -645,6 +645,173 @@ async fn scanner_mac_bundle_xml_and_binary_shell_requests_normalize_without_remo
     }
 }
 
+// No package or installation is executed here. Exercise the actual loopback Release,
+// current installed row, planner, checksum manifest and transfer that precede deployment.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
+    use crate::installer::download::{download_only, select_download_asset_with_plan};
+    let linux = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let system = |kind| InstalledLayout::SystemInstaller {
+        kind_hint: Some(kind),
+        install_path: PathBuf::from("fixture"),
+        has_uninstaller: true,
+    };
+    for (host, layout, correct, crossed, method) in [
+        (
+            windows,
+            system(AssetKind::Msi),
+            "studio-2.0-windows-x64.msi",
+            "studio-setup-2.0-windows-x64.exe",
+            "msi",
+        ),
+        (
+            windows,
+            InstalledLayout::ExternalSingleBinary {
+                binary_path: PathBuf::from("studio.exe"),
+                parent_is_shared: true,
+            },
+            "studio-2.0-windows-x64.exe",
+            "studio-2.0-windows-x64.msi",
+            "portable_binary",
+        ),
+        (
+            windows,
+            system(AssetKind::SetupExe),
+            "studio-2.0-windows-x64.msixbundle",
+            "studio-setup-2.0-windows-x64.exe",
+            "setup_exe",
+        ),
+        (
+            linux,
+            system(AssetKind::Deb),
+            "studio_2.0_amd64.deb",
+            "studio-2.0-linux-x86_64.rpm",
+            "deb",
+        ),
+        (
+            linux,
+            system(AssetKind::Rpm),
+            "studio-2.0-linux-x86_64.rpm",
+            "studio_2.0_amd64.deb",
+            "rpm",
+        ),
+        (
+            linux,
+            InstalledLayout::LinuxAppImage {
+                file_path: PathBuf::from("studio.AppImage"),
+                is_yezi_managed: true,
+            },
+            "studio-2.0-linux-x86_64.AppImage",
+            "studio-2.0-linux-x86_64.rpm",
+            "appimage",
+        ),
+    ] {
+        let temp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(temp.path());
+        let id = "acme/studio";
+        let old = correct.replace("2.0", "1.0");
+        seed_installed(
+            &state,
+            InstalledApp {
+                app_id: id.into(),
+                app_name: "Studio".into(),
+                version: "1.0".into(),
+                version_source: VersionSource::Auto,
+                installed_at: 1,
+                install_method: method.into(),
+                install_scope: None,
+                install_path: "fixture".into(),
+                asset_name: old.clone(),
+                asset_sha256: sha256_hex(b"previous"),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            },
+        );
+        let other = correct.replace("studio", "viewer");
+        let bad_arch = correct
+            .replace("x64", "arm64")
+            .replace("x86_64", "aarch64")
+            .replace("amd64", "arm64");
+        let data = correct.as_bytes().to_vec();
+        let log = RequestLog::default();
+        let server = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "2.0",
+                assets: vec![
+                    (&other, 8_000_000, b"wrong product".to_vec(), true),
+                    (&bad_arch, 8_000_000, b"wrong arch".to_vec(), true),
+                    (crossed, 8_000_000, b"wrong layout".to_vec(), true),
+                    (correct, 8_000_000, data.clone(), true),
+                ],
+            },
+            Some(log.clone()),
+            false,
+        )
+        .await;
+        let source = SourcesHost {
+            state: &state,
+            system_tools: true,
+            sources: DetailSources {
+                github_api_base: Some(&server.base),
+                forge: None,
+            },
+        };
+        FIXTURE_APPX_DEPLOYMENT
+            .scope(true, async {
+                for denied in [other.as_str(), bad_arch.as_str(), crossed] {
+                    let result = select_download_asset_with_plan(
+                        &source,
+                        id,
+                        InstallMode::Update,
+                        &layout,
+                        Some(denied),
+                        host,
+                    )
+                    .await;
+                    assert!(result.is_err(), "unexpected {denied} for {old}: {result:?}");
+                }
+                assert!(!log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.starts_with("GET /dl/") && !s.starts_with("GET /dl/SHA256SUMS ")));
+                for explicit in [None, Some(correct)] {
+                    let (_, asset) = select_download_asset_with_plan(
+                        &source,
+                        id,
+                        InstallMode::Update,
+                        &layout,
+                        explicit,
+                        host,
+                    )
+                    .await
+                    .unwrap_or_else(|e| panic!("{old} -> {correct} ({explicit:?}): {e}"));
+                    assert_eq!(asset.name, correct);
+                    assert_eq!(asset.sha256.as_deref(), Some(sha256_hex(&data).as_str()));
+                }
+                let result = download_only(&EventHub::new(16), &source, id, Some(correct))
+                    .await
+                    .unwrap();
+                assert!(result.verified);
+                assert_eq!(result.sha256, sha256_hex(&data));
+                assert_eq!(std::fs::read(result.file_path).unwrap(), data);
+            })
+            .await;
+        let payloads: Vec<_> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.lines().next()?.split_whitespace().nth(1))
+            .filter(|p| p.starts_with("/dl/") && *p != "/dl/SHA256SUMS")
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(payloads, [format!("/dl/{correct}")]);
+    }
+}
+
 fn win_host() -> TargetHost {
     TargetHost {
         os: DetectedOs::Windows,
