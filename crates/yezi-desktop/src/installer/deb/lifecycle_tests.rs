@@ -1,0 +1,272 @@
+//! Only the process boundary is redirected. Never call pkexec or use the host dpkg database.
+use crate::installer::{
+    engine::EngineEnv, leftovers::Outcome, managed, InstallEngine, InstallMode, InstallRequest,
+    InstallerHost, TestInstallerHost,
+};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use yezi_model::models::{AppDetail, DownloadState};
+use yezi_net::test_support::{serve, Reply};
+
+tokio::task_local! {static ROOT: PathBuf;}
+const APP: &str = "acme/orca";
+
+pub(super) fn sandbox_dpkg(root: &Path) -> Command {
+    assert!(root.ends_with("isolated-root") && root.is_absolute());
+    assert_eq!(root.canonicalize().unwrap(), root);
+    assert!(root.join("var/lib/dpkg/status").is_file());
+    let mut command = super::system::command("/usr/bin/dpkg");
+    command
+        .arg(format!("--root={}", root.display()))
+        .arg(format!("--admindir={}/var/lib/dpkg", root.display()))
+        .arg(format!("--log={}/dpkg.log", root.display()))
+        .arg("--force-not-root");
+    command
+}
+
+fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Vec<u8> {
+    let folder = root.join("source");
+    for d in ["DEBIAN", "usr/bin", "usr/share/applications"] {
+        fs::create_dir_all(folder.join(d)).unwrap();
+    }
+    fs::write(folder.join("DEBIAN/control"),format!("Package: {package}\nVersion: {version}\nArchitecture: {arch}\n{extra}Maintainer: Fixture <fixture@example.invalid>\nDescription: Fixture\n")).unwrap();
+    for name in ["abc-tool", "real-editor"] {
+        let path = folder.join("usr/bin").join(name);
+        fs::write(&path, b"fixture, never run").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        folder.join("usr/share/applications/editor.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Editor\nExec=real-editor %U\n",
+    )
+    .unwrap();
+    let target = root.join("fixture.deb");
+    assert!(Command::new("/usr/bin/dpkg-deb")
+        .args(["--build", "--root-owner-group"])
+        .arg(folder)
+        .arg(&target)
+        .status()
+        .unwrap()
+        .success());
+    fs::read(target).unwrap()
+}
+
+async fn run(
+    host: &TestInstallerHost,
+    mode: InstallMode,
+    bytes: Vec<u8>,
+    expect_runner: bool,
+) -> crate::AppResult<yezi_model::models::InstalledApp> {
+    let digest = yezi_model::sha256_digest_hex(&bytes);
+    let server = serve(move |_| Reply::ok(bytes.clone())).await;
+    let mut detail: AppDetail = serde_json::from_value(serde_json::json!({
+        "id":APP,"name":"Orca","repo":"orca","owner":"acme","icon":"","icon_bg":"","description":"",
+        "stars":0,"forks":0,"license":"MIT","category":"","category_name":"","platforms":["linux"],
+        "latest_version":"2.0.0","is_verified":true,"readme_markdown":"","changelog":"",
+        "releases":[{"name":"review-ide_2.0.0_all.deb","download_url":format!("{}/pkg.deb",server.base),
+            "size_bytes":5000000,"kind":"deb","os":"linux","arch":"universal","sha256":digest}]
+    })).unwrap();
+    if mode == InstallMode::Update {
+        // A second build sorts first and would fail before the expected package was fetched.
+        let mut other = detail.releases[0].clone();
+        other.name = "aaa-edition_2.0.0_all.deb".into();
+        other.sha256 = Some("0".repeat(64));
+        detail.releases.insert(0, other);
+    }
+    host.db().unwrap().save_app_detail(APP, &detail).unwrap();
+    let env = EngineEnv {
+        host: yezi_assets::TargetHost::current(),
+        run_external_installer: if expect_runner {
+            |path, _, _| {
+                Box::pin(async move {
+                    assert!(path.starts_with("/proc"));
+                    tokio::task::yield_now().await;
+                    assert!(fs::write(path, b"changed").is_err());
+                    let root = ROOT.with(Clone::clone);
+                    let result = sandbox_dpkg(&root)
+                        .stderr(std::process::Stdio::piped())
+                        .args(["-i", "--"])
+                        .arg(path)
+                        .output()
+                        .unwrap();
+                    if !result.status.success() {
+                        return Err(String::from_utf8_lossy(&result.stderr).into_owned().into());
+                    }
+                    Ok(())
+                })
+            }
+        } else {
+            |_, _, _| panic!("incompatible package reached the system installer")
+        },
+    };
+    let root = host.deb.as_ref().unwrap().sandbox.clone().unwrap();
+    ROOT.scope(
+        root,
+        InstallEngine::install_or_update_with_env(
+            None,
+            host,
+            InstallRequest {
+                app_id: APP.into(),
+                mode,
+                ..Default::default()
+            },
+            env,
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
+    if ["/usr/bin/dpkg-deb", "/usr/bin/dpkg", "/usr/bin/dpkg-query"]
+        .iter()
+        .any(|tool| !Path::new(tool).is_file())
+    {
+        eprintln!("Skipping isolated dpkg test: Debian tools unavailable");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("isolated-root");
+    for dir in [
+        "var/lib/dpkg",
+        "lists/partial",
+        "archives/partial",
+        "empty",
+        "log",
+    ] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    // Verification requires an installed dpkg sentinel, as on a live Debian root.
+    fs::write(root.join("var/lib/dpkg/status"),"Package: dpkg\nStatus: install ok installed\nArchitecture: all\nVersion: 1.0\nMaintainer: Fixture <fixture@example.invalid>\nDescription: Fixture\n\n").unwrap();
+    let mut host =
+        TestInstallerHost::new(yezi_db::Database::open(dir.path().join("app.db")).unwrap());
+    host.data_dir = Some(dir.path().to_owned());
+    let sys = super::consent::Fixture::sandbox(root.clone());
+    host.deb = Some(std::sync::Arc::new(sys));
+    let pkg = |name, version, extra| deb(dir.path(), name, version, "all", extra);
+    for _ in 0..2 {
+        let app = run(
+            &host,
+            InstallMode::Install,
+            pkg("review-ide", "1.0.0", ""),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.version, "1.0.0");
+        assert_eq!(
+            Path::new(&app.install_path),
+            root.join("usr/bin/real-editor")
+        );
+        assert_eq!(managed::load_installed_apps(&host).await.unwrap().len(), 1);
+    }
+    assert!(matches!(
+        InstallEngine::uninstall_reviewed(&host, APP, None, false)
+            .await
+            .unwrap(),
+        Outcome::Confirm { .. }
+    ));
+    let arch = String::from_utf8(
+        Command::new("/usr/bin/dpkg")
+            .arg("--print-architecture")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let other_arch = deb(dir.path(), "review-ide", "1.5.0", arch.trim(), "");
+    let err = run(&host, InstallMode::Update, other_arch, false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("不匹配"), "{err}");
+    for (name, ver) in [("other-edition", "1.5.0"), ("review-ide", "0.9.0")] {
+        let err = run(&host, InstallMode::Update, pkg(name, ver, ""), false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("未执行"), "{err}");
+        assert_eq!(
+            host.db()
+                .unwrap()
+                .get_installed_app(APP)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.0.0"
+        );
+        assert_eq!(host.downloads().snapshot()[0].state, DownloadState::Error);
+    }
+    let app = run(
+        &host,
+        InstallMode::Update,
+        pkg("review-ide", "1:1.5.0-2", "Priority: optional\n"),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(app.version, "1.5.0");
+    assert_eq!(
+        managed::load_installed_apps(&host).await.unwrap()[0].version,
+        "1.5.0"
+    );
+    assert_eq!(
+        host.downloads().snapshot()[0].state,
+        DownloadState::Verified
+    );
+    assert!(
+        matches!(InstallEngine::uninstall_reviewed(&host,APP,None,false).await.unwrap(),Outcome::Confirm{package:Some(package),..} if package.contains("review-ide:all 1:1.5.0-2"))
+    );
+    let err = run(
+        &host,
+        InstallMode::Update,
+        pkg("review-ide", "1:1.6.0-1", "Depends: missing-fixture-dep\n"),
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("部分安装"), "{err}");
+    assert_eq!(
+        host.db()
+            .unwrap()
+            .get_installed_app(APP)
+            .unwrap()
+            .unwrap()
+            .version,
+        "1.5.0"
+    );
+    let repaired = run(
+        &host,
+        InstallMode::Update,
+        pkg("review-ide", "1:1.6.0-1", ""),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(repaired.version, "1.6.0");
+    let exe = root.join("usr/bin/real-editor");
+    let moved = root.join("parked");
+    fs::rename(&exe, &moved).unwrap();
+    assert!(managed::load_installed_apps(&host)
+        .await
+        .unwrap()
+        .is_empty());
+    let err = managed::launch_installed_app(&host, APP).unwrap_err();
+    assert!(err.to_string().contains("原 deb"), "{err}");
+    fs::rename(&moved, &exe).unwrap();
+    assert_eq!(managed::load_installed_apps(&host).await.unwrap().len(), 1);
+    let Outcome::Confirm { token, .. } = InstallEngine::uninstall_reviewed(&host, APP, None, false)
+        .await
+        .unwrap()
+    else {
+        panic!("missing preview")
+    };
+    let outcome = InstallEngine::uninstall_reviewed(&host, APP, Some(token), false)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Done { .. }), "{outcome:?}");
+    assert!(!exe.exists());
+    assert!(host.db().unwrap().get_installed_app(APP).unwrap().is_none());
+}

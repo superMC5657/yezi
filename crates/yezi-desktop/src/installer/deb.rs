@@ -2,49 +2,122 @@
 #![cfg(target_os = "linux")]
 #[cfg(test)]
 pub(super) mod consent;
+mod install;
+#[cfg(test)]
+mod lifecycle_tests;
+pub(super) use install::{deploy, Identity};
 mod policy;
 mod system;
 #[cfg(test)]
 mod transaction;
 
 use super::InstallerHost;
-use policy::{identify, inspect, valid, Plan, System, MANUAL};
-use std::sync::Arc;
+use policy::{inspect, Plan, System, MANUAL};
+use std::{
+    fs::File,
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use system::Native;
 use yezi_model::models::InstalledApp;
 
-pub(super) fn archive_identity(path: &std::path::Path) -> Result<String, String> {
+/// Keep the descriptor open until dpkg exits. Both metadata inspection and the
+/// privileged installer reopen the same immutable file, even across a long prompt.
+pub(super) struct Archive {
+    _file: File,
+    pub path: PathBuf,
+    pub identity: Identity,
+}
+
+// memfd storage is backed by shmem. Refuse only when the archive itself
+// exceeds reported available memory plus swap. Missing statistics are not a veto.
+fn available_shmem(info: &str) -> Option<u64> {
+    let kib = |name: &str| {
+        info.lines()
+            .find_map(|line| line.strip_prefix(name))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+    };
+    kib("MemAvailable:")?
+        .checked_add(kib("SwapFree:")?)?
+        .checked_mul(1024)
+}
+
+#[test]
+fn memory_estimate_includes_swap_and_requires_both_fields() {
+    assert_eq!(
+        available_shmem("MemAvailable: 8 kB\nSwapFree: 4 kB\n"),
+        Some(12 * 1024)
+    );
+    assert_eq!(available_shmem("MemAvailable: 8 kB\n"), None);
+}
+
+impl Archive {
+    pub fn prepare(source: &Path, sha256: &str) -> crate::AppResult<Self> {
+        use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+        use std::io::Read;
+
+        let input = File::open(source)?;
+        let len = input.metadata()?.len();
+        if std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|info| available_shmem(&info))
+            .is_some_and(|available| len > available)
+        {
+            return Err("可用内存和交换空间不足以封存 deb 安装包，请释放内存后重试".into());
+        }
+        let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
+        let fd = memfd_create("yezi.deb", flags | MemfdFlags::NOEXEC_SEAL)
+            .or_else(|err| match err {
+                rustix::io::Errno::INVAL => memfd_create("yezi.deb", flags),
+                _ => Err(err),
+            })
+            .map_err(|e| format!("无法创建 deb 封存文件，请检查系统内存或内核支持：{e}"))?;
+        let mut file = File::from(fd);
+        std::io::copy(&mut input.take(len), &mut file)
+            .map_err(|e| format!("无法封存 deb，请检查可用内存和交换空间：{e}"))?;
+        fcntl_add_seals(
+            &file,
+            SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
+        )
+        .map_err(std::io::Error::from)?;
+        let path = PathBuf::from(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            file.as_raw_fd()
+        ));
+        let (_, digest) = super::downloader_progress::sha256_of_file_blocking(&path)?;
+        if !digest.eq_ignore_ascii_case(sha256) {
+            return Err("deb 安装包与下载时的校验值不符，请重新下载".into());
+        }
+        let identity = archive_identity(&path)?;
+        Ok(Self {
+            _file: file,
+            path,
+            identity,
+        })
+    }
+}
+
+fn archive_identity(path: &Path) -> Result<Identity, String> {
     let file = path
         .to_str()
         .filter(|_| path.is_absolute())
         .ok_or("无效的 deb 路径")?;
     let field = |key| {
-        Native
-            .query("/usr/bin/dpkg-deb", &["-f", file, key])
-            .map(|s| s.trim_end().to_string())
+        let output = system::query_output("/usr/bin/dpkg-deb", &["-f", file, key])
+            .map_err(|_| "无法使用 dpkg-deb，请检查系统是否支持 deb 或选择其他格式")?;
+        if output.code != Some(0) {
+            return Err("无法读取 deb 安装包，请检查文件是否完整".to_owned());
+        }
+        Ok(output.stdout.trim_end().to_string())
     };
     let (name, architecture, version) =
         (field("Package")?, field("Architecture")?, field("Version")?);
-    if !valid(&format!("{name}:{architecture}"), &version) {
-        return Err("无效的 deb 归档身份".into());
-    }
-    Ok(format!("{name}|{architecture}|{version}"))
-}
-
-pub(super) fn lock_archive(
-    guard: &super::coordination::InstallLockGuard,
-    archive: &str,
-) -> Result<(), String> {
-    let parts: Vec<_> = archive.split('|').collect();
-    let [name, arch, version] = parts.as_slice() else {
-        return Err(MANUAL.into());
-    };
-    let identity = format!("{name}:{arch}");
-    if !valid(&identity, version) {
-        return Err(MANUAL.into());
-    }
-    guard.lock_package(&identity)?;
-    guard.invalidate()
+    Identity::new(name, architecture, version)
 }
 
 #[cfg(test)]
@@ -53,25 +126,16 @@ fn archive_and_remove_compete_across_application_ids() {
     let locks = super::InstallLockRegistry::new();
     let install = locks.try_acquire("first/product").unwrap();
     let remove = locks.try_acquire("second/product").unwrap();
-    lock_archive(&install, "fixture|amd64|1.0").unwrap();
+    install.lock_package("fixture:amd64").unwrap();
     assert!(remove.lock_package("fixture:amd64").is_err());
     drop(install);
     remove.lock_package("fixture:amd64").unwrap();
 }
 
-fn installed(sys: &dyn System, app: &InstalledApp, raw: &str) -> Result<String, String> {
-    let p = identify(sys, &app.install_path)?;
-    if p.receipt != raw {
-        return Err("deb 归档与已安装软件包不匹配，请核对安装结果".into());
-    }
-    Ok(format!("{}|{}", p.receipt, p.file))
-}
-
-pub(super) fn attest(app: &InstalledApp, raw: &str) -> Result<String, String> {
-    installed(&Native, app, raw)
-}
-
 trait Host: System {
+    fn root(&self) -> &Path {
+        Path::new("/")
+    }
     fn authorize(&self, args: &[String]) -> Result<i32, String>;
 }
 impl Host for Native {
@@ -162,7 +226,11 @@ async fn prepare(
             .map_err(|_| "安装凭据已失配或不可读，请使用系统包管理器")?
     };
     let sys = host(state)?;
-    let (plan, direct) = super::run_blocking(move || inspect(&*sys, &path, purge)).await??;
+    let (plan, direct) = super::run_blocking(move || {
+        let path = install::logical_path(&*sys, &path)?;
+        inspect(&*sys, &path, purge)
+    })
+    .await??;
     let p = &plan.package;
     if let Some(proof) = &receipt {
         if proof != &p.receipt && proof != &format!("{}|{}", p.receipt, p.file) {
@@ -201,7 +269,12 @@ pub(super) async fn execute(
     }
     let path = app.install_path.trim_matches('"').to_owned();
     let sys = host(state)?;
-    Ok(super::run_blocking(move || authorized(&*sys, &plan, &path, purge)).await??)
+    super::run_blocking(move || {
+        let path = install::logical_path(&*sys, &path)?;
+        authorized(&*sys, &plan, &path, purge)
+    })
+    .await?
+    .map_err(Into::into)
 }
 
 /// Used for discovery hints only. The consent path always rechecks ownership.
@@ -431,13 +504,14 @@ fn inspect_ownership(path: &str, mgr: Manager) -> Option<Ownership> {
     .then_some(owned)
 }
 
-pub(super) const INSTALL_UNAVAILABLE: &str =
-    "暂不支持自动安装或更新 deb。请先选择「仅下载」，再使用系统包管理器安装。";
-
-pub(super) fn install_status(_argv: &[String]) -> Result<std::process::ExitStatus, String> {
-    // A user-owned path cannot prove that dpkg will reopen the SHA-verified
-    // archive after elevation. Install-mode temporary downloads do not survive.
-    Err(INSTALL_UNAVAILABLE.into())
+#[test]
+fn changed_deb_is_rejected_before_reading_metadata() {
+    let source = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(source.path(), b"replaced").unwrap();
+    let err = Archive::prepare(source.path(), &policy::hash("downloaded"))
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("校验值不符"));
 }
 
 #[cfg(test)]

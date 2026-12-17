@@ -276,6 +276,31 @@ pub(super) fn standalone_candidate(
         }))
 }
 
+/// Bind an imported image to its original location for updates only.
+/// Neither the binding nor a later successful update authorizes removal.
+fn image_layout(app: &InstalledApp, instance: &Installation) -> Option<&'static str> {
+    if app.install_scope != Some(InstallScope::ExternalInplace)
+        || !matches!(instance.ownership.as_str(), "unknown" | "external")
+        || app
+            .uninstall_command
+            .as_deref()
+            .is_some_and(|cmd| !cmd.trim().is_empty())
+        || super::AssetKind::from_str_opt(&app.install_method)
+            .is_some_and(|kind| kind.is_system_package())
+    {
+        return None;
+    }
+    let extension = Path::new(&app.install_path).extension()?;
+    let layout = if cfg!(target_os = "linux") && extension.eq_ignore_ascii_case("appimage") {
+        "appimage"
+    } else if cfg!(target_os = "macos") && extension.eq_ignore_ascii_case("app") {
+        "bundle"
+    } else {
+        return None;
+    };
+    (instance.layout == "unknown" || instance.layout == layout).then_some(layout)
+}
+
 /// A removal grant still requires a separate uninstall preview and confirmation.
 pub fn preview_file_consent(
     state: &dyn InstallerHost,
@@ -286,7 +311,8 @@ pub fn preview_file_consent(
         return Err("无效的文件授权请求".into());
     }
     let (guard, app, instance) = current(state, &id, false)?;
-    if !external_file(&app, &instance)
+    let image = action == BindFile && image_layout(&app, &instance).is_some();
+    if (!image && !external_file(&app, &instance))
         || yezi_scanner::NodePm::from_method(&app.install_method).is_some()
     {
         return Ok(None);
@@ -295,7 +321,8 @@ pub fn preview_file_consent(
         let db = state.db()?;
         require_path_detached(&db, &instance)?;
     }
-    if instance.layout == "unknown"
+    if !image
+        && instance.layout == "unknown"
         && instance.removal_grant.is_none()
         && !standalone_candidate(state, &app)?
     {
@@ -314,7 +341,7 @@ pub fn preview_file_consent(
         }
         result => result?,
     };
-    let bound = instance.layout == "single_file" && instance.file_proof.as_ref() == Some(&proof);
+    let bound = instance.layout != "unknown" && instance.file_proof.as_ref() == Some(&proof);
     if (action == BindFile && bound)
         || (action == AllowRemoval && instance.removal_grant.as_ref() == Some(&proof))
     {
@@ -354,6 +381,25 @@ fn review_file(
             verify_entry(state, app, instance)?;
         }
         return command_path::preview(state, instance, Path::new(&app.install_path), remove);
+    }
+    if action == BindFile && image_layout(app, instance).is_some() {
+        reject_package_entry(state, app)?;
+        let path = Path::new(&app.install_path);
+        protected::owned(state, &app.app_id, path)?;
+        #[cfg(target_os = "linux")]
+        let proof = {
+            let proof = single_file::proof(path)?;
+            super::platform::linux::check_appimage_header(&mut std::fs::File::open(path)?)?;
+            proof
+        };
+        #[cfg(target_os = "macos")]
+        let proof = super::bundle::prove(app)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return Ok((
+            app.install_path.clone(),
+            "仅允许在此位置更新应用，保留旧版本备份，不授权移除。".into(),
+            proof,
+        ));
     }
     if !external_file(app, instance) {
         return Err("仅可为纳管的外部独立程序设置权限".into());
@@ -475,9 +521,13 @@ pub(super) fn apply_locked(
         // The grant carries its own proof. It never changes the upgrade target.
         let count = if action == BindFile {
             db.exec_write(
-                "UPDATE installation_instances SET layout='single_file',ownership='external',
+                "UPDATE installation_instances SET layout=?3,ownership='external',
                  file_proof=?1,removal_grant=NULL WHERE installation_id=?2",
-                params![proof, instance.installation_id],
+                params![
+                    proof,
+                    instance.installation_id,
+                    image_layout(&app, &instance).unwrap_or("single_file")
+                ],
             )?
         } else {
             db.exec_write(
@@ -599,6 +649,68 @@ mod tests {
         host.db().unwrap().save_installed_app(&app).unwrap();
         host
     }
+    #[tokio::test]
+    async fn imported_appimage_binds_updates_in_place_and_never_grants_removal() {
+        use crate::installer::{managed, InstallMode, InstallRequest};
+        use yezi_net::test_support::{serve, Reply};
+        let dir = tempfile::tempdir().unwrap();
+        let host = fixture(dir.path());
+        let path = dir.path().join("bin/My.AppImage");
+        let mut image = vec![0u8; 65];
+        image[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        image[8..11].copy_from_slice(b"AI\x02");
+        image[16] = 3;
+        fs::write(&path, &image).unwrap();
+        let mut app = host.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+        app.install_path = path.to_string_lossy().into_owned();
+        managed::record_installed(&host.db().unwrap(), &app).unwrap();
+        let stale = preview_file_consent(&host, ID.into(), BindFile)
+            .unwrap()
+            .unwrap();
+        image[64] = 1;
+        fs::write(&path, &image).unwrap();
+        assert!(actions::apply(&host, stale.token).await.is_err());
+        let plan = preview_file_consent(&host, ID.into(), BindFile)
+            .unwrap()
+            .unwrap();
+        assert_eq!(Path::new(&plan.target), path);
+        image[64] = 2;
+        let sha = yezi_model::sha256_digest_hex(&image);
+        let payload = image.clone();
+        let server = serve(move |_| Reply::ok(payload.clone())).await;
+        let detail=serde_json::from_value(serde_json::json!({
+            "id":ID,"name":"jbgit","repo":"jbgit","owner":"owner","icon":"","icon_bg":"","description":"",
+            "stars":0,"forks":0,"license":"MIT","category":"","category_name":"","platforms":["linux"],
+            "latest_version":"2.0.0","is_verified":true,"readme_markdown":"","changelog":"",
+            "releases":[{"name":"upstream.AppImage","download_url":format!("{}/file",server.base),
+            "size_bytes":5000000,"kind":"appimage","os":"linux","arch":"universal","sha256":sha}]
+        })).unwrap();
+        host.db().unwrap().save_app_detail(ID, &detail).unwrap();
+        let installed = InstallEngine::install_or_update_with_env(
+            None,
+            &host,
+            InstallRequest {
+                app_id: ID.into(),
+                mode: InstallMode::Update,
+                binding_token: Some(plan.token),
+                ..Default::default()
+            },
+            yezi_assets::TargetHost::current(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(installed.install_scope, Some(InstallScope::ExternalInplace));
+        assert_eq!(installed.install_path, app.install_path);
+        assert_eq!(installed.version, "2.0.0");
+        assert_eq!(fs::read(&path).unwrap(), image);
+        assert!(preview_file_consent(&host, ID.into(), BindFile)
+            .unwrap()
+            .is_none());
+        assert!(remove(&host, None).await.is_err());
+        assert!(path.is_file());
+        assert_eq!(fs::read(dir.path().join("bin/rg")).unwrap(), b"original");
+    }
+
     #[tokio::test]
     async fn external_binding_does_not_grant_removal_and_restore_never_clobbers() {
         let dir = tempfile::tempdir().unwrap();

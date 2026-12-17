@@ -104,6 +104,73 @@ fn busy(s: &AppStore, cx: &App) {
 }
 
 #[gpui::test]
+fn only_background_install_failures_need_a_toast(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let id = "acme/tool";
+    store.update(cx, |s, cx| {
+        s.replace_or_open_app_detail("ACME/Tool".into(), false, cx);
+        s.quick_install(id, cx);
+        let job = Recorder::take(cx, id, InstallMode::Install, None);
+        s.receive_install(job, Err(AppError::new("setup failed").into()), cx);
+        assert_eq!(
+            s.downloads.get(id).unwrap().message.as_deref(),
+            Some("setup failed")
+        );
+        assert!(s.toast_store().unwrap().read(cx).toasts().is_empty());
+        s.quick_install(id, cx);
+        let job = Recorder::take(cx, id, InstallMode::Install, None);
+        s.replace_or_open_app_detail("acme/other".into(), false, cx);
+        s.receive_install(job, Err(AppError::new("late failure").into()), cx);
+        let toasts = s.toast_store().unwrap().read(cx).toasts();
+        assert_eq!(toasts.len(), 1);
+        assert!(toasts[0].text.contains("late failure"));
+    });
+}
+
+#[gpui::test]
+fn authorization_and_background_download_use_the_visible_modal(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let id = "acme/tool";
+    store.update(cx, |s, cx| {
+        s.replace_or_open_app_detail("ACME/Tool".into(), false, cx);
+        s.quick_install(id, cx);
+        let job = Recorder::take(cx, id, InstallMode::Install, None);
+        s.receive_install(job, Err(AppError::AuthorizationCancelled.into()), cx);
+        let task = s.downloads.get(id).unwrap();
+        assert_eq!(task.status, DownloadTaskStatus::Cancelled);
+        assert_eq!(
+            task.message.as_deref(),
+            Some(t(Locale::EnUs, "toast.authorization_cancelled"))
+        );
+        for visible in [true, false] {
+            if !visible {
+                s.replace_or_open_app_detail("other/tool".into(), false, cx);
+            }
+            s.downloads.begin_command(
+                id,
+                crate::stores::DownloadTaskMode::DownloadOnly,
+                None,
+                None,
+                None,
+                Default::default(),
+            );
+            s.receive_download(id, Err(AppError::new("connection lost")), cx);
+            assert_eq!(
+                s.downloads.get(id).unwrap().status,
+                DownloadTaskStatus::Error
+            );
+            let messages = s.toast_store().unwrap().read(cx).toasts();
+            if visible {
+                assert!(messages.is_empty());
+            } else {
+                assert_eq!(messages.len(), 1);
+                assert!(messages[0].text.contains("connection lost"));
+            }
+        }
+    });
+}
+
+#[gpui::test]
 fn cancel_download_tracks_only_a_live_transfer_and_waits_for_the_receipt(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());

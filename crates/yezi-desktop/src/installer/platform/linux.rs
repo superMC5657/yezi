@@ -225,6 +225,29 @@ pub fn appimage_launch_argv(path: &Path) -> Vec<String> {
     vec![path.to_string_lossy().to_string()]
 }
 
+#[cfg(target_os = "linux")]
+pub(in crate::installer) fn check_appimage_header(
+    input: &mut impl std::io::Read,
+) -> Result<(), String> {
+    let mut header = [0u8; 64];
+    input.read_exact(&mut header).map_err(|e| e.to_string())?;
+    let kind = match header[5] {
+        1 => u16::from_le_bytes([header[16], header[17]]),
+        2 => u16::from_be_bytes([header[16], header[17]]),
+        _ => 0,
+    };
+    if &header[..4] != b"\x7fELF"
+        || !matches!(header[4], 1 | 2)
+        || header[6] != 1
+        || &header[8..10] != b"AI"
+        || !matches!(header[10], 1 | 2)
+        || !matches!(kind, 2 | 3)
+    {
+        return Err("文件缺少有效的 AppImage 可执行文件头".into());
+    }
+    Ok(())
+}
+
 /// Place a downloaded AppImage without touching any unbound target. Keep the
 /// previous object until the caller has durably recorded the result.
 #[cfg(target_os = "linux")]
@@ -281,22 +304,7 @@ pub(in crate::installer) fn place_appimage(
     if !meta.is_file() {
         return Err("AppImage 下载不是普通文件".into());
     }
-    let mut header = [0u8; 64];
-    input.read_exact(&mut header).map_err(failure)?;
-    let kind = match header[5] {
-        1 => u16::from_le_bytes([header[16], header[17]]),
-        2 => u16::from_be_bytes([header[16], header[17]]),
-        _ => 0,
-    };
-    if &header[..4] != b"\x7fELF"
-        || !matches!(header[4], 1 | 2)
-        || header[6] != 1
-        || &header[8..10] != b"AI"
-        || !matches!(header[10], 1 | 2)
-        || !matches!(kind, 2 | 3)
-    {
-        return Err("下载文件缺少有效的 AppImage 可执行文件头".into());
-    }
+    check_appimage_header(&mut input)?;
     input.rewind().map_err(failure)?;
 
     // Check the path using Linux directory handles. Never create directories
@@ -404,23 +412,66 @@ async fn run_pkexec_package_installer(
     tool_label: &str,
     pkg_kind: &str,
 ) -> crate::AppResult<InstallOutcome> {
-    let status = if tool_label == "dpkg" {
-        let argv = argv.to_vec();
-        super::super::run_blocking(move || super::super::deb::install_status(&argv)).await?
-    } else {
-        super::run_argv(argv).await
+    use tokio::io::AsyncReadExt;
+    // PolicyKit owns the password dialog. Drain stderr even after reaching the
+    // display limit so a verbose maintainer script cannot block dpkg.
+    let (program, args) = argv.split_first().ok_or("缺少授权程序")?;
+    use std::io::IsTerminal;
+    let mut command = tokio::process::Command::new(program);
+    command.args(args);
+    // A terminal Polkit agent must be able to display its own challenge.
+    if !std::io::stderr().is_terminal() {
+        command.stderr(std::process::Stdio::piped());
     }
-    .map_err(|e| crate::AppError::new(format!("调起 pkexec {} 失败: {}", tool_label, e)))?;
-    if status.success() {
-        Ok(InstallOutcome::Installed(format!(
-            "{} 包安装已完成",
-            pkg_kind
-        )))
+    let mut child = command
+        .spawn()
+        .map_err(|e| crate::AppError::new(format!("调起 pkexec {tool_label} 失败: {e}")))?;
+    let mut detail = Vec::new();
+    let status = if let Some(mut stderr) = child.stderr.take() {
+        let mut drain = std::pin::pin!(async {
+            let mut buffer = [0; 4096];
+            while let Ok(n) = stderr.read(&mut buffer).await {
+                if n == 0 {
+                    break;
+                }
+                detail.extend_from_slice(&buffer[..n.min(4096 - detail.len())]);
+            }
+        });
+        tokio::select! {
+            _ = &mut drain => child.wait().await?,
+            status = child.wait() => {
+                // A daemon started by a package may inherit the pipe.
+                let _=tokio::time::timeout(std::time::Duration::from_millis(200),drain).await;
+                status?
+            }
+        }
     } else {
-        Err(crate::AppError::cancelled(format!(
-            "{} 包提权安装未完成或被取消",
-            pkg_kind
-        )))
+        child.wait().await?
+    };
+    let result = package_result(status.code(), tool_label, pkg_kind);
+    if let Err(error) = &result {
+        let text = String::from_utf8_lossy(&detail);
+        if !error.is_cancelled() && !text.trim().is_empty() {
+            let reason = text.lines().take(6).collect::<Vec<_>>().join(" ");
+            return Err(
+                format!("{error}。{}", reason.chars().take(600).collect::<String>()).into(),
+            );
+        }
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn package_result(code: Option<i32>, tool: &str, kind: &str) -> crate::AppResult<InstallOutcome> {
+    match code {
+        Some(0) => Ok(InstallOutcome::Installed(format!("{kind} 包安装已完成"))),
+        Some(126) => Err(crate::AppError::AuthorizationCancelled),
+        Some(127) => Err(format!("系统未授予安装权限或无法启动 {tool}，请检查系统授权服务").into()),
+        Some(code) => Err(format!(
+            "{tool} 安装失败（退出码 {code}），请用系统包管理器检查依赖和安装状态"
+        )
+        .into()),
+        None => Err(format!("{tool} 意外退出，请检查安装状态").into()),
     }
 }
 
@@ -439,6 +490,45 @@ pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutco
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn package_runner_preserves_the_system_authorization_result() {
+        // Stand in for the authorization program without ever requesting privileges.
+        let invoke = |code: i32| async move {
+            let argv = [
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("echo diagnostic >&2; exit {code}"),
+            ];
+            run_pkexec_package_installer(&argv, "dpkg", "deb").await
+        };
+        assert!(matches!(
+            invoke(126).await,
+            Err(crate::AppError::AuthorizationCancelled)
+        ));
+        for code in [1, 2, 127] {
+            let err = invoke(code).await.unwrap_err();
+            assert!(!err.is_cancelled());
+            if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                assert!(err.to_string().contains("diagnostic"));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pkexec_only_reports_dismissed_authorization_as_cancellation() {
+        for (tool, kind) in [("dpkg", "deb"), ("rpm", "rpm")] {
+            assert!(package_result(Some(0), tool, kind).is_ok());
+            assert!(package_result(Some(126), tool, kind)
+                .unwrap_err()
+                .is_cancelled());
+            for code in [Some(127), Some(1), Some(2), None] {
+                assert!(!package_result(code, tool, kind).unwrap_err().is_cancelled());
+            }
+        }
+    }
 
     #[test]
     fn rpm_uses_upgrade_flag_and_query_argvs_match() {

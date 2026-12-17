@@ -1135,14 +1135,16 @@ impl Render for InstalledView {
                     download_tasks,
                     &self.search_query,
                 )),
-                finished: download_tasks.iter().any(|t| t.status.is_terminal()),
+                finished: download_tasks
+                    .iter()
+                    .any(|t| t.visible_in_downloads() && t.status.is_terminal()),
             });
         }
         let downloads = self.downloads.as_ref().unwrap();
         let is_platform_filtered_empty =
             rows.empty && (!library.installed_apps.is_empty() || store.platform_filter.is_empty());
-        let show_filter_bar =
-            !rows.empty || is_platform_filtered_empty || !download_tasks.is_empty();
+        let downloads_empty = !download_tasks.iter().any(|t| t.visible_in_downloads());
+        let show_filter_bar = !rows.empty || is_platform_filtered_empty || !downloads_empty;
         let log = self
             .expanded_changelog_id
             .as_ref()
@@ -1187,13 +1189,7 @@ impl Render for InstalledView {
             .clone()
             .filter(|_| !rows.empty && self.active_tab != InstalledFilterTabId::Downloads);
         let body: AnyElement = if self.active_tab == InstalledFilterTabId::Downloads {
-            self.render_downloads_body(
-                download_tasks.is_empty(),
-                downloads.ids.clone(),
-                locale,
-                theme,
-                cx,
-            )
+            self.render_downloads_body(downloads_empty, downloads.ids.clone(), locale, theme, cx)
         } else if rows.empty && library.install_load_error.is_some() {
             self.render_load_failed_body(
                 library.install_load_error.clone().unwrap_or_default(),

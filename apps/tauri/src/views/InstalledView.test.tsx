@@ -970,6 +970,29 @@ describe('InstalledView 下载分页', () => {
     expect(onClearFinishedDownloads).toHaveBeenCalledTimes(1);
   });
 
+  it('未知下载大小时从零开始，收到总量后显示真实进度，失败只显示一条错误', () => {
+    const task = {
+      appId: 'acme/tool', rawAppId: 'acme/tool', appName: 'Tool', assetName: 'tool.pkg',
+      mode: 'install' as const, status: 'downloading' as const, downloadedBytes: 0,
+      totalBytes: 0, speedBytesPerSec: 0, startedAt: 1000,
+    };
+    const view = render(<InstalledView installedApps={[]} downloadTasks={[task]} />);
+    fireEvent.click(screen.getByRole('tab', { name: '下载 1' }));
+    const bar = () => view.container.querySelector<HTMLElement>('.install-progress-bar');
+    expect(bar()?.style.width).toBe('0%');
+    view.rerender(<InstalledView installedApps={[]} downloadTasks={[{ ...task, downloadedBytes: 10, totalBytes: 40 }]} />);
+    expect(bar()?.style.width).toBe('25%');
+    view.rerender(<InstalledView installedApps={[]}
+      onCancelDownload={vi.fn()} onRetryDownloadTask={vi.fn()} onDismissDownloadTask={vi.fn()}
+      downloadTasks={[{ ...task, isTampered: true, message: 'SHA-256 mismatch' }]} />);
+    expect(screen.getAllByText('SHA-256 mismatch')).toHaveLength(1);
+    expect(bar()).toBeNull();
+    expect(view.container.querySelector('.manage-row-actions button')).toBeNull();
+    view.rerender(<InstalledView installedApps={[]} downloadTasks={[{ ...task, status: 'error', message: '安装失败详情' }]} />);
+    expect(screen.getAllByText('安装失败详情')).toHaveLength(1);
+    expect(bar()).toBeNull();
+  });
+
   it('进入 installing 阶段不显示取消下载按钮，且页内搜索同步收窄下载分页角标', () => {
     render(
       <InstalledView

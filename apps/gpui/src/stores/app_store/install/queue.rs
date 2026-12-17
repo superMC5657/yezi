@@ -528,16 +528,15 @@ impl AppStore {
                 self.show_next_gate(cx);
                 return;
             }
-            Err(err) if err.error.is_cancelled() => {
-                self.downloads.mark_cancelled(id);
-                Outcome::Skipped
-            }
             Err(err) => {
                 let message = err.error.to_string();
-                if self.downloads.mark_error(id, &message).is_user_cancel() {
+                if let Some(stage) = yezi_core::services::cancellation_stage(&err.error) {
+                    self.finish_cancellation(id, stage, job.in_batch, cx);
+                    Outcome::Skipped
+                } else if self.downloads.mark_error(id, &message).is_user_cancel() {
                     Outcome::Skipped
                 } else {
-                    if !job.in_batch {
+                    if !job.in_batch && !self.detail_visible(id) {
                         let key = if is_update {
                             "toast.update_failed"
                         } else {

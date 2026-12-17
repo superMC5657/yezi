@@ -115,6 +115,21 @@ pub(crate) async fn shell_execute_open_wait(
     Ok(std::process::ExitStatus::from_raw(exit_code))
 }
 
+#[cfg(any(test, windows))]
+fn msi_completed(code: Option<i32>) -> bool {
+    matches!(code, Some(0 | 1641 | 3010))
+}
+
+#[test]
+fn msi_restart_is_a_success_not_a_wizard_retry() {
+    for code in [0, 1641, 3010] {
+        assert!(msi_completed(Some(code)));
+    }
+    for code in [None, Some(1602), Some(1603)] {
+        assert!(!msi_completed(code));
+    }
+}
+
 /// Windows MSI 安装体。
 #[cfg(target_os = "windows")]
 pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResult<InstallOutcome> {
@@ -129,7 +144,7 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResul
         .await
         .map_err(|e| format!("调起 MSI 静默安装器失败: {}", e))?;
 
-    if silent_status.success() {
+    if msi_completed(silent_status.code()) {
         tokio::time::sleep(Duration::from_millis(800)).await;
         return Ok(InstallOutcome::Installed("MSI 静默安装已完成".to_string()));
     }
@@ -157,7 +172,7 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResul
         .await
         .map_err(|e| format!("MSI 向导进程异常: {}", e))?;
 
-    if fallback_status.success() {
+    if msi_completed(fallback_status.code()) {
         tokio::time::sleep(Duration::from_millis(800)).await;
         Ok(InstallOutcome::Installed("MSI 安装已完成".to_string()))
     } else {
@@ -170,21 +185,51 @@ pub async fn install_msi(installer_path: &Path, app_id: &str) -> crate::AppResul
     }
 }
 
+#[cfg(any(test, windows))]
+fn setup_cancelled(kind: crate::installer::pe_sniff::SetupKind, code: i32) -> bool {
+    use crate::installer::pe_sniff::SetupKind;
+    code == 1602
+        || matches!(
+            (kind, code),
+            (SetupKind::Inno, 2 | 5) | (SetupKind::Nsis, 1)
+        )
+}
+
+#[test]
+fn setup_cancellation_depends_on_the_installer_engine() {
+    use crate::installer::pe_sniff::SetupKind::*;
+    for kind in [Inno, Nsis, Unknown] {
+        assert!(setup_cancelled(kind, 1602));
+        assert_eq!(setup_cancelled(kind, 1), kind == Nsis);
+        assert_eq!(setup_cancelled(kind, 2), kind == Inno);
+        assert_eq!(setup_cancelled(kind, 5), kind == Inno);
+    }
+}
+
 /// Windows SetupExe 安装体。
 #[cfg(target_os = "windows")]
 pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
     let setup_kind = sniff_setup_kind_from_file(installer_path);
     let silent_args = silent_args_for_setup_kind(&setup_kind);
-    let mut child = tokio::process::Command::new(installer_path)
+    let status = match tokio::process::Command::new(installer_path)
         .args(&silent_args)
         .spawn()
-        .map_err(|e| format!("调起安装程序失败: {}", e))?;
-
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("安装程序运行异常: {}", e))?;
+    {
+        Ok(mut child) => child
+            .wait()
+            .await
+            .map_err(|e| format!("安装程序运行异常: {e}"))?,
+        // ERROR_ELEVATION_REQUIRED: CreateProcess did not start the installer.
+        // Let Windows present UAC through the registered shell verb.
+        Err(e) if e.raw_os_error() == Some(740) && silent_args.is_empty() => {
+            shell_execute_open_wait(&installer_path.to_string_lossy(), "安装向导").await?
+        }
+        Err(e) if e.raw_os_error() == Some(1223) => {
+            return Err(crate::AppError::AuthorizationCancelled)
+        }
+        Err(e) => return Err(format!("调起安装程序失败: {e}").into()),
+    };
 
     tokio::time::sleep(Duration::from_millis(800)).await;
 
@@ -192,7 +237,10 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
         Ok(InstallOutcome::Installed("安装程序已完成".to_string()))
     } else {
         let code = status.code().unwrap_or(-1);
-        if matches!(code, 1602 | 1223 | 1 | 2) {
+        if code == 1223 {
+            return Err(crate::AppError::AuthorizationCancelled);
+        }
+        if setup_cancelled(setup_kind, code) {
             Err(crate::AppError::cancelled(format!(
                 "用户取消了安装向导或安装已中止 (退出代码: {})",
                 code
@@ -223,7 +271,10 @@ pub async fn install_msix(installer_path: &Path) -> crate::AppResult<InstallOutc
         Ok(InstallOutcome::Installed("MSIX 安装已完成".to_string()))
     } else {
         let code = status.code().unwrap_or(-1);
-        if matches!(code, 1602 | 1223 | 1 | 2) {
+        if code == 1223 {
+            return Err(crate::AppError::AuthorizationCancelled);
+        }
+        if code == 1602 {
             Err(crate::AppError::cancelled(format!(
                 "用户取消了 MSIX 安装或安装已中止 (退出代码: {})",
                 code

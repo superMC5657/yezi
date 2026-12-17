@@ -5,6 +5,27 @@ use crate::{AppResult, AppState};
 #[cfg(test)]
 pub(crate) use crate::installer::engine::record_install_outcome;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancellationStage {
+    Download,
+    Authorization,
+    Installer,
+}
+
+pub fn cancellation_stage(error: &crate::AppError) -> Option<CancellationStage> {
+    match error {
+        crate::AppError::AuthorizationCancelled => Some(CancellationStage::Authorization),
+        crate::AppError::Cancelled(message)
+            if message.starts_with(crate::installer::DOWNLOAD_CANCELLED_MARKER) =>
+        {
+            Some(CancellationStage::Download)
+        }
+        crate::AppError::Cancelled(_) => Some(CancellationStage::Installer),
+        _ => None,
+    }
+}
+
 /// 安装/更新应用核心服务（在本实例信号作用域内执行，确保 401 吊销与限流事件路由到所属运行时）。
 /// 校验并规范化 `app_id`，空白的 `custom_install_dir` 视为未指定。
 pub async fn install_app(state: &AppState, req: InstallRequest) -> AppResult<InstalledApp> {

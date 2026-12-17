@@ -685,6 +685,12 @@ fn refresh_installed_apps_with(
                 ghost_app_ids.push(app.app_id.clone());
                 continue;
             }
+            // A distro package can share the repository name with an unrelated
+            // command (Orca IDE and GNOME Orca). Never rebind it by name.
+            if app.install_method == "deb" {
+                ghost_app_ids.push(app.app_id.clone());
+                continue;
+            }
             if let Some(repaired_path) = resolve(app) {
                 match replacement_present(app, Path::new(&repaired_path)) {
                     Ok(true) => {}
@@ -890,6 +896,13 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
             return Ok(true);
         }
         (app.app_name.clone(), clean_path, None)
+    } else if state
+        .db()?
+        .get_managed_record(app_id)?
+        .is_some_and(|a| a.install_method == "deb")
+    {
+        // Hidden records still own the catalog id; discovery by name can launch another package.
+        return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
     } else if let Some(c) = state.get_catalog_item(app_id) {
         let p = yezi_scanner::AppScanner::resolve_installed_app_path(&c.name, &c.id, Some(&c.repo))
             .unwrap_or_default();
@@ -952,6 +965,12 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         }
     }
 
+    if installed_app_opt
+        .as_ref()
+        .is_some_and(|a| a.install_method == "deb")
+    {
+        return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
+    }
     // 探测真实可执行路径
     let candidate_exe = yezi_scanner::AppScanner::resolve_installed_app_path(
         &app_name,

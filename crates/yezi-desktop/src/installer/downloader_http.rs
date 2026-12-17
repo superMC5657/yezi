@@ -530,13 +530,8 @@ async fn download_with_progress_inner(
                 .map(|m| m.len())
                 .unwrap_or(0);
             if local_len > 0 {
-                emit(
-                    local_len,
-                    local_len,
-                    0,
-                    yezi_model::models::DownloadState::Verifying,
-                    None,
-                );
+                // Checking an existing file says nothing about bytes transferred.
+                emit(0, 0, 0, yezi_model::models::DownloadState::Verifying, None);
                 if let Ok((_, actual)) = sha256_of_file(&final_path).await {
                     if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
                         return Err(cancelled_download_err(
@@ -555,6 +550,13 @@ async fn download_with_progress_inner(
                         .map_err(DownloadFailure::Failed);
                     }
                 }
+                emit(
+                    0,
+                    0,
+                    0,
+                    yezi_model::models::DownloadState::Downloading,
+                    None,
+                );
             }
         }
     }
@@ -1031,7 +1033,12 @@ mod tests {
                 expected_sha256: Some(&expected),
                 custom_download_dir: Some(dir.path()),
             },
-            |_, _, _, status, _| skip_statuses.push(status.to_string()),
+            |done, total, _, status, _| {
+                if skip_statuses.is_empty() {
+                    assert_eq!((done, total), (0, 0));
+                }
+                skip_statuses.push(status.to_string());
+            },
         )
         .await
         .unwrap();
@@ -1043,6 +1050,36 @@ mod tests {
             1,
             "local SHA-256 match must skip HTTP completely"
         );
+    }
+
+    #[tokio::test]
+    async fn stale_cache_does_not_publish_complete_before_redownload() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = vec![1_u8; 128 * 1024];
+        let expected = sha256_hex(&payload);
+        let (url, _) = spawn_one_shot_http("200 OK", payload.clone()).await;
+        let local = dir.path().join("fixture.deb");
+        std::fs::write(&local, b"stale").unwrap();
+        let mut frames = Vec::new();
+        let (path, _) = super::download_with_progress_core(
+            super::DownloadRequest {
+                task_id: "fixture",
+                download_url: &url,
+                bypass_proxy_hosts: &["127.0.0.1".to_string()],
+                asset_name: "fixture.deb",
+                expected_sha256: Some(&expected),
+                custom_download_dir: Some(dir.path()),
+            },
+            |done, total, _, status, _| frames.push((status.to_string(), done, total)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(path, local);
+        assert_eq!(std::fs::read(path).unwrap(), payload);
+        assert_eq!(frames[0], ("verifying".into(), 0, 0));
+        assert_eq!(frames[1], ("downloading".into(), 0, 0));
+        assert!(frames.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        assert_eq!(frames.last().unwrap().0, "verified");
     }
 
     #[tokio::test]

@@ -656,7 +656,7 @@ pub async fn install_app(
     approval: Option<String>,
     binding_token: Option<String>,
     attempt_id: Option<u64>,
-) -> AppResult<InstalledApp> {
+) -> Result<InstalledApp, serde_json::Value> {
     let req = InstallRequest {
         app_id,
         asset_name,
@@ -668,19 +668,46 @@ pub async fn install_app(
     };
     services::install_app_attempt(&rt.state, req, approval, attempt_id)
         .await
-        .map_err(|failure| {
-            if let (AppError::UnverifiedChecksum { asset_name, .. }, Some(token)) =
-                (&failure.error, failure.approval)
-            {
-                // 机器字段不从文案反推；旧版仍能识别末行批准标识。
-                let asset = serde_json::json!(asset_name);
-                return AppError::new(format!(
-                    "{}\ninstall-asset:{asset}\ninstall-approval:{token}",
-                    failure.error
-                ));
-            }
+        .map_err(install_failure_payload)
+}
+
+fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> serde_json::Value {
+    if let Some(stage) = services::cancellation_stage(&failure.error) {
+        return serde_json::json!({"kind":"cancelled","stage":stage});
+    }
+    if let (AppError::UnverifiedChecksum { asset_name, .. }, Some(token)) =
+        (&failure.error, failure.approval)
+    {
+        // 机器字段不从文案反推；旧版仍能识别末行批准标识。
+        let asset = serde_json::json!(asset_name);
+        return serde_json::Value::String(format!(
+            "{}\ninstall-asset:{asset}\ninstall-approval:{token}",
             failure.error
-        })
+        ));
+    }
+    serde_json::Value::String(failure.error.to_string())
+}
+
+#[test]
+fn installer_failure_ipc_preserves_cancellation_stage_and_real_failures() {
+    for (error, stage) in [
+        (AppError::AuthorizationCancelled, "authorization"),
+        (
+            AppError::cancelled("download-cancelled: stopped"),
+            "download",
+        ),
+        (AppError::cancelled("installer dismissed"), "installer"),
+    ] {
+        assert_eq!(
+            install_failure_payload(error.into()),
+            serde_json::json!({"kind": "cancelled", "stage": stage})
+        );
+    }
+    let message = "无法确认归属，请取消纳管";
+    assert_eq!(
+        install_failure_payload(AppError::new(message).into()),
+        message
+    );
 }
 
 #[tauri::command]

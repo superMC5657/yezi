@@ -610,6 +610,11 @@ mod tests {
             "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
         )
         .unwrap();
+        fs::set_permissions(
+            path.join("Contents/Info.plist"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         let main = path.join("Contents/MacOS/Fixture");
         fs::write(&main, b"never run fixture").unwrap();
         fs::set_permissions(main, fs::Permissions::from_mode(0o700)).unwrap();
@@ -628,6 +633,14 @@ mod tests {
             root,
             backup: dest.join("Previous.app"),
         }
+    }
+
+    #[test]
+    fn writable_plist_cannot_authorize_a_bundle_move() {
+        let f = fixture();
+        let plist = Path::new(&f.app.install_path).join("Contents/Info.plist");
+        fs::set_permissions(plist, fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(prove_in(&f.app, &[f.root]).is_err());
     }
 
     #[test]
@@ -676,6 +689,11 @@ mod tests {
         fs::write(
             bundle.join("Contents/Info.plist"),
             "<plist><dict><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>",
+        )
+        .unwrap();
+        fs::set_permissions(
+            bundle.join("Contents/Info.plist"),
+            fs::Permissions::from_mode(0o644),
         )
         .unwrap();
         let main = bundle.join("Contents/MacOS/Fixture");

@@ -47,7 +47,7 @@ pub fn valid(pkg: &str, version: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".+~:-".contains(&b))
 }
 
-fn owner(sys: &dyn System, path: &str) -> Result<String, String> {
+pub(super) fn owner(sys: &dyn System, path: &str) -> Result<String, String> {
     let output = sys.query(QUERY, &["-S", "--", path])?;
     let (pkg, file) = output
         .strip_suffix('\n')
@@ -78,9 +78,16 @@ pub struct Package {
 }
 
 pub fn identify(sys: &dyn System, path: &str) -> Result<Package, String> {
-    if !["/usr/bin/", "/usr/lib/", "/opt/"]
-        .iter()
-        .any(|root| path.starts_with(root))
+    if ![
+        "/usr/bin/",
+        "/usr/lib/",
+        "/usr/libexec/",
+        "/usr/games/",
+        "/usr/local/bin/",
+        "/opt/",
+    ]
+    .iter()
+    .any(|root| path.starts_with(root))
         || path
             .split('/')
             .skip(1)
@@ -94,7 +101,7 @@ pub fn identify(sys: &dyn System, path: &str) -> Result<Package, String> {
     let source = owner(sys, path)?;
     let raw = sys.query(QUERY, &["-W", INFO, "--", &source])?;
     let fields = raw.split('|').collect::<Vec<_>>();
-    let [name, architecture, version, "install ok installed", "" | "no", "" | "no", "optional" | "extra" | "standard", provides] =
+    let [name, architecture, version, "install ok installed", "" | "no", "" | "no", "" | "optional" | "extra" | "standard", provides] =
         fields.as_slice()
     else {
         return Err(STATE.into());
@@ -332,6 +339,12 @@ pub fn inspect(sys: &dyn System, path: &str, purge: bool) -> Result<(Plan, Vec<S
             "RootDir=/",
             "-o",
             "Dir::State::status=/var/lib/dpkg/status",
+            // An immediate second update may have the same status size and
+            // mtime (seconds). Simulate against the live database, not pkgcache.
+            "-o",
+            "Dir::Cache::pkgcache=",
+            "-o",
+            "Dir::Cache::srcpkgcache=",
             "-o",
             "Dir::Bin::dpkg=/usr/bin/dpkg",
             action,

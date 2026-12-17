@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::stores::library_store::{ReviewPlan, UninstallReview};
-use yezi_core::services::{CleanupReport, LifecycleAction, UninstallOutcome};
+use yezi_core::services::{
+    cancellation_stage, CancellationStage, CleanupReport, DownloadAssetResult, LifecycleAction,
+    UninstallOutcome,
+};
 
 /// 根据前端更新语义映射核心层强类型 [`yezi_core::models::InstallMode`]。
 pub(crate) fn install_mode_for_update_flag(is_update: bool) -> yezi_core::models::InstallMode {
@@ -71,19 +74,72 @@ impl AppStore {
                 (id_owned, res)
             },
             |this, (raw_id, res), cx| {
-                match res {
-                    Ok(dl) => {
-                        this.downloads.mark_completed(&raw_id, &dl);
-                    }
-                    Err(err) if err.is_cancelled() => this.downloads.mark_cancelled(&raw_id),
-                    Err(err) => {
-                        this.downloads.mark_error(&raw_id, err.to_string());
-                    }
-                }
-                cx.notify();
+                this.receive_download(&raw_id, res, cx);
             },
         )
         .detach();
+    }
+
+    fn detail_visible(&self, id: &str) -> bool {
+        matches!(self.navigation.top_modal(),
+            Some(OpenModal::AppDetail { app_id, .. }) if canonical_lookup_id(app_id) == canonical_lookup_id(id))
+    }
+
+    fn finish_cancellation(
+        &mut self,
+        id: &str,
+        stage: CancellationStage,
+        batch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = match stage {
+            CancellationStage::Download => "toast.download_cancelled",
+            CancellationStage::Authorization => "toast.authorization_cancelled",
+            CancellationStage::Installer => "toast.install_cancelled",
+        };
+        let message = t(Locale::current(cx), key);
+        self.downloads
+            .mark_cancelled_with_message(id, Some(message.to_string()));
+        if !batch
+            && !self.detail_visible(id)
+            && !self
+                .downloads
+                .get(id)
+                .is_some_and(|task| task.is_tampered())
+        {
+            self.emit_toast(message.to_string(), NoticeTone::Info, cx);
+        }
+    }
+
+    fn receive_download(
+        &mut self,
+        id: &str,
+        result: yezi_core::AppResult<DownloadAssetResult>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(dl) => self.downloads.mark_completed(id, &dl),
+            Err(err) => {
+                if let Some(stage) = cancellation_stage(&err) {
+                    self.finish_cancellation(id, stage, false, cx);
+                } else {
+                    let message = err.to_string();
+                    self.downloads.mark_error(id, &message);
+                    if !self.detail_visible(id) {
+                        self.emit_toast(
+                            t_args(
+                                Locale::current(cx),
+                                "toast.asset_download_failed",
+                                &[("error", &message)],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// 启动已纳管应用，失败时弹出 Toast。

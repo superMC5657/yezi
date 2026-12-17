@@ -32,6 +32,9 @@ pub enum AppError {
     #[error("{0}")]
     Cancelled(String),
 
+    #[error("已取消安装授权")]
+    AuthorizationCancelled,
+
     #[error("{0}")]
     InvalidInput(String),
 
@@ -76,7 +79,7 @@ impl AppError {
         match self {
             Self::UnverifiedChecksum { .. } => AppErrorKind::UnverifiedChecksum,
             Self::DraftIdConflict(_) => AppErrorKind::DraftIdConflict,
-            Self::Cancelled(_) => AppErrorKind::Cancelled,
+            Self::Cancelled(_) | Self::AuthorizationCancelled => AppErrorKind::Cancelled,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
             Self::Database(_) => AppErrorKind::Database,
             Self::Io(_) => AppErrorKind::Io,
@@ -91,7 +94,7 @@ impl AppError {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        matches!(self, Self::Cancelled(_))
+        matches!(self, Self::Cancelled(_) | Self::AuthorizationCancelled)
     }
 }
 

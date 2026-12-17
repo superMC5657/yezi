@@ -328,41 +328,81 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     expect(screen.getAllByTitle('Download directly in your browser').length).toBe(2);
   });
 
-  it('switches InstallActions buttons, labels, and dialog titles between Chinese and English', async () => {
-    const baseInstallProps = {
-      app: FIXTURE_APP,
-      displayName: 'Demo App',
-      releases: FIXTURE_ASSETS,
-      primaryAsset: FIXTURE_ASSETS[0],
-      hasNoReleases: false,
-      isAuthExpired: false,
-      canInstallPrimary: true,
-      currentOs: 'windows',
-      currentArch: 'x64',
-      selectedAssetName: null,
-      showSkeleton: false,
-      downloadProgress: null,
-      installError: null,
-      showAllAssets: false,
-      onToggleShowAllAssets: () => {},
-      isInstalled: false,
-      isExploreMode: false,
-      isManaged: null,
-      isUninstallingGlobal: false,
-      downloadedFile: null,
-      isRevealingFolder: false,
-      isDownloadingOnly: false,
-      effectiveIsInstalling: false,
-      effectiveIsBusy: false,
-      onLaunch: () => {},
-      onPreviewUninstall: vi.fn(),
-      onOpenAccountSettings: () => {},
-      onClose: () => {},
-      onRevealDownload: () => {},
-      onDownloadPrimary: () => {},
-      onAction: () => {},
-    };
+  const baseInstallProps = {
+    app: FIXTURE_APP,
+    displayName: 'Demo App',
+    releases: FIXTURE_ASSETS,
+    primaryAsset: FIXTURE_ASSETS[0],
+    hasNoReleases: false,
+    isAuthExpired: false,
+    canInstallPrimary: true,
+    currentOs: 'windows',
+    currentArch: 'x64',
+    selectedAssetName: null,
+    showSkeleton: false,
+    downloadProgress: null,
+    installError: null,
+    showAllAssets: false,
+    onToggleShowAllAssets: () => {},
+    isInstalled: false,
+    isExploreMode: false,
+    isManaged: null,
+    isUninstallingGlobal: false,
+    downloadedFile: null,
+    isRevealingFolder: false,
+    isDownloadingOnly: false,
+    effectiveIsInstalling: false,
+    effectiveIsBusy: false,
+    onLaunch: () => {},
+    onPreviewUninstall: vi.fn(),
+    onOpenAccountSettings: () => {},
+    onClose: () => {},
+    onRevealDownload: () => {},
+    onDownloadPrimary: () => {},
+    onAction: () => {},
+  };
 
+  it('tracks actual bytes and renders a single failure without a progress bar', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const progress = {
+      task_id: 'test/demo-app',
+      state: 'downloading' as const,
+      downloaded_bytes: 0,
+      total_bytes: 0,
+      speed_bytes_per_sec: 0,
+    };
+    const view = render(<InstallActions {...baseInstallProps} downloadProgress={progress} />);
+    const bar = () => view.container.querySelector<HTMLElement>('.install-progress-bar');
+    expect(bar()?.style.width).toBe('0%');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBeNull();
+    expect(screen.getByText('正在连接下载服务器...')).toBeTruthy();
+    expect(screen.queryByText('0.0 MB/s')).toBeNull();
+    view.rerender(<InstallActions {...baseInstallProps} downloadProgress={{ ...progress, state: 'verifying' }} />);
+    expect(bar()?.style.width).toBe('0%');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBeNull();
+    view.rerender(<InstallActions {...baseInstallProps} downloadProgress={{ ...progress, downloaded_bytes: 2048 }} />);
+    expect(bar()?.style.width).toBe('0%');
+    expect(screen.getByText(/2\.0 KB/)).toBeTruthy();
+    view.rerender(<InstallActions {...baseInstallProps} downloadProgress={{ ...progress, downloaded_bytes: 25, total_bytes: 100 }} />);
+    expect(bar()?.style.width).toBe('25%');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('25');
+    view.rerender(<InstallActions {...baseInstallProps} downloadProgress={{ ...progress, state: 'installing' }} />);
+    expect(bar()?.style.width).toBe('100%');
+    const message = '软件包安装失败';
+    view.rerender(<InstallActions {...baseInstallProps} installError={message} downloadProgress={{ ...progress, state: 'error', message }} />);
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain(message);
+    expect(bar()).toBeNull();
+    view.rerender(<InstallActions {...baseInstallProps} downloadProgress={{ ...progress, state: 'tampered', message: 'SHA-256 mismatch' }} />);
+    expect(screen.getByRole('alert').textContent).toBe('SHA-256 mismatch');
+    expect(bar()).toBeNull();
+    view.rerender(<InstallActions {...baseInstallProps} downloadProgress={{ ...progress, state: 'cancelled', message: '已取消安装授权' }} />);
+    expect(screen.getAllByText('已取消安装授权')).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(bar()).toBeNull();
+  });
+
+  it('switches InstallActions buttons, labels, and dialog titles between Chinese and English', async () => {
     // 1. zh-CN: not installed state
     await i18n.changeLanguage('zh-CN');
     const { unmount: unmount1 } = render(<InstallActions {...baseInstallProps} />);

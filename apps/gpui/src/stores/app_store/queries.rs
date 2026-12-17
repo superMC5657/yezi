@@ -416,13 +416,7 @@ impl AppStore {
         let is_managed = self.library.installed_loaded.then_some(is_installed);
         let dl_task = self.downloads.get(app_id);
         let is_dl_active = dl_task.is_some_and(|t| t.status.is_active());
-        let pct = dl_task.and_then(|t| {
-            if t.status.is_active() && t.total_bytes > 0 {
-                Some(((t.downloaded_bytes.saturating_mul(100)) / t.total_bytes).min(100) as u8)
-            } else {
-                None
-            }
-        });
+        let pct = dl_task.and_then(|t| t.transfer_percent());
         let is_installing = self.library.installing_app_ids.contains(app_id)
             || self.library.installing_app_ids.contains(canon)
             || is_dl_active;

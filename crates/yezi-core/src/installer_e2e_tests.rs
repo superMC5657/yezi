@@ -1488,6 +1488,114 @@ async fn e2e_successful_external_exit_without_an_installed_program_is_not_a_rece
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
+    use std::process::Command;
+
+    if ["/usr/bin/dpkg-deb", "/usr/bin/dpkg", "/usr/bin/dpkg-query"]
+        .iter()
+        .any(|tool| !Path::new(tool).is_file())
+    {
+        eprintln!("Skipping deb test: Debian tools unavailable");
+        return;
+    }
+    let tmp = yezi_net::test_support::private_tempdir();
+    let dir = tmp.path().join("fixture");
+    std::fs::create_dir_all(dir.join("DEBIAN")).unwrap();
+    std::fs::write(
+        dir.join("DEBIAN/control"),
+        "Package: yezi-fixture-ide\nVersion: 2.0.0\nArchitecture: all\nPriority: optional\nMaintainer: Test <test@example.invalid>\nDescription: Test package\n",
+    ).unwrap();
+    let deb = tmp.path().join("fixture.deb");
+    assert!(Command::new("/usr/bin/dpkg-deb")
+        .args(["--build", "--root-owner-group"])
+        .arg(dir)
+        .arg(&deb)
+        .status()
+        .unwrap()
+        .success());
+    let id = "acme/fixture";
+    let asset = "yezi-fixture-ide_2.0.0_all.deb";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "2.0.0",
+        assets: vec![(asset, 5_000_000, std::fs::read(deb).unwrap(), true)],
+    })
+    .await;
+    let (state, _, _) = setup_state(tmp.path());
+    let env = recording_env(
+        TargetHost {
+            os: DetectedOs::Linux,
+            arch: DetectedArch::X86_64,
+        },
+        |path, kind, _| {
+            assert_eq!(kind, &AssetKind::Deb);
+            let output = Command::new("/usr/bin/dpkg-deb")
+                .arg("-f")
+                .arg(path)
+                .arg("Package")
+                .output()
+                .unwrap();
+            assert_eq!(output.stdout, b"yezi-fixture-ide\n");
+            assert!(std::fs::write(path, b"changed").is_err());
+            Box::pin(async { Err("simulated dpkg failure".into()) })
+        },
+    );
+    for mode in [InstallMode::Install, InstallMode::Update] {
+        if mode == InstallMode::Update {
+            let installed = tmp.path().join("fixture-ide");
+            std::fs::write(&installed, b"previous version").unwrap();
+            seed_installed(
+                &state,
+                InstalledApp {
+                    app_id: id.into(),
+                    app_name: "Fixture".into(),
+                    version: "1.0.0".into(),
+                    version_source: VersionSource::Auto,
+                    installed_at: 1_700_000_000,
+                    install_method: "deb".into(),
+                    install_scope: Some(InstallScope::SystemInstaller),
+                    install_path: installed.to_string_lossy().into_owned(),
+                    asset_name: "yezi-fixture-ide_1.0.0_all.deb".into(),
+                    asset_sha256: "0".repeat(64),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                },
+            );
+        }
+        let err = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: id.into(),
+                mode,
+                asset_name: (mode == InstallMode::Install).then(|| asset.into()),
+                ..Default::default()
+            },
+            env,
+        )
+        .await
+        .unwrap_err();
+        let reason = if mode == InstallMode::Install {
+            "simulated dpkg failure"
+        } else {
+            "所属的 deb 软件包"
+        };
+        assert!(err.to_string().contains(reason), "{mode:?}: {err}");
+        assert_eq!(registry_state(&state, id), Some(DownloadState::Error));
+        let recorded = state.db().unwrap().get_installed_app(id).unwrap();
+        assert_eq!(
+            recorded.map(|app| app.version),
+            (mode == InstallMode::Update).then(|| "1.0.0".into())
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn e2e_external_exit_cannot_claim_an_unchanged_path_collision() {
     let id = "e2eowner/bash";
     let system =

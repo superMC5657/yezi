@@ -10,7 +10,9 @@ use crate::stores::{
     AppStore, DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus, ViewFocus, ViewType,
 };
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
-use crate::utils::app_helper::{classify_asset_action, host_arch, host_os, AssetActionKind};
+use crate::utils::app_helper::{
+    classify_asset_action, format_bytes, host_arch, host_os, AssetActionKind,
+};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
@@ -89,6 +91,7 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
     let palette = &theme.palette;
     // Command receipts take precedence over any last progress frame.
     let core_state = match task.status {
+        _ if task.is_tampered() => DownloadState::Tampered,
         DownloadTaskStatus::Downloading
             if task.last_core_state == Some(DownloadState::Verifying) =>
         {
@@ -97,39 +100,40 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         DownloadTaskStatus::Downloading => DownloadState::Downloading,
         DownloadTaskStatus::Installing => DownloadState::Installing,
         DownloadTaskStatus::Cancelled => DownloadState::Cancelled,
-        DownloadTaskStatus::Error if task.last_core_state == Some(DownloadState::Tampered) => {
-            DownloadState::Tampered
-        }
         DownloadTaskStatus::Error => DownloadState::Error,
         DownloadTaskStatus::Completed if task.verified == Some(true) => DownloadState::Verified,
         DownloadTaskStatus::Completed => DownloadState::CompletedUnverified,
     };
 
     let is_download_only = task.mode == DownloadTaskMode::DownloadOnly;
-    let is_error_like = matches!(core_state, DownloadState::Error | DownloadState::Tampered);
 
     let (icon_opt, msg_text, right_text, fg_color) = match core_state {
         DownloadState::Downloading | DownloadState::Verifying => {
-            let speed_mbps =
-                if core_state == DownloadState::Downloading && task.speed_bytes_per_sec > 0 {
-                    format!(
+            let mut details = Vec::new();
+            if core_state == DownloadState::Downloading && !task.is_cancelling {
+                if task.total_bytes == 0 && task.downloaded_bytes > 0 {
+                    details.push(format_bytes(task.downloaded_bytes));
+                }
+                if task.speed_bytes_per_sec > 0 {
+                    details.push(format!(
                         "{:.1} MB/s",
                         task.speed_bytes_per_sec as f64 / (1024.0 * 1024.0)
-                    )
-                } else {
-                    String::new()
-                };
+                    ));
+                }
+            }
             let label = if task.is_cancelling {
                 t(locale, "detail.install.cancelling_download").to_string()
             } else if core_state == DownloadState::Verifying {
                 t(locale, "installed.download_status_verifying").to_string()
+            } else if task.total_bytes == 0 && task.downloaded_bytes == 0 {
+                t(locale, "installed.download_status_preparing").to_string()
             } else {
                 t(locale, "detail.install.downloading").to_string()
             };
             (
                 Some(YeziIcon::LoaderCircle),
                 label,
-                speed_mbps,
+                details.join(" · "),
                 palette.text_secondary,
             )
         }
@@ -141,8 +145,10 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         ),
         DownloadState::Cancelled => (
             Some(YeziIcon::RotateCcw),
-            t(locale, "detail.install.download_cancelled").to_string(),
-            t(locale, "detail.install.aborted").to_string(),
+            task.message
+                .clone()
+                .unwrap_or_else(|| t(locale, "detail.install.download_cancelled").to_string()),
+            String::new(),
             palette.text_tertiary,
         ),
         DownloadState::Verified => (
@@ -166,16 +172,16 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         }
         DownloadState::Tampered => (
             Some(YeziIcon::AlertTriangle),
-            t(locale, "detail.install.tamper_blocked").to_string(),
-            t(locale, "detail.install.aborted").to_string(),
+            task.message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| t(locale, "detail.install.tamper_blocked"))
+                .to_string(),
+            String::new(),
             palette.status_danger,
         ),
         DownloadState::Error => {
-            let prefix = if is_download_only {
-                t(locale, "detail.install.download_error_prefix")
-            } else {
-                t(locale, "detail.install.install_error_prefix")
-            };
             let detail = task
                 .message
                 .as_deref()
@@ -185,32 +191,14 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
             let msg = if detail.is_empty() {
                 t(locale, "detail.install.download_aborted").to_string()
             } else {
-                format!("{prefix}{detail}")
+                detail.to_owned()
             };
             (
                 Some(YeziIcon::AlertTriangle),
                 msg,
-                t(locale, "detail.install.aborted").to_string(),
+                String::new(),
                 palette.status_danger,
             )
-        }
-    };
-
-    let fill_ratio: f32 = match core_state {
-        DownloadState::Verified | DownloadState::CompletedUnverified => 1.0,
-        DownloadState::Downloading | DownloadState::Verifying | DownloadState::Installing => {
-            if task.total_bytes > 0 {
-                (task.downloaded_bytes as f64 / task.total_bytes as f64).clamp(0.0, 1.0) as f32
-            } else {
-                0.75
-            }
-        }
-        DownloadState::Cancelled | DownloadState::Error | DownloadState::Tampered => {
-            if task.total_bytes > 0 {
-                (task.downloaded_bytes as f64 / task.total_bytes as f64).clamp(0.0, 1.0) as f32
-            } else {
-                0.0
-            }
         }
     };
 
@@ -236,7 +224,8 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                         })
                         .child(
                             div()
-                                .truncate()
+                                .min_w_0()
+                                .when(!core_state.is_failure(), |label| label.truncate())
                                 .font_weight(FONT_WEIGHT_MEDIUM)
                                 .child(msg_text),
                         ),
@@ -251,22 +240,24 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                     )
                 }),
         )
-        .child(
-            div()
-                .w_full()
-                .h(px(4.0))
-                .mt(px(6.0))
-                .rounded(px(2.0))
-                .bg(palette.border_subtle)
-                .overflow_hidden()
-                .child(div().h_full().w(relative(fill_ratio)).rounded(px(2.0)).bg(
-                    if is_error_like {
-                        palette.status_danger
-                    } else {
-                        palette.brand_primary
-                    },
-                )),
-        )
+        .when_some(task.transfer_fraction(), |col, fraction| {
+            col.child(
+                div()
+                    .w_full()
+                    .h(px(4.0))
+                    .mt(px(6.0))
+                    .rounded(px(2.0))
+                    .bg(palette.border_subtle)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(fraction))
+                            .rounded(px(2.0))
+                            .bg(palette.brand_primary),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
@@ -297,6 +288,7 @@ pub fn render_install_actions(
     let is_task_downloading = active_task
         .as_ref()
         .is_some_and(|t| t.status == DownloadTaskStatus::Downloading);
+    let can_cancel = is_task_downloading && !active_task.as_ref().is_some_and(|t| t.is_tampered());
     let is_task_installing = active_task
         .as_ref()
         .is_some_and(|t| t.status == DownloadTaskStatus::Installing);
@@ -542,7 +534,7 @@ pub fn render_install_actions(
                             .bg(palette.border_highlight)
                             .flex_shrink_0(),
                     )
-                    .when(is_task_downloading, |r| {
+                    .when(can_cancel, |r| {
                         r.child(render_cancel_download_button(
                             theme,
                             locale,
@@ -650,7 +642,7 @@ pub fn render_install_actions(
                         }
                     });
 
-                    let row = row.when(is_task_downloading, |r| {
+                    let row = row.when(can_cancel, |r| {
                         r.child(render_cancel_download_button(
                             theme,
                             locale,

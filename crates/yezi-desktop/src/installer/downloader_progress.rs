@@ -38,7 +38,7 @@ pub async fn sha256_of_file(path: &Path) -> std::io::Result<(u64, String)> {
         .map_err(std::io::Error::other)?
 }
 
-fn sha256_of_file_blocking(path: &Path) -> std::io::Result<(u64, String)> {
+pub(super) fn sha256_of_file_blocking(path: &Path) -> std::io::Result<(u64, String)> {
     use std::io::BufRead;
     let mut reader = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
     let mut hasher = Sha256::new();

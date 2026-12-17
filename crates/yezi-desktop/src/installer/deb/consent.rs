@@ -52,13 +52,26 @@ use std::sync::{
 
 #[derive(Default)]
 pub struct Fixture {
+    pub(super) sandbox: Option<std::path::PathBuf>,
     applied: Mutex<Option<bool>>,
     calls: AtomicUsize,
     postchecks: AtomicUsize,
     fault: Mutex<&'static str>,
     gate: Mutex<Option<Arc<Barrier>>>,
 }
+impl Fixture {
+    pub(super) fn sandbox(root: std::path::PathBuf) -> Self {
+        Self {
+            sandbox: Some(root),
+            ..Default::default()
+        }
+    }
+}
 impl Host for Fixture {
+    fn root(&self) -> &std::path::Path {
+        self.sandbox.as_deref().unwrap_or(std::path::Path::new("/"))
+    }
+
     fn authorize(&self, args: &[String]) -> Result<i32, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(b) = self.gate.lock().unwrap().as_ref() {
@@ -80,6 +93,14 @@ impl Host for Fixture {
             let fault = *self.fault.lock().unwrap();
             if fault == "not started" {
                 return Err(NOT_STARTED);
+            }
+            if let Some(root) = &self.sandbox {
+                assert_eq!(pkg, "review-ide:all");
+                return super::lifecycle_tests::sandbox_dpkg(root)
+                    .args([if purge { "--purge" } else { "--remove" }, "--", pkg])
+                    .status()
+                    .map(|s| s.success())
+                    .map_err(|_| NOT_STARTED);
             }
             assert_eq!(pkg, "fixture:amd64");
             let old = self.applied.lock().unwrap().replace(purge);
@@ -109,6 +130,57 @@ impl System for Fixture {
         .into())
     }
     fn query(&self, tool: &str, args: &[&str]) -> Result<String, String> {
+        if let Some(root) = &self.sandbox {
+            let mut cmd = super::system::command(tool);
+            match tool {
+                QUERY => {
+                    cmd.arg(format!("--admindir={}/var/lib/dpkg", root.display()))
+                        .args(args);
+                }
+                DPKG => {
+                    assert!(matches!(
+                        args,
+                        ["--print-architecture"] | ["--print-foreign-architectures"]
+                    ));
+                    cmd.args(args);
+                }
+                APT => {
+                    assert!(args.starts_with(&["-s", "-qq"]));
+                    if !std::path::Path::new(APT).is_file() {
+                        let version =
+                            self.query(QUERY, &["-W", "-f=${Version}", "--", "review-ide"])?;
+                        return Ok(format!("Remv review-ide [{version}]\n"));
+                    }
+                    let root = root.display();
+                    for key in ["Dir::State", "Dir::Cache", "Dir::Log"] {
+                        cmd.args(["-o", &format!("{key}={root}")]);
+                    }
+                    cmd.args([
+                        "-o",
+                        "Dir::Etc::sourcelist=/dev/null",
+                        "-o",
+                        &format!("Dir::Etc::sourceparts={root}/empty"),
+                    ]);
+                    for arg in args {
+                        cmd.arg(arg.replace(
+                            "Dir::State::status=/var/lib/dpkg/status",
+                            &format!("Dir::State::status={root}/var/lib/dpkg/status"),
+                        ));
+                    }
+                }
+                _ => panic!("unexpected tool {tool}"),
+            }
+            let output = cmd
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .unwrap();
+            return if output.status.success() {
+                Ok(String::from_utf8(output.stdout).unwrap())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).into_owned())
+            };
+        }
         let fault = *self.fault.lock().unwrap();
         let arch = match fault {
             "foreign" | "ambiguous" => "i386",
@@ -136,6 +208,9 @@ impl System for Fixture {
                     EXE
                 };
                 format!("{exe}\n{DESKTOP}\n{SECOND}\n")
+            }
+            (QUERY, ["-W", fields, "--", "fixture"]) if fields.contains("Status-Status") => {
+                format!("fixture|{arch}|1.0|installed")
             }
             (QUERY, ["-W", _, "--", "fixture"]) => {
                 let status = match fault {
@@ -219,6 +294,10 @@ impl System for Fixture {
         }
     }
     fn desktop(&self, path: &str) -> Result<String, String> {
+        if let Some(root) = &self.sandbox {
+            return std::fs::read_to_string(root.join(path.trim_start_matches('/')))
+                .map_err(|e| e.to_string());
+        }
         let name = if path == DESKTOP || *self.fault.lock().unwrap() == "ambiguous name" {
             "Fixture"
         } else {
@@ -432,9 +511,15 @@ async fn mismatched_or_unreadable_receipts_cannot_fall_back_to_an_import() {
     let (_dir, state, mut app) = imported();
     let sys = state.deb.as_ref().unwrap();
     app.install_method = "deb".into();
-    let receipt = super::installed(&**sys, &app, "fixture|amd64|1.0").unwrap();
+    let receipt = super::install::Identity::parse("fixture|amd64|1.0")
+        .unwrap()
+        .attest(&**sys, &app.install_path)
+        .unwrap();
     for bad in ["other|amd64|1.0", "fixture|i386|1.0", "fixture|amd64|1.1"] {
-        assert!(super::installed(&**sys, &app, bad).is_err());
+        assert!(super::install::Identity::parse(bad)
+            .unwrap()
+            .attest(&**sys, &app.install_path)
+            .is_err());
     }
     {
         let db = state.db().unwrap();

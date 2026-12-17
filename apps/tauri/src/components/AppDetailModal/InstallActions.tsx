@@ -1,12 +1,10 @@
 import React from 'react';
 import { CountBadge } from '../CountBadge';
-import {
-  RotateCcw,
-  CheckCircle2,
-  AlertTriangle,
-} from 'lucide-react';
+import { RotateCcw, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, ReleaseAsset } from '../../types';
+import { DownloadProgressBar } from '../DownloadProgressBar';
+import { formatBytes } from '../../utils/appHelper';
 import { InlineNotice } from '../InlineNotice';
 import { PLATFORM_META, PlatformId } from '../../lib/platformFilter';
 
@@ -126,6 +124,20 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
     </>
   );
 
+  const errorMessage = !downloadProgress
+    ? installError
+    : downloadProgress.state === 'error'
+      ? downloadProgress.message?.trim() || installError || t('detail.install.download_aborted')
+      : downloadProgress.state === 'tampered'
+        ? downloadProgress.message?.trim() || t('detail.install.tamper_blocked')
+        : null;
+  const transferDetails = downloadProgress?.state === 'downloading' && !isCancellingDownload
+    ? [
+        !downloadProgress.total_bytes && downloadProgress.downloaded_bytes > 0 && formatBytes(downloadProgress.downloaded_bytes),
+        downloadProgress.speed_bytes_per_sec > 0 && `${(downloadProgress.speed_bytes_per_sec / 1024 / 1024).toFixed(1)} MB/s`,
+      ].filter(Boolean).join(' · ')
+    : '';
+
   const cancelDownloadBtn = canCancelDownload && onCancelDownload ? (
     <button
       type="button"
@@ -180,7 +192,16 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
           )}
         </div>
 
-        {downloadProgress && (
+        {errorMessage && (
+          <div style={{ marginTop: '8px' }}>
+            <InlineNotice tone="error" role="alert">
+              {!downloadProgress && t(canInstallPrimary ? 'detail.install.install_error_prefix' : 'detail.install.download_error_prefix')}
+              {errorMessage}
+            </InlineNotice>
+          </div>
+        )}
+
+        {downloadProgress && !errorMessage && (
           <div style={{ marginTop: '8px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 'var(--font-sm)', color: 'var(--text-secondary)' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -190,7 +211,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                     <span>
                       {isCancellingDownload
                         ? t('detail.install.cancelling_download')
-                        : downloadProgress.message || t('detail.install.downloading')}
+                        : downloadProgress.message || (downloadProgress.total_bytes || downloadProgress.downloaded_bytes
+                          ? t('detail.install.downloading')
+                          : t('installed.download_status_preparing'))}
                     </span>
                   </>
                 )}
@@ -207,7 +230,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                   </>
                 )}
                 {downloadProgress.state === 'cancelled' && (
-                  <span>{t('detail.install.download_cancelled')}</span>
+                  <span>{downloadProgress.message || t('detail.install.download_cancelled')}</span>
                 )}
                 {downloadProgress.state === 'verified' && (
                   <>
@@ -221,52 +244,17 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                     <span>{canInstallPrimary ? t('detail.install.download_ready_install') : t('detail.install.download_complete_saved')}</span>
                   </>
                 )}
-                {downloadProgress.state === 'tampered' && (
-                  <>
-                    <AlertTriangle size={12} style={{ color: 'var(--status-danger)' }} />
-                    <span>{t('detail.install.tamper_blocked')}</span>
-                  </>
-                )}
-                {downloadProgress.state === 'error' && (
-                  <>
-                    <AlertTriangle size={12} style={{ color: 'var(--status-danger)' }} />
-                    <span>{downloadProgress.message || t('detail.install.download_aborted')}</span>
-                  </>
-                )}
               </span>
-              <span>
-                {downloadProgress.state === 'error'
-                  ? t('detail.install.aborted')
-                  : downloadProgress.state === 'installing' || downloadProgress.state === 'verifying' || downloadProgress.state === 'cancelled'
-                    ? ''
-                    : `${(downloadProgress.speed_bytes_per_sec / 1024 / 1024).toFixed(1)} MB/s`}
-              </span>
+              {transferDetails && <span>{transferDetails}</span>}
             </div>
-            <div className="install-progress-bar-container">
-              <div
-                className={`install-progress-bar ${downloadProgress.state === 'error' ? 'install-progress-bar-error' : ''}`}
-                style={{
-                    width: downloadProgress.total_bytes
-                      ? `${Math.min(100, (downloadProgress.downloaded_bytes / downloadProgress.total_bytes) * 100)}%`
-                      : '75%',
-                    backgroundColor: downloadProgress.state === 'error' ? 'var(--status-danger)' : undefined,
-                  }}
-                />
-              </div>
-              {downloadProgress.state === 'error' && downloadProgress.message && (
-                <div style={{ fontSize: 'var(--font-xs)', color: 'var(--status-danger)', marginTop: '4px' }}>
-                  {downloadProgress.message}
-                </div>
-              )}
-            </div>
-          )}
-
-        {installError && !downloadProgress && (
-          <div style={{ marginTop: '8px' }}>
-            <InlineNotice tone="error" role="alert">
-              {canInstallPrimary ? t('detail.install.install_error_prefix') : t('detail.install.download_error_prefix')}
-              {installError}
-            </InlineNotice>
+            {downloadProgress.state !== 'cancelled' && (
+              <DownloadProgressBar
+                downloaded={downloadProgress.downloaded_bytes}
+                total={downloadProgress.total_bytes}
+                transferComplete={downloadProgress.state !== 'downloading' && (downloadProgress.state !== 'verifying' || downloadProgress.total_bytes > 0)}
+                label={t('detail.install.download') + ' ' + displayName}
+              />
+            )}
           </div>
         )}
       </div>

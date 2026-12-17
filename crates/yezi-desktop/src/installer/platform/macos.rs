@@ -475,9 +475,9 @@ pub async fn install_pkg(installer_path: &Path) -> crate::AppResult<InstallOutco
             "macOS PKG 安装已完成".to_string(),
         ))
     } else {
-        Err(crate::AppError::cancelled(
-            "macOS PKG 安装向导未完成或被取消",
-        ))
+        Err(crate::AppError::new(format!(
+            "macOS PKG 安装向导未正常完成（{status}）"
+        )))
     }
 }
 

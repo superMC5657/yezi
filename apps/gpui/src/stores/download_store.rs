@@ -93,6 +93,45 @@ pub struct DownloadTaskItem {
 }
 
 impl DownloadTaskItem {
+    /// Keep the receipt for late events. Successful installs are already in My Apps.
+    pub(crate) fn visible_in_downloads(&self) -> bool {
+        self.status != DownloadTaskStatus::Completed
+            || self.mode == DownloadTaskMode::DownloadOnly
+            || self.attempt_id.is_none()
+    }
+
+    pub(crate) fn is_tampered(&self) -> bool {
+        self.last_core_state == Some(DownloadState::Tampered)
+    }
+
+    pub(crate) fn transfer_percent(&self) -> Option<u8> {
+        (self.status == DownloadTaskStatus::Downloading
+            && self.last_core_state == Some(DownloadState::Downloading)
+            && self.downloaded_bytes < self.total_bytes)
+            .then(|| (self.downloaded_bytes.saturating_mul(100) / self.total_bytes) as u8)
+    }
+
+    /// 只表示文件传输进度。未知总量保留空轨道，失败和取消只显示状态。
+    pub(crate) fn transfer_fraction(&self) -> Option<f32> {
+        if self.is_tampered() {
+            return None;
+        }
+        match self.status {
+            DownloadTaskStatus::Cancelled | DownloadTaskStatus::Error => None,
+            DownloadTaskStatus::Installing | DownloadTaskStatus::Completed => Some(1.0),
+            DownloadTaskStatus::Downloading => match self.last_core_state {
+                Some(DownloadState::Verifying) if self.total_bytes == 0 => Some(0.0),
+                Some(
+                    DownloadState::Verifying
+                    | DownloadState::Verified
+                    | DownloadState::CompletedUnverified,
+                ) => Some(1.0),
+                _ if self.total_bytes == 0 => Some(0.0),
+                _ => Some((self.downloaded_bytes as f64 / self.total_bytes as f64).min(1.0) as f32),
+            },
+        }
+    }
+
     /// 快照只含最新一帧，安装帧可能缺少校验结果。迟到帧只能补缺，不能回退进度或终态。
     fn merge_late_metadata(&mut self, payload: &DownloadProgressPayload) -> Option<bool> {
         let mut changed = false;
@@ -307,6 +346,10 @@ impl DownloadStore {
     }
 
     pub fn mark_cancelled(&mut self, id: &str) {
+        self.mark_cancelled_with_message(id, None);
+    }
+
+    pub(crate) fn mark_cancelled_with_message(&mut self, id: &str, message: Option<String>) {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
             return;
@@ -316,7 +359,7 @@ impl DownloadStore {
             item.status = DownloadTaskStatus::Error;
         } else {
             item.status = DownloadTaskStatus::Cancelled;
-            item.message = None;
+            item.message = message;
         }
         item.speed_bytes_per_sec = 0;
         item.is_cancelling = false;
@@ -354,7 +397,7 @@ impl DownloadStore {
         let key = canonical_lookup_id(id);
         if let Some(&idx) = self.index_by_id.get(&key) {
             let item = &mut self.tasks[idx];
-            if item.status == DownloadTaskStatus::Downloading {
+            if item.status == DownloadTaskStatus::Downloading && !item.is_tampered() {
                 item.is_cancelling = cancelling;
             }
         }
@@ -411,7 +454,25 @@ impl DownloadStore {
         if item.last_core_state == Some(DownloadState::Tampered) {
             return None;
         }
-        if covered || item.command_finished {
+        let late_transfer = item.attempt_id.is_some()
+            && matches!(
+                payload.state,
+                DownloadState::Downloading | DownloadState::Verifying
+            )
+            && (item.status == DownloadTaskStatus::Installing
+                || (item.last_core_state != Some(DownloadState::Error)
+                    && payload.downloaded_bytes < item.downloaded_bytes)
+                || (payload.state == DownloadState::Downloading
+                    && item.total_bytes > 0
+                    && item.last_core_state == Some(DownloadState::Verifying))
+                || item.last_core_state.is_some_and(|s| s.is_completed()));
+        if covered
+            || item.command_finished
+            || late_transfer
+            || (item.attempt_id.is_some()
+                && item.status == DownloadTaskStatus::Installing
+                && payload.state.is_completed())
+        {
             return item
                 .merge_late_metadata(payload)
                 .map(|list_changed| (key, list_changed));
@@ -638,6 +699,102 @@ mod lifecycle_tests {
 
     fn begin(ds: &mut DownloadStore, id: &str, mode: DownloadTaskMode) {
         ds.begin_task(id, mode, Some("app.zip"), None, DownloadTaskMeta::default());
+    }
+
+    #[test]
+    fn transfer_progress_tracks_bytes_and_ignores_late_frames_after_failure() {
+        let mut ds = DownloadStore::new();
+        let id = "acme/tool";
+        begin(&mut ds, id, DownloadTaskMode::Install);
+        let fraction = |ds: &DownloadStore| ds.get(id).unwrap().transfer_fraction();
+        assert_eq!(fraction(&ds), Some(0.0));
+        let mut p = progress(id, DownloadState::Downloading);
+        p.total_bytes = 0;
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert_eq!(fraction(&ds), Some(0.0));
+        p.total_bytes = 40;
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert_eq!(fraction(&ds), Some(0.25));
+        p.state = DownloadState::Installing;
+        p.total_bytes = 0;
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert_eq!(fraction(&ds), Some(1.0));
+        ds.mark_error(id, "setup failed");
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert_eq!(fraction(&ds), None);
+        assert_eq!(ds.get(id).unwrap().message.as_deref(), Some("setup failed"));
+    }
+
+    #[test]
+    fn completed_install_receipts_are_hidden_but_downloads_stay_visible() {
+        let mut ds = DownloadStore::new();
+        for mode in [
+            DownloadTaskMode::Update,
+            DownloadTaskMode::Install,
+            DownloadTaskMode::DownloadOnly,
+        ] {
+            let id = "acme/tool";
+            ds.begin_command(id, mode, None, None, None, Default::default());
+            assert!(ds.get(id).unwrap().visible_in_downloads());
+            ds.mark_install_succeeded(id);
+            assert_eq!(
+                ds.get(id).unwrap().visible_in_downloads(),
+                mode == DownloadTaskMode::DownloadOnly
+            );
+        }
+    }
+
+    #[test]
+    fn cache_check_and_late_events_never_show_a_false_percentage() {
+        let mut ds = DownloadStore::new();
+        let id = "acme/tool";
+        let attempt = ds.begin_command(
+            id,
+            DownloadTaskMode::Install,
+            None,
+            None,
+            None,
+            DownloadTaskMeta::default(),
+        );
+        let mut p = progress(id, DownloadState::Verifying);
+        p.attempt_id = Some(attempt);
+        p.downloaded_bytes = 0;
+        p.total_bytes = 0;
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        assert_eq!(ds.get(id).unwrap().transfer_fraction(), Some(0.0));
+        assert_eq!(ds.get(id).unwrap().transfer_percent(), None);
+        p.state = DownloadState::Downloading;
+        p.total_bytes = 40;
+        for bytes in [10, 5] {
+            p.downloaded_bytes = bytes;
+            ds.apply_progress(&p, DownloadTaskMeta::default());
+            assert_eq!(ds.get(id).unwrap().transfer_percent(), Some(25));
+        }
+        p.downloaded_bytes = 40;
+        for state in [
+            DownloadState::Verifying,
+            DownloadState::Installing,
+            DownloadState::Downloading,
+        ] {
+            p.state = state;
+            ds.apply_progress(&p, DownloadTaskMeta::default());
+            assert_eq!(ds.get(id).unwrap().transfer_percent(), None);
+        }
+        assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Installing);
+        p.attempt_id = Some(ds.begin_command(
+            id,
+            DownloadTaskMode::Install,
+            None,
+            None,
+            None,
+            DownloadTaskMeta::default(),
+        ));
+        p.state = DownloadState::Tampered;
+        ds.apply_progress(&p, DownloadTaskMeta::default());
+        let task = ds.get(id).unwrap();
+        assert!(task.is_tampered() && task.status.is_active());
+        assert_eq!(task.transfer_fraction(), None);
+        assert_eq!(task.transfer_percent(), None);
     }
 
     #[test]
