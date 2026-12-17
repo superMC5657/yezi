@@ -1,6 +1,6 @@
 # Issue 13 · 让准备阶段的第一次取消生效
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [S04 · 下载取消、超时与完整性终态](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -29,7 +29,7 @@ Blocked by: none
 ## 实施验收清单
 
 - [x] 本地 HTTP 用屏障暂停 Release、首个响应头、缓存校验、文件提交前等阶段，各只点击一次。可取消阶段收敛为下载取消，安装器调用次数为零。
-- [ ] 取消与最后一帧、校验失败、安装开始竞态，保留真实结果。每次结束后锁、任务登记和临时文件均可核对。
+- [x] 取消与最后一帧、校验失败、安装开始竞态，保留真实结果。每次结束后锁、任务登记和临时文件均可核对。
 - [x] Tauri Hook 和 GPUI 队列分别运行延迟回执、连续重试、切换详情和跨应用并发，提交的 attempt 可追踪。
 
 ## 边界与交付
@@ -48,3 +48,5 @@ Blocked by: none
 补验（bb04899d 后）：实际 Tauri IPC listener 在跨应用并发、同应用重试、后到旧回执/帧、重复进度之间，仅向 Hook 发出当前 attempt。完成后、无已登记尝试的帧不会进任务。Tauri 同 tick 重放校验失败→取消及迟到安装帧保持正确失败，结束后释放忙碌态；既有真实 HTTP 文件提交/缓存/Release 屏障及 Linux 2bb3fee3 GPUI 队列和事件泵证据保留。原生安装器边界不据此作全部通过。
 
 续验：Linux 136c5230 的 Core Release 屏障和 GPUI 实际队列/事件泵并发、第一次取消及 retry/resync 通过。Tauri 真 IPC 和 Hook 用例覆盖切换详情、相邻重试、跨应用并发及对应 attempt。新增受控 system handoff 屏障的 `e2e_external_installer_cancellation_is_typed_and_keeps_record` 在下载完成后暂停外部夹具，查下载取消不再被接受、期间 app 锁存在、向导回执保持、退场后锁和临时文件都释放；待新集成候选运行，不代替真实宿主的 UAC。Tauri 同边界安装 progress 后撤掉取消，验证迟到 Verified 帧不能吞掉安装失败。
+
+bb7c6b55 上共享安装器取消用例在隔离 handoff 的 Installing 状态暂停：按 attempt 和按应用的下载取消均不再接受，应用锁仍占用；向导的实际模拟退出被保留，结束后锁可再取、临时目录为空。此证据与末帧/摘要失败回归分别核对，不将替身当作真实系统 UAC。
