@@ -534,6 +534,27 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn bounded_diagnostic_drain_does_not_wait_for_an_inherited_pipe() {
+        if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            return;
+        }
+        let argv = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "head -c 131072 /dev/zero >&2; sleep 4 >&2 & exit 1".into(),
+        ];
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            run_pkexec_package_installer(&argv, "dpkg", "deb"),
+        )
+        .await
+        .expect("must not wait for descendant stderr")
+        .unwrap_err();
+        assert!(result.to_string().chars().count() < 1000);
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn pkexec_only_reports_dismissed_authorization_as_cancellation() {
         for (tool, kind) in [("dpkg", "deb"), ("rpm", "rpm")] {

@@ -1646,6 +1646,10 @@ fn installing_status_message(plan: &InstallPlan) -> &'static str {
         | InstallStrategy::LinuxAppImagePlace {
             is_upgrade: true, ..
         } => "正在原地更新...",
+        InstallStrategy::ExternalInstaller {
+            kind: AssetKind::Deb,
+            ..
+        } => "正在等待系统授权或软件包安装完成…",
         InstallStrategy::ExternalInstaller { .. } => "正在调起外部安装程序...",
         InstallStrategy::YeziPortableDir {
             is_upgrade: true, ..

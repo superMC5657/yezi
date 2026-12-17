@@ -48,6 +48,47 @@ fn available_shmem(info: &str) -> Option<u64> {
         .checked_mul(1024)
 }
 
+// A hard cgroup-v2 ceiling is useful only when both memory and swap
+// are finite. Do not subtract current use (it may include reclaimable cache).
+fn cgroup_ceiling(root: &Path, membership: &str) -> Option<u64> {
+    let group = membership.lines().find_map(|l| l.strip_prefix("0::/"))?;
+    let rel = Path::new(group);
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let leaf = root.join(rel);
+    leaf.ancestors()
+        .take_while(|p| p.starts_with(root))
+        .filter_map(|p| {
+            let read = |k| {
+                std::fs::read_to_string(p.join(k))
+                    .ok()?
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            };
+            read("memory.max")?.checked_add(read("memory.swap.max")?)
+        })
+        .min()
+}
+
+#[test]
+fn cgroup_upper_bound_needs_two_finite_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("child");
+    std::fs::create_dir(&child).unwrap();
+    std::fs::write(child.join("memory.max"), "4096").unwrap();
+    std::fs::write(child.join("memory.swap.max"), "max").unwrap();
+    assert_eq!(cgroup_ceiling(dir.path(), "0::/child"), None);
+    std::fs::write(dir.path().join("memory.max"), "4000").unwrap();
+    std::fs::write(dir.path().join("memory.swap.max"), "800").unwrap();
+    assert_eq!(cgroup_ceiling(dir.path(), "0::/child"), Some(4800));
+    assert_eq!(cgroup_ceiling(dir.path(), "0::/../"), None);
+}
+
 #[test]
 fn memory_estimate_includes_swap_and_requires_both_fields() {
     assert_eq!(
@@ -64,10 +105,14 @@ impl Archive {
 
         let input = File::open(source)?;
         let len = input.metadata()?.len();
-        if std::fs::read_to_string("/proc/meminfo")
+        let limit = std::fs::read_to_string("/proc/self/cgroup")
             .ok()
-            .and_then(|info| available_shmem(&info))
-            .is_some_and(|available| len > available)
+            .and_then(|s| cgroup_ceiling(Path::new("/sys/fs/cgroup"), &s));
+        if limit.is_some_and(|max| len > max)
+            || std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|info| available_shmem(&info))
+                .is_some_and(|available| len > available)
         {
             return Err("可用内存和交换空间不足以封存 deb 安装包，请释放内存后重试".into());
         }
