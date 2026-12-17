@@ -38,3 +38,6 @@ Blocked by: 17, 21
 先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
 
 ## Comments
+
+- Linux/x86_64 隔离生产入口：`cargo test -p yezi-desktop --lib program_headers_validate_sectionless`。用本地 cc 建立依赖私有 libsample048.so 的最小 PIE，去掉非运行所需的节头，再经真实 Tar 暂存、入口校验、清单、提交，临时目录中的原程序与部署程序均实际返回成功。单文件模式拒绝丢失私有库的部署。生产检查不启动下载物；PT_LOAD、PT_INTERP 和 PT_DYNAMIC 提供入口、加载器与依赖证据。
+- 本轮未覆盖非 x86_64 原生内核、全部 libc/挂载条件、两壳两次连续更新及 38 的发行版验收。系统库白名单仍不等于完整动态加载器模拟。

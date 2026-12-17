@@ -1,4 +1,5 @@
 //! A single-file install owns a specific object, not its containing directory.
+mod elf_runtime;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -368,15 +369,13 @@ fn inspect_binary(
     ) {
         return Err("程序系统或架构不匹配".into());
     }
+    let has_pie = match &obj {
+        object::File::Elf32(file) => elf_runtime::inspect(file, host, bundled)?,
+        object::File::Elf64(file) => elf_runtime::inspect(file, host, bundled)?,
+        _ => false,
+    };
     if host.os == DetectedOs::Linux
-        && (!matches!(bytes.get(7), Some(0 | 3))
-            || obj.section_by_name(".interp").is_some_and(|section| {
-                let Ok(data) = section.data() else {
-                    return true;
-                };
-                !data.starts_with(b"/lib") || data.windows(3).any(|w| w == b"/..")
-            })
-            || bytes.get(8..11) == Some(b"AI\x02"))
+        && (!matches!(bytes.get(7), Some(0 | 3)) || bytes.get(8..11) == Some(b"AI\x02"))
     {
         return Err("无法确认 Linux 程序的运行环境".into());
     }
@@ -415,9 +414,7 @@ fn inspect_binary(
             }
         }
     }
-    let pie = host.os == DetectedOs::Linux
-        && obj.kind() == ObjectKind::Dynamic
-        && obj.section_by_name(".interp").is_some();
+    let pie = host.os == DetectedOs::Linux && obj.kind() == ObjectKind::Dynamic && has_pie;
     if !(obj.kind() == ObjectKind::Executable || pie)
         || obj.entry() == 0
         || !obj.segments().any(|segment| {
@@ -431,17 +428,18 @@ fn inspect_binary(
                 && obj.entry().checked_sub(base).is_some_and(|n| n < size)
                 && segment.data().is_ok()
         })
-        || !obj.sections().any(|s| {
-            s.kind() == SectionKind::Text
-                && s.file_range().is_some_and(|(off, size)| {
-                    let start = if obj.format() == F::MachO {
-                        off
-                    } else {
-                        s.address()
-                    };
-                    obj.entry().checked_sub(start).is_some_and(|n| n < size) && s.data().is_ok()
-                })
-        })
+        || (obj.format() != F::Elf
+            && !obj.sections().any(|s| {
+                s.kind() == SectionKind::Text
+                    && s.file_range().is_some_and(|(off, size)| {
+                        let start = if obj.format() == F::MachO {
+                            off
+                        } else {
+                            s.address()
+                        };
+                        obj.entry().checked_sub(start).is_some_and(|n| n < size) && s.data().is_ok()
+                    })
+            }))
     {
         return Err("无法确认有效可执行入口".into());
     }
