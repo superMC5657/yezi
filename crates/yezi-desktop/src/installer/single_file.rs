@@ -1,5 +1,6 @@
 //! A single-file install owns a specific object, not its containing directory.
 mod elf_runtime;
+mod macos_slices;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -352,8 +353,12 @@ fn inspect_binary(
     if bytes.len() as u64 > LIMIT {
         return Err("程序超过上限".into());
     }
-    let obj =
-        object::File::parse(bytes.as_slice()).map_err(|e| format!("无法识别有效程序：{e}"))?;
+    let executable = if host.os == DetectedOs::MacOS {
+        macos_slices::native(&bytes, host.arch)?
+    } else {
+        &bytes
+    };
+    let obj = object::File::parse(executable).map_err(|e| format!("无法识别有效程序：{e}"))?;
     if !matches!(
         (host.arch, obj.architecture()),
         (H::X86_64, A::X86_64)

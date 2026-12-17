@@ -1,0 +1,77 @@
+//! Select only a native CPU slice. The hash/ownership proof always covers the
+//! entire downloaded file; checking one slice never rewrites or re-signs it.
+use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
+use object::{Architecture, FileKind};
+use yezi_assets::DetectedArch;
+
+pub(super) fn native(bytes: &[u8], host: DetectedArch) -> Result<&[u8], String> {
+    let arch = match host {
+        DetectedArch::X86_64 => Architecture::X86_64,
+        DetectedArch::Aarch64 => Architecture::Aarch64,
+        _ => return Err("未识别的 macOS 宿主架构".into()),
+    };
+    match FileKind::parse(bytes).map_err(super::reason)? {
+        FileKind::MachOFat32 => select(
+            bytes,
+            MachOFatFile32::parse(bytes)
+                .map_err(super::reason)?
+                .arches(),
+            arch,
+        ),
+        FileKind::MachOFat64 => select(
+            bytes,
+            MachOFatFile64::parse(bytes)
+                .map_err(super::reason)?
+                .arches(),
+            arch,
+        ),
+        _ => Ok(bytes),
+    }
+}
+
+fn select<'a, A: FatArch>(
+    bytes: &'a [u8],
+    arches: &[A],
+    arch: Architecture,
+) -> Result<&'a [u8], String> {
+    let mut matches = arches.iter().filter(|slice| slice.architecture() == arch);
+    let target = matches.next().ok_or("通用程序缺少本机 CPU 切片")?;
+    if matches.next().is_some() {
+        return Err("本机 CPU 切片不唯一，需要在目标 Mac 核对".into());
+    }
+    let body = target.data(bytes).map_err(super::reason)?;
+    // Never allow the fat table to substitute for the selected file's actual CPU.
+    let file = object::File::parse(body).map_err(super::reason)?;
+    use object::Object;
+    if file.format() != object::BinaryFormat::MachO || file.architecture() != arch {
+        return Err("通用程序切片与实际程序不匹配".into());
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::installer::single_file::validate_binary;
+    use sha2::{Digest, Sha256};
+    use yezi_assets::{DetectedArch as A, DetectedOs as O, TargetHost};
+
+    // Cross-toolchains can stage genuine ld-linked files using this same entry.
+    #[test]
+    #[ignore = "run scripts/test-macos-portable-fixture.sh with macOS build tools"]
+    fn native_and_universal_linker_products_are_inspected_without_launching() {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("YEZI_TEST_MACHO_SAMPLES").expect("fixture directory"),
+        );
+        let fat = root.join("tool-universal");
+        let expected = hex::encode(Sha256::digest(std::fs::read(&fat).unwrap()));
+        for (name, arch, other) in [
+            ("tool-x86_64", A::X86_64, A::Aarch64),
+            ("tool-arm64", A::Aarch64, A::X86_64),
+        ] {
+            let host = TargetHost::new(O::MacOS, arch);
+            validate_binary(&root.join(name), host).unwrap();
+            assert!(validate_binary(&root.join(name), TargetHost::new(O::MacOS, other)).is_err());
+            assert_eq!(validate_binary(&fat, host).unwrap().sha256, expected);
+        }
+    }
+}

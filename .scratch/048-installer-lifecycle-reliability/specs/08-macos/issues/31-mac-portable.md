@@ -38,3 +38,6 @@ Blocked by: 17, 21
 先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
 
 ## Comments
+
+- 新增 FAT32/FAT64 入口：按本机 CPU 解析真实切片，复核切片内 Mach-O 架构、类型、入口及依赖；校验摘要仍覆盖整个文件，不抽换切片、不启动或改签。Linux 用 LLVM 19 与 Darwin lld 交叉生成 x86_64 和 arm64 的最小 CLI，再组成 Universal；手动运行 native_and_universal_linker_products_are_inspected_without_launching，验证两个原生切片、拒绝错误架构以及完整文件哈希，1/1。没有在 Linux 执行 Mach-O。
+- 在隔离 Mac 执行 `scripts/test-macos-portable-fixture.sh` 可用 Apple clang/lipo 生成同类样本再现这一检查。真实启动、Gatekeeper/签名、转译、跨重启更新仍归 37 原生验收。
