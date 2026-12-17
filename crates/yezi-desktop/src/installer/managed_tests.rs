@@ -119,6 +119,10 @@ fn refresh_writes_persist_rows_and_rebase_corrected_versions() {
             appx_observations: Default::default(),
             #[cfg(target_os = "linux")]
             deb_proofs: Default::default(),
+            #[cfg(target_os = "linux")]
+            rpm_observations: Default::default(),
+            #[cfg(target_os = "linux")]
+            rpm_missing: Default::default(),
             uncertain: Vec::new(),
             updated: vec![sample_app("o/a", "1.2.0"), healed],
             corrected_versions: vec![("o/a".to_string(), "1.2.0".to_string())],
@@ -163,6 +167,10 @@ fn hidden_records_survive_uncertain_rescans_and_cannot_be_resurrected_by_stale_w
         appx_observations: Default::default(),
         #[cfg(target_os = "linux")]
         deb_proofs: Default::default(),
+        #[cfg(target_os = "linux")]
+        rpm_observations: Default::default(),
+        #[cfg(target_os = "linux")]
+        rpm_missing: Default::default(),
         uncertain: Vec::new(),
         updated: vec![app.clone()],
         corrected_versions: vec![],
