@@ -1029,6 +1029,7 @@
       "status_installed": "已安装",
       "confirming_status": "正在确认安装状态…",
       "ready": "已安装就绪",
+      "update_selected_package": "更新所选包",
       "selected_package": "已选安装包 · {{os}} {{arch}}",
       "selected_file_download_only": "已选文件 · {{os}} {{arch}}（仅下载）",
       "recommended_version": "推荐版本 · {{os}} {{arch}}",

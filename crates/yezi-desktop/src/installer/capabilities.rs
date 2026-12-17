@@ -201,6 +201,7 @@ impl InstallEnvironment {
             A::RequiresInspection
         };
         ReleaseActions {
+            observed_package_choice: None,
             install,
             update,
             download: A::Available,
@@ -334,6 +335,7 @@ mod tests {
     fn remote_action_claims_do_not_survive_deserialization() {
         let mut a = asset("deb", "linux", "arm64");
         a.actions = Some(ReleaseActions {
+            observed_package_choice: None,
             install: A::Available,
             update: A::Available,
             uninstall: A::Available,

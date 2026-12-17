@@ -220,6 +220,39 @@ fn backfill_install_path(
     }
 }
 
+/// Projection for the existing asset picker, tied to both generations.
+pub fn project_observed_package_choice(
+    db: &Database,
+    id: &str,
+    detail: &mut yezi_model::models::AppDetail,
+) -> rusqlite::Result<()> {
+    let Some(app) = db.get_installed_app(id)? else {
+        return Ok(());
+    };
+    if app.install_method != super::appx_receipt::IMPORTED
+        || super::appx_receipt::Binding::load(db, &app).is_none()
+    {
+        return Ok(());
+    }
+    let revision = db.installation_revision(id)?;
+    let choices: Vec<_> = detail
+        .releases
+        .iter()
+        .map(|asset| {
+            if !asset.actions.is_some_and(|a| a.update.can_attempt()) {
+                return None;
+            }
+            super::appx_receipt::chosen_release(&app, revision, detail, asset)
+        })
+        .collect();
+    for (asset, choice) in detail.releases.iter_mut().zip(choices) {
+        if let Some(actions) = &mut asset.actions {
+            actions.observed_package_choice = choice;
+        }
+    }
+    Ok(())
+}
+
 /// 盘点自愈产物：需回写的变更行、版本被更正的应用、幽灵应用与状态不确定的应用。
 struct InstalledRefresh {
     #[cfg(any(windows, feature = "deb-fixture"))]

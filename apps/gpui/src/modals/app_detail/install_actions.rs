@@ -28,6 +28,7 @@ use yezi_core::models::{DownloadState, ReleaseAsset};
 pub struct InstallActionsProps<'a> {
     pub primary_asset: Option<&'a ReleaseAsset>,
     pub selected_asset_name: Option<&'a str>,
+    pub observed_package: Option<(&'a str, [u8; 32])>,
     pub total_assets_count: usize,
     pub show_all_assets: bool,
     pub is_loading: bool,
@@ -327,6 +328,7 @@ pub fn render_install_actions(
     let InstallActionsProps {
         primary_asset,
         selected_asset_name,
+        observed_package,
         total_assets_count,
         show_all_assets,
         is_loading,
@@ -339,6 +341,22 @@ pub fn render_install_actions(
     let key = canonical_lookup_id(&snap.id);
     let store = snap.app_store.read(cx);
     let is_installed = store.library.is_installed(&snap.id);
+    let observed = observed_package
+        .map(|(name, choice)| (name.to_owned(), choice))
+        .filter(|_| is_installed);
+    let observed_update = observed.is_some();
+    let has_observed_choice = primary_asset.is_some_and(|a| {
+        a.actions
+            .is_some_and(|caps| caps.observed_package_choice.is_some())
+    });
+    let installed_primary_label = t(
+        locale,
+        if observed_update {
+            "detail.install.update_selected_package"
+        } else {
+            "app.launch"
+        },
+    );
     let is_installing = store.library.installing_app_ids.contains(&key);
     let is_uninstalling = store.library.uninstalling_app_ids.contains(&key);
     let active_task: Option<DownloadTaskItem> = store.downloads.get(&snap.id).cloned();
@@ -514,7 +532,9 @@ pub fn render_install_actions(
                 .items_center()
                 .gap(px(6.0))
                 .when(
-                    total_assets_count > 1 || (total_assets_count > 0 && primary_asset.is_none()),
+                    total_assets_count > 1
+                        || (total_assets_count > 0
+                            && (primary_asset.is_none() || has_observed_choice)),
                     |row| {
                         let mut btn = Button::new("detail-toggle-all-assets")
                             .debug_selector(|| "detail-toggle-all-assets".into())
@@ -633,24 +653,41 @@ pub fn render_install_actions(
                     })
                     .child(
                         Button::new("detail-launch-btn")
+                            .debug_selector(|| "detail-launch-btn".into())
                             .primary()
                             .small()
                             .h(theme.control(28.0))
                             .min_w(theme.control(56.0))
-                            .disabled(is_uninstalling)
-                            .accessibility_label(t(locale, "app.launch"))
-                            .child(
-                                div()
-                                    .debug_selector(|| "detail-play-glyph".into())
-                                    .size(theme.space(18.0))
-                                    .child(Icon::new(YeziIcon::Play).size(theme.space(18.0))),
-                            )
-                            .child(t(locale, "app.launch"))
-                            .on_click(move |_, _, cx| {
-                                store_launch.update(cx, |s, cx| {
-                                    s.launch_app(&app_id_launch, cx);
-                                });
-                            }),
+                            .disabled(is_uninstalling || (observed_update && is_busy))
+                            .accessibility_label(installed_primary_label)
+                            .when(!observed_update, |button| {
+                                button.child(
+                                    div()
+                                        .debug_selector(|| "detail-play-glyph".into())
+                                        .size(theme.space(18.0))
+                                        .child(Icon::new(YeziIcon::Play).size(theme.space(18.0))),
+                                )
+                            })
+                            .child(installed_primary_label)
+                            .on_click(cx.listener(move |modal, _, _, cx| {
+                                if let Some((asset, token)) = &observed {
+                                    if modal.selected_observed_package()
+                                        == Some((asset.as_str(), *token))
+                                    {
+                                        store_launch.update(cx, |s, cx| {
+                                            s.update_selected_observed_package(
+                                                &app_id_launch,
+                                                asset.clone(),
+                                                *token,
+                                                cx,
+                                            )
+                                        });
+                                    }
+                                } else {
+                                    store_launch
+                                        .update(cx, |s, cx| s.launch_app(&app_id_launch, cx));
+                                }
+                            })),
                     )
                 })
                 .when(!is_installed && !is_auth_expired, |row| {

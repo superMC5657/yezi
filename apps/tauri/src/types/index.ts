@@ -51,6 +51,7 @@ export interface ReleaseAsset {
     update: ActionAvailability;
     download: ActionAvailability;
     uninstall: ActionAvailability;
+    observed_package_choice?: number[];
   };
 }
 

@@ -88,6 +88,8 @@ impl ActionAvailability {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseActions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_package_choice: Option<[u8; 32]>,
     pub install: ActionAvailability,
     pub update: ActionAvailability,
     pub download: ActionAvailability,

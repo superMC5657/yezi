@@ -30,6 +30,8 @@ pub async fn get_app_details(
     {
         environment.project_bound_rpm(&mut detail);
     }
+    let db = state.db()?;
+    crate::installer::managed::project_observed_package_choice(&db, &clean_id, &mut detail)?;
     Ok(detail)
 }
 

@@ -713,6 +713,7 @@ export const App: React.FC = () => {
               setSelectedApp(null);
             }}
             onInstall={handleInstallApp}
+            onObservedPackageUpdate={myApps.handleObservedPackageUpdate}
             onLaunch={handleLaunchApp}
             onPreviewUninstall={requestUninstallPreview}
             onToggleFavorite={handleToggleFavorite}

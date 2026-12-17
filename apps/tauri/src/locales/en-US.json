@@ -976,6 +976,7 @@
       "status_installed": "Installed",
       "confirming_status": "Checking install status…",
       "ready": "Installed and ready",
+      "update_selected_package": "Update selected package",
       "selected_package": "Selected · {{os}} {{arch}}",
       "selected_file_download_only": "Selected file · {{os}} {{arch}} (download only)",
       "recommended_version": "Recommended · {{os}} {{arch}}",

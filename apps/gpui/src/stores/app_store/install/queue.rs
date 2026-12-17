@@ -152,6 +152,39 @@ impl AppStore {
         );
     }
 
+    pub fn update_selected_observed_package(
+        &mut self,
+        app_id: &str,
+        asset: String,
+        choice: [u8; 32],
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(app_id);
+        if !installer_available(cx)
+            || !self.can_install(&key)
+            || !self.library.is_installed(app_id)
+            || self.has_blocking_modal()
+            || self.install_batch_busy()
+        {
+            return;
+        }
+        self.dispatch_install(
+            InstallJob {
+                request: InstallRequest {
+                    app_id: app_id.into(),
+                    asset_name: Some(asset),
+                    mode: InstallMode::Update,
+                    binding_token: Some(format!("appx-choice:{}", hex::encode(choice))),
+                    ..Default::default()
+                },
+                directory: None,
+                in_batch: false,
+            },
+            None,
+            cx,
+        );
+    }
+
     pub(super) fn can_install(&self, key: &str) -> bool {
         !key.is_empty()
             && !self.library.installing_app_ids.contains(key)
@@ -453,7 +486,14 @@ impl AppStore {
         job.request.allow_unverified = approval.is_some();
         if approval.is_some() {
             // The first attempt already consumed the binding under the installer lock.
-            job.request.binding_token = None;
+            if !job
+                .request
+                .binding_token
+                .as_deref()
+                .is_some_and(|t| t.starts_with("appx-choice:"))
+            {
+                job.request.binding_token = None;
+            }
         }
         let request = &job.request;
         let key = canonical_lookup_id(&request.app_id);

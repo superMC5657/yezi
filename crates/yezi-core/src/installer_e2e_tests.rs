@@ -6975,6 +6975,7 @@ async fn visible_card_batch_uses_only_fresh_public_rows_and_current_machine_fact
     asset.arch = "x86_64".into();
     // Never trust action flags persisted by a previous machine.
     asset.actions = Some(crate::models::ReleaseActions {
+        observed_package_choice: None,
         install: ActionAvailability::Available,
         download: ActionAvailability::Available,
         update: ActionAvailability::Available,
@@ -8000,13 +8001,54 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     };
     // The real chooser offers v3 only after the current detail has been
     // displayed; an explicit request consumes that metadata, not stale v1.1.
-    let displayed =
+    let mut displayed =
         crate::repositories::detail_service::resolve_app_detail(&state, sources, id, true)
             .await
             .unwrap();
     assert!([name, msi, setup]
         .iter()
         .all(|n| displayed.releases.iter().any(|a| a.name == *n)));
+    crate::installer::capabilities::InstallEnvironment {
+        windows_app_deployment: true,
+        ..Default::default()
+    }
+    .project(&mut displayed, env.host);
+    {
+        let db = state.db().unwrap();
+        crate::installer::managed::project_observed_package_choice(&db, id, &mut displayed)
+            .unwrap();
+    }
+    let requested = displayed.releases.iter().find(|a| a.name == name).unwrap();
+    let declared = requested.sha256.as_deref().unwrap();
+    let choice = format!(
+        "appx-choice:{}",
+        hex::encode(requested.actions.unwrap().observed_package_choice.unwrap())
+    );
+    assert!(displayed
+        .releases
+        .iter()
+        .filter(|a| a.name != name)
+        .all(|a| a.actions.unwrap().observed_package_choice.is_none()));
+    let invalid = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(
+                None,
+                &state,
+                sources,
+                InstallRequest {
+                    app_id: id.into(),
+                    mode: InstallMode::Update,
+                    asset_name: Some(name.into()),
+                    binding_token: Some(format!("appx-choice:{}", hex::encode([0u8; 32]))),
+                    ..Default::default()
+                },
+                env,
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(invalid.to_string().contains("重新选择"));
     for choose in [None, Some(msi), Some(setup)] {
         let failure = FIXTURE_APPX_DEPLOYMENT
             .scope(
@@ -8066,6 +8108,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
                     app_id: id.into(),
                     mode: InstallMode::Update,
                     asset_name: Some(name.into()),
+                    binding_token: Some(choice.clone()),
                     ..Default::default()
                 },
                 env,
@@ -8074,6 +8117,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         .await
         .unwrap();
     assert_eq!(done.version, version);
+    assert_eq!(done.asset_sha256, declared);
     assert_eq!(Path::new(&done.install_path), app(version));
     assert!(done.uninstall_command.is_none());
     let db = state.db().unwrap();
@@ -8087,6 +8131,28 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     assert!(db.pending_external_installations().unwrap().is_empty());
     let stamp:String=db.query_scalar_opt("SELECT json_extract(o.snapshot,'$.full') FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) WHERE i.app_id=?1 AND o.kind='appx_deploy'",[id]).unwrap().unwrap();
     assert_eq!(stamp, full(version, "x64"));
+    drop(db);
+    let stale = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(
+                None,
+                &state,
+                sources,
+                InstallRequest {
+                    app_id: id.into(),
+                    mode: InstallMode::Update,
+                    asset_name: Some(name.into()),
+                    binding_token: Some(choice),
+                    ..Default::default()
+                },
+                env,
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(stale.to_string().contains("重新选择"));
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
 }
 
 #[cfg(target_os = "linux")]

@@ -48,6 +48,7 @@ interface InstallRunOptions {
   customInstallDir?: string;
   singleFileName?: string;
   approval?: string;
+  observedPackageChoice?: string;
   batch?: boolean;
   onSuccessToast?: (installed: InstalledApp) => void;
   onError?: (errStr: string) => void;
@@ -161,7 +162,7 @@ export function useInstallState({
       let started = false;
       let bindingToken: string | undefined;
       try {
-        if (opts.mode === 'update' && !opts.approval) {
+        if (opts.mode === 'update' && !opts.approval && !opts.observedPackageChoice) {
           const plan = await tauriApi.previewFileConsent(id, 'bind_file');
           if (plan) {
             const name = latestApps.current.find(app => normalizeId(app.app_id) === key)?.app_name || id;
@@ -182,7 +183,7 @@ export function useInstallState({
         const args: Parameters<typeof tauriApi.installApp> = [
           id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
         ];
-        if (bindingToken) args.push(undefined, undefined, bindingToken);
+        if (opts.observedPackageChoice || bindingToken) args.push(opts.approval, undefined, opts.observedPackageChoice ?? bindingToken);
         else {
           if (opts.approval || opts.singleFileName != null) args.push(opts.approval);
           if (opts.singleFileName != null) args.push(opts.singleFileName);
@@ -303,6 +304,12 @@ export function useInstallState({
         onError: (errStr) => showToast(t('toast.update_failed', { error: errStr }), 'error'),
       }),
     [runSingle, showToast, t],
+  );
+
+  const handleObservedPackageUpdate = useCallback(
+    (id: string, assetName: string, observedPackageChoice: string) =>
+      runSingle(id, { mode: 'update', assetName, observedPackageChoice, rethrowOnFailure: true }),
+    [runSingle],
   );
 
   // 应用内仅下载：纳入全局任务列表与并发锁，支持跨页面展示进度与取消。
@@ -649,6 +656,7 @@ export function useInstallState({
     loadInstalledApps,
     installingRef,
     handleInstallApp,
+    handleObservedPackageUpdate,
     handleUpdateApp,
     handleDownloadAsset,
     handleCancelDownload,

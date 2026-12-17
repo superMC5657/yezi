@@ -102,6 +102,33 @@ pub(super) use native::{archive, candidates, program};
 
 pub(super) const IMPORTED: &str = "appx_observed";
 
+pub(super) const CHOICE_PREFIX: &str = "appx-choice:";
+
+pub(super) fn chosen_release(
+    row: &yezi_model::models::InstalledApp,
+    revision: i64,
+    detail: &yezi_model::models::AppDetail,
+    asset: &yezi_model::models::ReleaseAsset,
+) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    (row.install_method == IMPORTED
+        && detail.is_stale != Some(true)
+        && super::capabilities::is_windows_app_package(std::path::Path::new(&asset.name)))
+    .then_some(())?;
+    let source =
+        super::download::source_token(&detail.core.latest_version, detail.cached_at, asset)?;
+    let fields = serde_json::to_vec(&(
+        &row.app_id,
+        revision,
+        &row.version,
+        &row.install_path,
+        source,
+        &asset.sha256,
+    ))
+    .ok()?;
+    Some(Sha256::digest(fields).into())
+}
+
 pub(super) fn is_installed(app: &yezi_model::models::InstalledApp) -> bool {
     app.install_method == IMPORTED
         || super::capabilities::is_windows_app_package(std::path::Path::new(&app.asset_name))

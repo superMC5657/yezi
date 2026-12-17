@@ -442,6 +442,7 @@ mod tests {
         let mut item = asset("tool.deb", "linux", "x86_64", false);
         assert!(capability_reasons(&item, Locale::EnUs).is_empty());
         item.actions = Some(ReleaseActions {
+            observed_package_choice: None,
             install: A::MissingPackageTool,
             update: A::MissingPackageTool,
             download: A::Available,
@@ -466,6 +467,7 @@ mod tests {
         use yezi_core::models::{ActionAvailability as A, ReleaseActions};
         let mut alpha = asset("demo-alpha-setup.exe", "windows", "x86_64", false);
         alpha.actions = Some(ReleaseActions {
+            observed_package_choice: None,
             install: A::Available,
             update: A::Available,
             download: A::Available,

@@ -269,7 +269,12 @@ impl InstallEngine {
             .try_acquire(&req.app_id)
             .map_err(crate::AppError::from)?;
         let mut req = req;
-        if let Some(token) = req.binding_token.take() {
+        if let Some(token) = req
+            .binding_token
+            .clone()
+            .filter(|t| !t.starts_with(super::appx_receipt::CHOICE_PREFIX))
+        {
+            req.binding_token = None;
             if req.mode != InstallMode::Update
                 || req.allow_unverified
                 || approval.is_some()
@@ -574,6 +579,30 @@ impl InstallEngine {
                 host,
             ))
             .await?;
+
+        let observed = existing
+            .as_ref()
+            .filter(|a| a.install_method == super::appx_receipt::IMPORTED);
+        if observed.is_some() || req.binding_token.is_some() {
+            let actual = observed
+                .and_then(|row| super::appx_receipt::chosen_release(row, revision, &detail, &asset))
+                .map(|digest| {
+                    format!(
+                        "{}{}",
+                        super::appx_receipt::CHOICE_PREFIX,
+                        hex::encode(digest)
+                    )
+                });
+            if req.mode != InstallMode::Update
+                || req.asset_name.as_deref() != Some(asset.name.as_str())
+                || req.custom_install_dir.is_some()
+                || req.single_file_name.is_some()
+                || actual.is_none()
+                || req.binding_token != actual
+            {
+                return Err("所选 Windows 发行资产或安装实例已变化，请刷新详情并重新选择；也可用 Windows 系统渠道更新".into());
+            }
+        }
 
         let custom_download_dir = download::resolve_download_dir(state);
         attempt.check(

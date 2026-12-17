@@ -39,6 +39,7 @@ interface InstallActionsProps {
   canCancelDownload?: boolean;
   isCancellingDownload?: boolean;
   onCancelDownload?: () => void;
+  onSelectedPackageUpdate?: () => void;
   onLaunch: (id: string) => void;
   onPreviewUninstall?: (id: string) => Promise<void> | void;
   onOpenAccountSettings?: () => void;
@@ -77,6 +78,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   isCancellingDownload = false,
   onCancelDownload,
   onLaunch,
+  onSelectedPackageUpdate,
   onPreviewUninstall,
   onOpenAccountSettings,
   onClose,
@@ -265,7 +267,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       </div>
 
       <div className="install-action-buttons">
-        {releases && (releases.length > 1 || (releases.length === 1 && !primaryAsset)) && (
+        {releases && (releases.length > 1 || (releases.length === 1 && (!primaryAsset || releases[0].actions?.observed_package_choice))) && (
           <button
             type="button"
             className="btn-fluent btn-compact btn-secondary"
@@ -316,11 +318,11 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
             <button
               type="button"
               className="btn-fluent btn-compact btn-primary"
-              disabled={isUninstallingGlobal || isUnknown}
-              onClick={() => onLaunch(app.id)}
+              disabled={isUninstallingGlobal || isUnknown || (Boolean(onSelectedPackageUpdate) && effectiveIsBusy)}
+              onClick={() => onSelectedPackageUpdate ? onSelectedPackageUpdate() : onLaunch(app.id)}
               style={isUnknown ? { display: 'none' } : undefined}
             >
-              {t('app.launch')}
+              {t(onSelectedPackageUpdate ? 'detail.install.update_selected_package' : 'app.launch')}
             </button>
           </>
         ) : !primaryAsset && !app.isLoading ? (

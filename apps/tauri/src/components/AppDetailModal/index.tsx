@@ -41,6 +41,7 @@ interface AppDetailModalProps {
   platformLoading: boolean;
   oauthUser?: OAuthUser | null;
   onClose: () => void;
+  onObservedPackageUpdate?: (id: string, asset: string, choice: string) => Promise<unknown>;
   onInstall: (id: string, assetName?: string, customInstallDir?: string, singleFileName?: string) => Promise<any>;
   onLaunch: (id: string) => void;
   onPreviewUninstall?: (id: string) => Promise<void> | void;
@@ -74,6 +75,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   oauthUser = null,
   onClose,
   onInstall,
+  onObservedPackageUpdate,
   onLaunch,
   onPreviewUninstall,
   onToggleFavorite,
@@ -94,6 +96,11 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   const [showAllAssets, setShowAllAssets] = useState(false);
   const [selectedAssetName, setSelectedAssetName] = useState<string | null>(null);
+  const [selectedPackage, setSelectedPackage] = useState<{ app: string; name: string; choice: string } | null>(null);
+  const packageChoice = (asset: ReleaseAsset | undefined) => {
+    const v = asset?.actions?.observed_package_choice;
+    return v?.length === 32 ? 'appx-choice:' + v.map(b => b.toString(16).padStart(2, '0')).join('') : undefined;
+  };
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressPayload | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
   const [locationAsset, setLocationAsset] = useState<string>();
@@ -155,6 +162,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     setLocationAsset(undefined);
     setShowAllAssets(false);
     setSelectedAssetName(null);
+    setSelectedPackage(null);
     setInstallError(null);
     setIsInstalling(false);
     setDownloadProgress(null);
@@ -389,6 +397,27 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     }
   };
 
+  const selectedPackageChoice = isInstalled && isManaged && primaryAsset &&
+    selectedPackage?.app === app.id && selectedPackage.name === primaryAsset.name &&
+    selectedPackage.choice === packageChoice(primaryAsset) && !app.isLoading
+    ? selectedPackage.choice : undefined;
+  const requestSelectedPackageUpdate = selectedPackageChoice && onObservedPackageUpdate && primaryAsset
+    ? async () => {
+        if (currentChoiceRef.current !== choiceKey || effectiveIsBusy) return;
+        setInstallError(null);
+        try {
+          setIsInstalling(true);
+          await onObservedPackageUpdate(app.id, primaryAsset.name, selectedPackageChoice);
+        } catch (e) {
+          if (currentChoiceRef.current === choiceKey && !cancellationStage(e)) {
+            showInstallErrorForApp(normalizeId(app.id), installErrorMessage(e, t('install_confirm.unverified_source')));
+          }
+        } finally {
+          if (isMountedRef.current && currentAppIdRef.current === normalizeId(app.id)) setIsInstalling(false);
+        }
+      }
+    : undefined;
+
   const portable = isPortableAssetKind(primaryAsset?.kind || '');
   const handleLaunchOrInstall = async (dir?: string, fileName?: string) => {
     // 已纳管走启动；未纳管走安装通道。
@@ -475,6 +504,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           isCancellingDownload={isCancellingDownload}
           onCancelDownload={onCancelDownload ? () => void onCancelDownload(app.id) : undefined}
           onLaunch={onLaunch}
+          onSelectedPackageUpdate={requestSelectedPackageUpdate}
           onPreviewUninstall={onPreviewUninstall}
           onOpenAccountSettings={onOpenAccountSettings}
           onClose={onClose}
@@ -491,7 +521,11 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           currentOs={currentOs}
           currentArch={currentArch}
           effectiveIsBusy={effectiveIsBusy}
-          onSelectAsset={setSelectedAssetName}
+          onSelectAsset={(name) => {
+            setSelectedAssetName(name);
+            const choice = packageChoice(releases.find(a => a.name === name));
+            setSelectedPackage(choice ? { app: app.id, name, choice } : null);
+          }}
           onOpenExternal={handleOpenExternal}
         />
 
