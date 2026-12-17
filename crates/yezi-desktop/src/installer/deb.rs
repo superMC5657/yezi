@@ -103,48 +103,54 @@ fn memory_estimate_includes_swap_and_requires_both_fields() {
     assert_eq!(available_shmem("MemAvailable: 8 kB\n"), None);
 }
 
+/// Keep a verified immutable snapshot alive through metadata inspection and
+/// the interactive system handoff for either Debian or RPM packages.
+pub(super) fn sealed_package(source: &Path, sha256: &str) -> crate::AppResult<(File, PathBuf)> {
+    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    use std::io::Read;
+
+    let input = File::open(source)?;
+    let len = input.metadata()?.len();
+    let limit = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|s| cgroup_ceiling(Path::new("/sys/fs/cgroup"), &s));
+    if limit.is_some_and(|max| len > max)
+        || std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|info| available_shmem(&info))
+            .is_some_and(|available| len > available)
+    {
+        return Err("可用内存和交换空间不足以封存安装包，请释放内存后重试".into());
+    }
+    let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
+    let fd = memfd_create("yezi-package", flags | MemfdFlags::NOEXEC_SEAL)
+        .or_else(|err| match err {
+            rustix::io::Errno::INVAL => memfd_create("yezi-package", flags),
+            _ => Err(err),
+        })
+        .map_err(|e| format!("无法创建软件包封存文件，请检查系统内存或内核支持：{e}"))?;
+    let mut file = File::from(fd);
+    std::io::copy(&mut input.take(len), &mut file)
+        .map_err(|e| format!("无法封存软件包，请检查可用内存和交换空间：{e}"))?;
+    fcntl_add_seals(
+        &file,
+        SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
+    )
+    .map_err(std::io::Error::from)?;
+    let path = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        file.as_raw_fd()
+    ));
+    let (_, digest) = super::downloader_progress::sha256_of_file_blocking(&path)?;
+    if !digest.eq_ignore_ascii_case(sha256) {
+        return Err("安装包与下载时的校验值不符，请重新下载".into());
+    }
+    Ok((file, path))
+}
 impl Archive {
     fn prepare(sys: &dyn Host, source: &Path, sha256: &str) -> crate::AppResult<Self> {
-        use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
-        use std::io::Read;
-
-        let input = File::open(source)?;
-        let len = input.metadata()?.len();
-        let limit = std::fs::read_to_string("/proc/self/cgroup")
-            .ok()
-            .and_then(|s| cgroup_ceiling(Path::new("/sys/fs/cgroup"), &s));
-        if limit.is_some_and(|max| len > max)
-            || std::fs::read_to_string("/proc/meminfo")
-                .ok()
-                .and_then(|info| available_shmem(&info))
-                .is_some_and(|available| len > available)
-        {
-            return Err("可用内存和交换空间不足以封存 deb 安装包，请释放内存后重试".into());
-        }
-        let flags = MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC;
-        let fd = memfd_create("yezi.deb", flags | MemfdFlags::NOEXEC_SEAL)
-            .or_else(|err| match err {
-                rustix::io::Errno::INVAL => memfd_create("yezi.deb", flags),
-                _ => Err(err),
-            })
-            .map_err(|e| format!("无法创建 deb 封存文件，请检查系统内存或内核支持：{e}"))?;
-        let mut file = File::from(fd);
-        std::io::copy(&mut input.take(len), &mut file)
-            .map_err(|e| format!("无法封存 deb，请检查可用内存和交换空间：{e}"))?;
-        fcntl_add_seals(
-            &file,
-            SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
-        )
-        .map_err(std::io::Error::from)?;
-        let path = PathBuf::from(format!(
-            "/proc/{}/fd/{}",
-            std::process::id(),
-            file.as_raw_fd()
-        ));
-        let (_, digest) = super::downloader_progress::sha256_of_file_blocking(&path)?;
-        if !digest.eq_ignore_ascii_case(sha256) {
-            return Err("deb 安装包与下载时的校验值不符，请重新下载".into());
-        }
+        let (file, path) = sealed_package(source, sha256)?;
         let identity = archive_identity(sys, &path)?;
         Ok(Self {
             _file: file,
@@ -697,4 +703,19 @@ mod ownership_tests {
         );
         assert_eq!(combine_paths(&paths, |p| Owned(p.into())), Unknown);
     }
+}
+
+#[test]
+fn rpm_sealed_archive_survives_replacement_before_handoff() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("ordinary.rpm");
+    std::fs::write(&source, b"first downloaded fixture").unwrap();
+    let (_, digest) = super::downloader_progress::sha256_of_file_blocking(&source).unwrap();
+    let (_hold, verified) = sealed_package(&source, &digest).unwrap();
+    std::fs::write(&source, b"second fixture").unwrap();
+    assert_eq!(
+        std::fs::read(&verified).unwrap(),
+        b"first downloaded fixture"
+    );
+    assert!(sealed_package(&source, &digest).is_err());
 }

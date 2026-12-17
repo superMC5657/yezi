@@ -42,3 +42,6 @@ Blocked by: 11, 16, 17
 先通过生产入口确认现状。已满足的行为补齐回归证据，确认缺口后再修改实现。用户可见变化经 `yezi-core` 接到两壳，记录测试替代点、成功与异常结果。将样例和复测步骤交给[原生验收](../../10-native/spec.md#format-tests)。
 
 ## Comments
+
+- 实施：Linux RPM 授权前以下载时 SHA-256 检验并封存字节，经可信绝对路径的 rpm 读取包 NEVRA；交接系统认证后，以同一目标数据库查询 name.arch，仅唯一且完全相同的 NEVRA 能通过，否则保留待核实。未将 .deb 路由用于 RPM。
+- 普通用户验证：`cargo test -p yezi-desktop --lib rpm` 核对明确 root/dbpath 的执行参数、epoch/release/arch 不一致、多行状态以及封存后替换原下载的情况。此组不等价于原生安装验收。尚缺单包卸载确认/系统导入和反向依赖、跨中断事务、两壳实际出包，不声明本工单完整通过。

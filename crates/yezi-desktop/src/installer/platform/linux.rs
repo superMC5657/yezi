@@ -19,11 +19,16 @@ pub fn deb_install_argv(path: &Path) -> Vec<String> {
 }
 
 /// Linux rpm 提权安装/升级 argv 纯函数（使用 `-U` 同时支持首次安装与原地升级）。
-pub fn rpm_install_argv(path: &Path) -> Vec<String> {
+pub fn rpm_install_argv(path: &Path, db: &Path) -> Vec<String> {
     vec![
-        "pkexec".to_string(),
-        "rpm".to_string(),
+        "/usr/bin/pkexec".to_string(),
+        "/usr/bin/rpm".to_string(),
+        "--root".into(),
+        "/".into(),
+        "--dbpath".into(),
+        db.to_string_lossy().into_owned(),
         "-U".to_string(),
+        "--".into(),
         path.to_string_lossy().to_string(),
     ]
 }
@@ -615,10 +620,136 @@ pub async fn install_deb(installer_path: &Path) -> crate::AppResult<InstallOutco
     run_pkexec_package_installer(&argv, "dpkg", "deb").await
 }
 
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Debug, PartialEq, Eq)]
+struct RpmIdentity {
+    name: String,
+    epoch: u64,
+    version: String,
+    release: String,
+    arch: String,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl RpmIdentity {
+    fn from_query(code: Option<i32>, raw: &str) -> Option<Self> {
+        if code != Some(0) {
+            return None;
+        }
+        let mut fields = raw.trim_end_matches('\n').split('\t');
+        let token = |v: &str| {
+            !v.is_empty()
+                && !v.starts_with('-')
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_+~^".contains(&b))
+        };
+        let name = fields.next()?.to_owned();
+        let epoch = fields.next()?.parse().ok()?;
+        let version = fields.next()?.to_owned();
+        let release = fields.next()?.to_owned();
+        let arch = fields.next()?.to_owned();
+        if fields.next().is_some()
+            || [&name, &version, &release, &arch]
+                .into_iter()
+                .any(|v| !token(v))
+        {
+            return None;
+        }
+        Some(Self {
+            name,
+            epoch,
+            version,
+            release,
+            arch,
+        })
+    }
+}
+
+#[test]
+fn rpm_readback_requires_one_exact_epoch_version_release_and_architecture() {
+    let desired = RpmIdentity::from_query(Some(0), "sample\t2\t1.0\t3.fc40\tnoarch\n").unwrap();
+    for wrong in [
+        "sample\t1\t1.0\t3.fc40\tnoarch",
+        "sample\t2\t1.0\t2.fc40\tnoarch",
+        "sample\t2\t1.0\t3.fc40\tx86_64",
+    ] {
+        assert_ne!(
+            RpmIdentity::from_query(Some(0), wrong).as_ref(),
+            Some(&desired)
+        );
+    }
+    assert!(RpmIdentity::from_query(Some(1), "").is_none());
+    assert!(RpmIdentity::from_query(
+        Some(0),
+        "sample\t2\t1.0\t3\tnoarch\nsample\t2\t2.0\t4\tnoarch\n"
+    )
+    .is_none());
+}
+
 #[cfg(target_os = "linux")]
 pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
-    let argv = rpm_install_argv(installer_path);
-    run_pkexec_package_installer(&argv, "rpm", "rpm").await
+    use crate::installer::{deb::system, run_blocking};
+    const RPM: &str = "/usr/bin/rpm";
+    const FORMAT: &str = "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\n";
+    let target = installer_path.to_owned();
+    let (db, identity) = run_blocking(move || -> Result<_, String> {
+        let query = system::query_output(RPM, &["--eval", "%{_dbpath}"])?;
+        let db = std::fs::canonicalize(query.stdout.trim()).map_err(|e| e.to_string())?;
+        if query.code != Some(0)
+            || !["/usr/lib/sysimage/rpm", "/var/lib/rpm"]
+                .iter()
+                .any(|root| Path::new(root) == db)
+        {
+            return Err("无法确认系统 RPM 数据库，请使用系统包管理器".into());
+        }
+        let target = target.to_str().ok_or("RPM 路径无效")?;
+        let result = system::query_output(
+            RPM,
+            &[
+                "--root",
+                "/",
+                "--dbpath",
+                db.to_str().unwrap(),
+                "-qp",
+                "--qf",
+                FORMAT,
+                "--",
+                target,
+            ],
+        )?;
+        let id = RpmIdentity::from_query(result.code, &result.stdout)
+            .ok_or("无法读取唯一的 RPM 包身份")?;
+        Ok((db, id))
+    })
+    .await??;
+    let argv = rpm_install_argv(installer_path, &db);
+    let outcome = run_pkexec_package_installer(&argv, "rpm", "rpm").await?;
+    let confirmed = run_blocking(move || {
+        let name_arch = format!("{}.{}", identity.name, identity.arch);
+        system::query_output(
+            RPM,
+            &[
+                "--root",
+                "/",
+                "--dbpath",
+                db.to_str().unwrap(),
+                "-q",
+                "--qf",
+                FORMAT,
+                "--",
+                &name_arch,
+            ],
+        )
+        .ok()
+        .and_then(|o| RpmIdentity::from_query(o.code, &o.stdout))
+        .as_ref()
+            == Some(&identity)
+    })
+    .await?;
+    if !confirmed {
+        return Err(crate::AppError::InstallNeedsVerification);
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -688,8 +819,18 @@ mod tests {
     #[test]
     fn rpm_uses_upgrade_flag_and_query_argvs_match() {
         assert_eq!(
-            rpm_install_argv(Path::new("/tmp/app.rpm")),
-            vec!["pkexec", "rpm", "-U", "/tmp/app.rpm"]
+            rpm_install_argv(Path::new("/tmp/app.rpm"), Path::new("/var/lib/rpm")),
+            vec![
+                "/usr/bin/pkexec",
+                "/usr/bin/rpm",
+                "--root",
+                "/",
+                "--dbpath",
+                "/var/lib/rpm",
+                "-U",
+                "--",
+                "/tmp/app.rpm"
+            ]
         );
         assert_eq!(
             dpkg_query_version_argv("obsidian"),

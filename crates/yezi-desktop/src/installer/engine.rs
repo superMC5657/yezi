@@ -1439,6 +1439,26 @@ impl InstallEngine {
                     return Err(check.pending_error());
                 }
                 if !replay {
+                    #[cfg(target_os = "linux")]
+                    let sealed_rpm = if *kind == AssetKind::Rpm {
+                        let source = dest_path.to_path_buf();
+                        let digest = sha256.to_owned();
+                        match super::run_blocking(move || {
+                            super::deb::sealed_package(&source, &digest)
+                        })
+                        .await?
+                        {
+                            Ok(sealed) => Some(sealed),
+                            Err(err) => {
+                                check.returned(state, &err)?;
+                                return Err(err);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    #[cfg(target_os = "linux")]
+                    let dest_path = sealed_rpm.as_ref().map_or(dest_path, |(_, p)| p.as_path());
                     if let Err(error) = (env.run_external_installer)(dest_path, kind, &app_id).await
                     {
                         check.returned(state, &error)?;
