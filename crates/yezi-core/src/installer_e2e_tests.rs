@@ -2219,12 +2219,48 @@ async fn external_windows_app_packages_are_download_only_before_transfer_and_han
         "{:?}",
         srv.requests()
     );
-    assert!(state
-        .db()
-        .unwrap()
-        .get_installed_app("e2eowner/packaged")
-        .unwrap()
-        .is_none());
+    let id = "e2eowner/packaged";
+    let source = SourcesHost {
+        state: &state,
+        sources: DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        system_tools: false,
+    };
+    let host = win_host();
+    let mut detail = source.resolve_detail(id, false).await.unwrap();
+    source.install_environment().project(&mut detail, host);
+    let events = EventHub::new(16);
+    for (name, bytes) in [
+        ("Packaged-2.0.0-x64.msix", b"not an executable".as_slice()),
+        ("Packaged-2.0.0.msixbundle", b"another package".as_slice()),
+    ] {
+        use crate::models::ActionAvailability;
+        let actions = detail
+            .releases
+            .iter()
+            .find(|asset| asset.name == name)
+            .unwrap()
+            .actions
+            .unwrap();
+        assert_eq!(
+            actions.install,
+            ActionAvailability::RequiresWindowsAppInstaller
+        );
+        assert_eq!(
+            actions.update,
+            ActionAvailability::RequiresWindowsAppInstaller
+        );
+        assert_eq!(actions.download, ActionAvailability::Available);
+        let downloaded =
+            crate::installer::download::download_only(&events, &source, id, Some(name))
+                .await
+                .unwrap();
+        assert!(downloaded.verified);
+        assert_eq!(std::fs::read(downloaded.file_path).unwrap(), bytes);
+    }
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
 }
 
 static EXTERNAL_INSTALLER_CALLS: std::sync::Mutex<Vec<(PathBuf, AssetKind)>> =
