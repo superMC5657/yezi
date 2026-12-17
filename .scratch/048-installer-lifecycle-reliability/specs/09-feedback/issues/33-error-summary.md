@@ -39,3 +39,6 @@ Blocked by: 15, 16, 32
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+**S09 · 共享包管理器结果**。基线 f55ee5d5，e196ad61；合法系统安装交接中的正常退出/非零退出只使用隔离进程夹具，未在宿主安装软件。Core 按 `system_handoff` 报告真实工具、可选退出码、操作、原因和有界脱敏诊断；不把 127 推定为拒绝授权或 dpkg 内部失败。两壳保留结构化回执，界面自己选择一次操作摘要。旧批准数据仍在受限机器通道传递，不投影到正文/任务记录中。
+Linux 独立 target：Core 安装服务组 8/8；`package_runner_preserves_the_system_authorization_result`、单独的日志令牌脱敏用例各 1/1。Tauri TypeScript 类型检查、安装 Hook 与错误投影定向两套测试 59/59；代码合并前 Core/Desktop/Net strict Clippy 通过。Tauri Rust IPC 与 GPUI 真队列（`package_command_ipc_keeps_public_fields_separate_from_the_diagnostic` 和 `package_error_in_real_queue_retains_diagnostics_without_nested_operation_summary`）留待集成候选。跨壳批次/所有操作组合、原生包管理器的权限提示未在本分支验证，故不据此标整单完成。

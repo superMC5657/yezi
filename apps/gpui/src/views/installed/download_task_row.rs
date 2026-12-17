@@ -127,6 +127,10 @@ pub fn render_download_task_row(
 
     let detail_id = task.raw_app_id.clone();
     let store_detail = app_store.clone();
+    let title_id = detail_id.clone();
+    let store_title = app_store.clone();
+    let detail_label = format!("{}: {}", t(locale, "app.view_details"), task.app_name);
+    let transfer_label = format!("{} {}", t(locale, "detail.install.download"), task.app_name);
     let cancel_id = task.raw_app_id.clone();
     let store_cancel = app_store.clone();
     let retry_task = task.clone();
@@ -180,6 +184,25 @@ pub fn render_download_task_row(
                                 .overflow_hidden()
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "dl-detail-{}",
+                                            task.app_id
+                                        )))
+                                        .role(gpui::Role::Button)
+                                        .aria_label(detail_label)
+                                        .tab_index(0)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            store_title.update(cx, |s, cx| {
+                                                s.open_modal(
+                                                    OpenModal::AppDetail {
+                                                        app_id: title_id.clone(),
+                                                        force_refresh: false,
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        })
                                         .min_w(px(56.0))
                                         .truncate()
                                         .text_size(theme.typography.md)
@@ -241,6 +264,14 @@ pub fn render_download_task_row(
                                 )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "dl-status-{}",
+                                            task.app_id
+                                        )))
+                                        .when(is_error, |this| {
+                                            this.role(gpui::Role::Alert)
+                                                .aria_label(summary_text.clone())
+                                        })
                                         .min_w_0()
                                         .truncate()
                                         .text_size(theme.typography.xs)
@@ -257,6 +288,17 @@ pub fn render_download_task_row(
                             |this, fraction| {
                                 this.child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "dl-progress-{}",
+                                            task.app_id
+                                        )))
+                                        .role(gpui::Role::ProgressIndicator)
+                                        .aria_label(transfer_label)
+                                        .when(task.total_bytes > 0 || fraction >= 1.0, |bar| {
+                                            bar.aria_min_numeric_value(0.0)
+                                                .aria_max_numeric_value(100.0)
+                                                .aria_numeric_value(f64::from(fraction) * 100.0)
+                                        })
                                         .w_full()
                                         .max_w(px(360.0))
                                         .h(px(4.0))
@@ -453,6 +495,51 @@ mod tests {
         assert_eq!(failure_text(&item, locale), (summary, false));
         item.message = Some("SHA-256 mismatch".into());
         assert_eq!(failure_text(&item, locale), ("SHA-256 mismatch", true));
+    }
+
+    #[gpui::test]
+    fn keyboard_opens_existing_task_detail_without_firing_neighbor_actions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::components::app_card::press_card_key;
+        use gpui::{AppContext as _, Context, VisualTestContext, Window};
+        struct Row(Entity<AppStore>);
+        impl gpui::Render for Row {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                render_download_task_row(
+                    &task(1, 2, None),
+                    None,
+                    true,
+                    self.0.clone(),
+                    Locale::EnUs,
+                    YeziTheme::global(cx),
+                )
+            }
+        }
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        let store_for_window = store.clone();
+        let window = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let row = cx.new(|_| Row(store_for_window));
+            gpui_component::Root::new(row, window, cx)
+        });
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        press_card_key(&mut view, "tab");
+        press_card_key(&mut view, "enter");
+        cx.read(|cx| {
+            assert_eq!(
+                store.read(cx).navigation.top_modal(),
+                Some(&OpenModal::AppDetail {
+                    app_id: "acme/tool".into(),
+                    force_refresh: false,
+                })
+            );
+        });
     }
 
     #[test]

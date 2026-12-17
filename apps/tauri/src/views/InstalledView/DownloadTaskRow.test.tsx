@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { ModalShell } from '../../components/ModalShell';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
@@ -36,4 +38,41 @@ it('exposes the full unspaced diagnostic and the existing detail action to the k
   detail.focus();
   fireEvent.keyDown(detail, { key: 'Enter' });
   expect(open).toHaveBeenCalledExactlyOnceWith('Org/Tool');
+});
+
+
+it('opens the same detail once by mouse or keyboard and restores keyboard focus on Escape', () => {
+  const opened = vi.fn();
+  function Harness() {
+    const [id, setId] = useState<string>();
+    return <>
+      <DownloadTaskRow task={task} apps={[]} onOpenDetail={(appId) => { opened(appId); setId(appId); }} />
+      {id && <ModalShell detailAppId={id} ariaLabel="Tool details" onClose={() => setId(undefined)}>Details</ModalShell>}
+    </>;
+  }
+  render(<Harness />);
+  const trigger = screen.getByRole('button', { name: 'Tool' });
+  for (const method of ['mouse', 'Enter', ' ']) {
+    opened.mockClear();
+    trigger.focus();
+    if (method === 'mouse') fireEvent.click(trigger);
+    else fireEvent.keyDown(trigger, { key: method });
+    expect(opened).toHaveBeenCalledExactlyOnceWith('Org/Tool');
+    expect(screen.getByRole('dialog', { name: 'Tool details' })).toBe(document.activeElement);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  }
+});
+
+it('exposes a named indeterminate transfer, finished transfer, and error without a stale percentage', () => {
+  const view = render(<DownloadTaskRow apps={[]} task={{ ...task, status: 'downloading', downloadedBytes: 8 }} />);
+  const bar = screen.getByRole('progressbar');
+  expect(bar.getAttribute('aria-label')).toContain(task.appName);
+  expect(bar.hasAttribute('aria-valuenow')).toBe(false);
+  view.rerender(<DownloadTaskRow apps={[]} task={{ ...task, status: 'installing', downloadedBytes: 8 }} />);
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+  view.rerender(<DownloadTaskRow apps={[]} task={{ ...task, status: 'error', message: 'dependency not available' }} />);
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.getByRole('alert').textContent).toBe('dependency not available');
 });

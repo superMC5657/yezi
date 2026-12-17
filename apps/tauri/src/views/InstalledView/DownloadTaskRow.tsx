@@ -82,6 +82,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
                 title={onOpenDetail ? t('app.view_details') : undefined}
                 role={onOpenDetail ? 'button' : undefined}
                 tabIndex={onOpenDetail ? 0 : undefined}
+                onClick={rowClickHandler(onOpenDetail ? () => onOpenDetail(task.rawAppId) : undefined)}
                 onKeyDown={onOpenDetail ? (event) => {
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
