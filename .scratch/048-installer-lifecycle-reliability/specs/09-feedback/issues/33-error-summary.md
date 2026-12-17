@@ -44,3 +44,5 @@ Blocked by: 15, 16, 32
 Linux 独立 target：Core 安装服务组 8/8；`package_runner_preserves_the_system_authorization_result`、单独的日志令牌脱敏用例各 1/1。Tauri TypeScript 类型检查、安装 Hook 与错误投影定向两套测试 59/59；代码合并前 Core/Desktop/Net strict Clippy 通过。Tauri Rust IPC 与 GPUI 真队列（`package_command_ipc_keeps_public_fields_separate_from_the_diagnostic` 和 `package_error_in_real_queue_retains_diagnostics_without_nested_operation_summary`）留待集成候选。跨壳批次/所有操作组合、原生包管理器的权限提示未在本分支验证，故不据此标整单完成。
 
 集成候选 2bb3fee3：package_error_in_real_queue_retains_diagnostics_without_nested_operation_summary 在 Linux 的真实 GPUI 队列通过；不以单条队列回执推断所有操作、批次与两个平台的授权状态。
+
+候选 2bb3fee3 的 Linux Tauri Rust 实际命令序列化测试 package_command_ipc_keeps_public_fields_separate_from_the_diagnostic 已通过（yezi-tauri 3/3），配套 GPUI 队列也通过。补充此处执行证明，不代替不同原生系统的交互式授权。

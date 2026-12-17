@@ -1,6 +1,6 @@
 # Issue 03 · 自动更新保留已安装的发行版和构建变体
 
-Status: resolved
+Status: ready-for-agent
 Blocked by: 01
 
 [S01 · deb 选包、封存与系统授权](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -42,3 +42,5 @@ Blocked by: 01
 - 真实 Facade/HTTP 回归 1/1：合成包由 1.0→2.0，新增在前的 Debian 12 和在后的 Canary；请求日志确认只下载原 Ubuntu 22.04 通道，并实际配置/卸载。资产解析定向测试 1/1 含 WezTerm 命名；不是在真实 Ubuntu 上安装 WezTerm。
 
 - 真实 HTTP 回归以 WezTerm-Ubuntu22.04、Debian12、Canary 为名，底层合成控制包为 review-ide。从 1.0.0 到 2.0.0 再到 2.0.1 翻转 Release 顺序，未请求错误资产。另验四名可不同、原文件消失、唯一通用包、amd64/arm64/all、多个不等价候选和控制字段不匹配。隔离 Core 5/5、Desktop deb 25/25，择包定向 1/1。
+
+集成复核：cafd0acb 合并后的通用构建过滤位于 deb 专用架构与包身份匹配之前。单独的择包用例不能证明文件改名或已登记外来架构的完整自动升级，因此暂重开。须经 Core/HTTP 实际下载和最终 control 身份校验复测正反例。
