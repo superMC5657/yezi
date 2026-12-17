@@ -39,3 +39,5 @@ Blocked by: none
 ## Comments
 
 Linux：下载文件与绑定预览读取 ELF 分类、机器、字节序、有效头和可执行 PT_LOAD 范围，在变更目标前拒绝不兼容的数据。定向 appimage 测试 7/7，通过 x86_64/aarch64 头兼容性对照、截断/字节序、外部绑定及自管文件/备份路径。样本为本机普通 ELF 加格式标记；没有启动真实 AppImage，未做原生异架构/故障恢复验收。
+
+- [x] 分项核验：Linux 样本实测 ELF 结构、目标架构及正常 AppImage 安装路径；临时文件落盘并检查执行权限。未启动真实 AppImage/FUSE。

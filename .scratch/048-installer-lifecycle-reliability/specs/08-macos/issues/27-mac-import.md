@@ -42,3 +42,5 @@ Blocked by: none
 ## Comments
 
 改用锁定版本的 plist 解析器处理 XML 与 binary；解析顶层字段，拒绝重复主程序键，扫描指向核实过的真实包内入口。macOS 的导入先核实名称与入口，再以包根获取锁并入库。用户 HOME 下明确绑定的外部应用允许安全同级原位更新，不扩展卸载根权限。Linux 临时目录测试：scanner macOS 4/4（含同一内容的真实 XML 和 bplist）、bundle 11/11（含二进制 plist 的主程序凭据、0644/0664）、Core 导入事务 5/5。既有内部路径记录可重新扫描导入，未执行 macOS 真实 UI、签名、旧库原生迁移。
+
+- [x] 分项核验：在 Linux 临时目录验证 XML 和二进制 Info.plist、外部 bundle 根与嵌套可执行文件定位、只读回退。真实 macOS 双壳导入及再次更新待验。

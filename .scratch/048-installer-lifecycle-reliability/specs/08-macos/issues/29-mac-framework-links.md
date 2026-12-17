@@ -25,7 +25,7 @@ Bar.framework 中的 Versions/Current 指向 A，Bar 指向 Versions/Current/Bar
 
 ## 实施验收清单
 
-- [ ] ZIP 和 tar.gz 的 Framework 案例解包、复制、发布后，两条链接都能沿原相对结构读取目标。
+- [x] ZIP 和 tar.gz 的 Framework 案例解包、复制、发布后，两条链接都能沿原相对结构读取目标。
 - [ ] 越界、循环和重复覆盖样本不能写出 staging 或覆盖现有应用。普通 ZIP、tar 与 DMG 路径无回归。
 - [ ] 交付供 37 在原生 macOS 加载与验签的应用包样例。在共享逻辑中验证可检测的损坏不能记为已完成升级。
 
@@ -38,3 +38,5 @@ Bar.framework 中的 Versions/Current 指向 A，Bar 指向 Versions/Current/Bar
 ## Comments
 
 ZIP 与 tar.gz 测试从真实归档解包、暂存并发布到独立目录，法定相对 Framework 链 Kit -> Versions/Current/Kit、Versions/Current -> A 均原样可读；保留成员执行位。文件写完后才创建链接，仅允许解析到同一应用包内已有目标；普通便携包沿用原策略。Linux 的 installer::platform::macos 10/10；没有运行 macOS 动态加载、DMG 挂载或原生签名验收。
+
+- [x] 分项核验：Linux 隔离实测两种归档的正常 Framework 双跳链接在发布后可读且可执行权限保留。真实 macOS 加载、验签与挂载 DMG 待验。

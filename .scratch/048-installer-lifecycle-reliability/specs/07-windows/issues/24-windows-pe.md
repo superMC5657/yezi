@@ -25,9 +25,9 @@ Blocked by: none
 
 ## 实施验收清单
 
-- [ ] 通过本地 Release、下载和真实 PE 嗅探进入计划及执行。错误组合的子进程调用次数为零，旧程序和记录不变。
+- [x] 通过本地 Release、下载和真实 PE 嗅探进入计划及执行。错误组合的子进程调用次数为零，旧程序和记录不变。
 - [ ] Windows GUI Setup、NSIS、Inno、MSI、MSIX 和正确布局的 CUI 各有正例。覆盖自动与显式选包。
-- [ ] 记录计划最终策略及文件效果，不能只断言嗅探枚举正确。
+- [x] 记录计划最终策略及文件效果，不能只断言嗅探枚举正确。
 
 ## 边界与交付
 
@@ -38,3 +38,5 @@ Blocked by: none
 ## Comments
 
 Linux 使用合成 PE 和模拟发行，在 CoreRuntime 的实际下载和规划入口跑通 system_update_rechecks_console_exe_after_download_before_starting：原系统安装分别经自动选包与明确选包，CUI 触发格式提示、runner 未调用、旧程序/SQLite 版本/便携目录未变。保留正常 GUI 或有安装器特征的向导路径。未把 Windows 原生包启动或 UAC 计作本机验收。
+
+- [x] 分项核验：在本地 HTTP Release 与 SQLite 隔离环境中，自动与显式选择的 PE 布局冲突均在调用安装器之前拒绝。Windows 原生安装矩阵待验。
