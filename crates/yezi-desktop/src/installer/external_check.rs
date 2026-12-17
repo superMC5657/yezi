@@ -186,6 +186,30 @@ impl Receipt {
             .as_ref()
             .is_some_and(|a| super::capabilities::is_windows_app_package(Path::new(&a.name)))
     }
+    pub async fn appx_baseline_unchanged(&self, reader: ExternalEvidenceReader) -> AppResult<bool> {
+        let Some(before) = &self.fresh_before else {
+            return Ok(false);
+        };
+        let (expected, name, id) = (
+            before.expected.clone(),
+            self.row.name.clone(),
+            self.row.app_id.clone(),
+        );
+        let now = super::run_blocking(move || {
+            let paths = candidate_entries(reader, &expected, &name, &id)?;
+            match paths.as_slice() {
+                [] => Some(None),
+                [p] => Some(Some(program_evidence(p, reader)?)),
+                _ => None,
+            }
+        })
+        .await?;
+        Ok(match (before.entries.as_slice(), &self.bound_before, now) {
+            ([], None, Some(None)) => self.row.target.is_empty(),
+            ([p], Some(old), Some(Some(current))) => *p == old.entry && *old == current,
+            _ => false,
+        })
+    }
     pub fn pending_error(&self) -> AppError {
         match self.restart_code {
             Some(code @ (1641 | 3010)) => AppError::RestartRequired(code),

@@ -1632,6 +1632,16 @@ impl InstallEngine {
 
                     if let Err(error) = (env.run_external_installer)(dest_path, kind, &app_id).await
                     {
+                        // A terminal refusal is retryable only after a full current-user
+                        // read shows the baseline unchanged. Unknown/late results stay pending.
+                        let terminal =
+                            error.is_cancelled() || matches!(error, AppError::InvalidInput(_));
+                        let error =
+                            if appx && terminal && !check.appx_baseline_unchanged(reader).await? {
+                                AppError::InstallNeedsVerification
+                            } else {
+                                error
+                            };
                         check.returned(state, &error)?;
                         return Err(error);
                     }
@@ -1874,8 +1884,13 @@ async fn run_external_installer(
                 })
                 .await?
                 .map_err(|e| {
-                    log::warn!("{e}");
-                    AppError::InstallNeedsVerification
+                    use platform::windows::appx_native::RequestError;
+                    match e {
+                        RequestError::NotStarted(reason) => AppError::new(reason),
+                        RequestError::Cancelled => AppError::AuthorizationCancelled,
+                        RequestError::Rejected(reason) => AppError::invalid_input(reason),
+                        RequestError::Unknown => AppError::InstallNeedsVerification,
+                    }
                 });
             }
         }

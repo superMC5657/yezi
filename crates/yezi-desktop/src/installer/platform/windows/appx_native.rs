@@ -303,32 +303,75 @@ pub(in crate::installer) fn current(family: &str) -> Option<Vec<Registered>> {
     Some(result)
 }
 
-/// No optional, remote, development, force-update, trust or shutdown switches.
-/// The caller holds download/path pins through the SmartScreen prompt and result.
-pub(in crate::installer) fn request(uri: &str) -> Result<(), String> {
-    if !standard_user() {
-        return Err("请以普通用户身份使用 Windows 应用包部署".into());
+#[derive(Debug)]
+pub(in crate::installer) enum RequestError {
+    NotStarted(String),
+    Cancelled,
+    Rejected(String),
+    Unknown,
+}
+
+fn deployment_error(code: windows::core::HRESULT) -> RequestError {
+    use windows::Win32::Foundation::{
+        CERT_E_UNTRUSTEDROOT, ERROR_CANCELLED, ERROR_DEPLOYMENT_BLOCKED_BY_POLICY,
+        ERROR_INSTALL_CANCEL, ERROR_INSTALL_REJECTED, E_ACCESSDENIED, TRUST_E_BAD_DIGEST,
+        TRUST_E_NOSIGNATURE,
+    };
+    let win =
+        |err: windows::Win32::Foundation::WIN32_ERROR| windows::core::HRESULT::from_win32(err.0);
+    if [win(ERROR_CANCELLED), win(ERROR_INSTALL_CANCEL)].contains(&code) {
+        RequestError::Cancelled
+    } else if [
+        E_ACCESSDENIED,
+        win(ERROR_DEPLOYMENT_BLOCKED_BY_POLICY),
+        win(ERROR_INSTALL_REJECTED),
+        CERT_E_UNTRUSTEDROOT,
+        TRUST_E_NOSIGNATURE,
+        TRUST_E_BAD_DIGEST,
+    ]
+    .contains(&code)
+    {
+        RequestError::Rejected(format!(
+            "Windows 拒绝部署此应用包（0x{:08X}），请检查签名、权限和系统策略",
+            code.0 as u32
+        ))
+    } else {
+        RequestError::Unknown
     }
-    let _apt = Apartment::open().ok_or("Windows 包服务不可用")?;
-    let result = (|| -> windows::core::Result<()> {
-        let uri = Uri::CreateUri(&HSTRING::from(uri))?;
-        let op = PackageManager::new()?.RequestAddPackageAsync(
-            &uri,
-            None,
-            DeploymentOptions::None,
-            None,
-            None,
-            None,
-        )?;
-        let result = op.get()?;
-        result.ExtendedErrorCode()?.ok()
-    })();
-    result.map_err(|e| {
-        format!(
-            "Windows 未确认应用包部署（0x{:08X}）；请检查系统包安装结果",
-            e.code().0 as u32
-        )
-    })
+}
+
+/// No optional, remote, development, force-update, trust or shutdown switches.
+/// A failure to read an operation is not a terminal deployment decision.
+pub(in crate::installer) fn request(uri: &str) -> Result<(), RequestError> {
+    use windows::Foundation::AsyncStatus;
+    if !standard_user() {
+        return Err(RequestError::NotStarted(
+            "请以普通用户身份使用 Windows 应用包部署".into(),
+        ));
+    }
+    let _apt =
+        Apartment::open().ok_or_else(|| RequestError::NotStarted("Windows 包服务不可用".into()))?;
+    let uri = Uri::CreateUri(&HSTRING::from(uri))
+        .map_err(|_| RequestError::NotStarted("不是本地应用包地址".into()))?;
+    let manager = PackageManager::new()
+        .map_err(|_| RequestError::NotStarted("Windows 包服务不可用".into()))?;
+    let op = manager
+        .RequestAddPackageAsync(&uri, None, DeploymentOptions::None, None, None, None)
+        .map_err(|e| deployment_error(e.code()))?;
+    match op.get() {
+        Ok(result) => result
+            .ExtendedErrorCode()
+            .map_err(|_| RequestError::Unknown)?
+            .ok()
+            .map_err(|e| deployment_error(e.code())),
+        Err(_) => match op.Status() {
+            Ok(AsyncStatus::Canceled) => Err(RequestError::Cancelled),
+            Ok(AsyncStatus::Error) => Err(op
+                .ErrorCode()
+                .map_or(RequestError::Unknown, deployment_error)),
+            _ => Err(RequestError::Unknown),
+        },
+    }
 }
 
 /// Activate the exact OS app-list entry; this never runs a package EXE directly.

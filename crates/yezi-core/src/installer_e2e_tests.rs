@@ -7486,7 +7486,82 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
             },
             ..Default::default()
         };
+        // The exact same approved local asset can be retried manually after an
+        // undispatched error, definite cancellation, or refusal. Startup does not dispatch.
+        if i == 0 {
+            static STEP: AtomicUsize = AtomicUsize::new(0);
+            let mut retry = env;
+            retry.run_external_installer = |_, _, _| {
+                Box::pin(async {
+                    match STEP.fetch_add(1, Ordering::SeqCst) {
+                        0 => Err(crate::AppError::new("部署前无法打开本地系统服务")),
+                        1 => Err(crate::AppError::AuthorizationCancelled),
+                        2 => Err(crate::AppError::invalid_input("Windows 拒绝此包的签名")),
+                        _ => panic!("reopened a terminal request without consent"),
+                    }
+                })
+            };
+            for n in 0..3 {
+                let err = FIXTURE_APPX_DEPLOYMENT
+                    .scope(
+                        true,
+                        install_or_update_with_sources(
+                            None,
+                            &state,
+                            DetailSources {
+                                github_api_base: Some(&release.base),
+                                forge: None,
+                            },
+                            req.clone(),
+                            retry,
+                        ),
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(match n {
+                    0 => matches!(err, crate::AppError::Message(_)),
+                    1 => err.is_cancelled(),
+                    _ => matches!(err, crate::AppError::InvalidInput(_)),
+                });
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .pending_external_installations()
+                    .unwrap()
+                    .is_empty());
+                let (reopened, _, _) = setup_state(tmp.path());
+                crate::installer::engine::recheck_pending_external(&reopened, evidence)
+                    .await
+                    .unwrap();
+                assert!(reopened
+                    .db()
+                    .unwrap()
+                    .get_managed_record(id)
+                    .unwrap()
+                    .is_none());
+                assert_eq!(STEP.load(Ordering::SeqCst), n + 1);
+            }
+        }
         let pending = FIXTURE_APPX_DEPLOYMENT
+            .scope(
+                true,
+                install_or_update_with_sources(
+                    None,
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(&release.base),
+                        forge: None,
+                    },
+                    req.clone(),
+                    env,
+                ),
+            )
+            .await;
+        assert!(
+            matches!(pending, Err(crate::AppError::InstallNeedsVerification)),
+            "{pending:?}"
+        );
+        let again = FIXTURE_APPX_DEPLOYMENT
             .scope(
                 true,
                 install_or_update_with_sources(
@@ -7502,8 +7577,8 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
             )
             .await;
         assert!(
-            matches!(pending, Err(crate::AppError::InstallNeedsVerification)),
-            "{pending:?}"
+            matches!(again, Err(crate::AppError::InstallNeedsVerification)),
+            "{again:?}"
         );
         assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
         drop(state);
