@@ -1680,7 +1680,7 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
     .iter()
     .position(|asset| asset.name == b.name)
     .expect("secondary release row");
-    let secondary_row = format!("detail-asset-action-{secondary_index}");
+    let secondary_row = ["detail-asset-action-0", "detail-asset-action-1"][secondary_index];
     let (modal, window) =
         crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
@@ -1703,7 +1703,7 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
             // Only the non-default of the two fixture rows has a Choose button.
             for selector in [
                 "detail-toggle-all-assets",
-                secondary_row.as_str(),
+                secondary_row,
                 "detail-toggle-all-assets",
             ] {
                 vcx.run_until_parked();
