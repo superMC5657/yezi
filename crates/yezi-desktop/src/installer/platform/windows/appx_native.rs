@@ -324,3 +324,46 @@ pub(in crate::installer) fn request(uri: &str) -> Result<(), String> {
         )
     })
 }
+
+/// Activate the exact OS app-list entry; this never runs a package EXE directly.
+pub(in crate::installer) fn launch(
+    family: &str,
+    publisher: &str,
+    full: &str,
+    id: &str,
+    path: &Path,
+) -> Result<(), String> {
+    let _apt = Apartment::open().ok_or("Windows 包服务不可用")?;
+    let path = path
+        .canonicalize()
+        .map_err(|_| "找不到登记的 Windows 应用入口")?;
+    let run = || -> Option<bool> {
+        let manager = PackageManager::new().ok()?;
+        let package = manager
+            .FindPackageByUserSecurityIdPackageFullName(&HSTRING::new(), &HSTRING::from(full))
+            .ok()?;
+        let obs = registered(&package)?;
+        if obs.family != family
+            || obs.publisher != publisher
+            || obs.full != full
+            || obs.aumid != id
+            || obs.entry != path
+        {
+            return None;
+        }
+        let apps = package.GetAppListEntriesAsync().ok()?.get().ok()?;
+        if apps.Size().ok()? != 1 {
+            return None;
+        }
+        let app = apps.GetAt(0).ok()?;
+        if app.AppUserModelId().ok()?.to_string() != id {
+            return None;
+        }
+        app.LaunchAsync().ok()?.get().ok()
+    };
+    if run() == Some(true) {
+        Ok(())
+    } else {
+        Err("Windows 未能激活原注册应用；请检查「开始」菜单中的应用".into())
+    }
+}

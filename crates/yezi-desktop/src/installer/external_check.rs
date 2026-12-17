@@ -484,6 +484,7 @@ async fn reconcile_one(
             )?;
             complete(&db, id, check.revision)?;
             super::rpm_deployment::bind(&db, &app, check.revision, evidence.rpm_instance.as_deref())?;
+            super::appx_receipt::bind(&db,&app,check.revision,evidence.native_stamp.as_deref().filter(|_|check.is_appx()))?;
             Ok(())
         })?;
     }

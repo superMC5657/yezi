@@ -101,3 +101,54 @@ mod native {
 }
 #[cfg(windows)]
 pub(super) use native::{archive, candidates, program};
+
+// Bound to the generation in the same SQLite transaction as the installation.
+// A newer family member or old executable path cannot inherit activation.
+pub(super) fn bind(
+    db: &yezi_db::Database,
+    app: &yezi_model::models::InstalledApp,
+    revision: i64,
+    full: Option<&str>,
+) -> rusqlite::Result<()> {
+    let Some(full) = full else { return Ok(()) };
+    let key = super::external_check::key(&app.app_id, revision);
+    let n=db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,status,snapshot)
+        SELECT 'appx-deployed-'||h.id,i.app_id,i.installation_id,i.generation,'appx_deploy','appx_done',
+        json_object('expected',json_extract(h.detail,'$.fresh_before.expected'),'full',?3,'path',?4,'sha',?5,'asset',?6)
+        FROM installation_instances i JOIN uninstall_history h ON h.id=?1 AND h.kind='external_install_check'
+        WHERE i.app_id=?2 AND json_extract(h.detail,'$.status')='completed' AND json_extract(h.detail,'$.app_id')=i.app_id
+        AND json_extract(h.detail,'$.asset_sha256')=?5 AND json_extract(h.detail,'$.asset.name')=?6",
+        rusqlite::params![key,app.app_id,full,app.install_path,app.asset_sha256,app.asset_name])?;
+    if n != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    Ok(())
+}
+#[cfg(windows)]
+#[derive(Deserialize)]
+pub(super) struct Binding {
+    pub expected: ExpectedProduct,
+    pub full: String,
+    path: String,
+    sha: String,
+    asset: String,
+}
+#[cfg(windows)]
+impl Binding {
+    pub fn load(db: &yezi_db::Database, app: &yezi_model::models::InstalledApp) -> Option<Self> {
+        let raw:String=db.query_scalar_opt("SELECT o.snapshot FROM installation_instances i JOIN lifecycle_operations o USING(app_id,installation_id,generation)
+            WHERE i.app_id=?1 AND o.kind='appx_deploy' AND o.status='appx_done' ORDER BY o.rowid DESC LIMIT 1",[&app.app_id]).ok()??;
+        let b: Self = serde_json::from_str(&raw).ok()?;
+        if b.path != app.install_path || b.sha != app.asset_sha256 || b.asset != app.asset_name {
+            return None;
+        }
+        b.aumid()?;
+        Some(b)
+    }
+    pub fn aumid(&self) -> Option<String> {
+        let allowed = Intent::read(&self.expected)?;
+        let mut matches = allowed.members.into_iter().filter(|(n, _)| n == &self.full);
+        let (_, id) = matches.next()?;
+        matches.next().is_none().then_some(id)
+    }
+}

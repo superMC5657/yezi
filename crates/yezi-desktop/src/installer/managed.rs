@@ -279,6 +279,14 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
             })
             .collect::<BTreeMap<_, _>>()
     };
+    #[cfg(windows)]
+    let packages = {
+        let db = state.db()?;
+        apps.iter()
+            .filter(|a| super::capabilities::is_windows_app_package(Path::new(&a.asset_name)))
+            .map(|a| (a.app_id.clone(), super::appx_receipt::Binding::load(&db, a)))
+            .collect::<BTreeMap<_, _>>()
+    };
     #[cfg(target_os = "linux")]
     let deb_src = (!evidence.is_empty())
         .then(|| super::deb::inventory::InventorySource::new(state).ok())
@@ -326,6 +334,30 @@ async fn inventory_attempt(state: &dyn InstallerHost) -> AppResult<(Vec<Installe
                         refresh.deb_proofs.insert(id.clone(), receipt);
                     }
                 }
+            }
+        }
+        #[cfg(windows)]
+        for (id, binding) in &packages {
+            let Some((row, _)) = snapshots.get(id) else {
+                continue;
+            };
+            let Some(binding) = binding else { continue };
+            let Some(family) = binding.expected.product.strip_prefix("appx:") else {
+                continue;
+            };
+            let Some(rows) = super::platform::windows::appx_native::current(family) else {
+                continue;
+            };
+            if rows.is_empty() {
+                refresh.uncertain.retain(|v| v != id);
+                refresh.ghost_app_ids.push(id.clone());
+            } else if rows.len() == 1
+                && rows[0].full == binding.full
+                && rows[0].publisher == binding.expected.publisher
+                && rows[0].entry == Path::new(&row.install_path)
+                && binding.aumid().as_deref() == Some(rows[0].aumid.as_str())
+            {
+                refresh.uncertain.retain(|v| v != id);
             }
         }
         let mut guards = Vec::new();
@@ -730,6 +762,15 @@ fn refresh_installed_apps_with(
             continue;
         }
 
+        if super::capabilities::is_windows_app_package(Path::new(&app.asset_name)) {
+            // A package disappearing from the current user's registration does not
+            // authorize a name-based Win32 rescan or removal of another user's files.
+            #[cfg(windows)]
+            {
+                uncertain.push(app.app_id.clone());
+            }
+            continue;
+        }
         let Ok(present) = installed_path_present(app) else {
             uncertain.push(app.app_id.clone());
             continue;
@@ -943,12 +984,25 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
             .get_managed_record(app_id)?
             .filter(|app| super::capabilities::is_windows_app_package(Path::new(&app.asset_name)))
         {
+            #[cfg(windows)]
+            let binding = super::appx_receipt::Binding::load(&db, &_packaged);
             drop(db);
             #[cfg(windows)]
-            if let Some(family) = super::platform::windows::app_package::registered_family(
-                Path::new(&_packaged.install_path),
-            ) {
-                return Err(format!("已核实此路径属于当前用户注册的 Windows 包族 {family}，但没有可核实的应用启动标识。请从 Windows 开始菜单启动。").into());
+            if let Some(binding) = binding {
+                let family = binding
+                    .expected
+                    .product
+                    .strip_prefix("appx:")
+                    .ok_or("缺少包族信息")?;
+                guard.lock_installed(&_packaged)?;
+                super::platform::windows::appx_native::launch(
+                    family,
+                    &binding.expected.publisher,
+                    &binding.full,
+                    &binding.aumid().ok_or("缺少已绑定的应用启动标识")?,
+                    Path::new(&_packaged.install_path),
+                )?;
+                return Ok(true);
             }
             return Err("无法核实此 Windows 应用包的启动身份，请从 Windows 开始菜单启动".into());
         }

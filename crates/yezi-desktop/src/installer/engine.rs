@@ -868,6 +868,7 @@ impl InstallEngine {
                     install_path: result.path,
                     override_version: Some(result.version),
                     override_scope: None,
+                    appx_full_name: None,
                     rpm_instance: None,
                     image_proof: None,
                     backup: None,
@@ -1059,6 +1060,7 @@ impl InstallEngine {
                     managed::record_installed(&db, &installed_app)?;
                 }
                 super::rpm_deployment::bind(&db,&installed_app,revision,exec_res.rpm_instance.as_deref())?;
+                super::appx_receipt::bind(&db,&installed_app,revision,exec_res.appx_full_name.as_deref())?;
                 if let Some(proof)=&appimage_proof {
                     db.exec_write("UPDATE installation_instances SET layout='appimage',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id,if final_scope==InstallScope::YeziPortable{"yezi"}else{"external"}])?;
                 }
@@ -1184,6 +1186,7 @@ impl InstallEngine {
                 })
                 .await??;
                 Ok(StrategyExecutionResult {
+                    appx_full_name: None,
                     rpm_instance: None,
                     image_proof: None,
                     backup: Some(backup),
@@ -1221,6 +1224,7 @@ impl InstallEngine {
                     .await?
                     {
                         return Ok(StrategyExecutionResult {
+                            appx_full_name: None,
                             rpm_instance: None,
                             image_proof: bundle_res.proof,
                             backup: bundle_res.backup,
@@ -1286,6 +1290,7 @@ impl InstallEngine {
                     .map_err(|e| e.to_string())??;
 
                 Ok(StrategyExecutionResult {
+                    appx_full_name: None,
                     rpm_instance: None,
                     image_proof: Some(entry.proof),
                     backup: entry.backup,
@@ -1346,6 +1351,7 @@ impl InstallEngine {
                         .await?
                     };
                     Ok(StrategyExecutionResult {
+                        appx_full_name: None,
                         rpm_instance: None,
                         image_proof: res.proof,
                         backup: res.backup,
@@ -1421,6 +1427,7 @@ impl InstallEngine {
                     })
                     .await??;
                     Ok(StrategyExecutionResult {
+                        appx_full_name: None,
                         rpm_instance: None,
                         image_proof: Some(identity),
                         backup,
@@ -1642,12 +1649,25 @@ impl InstallEngine {
                     }
                 }
                 let verified = confirmed.ok_or_else(|| check.pending_error())?;
+                if appx {
+                    let guard = super::coordination::current_guard().ok_or("缺少安装锁")?;
+                    guard.lock_path(&verified.entry)?;
+                    super::protected::owned(state, &app_id, &verified.entry)?;
+                    if super::external_check::observe(&check, reader, false)
+                        .await?
+                        .as_ref()
+                        != Some(&verified)
+                    {
+                        return Err(check.pending_error());
+                    }
+                }
                 let install_path = bound
                     .filter(|_| !appx)
                     .unwrap_or(&verified.entry)
                     .to_string_lossy()
                     .into_owned();
                 Ok(StrategyExecutionResult {
+                    appx_full_name: verified.native_stamp.filter(|_| appx),
                     rpm_instance: verified.rpm_instance,
                     image_proof: None,
                     backup: None,
@@ -1698,6 +1718,7 @@ struct ExecutionOptions<'a> {
 }
 
 struct StrategyExecutionResult {
+    appx_full_name: Option<String>,
     rpm_instance: Option<String>,
     image_proof: Option<String>,
     backup: Option<PathBuf>,
