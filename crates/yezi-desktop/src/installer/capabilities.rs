@@ -159,11 +159,7 @@ impl InstallEnvironment {
         } else if !foreign_deb
             && host.arch != DetectedArch::Universal
             && arch.is_some_and(|v| {
-                v != host.arch
-                    && v != DetectedArch::Universal
-                    && !(os == DetectedOs::Windows
-                        && host.arch == DetectedArch::X86_64
-                        && v == DetectedArch::X86)
+                v != host.arch && v != DetectedArch::Universal && !host.supports_guest(v)
             })
         {
             A::WrongArchitecture

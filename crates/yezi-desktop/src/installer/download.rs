@@ -470,10 +470,10 @@ fn select_deb_build(
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn unknown_deb_metadata_allows_a_single_candidate_but_not_an_ambiguous_build() {
-    let host = TargetHost {
-        os: yezi_assets::DetectedOs::Linux,
-        arch: yezi_assets::DetectedArch::X86_64,
-    };
+    let host = TargetHost::new(
+        yezi_assets::DetectedOs::Linux,
+        yezi_assets::DetectedArch::X86_64,
+    );
     let asset = |name: &str, arch: &str| {
         serde_json::from_value::<ReleaseAsset>(serde_json::json!({"name":name,"arch":arch,"os":"linux","size_bytes":5000000,"download_url":"https://example.invalid/file","kind":"deb"})).unwrap()
     };

@@ -33,18 +33,49 @@ pub const PENALTY_ASSET_ALT_VARIANT: i32 = -2;
 pub struct TargetHost {
     pub os: DetectedOs,
     pub arch: DetectedArch,
+    guest_x86: bool,
+    guest_x64: bool,
 }
 
 impl TargetHost {
     pub const fn new(os: DetectedOs, arch: DetectedArch) -> Self {
-        Self { os, arch }
+        Self {
+            os,
+            arch,
+            guest_x86: false,
+            guest_x64: false,
+        }
     }
 
-    pub fn current() -> Self {
-        Self {
-            os: current_target_os_enum(),
-            arch: current_target_arch_enum(),
+    /// These are confirmed user-mode execution facts, not guesses from the host CPU.
+    pub fn with_confirmed_guest(mut self, guest: DetectedArch) -> Self {
+        match (self.os, self.arch, guest) {
+            (
+                DetectedOs::Windows,
+                DetectedArch::X86_64 | DetectedArch::Aarch64,
+                DetectedArch::X86,
+            ) => self.guest_x86 = true,
+            (
+                DetectedOs::Windows | DetectedOs::MacOS,
+                DetectedArch::Aarch64,
+                DetectedArch::X86_64,
+            ) => self.guest_x64 = true,
+            _ => {}
         }
+        self
+    }
+    pub fn supports_guest(self, arch: DetectedArch) -> bool {
+        match arch {
+            DetectedArch::X86 => self.guest_x86,
+            DetectedArch::X86_64 => self.guest_x64,
+            _ => false,
+        }
+    }
+    pub fn current() -> Self {
+        crate::host_execution::observe(Self::new(
+            current_target_os_enum(),
+            current_target_arch_enum(),
+        ))
     }
 }
 
@@ -122,7 +153,7 @@ pub fn current_target_os() -> &'static str {
 
 /// 获取当前 CPU 架构标识字符串。
 pub fn current_target_arch() -> &'static str {
-    current_target_arch_enum().as_str()
+    TargetHost::current().arch.as_str()
 }
 
 /// 根据指定目标宿主与 CPU 架构为资产计算适配匹配度打分。
@@ -150,10 +181,7 @@ pub fn score_asset_for_host(a: &ReleaseAsset, host: TargetHost) -> i32 {
         {
             score += SCORE_ASSET_ARCH_UNIVERSAL;
         }
-    } else if host.os == DetectedOs::Windows
-        && host.arch == DetectedArch::X86_64
-        && asset_arch == Some(DetectedArch::X86)
-    {
+    } else if asset_arch.is_some_and(|arch| host.supports_guest(arch)) {
         score += SCORE_ASSET_ARCH_COMPAT_X86;
     } else {
         score += PENALTY_ASSET_ARCH_MISMATCH;
@@ -198,8 +226,8 @@ pub(crate) enum LinuxRuntime {
 }
 impl LinuxRuntime {
     pub(crate) fn executing(host: TargetHost) -> Option<Self> {
-        if host != TargetHost::current()
-            || host.os != DetectedOs::Linux
+        if host.os != DetectedOs::Linux
+            || host != TargetHost::current()
             || cfg!(target_feature = "crt-static")
         {
             return None;
@@ -397,9 +425,7 @@ pub(crate) fn select_for_runtime<'a>(
                         || arch == Some(host.arch)
                         || arch == Some(DetectedArch::Universal)
                         || host.arch == DetectedArch::Universal
-                        || (host.os == DetectedOs::Windows
-                            && host.arch == DetectedArch::X86_64
-                            && arch == Some(DetectedArch::X86)))
+                        || arch.is_some_and(|arch| host.supports_guest(arch)))
             })
             .map(|a| (a, score_with_runtime(a, repo, host, runtime))),
         repo,

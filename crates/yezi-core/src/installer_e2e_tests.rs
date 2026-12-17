@@ -819,10 +819,7 @@ async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
 }
 
 fn win_host() -> TargetHost {
-    TargetHost {
-        os: DetectedOs::Windows,
-        arch: DetectedArch::X86_64,
-    }
+    TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64)
 }
 
 fn seed_installed(state: &AppState, app: InstalledApp) {
@@ -2582,10 +2579,7 @@ async fn e2e_deb_verified_handoff_and_unowned_update_preserve_state() {
     .await;
     let (state, _, _) = setup_state(tmp.path());
     let env = recording_env(
-        TargetHost {
-            os: DetectedOs::Linux,
-            arch: DetectedArch::X86_64,
-        },
+        TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
         |path, kind, _| {
             assert_eq!(kind, &AssetKind::Deb);
             let output = Command::new("/usr/bin/dpkg-deb")
@@ -3344,10 +3338,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
         ),
         (
             "/opt/homebrew/Cellar/jbgit/1.0/bin/jbgit",
-            TargetHost {
-                os: DetectedOs::MacOS,
-                arch: DetectedArch::Aarch64,
-            },
+            TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
             "brew upgrade",
         ),
     ];
@@ -3413,10 +3404,7 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
 #[test]
 fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     // 1. macOS existing ~/Applications/Foo.app updates in-place inside ~/Applications (not /Applications)
-    let mac_host = TargetHost {
-        os: DetectedOs::MacOS,
-        arch: DetectedArch::Aarch64,
-    };
+    let mac_host = TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64);
     let existing_mac = InstalledApp {
         app_id: "acme/foo".to_string(),
         app_name: "Foo".to_string(),
@@ -3498,10 +3486,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     let existing_appimage = linux_apps.join("Obsidian-1.7.0.AppImage");
     std::fs::write(&existing_appimage, b"appimage-v1.7.0").unwrap();
 
-    let linux_host = TargetHost {
-        os: DetectedOs::Linux,
-        arch: DetectedArch::X86_64,
-    };
+    let linux_host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
     let existing_linux = InstalledApp {
         app_id: "obsidianmd/obsidian-releases".to_string(),
         app_name: "Obsidian".to_string(),
@@ -4054,10 +4039,7 @@ fn synthetic_elf() -> Vec<u8> {
 #[tokio::test]
 async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
     let tmp = yezi_net::test_support::private_tempdir();
-    let host = TargetHost {
-        os: DetectedOs::Linux,
-        arch: DetectedArch::X86_64,
-    };
+    let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
     for wrong_arch in [false, true] {
         let dir = tempfile::tempdir_in(tmp.path()).unwrap();
         let (state, _, portable) = setup_state(dir.path());

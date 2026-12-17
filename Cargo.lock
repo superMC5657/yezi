@@ -10614,6 +10614,8 @@ dependencies = [
 name = "yezi-assets"
 version = "0.3.0"
 dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
  "yezi-model",
 ]
 

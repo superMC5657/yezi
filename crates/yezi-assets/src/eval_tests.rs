@@ -1105,3 +1105,71 @@ fn automatic_linux_abi_preference_requires_runtime_evidence_and_preserves_static
         }
     }
 }
+
+#[test]
+fn native_universal_and_confirmed_guest_order_across_desktop_host_facts() {
+    use DetectedArch::{Aarch64, X86, X86_64};
+    use DetectedOs::{Linux, MacOS, Windows};
+    for (os, arch, guest) in [
+        (Windows, X86, None),
+        (Windows, X86_64, Some(X86)),
+        (Windows, Aarch64, Some(X86_64)),
+        (Windows, Aarch64, Some(X86)),
+        (MacOS, X86_64, None),
+        (MacOS, Aarch64, Some(X86_64)),
+        (Linux, X86_64, None),
+        (Linux, Aarch64, None),
+    ] {
+        let host = TargetHost::new(os, arch);
+        let confirmed = guest.map_or(host, |guest| host.with_confirmed_guest(guest));
+        let make = |cpu| {
+            let name = format!("studio-2.0-{}-{cpu}.zip", os.as_str());
+            let data = [(name.as_str(), 8_000_000)];
+            let mut release = analyze_release(
+                &mk_raw(&data),
+                &HashMap::new(),
+                "studio",
+                host,
+                SizeGate::Strict,
+            );
+            release.assets.pop().unwrap()
+        };
+        let native = make(arch.as_str());
+        let universal = make("universal");
+        let incompatible = make("riscv64");
+        let unknown = make("mystery");
+        let choose = |items: &[yezi_model::models::ReleaseAsset], host| {
+            select_best_asset_for_repo_and_host(items, "studio", host).map(|a| a.name.clone())
+        };
+        assert_eq!(
+            choose(&[universal.clone(), native.clone()], confirmed).as_deref(),
+            Some(native.name.as_str())
+        );
+        assert_eq!(
+            choose(&[incompatible.clone(), universal.clone()], confirmed).as_deref(),
+            Some(universal.name.as_str())
+        );
+        assert!(choose(&[incompatible], confirmed).is_none());
+        // A sole unlabelled archive can be inspected, never preferred over a named universal distribution.
+        assert_eq!(
+            choose(&[unknown.clone(), universal.clone()], confirmed).as_deref(),
+            Some(universal.name.as_str())
+        );
+        assert_eq!(
+            choose(std::slice::from_ref(&unknown), confirmed).as_deref(),
+            Some(unknown.name.as_str())
+        );
+        if let Some(guest) = guest {
+            let guest = make(guest.as_str());
+            assert!(choose(std::slice::from_ref(&guest), host).is_none());
+            assert_eq!(
+                choose(std::slice::from_ref(&guest), confirmed).as_deref(),
+                Some(guest.name.as_str())
+            );
+            assert_eq!(
+                choose(&[guest, universal.clone()], confirmed).as_deref(),
+                Some(universal.name.as_str())
+            );
+        }
+    }
+}
