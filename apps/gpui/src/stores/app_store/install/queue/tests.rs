@@ -1671,6 +1671,16 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
         is_stale: None,
         is_private: false,
     };
+    let secondary_index = crate::modals::app_detail::asset_list::prepare_sorted_assets(
+        &detail.releases,
+        Some("tool"),
+        None,
+    )
+    .all_sorted
+    .iter()
+    .position(|asset| asset.name == b.name)
+    .expect("secondary release row");
+    let secondary_row = format!("detail-asset-action-{secondary_index}");
     let (modal, window) =
         crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
@@ -1689,8 +1699,23 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
     let (runtime, core) = make_test_core(dir.path());
     vcx.update(|_, cx| YeziGlobal::init(cx, core, runtime));
     for expected in [None, Some(b.name.as_str())] {
-        if let Some(selected) = expected {
-            modal.update(&mut vcx, |m, cx| m.select_asset(selected.into(), cx));
+        if expected.is_some() {
+            // Only the non-default of the two fixture rows has a Choose button.
+            for selector in [
+                "detail-toggle-all-assets",
+                secondary_row.as_str(),
+                "detail-toggle-all-assets",
+            ] {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                let row = vcx
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("missing {selector}"));
+                vcx.simulate_click(row.center(), gpui::Modifiers::none());
+            }
         }
         vcx.run_until_parked();
         vcx.update(|window, cx| {
