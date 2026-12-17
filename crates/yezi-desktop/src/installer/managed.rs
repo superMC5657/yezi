@@ -1146,9 +1146,49 @@ fn spawn_in_parent_dir(exe_path: &Path, err_ctx: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {}", err_ctx, e))
 }
 
+fn launch_services_handoff(
+    path: &Path,
+    run: &mut impl FnMut(&mut std::process::Command) -> std::io::Result<std::process::ExitStatus>,
+) -> Result<(), String> {
+    // An absolute argument is never an option. Use the OS executable, not a
+    // similarly named command found on PATH. Do not pass -W: it waits for the
+    // *app* to quit, whereas only the Launch Services acknowledgement matters.
+    let target = std::path::absolute(path).map_err(|err| format!("无法核实启动路径：{err}"))?;
+    let mut command = std::process::Command::new("/usr/bin/open");
+    if let Some(parent) = target.parent() {
+        command.current_dir(parent);
+    }
+    command.arg(target);
+    let status = run(&mut command).map_err(|err| format!("无法请求 macOS 启动应用程序：{err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "macOS 未接受启动请求（{status}）。请从访达打开应用，查看系统提示后重试。"
+        ));
+    }
+    Ok(())
+}
+
 /// 解析并启动应用主程序（阻塞；须在阻塞线程池调用）：记录路径直启 → 真实路径探测 →
 /// 便携目录 → Windows 桌面快捷方式 → Linux desktop Exec / PATH；探测命中的新路径回写记录。
 pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResult<bool> {
+    launch_installed_app_with(state, app_id, cfg!(target_os = "macos"), |command| {
+        command.status()
+    })
+}
+
+fn launch_installed_app_with(
+    state: &dyn InstallerHost,
+    app_id: &str,
+    use_launch_services: bool,
+    mut run_open: impl FnMut(&mut std::process::Command) -> std::io::Result<std::process::ExitStatus>,
+) -> AppResult<bool> {
+    let mut launch = |path: &Path, context: &str| {
+        if use_launch_services {
+            launch_services_handoff(path, &mut run_open)
+        } else {
+            spawn_in_parent_dir(path, context)
+        }
+    };
     let guard = state.install_locks().try_acquire(app_id)?;
     let (installed_app_opt, revision) = {
         let db = state.db()?;
@@ -1228,14 +1268,14 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
     let is_temp_installer = is_temp_installer_path(&target_path);
 
     if !is_temp_installer {
-        #[cfg(target_os = "macos")]
-        if path_obj.exists()
-            && ((path_obj.is_dir() && target_path.ends_with(".app")) || path_obj.is_file())
+        if use_launch_services
+            && ((path_obj.is_dir()
+                && path_obj
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("app")))
+                || path_obj.is_file())
         {
-            std::process::Command::new("open")
-                .arg(&target_path)
-                .spawn()
-                .map_err(|e| format!("启动 macOS 应用程序失败: {}", e))?;
+            launch(path_obj, "启动 macOS 应用程序失败")?;
             return Ok(true);
         }
 
@@ -1253,7 +1293,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
                     return Ok(true);
                 }
             } else if ext.eq_ignore_ascii_case("exe") {
-                spawn_in_parent_dir(path_obj, "启动应用程序失败")?;
+                launch(path_obj, "启动应用程序失败")?;
                 return Ok(true);
             } else if ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("ps1") {
                 super::node_pm::launch_cli_in_terminal(&super::node_pm::CliLaunch::Script(
@@ -1304,7 +1344,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         let exe_path = std::path::Path::new(&exe_str);
         if exe_path.is_file() {
             guard.lock_path(exe_path)?;
-            spawn_in_parent_dir(exe_path, "启动应用程序失败")?;
+            launch(exe_path, "启动应用程序失败")?;
             backfill_install_path(
                 state,
                 &installed_app_opt,
@@ -1327,7 +1367,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         ) {
             let exe_path = std::path::Path::new(&exe_str);
             if exe_path.is_file() {
-                spawn_in_parent_dir(exe_path, "启动便携版失败")?;
+                launch(exe_path, "启动便携版失败")?;
                 return Ok(true);
             }
         }

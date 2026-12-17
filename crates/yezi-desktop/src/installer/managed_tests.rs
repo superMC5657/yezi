@@ -590,3 +590,65 @@ async fn probe_cannot_touch_an_active_install() {
         .unwrap_err();
     assert!(err.to_string().contains("使用"), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn macos_managed_open_reports_only_acknowledged_launch_services_handoffs() {
+    use std::os::unix::process::ExitStatusExt;
+    let temp = yezi_net::test_support::private_tempdir();
+    let parent = temp.path().join("用户 应用");
+    std::fs::create_dir(&parent).unwrap();
+    let neighbor = parent.join("user settings");
+    std::fs::write(&neighbor, b"unchanged").unwrap();
+    let gui = parent.join("My Editor.app");
+    let cli = parent.join("my tool");
+    std::fs::create_dir(&gui).unwrap();
+    std::fs::write(&cli, b"ordinary fixture").unwrap();
+    for (id, entry) in [("demo/gui", gui), ("demo/cli", cli)] {
+        let db = Database::open(temp.path().join("launch.sqlite")).unwrap();
+        let mut app = sample_app(id, "1.0.0");
+        app.install_path = entry.display().to_string();
+        record_installed(&db, &app).unwrap();
+        let host = super::super::TestInstallerHost::new(db);
+        for result in [
+            Err(std::io::ErrorKind::PermissionDenied),
+            Ok(1 << 8), // Launch Services already reported a known refusal.
+            Ok(15),     // The dispatch helper did not acknowledge before termination.
+            Ok(0),
+        ] {
+            let mut called = false;
+            let outcome = launch_installed_app_with(&host, id, true, |command| {
+                assert!(!called);
+                called = true;
+                assert_eq!(command.get_program(), "/usr/bin/open");
+                assert_eq!(command.get_args().collect::<Vec<_>>(), [entry.as_os_str()]);
+                assert_eq!(command.get_current_dir(), Some(parent.as_path()));
+                result
+                    .map(std::process::ExitStatus::from_raw)
+                    .map_err(std::io::Error::from)
+            });
+            assert!(called);
+            match result {
+                Ok(0) => assert!(outcome.unwrap()),
+                Ok(_) => assert!(outcome
+                    .unwrap_err()
+                    .to_string()
+                    .contains("macOS 未接受启动请求")),
+                Err(_) => assert!(outcome
+                    .unwrap_err()
+                    .to_string()
+                    .contains("无法请求 macOS 启动")),
+            }
+        }
+        assert_eq!(
+            host.db()
+                .unwrap()
+                .get_installed_app(id)
+                .unwrap()
+                .unwrap()
+                .install_path,
+            app.install_path
+        );
+        assert_eq!(std::fs::read(&neighbor).unwrap(), b"unchanged");
+    }
+}
