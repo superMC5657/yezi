@@ -152,3 +152,55 @@ fn app_import_defaults_to_high_confidence_and_switches_alternative_sources(
         });
     });
 }
+
+#[gpui::test]
+fn app_import_requires_explicit_deb_source_and_binds_only_the_selected_program(
+    cx: &mut TestAppContext,
+) {
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::EnUs);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
+    modal.update(cx, |m, cx| {
+        let candidate = |path| {
+            sample_candidate(
+                SourceKind::Desktop,
+                0.95,
+                Some("editor:amd64"),
+                Some(path),
+                None,
+            )
+        };
+        let id = "acme/editor";
+        m.apply_scan_results(
+            vec![sample_match(
+                id,
+                0.95,
+                candidate("/usr/bin/editor"),
+                vec![candidate("/opt/editor/gui")],
+            )],
+            cx,
+        );
+        assert!(m.selected_ids.is_empty());
+        m.toggle_select_all(cx);
+        assert!(m.selected_ids.is_empty());
+        m.toggle_select(id, cx);
+        assert!(m.selected_ids.is_empty());
+        m.select_source(id, 100, cx);
+        assert_eq!(m.eligible_count(), 0);
+        m.select_source(id, 1, cx);
+        m.toggle_select(id, cx);
+        let requests = build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.app_id, id);
+        assert_eq!(request.install_path.as_deref(), Some("/opt/editor/gui"));
+        assert_eq!(request.package_name.as_deref(), Some("editor:amd64"));
+        assert!(request.install_method.is_none());
+        assert!(request.uninstall_command.is_none());
+    });
+}

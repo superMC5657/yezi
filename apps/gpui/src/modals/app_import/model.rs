@@ -8,8 +8,9 @@ pub(super) const MAX_CUSTOM_SCAN_DIRS: usize = 20;
 
 /// 判断扫描匹配项是否达到高置信默认勾选阈值。
 pub fn is_high_confidence(item: &AppMatchResult) -> bool {
-    item.confidence_tier == ConfidenceTier::High
-        || item.confidence >= TIER_HIGH_CONFIDENCE_THRESHOLD
+    !requires_desktop_choice(item)
+        && (item.confidence_tier == ConfidenceTier::High
+            || item.confidence >= TIER_HIGH_CONFIDENCE_THRESHOLD)
 }
 
 /// 归集条目全部候选来源：索引 `0` 为主来源，其后为次优候选列表。
@@ -31,6 +32,44 @@ pub fn active_candidate_of(
     (candidates, idx, active)
 }
 
+pub(super) fn desktop_binding_of(candidate: &MatchedSourceCandidate) -> Option<&str> {
+    (candidate.scanned.source_kind == Some(SourceKind::Desktop)
+        && candidate
+            .resolved_executable_path
+            .as_deref()
+            .is_some_and(|p| p.starts_with('/')))
+    .then_some(
+        candidate
+            .scanned
+            .package_name
+            .as_deref()
+            .filter(|name| !name.is_empty()),
+    )
+    .flatten()
+}
+
+pub(super) fn requires_desktop_choice(item: &AppMatchResult) -> bool {
+    desktop_binding_of(&item.primary_candidate()).is_some()
+        || item
+            .alternative_sources
+            .iter()
+            .any(|candidate| desktop_binding_of(candidate).is_some())
+}
+
+pub(super) fn can_select_source(item: &AppMatchResult, selected_idx: Option<usize>) -> bool {
+    if !requires_desktop_choice(item) {
+        return true;
+    }
+    match selected_idx {
+        Some(0) => desktop_binding_of(&item.primary_candidate()).is_some(),
+        Some(idx) => item
+            .alternative_sources
+            .get(idx - 1)
+            .is_some_and(|c| desktop_binding_of(c).is_some()),
+        None => false,
+    }
+}
+
 /// 按所选来源构造纳管请求：Node 包以目录为路径并带 `install_method` + `package_name`，便携目录按 `portable_zip` 纳管。
 pub fn import_request_of(
     item: &AppMatchResult,
@@ -38,6 +77,7 @@ pub fn import_request_of(
 ) -> ImportAppRequest {
     let kind = active.scanned.source_kind;
     let node_pm = kind.is_some_and(SourceKind::is_node_pm);
+    let binding_package = desktop_binding_of(active);
     let install_path = if node_pm {
         active
             .scanned
@@ -60,7 +100,7 @@ pub fn import_request_of(
     let package_name = if node_pm {
         active.scanned.package_name.clone()
     } else {
-        None
+        binding_package.map(str::to_owned)
     };
 
     ImportAppRequest {
@@ -68,7 +108,11 @@ pub fn import_request_of(
         app_name: item.name.clone(),
         version: active.local_version.clone(),
         install_path,
-        uninstall_command: active.scanned.uninstall_string.clone(),
+        uninstall_command: if binding_package.is_some() {
+            None
+        } else {
+            active.scanned.uninstall_string.clone()
+        },
         installed_at: active.scanned.installed_at,
         install_method,
         package_name,
@@ -159,7 +203,10 @@ pub fn build_import_requests(
 ) -> Vec<ImportAppRequest> {
     matches
         .iter()
-        .filter(|m| selected_ids.contains(&m.catalog_id))
+        .filter(|m| {
+            selected_ids.contains(&m.catalog_id)
+                && can_select_source(m, selected_source_by_id.get(&m.catalog_id).copied())
+        })
         .map(|m| {
             let idx = selected_source_by_id.get(&m.catalog_id).copied();
             let (_, _, active) = active_candidate_of(m, idx);

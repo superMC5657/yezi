@@ -154,7 +154,7 @@ impl Render for AppImportModal {
 
         let show_toolbar = !self.is_loading && self.error.is_none() && !self.matches.is_empty();
         let all_selected =
-            !self.matches.is_empty() && self.selected_ids.len() == self.matches.len();
+            self.eligible_count() > 0 && self.selected_ids.len() == self.eligible_count();
 
         let total_s = self.matches.len().to_string();
         let selected_s = self.selected_ids.len().to_string();
@@ -338,8 +338,17 @@ impl Render for AppImportModal {
 
                     let toggle_id = catalog_id.clone();
 
-                    let source_widget: Option<AnyElement> = if candidates.len() > 1 {
-                        let active_label = {
+                    let explicit_choice = requires_desktop_choice(item);
+                    let awaiting_source = !can_select_source(
+                        item,
+                        self.selected_source_by_id.get(&item.catalog_id).copied(),
+                    );
+                    let source_widget: Option<AnyElement> = if candidates.len() > 1
+                        || explicit_choice
+                    {
+                        let active_label = if awaiting_source {
+                            t(locale, "import_modal.source_switch_label").to_owned()
+                        } else {
                             let sk = active.scanned.source_kind.unwrap_or(SourceKind::Registry);
                             let base = t(locale, source_kind_i18n_key(sk));
                             if let Some(pkg) = active.scanned.package_name.as_deref() {
@@ -351,6 +360,9 @@ impl Render for AppImportModal {
                         let menu_items: Vec<FlyoutMenuItem> = candidates
                             .iter()
                             .enumerate()
+                            .filter(|(_, cand)| {
+                                !explicit_choice || desktop_binding_of(cand).is_some()
+                            })
                             .map(|(c_ix, cand)| {
                                 let sk = cand.scanned.source_kind.unwrap_or(SourceKind::Registry);
                                 let base = t(locale, source_kind_i18n_key(sk));
@@ -360,6 +372,16 @@ impl Render for AppImportModal {
                                 } else {
                                     base.to_string()
                                 };
+                                let label = if desktop_binding_of(cand).is_some() {
+                                    format!(
+                                        "{label} · {}",
+                                        cand.resolved_executable_path
+                                            .as_deref()
+                                            .unwrap_or_default()
+                                    )
+                                } else {
+                                    label
+                                };
                                 let cid = item.catalog_id.clone();
                                 let weak = weak_entity.clone();
                                 FlyoutMenuItem::action(label, move |_, _, cx| {
@@ -367,7 +389,7 @@ impl Render for AppImportModal {
                                         m.select_source(&cid, c_ix, cx);
                                     });
                                 })
-                                .checked(c_ix == selected_idx)
+                                .checked(c_ix == selected_idx && !awaiting_source)
                             })
                             .collect();
                         let trigger = Button::new(("import-src-select", row_ix))

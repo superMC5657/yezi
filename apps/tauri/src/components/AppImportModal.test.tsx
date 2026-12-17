@@ -259,4 +259,38 @@ describe('AppImportModal', () => {
       package_name: 'opencode-ai',
     });
   });
+
+  it('requires a named Debian program from the existing source switcher before importing', async () => {
+    const primary = match('acme/editor', 'Editor', 'Editor', 0.91, 'high', ['executable'], {
+      source_kind: 'desktop', package_name: 'editor:amd64', uninstall_string: undefined,
+    });
+    const candidate = {
+      ...primary, resolved_executable_path: '/usr/bin/editor',
+      alternative_sources: [{
+        scanned: { ...primary.scanned, display_name: 'Editor GUI' }, local_version: '1.0.1',
+        confidence: 0.91, confidence_tier: 'high' as const, resolved_executable_path: '/opt/editor/gui',
+        match_reasons: ['executable'],
+      }],
+    };
+    hooks.importApps.mockResolvedValue(1);
+    await renderModal([candidate]);
+    const rowCheckbox = checkboxOf('Editor');
+    expect(rowCheckbox.checked).toBe(false);
+    expect(rowCheckbox.disabled).toBe(true);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.select_all')));
+    expect(rowCheckbox.checked).toBe(false);
+    const switcher = screen.getByLabelText('Editor ' + i18n.t('import_modal.source_switch_label')) as HTMLSelectElement;
+    expect(switcher.value).toBe('');
+    expect(screen.getByRole('option', { name: /editor:amd64.*\/usr\/bin\/editor/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /editor:amd64.*\/opt\/editor\/gui/ })).toBeTruthy();
+    fireEvent.change(switcher, { target: { value: '1' } });
+    expect(rowCheckbox.disabled).toBe(false);
+    fireEvent.click(rowCheckbox);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(hooks.importApps).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ app_id: 'acme/editor', install_path: '/opt/editor/gui', package_name: 'editor:amd64' }),
+    ]));
+    expect(hooks.importApps.mock.calls[0][0][0].install_method).toBeUndefined();
+    expect(hooks.importApps.mock.calls[0][0][0].uninstall_command).toBeUndefined();
+  });
 });

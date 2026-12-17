@@ -43,3 +43,5 @@ Editor 指向 real-editor，Preferences 指向 abc-tool。两个入口同分时�
 - 单一无桌面项 CLI 通过真实安装并启动；双 CLI 候选歧义时真实 dpkg 已配置，管理层保留“程序入口待核对”及历史，重启不凭空认领或启动。开发回归通过；显式选择并记住同一安装实例仍未实现，保持开放。
 
 - 存在桌面项但 Exec 不能安全解释时，不回退裸启动；用依赖未知 env 变量且带关键命令行参数的无害包验证，重启仍为待定位。
+
+双壳接线：沿用“从本机导入”现有来源选择，显示已核实的实际程序绝对路径。同一 Debian 包的歧义候选必须在原下拉中明确选择，默认勾选/全选不能替用户决定；仅将当前 `app_id`、所选 `install_path` 与 `package_name` 交现有导入 RPC，前端不提交 Debian 卸载命令。Tauri 的实际弹窗选择、未选/全选保护与异构 IPC 用例共 20/20，tsc 通过。GPUI `app_import_requires_explicit_deb_source_and_binds_only_the_selected_program` 等待集成执行；Core 扫描供给与绑定真实生命周期由独立阶段记录，未代替原生屏幕实测。
