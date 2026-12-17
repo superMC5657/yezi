@@ -229,6 +229,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                     <span>{downloadProgress.message || t('detail.install.installing')}</span>
                   </>
                 )}
+                {(downloadProgress.state === 'install_needs_verification' || downloadProgress.state === 'restart_required') && (
+                  <span role="status">{t(`uninstall_review.${downloadProgress.state}`)}</span>
+                )}
                 {downloadProgress.state === 'cancelled' && (
                   <span>{downloadProgress.message || t('detail.install.download_cancelled')}</span>
                 )}
@@ -247,7 +250,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               </span>
               {transferDetails && <span>{transferDetails}</span>}
             </div>
-            {downloadProgress.state !== 'cancelled' && (
+            {downloadProgress.state !== 'cancelled' && downloadProgress.state !== 'install_needs_verification' && downloadProgress.state !== 'restart_required' && (
               <DownloadProgressBar
                 downloaded={downloadProgress.downloaded_bytes}
                 total={downloadProgress.total_bytes}

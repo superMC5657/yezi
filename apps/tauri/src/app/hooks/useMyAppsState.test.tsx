@@ -272,6 +272,11 @@ describe('批量更新逐项授权', () => {
     await waitFor(()=>expect(result.current.updates).toHaveLength(3));
     await act(async()=>{await result.current.handleBatchUpdateAll(targets);});
     expect(result.current.updates).toEqual(targets.slice(0,2));
+    const pendingTasks = result.current.downloadTasks.filter(task => task.status === 'restart_required' || task.status === 'install_needs_verification');
+    expect(pendingTasks.map(task => [task.rawAppId, task.status]).sort()).toEqual([
+      ['acme/a','restart_required'], ['acme/b','install_needs_verification'],
+    ]);
+    act(() => pendingTasks.forEach(task => result.current.handleRetryDownloadTask(task)));
     expect(mocks.installApp).toHaveBeenCalledTimes(3);
     expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_with_pending',{success:1,failed:0,skipped:0,pending:2}],'warning']]);
   });

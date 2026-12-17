@@ -306,7 +306,9 @@ fn separate_review_layer_keeps_the_covered_detail_failure_visible(cx: &mut TestA
 }
 
 #[gpui::test]
-fn single_cancel_before_registration_is_delivered_to_the_attempt_and_waits_for_receipt(cx: &mut TestAppContext) {
+fn single_cancel_before_registration_is_delivered_to_the_attempt_and_waits_for_receipt(
+    cx: &mut TestAppContext,
+) {
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());
     let store = setup(cx);
@@ -900,6 +902,17 @@ fn batch_preserves_two_pending_receipts_without_retry(cx: &mut TestAppContext) {
             let job = Recorder::take(cx, id, InstallMode::Update, None);
             s.receive_install(job, Err(error.into()), cx);
             assert!(!s.library.is_installed(id));
+            let task = s.downloads.get(id).expect("pending task");
+            assert_eq!(task.status, crate::stores::DownloadTaskStatus::Pending);
+            assert_eq!(
+                task.last_core_state,
+                Some(if id == "org/a" {
+                    yezi_core::models::DownloadState::RestartRequired
+                } else {
+                    yezi_core::models::DownloadState::InstallNeedsVerification
+                })
+            );
+            assert!(!task.is_tampered());
         }
         let job = Recorder::take(cx, "org/c", InstallMode::Update, None);
         s.receive_install(job, Ok(make_installed("org/c", "zip")), cx);

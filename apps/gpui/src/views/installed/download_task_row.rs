@@ -100,6 +100,16 @@ pub fn render_download_task_row(
             "installed.install_status_completed"
         };
         t(locale, key).to_string()
+    } else if task.status == DownloadTaskStatus::Pending {
+        t(
+            locale,
+            if task.last_core_state == Some(yezi_core::models::DownloadState::RestartRequired) {
+                "uninstall_review.restart_required"
+            } else {
+                "uninstall_review.install_needs_verification"
+            },
+        )
+        .to_owned()
     } else if is_cancelled {
         t(
             locale,

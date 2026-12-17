@@ -100,6 +100,13 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
         DownloadTaskStatus::Downloading => DownloadState::Downloading,
         DownloadTaskStatus::Installing => DownloadState::Installing,
         DownloadTaskStatus::Cancelled => DownloadState::Cancelled,
+        DownloadTaskStatus::Pending => {
+            if task.last_core_state == Some(DownloadState::RestartRequired) {
+                DownloadState::RestartRequired
+            } else {
+                DownloadState::InstallNeedsVerification
+            }
+        }
         DownloadTaskStatus::Error => DownloadState::Error,
         DownloadTaskStatus::Completed if task.verified == Some(true) => DownloadState::Verified,
         DownloadTaskStatus::Completed => DownloadState::CompletedUnverified,
@@ -174,6 +181,20 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                 palette.status_success,
             )
         }
+        DownloadState::InstallNeedsVerification | DownloadState::RestartRequired => (
+            Some(YeziIcon::Info),
+            t(
+                locale,
+                if core_state == DownloadState::RestartRequired {
+                    "uninstall_review.restart_required"
+                } else {
+                    "uninstall_review.install_needs_verification"
+                },
+            )
+            .to_owned(),
+            String::new(),
+            palette.text_secondary,
+        ),
         DownloadState::Tampered => (
             Some(YeziIcon::AlertTriangle),
             task.message
@@ -244,24 +265,28 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                     )
                 }),
         )
-        .when_some(task.transfer_fraction(), |col, fraction| {
-            col.child(
-                div()
-                    .w_full()
-                    .h(px(4.0))
-                    .mt(px(6.0))
-                    .rounded(px(2.0))
-                    .bg(palette.border_subtle)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(fraction))
-                            .rounded(px(2.0))
-                            .bg(palette.brand_primary),
-                    ),
-            )
-        })
+        .when_some(
+            task.transfer_fraction()
+                .filter(|_| task.status != DownloadTaskStatus::Pending),
+            |col, fraction| {
+                col.child(
+                    div()
+                        .w_full()
+                        .h(px(4.0))
+                        .mt(px(6.0))
+                        .rounded(px(2.0))
+                        .bg(palette.border_subtle)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(fraction))
+                                .rounded(px(2.0))
+                                .bg(palette.brand_primary),
+                        ),
+                )
+            },
+        )
         .into_any_element()
 }
 

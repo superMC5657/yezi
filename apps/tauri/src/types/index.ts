@@ -166,13 +166,14 @@ export interface DownloadProgressPayload {
   total_bytes: number;
   speed_bytes_per_sec: number;
   // 后端实际 emit 的终态为 verified / completed_unverified / cancelled；installing 表示进入原生安装或解压阶段
-  state: 'downloading' | 'verifying' | 'verified' | 'completed_unverified' | 'installing' | 'cancelled' | 'error' | 'tampered';
+  state: 'downloading' | 'verifying' | 'verified' | 'completed_unverified' | 'installing' | 'cancelled' | 'error' | 'tampered' | 'install_needs_verification' | 'restart_required';
   message?: string;
   file_name?: string;
 }
 
 export type DownloadTaskMode = 'install' | 'update' | 'download_only';
-export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'cancelled' | 'error';
+export type PendingInstallStatus = 'install_needs_verification' | 'restart_required';
+export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'cancelled' | 'error' | PendingInstallStatus;
 
 export type CancellationStage = 'download' | 'authorization' | 'installer';
 

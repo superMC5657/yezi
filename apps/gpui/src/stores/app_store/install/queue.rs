@@ -552,7 +552,8 @@ impl AppStore {
                     "uninstall_review.install_needs_verification"
                 };
                 let message = t(locale, key).to_string();
-                self.downloads.mark_error(id, &message);
+                self.downloads
+                    .mark_pending(id, matches!(error, yezi_core::AppError::RestartRequired(_)));
                 if !job.in_batch && !self.detail_visible(id) {
                     self.emit_toast(message, NoticeTone::Warning, cx);
                 }

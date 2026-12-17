@@ -21,6 +21,7 @@ pub enum DownloadTaskStatus {
     Downloading,
     Installing,
     Completed,
+    Pending,
     Cancelled,
     Error,
 }
@@ -419,6 +420,27 @@ impl DownloadStore {
         self.mark_error(id, yezi_core::services::user_error_detail(error))
     }
 
+    pub fn mark_pending(&mut self, id: &str, restart: bool) {
+        let Some(&idx) = self.index_by_id.get(&canonical_lookup_id(id)) else {
+            return;
+        };
+        let item = &mut self.tasks[idx];
+        if item.is_tampered() {
+            return;
+        }
+        item.status = DownloadTaskStatus::Pending;
+        item.last_core_state = Some(if restart {
+            DownloadState::RestartRequired
+        } else {
+            DownloadState::InstallNeedsVerification
+        });
+        item.speed_bytes_per_sec = 0;
+        item.message = None;
+        item.is_cancelling = false;
+        item.finished_at_ms = Some(now_millis());
+        item.command_finished = true;
+    }
+
     pub fn mark_error(&mut self, id: &str, message: impl Into<String>) -> TaskFailureOutcome {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
@@ -586,6 +608,13 @@ impl DownloadStore {
                 item.message = payload.message.clone();
                 item.finished_at_ms = Some(now_millis());
             }
+            DownloadState::InstallNeedsVerification | DownloadState::RestartRequired => {
+                item.status = DownloadTaskStatus::Pending;
+                item.is_cancelling = false;
+                item.speed_bytes_per_sec = 0;
+                item.message = None;
+                item.finished_at_ms = Some(now_millis());
+            }
             DownloadState::Error | DownloadState::Tampered => {
                 item.status = DownloadTaskStatus::Error;
                 item.is_cancelling = false;
@@ -662,6 +691,9 @@ impl DownloadStore {
                     Some(false),
                     Some(finished_at),
                 ),
+                DownloadState::InstallNeedsVerification | DownloadState::RestartRequired => {
+                    (DownloadTaskStatus::Pending, None, Some(finished_at))
+                }
                 DownloadState::Cancelled => {
                     (DownloadTaskStatus::Cancelled, None, Some(finished_at))
                 }

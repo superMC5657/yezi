@@ -76,3 +76,11 @@ it('exposes a named indeterminate transfer, finished transfer, and error without
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(screen.getByRole('alert').textContent).toBe('dependency not available');
 });
+
+it.each(['restart_required','install_needs_verification'] as const)('renders %s as pending rather than failure or retry', async status => {
+  await i18n.changeLanguage('en-US');
+  render(<DownloadTaskRow task={{...task,status,cancellationStage:undefined}} apps={[]} onRetry={vi.fn()} />);
+  expect(screen.getByText(i18n.t(`uninstall_review.${status}`))).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button',{name:i18n.t('installed.retry_download')})).toBeNull();
+});

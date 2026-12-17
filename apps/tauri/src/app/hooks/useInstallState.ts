@@ -104,6 +104,7 @@ export function useInstallState({
     markTaskCompleted,
     markTaskCancelled,
     markTaskError,
+    markTaskPending,
     handleCancelDownload,
     handleDismissDownloadTask,
     handleClearFinishedDownloads,
@@ -209,7 +210,7 @@ export function useInstallState({
         const pending = installPendingKind(err);
         if (pending) {
           const message = t(`uninstall_review.${pending}`);
-          markTaskError(key, message);
+          markTaskPending(key, pending);
           if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'warning');
           return { status: 'pending' };
         }
@@ -241,6 +242,7 @@ export function useInstallState({
       beginDownloadTask,
       markTaskCancelled,
       markTaskError,
+      markTaskPending,
       onAppInstalled,
       showToast,
       removeDownloadTask,
@@ -604,7 +606,7 @@ export function useInstallState({
 
   const handleRetryDownloadTask = useCallback(
     (task: DownloadTaskItem) => {
-      if (task.isTampered) return;
+      if (task.isTampered || task.status === 'restart_required' || task.status === 'install_needs_verification') return;
       if (task.mode === 'download_only') {
         void handleDownloadAsset(task.rawAppId, task.requestedAsset).catch(() => undefined);
       } else if (task.mode === 'update') {

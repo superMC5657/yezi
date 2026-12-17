@@ -39,6 +39,8 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
   const isInstalling = task.status === 'installing';
   const isCompleted = task.status === 'completed';
   const isCancelled = task.status === 'cancelled';
+  const pendingLabel = task.status === 'restart_required' ? t('uninstall_review.restart_required')
+    : task.status === 'install_needs_verification' ? t('uninstall_review.install_needs_verification') : undefined;
   const isError = task.status === 'error' || task.isTampered;
 
   const progressSummary = isDownloading
@@ -57,7 +59,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
         ? t('installed.download_status_completed')
         : isCancelled
           ? (task.cancellationStage ? t(cancellationLabel[task.cancellationStage]) : t('installed.download_status_cancelled'))
-          : task.message || t('installed.download_status_failed');
+          : pendingLabel ?? (task.message || t('installed.download_status_failed'));
 
   return (
     <div className="installed-list-row manage-row">

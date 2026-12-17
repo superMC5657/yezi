@@ -427,6 +427,8 @@ pub enum DownloadState {
     Installing,
     Verified,
     CompletedUnverified,
+    InstallNeedsVerification,
+    RestartRequired,
     Cancelled,
     Error,
     Tampered,
@@ -440,6 +442,8 @@ impl DownloadState {
             Self::Installing => "installing",
             Self::Verified => "verified",
             Self::CompletedUnverified => "completed_unverified",
+            Self::InstallNeedsVerification => "install_needs_verification",
+            Self::RestartRequired => "restart_required",
             Self::Cancelled => "cancelled",
             Self::Error => "error",
             Self::Tampered => "tampered",
@@ -488,6 +492,11 @@ mod download_state_tests {
             (DownloadState::CompletedUnverified, "completed_unverified"),
             (DownloadState::Cancelled, "cancelled"),
             (DownloadState::Error, "error"),
+            (
+                DownloadState::InstallNeedsVerification,
+                "install_needs_verification",
+            ),
+            (DownloadState::RestartRequired, "restart_required"),
             (DownloadState::Tampered, "tampered"),
         ] {
             let json = serde_json::to_string(&state).unwrap();

@@ -4,6 +4,7 @@ import type {
   AppSummary,
   CancellationStage,
   PackageCommandReport,
+  PendingInstallStatus,
   DownloadAssetResult,
   DownloadProgressPayload,
   DownloadTaskItem,
@@ -152,6 +153,13 @@ export function useDownloadTasks({
     },
     [upsertTask],
   );
+
+  const markTaskPending = useCallback((key: string, status: PendingInstallStatus) => {
+    upsertTask(key, cur => !cur || cur.isTampered ? cur ?? null : {
+      ...cur, status, message: undefined, speedBytesPerSec: 0, isCancelling: false,
+      isVerifying: false, finishedAt: Date.now(),
+    });
+  }, [upsertTask]);
 
   const markTaskError = useCallback(
     (key: string, message: string, tampered = false, report?: PackageCommandReport) => {
@@ -313,6 +321,7 @@ export function useDownloadTasks({
     markTaskCompleted,
     markTaskCancelled,
     markTaskError,
+    markTaskPending,
     handleCancelDownload,
     handleDismissDownloadTask,
     handleClearFinishedDownloads,

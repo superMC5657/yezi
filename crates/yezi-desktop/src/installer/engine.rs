@@ -11,7 +11,7 @@ use super::single_file::{self, Deployment, Destination};
 use super::uninstall;
 use super::InstallerHost;
 use super::{AssetKind, InstallMode, InstallScope};
-use crate::AppResult;
+use crate::{AppError, AppResult};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -98,6 +98,10 @@ pub fn record_install_outcome<T>(
     let (state_val, message) = match outcome {
         Ok(_) if checksum_verified => (DownloadState::Verified, "安装完成".to_string()),
         Ok(_) => (DownloadState::CompletedUnverified, "安装完成".to_string()),
+        Err(e @ AppError::InstallNeedsVerification) => {
+            (DownloadState::InstallNeedsVerification, e.to_string())
+        }
+        Err(e @ AppError::RestartRequired(_)) => (DownloadState::RestartRequired, e.to_string()),
         Err(e) if e.is_cancelled() => (DownloadState::Cancelled, "安装已取消".to_string()),
         Err(e) => (
             DownloadState::Error,

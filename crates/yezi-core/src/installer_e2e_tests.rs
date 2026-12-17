@@ -1841,7 +1841,10 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
         "{result:?}"
     );
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
-    assert_eq!(registry_state(&state, id), Some(DownloadState::Error));
+    assert_eq!(
+        registry_state(&state, id),
+        Some(DownloadState::InstallNeedsVerification)
+    );
 }
 
 /// 外部安装器（SetupExe）更新：安装器原地升级既有系统安装，记录保留原 `install_path` 与卸载命令，
@@ -1954,6 +1957,10 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
             updated,
             Err(crate::AppError::RestartRequired(3010))
         ));
+        assert_eq!(
+            registry_state(&state, "e2eowner/e2eexttool"),
+            Some(DownloadState::RestartRequired)
+        );
         drop(state);
         let (reopened, _, _) = setup_state(tmp.path());
         let history = crate::installer::leftovers::history(&reopened).unwrap();
