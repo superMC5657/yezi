@@ -354,6 +354,13 @@ impl InstallEngine {
             let existing = db
                 .get_installed_app(&req.app_id)
                 .map_err(|e| e.to_string())?;
+            if !state.install_environment().permits_bound_rpm_update()
+                && db
+                    .get_managed_record(&req.app_id)?
+                    .is_some_and(|a| a.install_method == "rpm")
+            {
+                return Err(super::capabilities::RPM_SYSTEM_UPDATE.into());
+            }
             // 旧更新入口不能把已卸载/已隐藏的受管软件降为新装，绕过原包管理器。
             if req.mode == InstallMode::Update && existing.is_none() {
                 return Err("应用已不在已安装列表，请刷新后重试".into());

@@ -76,7 +76,7 @@ impl InstallMode {
     pub(super) fn require_fresh_handoff(&self) -> Result<(), String> {
         match self {
             Self::Fresh => Ok(()),
-            Self::Upgrade => Err("请用系统包管理器更新此 RPM；你可以先下载。YeZi 无法在授权后的同一事务中核实要替换的已安装实例".into()),
+            Self::Upgrade => Err(crate::installer::capabilities::RPM_SYSTEM_UPDATE.into()),
         }
     }
 

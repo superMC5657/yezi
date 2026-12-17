@@ -191,6 +191,16 @@ pub async fn select_download_asset_with_plan(
     explicit_asset_name: Option<&str>,
     host: TargetHost,
 ) -> Result<(AppDetail, ReleaseAsset), String> {
+    if matches!(
+        layout,
+        InstalledLayout::SystemInstaller {
+            kind_hint: Some(super::AssetKind::Rpm),
+            ..
+        }
+    ) && !state.install_environment().permits_bound_rpm_update()
+    {
+        return Err(super::capabilities::RPM_SYSTEM_UPDATE.into());
+    }
     let detail = fetch_detail_for_install(state, clean_id, explicit_asset_name).await?;
     // Do not acquire or download a payload that we know the host cannot install.
     // The download-only path deliberately does not call this planner.

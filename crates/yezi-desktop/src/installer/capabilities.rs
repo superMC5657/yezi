@@ -9,6 +9,8 @@ pub struct InstallEnvironment {
     pub windows_app_deployment: bool,
     pub deb_tools: bool,
     pub rpm_tool: bool,
+    #[cfg(feature = "deb-fixture")]
+    pub private_rpm_transactions: bool,
     pub pkexec: bool,
     pub deb_removal_helper: bool,
     pub foreign_deb_arches: Vec<String>,
@@ -37,7 +39,33 @@ fn advertised_windows_app_package(asset: &ReleaseAsset) -> bool {
             .is_some_and(|leaf| is_windows_app_package(Path::new(&leaf)))
 }
 
+pub(super) const RPM_SYSTEM_UPDATE: &str =
+    "请用系统包管理器更新此 RPM；你可以先下载。YeZi 无法在授权后的同一事务中核实要替换的已安装实例";
+
 impl InstallEnvironment {
+    pub fn permits_bound_rpm_update(&self) -> bool {
+        #[cfg(feature = "deb-fixture")]
+        {
+            self.private_rpm_transactions
+        }
+        #[cfg(not(feature = "deb-fixture"))]
+        {
+            false
+        }
+    }
+    pub fn project_bound_rpm(&self, detail: &mut yezi_model::models::AppDetail) {
+        if self.permits_bound_rpm_update() {
+            return;
+        }
+        for asset in &mut detail.releases {
+            if let Some(actions) = &mut asset.actions {
+                actions.install = A::RequiresSystemRpmUpdate;
+                actions.update = A::RequiresSystemRpmUpdate;
+                asset.recommended = false;
+            }
+        }
+    }
+
     /// Detail readback projects a fresh, local decision; this is not persisted or accepted from feeds.
     pub fn project(&self, detail: &mut yezi_model::models::AppDetail, host: TargetHost) {
         for asset in &mut detail.releases {
@@ -79,6 +107,8 @@ impl InstallEnvironment {
                 deb_tools: ["/usr/bin/dpkg", "/usr/bin/dpkg-deb", "/usr/bin/dpkg-query"]
                     .into_iter()
                     .all(tool),
+                #[cfg(feature = "deb-fixture")]
+                private_rpm_transactions: false,
                 rpm_tool: tool("/usr/bin/rpm"),
                 pkexec: tool("/usr/bin/pkexec"),
                 deb_removal_helper: super::deb::system::trusted(guard, true)

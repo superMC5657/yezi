@@ -21,9 +21,15 @@ pub async fn get_app_details(
         ))
         .await?;
     use crate::installer::InstallerHost;
-    state
-        .install_environment()
-        .project(&mut detail, yezi_assets::TargetHost::current());
+    let environment = state.install_environment();
+    environment.project(&mut detail, yezi_assets::TargetHost::current());
+    if state
+        .db()?
+        .get_managed_record(&clean_id)?
+        .is_some_and(|app| app.install_method == "rpm")
+    {
+        environment.project_bound_rpm(&mut detail);
+    }
     Ok(detail)
 }
 

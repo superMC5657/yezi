@@ -64,6 +64,7 @@ pub enum ActionAvailability {
     MissingPackageTool,
     MissingAuthorizationTool,
     MissingRemovalHelper,
+    RequiresSystemRpmUpdate,
 }
 impl ActionAvailability {
     pub fn code(self) -> &'static str {
@@ -76,6 +77,7 @@ impl ActionAvailability {
             Self::RequiresWindowsAppInstaller => "requires_windows_app_installer",
             Self::MissingPackageTool => "missing_package_tool",
             Self::MissingAuthorizationTool => "missing_authorization_tool",
+            Self::RequiresSystemRpmUpdate => "requires_system_rpm_update",
             Self::MissingRemovalHelper => "missing_removal_helper",
         }
     }

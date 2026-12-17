@@ -18,11 +18,20 @@ pub async fn cached_card_actions(
         .collect();
     crate::installer::run_blocking(move || {
         use crate::installer::InstallerHost;
-        let (details, ttl) = {
+        let (details, ttl, bound_rpms) = {
             let db = state.db()?;
             (
                 db.get_app_detail_summaries_batch(&ids, true)?,
                 db.get_detail_cache_ttl_minutes().saturating_mul(60),
+                ids.iter()
+                    .map(|id| {
+                        Ok((
+                            id.clone(),
+                            db.get_managed_record(id)?
+                                .is_some_and(|r| r.install_method == "rpm"),
+                        ))
+                    })
+                    .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?,
             )
         };
         let now = yezi_model::now_secs();
@@ -37,6 +46,12 @@ pub async fn cached_card_actions(
                         .is_none_or(|ts| ts <= 0 || ts > now || (ttl >= 0 && now - ts >= ttl))
                 {
                     return None;
+                }
+                if bound_rpms.get(&id) == Some(&true) && !env.permits_bound_rpm_update() {
+                    return Some((
+                        crate::forge::canonical_lookup_id(&id),
+                        crate::models::ActionAvailability::RequiresSystemRpmUpdate,
+                    ));
                 }
                 let actions: Vec<_> = detail
                     .releases

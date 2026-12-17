@@ -130,6 +130,7 @@ fn capability_reasons(a: &ReleaseAsset, locale: Locale) -> Vec<&'static str> {
         A::RequiresWindowsAppInstaller => {
             Some("detail.asset_reason.requires_windows_app_installer")
         }
+        A::RequiresSystemRpmUpdate => Some("detail.asset_reason.requires_system_rpm_update"),
         A::MissingPackageTool => Some("detail.asset_reason.missing_package_tool"),
         A::MissingAuthorizationTool => Some("detail.asset_reason.missing_authorization_tool"),
         A::MissingRemovalHelper => Some("detail.asset_reason.missing_removal_helper"),

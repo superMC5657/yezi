@@ -24,6 +24,7 @@ use yezi_net::test_support::{serve, Reply, TestServer};
 #[cfg(target_os = "linux")]
 tokio::task_local! {pub(crate) static DEB_API: String;}
 
+tokio::task_local! { static PRIVATE_RPM_TRANSACTIONS: bool; }
 tokio::task_local! { static FIXTURE_APPX_DEPLOYMENT: bool; }
 
 struct SourcesHost<'a> {
@@ -40,6 +41,7 @@ impl InstallerHost for SourcesHost<'_> {
                 .unwrap_or(false),
             deb_tools: self.system_tools,
             rpm_tool: self.system_tools,
+            private_rpm_transactions: PRIVATE_RPM_TRANSACTIONS.try_with(|b| *b).unwrap_or(false),
             pkexec: self.system_tools,
             ..Default::default()
         }
@@ -6993,6 +6995,12 @@ async fn visible_card_batch_uses_only_fresh_public_rows_and_current_machine_fact
 #[tokio::test]
 #[ignore = "requires real RPM and rpmbuild in scripts/test-isolated-rpm-lifecycle.sh"]
 async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
+    PRIVATE_RPM_TRANSACTIONS
+        .scope(true, isolated_rpm_writes())
+        .await;
+}
+#[cfg(target_os = "linux")]
+async fn isolated_rpm_writes() {
     use crate::installer::{engine::ExternalEvidenceReader, platform::linux::rpm_fixture::Probe};
     static LAUNCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static FIX: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
@@ -7066,6 +7074,37 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
         )
         .await
         .unwrap();
+        if v == "2.0.0" {
+            let before = calls.lock().unwrap().len();
+            let denied = PRIVATE_RPM_TRANSACTIONS
+                .scope(
+                    false,
+                    install_or_update_with_sources(
+                        None,
+                        &state,
+                        DetailSources {
+                            github_api_base: Some(&srv.base),
+                            forge: None,
+                        },
+                        InstallRequest {
+                            app_id: id.into(),
+                            mode: InstallMode::Install,
+                            asset_name: Some(name.into()),
+                            ..Default::default()
+                        },
+                        env,
+                    ),
+                )
+                .await
+                .unwrap_err();
+            assert!(denied.to_string().contains("系统包管理器更新"));
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                before,
+                "no release/asset request for blocked system update"
+            );
+            assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
         let result = install_or_update_with_sources(
             None,
             &state,
