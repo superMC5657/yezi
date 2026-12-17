@@ -3885,10 +3885,7 @@ mod isolated_deb_facade {
             .contains("依赖"));
         independent_dpkg(&s, &["--remove", "--", "locked-consumer"]);
         // Exercise each policy independently. Only request previews.
-        for (v, flags) in [
-            ("1.3", "Protected: yes\n"),
-            ("1.4", "Essential: yes\n"),
-        ] {
+        for (v, flags) in [("1.3", "Protected: yes\n"), ("1.4", "Essential: yes\n")] {
             let package = make("review-ide", v, flags);
             independent_dpkg(&s, &["-i", "--", package.to_str().unwrap()]);
             rt.installer().get_installed_apps().await.unwrap();
