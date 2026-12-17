@@ -425,6 +425,93 @@ impl Identity {
     }
 }
 
+/// Preserve the package selected by the user, not a package guessed from its
+/// repository slug. Directory/unknown/non-Debian imports keep their old format.
+pub fn import_evidence(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+    selected_package: Option<&str>,
+) -> crate::AppResult<Option<String>> {
+    if app.install_method != "system_import" || !Path::new(&app.install_path).is_file() {
+        return Ok(None);
+    }
+    let Ok(sys) = host(state) else {
+        return Ok(None);
+    };
+    let Ok(path) = logical_path(&*sys, &app.install_path) else {
+        return Ok(None);
+    };
+    let Ok(owner) = policy::owner(&*sys, &path) else {
+        return Ok(None);
+    };
+    let id = Identity::query(&*sys, &owner, false)?;
+    if selected_package.is_some_and(|p| !p.is_empty() && p != id.name && p != id.id()) {
+        return Err("所选程序和已登记的软件包不匹配".into());
+    }
+    let pkg_path = Path::new(&path);
+    let binary = pkg_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let catalog = state.get_catalog_item(&app.app_id);
+    let app_name = catalog
+        .as_ref()
+        .map(|c| c.name.as_str())
+        .unwrap_or(&app.app_name);
+    if let Some(c) = catalog.as_ref() {
+        let ids = c.get_native_identifiers();
+        let specific: Vec<_> = ids
+            .iter()
+            .filter(|v| !v.eq_ignore_ascii_case(&c.repo))
+            .collect();
+        if !specific.is_empty()
+            && binary.eq_ignore_ascii_case(&c.repo)
+            && id.name.eq_ignore_ascii_case(&c.repo)
+            && !specific
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(binary) || v.eq_ignore_ascii_case(&id.name))
+        {
+            return Err("仅匹配通用仓库名，请选择应用的专用程序入口".into());
+        }
+    }
+    let mut visible = Vec::new();
+    for desktop in sys
+        .query(QUERY, &["-L", "--", &id.id()])?
+        .lines()
+        .filter(|p| p.starts_with("/usr/share/applications/") && p.ends_with(".desktop"))
+    {
+        if let Ok(text) = sys.desktop(desktop) {
+            if let Some(e) = super::entry::parse(desktop, &text) {
+                visible.push(e);
+            }
+        }
+    }
+    if !visible.is_empty()
+        && !visible.iter().any(|e| {
+            e.name.eq_ignore_ascii_case(app_name)
+                && (e.exe == path
+                    || e.exe == binary
+                    || catalog.as_ref().is_some_and(|c| {
+                        c.get_native_identifiers().iter().any(|h| {
+                            h.eq_ignore_ascii_case(binary) && !h.eq_ignore_ascii_case(&c.repo)
+                        })
+                    }))
+        })
+    {
+        return Err("所选程序所属桌面应用与导入对象不一致".into());
+    }
+    if visible.is_empty()
+        && !selected_package.is_some_and(|p| p == id.name || p == id.id())
+        && !catalog.as_ref().is_some_and(|c| {
+            c.get_native_identifiers()
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(binary) || h.eq_ignore_ascii_case(&id.name))
+        })
+    {
+        return Ok(None);
+    }
+    Ok(Some(id.attest(&*sys, &path)?))
+}
 pub(in crate::installer) fn launch(
     state: &dyn InstallerHost,
     app: &InstalledApp,

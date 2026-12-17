@@ -3234,6 +3234,96 @@ mod isolated_deb_facade {
             .success());
     }
     #[tokio::test]
+    async fn imported_ide_never_rebinds_to_another_package_with_the_repo_name() {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let rt = boot(data.path(), &sandbox).await;
+        let import = |app: &str, name: &str, binary: &str| crate::scanner::ImportAppRequest {
+            app_id: app.into(),
+            app_name: name.into(),
+            version: "1.0".into(),
+            install_path: Some(root.join("usr/sbin").join(binary).display().to_string()),
+            uninstall_command: None,
+            installed_at: Some(10),
+            install_method: None,
+            package_name: None,
+        };
+        let id = "local-studio/orca";
+        for (pkg, exe, name) in [
+            ("orca", "orca", "Orca Screen Reader"),
+            ("native-editor", "orca-ide", "Orca IDE"),
+            ("studio-pack", "sketch-app", "Paper Cut"),
+        ] {
+            let archive = root.join(format!("{pkg}.deb"));
+            fs::write(&archive, build_at(root, "1.0", pkg, exe, name)).unwrap();
+            independent_dpkg(&sandbox, &["-i", "--", archive.to_str().unwrap()]);
+        }
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![import(id, "Orca IDE", "orca")])
+            .await
+            .is_err());
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![
+                    import(id, "Orca IDE", "orca-ide"),
+                    import("other/canvas", "Paper Cut", "sketch-app")
+                ])
+                .await
+                .unwrap(),
+            2
+        );
+        let rows = rt.installer().get_installed_apps().await.unwrap();
+        assert!(rows
+            .iter()
+            .any(|r| r.app_id == id && r.install_path.ends_with("/orca-ide")));
+        assert!(rows
+            .iter()
+            .any(|r| r.app_id == "other/canvas" && r.install_path.ends_with("/sketch-app")));
+        independent_dpkg(&sandbox, &["--remove", "--", "native-editor"]);
+        let os_log = root.join("var/log/dpkg.log");
+        let snapshot = fs::read(&os_log).unwrap();
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.app_id == id));
+        assert!(rt.installer().launch_app(id).await.is_err());
+        let preview = rt.installer().uninstall_reviewed(id, None, false).await;
+        assert!(!matches!(
+            preview,
+            Ok(crate::services::UninstallOutcome::Confirm { .. })
+        ));
+        let request = InstallRequest {
+            app_id: id.into(),
+            ..req(InstallMode::Update)
+        };
+        let result = rt
+            .installer()
+            .install_app_attempt(request, None, Some(1))
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("usr/sbin/orca")).unwrap(),
+            "1.0"
+        );
+        assert_eq!(fs::read(&os_log).unwrap(), snapshot);
+        independent_dpkg(
+            &sandbox,
+            &["-i", "--", root.join("native-editor.deb").to_str().unwrap()],
+        );
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.app_id == id && r.install_path.ends_with("/orca-ide")));
+    }
+    #[tokio::test]
     async fn inventory_tracks_external_package_upgrade_entry_change_and_removal() {
         let sandbox = DebSandbox::new().unwrap();
         let root = sandbox.root_path();

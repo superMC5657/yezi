@@ -739,7 +739,9 @@ fn refresh_installed_apps_with(
             }
             // A distro package can share the repository name with an unrelated
             // command (Orca IDE and GNOME Orca). Never rebind it by name.
-            if app.install_method == "deb" {
+            if app.install_method == "deb"
+                || (cfg!(target_os = "linux") && app.install_method == "system_import")
+            {
                 ghost_app_ids.push(app.app_id.clone());
                 continue;
             }
@@ -945,7 +947,14 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
         #[cfg(target_os = "linux")]
-        if app.install_method == "deb" {
+        if app.install_method == "deb"
+            || (app.install_method == "system_import" && {
+                let db = state.db()?;
+                receipt(&db, app)?
+                    .as_deref()
+                    .is_some_and(|r| super::deb::Identity::parse(r).is_ok())
+            })
+        {
             return super::deb::launch(state, app);
         }
         let clean_path = app.install_path.trim().trim_matches('"').to_string();
@@ -954,11 +963,10 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
             return Ok(true);
         }
         (app.app_name.clone(), clean_path, None)
-    } else if state
-        .db()?
-        .get_managed_record(app_id)?
-        .is_some_and(|a| a.install_method == "deb")
-    {
+    } else if state.db()?.get_managed_record(app_id)?.is_some_and(|a| {
+        a.install_method == "deb"
+            || (cfg!(target_os = "linux") && a.install_method == "system_import")
+    }) {
         // Hidden records still own the catalog id; discovery by name can launch another package.
         return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
     } else if let Some(c) = state.get_catalog_item(app_id) {
@@ -1023,10 +1031,10 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
         }
     }
 
-    if installed_app_opt
-        .as_ref()
-        .is_some_and(|a| a.install_method == "deb")
-    {
+    if installed_app_opt.as_ref().is_some_and(|a| {
+        a.install_method == "deb"
+            || (cfg!(target_os = "linux") && a.install_method == "system_import")
+    }) {
         return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
     }
     // 探测真实可执行路径
@@ -1156,11 +1164,7 @@ pub fn launch_installed_app(state: &dyn InstallerHost, app_id: &str) -> AppResul
 mod tests;
 
 #[cfg(any(windows, target_os = "linux"))]
-pub(super) fn save_receipt(
-    db: &Database,
-    app: &InstalledApp,
-    receipt: &str,
-) -> rusqlite::Result<()> {
+pub fn save_receipt(db: &Database, app: &InstalledApp, receipt: &str) -> rusqlite::Result<()> {
     db.exec_write(
         "INSERT OR REPLACE INTO installer_evidence VALUES (?1,?2,?3,?4)",
         rusqlite::params![app.app_id, app.installed_at, app.install_path, receipt],

@@ -271,11 +271,22 @@ fn prepare_import_records(
 }
 
 /// 在单一 `IMMEDIATE` 事务内原子提交全部导入记录。
+#[cfg(test)]
 fn commit_imported_apps(
     db: &crate::db::Database,
     records: &[InstalledApp],
     expected: &std::collections::BTreeMap<String, i64>,
 ) -> rusqlite::Result<usize> {
+    commit_imported_with_evidence(db, records, expected, &Default::default())
+}
+fn commit_imported_with_evidence(
+    db: &crate::db::Database,
+    records: &[InstalledApp],
+    expected: &std::collections::BTreeMap<String, i64>,
+    evidence: &std::collections::BTreeMap<String, String>,
+) -> rusqlite::Result<usize> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = evidence;
     if records.is_empty() {
         return Ok(0);
     }
@@ -288,6 +299,10 @@ fn commit_imported_apps(
         let mut count = 0usize;
         for installed in records {
             crate::installer::managed::record_installed(db, installed)?;
+            #[cfg(target_os = "linux")]
+            if let Some(proof) = evidence.get(&installed.app_id) {
+                crate::installer::managed::save_receipt(db, installed, proof)?;
+            }
             count += 1;
         }
         Ok(count)
@@ -356,6 +371,11 @@ pub async fn import_matched_apps(
         };
         let before = acquire()?.revision()?;
         let portable_dir = configured_portable_dir(&state);
+        #[cfg(target_os = "linux")]
+        let selections = apps
+            .iter()
+            .map(|app| (app.app_id.clone(), app.package_name.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let records = prepare_import_records(
             apps,
             now,
@@ -379,9 +399,21 @@ pub async fn import_matched_apps(
             guard.lock_installed(app)?;
         }
         guard.invalidate()?;
+        #[allow(unused_mut)]
+        let mut evidence = std::collections::BTreeMap::new();
+        #[cfg(target_os = "linux")]
+        for app in &records {
+            if let Some(proof) = crate::installer::deb_import_evidence(
+                state.as_ref(),
+                app,
+                selections.get(&app.app_id).and_then(|v| v.as_deref()),
+            )? {
+                evidence.insert(app.app_id.clone(), proof);
+            }
+        }
         let db = state.db()?;
-        let imported_count =
-            commit_imported_apps(&db, &records, &expected).map_err(|e| match e {
+        let imported_count = commit_imported_with_evidence(&db, &records, &expected, &evidence)
+            .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => stale.to_string(),
                 _ => e.to_string(),
             })?;

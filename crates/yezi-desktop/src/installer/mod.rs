@@ -6,6 +6,8 @@ pub mod capabilities;
 pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;
+#[cfg(target_os = "linux")]
+pub use deb::import_evidence as deb_import_evidence;
 #[cfg(all(target_os = "linux", feature = "deb-fixture"))]
 #[doc(hidden)]
 pub use deb::sandbox::DebSandbox;

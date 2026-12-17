@@ -30,7 +30,7 @@ stablyai/orca 通过 system_import 纳管后失去原入口，按仓库名修复
 
 - [ ] 隔离 PATH 与包数据库，同时安装两个合成包。通过双端实际导入参数进入 Core，移走 IDE 后执行盘点、启动、尝试更新和卸载预览。对 GNOME 入口的启动、安装和移除调用均为零。
 - [ ] 恢复 IDE 后只能重新关联正确包，正常升级和移除不影响 GNOME。再测只有 GNOME、仅有 CLI、旧版无凭据和同名不同包。
-- [ ] 增加另一组仓库名、应用名、包名、可执行文件名各不相同的正常样本，避免将规则做成 Orca 特例。
+- [x] 增加另一组仓库名、应用名、包名、可执行文件名各不相同的正常样本，避免将规则做成 Orca 特例。
 
 ## 边界与交付
 
@@ -39,3 +39,7 @@ stablyai/orca 通过 system_import 纳管后失去原入口，按仓库名修复
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+- `imported_ide_never_rebinds_to_another_package_with_the_repo_name` 通过共享的 ScannerFacade→Core 生产导入。真实隔离 dpkg 同装 Orca Screen Reader 与 Orca IDE；拒绝将前者作为 IDE 导入。移除 IDE 后刷新隐藏，启动、更新和卸载预览均未对另一个包执行系统动作；恢复仅重新关联 native-editor。另以 other/canvas、Paper Cut、studio-pack、sketch-app 四个不同名字验证正常导入。
+- 精选源 superMC5657/yezi-catalog 的 catalog.json（blob 376c845537f8b08540cca94f4689a9c577b234a9）给 stablyai/orca 的 Linux 标识包含 orca-ide、orca；本地种子仅 orca-ide。源库待办：维护者核实并去掉会与屏幕阅读器混淆的通用别名。未修改或覆盖在线清单。
+- 尚未验证两套原生 UI、仅 CLI 与 NoDisplay 的全部实机组合，不据此宣布原生验收通过。
