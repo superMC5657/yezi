@@ -1,5 +1,6 @@
 pub mod checksum;
 pub mod context;
+pub mod deb_variant;
 #[cfg(test)]
 mod eval_tests;
 pub mod rank;

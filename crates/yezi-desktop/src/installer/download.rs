@@ -223,19 +223,24 @@ pub async fn select_download_asset_with_plan(
             }
         ) {
         let db = state.db()?;
-        db.get_installed_app(clean_id)
-            .ok()
-            .flatten()
-            .and_then(|app| super::managed::receipt(&db, &app).ok().flatten())
-            .and_then(|receipt| super::deb::Identity::parse(&receipt).ok())
-            .map(|identity| {
-                releases
-                    .iter()
-                    .filter(|a| identity.matches_asset(a))
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .filter(|candidates| !candidates.is_empty())
+        let previous = db.get_installed_app(clean_id).map_err(|e| e.to_string())?;
+        if let Some(app) = previous {
+            let proof = super::managed::receipt(&db, &app)
+                .map_err(|_| "无法核实原 deb 安装凭据，请重新选择安装包")?;
+            let identity = proof
+                .as_deref()
+                .map(super::deb::Identity::parse)
+                .transpose()?;
+            drop(db);
+            Some(select_deb_build(
+                releases,
+                &app.asset_name,
+                identity.as_ref(),
+                host,
+            )?)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -252,6 +257,63 @@ pub async fn select_download_asset_with_plan(
     .map_err(|e| e.to_user_message())?
     .clone();
     Ok((detail, asset))
+}
+
+/// Do not break ties between different distro/product builds by filename order.
+#[cfg(target_os = "linux")]
+fn select_deb_build(
+    releases: &[ReleaseAsset],
+    previous: &str,
+    identity: Option<&super::deb::Identity>,
+    host: TargetHost,
+) -> Result<Vec<ReleaseAsset>, String> {
+    use yezi_assets::{deb_variant::DebVariant, DetectedArch};
+    let old = DebVariant::parse(previous);
+    let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let get = |key: &str| {
+        os_release
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.trim_matches(['"', '\'']))
+    };
+    let current = get("ID").map(|family| (family, get("VERSION_ID").unwrap_or_default()));
+    let wanted = old
+        .distribution
+        .as_ref()
+        .map(|(family, v)| (*family, v.as_str()))
+        .or(current);
+    let mut candidates = Vec::new();
+    for asset in releases.iter().filter(|a| a.kind == "deb") {
+        let arch = DetectedArch::parse_alias(&asset.arch);
+        if arch.is_some_and(|a| a != DetectedArch::Universal && a != host.arch) {
+            continue;
+        }
+        let v = DebVariant::parse(&asset.name);
+        if old.channel.unwrap_or("stable") != v.channel.unwrap_or("stable") {
+            continue;
+        }
+        let Some(distro) = v.distribution_score(wanted) else {
+            continue;
+        };
+        let family = !old.family.is_empty() && v.family == old.family;
+        let matches = identity.is_some_and(|id| id.matches_asset(asset));
+        candidates.push(((family || matches, distro, arch == Some(host.arch)), asset));
+    }
+    let best = candidates
+        .iter()
+        .map(|(score, _)| *score)
+        .max()
+        .ok_or("未找到兼容原发行版或频道的 deb，请明确选择安装包")?;
+    let winners = candidates
+        .into_iter()
+        .filter(|(score, _)| *score == best)
+        .map(|(_, a)| a.clone())
+        .collect::<Vec<_>>();
+    if winners.len() != 1 {
+        return Err("多个 deb 构建均可能匹配，请明确选择安装包".into());
+    }
+    Ok(winners)
 }
 
 /// 仅下载择包的字符串错误兼容入口。

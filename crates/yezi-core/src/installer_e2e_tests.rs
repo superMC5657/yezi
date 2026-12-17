@@ -213,7 +213,7 @@ async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
 type RequestLog = Arc<std::sync::Mutex<Vec<String>>>;
 async fn start_mock_github_logged(
     spec: MockReleaseSpec<'_>,
-    log: RequestLog,
+    log: Option<RequestLog>,
     damaged_payload: bool,
 ) -> TestServer {
     let tag = spec.tag_name.to_string();
@@ -235,7 +235,9 @@ async fn start_mock_github_logged(
     let payloads = Arc::new(payloads);
 
     serve(move |req| {
-        log.lock().unwrap().push(req.to_string());
+        if let Some(log) = &log {
+            log.lock().unwrap().push(req.to_string());
+        }
         let first_line = req.lines().next().unwrap_or("");
         let path = first_line.split_whitespace().nth(1).unwrap_or("");
         let base_host = req
@@ -265,12 +267,16 @@ async fn start_mock_github_logged(
 
         if path.contains("/releases") {
             let tag_header = format!("\"{tag}\"");
-            if req.lines().any(|s| {
-                s.split_once(':').is_some_and(|(key, value)| {
-                    key.eq_ignore_ascii_case("if-none-match") && value.trim() == tag_header
+            if log.is_some()
+                && req.lines().any(|s| {
+                    s.split_once(':').is_some_and(|(key, value)| {
+                        key.eq_ignore_ascii_case("if-none-match") && value.trim() == tag_header
+                    })
                 })
-            }) {
-                log.lock().unwrap().push("→304".into());
+            {
+                if let Some(log) = &log {
+                    log.lock().unwrap().push("→304".into());
+                }
                 return Reply::status("304 Not Modified").header("ETag", tag_header);
             }
             let mut json_assets: Vec<serde_json::Value> = meta
@@ -296,7 +302,12 @@ async fn start_mock_github_logged(
                 "assets": json_assets
             });
             if path.ends_with("/releases/latest") {
-                return Reply::ok(release.to_string()).header("ETag", tag_header);
+                let reply = Reply::ok(release.to_string());
+                return if log.is_some() {
+                    reply.header("ETag", tag_header)
+                } else {
+                    reply
+                };
             }
             return Reply::ok(serde_json::json!([release]).to_string());
         }
@@ -2922,13 +2933,32 @@ mod isolated_deb_facade {
             ("1.0.0", InstallMode::Install),
             ("2.0.0", InstallMode::Update),
         ] {
-            let asset_name = format!("review-ide_{version}_all.deb");
+            let asset_name = format!("review-ide_{version}_ubuntu22.04_all.deb");
+            let bytes = build(root, version);
+            let mut assets = vec![(asset_name.as_str(), 5_000_000, bytes.clone(), true)];
+            if mode == InstallMode::Update {
+                assets.insert(
+                    0,
+                    (
+                        "review-ide_2.0.0_debian12_all.deb",
+                        5_000_000,
+                        bytes.clone(),
+                        true,
+                    ),
+                );
+                assets.push((
+                    "review-ide-canary_2.0.0_ubuntu22.04_all.deb",
+                    5_000_000,
+                    bytes,
+                    true,
+                ));
+            }
             let release = start_mock_github_logged(
                 MockReleaseSpec {
                     tag_name: version,
-                    assets: vec![(asset_name.as_str(), 5_000_000, build(root, version), true)],
+                    assets,
                 },
-                log.clone(),
+                Some(log.clone()),
                 false,
             )
             .await;
@@ -2973,7 +3003,7 @@ mod isolated_deb_facade {
                     true,
                 )],
             },
-            log.clone(),
+            Some(log.clone()),
             true,
         )
         .await;
@@ -2998,10 +3028,13 @@ mod isolated_deb_facade {
         assert!(log.iter().any(|s| s.contains("/dl/SHA256SUMS")));
         assert!(log
             .iter()
-            .any(|s| s.contains("/dl/review-ide_2.0.0_all.deb")));
+            .any(|s| s.contains("/dl/review-ide_2.0.0_ubuntu22.04_all.deb")));
         assert!(log
             .iter()
             .any(|s| s.to_ascii_lowercase().contains("if-none-match:")));
+        assert!(!log.iter().any(|r| r.lines().next().is_some_and(
+            |s| s.contains("GET /dl/") && (s.contains("debian12") || s.contains("canary"))
+        )));
         let rt = boot(data.path(), &sandbox);
         sandbox
             .scope(async {
