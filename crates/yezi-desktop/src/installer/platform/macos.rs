@@ -4,13 +4,11 @@
 use super::InstallOutcome;
 mod pkg;
 mod pkg_archive;
-#[cfg(target_os = "macos")]
-pub(in crate::installer) fn pkg_candidates(ids: &[String]) -> Vec<PathBuf> {
-    pkg::candidates(ids)
-}
 use crate::installer::inplace::preflight_parent_writable;
 use crate::installer::portable::unpack_archive_to_staging;
 use crate::installer::AssetKind;
+#[cfg(target_os = "macos")]
+pub(in crate::installer) use pkg::{pkg_archive_evidence, pkg_candidates, pkg_owner_evidence};
 use std::path::{Path, PathBuf};
 
 /// macOS `.app` 安装/更新结果。

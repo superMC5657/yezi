@@ -1392,13 +1392,27 @@ impl InstallEngine {
                 let release = &detail.core.latest_version;
                 let reader = env.external_evidence;
 
+                // The same sealed bytes define the expected package and reach the OS.
+                #[cfg(target_os = "linux")]
+                let sealed_rpm = if *kind == AssetKind::Rpm {
+                    let (source, digest) = (dest_path.to_owned(), sha256.to_owned());
+                    Some(
+                        super::run_blocking(move || super::deb::sealed_package(&source, &digest))
+                            .await??,
+                    )
+                } else {
+                    None
+                };
+                #[cfg(target_os = "linux")]
+                let dest_path = sealed_rpm.as_ref().map_or(dest_path, |(_, p)| p.as_path());
+                let native_package = matches!(kind, AssetKind::Pkg | AssetKind::Rpm);
                 // Snapshot before launch (the first durable receipt owns this evidence).
                 let bound_before = if let Some(path) = bound {
                     observe_program(path.to_owned(), &app_name, &app_id, reader).await?
                 } else {
                     None
                 };
-                let fresh_before = if bound.is_none() {
+                let fresh_before = if bound.is_none() || native_package {
                     let installer = dest_path.to_owned();
                     let kind = kind.clone();
                     let name = app_name.clone();
@@ -1443,26 +1457,7 @@ impl InstallEngine {
                     } else {
                         None
                     };
-                    #[cfg(target_os = "linux")]
-                    let sealed_rpm = if *kind == AssetKind::Rpm {
-                        let source = dest_path.to_path_buf();
-                        let digest = sha256.to_owned();
-                        match super::run_blocking(move || {
-                            super::deb::sealed_package(&source, &digest)
-                        })
-                        .await?
-                        {
-                            Ok(sealed) => Some(sealed),
-                            Err(err) => {
-                                check.returned(state, &err)?;
-                                return Err(err);
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    #[cfg(target_os = "linux")]
-                    let dest_path = sealed_rpm.as_ref().map_or(dest_path, |(_, p)| p.as_path());
+
                     if let Err(error) = (env.run_external_installer)(dest_path, kind, &app_id).await
                     {
                         check.returned(state, &error)?;
@@ -1482,7 +1477,13 @@ impl InstallEngine {
                         if let Some(after) =
                             observe_program(path.to_owned(), &app_name, &app_id, reader).await?
                         {
-                            if original.entry == after.entry
+                            if (!native_package
+                                || check.fresh_before.as_ref().is_some_and(|b| {
+                                    b.expected.matches(&after.identity)
+                                        && b.expected.native_stamp.is_some()
+                                        && b.expected.native_stamp == after.native_stamp
+                                }))
+                                && original.entry == after.entry
                                 && original.sha256 != after.sha256
                                 && original.identity == after.identity
                                 && (matches_release(after.version.as_deref(), release)
@@ -1513,7 +1514,11 @@ impl InstallEngine {
                                     }
                                     // Unreadable matching candidates are ambiguous, not absent.
                                     let proof = program_evidence(&entry, reader)?;
-                                    if expected.matches(&proof.identity) {
+                                    if expected.matches(&proof.identity)
+                                        && expected.native_stamp.as_ref().is_none_or(|want| {
+                                            proof.native_stamp.as_ref() == Some(want)
+                                        })
+                                    {
                                         matches.push(proof);
                                     }
                                 }
@@ -1634,6 +1639,7 @@ fn program_evidence(
         && meta.modified().ok()? == after.modified().ok()?
         && entry.canonicalize().ok()? == entry)
         .then_some(super::external_check::Program {
+            native_stamp: observed.native_stamp,
             entry: entry.to_owned(),
             sha256: digest,
             identity: observed.identity,
@@ -1853,6 +1859,7 @@ mod tests {
         let reader = ExternalEvidenceReader {
             program: |_| {
                 Some(ProgramEvidence {
+                    native_stamp: None,
                     identity: ProductIdentity {
                         product: "tool".into(),
                         publisher: "publisher".into(),

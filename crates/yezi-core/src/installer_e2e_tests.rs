@@ -1884,6 +1884,7 @@ fn product_evidence(path: &Path) -> Option<crate::installer::engine::ProgramEvid
         .into_iter()
         .find(|(marker, _, _)| actual == synthetic_pe(2, marker))?;
     Some(ProgramEvidence {
+        native_stamp: None,
         identity: ProductIdentity {
             product: product.into(),
             publisher: "fixture".into(),
@@ -2226,6 +2227,7 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
     let evidence = ExternalEvidenceReader {
         installer: |_, _| {
             Some(ExpectedProduct {
+                native_stamp: None,
                 product: "e2e".into(),
                 publisher: "fixture".into(),
                 msi_code: None,

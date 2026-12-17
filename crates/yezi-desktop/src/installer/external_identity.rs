@@ -31,6 +31,9 @@ pub struct ExpectedProduct {
     pub product: String,
     pub publisher: String,
     pub msi_code: Option<String>,
+    /// Exact platform package version (e.g. RPM epoch:version-release).
+    #[serde(default)]
+    pub native_stamp: Option<String>,
 }
 
 impl ExpectedProduct {
@@ -41,6 +44,7 @@ impl ExpectedProduct {
 
 #[derive(Clone, Debug)]
 pub struct ProgramEvidence {
+    pub native_stamp: Option<String>,
     pub identity: ProductIdentity,
     pub version: Option<String>,
 }
@@ -48,7 +52,15 @@ pub struct ProgramEvidence {
 pub(super) fn installer_product(path: &Path, kind: &AssetKind) -> Option<ExpectedProduct> {
     #[cfg(windows)]
     return win::installer_product(path, kind);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return (*kind == AssetKind::Rpm)
+        .then(|| super::platform::linux::rpm_archive_evidence(path))
+        .flatten();
+    #[cfg(target_os = "macos")]
+    return (*kind == AssetKind::Pkg)
+        .then(|| super::platform::macos::pkg_archive_evidence(path))
+        .flatten();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = (path, kind);
         None
@@ -58,7 +70,11 @@ pub(super) fn installer_product(path: &Path, kind: &AssetKind) -> Option<Expecte
 pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
     #[cfg(windows)]
     return win::installed_candidates(expected);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return super::platform::linux::rpm_candidates(expected);
+    #[cfg(target_os = "macos")]
+    return super::platform::macos::pkg_candidates(expected);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = expected;
         None
@@ -68,8 +84,13 @@ pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<Pat
 pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
     #[cfg(windows)]
     return win::program(path);
+    #[cfg(target_os = "linux")]
+    return super::platform::linux::rpm_owner_evidence(path);
     #[cfg(target_os = "macos")]
     {
+        if let Some(owned) = super::platform::macos::pkg_owner_evidence(path) {
+            return Some(owned);
+        }
         let parent = path.parent()?.parent()?;
         let meta = yezi_scanner::macos::read_info_plist(&parent.join("Info.plist"))?;
         if path.parent()?.file_name()?.to_str()? != "MacOS"
@@ -81,11 +102,12 @@ pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
         let id = meta.identifier.as_deref()?;
         // The product namespace is the bundle identifier, not the display name.
         Some(ProgramEvidence {
+            native_stamp: None,
             identity: ProductIdentity::new(id, id, meta.executable.as_deref()?)?,
             version: meta.version_string().map(str::to_owned),
         })
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = path;
         None
@@ -164,6 +186,7 @@ mod win {
     pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
         let fields = version_strings(path, &["ProductName", "CompanyName", "InternalName"])?;
         Some(ProgramEvidence {
+            native_stamp: None,
             identity: ProductIdentity::new(&fields[0], &fields[1], &fields[2])?,
             version: AppScanner::read_exe_version(path.to_str()?),
         })
@@ -216,6 +239,7 @@ mod win {
             (!s.is_empty()).then(|| s.to_lowercase())
         };
         Some(ExpectedProduct {
+            native_stamp: None,
             product: property("SELECT `Value` FROM `Property` WHERE `Property`='ProductName'")?,
             publisher: property("SELECT `Value` FROM `Property` WHERE `Property`='Manufacturer'")?,
             msi_code: Some(msi_product_code(property(
@@ -245,6 +269,7 @@ mod win {
             AssetKind::SetupExe => {
                 let fields = version_strings(path, &["ProductName", "CompanyName"])?;
                 Some(ExpectedProduct {
+                    native_stamp: None,
                     product: fields[0].clone(),
                     publisher: fields[1].clone(),
                     msi_code: None,

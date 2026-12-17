@@ -38,3 +38,5 @@ PKG 经 open -W 完成后，通用发现可能找不到 /Applications 下刚安�
 
 ## Comments
 - /usr/bin/open -W 退出仅表示向导已结束，非零退出保留待核实。增加系统 / 用户 Applications 的文件系统探测：核对实际 Bundle ID、Info.plist 声明的主程序、pkgutil 文件所有者和对应包回执，拒绝同名异身份、缺回执及多所有者。真实临时目录中两种安装位置、同名既有 app 和无回执均已测。Apple Installer.app/原生 pkgutil 未在 Linux 运行；此部分不代表全程已通过。
+
+- S16 适配：单组件 flat PKG 的 PackageInfo 提供目标 ID/版本；不展开它的有效载荷或脚本。候选来自 pkgutil 实际归档文件清单和 install location，接受 Bundle 声明的真主程序或标准 CLI 入口，核对文件拥有者与唯一有效包回执；写入/恢复 S16 的同一份持久化证据。另测临时双 Applications 目录、初始无回执、所有者不匹配、复数所有者、包元数据截断。多组件 Distribution 包尚无此身份正路；无结果不记为成功。真实 pkgutil/Installer.app 仍未运行。

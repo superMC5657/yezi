@@ -16,6 +16,8 @@ const KIND: &str = "external_install_check";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Program {
+    #[serde(default)]
+    pub native_stamp: Option<String>,
     pub entry: PathBuf,
     pub sha256: String,
     pub identity: ProductIdentity,

@@ -31,113 +31,243 @@ fn receipt_owner(
         && exact(&report, "install-time:")?.parse::<u64>().ok()? > 0)
         .then(|| id.to_owned())
 }
-fn bundles(
-    roots: &[PathBuf],
-    ids: &[String],
-    mut owner: impl FnMut(&Path) -> Option<String>,
-) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if !ids.iter().any(|id| pkg_id(id)) {
-        return paths;
-    }
-    for root in roots {
-        if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let app = e.path();
-            if !app
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("app"))
-                || !e.file_type().is_ok_and(|t| t.is_dir())
-            {
-                continue;
-            }
-            let Some(meta) = yezi_scanner::macos::read_info_plist(&app.join("Contents/Info.plist"))
-            else {
-                continue;
-            };
-            if !meta
-                .identifier
-                .as_ref()
-                .is_some_and(|id| pkg_id(id) && ids.contains(id))
-            {
-                continue;
-            }
-            if let Some(program) = yezi_scanner::macos::checked_bundle_program(&app, &meta) {
-                if owner(&program).is_some() {
-                    paths.push(app);
-                }
-            }
-        }
-    }
-    paths.sort();
-    paths.dedup();
-    paths
-}
+use crate::installer::external_identity::{ExpectedProduct, ProductIdentity, ProgramEvidence};
+const SOURCE: &str = "system:pkgutil";
 #[cfg(target_os = "macos")]
-pub(super) fn candidates(ids: &[String]) -> Vec<PathBuf> {
-    fn query(args: &[&str]) -> Option<String> {
-        let out = std::process::Command::new("/usr/sbin/pkgutil")
-            .env("LC_ALL", "C")
-            .args(args)
-            .output()
-            .ok()?;
-        if !out.status.success() || out.stdout.len() > 64 * 1024 {
+pub(in crate::installer) fn pkg_archive_evidence(path: &Path) -> Option<ExpectedProduct> {
+    let (id, version) = super::pkg_archive::component(std::fs::File::open(path).ok()?)?;
+    Some(ExpectedProduct {
+        product: id,
+        publisher: SOURCE.into(),
+        msi_code: None,
+        native_stamp: Some(version),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn query(args: &[&str]) -> Option<String> {
+    use std::{io::Read, process::Stdio};
+    let mut child = std::process::Command::new("/usr/sbin/pkgutil")
+        .env("LC_ALL", "C")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut buf = Vec::new();
+    let limit = 2 * 1024 * 1024;
+    let read = child.stdout.take()?.take(limit + 1).read_to_end(&mut buf);
+    if read.is_err() || buf.len() > limit as usize {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    if !child.wait().ok()?.success() {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+fn file_receipt(
+    path: &Path,
+    query: impl Fn(&[&str]) -> Option<String>,
+) -> Option<(String, String)> {
+    let file = query(&["--file-info", path.to_str()?])?;
+    let id = exact(&file, "pkgid:")?;
+    if !pkg_id(id) {
+        return None;
+    }
+    let report = query(&["--pkg-info", id])?;
+    let ver = exact(&report, "version:")?.to_owned();
+    Some((receipt_owner(&file, |_| Some(report))?, ver))
+}
+
+fn eligible_entry(path: &Path, apps: &[PathBuf]) -> Option<String> {
+    use yezi_scanner::macos::{checked_bundle_program, read_info_plist};
+    let folder = path.parent()?;
+    if let Some(contents) = folder.parent().filter(|p| {
+        p.file_name().is_some_and(|n| n == "Contents")
+            && folder.file_name().is_some_and(|n| n == "MacOS")
+    }) {
+        let bundle = contents.parent()?;
+        if !apps.iter().any(|root| bundle.parent() == Some(root)) {
             return None;
         }
-        String::from_utf8(out.stdout).ok()
+        let meta = read_info_plist(&contents.join("Info.plist"))?;
+        if checked_bundle_program(bundle, &meta)?.as_path() != path {
+            return None;
+        }
+        let id = meta.identifier.filter(|id| pkg_id(id))?;
+        return Some(format!("{}:{}", id, path.file_name()?.to_str()?));
     }
+    if folder == Path::new("/usr/local/bin")
+        || (path.starts_with("/opt") && folder.file_name().is_some_and(|n| n == "bin"))
+    {
+        return Some(path.to_str()?.to_owned());
+    }
+    None
+}
+fn file_entries(report: &str, files: &str, apps: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    use std::path::Component;
+    if exact(report, "volume:")? != "/" {
+        return None;
+    }
+    let loc = Path::new(exact(report, "location:")?);
+    if loc
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+    {
+        return None;
+    }
+    let dest = Path::new("/").join(loc);
+    let mut entries = Vec::new();
+    for raw in files.lines() {
+        let rel = Path::new(raw);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| !matches!(c, Component::CurDir | Component::Normal(_)))
+        {
+            return None;
+        }
+        let p = dest.join(rel);
+        if eligible_entry(&p, apps).is_none() {
+            continue;
+        }
+        let meta = p.symlink_metadata().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+        }
+        if meta.is_file() {
+            entries.push(p);
+        }
+    }
+    entries.sort();
+    entries.dedup();
+    Some(entries)
+}
+#[cfg(target_os = "macos")]
+fn roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("/Applications")];
     if let Some(home) = crate::installer::paths::user_home_dir() {
         roots.push(home.join("Applications"));
     }
-    bundles(&roots, ids, |program| {
-        receipt_owner(&query(&["--file-info", program.to_str()?])?, |id| {
-            query(&["--pkg-info", id])
-        })
+    roots
+}
+#[cfg(target_os = "macos")]
+pub(in crate::installer) fn pkg_candidates(wanted: &ExpectedProduct) -> Option<Vec<PathBuf>> {
+    candidates_with(wanted, &roots(), query)
+}
+fn candidates_with(
+    wanted: &ExpectedProduct,
+    apps: &[PathBuf],
+    query: impl Fn(&[&str]) -> Option<String>,
+) -> Option<Vec<PathBuf>> {
+    if wanted.publisher != SOURCE || !pkg_id(&wanted.product) {
+        return None;
+    }
+    let ids = query(&["--pkgs"])?;
+    if !ids.lines().any(|id| id == wanted.product) {
+        return Some(Vec::new());
+    }
+    let info = query(&["--pkg-info", &wanted.product])?;
+    if exact(&info, "package-id:")? != wanted.product {
+        return None;
+    }
+    let files = query(&["--files", &wanted.product])?;
+    file_entries(&info, &files, apps)
+}
+#[cfg(target_os = "macos")]
+pub(in crate::installer) fn pkg_owner_evidence(path: &Path) -> Option<ProgramEvidence> {
+    owner_with(path, &roots(), query)
+}
+fn owner_with(
+    path: &Path,
+    apps: &[PathBuf],
+    query: impl Fn(&[&str]) -> Option<String>,
+) -> Option<ProgramEvidence> {
+    let comp = eligible_entry(path, apps)?;
+    let (id, ver) = file_receipt(path, query)?;
+    Some(ProgramEvidence {
+        identity: ProductIdentity {
+            product: id,
+            publisher: SOURCE.into(),
+            component: comp,
+        },
+        version: Some(ver.clone()),
+        native_stamp: Some(ver),
     })
 }
+#[cfg(unix)]
 #[test]
-fn pkg_receipts_select_declared_identity_in_both_application_roots() {
+fn pkg_file_list_is_relative_to_the_receipted_location_and_uses_the_declared_program() {
     let tmp = tempfile::tempdir().unwrap();
-    let roots = [
-        tmp.path().join("Applications"),
-        tmp.path().join("user/Applications"),
-    ];
-    let app = |root: &Path, dir: &str, id: &str| {
-        let a = root.join(format!("{dir}.app"));
-        std::fs::create_dir_all(a.join("Contents/MacOS")).unwrap();
-        std::fs::write(a.join("Contents/MacOS/Example"), b"test fixture program").unwrap();
-        std::fs::write(a.join("Contents/Info.plist"),format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleDisplayName</key><string>Example</string><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>Example</string><key>CFBundleVersion</key><string>2</string></dict></plist>"#)).unwrap();
-        a
+    let apps = tmp.path().join("Applications");
+    let package = apps.join("Sample.app");
+    let program = package.join("Contents/MacOS/Example");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, b"ordinary executable fixture").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(package.join("Contents/Info.plist"),b"<plist><dict><key>CFBundleExecutable</key><string>Example</string><key>CFBundleIdentifier</key><string>org.example.Sample</string></dict></plist>").unwrap();
+    let info = format!("volume: /\nlocation: {}", tmp.path().display());
+    let f="Applications/Sample.app/Contents/Info.plist\nApplications/Sample.app/Contents/MacOS/Example";
+    let report =
+        format!("package-id: org.example.package\nversion: 2.0\ninstall-time: 1234\n{info}");
+    let expect = ExpectedProduct {
+        product: "org.example.package".into(),
+        publisher: SOURCE.into(),
+        msi_code: None,
+        native_stamp: Some("2.0".into()),
     };
-    let ids = vec!["org.example.Editor".into()];
-    app(&roots[0], "Old", "org.other.Editor");
-    assert!(bundles(&roots, &ids, |_| Some("org.pkg".into())).is_empty());
-    let wanted = app(&roots[1], "Current", "org.example.Editor");
-    assert!(bundles(&roots, &ids, |_| None).is_empty());
-    let report = "package-id: org.fixture.pkg\nversion: 2.0\ninstall-time: 1234";
+    let query = |args: &[&str]| match args {
+        ["--pkgs"] => Some("org.example.package".into()),
+        ["--pkg-info", "org.example.package"] => Some(report.clone()),
+        ["--files", "org.example.package"] => Some(f.into()),
+        ["--file-info", _] => Some("pkgid: org.example.package".into()),
+        _ => None,
+    };
+    let apps = vec![apps, tmp.path().join("user/Applications")];
     assert_eq!(
-        bundles(&roots, &ids, |_| receipt_owner(
-            "pkgid: org.fixture.pkg",
-            |_| Some(report.into())
-        )),
-        vec![wanted.clone()]
+        candidates_with(&expect, &apps, query).unwrap(),
+        vec![program.clone()]
     );
-    let second = app(&roots[0], "Current", "org.example.Editor");
-    assert_eq!(
-        bundles(&roots, &ids, |_| Some("org.pkg".into())),
-        vec![second, wanted]
-    ); // Caller must resolve ambiguity.
-    assert!(receipt_owner("pkgid: org.wrong.pkg", |_| Some(report.into())).is_none());
+    let p = owner_with(&program, &apps, query).unwrap();
+    assert!(expect.matches(&p.identity));
+    assert_eq!(p.native_stamp, expect.native_stamp);
     assert!(
-        receipt_owner("pkgid: org.fixture.pkg\npkgid: org.other.pkg", |_| Some(
-            report.into()
-        ))
-        .is_none()
+        candidates_with(&expect, &apps, |_| Some("org.other.package".into()))
+            .unwrap()
+            .is_empty()
+    );
+    for other in [
+        "pkgid: org.wrong.package",
+        "pkgid: org.example.package\npkgid: org.another.package",
+    ] {
+        assert!(owner_with(&program, &apps, |args| {
+            if args.first() == Some(&"--file-info") {
+                Some(other.into())
+            } else {
+                query(args)
+            }
+        })
+        .is_none());
+    }
+    std::fs::create_dir_all(&apps[1]).unwrap();
+    std::fs::rename(&package, apps[1].join("Sample.app")).unwrap();
+    assert_eq!(
+        file_entries(
+            &format!("volume: /\nlocation: {}", tmp.path().join("user").display()),
+            f,
+            &apps
+        )
+        .unwrap(),
+        vec![apps[1].join("Sample.app/Contents/MacOS/Example")]
     );
 }

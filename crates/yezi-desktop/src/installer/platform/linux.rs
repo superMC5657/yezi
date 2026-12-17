@@ -706,38 +706,19 @@ fn rpm_readback_requires_one_exact_epoch_version_release_and_architecture() {
 }
 
 #[cfg(target_os = "linux")]
+mod rpm_native;
+#[cfg(target_os = "linux")]
+pub(in crate::installer) use rpm_native::{
+    rpm_archive_evidence, rpm_candidates, rpm_owner_evidence,
+};
+#[cfg(target_os = "linux")]
 pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
-    use crate::installer::{deb::system, run_blocking};
-    const RPM: &str = "/usr/bin/rpm";
-    const FORMAT: &str = "%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\n";
+    use crate::installer::run_blocking;
+    use rpm_native::FORMAT;
     let target = installer_path.to_owned();
     let (db, identity) = run_blocking(move || -> Result<_, String> {
-        let query = system::query_output(RPM, &["--eval", "%{_dbpath}"])?;
-        let db = std::fs::canonicalize(query.stdout.trim()).map_err(|e| e.to_string())?;
-        if query.code != Some(0)
-            || !["/usr/lib/sysimage/rpm", "/var/lib/rpm"]
-                .iter()
-                .any(|root| Path::new(root) == db)
-        {
-            return Err("无法确认系统 RPM 数据库，请使用系统包管理器".into());
-        }
-        let target = target.to_str().ok_or("RPM 路径无效")?;
-        let result = system::query_output(
-            RPM,
-            &[
-                "--root",
-                "/",
-                "--dbpath",
-                db.to_str().unwrap(),
-                "-qp",
-                "--qf",
-                FORMAT,
-                "--",
-                target,
-            ],
-        )?;
-        let id = RpmIdentity::from_query(result.code, &result.stdout)
-            .ok_or("无法读取唯一的 RPM 包身份")?;
+        let db = rpm_native::database()?;
+        let id = rpm_native::archive(&db, &target).ok_or("无法读取唯一的 RPM 包身份")?;
         Ok((db, id))
     })
     .await??;
@@ -745,23 +726,10 @@ pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutco
     let outcome = run_pkexec_package_installer(&argv, "rpm", "rpm").await?;
     let confirmed = run_blocking(move || {
         let name_arch = format!("{}.{}", identity.name, identity.arch);
-        system::query_output(
-            RPM,
-            &[
-                "--root",
-                "/",
-                "--dbpath",
-                db.to_str().unwrap(),
-                "-q",
-                "--qf",
-                FORMAT,
-                "--",
-                &name_arch,
-            ],
-        )
-        .ok()
-        .and_then(|o| RpmIdentity::from_query(o.code, &o.stdout))
-        .as_ref()
+        rpm_native::query(&db, &["-q", "--qf", FORMAT, "--", &name_arch])
+            .ok()
+            .and_then(|o| RpmIdentity::from_query(o.code, &o.stdout))
+            .as_ref()
             == Some(&identity)
     })
     .await?;
