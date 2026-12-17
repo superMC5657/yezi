@@ -81,8 +81,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
     assignRef(panelRefRef.current, node);
   }, []);
 
-  const stackIndex = useModalA11y(internalRef, { open: true, onEscape: onEscape ?? onClose, detailAppId });
   const { base: layerBaseZ, maxOffset: layerMaxOffset } = LAYER_Z_RANGE[layer];
+  const stackIndex = useModalA11y(internalRef, { open: true, onEscape: onEscape ?? onClose, detailAppId, layerBase: layerBaseZ });
   const backdropZIndex = layerBaseZ + Math.min(Math.max(stackIndex, 0), layerMaxOffset);
 
   // 每次挂载时解析一次挂载点，打开期间保持不变，避免挂载点切换导致子树重挂。

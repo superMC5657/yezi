@@ -28,10 +28,7 @@ impl ReviewLayer {
         cx.observe_in(&store, window, |this, store, window, cx| {
             let front = store
                 .read(cx)
-                .library
-                .uninstall_reviews
-                .front()
-                .filter(|_| !store.read(cx).has_blocking_modal())
+                .visible_uninstall_review()
                 .map(|r| r.presentation_key().to_owned());
             if front.is_none() && this.current.is_none() {
                 return;
@@ -68,11 +65,8 @@ impl ReviewLayer {
 
     fn respond(&self, token: &str, apply: bool, cx: &mut Context<Self>) {
         self.store.update(cx, |s, cx| {
-            if !s.has_blocking_modal()
-                && s.library
-                    .uninstall_reviews
-                    .front()
-                    .is_some_and(|r| r.presentation_key() == token)
+            if s.visible_uninstall_review()
+                .is_some_and(|r| r.presentation_key() == token)
             {
                 s.respond_uninstall(apply, cx)
             }
@@ -83,12 +77,7 @@ impl ReviewLayer {
 impl Render for ReviewLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
-        let Some(review) = store
-            .library
-            .uninstall_reviews
-            .front()
-            .filter(|_| !store.has_blocking_modal())
-        else {
+        let Some(review) = store.visible_uninstall_review() else {
             return div().absolute().into_any_element();
         };
         let locale = Locale::current(cx);

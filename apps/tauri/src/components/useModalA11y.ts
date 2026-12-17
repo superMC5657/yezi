@@ -1,11 +1,27 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
-/** 打开中的模态弹窗栈，用于确保 Esc、Tab 焦点陷阱与视觉层叠顺序一致。 */
-const openModalStack: RefObject<string | undefined>[] = [];
+interface ModalEntry {
+  panel: RefObject<HTMLElement | null>;
+  detailAppId?: string;
+  layerBase: number;
+}
 
-/** Only a mounted detail at the top of the modal stack can own an inline result. */
+const openModalStack: ModalEntry[] = [];
+const hiddenSelector = '[hidden], [inert], [aria-hidden="true"]';
+
+// Mount order breaks ties within a CSS layer; an earlier confirm still covers a later base.
+function frontModal(leaving?: ModalEntry): ModalEntry | undefined {
+  let front: ModalEntry | undefined;
+  for (const entry of openModalStack) {
+    const panel = entry.panel.current;
+    if (entry !== leaving && (!panel?.isConnected || panel.closest(hiddenSelector))) continue;
+    if (!front || entry.layerBase >= front.layerBase) front = entry;
+  }
+  return front;
+}
+
 export function visibleDetailAppId(): string | undefined {
-  return openModalStack[openModalStack.length - 1]?.current;
+  return document.visibilityState !== 'hidden' ? frontModal()?.detailAppId : undefined;
 }
 const stackListeners = new Set<() => void>();
 
@@ -35,6 +51,7 @@ function focusableWithin(container: HTMLElement): HTMLElement[] {
 
 interface ModalA11yOptions {
   detailAppId?: string;
+  layerBase?: number;
   /** 弹窗是否打开；常驻挂载、靠 `isOpen` 控制显隐的弹窗必须传入。 */
   open?: boolean;
   /** 栈顶时按 Esc 调用；不传则 Esc 不关闭（如导入进行中）。 */
@@ -47,10 +64,14 @@ interface ModalA11yOptions {
  */
 export function useModalA11y(
   containerRef: RefObject<HTMLElement | null>,
-  { open = true, onEscape, detailAppId }: ModalA11yOptions = {},
+  { open = true, onEscape, detailAppId, layerBase = 100 }: ModalA11yOptions = {},
 ): number {
-  const token = useRef(detailAppId);
-  useIsomorphicLayoutEffect(() => { token.current = detailAppId; }, [detailAppId]);
+  const [entry] = useState<ModalEntry>(() => ({ panel: containerRef, layerBase, detailAppId }));
+  useIsomorphicLayoutEffect(() => {
+    entry.panel = containerRef;
+    entry.layerBase = layerBase;
+    entry.detailAppId = detailAppId;
+  }, [entry, containerRef, layerBase, detailAppId]);
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
   const [stackIndex, setStackIndex] = useState<number>(() => (open ? openModalStack.length : -1));
@@ -61,16 +82,16 @@ export function useModalA11y(
       return;
     }
     const syncIndex = () => {
-      setStackIndex(openModalStack.indexOf(token));
+      setStackIndex(openModalStack.indexOf(entry));
     };
-    openModalStack.push(token);
+    openModalStack.push(entry);
     stackListeners.add(syncIndex);
     notifyStackListeners();
-    const isTop = () => openModalStack[openModalStack.length - 1] === token;
+    const isTop = () => frontModal() === entry;
 
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const container = containerRef.current;
-    if (container && !container.contains(document.activeElement)) {
+    if (isTop() && container && !container.contains(document.activeElement)) {
       container.focus({ preventScroll: true });
     }
 
@@ -109,12 +130,19 @@ export function useModalA11y(
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       stackListeners.delete(syncIndex);
-      const index = openModalStack.indexOf(token);
+      const wasFront = frontModal(entry) === entry;
+      const index = openModalStack.indexOf(entry);
       if (index !== -1) openModalStack.splice(index, 1);
       notifyStackListeners();
-      if (previous && previous.isConnected) previous.focus({ preventScroll: true });
+      if (!wasFront) return;
+      const next = frontModal()?.panel.current;
+      if (previous?.isConnected && !previous.closest(hiddenSelector) && (!next || next.contains(previous))) {
+        previous.focus({ preventScroll: true });
+      } else if (next && !next.contains(document.activeElement)) {
+        next.focus({ preventScroll: true });
+      }
     };
-  }, [open, containerRef]);
+  }, [open, containerRef, entry]);
 
   return stackIndex;
 }

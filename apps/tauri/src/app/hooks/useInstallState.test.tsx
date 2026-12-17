@@ -147,6 +147,40 @@ describe('useInstallState：安装流', () => {
     expect(deps.showToast).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])('确认层遮挡详情，挂载顺序为 confirmFirst=%s 时只通知一次', async (confirmFirst) => {
+    const { rendered, deps } = renderInstall();
+    const confirm = () => render(<ModalShell layer="confirm">Confirm</ModalShell>);
+    const detail = () => render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
+    if (confirmFirst) { confirm(); detail(); } else { detail(); confirm(); }
+    const cancelled = { kind: 'cancelled', stage: 'installer' };
+    mocks.installApp.mockRejectedValueOnce(cancelled);
+    await act(async () => {
+      await expect(rendered.result.current.handleInstallApp('org/tool')).rejects.toBe(cancelled);
+    });
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
+  });
+
+  it('后台页中已挂载的详情不能吞掉迟到的操作结果', async () => {
+    const { rendered, deps } = renderInstall();
+    const detail = render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      mocks.installApp.mockRejectedValueOnce('background failure');
+      await act(async () => {
+        await expect(rendered.result.current.handleInstallApp('org/tool')).rejects.toBe('background failure');
+      });
+      expect(deps.showToast).toHaveBeenCalledTimes(1);
+      expect(rendered.result.current.downloadTasks[0].message).toBe('background failure');
+      visibility.mockReturnValue('visible');
+      detail.unmount();
+      render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
+      expect(deps.showToast).toHaveBeenCalledTimes(1);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
   it('授权取消只在详情显示，包含取消字样的安装错误仍计入批量失败', async () => {
     const { rendered, deps } = renderInstall();
     render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);

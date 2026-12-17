@@ -171,6 +171,40 @@ fn authorization_and_background_download_use_the_visible_modal(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn separate_review_layer_keeps_the_covered_detail_failure_visible(cx: &mut TestAppContext) {
+    use crate::stores::library_store::{ReviewPlan, UninstallReview};
+    let store = setup(cx);
+    let id = "acme/tool";
+    store.update(cx, |s, cx| {
+        s.replace_or_open_app_detail(id.into(), false, cx);
+        s.library.uninstall_reviews.push_back(UninstallReview::new(
+            "another/app".into(),
+            "Another".into(),
+            ReviewPlan::Removal(yezi_core::services::UninstallOutcome::NeedsReview {
+                message: "inspect".into(),
+            }),
+        ));
+        assert!(s.visible_uninstall_review().is_some());
+        s.downloads.begin_command(
+            id,
+            crate::stores::DownloadTaskMode::DownloadOnly,
+            None,
+            None,
+            None,
+            Default::default(),
+        );
+        s.receive_download(id, Err(AppError::new("covered failure")), cx);
+        assert_eq!(
+            s.downloads.get(id).unwrap().status,
+            DownloadTaskStatus::Error
+        );
+        let toasts = s.toast_store().unwrap().read(cx).toasts();
+        assert_eq!(toasts.len(), 1);
+        assert!(toasts[0].text.contains("covered failure"));
+    });
+}
+
+#[gpui::test]
 fn cancel_download_tracks_only_a_live_transfer_and_waits_for_the_receipt(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());

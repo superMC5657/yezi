@@ -23,6 +23,22 @@ function mountAppWindow() {
 }
 
 describe('ModalShell', () => {
+  it('keeps focus, Tab and Escape on an earlier confirm above a later base detail', () => {
+    const confirmed = vi.fn();
+    const detailClose = vi.fn();
+    render(<ModalShell ariaLabel="confirm" layer="confirm" onClose={confirmed}><button>Keep</button></ModalShell>);
+    const confirm = screen.getByRole('dialog', { name: 'confirm' });
+    const detail = render(<ModalShell ariaLabel="detail" onClose={detailClose}><button>Behind</button></ModalShell>);
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.keyDown(confirm, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Keep' }));
+    act(() => pressEscape());
+    expect(confirmed).toHaveBeenCalledTimes(1);
+    expect(detailClose).not.toHaveBeenCalled();
+    detail.unmount();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Keep' }));
+  });
+
   it('portals into .app-window (sibling of the titlebar) when it exists', () => {
     const { appWindow, appBody } = mountAppWindow();
     render(

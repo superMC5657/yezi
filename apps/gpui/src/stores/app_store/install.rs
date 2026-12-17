@@ -80,7 +80,17 @@ impl AppStore {
         .detach();
     }
 
+    pub(crate) fn visible_uninstall_review(&self) -> Option<&UninstallReview> {
+        self.library
+            .uninstall_reviews
+            .front()
+            .filter(|_| !self.has_blocking_modal())
+    }
+
     fn detail_visible(&self, id: &str) -> bool {
+        if self.visible_uninstall_review().is_some() {
+            return false;
+        }
         matches!(self.navigation.top_modal(),
             Some(OpenModal::AppDetail { app_id, .. }) if canonical_lookup_id(app_id) == canonical_lookup_id(id))
     }
