@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppMatchResult, CustomScanDirEntry, ImportAppRequest } from '../types';
 import i18n from '../i18n';
+import macRequest from '../../../../crates/yezi-core/tests/fixtures/048_macos_import_request.json';
 import orcaRequests from '../../../../crates/yezi-core/tests/fixtures/048_orca_import_requests.json';
 
 const hooks = vi.hoisted(() => ({
@@ -259,6 +260,22 @@ describe('AppImportModal', () => {
       install_method: 'npm',
       package_name: 'opencode-ai',
     });
+  });
+
+  it('sends the verified Mac bundle main entry through the existing import bridge', async () => {
+    const candidate = match(macRequest.app_id, macRequest.app_name, macRequest.app_name, 0.99, 'high', ['bundle_id'], {
+      source_kind: 'macos_app', display_version: macRequest.version,
+      install_location: '/Applications/My Palette.app', display_icon: macRequest.install_path,
+      installed_at: macRequest.installed_at, uninstall_string: undefined,
+    });
+    candidate.local_version = macRequest.version;
+    candidate.resolved_executable_path = macRequest.install_path;
+    hooks.importApps.mockResolvedValue(1);
+    await renderModal([candidate]);
+    expect(checkboxOf(macRequest.app_name).checked).toBe(true);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(hooks.importApps).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(JSON.stringify(hooks.importApps.mock.calls[0][0]))).toEqual([macRequest]);
   });
 
   it.each([0, 1])('sends the selected Orca IDE package and exact program through the import bridge (%s)', async (index) => {

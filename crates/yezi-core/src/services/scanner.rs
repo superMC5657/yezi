@@ -337,6 +337,14 @@ pub async fn import_matched_apps(
     state: Arc<AppState>,
     apps: Vec<crate::scanner::ImportAppRequest>,
 ) -> crate::AppResult<usize> {
+    import_matched_apps_on(state, apps, cfg!(target_os = "macos")).await
+}
+
+pub(crate) async fn import_matched_apps_on(
+    state: Arc<AppState>,
+    mut apps: Vec<crate::scanner::ImportAppRequest>,
+    normalize_macos_bundles: bool,
+) -> crate::AppResult<usize> {
     // 逐应用文件系统探测（installed_at 回溯）是慢 IO：与扫描同姿势卸 blocking 线程池，
     // 并在获取全局 SQLite 锁之前完成全部校验与探测，最后在单事务内原子落库。
     let imported_count = tokio::task::spawn_blocking(move || -> crate::AppResult<usize> {
@@ -344,25 +352,26 @@ pub async fn import_matched_apps(
             return Ok(0);
         }
         // Normalize before snapshotting and locking, so persistence and lock identity agree.
-        #[cfg(target_os = "macos")]
-        let apps = apps
-            .into_iter()
-            .map(|mut req| -> Result<_, String> {
-                if let Some(p) = req.install_path.as_deref().map(std::path::Path::new) {
-                    if p.ancestors()
-                        .any(|q| q.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
-                    {
-                        req.install_path = Some(
-                            yezi_scanner::macos::verified_scanned_bundle(p)
+        if normalize_macos_bundles {
+            for app in &mut apps {
+                if let Some(path) = app.install_path.as_deref().map(std::path::Path::new) {
+                    if path.ancestors().any(|p| {
+                        p.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+                    }) {
+                        app.install_path = Some(
+                            yezi_scanner::macos::verified_scanned_bundle(path)
                                 .ok_or("应用包的主程序与描述不符，请重新扫描")?
                                 .to_string_lossy()
                                 .into_owned(),
                         );
+                        // The actual macOS scanner discovers a bundle, not an
+                        // uninstall program. Keep this record update-only.
+                        app.uninstall_command = None;
                     }
                 }
-                Ok(req)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            }
+        }
         let now = crate::now_secs();
         // Snapshot before any slow source/metadata lookup. A tombstone also
         // distinguishes absent -> installed -> absent in another runtime.

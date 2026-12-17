@@ -261,3 +261,44 @@ fn orca_explicit_gui_and_cli_import_both_keep_the_exact_debian_source(cx: &mut T
         }
     });
 }
+
+#[gpui::test]
+fn macos_import_sends_the_scanner_verified_bundle_main_entry(cx: &mut TestAppContext) {
+    let wire = include_str!(
+        "../../../../../crates/yezi-core/tests/fixtures/048_macos_import_request.json"
+    );
+    let expected: yezi_core::scanner::ImportAppRequest = serde_json::from_str(wire).unwrap();
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
+    modal.update(cx, |m, cx| {
+        let mut bundle = sample_candidate(
+            SourceKind::MacosApp,
+            0.99,
+            None,
+            expected.install_path.as_deref(),
+            Some("/Applications/My Palette.app"),
+        );
+        bundle.local_version.clone_from(&expected.version);
+        bundle
+            .scanned
+            .display_icon
+            .clone_from(&expected.install_path);
+        bundle.scanned.installed_at = expected.installed_at;
+        let mut result = sample_match(&expected.app_id, 0.99, bundle, vec![]);
+        result.name.clone_from(&expected.app_name);
+        m.apply_scan_results(vec![result], cx);
+        assert!(m.selected_ids.contains(&expected.app_id));
+        let requests = build_import_requests(&m.matches, &m.selected_ids, &m.selected_source_by_id);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&requests[0]).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+    });
+}

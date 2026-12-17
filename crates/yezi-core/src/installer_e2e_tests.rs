@@ -559,6 +559,92 @@ fn setup_state(temp: &Path) -> (AppState, PathBuf, PathBuf) {
     (state, dl_dir, portable_dir)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn scanner_mac_bundle_xml_and_binary_shell_requests_normalize_without_removal_grant() {
+    use crate::scanner::{AppScanner, ImportAppRequest};
+    use std::fs;
+    let catalog: yezi_model::CatalogItem = serde_json::from_value(serde_json::json!({
+        "id":"acme/palette","name":"Palette","owner":"acme","repo":"palette",
+        "icon":"","icon_bg":"","description":"","category":"test","category_name":"test",
+        "platforms":[],"aliases":[],"default_version":"9.0","license":"",
+        "stars":0,"forks":0,"is_verified":false
+    }))
+    .unwrap();
+    let request: ImportAppRequest = serde_json::from_str(include_str!(
+        "../tests/fixtures/048_macos_import_request.json"
+    ))
+    .unwrap();
+    let test_program = request.install_path.as_deref().unwrap();
+    for plist in [
+        include_bytes!("../tests/fixtures/048_palette_xml.plist").as_slice(),
+        include_bytes!("../tests/fixtures/048_palette_binary.plist").as_slice(),
+    ] {
+        let temp = yezi_net::test_support::private_tempdir();
+        let applications = temp.path().join("Applications");
+        let bundle = applications.join("My Palette.app");
+        let helper = bundle.join("Contents/Helpers/Nested.app");
+        let entry = temp.path().join(test_program.trim_start_matches('/'));
+        for path in [&bundle, &helper] {
+            fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+            fs::write(path.join("Contents/Info.plist"), plist).unwrap();
+            fs::write(path.join("Contents/MacOS/palette"), b"never executed").unwrap();
+        }
+        let unrelated = bundle.join("Contents/MacOS/auxiliary");
+        fs::write(&unrelated, b"auxiliary").unwrap();
+        let scan = yezi_scanner::macos::scan_applications(&[applications]);
+        let results = AppScanner::match_unmanaged(&scan, std::slice::from_ref(&catalog), []);
+        assert_eq!(results.len(), 1, "{results:?}");
+        let choice = results.into_iter().next().unwrap();
+        assert_eq!(choice.catalog_id, request.app_id);
+        assert_eq!(choice.local_version, request.version);
+        assert_eq!(choice.scanned.install_location.as_deref(), bundle.to_str());
+        assert_eq!(choice.resolved_executable_path.as_deref(), entry.to_str());
+        let (state, _, _) = setup_state(temp.path());
+        let state = Arc::new(state);
+        for invalid in [
+            unrelated,
+            helper.clone(),
+            helper.join("Contents/MacOS/palette"),
+        ] {
+            let mut reject = request.clone();
+            reject.install_path = Some(invalid.to_string_lossy().into_owned());
+            assert!(crate::services::scanner::import_matched_apps_on(
+                state.clone(),
+                vec![reject],
+                true
+            )
+            .await
+            .is_err());
+            assert!(state
+                .db()
+                .unwrap()
+                .get_managed_record(&request.app_id)
+                .unwrap()
+                .is_none());
+        }
+        let mut selected = request.clone();
+        selected.install_path = choice.resolved_executable_path;
+        assert_eq!(
+            crate::services::scanner::import_matched_apps_on(state, vec![selected], true)
+                .await
+                .unwrap(),
+            1
+        );
+        let (reopened, _, _) = setup_state(temp.path());
+        let db = reopened.db().unwrap();
+        let stored = db.get_managed_record(&request.app_id).unwrap().unwrap();
+        assert_eq!(Path::new(&stored.install_path), bundle);
+        assert_eq!(stored.install_method, "system_import");
+        assert_eq!(stored.install_scope, Some(InstallScope::ExternalInplace));
+        assert_eq!(stored.version, request.version);
+        assert!(stored.uninstall_command.is_none());
+        let instance = db.installation(&stored.app_id).unwrap();
+        assert!(instance.file_proof.is_none() && instance.removal_grant.is_none());
+        assert!(helper.join("Contents/MacOS/palette").is_file());
+    }
+}
+
 fn win_host() -> TargetHost {
     TargetHost {
         os: DetectedOs::Windows,

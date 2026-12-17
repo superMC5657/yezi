@@ -97,6 +97,13 @@ pub fn verified_scanned_bundle(path: &std::path::Path) -> Option<std::path::Path
     } else {
         path.parent()?.parent()?.parent()?
     };
+    // Nested apps are helpers of another product, not top-level candidates.
+    if root.ancestors().skip(1).any(|part| {
+        part.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    }) {
+        return None;
+    }
     let meta = read_info_plist(&root.join("Contents/Info.plist"))?;
     let main = checked_bundle_program(root, &meta)?;
     (path == root || path == main).then(|| root.to_path_buf())
@@ -110,48 +117,53 @@ impl super::AppScanner {
         if let Ok(home) = std::env::var("HOME") {
             roots.push(PathBuf::from(home).join("Applications"));
         }
-        let mut out = Vec::new();
-        for root in roots {
-            let Ok(entries) = std::fs::read_dir(&root) else {
+        scan_applications(&roots)
+    }
+}
+
+#[doc(hidden)]
+pub fn scan_applications(roots: &[std::path::PathBuf]) -> Vec<super::ScannedRawApp> {
+    let mut out = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let bundle = entry.path();
+            if !bundle.is_dir()
+                || !bundle
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+            {
+                continue;
+            }
+            let Some(meta) = read_info_plist(&bundle.join("Contents").join("Info.plist")) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let bundle = entry.path();
-                if !bundle.is_dir()
-                    || !bundle
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-                {
-                    continue;
-                }
-                let Some(meta) = read_info_plist(&bundle.join("Contents").join("Info.plist"))
-                else {
-                    continue;
-                };
-                let bundle_str = bundle.to_string_lossy().to_string();
-                let title = meta.title().map(str::to_string).unwrap_or_else(|| {
-                    bundle
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string()
-                });
-                let binary = checked_bundle_program(&bundle, &meta)
-                    .map(|p| p.to_string_lossy().into_owned());
-                out.push(super::ScannedRawApp {
-                    display_name: title,
-                    display_version: meta.version_string().unwrap_or("").to_string(),
-                    install_location: Some(bundle_str.clone()),
-                    display_icon: binary.or_else(|| Some(bundle_str.clone())),
-                    installed_at: Self::detect_path_installed_at(&bundle_str),
-                    registry_key: meta.identifier.clone(),
-                    source_kind: Some(super::types::SourceKind::MacosApp),
-                    ..Default::default()
-                });
-            }
+            let bundle_str = bundle.to_string_lossy().to_string();
+            let title = meta.title().map(str::to_string).unwrap_or_else(|| {
+                bundle
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            });
+            let Some(binary) = checked_bundle_program(&bundle, &meta) else {
+                continue;
+            };
+            out.push(super::ScannedRawApp {
+                display_name: title,
+                display_version: meta.version_string().unwrap_or("").to_string(),
+                install_location: Some(bundle_str.clone()),
+                display_icon: Some(binary.to_string_lossy().into_owned()),
+                installed_at: super::AppScanner::detect_path_installed_at(&bundle_str),
+                registry_key: meta.identifier.clone(),
+                source_kind: Some(super::types::SourceKind::MacosApp),
+                ..Default::default()
+            });
         }
-        out
     }
+    out
 }
 
 /// Only read a bounded regular Info.plist; never run a helper program.
