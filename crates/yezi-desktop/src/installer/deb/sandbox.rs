@@ -115,6 +115,9 @@ pub(super) fn query_command(root: &Path, tool: &str, args: &[&str]) -> Result<Co
         }
         "/usr/bin/dpkg-deb" if args.first() == Some(&"-f") => {}
         APT if args.starts_with(&["-s", "-qq"]) => {
+            if !args.contains(&"RootDir=") || args.iter().any(|s|s.starts_with("RootDir=") && *s!="RootDir=") {
+                return Err("unsafe APT root prefix in isolated simulation".into());
+            }
             if !root.join("apt.conf").is_file() {
                 return Err("isolated APT configuration missing".into());
             }
