@@ -332,6 +332,38 @@ describe('useInstallState：安装流', () => {
     expect(deps.showToast).toHaveBeenCalledTimes(where === 'background' ? 1 : 0);
   });
 
+  it.each([
+    ['gui', '/Applications/Fixture.app/Contents/MacOS/Fixture'],
+    ['cli', '/usr/local/bin/fixture'],
+  ])('keeps old PKG %s until the exact late installation receipt', async (variant, path) => {
+    const { rendered } = renderInstall();
+    const id = 'sample/pkg-' + variant;
+    const first = makeInstalled(id, { version: '1.0', install_method: 'pkg', install_path: path, asset_name: 'Fixture.pkg' });
+    mocks.getInstalledApps.mockResolvedValue([first]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    for (const [error, status] of [
+      [{ kind: 'cancelled', stage: 'authorization' }, 'cancelled'],
+      [new Error('无法拉起系统安装程序'), 'error'],
+      [Object.assign(new Error('安装器已结束，仍待核对'), { kind: 'install_needs_verification', attemptId: 77 }), 'install_needs_verification'],
+    ] as const) {
+      mocks.installApp.mockRejectedValueOnce(error);
+      await act(async () => { await rendered.result.current.handleUpdateApp(id); });
+      expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(status);
+      expect(rendered.result.current.installedApps.find(row => row.app_id === id)?.version).toBe('1.0');
+    }
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 76]]));
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe('install_needs_verification');
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 77]]));
+    mocks.getInstalledApps.mockResolvedValueOnce([{ ...first, version: '2.0' }]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(rendered.result.current.downloadTasksById.has(id)).toBe(false);
+    expect(rendered.result.current.installedApps.find(row => row.app_id === id)).toMatchObject({
+      version: '2.0', install_method: 'pkg', install_path: path,
+    });
+    expect(mocks.installApp).toHaveBeenCalledTimes(3);
+  });
+
   it.each(['restart_required', 'install_needs_verification'])('inventory only clears the exact committed %s attempt', async kind => {
     const { rendered } = renderInstall();
     const id = 'acme/reboot';

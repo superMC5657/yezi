@@ -1232,6 +1232,99 @@ fn rendered_file_review_cancels_then_binds_exactly_once(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn pkg_gui_and_cli_use_the_same_pending_and_late_confirmed_receipts(cx: &mut TestAppContext) {
+    use yezi_core::models::{DownloadProgressPayload, DownloadState, DownloadTask, InstallScope};
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        for (id, path) in [
+            (
+                "sample/pkg-gui",
+                "/Applications/Fixture.app/Contents/MacOS/Fixture",
+            ),
+            ("sample/pkg-cli", "/usr/local/bin/fixture"),
+        ] {
+            let mut installed = make_installed(id, "pkg");
+            installed.install_scope = Some(InstallScope::SystemInstaller);
+            installed.install_path = path.into();
+            installed.version = "1.0".into();
+            s.library.upsert_installed(installed.clone());
+            for (error, status) in [
+                (
+                    AppError::AuthorizationCancelled,
+                    DownloadTaskStatus::Cancelled,
+                ),
+                (
+                    AppError::new("无法拉起系统安装程序"),
+                    DownloadTaskStatus::Error,
+                ),
+                (
+                    AppError::InstallNeedsVerification,
+                    DownloadTaskStatus::Pending,
+                ),
+            ] {
+                s.install_app_with_options(id, Some("Fixture.pkg".into()), None, true, cx);
+                let job = Recorder::take(cx, id, InstallMode::Update, None);
+                s.receive_install(job, Err(error.into()), cx);
+                assert_eq!(s.downloads.get(id).unwrap().status, status);
+                assert_eq!(
+                    s.library
+                        .installed_apps
+                        .iter()
+                        .find(|row| row.app_id == id)
+                        .unwrap()
+                        .version,
+                    "1.0"
+                );
+            }
+            let attempt = s.downloads.get(id).unwrap().attempt_id.unwrap();
+            let mut proof = DownloadTask::from_progress(
+                DownloadProgressPayload {
+                    attempt_id: Some(attempt),
+                    task_id: id.into(),
+                    state: DownloadState::Verified,
+                    downloaded_bytes: 100,
+                    total_bytes: 100,
+                    speed_bytes_per_sec: 0,
+                    message: None,
+                    file_name: Some("Fixture.pkg".into()),
+                },
+                1,
+            );
+            s.downloads
+                .apply_resync_snapshot(std::slice::from_ref(&proof), |_| unreachable!());
+            assert_eq!(
+                s.downloads.get(id).unwrap().status,
+                DownloadTaskStatus::Pending
+            );
+            proof.install_reconciled = true;
+            proof.attempt_id = Some(attempt.wrapping_sub(1));
+            s.downloads
+                .apply_resync_snapshot(std::slice::from_ref(&proof), |_| unreachable!());
+            assert_eq!(
+                s.downloads.get(id).unwrap().status,
+                DownloadTaskStatus::Pending
+            );
+            proof.attempt_id = Some(attempt);
+            installed.version = "2.0".into();
+            s.library.upsert_installed(installed);
+            s.downloads
+                .apply_resync_snapshot(&[proof], |_| unreachable!());
+            assert!(!s.downloads.get(id).unwrap().visible_in_downloads());
+            assert_eq!(
+                s.library
+                    .installed_apps
+                    .iter()
+                    .find(|row| row.app_id == id)
+                    .unwrap()
+                    .install_path,
+                path
+            );
+            Recorder::idle(cx);
+        }
+    });
+}
+
+#[gpui::test]
 fn batch_preserves_two_pending_receipts_without_retry(cx: &mut TestAppContext) {
     let store = setup(cx);
     store.update(cx, |s, cx| {
