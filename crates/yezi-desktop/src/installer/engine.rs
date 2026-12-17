@@ -1845,38 +1845,46 @@ mod tests {
 
     #[test]
     fn installer_evidence_uses_the_program_not_its_parent_directory() {
-        use super::ExternalCandidate;
+        use super::{
+            program_entry, program_evidence, ExternalEvidenceReader, ProductIdentity,
+            ProgramEvidence,
+        };
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("tool.exe");
-        let capture = || {
-            ExternalCandidate::capture(
-                dir.path().to_string_lossy().into_owned(),
-                "Tool",
-                "owner/tool",
-                true,
-            )
+        let reader = ExternalEvidenceReader {
+            program: |_| {
+                Some(ProgramEvidence {
+                    identity: ProductIdentity {
+                        product: "tool".into(),
+                        publisher: "publisher".into(),
+                        component: "main".into(),
+                    },
+                    version: None,
+                })
+            },
+            ..ExternalEvidenceReader::default()
         };
-        let empty_dir = [capture()];
-        assert!(!empty_dir[0].changed_since(&[]));
+        let capture = |path| {
+            program_entry(path, "Tool", "owner/tool")
+                .and_then(|entry| program_evidence(&entry, reader))
+        };
+        assert!(capture(dir.path()).is_none());
         std::fs::write(&file, b"v1").unwrap();
-        let before = [capture()];
-        assert!(before[0].changed_since(&empty_dir));
+        let before = capture(dir.path()).unwrap();
         std::fs::write(dir.path().join("notes.txt"), b"unrelated change").unwrap();
-        assert!(!capture().changed_since(&before));
-        let same_file = ExternalCandidate::capture(
-            file.to_string_lossy().into_owned(),
-            "Tool",
-            "owner/tool",
-            true,
-        );
-        assert!(!same_file.changed_since(&before));
+        assert_eq!(capture(dir.path()).unwrap().sha256, before.sha256);
+        assert_eq!(capture(&file).unwrap().entry, before.entry);
+        assert_eq!(capture(&file).unwrap().sha256, before.sha256);
         std::fs::write(&file, b"v1").unwrap();
-        assert!(
-            !capture().changed_since(&before),
-            "re-writing unchanged bytes is not installation evidence"
+        assert_eq!(
+            capture(dir.path()).unwrap().sha256,
+            before.sha256,
+            "rewriting unchanged bytes is not installation evidence"
         );
         std::fs::write(&file, b"v2").unwrap();
-        assert!(capture().changed_since(&before));
+        let after = capture(dir.path()).unwrap();
+        assert_ne!(after.sha256, before.sha256);
+        assert_eq!(after.identity, before.identity);
     }
 
     #[test]
