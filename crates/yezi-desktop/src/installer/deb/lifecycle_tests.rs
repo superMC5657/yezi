@@ -53,9 +53,9 @@ fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Ve
     for name in ["abc-tool", editor] {
         let path = folder.join("usr/bin").join(name);
         let program = if name == "abc-tool" {
-            "#!/bin/sh\nprintf wrong > helper-ran\n"
+            "#!/bin/sh\nprintf wrong > helper.tmp && /usr/bin/mv helper.tmp helper-ran\n"
         } else {
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv-seen\n"
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv.tmp && /usr/bin/mv argv.tmp argv-seen\n"
         };
         fs::write(&path, program).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();

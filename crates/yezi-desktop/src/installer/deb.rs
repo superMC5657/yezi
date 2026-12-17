@@ -5,6 +5,7 @@ pub(super) mod consent;
 mod entry;
 mod install;
 pub use install::import_evidence;
+pub use journal::{prepare_entry_selection, scanner_choices};
 pub(super) mod inventory;
 mod journal;
 pub(super) use journal::{reconcile as reconcile_install, Target};

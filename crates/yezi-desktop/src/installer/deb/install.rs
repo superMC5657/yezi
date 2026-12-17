@@ -76,6 +76,9 @@ impl Identity {
         named && compatible
     }
 
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
     pub(super) fn label(&self) -> String {
         format!("{}|{}|{}", self.name, self.arch, self.version)
     }
@@ -291,6 +294,18 @@ impl Identity {
         sys: &dyn Host,
         hints: &[String],
     ) -> Result<(String, super::entry::Entry), String> {
+        let mut winners = self.ranked_entries(sys, hints)?;
+        match winners.len() {
+            1 => Ok(winners.remove(0)),
+            0 => Err(format!("{} 已安装，未能定位包内的程序入口", self.name)),
+            _ => Err("软件包有多个不同的启动入口，请核对后选择".into()),
+        }
+    }
+    pub(super) fn ranked_entries(
+        &self,
+        sys: &dyn Host,
+        hints: &[String],
+    ) -> Result<Vec<(String, super::entry::Entry)>, String> {
         let list = sys.query(QUERY, &["-L", "--", &self.id()])?;
         let paths: std::collections::HashSet<_> = list
             .lines()
@@ -425,11 +440,7 @@ impl Identity {
                 }
             }
         }
-        match winners.len() {
-            1 => Ok(winners.remove(0)),
-            0 => Err(format!("{} 已安装，未能定位包内的程序入口", self.name)),
-            _ => Err("软件包有多个不同的启动入口，请核对后选择".into()),
-        }
+        Ok(winners)
     }
 }
 

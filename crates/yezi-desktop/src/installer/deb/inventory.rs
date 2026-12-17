@@ -74,7 +74,14 @@ impl Inventory<'_> {
         {
             return Observed::Unchanged;
         }
-        let Ok(path) = current.locate(self.sys, &[old_path, app.app_name.clone()]) else {
+        let selected = prior.ends_with("|choice|unbound") && &old == current;
+        let located = current.locate(self.sys, &[old_path, app.app_name.clone()]);
+        if selected && located.as_ref().is_ok_and(|p| p != &app.install_path) {
+            // A hidden row retains the instance-bound choice. Only an explicit,
+            // reverified scanner selection can associate a new launch target.
+            return Observed::Missing;
+        }
+        let Ok(path) = located else {
             // dpkg has the package, but do not keep a stale executable visible.
             return match std::fs::metadata(&app.install_path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Observed::Missing,
@@ -84,6 +91,11 @@ impl Inventory<'_> {
                 _ => Observed::Uncertain,
             };
         };
+        if prior.ends_with("|unbound") && &old == current && path == app.install_path {
+            // An explicitly selected launch entry is already bound to this
+            // generation. A normal inventory pass is not new ownership evidence.
+            return Observed::Unchanged;
+        }
         let Ok(logical) = logical_path(self.sys, &path) else {
             return Observed::Uncertain;
         };

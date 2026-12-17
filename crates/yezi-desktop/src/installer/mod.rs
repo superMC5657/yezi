@@ -6,11 +6,14 @@ pub mod capabilities;
 pub mod coordination;
 #[cfg(any(target_os = "linux", test))]
 mod deb;
-#[cfg(target_os = "linux")]
-pub use deb::import_evidence as deb_import_evidence;
 #[cfg(all(target_os = "linux", feature = "deb-fixture"))]
 #[doc(hidden)]
 pub use deb::sandbox::DebSandbox;
+#[cfg(target_os = "linux")]
+pub use deb::{
+    import_evidence as deb_import_evidence, prepare_entry_selection as prepare_deb_entry_selection,
+    scanner_choices as deb_scanner_choices,
+};
 pub mod download;
 pub mod downloader_http;
 pub mod downloader_progress;

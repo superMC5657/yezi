@@ -3958,6 +3958,186 @@ mod isolated_deb_facade {
         assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
     }
     #[tokio::test]
+    async fn scanner_entry_choice_resolves_two_clis_for_one_generation_without_new_removal_rights()
+    {
+        let sandbox = DebSandbox::new().unwrap();
+        let root = sandbox.root_path();
+        let data = yezi_net::test_support::private_tempdir();
+        let src = yezi_net::test_support::private_tempdir();
+        fs::create_dir_all(src.path().join("DEBIAN")).unwrap();
+        fs::create_dir_all(src.path().join("usr/bin")).unwrap();
+        fs::write(src.path().join("DEBIAN/control"),"Package: curated-utilities\nVersion: 1.0\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: Fixture CLIs\n").unwrap();
+        for name in ["first-tool", "second-tool"] {
+            let f = src.path().join("usr/bin").join(name);
+            fs::write(
+                &f,
+                format!("#!/bin/sh\nprintf %s {name} > './{name}.tmp' && /usr/bin/mv './{name}.tmp' './{name}.called'\n"),
+            )
+            .unwrap();
+            fs::set_permissions(f, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let deb = root.join("two.deb");
+        assert!(Command::new("/usr/bin/dpkg-deb")
+            .arg("--build")
+            .arg(src.path())
+            .arg(&deb)
+            .status()
+            .unwrap()
+            .success());
+        let site = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "1.0",
+                assets: vec![(
+                    "Release_1.0_all.deb",
+                    5_000_000,
+                    fs::read(deb).unwrap(),
+                    true,
+                )],
+            },
+            Some(RequestLog::default()),
+            false,
+        )
+        .await;
+        let rt = boot(data.path(), &sandbox).await;
+        let fail = DEB_API
+            .scope(
+                site.base,
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Install),
+                    None,
+                    Some(1),
+                )),
+            )
+            .await
+            .unwrap_err();
+        assert!(fail.to_string().contains("入口待核对"), "{fail}");
+        let id = "acme/review-ide";
+        let found = rt
+            .scanner()
+            .scan_and_match_local_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.catalog_id == id)
+            .unwrap();
+        let paths = std::iter::once(found.primary_candidate())
+            .chain(found.alternative_sources.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(
+            |r| r.confidence_tier == crate::scanner::ConfidenceTier::Medium
+                && r.scanned.package_name.as_deref() == Some("curated-utilities:all")
+                && r.resolved_executable_path
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).is_absolute())
+        ));
+        let selection = |file: &str, pkg: &str| crate::scanner::ImportAppRequest {
+            app_id: id.into(),
+            app_name: "Review IDE".into(),
+            version: String::new(),
+            install_path: Some(root.join("usr/bin").join(file).display().to_string()),
+            installed_at: None,
+            uninstall_command: None,
+            install_method: None,
+            package_name: Some(pkg.into()),
+        };
+        // The actual package database already changed, but an arbitrary file or a
+        // different package selected by mistake cannot finish the original operation.
+        for bad in [
+            selection("first-tool", "another-package"),
+            selection("not-an-entry", "curated-utilities"),
+        ] {
+            assert!(rt.scanner().import_matched_apps(vec![bad]).await.is_err());
+        }
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selection("second-tool", "curated-utilities")])
+                .await
+                .unwrap(),
+            1
+        );
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        let app = rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|a| a.app_id == id)
+            .unwrap();
+        let gen = rt.state.db().unwrap().installation_revision(id).unwrap();
+        assert_eq!(app.install_method, "deb");
+        assert!(app.install_path.ends_with("/second-tool"));
+        assert!(app.asset_sha256.is_empty());
+        assert_eq!(
+            rt.state.db().unwrap().deployed_deb_release(&app).unwrap(),
+            None
+        );
+        let receipt = || {
+            rt.state
+                .db()
+                .unwrap()
+                .query_scalar_opt::<String, _>(
+                    "SELECT receipt FROM installer_evidence WHERE app_id=?1",
+                    [id],
+                )
+                .unwrap()
+                .unwrap()
+        };
+        assert!(receipt().ends_with("|unbound"));
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        let marker = root.join("usr/bin/second-tool.called");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(marker).unwrap(), b"second-tool");
+        assert!(!root.join("usr/bin/first-tool.called").exists());
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            rt.state.db().unwrap().installation_revision(id).unwrap(),
+            gen
+        );
+        assert!(rt
+            .scanner()
+            .import_matched_apps(vec![selection("first-tool", "curated-utilities")])
+            .await
+            .is_err());
+        assert!(receipt().ends_with("|unbound"));
+        std::fs::rename(
+            root.join("usr/bin/second-tool"),
+            root.join("usr/bin/retired"),
+        )
+        .unwrap();
+        assert!(rt.installer().launch_app(id).await.is_err());
+        assert!(!root.join("usr/bin/first-tool.called").exists());
+        assert!(!rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .iter()
+            .any(|a| a.app_id == id));
+        assert_eq!(
+            rt.scanner()
+                .import_matched_apps(vec![selection("first-tool", "curated-utilities")])
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        assert!(receipt().ends_with("|unbound"));
+    }
+    #[tokio::test]
     async fn old_release_reply_after_two_real_upgrades_cannot_emit_or_cache_a_stale_update() {
         let sandbox = DebSandbox::new().unwrap();
         let data = yezi_net::test_support::private_tempdir();

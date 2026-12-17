@@ -101,14 +101,27 @@ pub async fn scan_and_match_local_apps(
                 &custom_dirs,
             );
 
+            #[allow(unused_mut)]
+            let mut unmanaged = outcome.unmanaged;
+            #[cfg(target_os = "linux")]
+            for id in {
+                let db = state.db()?;
+                db.deb_entry_ids()?
+            } {
+                unmanaged.retain(|row| row.catalog_id != id);
+                // One removed/unreadable package must not hide unrelated scan results.
+                if let Ok(Some(row)) = crate::installer::deb_scanner_choices(state.as_ref(), &id) {
+                    unmanaged.push(row);
+                }
+            }
             // 汇总一行 info：只记数量，不记路径/名称原文。
             let mut ev =
                 crate::z_log::WideEvent::new("scanner", "scan done").with_started(scan_start);
             ev.field("scanned", outcome.scanned_count)
-                .field("unmanaged", outcome.unmanaged.len());
+                .field("unmanaged", unmanaged.len());
             ev.info();
 
-            Ok(outcome.unmanaged)
+            Ok(unmanaged)
         },
     )
     .await
@@ -277,13 +290,14 @@ fn commit_imported_apps(
     records: &[InstalledApp],
     expected: &std::collections::BTreeMap<String, i64>,
 ) -> rusqlite::Result<usize> {
-    commit_imported_with_evidence(db, records, expected, &Default::default())
+    commit_imported_with_evidence(db, records, expected, &Default::default(), |_, _| Ok(()))
 }
 fn commit_imported_with_evidence(
     db: &crate::db::Database,
     records: &[InstalledApp],
     expected: &std::collections::BTreeMap<String, i64>,
     evidence: &std::collections::BTreeMap<String, String>,
+    after: impl Fn(&crate::db::Database, &InstalledApp) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<usize> {
     #[cfg(not(target_os = "linux"))]
     let _ = evidence;
@@ -303,6 +317,7 @@ fn commit_imported_with_evidence(
             if let Some(proof) = evidence.get(&installed.app_id) {
                 crate::installer::managed::save_receipt(db, installed, proof)?;
             }
+            after(db, installed)?;
             count += 1;
         }
         Ok(count)
@@ -376,7 +391,8 @@ pub async fn import_matched_apps(
             .iter()
             .map(|app| (app.app_id.clone(), app.package_name.clone()))
             .collect::<std::collections::BTreeMap<_, _>>();
-        let records = prepare_import_records(
+        #[allow(unused_mut)]
+        let mut records = prepare_import_records(
             apps,
             now,
             portable_dir.as_deref(),
@@ -402,7 +418,20 @@ pub async fn import_matched_apps(
         #[allow(unused_mut)]
         let mut evidence = std::collections::BTreeMap::new();
         #[cfg(target_os = "linux")]
-        for app in &records {
+        let mut choices = std::collections::BTreeMap::new();
+        #[cfg(target_os = "linux")]
+        for app in &mut records {
+            let selected = selections.get(&app.app_id).and_then(|v| v.as_deref());
+            if let Some((selection, proof)) = crate::installer::prepare_deb_entry_selection(
+                state.as_ref(),
+                &guard,
+                app,
+                selected,
+            )? {
+                choices.insert(app.app_id.clone(), selection);
+                evidence.insert(app.app_id.clone(), proof);
+                continue;
+            }
             if let Some(proof) = crate::installer::deb_import_evidence(
                 state.as_ref(),
                 app,
@@ -412,7 +441,14 @@ pub async fn import_matched_apps(
             }
         }
         let db = state.db()?;
-        let imported_count = commit_imported_with_evidence(&db, &records, &expected, &evidence)
+        let imported_count =
+            commit_imported_with_evidence(&db, &records, &expected, &evidence, |_db, _app| {
+                #[cfg(target_os = "linux")]
+                if let Some(choice) = choices.get(&_app.app_id) {
+                    choice.finish(_db)?;
+                }
+                Ok(())
+            })
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => stale.to_string(),
                 _ => e.to_string(),
