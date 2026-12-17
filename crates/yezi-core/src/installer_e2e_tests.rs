@@ -7542,4 +7542,60 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         assert!(db.pending_external_installations().unwrap().is_empty());
         assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
     }
+    // A completed request, unlike an ambiguous return, can register in the
+    // invoking transaction. The identified path still changes with the full name.
+    let version = "3.0.0.0";
+    let released = start_mock_github(MockReleaseSpec {
+        tag_name: "v3",
+        assets: vec![(
+            name,
+            2_000_000,
+            make_zip_bytes(&[
+                ("fixture-version", version.as_bytes()),
+                ("AppxMetadata/AppxBundleManifest.xml", b"<Bundle/>"),
+            ]),
+            true,
+        )],
+    })
+    .await;
+    let (state, _, _) = setup_state(tmp.path());
+    env.run_external_installer = |_, _, _| {
+        Box::pin(async {
+            HANDOFFS.fetch_add(1, Ordering::SeqCst);
+            let path = app("3.0.0.0");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, synthetic_pe(2, b"3.0.0.0")).unwrap();
+            register("3.0.0.0", "x64", "CN=Fixture", AUMID);
+            Ok(())
+        })
+    };
+    let done = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&released.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: id.into(),
+                    mode: InstallMode::Update,
+                    ..Default::default()
+                },
+                env,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.version, version);
+    assert_eq!(Path::new(&done.install_path), app(version));
+    assert!(done.uninstall_command.is_none());
+    let db = state.db().unwrap();
+    assert_eq!(db.get_installed_app(id).unwrap().as_ref(), Some(&done));
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
+    assert!(db.pending_external_installations().unwrap().is_empty());
+    let stamp:String=db.query_scalar_opt("SELECT json_extract(o.snapshot,'$.full') FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) WHERE i.app_id=?1 AND o.kind='appx_deploy'",[id]).unwrap().unwrap();
+    assert_eq!(stamp, full(version, "x64"));
 }

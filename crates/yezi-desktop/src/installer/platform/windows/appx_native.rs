@@ -77,7 +77,13 @@ impl Drop for Apartment {
 }
 
 pub(in crate::installer) fn available() -> bool {
-    let Some(_apt) = Apartment::open() else {
+    // Detail cards can be projected on an already initialized UI STA. The
+    // capability probe is synchronous and never waits for a deployment there.
+    let Some(_apt) = Apartment::open().or_else(|| {
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }
+            .ok()
+            .map(|_| Apartment)
+    }) else {
         return false;
     };
     standard_user()
