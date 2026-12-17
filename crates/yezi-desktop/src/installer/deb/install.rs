@@ -573,6 +573,39 @@ pub(in crate::installer) fn guard_legacy_import(
     {
         return Ok(());
     }
+    // Fedora and other non-dpkg systems have no Debian receipt to recover.
+    // Keep the previously selected executable, but require its *actual* name
+    // to match a specific catalog identifier: a generic slug or symlink to
+    // another program is not evidence of this product.
+    let real = Path::new(&app.install_path);
+    let specific = |p: &Path| {
+        p.file_name().and_then(|v| v.to_str()).is_some_and(|n| {
+            c.get_native_identifiers()
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(n) && !v.eq_ignore_ascii_case(&c.repo))
+        })
+    };
+    let absent = |path: &str| matches!(std::fs::symlink_metadata(sys.root().join(path)), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let not_debian = (absent("var/lib/dpkg") && absent("usr/bin/dpkg-query"))
+        || (sys.root() == Path::new("/")
+            && super::package_ownership(&app.install_path, super::Manager::Deb)
+                == super::Ownership::Unowned);
+    if not_debian
+        || matches!(
+            (state.package_probe())(&app.install_path),
+            Some(Some(crate::installer::AssetKind::Rpm))
+        )
+    {
+        if real.is_absolute()
+            && real.is_file()
+            && specific(real)
+            && real.canonicalize().ok().as_deref().is_some_and(specific)
+            && yezi_scanner::AppScanner::has_exec_permission(real)
+        {
+            return Ok(());
+        }
+        return Err("原系统入口无法核实，请重新扫描并选择实际程序".into());
+    }
     if import_evidence(state, app, None)?.is_none() {
         return Err("原系统入口无法核实，请重新扫描并选择实际程序".into());
     }

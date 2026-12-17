@@ -870,3 +870,59 @@ async fn external_install_and_change_during_consent_never_downgrade() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn non_debian_import_launches_the_selected_program_without_a_dpkg_database() {
+    use yezi_model::models::{InstalledApp, VersionSource};
+    let isolated = tempfile::tempdir().unwrap();
+    let root = isolated.path().join("isolated-root");
+    let bins = root.join("usr/bin");
+    fs::create_dir_all(&bins).unwrap();
+    let mut h =
+        TestInstallerHost::new(yezi_db::Database::open(isolated.path().join("app.db")).unwrap());
+    h.data_dir = Some(isolated.path().into());
+    h.deb = Some(std::sync::Arc::new(super::consent::Fixture::sandbox(
+        root.clone(),
+    )));
+    // Actual catalog identifiers and two benign executables. No dpkg status,
+    // dpkg tool or package configuration exists inside this disposable root.
+    let id = "stablyai/orca";
+    let seed: Vec<yezi_model::CatalogItem> =
+        serde_json::from_str(include_str!("../../../../../assets/data/catalog.json")).unwrap();
+    let c = seed.into_iter().find(|c| c.id == id).unwrap();
+    h.catalog_items.insert(id.into(), c);
+    for key in ["orca", "orca-ide"] {
+        let path = bins.join(key);
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nprintf ok > {key}.tmp && /usr/bin/mv {key}.tmp {key}.called\n"),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let app = |name: &str| InstalledApp {
+        app_id: id.into(),
+        app_name: "Orca".into(),
+        install_method: "system_import".into(),
+        install_path: bins.join(name).display().to_string(),
+        installed_at: 10,
+        version: "1".into(),
+        version_source: VersionSource::Auto,
+        install_scope: None,
+        asset_name: String::new(),
+        asset_sha256: String::new(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    };
+    managed::record_installed(&h.db().unwrap(), &app("orca")).unwrap();
+    assert!(managed::launch_installed_app(&h, id).is_err());
+    managed::record_installed(&h.db().unwrap(), &app("orca-ide")).unwrap();
+    assert!(managed::launch_installed_app(&h, id).unwrap());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !bins.join("orca-ide.called").exists() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    assert!(!bins.join("orca.called").exists());
+}
