@@ -3402,7 +3402,15 @@ mod isolated_deb_facade {
             fs::create_dir_all(src.join(dir)).unwrap();
         }
         fs::write(src.join("DEBIAN/control"),format!("Package: {pkg}\nVersion: {version}\nArchitecture: {arch}\nPriority: optional\nMaintainer: Test <fixture@example.invalid>\nDescription: Review IDE\n")).unwrap();
-        fs::write(src.join("usr/sbin").join(exe), version).unwrap();
+        fs::write(
+            src.join("usr/sbin").join(exe),
+            if exe == "new-review" {
+                "#!/bin/sh\nprintf ok > new.tmp && /usr/bin/mv new.tmp new.called\n"
+            } else {
+                version
+            },
+        )
+        .unwrap();
         fs::set_permissions(
             src.join("usr/sbin").join(exe),
             fs::Permissions::from_mode(0o755),
@@ -3653,7 +3661,13 @@ mod isolated_deb_facade {
                 .unwrap(),
             2
         );
+        let reads = sandbox.inventory_reads();
         let rows = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(
+            sandbox.inventory_reads() - reads,
+            1,
+            "two imported packages share a single whole-status snapshot"
+        );
         assert!(rows
             .iter()
             .any(|r| r.app_id == id && r.install_path.ends_with("/orca-ide")));
@@ -3943,6 +3957,32 @@ mod isolated_deb_facade {
         else {
             panic!()
         };
+        let new_release = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "9.0",
+                assets: vec![(
+                    "review-ide_9.0_all.deb",
+                    5_000_000,
+                    build(root, "9.0"),
+                    true,
+                )],
+            },
+            Some(RequestLog::default()),
+            false,
+        )
+        .await;
+        let newer = DetailSources {
+            github_api_base: Some(&new_release.base),
+            forge: None,
+        };
+        assert_eq!(
+            crate::services::updates_check::check_for_updates_inner(&rt.state, true, newer)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
         let path = root.join("new.deb");
         fs::write(
             &path,
@@ -3954,6 +3994,17 @@ mod isolated_deb_facade {
         assert_eq!(rows[0].version, "3.0");
         assert!(rows[0].install_path.ends_with("/new-review"));
         assert!(rows[0].asset_sha256.is_empty());
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+        assert!(rt.installer().launch_app("acme/review-ide").await.unwrap());
+        let marker = root.join("usr/sbin/new.called");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
         assert!(rt
             .installer()
             .uninstall_reviewed("acme/review-ide", Some(token), false)
@@ -4000,6 +4051,80 @@ mod isolated_deb_facade {
             rt.installer().get_installed_apps().await.unwrap()[0].version,
             "3.0"
         );
+        let id = "acme/review-ide";
+        let gone = rt.state.db().unwrap().installation_revision(id).unwrap();
+        let UninstallOutcome::Confirm { token: remove, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, false)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let UninstallOutcome::Confirm { token: purge, .. } = rt
+            .installer()
+            .uninstall_reviewed(id, None, true)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(rt
+            .installer()
+            .uninstall_reviewed(id, Some(remove), false)
+            .await
+            .is_err());
+        // A rejected stale confirmation must not authorize removal of anything;
+        // issue a new preview for the actual currently installed package.
+        let fresh = rt
+            .installer()
+            .uninstall_reviewed(id, None, true)
+            .await
+            .unwrap();
+        let UninstallOutcome::Confirm { token: current, .. } = fresh else {
+            panic!()
+        };
+        assert_ne!(purge, current);
+        assert!(matches!(
+            rt.installer()
+                .uninstall_reviewed(id, Some(current), true)
+                .await
+                .unwrap(),
+            UninstallOutcome::Done { .. }
+        ));
+        assert!(!root.join("usr/sbin/new-review").exists());
+        assert!(rt.state.db().unwrap().installation_revision(id).unwrap() > gone);
+        independent_dpkg(&sandbox, &["-i", "--", path.to_str().unwrap()]);
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        let req = crate::scanner::ImportAppRequest {
+            app_id: id.into(),
+            app_name: "Review IDE".into(),
+            version: "3.0".into(),
+            install_path: Some(root.join("usr/sbin/new-review").display().to_string()),
+            installed_at: None,
+            uninstall_command: None,
+            install_method: None,
+            package_name: Some("review-ide:all".into()),
+        };
+        assert_eq!(
+            rt.scanner().import_matched_apps(vec![req]).await.unwrap(),
+            1
+        );
+        assert!(rt.installer().unmanage_app(id).unwrap());
+        drop(rt);
+        let rt = boot(data.path(), &sandbox).await;
+        assert!(rt
+            .installer()
+            .get_installed_apps()
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(root.join("usr/sbin/new-review").is_file());
     }
     #[tokio::test]
     async fn deployed_release_and_raw_package_version_remain_distinct_across_restarts() {

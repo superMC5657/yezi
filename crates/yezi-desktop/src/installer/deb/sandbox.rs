@@ -39,6 +39,7 @@ fn required_tools_report_exact_missing_tool() {
 pub struct DebSandbox {
     _temp: tempfile::TempDir,
     root: PathBuf,
+    inventories: std::sync::atomic::AtomicUsize,
 }
 
 impl DebSandbox {
@@ -76,7 +77,15 @@ impl DebSandbox {
         // APT_CONFIG is read first. Redirect its configuration discovery before
         // APT takes commands from the host's apt.conf.d or reads package lists.
         fs::write(root.join("apt.conf"), format!("Dir \"{}/\";\nDir::Etc \"etc/apt\";\nDir::Etc::main \"/dev/null\";\nDir::Etc::sourcelist \"/dev/null\";\n", root.display())).map_err(|e| e.to_string())?;
-        Ok(Arc::new(Self { _temp: temp, root }))
+        Ok(Arc::new(Self {
+            _temp: temp,
+            root,
+            inventories: Default::default(),
+        }))
+    }
+    #[cfg(feature = "deb-fixture")]
+    pub fn inventory_reads(&self) -> usize {
+        self.inventories.load(std::sync::atomic::Ordering::SeqCst)
     }
     pub fn root_path(&self) -> &Path {
         &self.root
@@ -192,6 +201,16 @@ impl Host for DebSandbox {
         &self.root
     }
     fn output(&self, tool: &str, args: &[&str]) -> Result<system::QueryOutput, String> {
+        if tool == QUERY
+            && args
+                == [
+                    "-W",
+                    "-f=${Package}|${Architecture}|${Version}|${db:Status-Status}\n",
+                ]
+        {
+            self.inventories
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         system::bounded(&mut query_command(&self.root, tool, args)?)
     }
     fn authorize(&self, args: &[String]) -> Result<i32, String> {
