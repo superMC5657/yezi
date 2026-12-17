@@ -383,10 +383,10 @@ fn eval_yt_dlp_musllinux_and_implicit_win_x64() {
         .iter()
         .position(|a| a.name == "yt-dlp_musllinux")
         .unwrap();
-    assert!(
-        glibc_pos < musl_pos,
-        "glibc binary must rank ahead of musllinux"
-    );
+    let host = TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64);
+    if let Some(runtime) = rank::LinuxRuntime::executing(host) {
+        assert_eq!(musl_pos < glibc_pos, runtime == rank::LinuxRuntime::Musl);
+    }
 }
 
 #[test]
@@ -1058,4 +1058,44 @@ fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tieb
         "Studio-1.0-win-x64.zip",
         "Studio-2.0-rc.1-win-x64.zip"
     ));
+}
+
+#[test]
+fn automatic_linux_abi_preference_requires_runtime_evidence_and_preserves_static_fallback() {
+    use rank::{
+        select_for_runtime,
+        LinuxRuntime::{Glibc, Musl},
+    };
+    for arch in [DetectedArch::X86_64, DetectedArch::Aarch64] {
+        let host = TargetHost::new(DetectedOs::Linux, arch);
+        let names = ["gnu", "musl", "musl-static"]
+            .map(|runtime| format!("Studio-2.0-linux-{}-{runtime}.tar.gz", arch.as_str()));
+        let raw = mk_raw(&[
+            (&names[0], 8_000_000),
+            (&names[1], 8_000_000),
+            (&names[2], 8_000_000),
+        ]);
+        let mut assets =
+            analyze_release(&raw, &HashMap::new(), "Studio", host, SizeGate::Strict).assets;
+        assert_eq!(assets.len(), 3);
+        for _ in 0..2 {
+            for (runtime, index) in [(Glibc, 0), (Musl, 1)] {
+                let picked = select_for_runtime(&assets, "Studio", host, Some(runtime)).unwrap();
+                assert_eq!(picked.name, names[index]);
+                let remaining: Vec<_> = assets
+                    .iter()
+                    .filter(|a| a.name != names[index])
+                    .cloned()
+                    .collect();
+                assert_eq!(
+                    select_for_runtime(&remaining, "Studio", host, Some(runtime))
+                        .unwrap()
+                        .name,
+                    names[2]
+                );
+            }
+            assert!(select_for_runtime(&assets, "Studio", host, None).is_none());
+            assets.reverse();
+        }
+    }
 }

@@ -25,7 +25,7 @@ pub const SCORE_ASSET_NAME_MATCHES_REPO: i32 = 1;
 /// 配套子组件（`remote-server` / `native-host` / `cli` 等）降权，确保主程序排在前面。
 pub const PENALTY_ASSET_COMPANION: i32 = -8;
 
-/// 同系统同架构同类型下的替代/重量级变体（`fixed_webview2` / `musl`）轻量次序降权。
+/// 同系统同架构同类型下的替代/重量级变体（如 `fixed_webview2`）轻量次序降权。
 pub const PENALTY_ASSET_ALT_VARIANT: i32 = -2;
 
 /// 目标宿主平台与 CPU 架构（支持编译期默认宿主及测试注入）。
@@ -188,8 +188,56 @@ fn alnum_lower(s: &str) -> String {
         .collect()
 }
 
+/// A preference for similarly packaged builds, never proof that an ELF payload runs.
+/// A dynamically linked YeZi process is evidence for its own runtime. Static
+/// builds and foreign OS/CPU previews cannot make that claim.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinuxRuntime {
+    Glibc,
+    Musl,
+}
+impl LinuxRuntime {
+    pub(crate) fn executing(host: TargetHost) -> Option<Self> {
+        if host != TargetHost::current()
+            || host.os != DetectedOs::Linux
+            || cfg!(target_feature = "crt-static")
+        {
+            return None;
+        }
+        if cfg!(target_env = "gnu") {
+            Some(Self::Glibc)
+        } else if cfg!(target_env = "musl") {
+            Some(Self::Musl)
+        } else {
+            None
+        }
+    }
+    fn advertised(lower: &str) -> Option<Self> {
+        if vocab::contains_word(lower, "static") {
+            return None;
+        }
+        let has = |tokens: &[&str]| tokens.iter().any(|word| vocab::contains_word(lower, word));
+        match (
+            has(&["musl", "musllinux", "musleabi", "musleabihf"]),
+            has(&["glibc", "gnu", "gnueabi", "gnueabihf", "manylinux"]),
+        ) {
+            (true, false) => Some(Self::Musl),
+            (false, true) => Some(Self::Glibc),
+            _ => None,
+        }
+    }
+}
+
 /// 在 [`score_asset_for_host`] 基础上结合 `repo` 名、配套组件惩罚与替代变体轻量降权。
 pub fn score_asset_for_repo_and_host(a: &ReleaseAsset, repo: &str, host: TargetHost) -> i32 {
+    score_with_runtime(a, repo, host, LinuxRuntime::executing(host))
+}
+fn score_with_runtime(
+    a: &ReleaseAsset,
+    repo: &str,
+    host: TargetHost,
+    runtime: Option<LinuxRuntime>,
+) -> i32 {
     let mut score = score_asset_for_host(a, host);
     let repo_key = alnum_lower(repo);
     if a.kind == "portable_binary"
@@ -203,6 +251,11 @@ pub fn score_asset_for_repo_and_host(a: &ReleaseAsset, repo: &str, host: TargetH
     let repo_lower = repo.to_lowercase();
     if vocab::is_companion_asset(&name_lower, &repo_lower) {
         score += PENALTY_ASSET_COMPANION;
+    }
+    if host.os == DetectedOs::Linux {
+        if let Some((running, packaged)) = runtime.zip(LinuxRuntime::advertised(&name_lower)) {
+            score += if running == packaged { 2 } else { -2 };
+        }
     }
     if vocab::is_heavy_or_alt_variant(&name_lower) {
         score += PENALTY_ASSET_ALT_VARIANT;
@@ -323,6 +376,15 @@ pub fn select_best_asset_for_repo_and_host<'a>(
     repo: &str,
     host: TargetHost,
 ) -> Option<&'a ReleaseAsset> {
+    select_for_runtime(assets, repo, host, LinuxRuntime::executing(host))
+}
+
+pub(crate) fn select_for_runtime<'a>(
+    assets: &'a [ReleaseAsset],
+    repo: &str,
+    host: TargetHost,
+    runtime: Option<LinuxRuntime>,
+) -> Option<&'a ReleaseAsset> {
     choose_ranked(
         assets
             .iter()
@@ -339,7 +401,7 @@ pub fn select_best_asset_for_repo_and_host<'a>(
                             && host.arch == DetectedArch::X86_64
                             && arch == Some(DetectedArch::X86)))
             })
-            .map(|a| (a, score_asset_for_repo_and_host(a, repo, host))),
+            .map(|a| (a, score_with_runtime(a, repo, host, runtime))),
         repo,
     )
 }

@@ -428,15 +428,9 @@ pub fn is_companion_asset(name_lower: &str, repo_lower: &str) -> bool {
     false
 }
 
-const HEAVY_OR_ALT_VARIANTS: &[&str] = &[
-    "fixed_webview2",
-    "fixed-webview2",
-    "standalone-webview2",
-    "musl",
-    "musllinux",
-];
+const HEAVY_OR_ALT_VARIANTS: &[&str] = &["fixed_webview2", "fixed-webview2", "standalone-webview2"];
 
-/// 判断资产是否属于同平台内的重量级/替代运行时变体（如离线 WebView2 完整包、musl 构建），
+/// 判断资产是否属于同平台内的重量级/替代运行时变体（如离线 WebView2 完整包），
 /// 在同 OS + Arch + Kind 下做轻量次序降权，使标准构建排在前面。
 pub fn is_heavy_or_alt_variant(name_lower: &str) -> bool {
     HEAVY_OR_ALT_VARIANTS
