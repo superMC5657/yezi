@@ -860,8 +860,12 @@ fn affinity_bonus_for_layout(
                 if !matches!(asset_kind, AssetKind::Msi | AssetKind::SetupExe) {
                     return None;
                 }
-                let exact_match = kind_hint.as_ref() == Some(&asset_kind);
-                Some(if exact_match { 200 } else { 150 })
+                // An MSI registration (or a Setup registration) is not evidence
+                // for updating the same installed instance with the other installer.
+                if kind_hint.as_ref().is_some_and(|kind| *kind != asset_kind) {
+                    return None;
+                }
+                Some(if kind_hint.is_some() { 200 } else { 150 })
             }
             DetectedOs::MacOS => match asset_kind {
                 AssetKind::Pkg => Some(200),
@@ -967,10 +971,23 @@ pub fn select_asset_for_plan<'a>(
     explicit_asset_name: Option<&str>,
 ) -> Result<&'a ReleaseAsset, PlanError> {
     if let Some(target_name) = explicit_asset_name {
-        return assets
+        let asset = assets
             .iter()
             .find(|a| a.name == target_name)
-            .ok_or_else(|| PlanError::AssetNotFound(format!("未找到指定资产: {target_name}")));
+            .ok_or_else(|| PlanError::AssetNotFound(format!("未找到指定资产: {target_name}")))?;
+        // Selecting a file resolves ambiguity, not the layout of an existing
+        // installation. The public download-only command is deliberately separate.
+        if mode == InstallMode::Update
+            && !matches!(layout, InstalledLayout::None)
+            && (!asset_matches_host_os(asset, host)
+                || affinity_bonus_for_layout(asset, host, layout).is_none())
+        {
+            return Err(PlanError::IncompatibleUpdateFormat {
+                current_family: layout_family_label(layout),
+                available_kinds: vec![asset.kind.clone()],
+            });
+        }
+        return Ok(asset);
     }
 
     if mode == InstallMode::Install || matches!(layout, InstalledLayout::None) {

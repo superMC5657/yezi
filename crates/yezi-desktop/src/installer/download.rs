@@ -212,7 +212,7 @@ pub async fn select_download_asset_with_plan(
     // Release display names can change without changing the installed Debian
     // package. Only an instance-bound receipt permits that fallback; archive
     // control name and architecture are still checked before system consent.
-    let previous = if mode == InstallMode::Update && explicit_asset_name.is_none() {
+    let previous = if mode == InstallMode::Update {
         state
             .db()?
             .get_installed_app(clean_id)
@@ -276,6 +276,22 @@ pub async fn select_download_asset_with_plan(
         .iter()
         .filter(|a| environment.actions(a, host).install.can_attempt())
         .filter(|a| {
+            // An explicit selection must never fall back to another asset, and
+            // neither mode can exchange a package registration for a setup EXE.
+            if explicit_asset_name.is_some_and(|name| a.name != name) {
+                return false;
+            }
+            if let Some(app) = &previous {
+                if host.os == yezi_assets::DetectedOs::Windows
+                    && super::capabilities::is_windows_app_package(std::path::Path::new(
+                        &app.asset_name,
+                    )) != super::capabilities::is_windows_app_package(std::path::Path::new(
+                        &a.name,
+                    ))
+                {
+                    return false;
+                }
+            }
             #[cfg(target_os = "linux")]
             if deb.is_some() && a.kind == "deb" {
                 return true;
@@ -286,6 +302,10 @@ pub async fn select_download_asset_with_plan(
             }
             previous.as_ref().is_none_or(|p| {
                 p.asset_name.is_empty()
+                    // Imports without a known release filename still require
+                    // the downstream instance/file identity and live revision checks.
+                    || (explicit_asset_name.is_some() && p.install_method == "system_import"
+                        && p.asset_name == "system_detected")
                     || yezi_assets::rank::same_build_line(&p.asset_name, &a.name)
             })
         })
