@@ -210,6 +210,7 @@ impl Identity {
         &self,
         sys: &dyn Host,
         previous: Option<(String, Option<String>)>,
+        repair: Option<&str>,
     ) -> Result<(), String> {
         let native = sys.query(DPKG, &["--print-architecture"])?;
         if self.arch != "all"
@@ -226,7 +227,24 @@ impl Identity {
             ));
         }
         if let Some((path, receipt)) = previous {
-            let current = Self::owner(sys, &logical_path(sys, &path)?, true)?;
+            let current = match Self::owner(sys, &logical_path(sys, &path)?, true) {
+                Ok(found) => found,
+                Err(_)
+                    if repair == Some(self.label().as_str())
+                        && receipt
+                            .as_deref()
+                            .and_then(|r| Self::parse(r).ok())
+                            .is_some_and(|old| old.id() == self.id()) =>
+                {
+                    // Only this exact archived operation can repair a moved entry point.
+                    let live = Self::query(sys, &self.id(), true)?;
+                    if live != *self {
+                        return Err("待配置包的身份或版本已变化".into());
+                    }
+                    live
+                }
+                Err(error) => return Err(error),
+            };
             if current.id() != self.id()
                 || receipt
                     .as_deref()
@@ -374,13 +392,16 @@ pub(in crate::installer) async fn deploy(
         None
     };
     let source = source.to_owned();
+    let repair = super::journal::Intent::repair_digest(state, &target, digest)?;
+    let resuming = repair.is_some();
     let sealed_digest = digest.to_owned();
     let guard = coordination::current_guard().ok_or("缺少安装锁")?;
     let check = Arc::clone(&sys);
     let (archive, before) = run_blocking(move || -> crate::AppResult<(Archive, Option<String>)> {
         let file = Archive::prepare(&*check, &source, &sealed_digest)?;
         guard.lock_package(&file.identity.id())?;
-        file.identity.check_target(&*check, previous)?;
+        file.identity
+            .check_target(&*check, previous, repair.as_deref())?;
         guard.invalidate()?;
         let before = file.identity.state(&*check)?;
         Ok((file, before))
@@ -388,9 +409,15 @@ pub(in crate::installer) async fn deploy(
     .await??;
     let id = target.id;
     hints.push(id.rsplit('/').next().unwrap_or(id).to_owned());
+    let configured = resuming
+        && before.as_deref() == Some(format!("{}|installed", archive.identity.label()).as_str());
     let mut intent =
         super::journal::Intent::begin(state, &target, &archive.identity, digest, before, &hints)?;
-    let outcome = runner(&archive.path, &AssetKind::Deb, id).await;
+    let outcome = if configured {
+        Ok(())
+    } else {
+        runner(&archive.path, &AssetKind::Deb, id).await
+    };
     let identity = archive.identity;
     drop(archive._file);
     if let Err(error) = outcome {

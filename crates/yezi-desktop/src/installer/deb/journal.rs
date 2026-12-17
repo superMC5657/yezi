@@ -34,6 +34,22 @@ pub(in crate::installer) struct Target<'a> {
     pub revision: i64,
 }
 impl Intent {
+    pub(super) fn repair_digest(
+        state: &dyn InstallerHost,
+        target: &Target<'_>,
+        digest: &str,
+    ) -> AppResult<Option<String>> {
+        let db = state.db()?;
+        let raw=db.query_scalar_opt::<String,_>("SELECT snapshot FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status='deb_partial' LIMIT 1",[target.id])?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let op: Self = serde_json::from_str(&raw)?;
+        if op.revision != target.revision || op.digest != digest || op.app != target.id {
+            return Err(BLOCKED.into());
+        }
+        Ok(Some(op.package))
+    }
     pub(super) fn begin(
         state: &dyn InstallerHost,
         t: &Target<'_>,
@@ -129,8 +145,9 @@ impl Intent {
         db.durable(|| match after.as_ref() {
             Ok(v)
                 if v.as_deref().is_some_and(|s| {
-                    s.rsplit_once('|')
-                        .is_some_and(|(_, v)| super::install::partial(v))
+                    s.rsplit_once('|').is_some_and(|(label, v)| {
+                        label == self.package && super::install::partial(v)
+                    })
                 }) =>
             {
                 self.transition(

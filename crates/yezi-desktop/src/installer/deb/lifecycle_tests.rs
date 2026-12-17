@@ -30,19 +30,25 @@ pub(super) fn sandbox_dpkg(root: &Path) -> Command {
 }
 
 fn deb(root: &Path, package: &str, version: &str, arch: &str, extra: &str) -> Vec<u8> {
-    let folder = root.join("source");
+    let source = tempfile::tempdir_in(root).unwrap();
+    let folder = source.path().join("source");
     for d in ["DEBIAN", "usr/bin", "usr/share/applications"] {
         fs::create_dir_all(folder.join(d)).unwrap();
     }
     fs::write(folder.join("DEBIAN/control"),format!("Package: {package}\nVersion: {version}\nArchitecture: {arch}\n{extra}Maintainer: Fixture <fixture@example.invalid>\nDescription: Fixture\n")).unwrap();
-    for name in ["abc-tool", "real-editor"] {
+    let editor = if version == "1:1.6.0-1" {
+        "renamed-editor"
+    } else {
+        "real-editor"
+    };
+    for name in ["abc-tool", editor] {
         let path = folder.join("usr/bin").join(name);
         fs::write(&path, b"fixture, never run").unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     fs::write(
         folder.join("usr/share/applications/editor.desktop"),
-        "[Desktop Entry]\nType=Application\nName=Editor\nExec=real-editor %U\n",
+        format!("[Desktop Entry]\nType=Application\nName=Editor\nExec={editor} %U\n"),
     )
     .unwrap();
     let target = root.join("fixture.deb");
@@ -212,14 +218,10 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
     assert!(
         matches!(InstallEngine::uninstall_reviewed(&host,APP,None,false).await.unwrap(),Outcome::Confirm{package:Some(package),..} if package.contains("review-ide:all 1:1.5.0-2"))
     );
-    let err = run(
-        &host,
-        InstallMode::Update,
-        pkg("review-ide", "1:1.6.0-1", "Depends: missing-fixture-dep\n"),
-        true,
-    )
-    .await
-    .unwrap_err();
+    let original = pkg("review-ide", "1:1.6.0-1", "Depends: missing-fixture-dep\n");
+    let err = run(&host, InstallMode::Update, original.clone(), true)
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("部分安装"), "{err}");
     assert_eq!(
         host.db()
@@ -230,16 +232,37 @@ async fn isolated_dpkg_install_reinstall_upgrade_repair_and_removal() {
             .version,
         "1.5.0"
     );
-    let repaired = run(
+    assert!(!root.join("usr/bin/real-editor").exists());
+    let dep = dir.path().join("dependency");
+    fs::create_dir_all(dep.join("DEBIAN")).unwrap();
+    fs::write(dep.join("DEBIAN/control"),"Package: missing-fixture-dep\nVersion: 1.0\nArchitecture: all\nMaintainer: Fixture <fixture@example.invalid>\nDescription: fixture dependency\n").unwrap();
+    let archive = dir.path().join("dependency.deb");
+    assert!(Command::new("/usr/bin/dpkg-deb")
+        .arg("--build")
+        .arg(&dep)
+        .arg(&archive)
+        .status()
+        .unwrap()
+        .success());
+    assert!(sandbox_dpkg(&root)
+        .args(["-i", "--"])
+        .arg(&archive)
+        .status()
+        .unwrap()
+        .success());
+    assert!(run(
         &host,
         InstallMode::Update,
         pkg("review-ide", "1:1.6.0-1", ""),
-        true,
+        false
     )
     .await
-    .unwrap();
+    .is_err());
+    let repaired = run(&host, InstallMode::Update, original, true)
+        .await
+        .unwrap();
     assert_eq!(repaired.version, "1.6.0");
-    let exe = root.join("usr/bin/real-editor");
+    let exe = root.join("usr/bin/renamed-editor");
     let moved = root.join("parked");
     fs::rename(&exe, &moved).unwrap();
     assert!(managed::load_installed_apps(&host)
