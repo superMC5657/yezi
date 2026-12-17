@@ -1249,11 +1249,11 @@ async fn same_etag_rechecks_newly_eligible_sidecar_without_repeating_stable_plan
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn late_304_and_200_cannot_replace_current_manifest_across_sqlite_connections() {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc,
     };
     use std::time::Duration;
     const ID: &str = "acme/studio";
@@ -1270,12 +1270,16 @@ async fn late_304_and_200_cannot_replace_current_manifest_across_sqlite_connecti
             crate::github::CatalogService::new_empty(),
         );
         let entered = Arc::new(tokio::sync::Notify::new());
-        let delayed = entered.clone();
         let counter = Arc::new(AtomicUsize::new(0));
-        let phase = counter.clone();
-        let (release, resume) = std::sync::mpsc::channel::<()>();
-        let resume = Mutex::new(resume);
-        let server=serve(move |req| {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let handler_entered = entered.clone();
+        let handler_release = release.clone();
+        let handler_phase = counter.clone();
+        let server=crate::test_support::serve_concurrent(move |req| {
+            let delayed=handler_entered.clone();
+            let resume=handler_release.clone();
+            let phase=handler_phase.clone();
+            async move {
             let path=req.lines().next().and_then(|r|r.split_ascii_whitespace().nth(1)).unwrap();
             match path {
                 "/repos/acme/studio/releases/latest"=>{
@@ -1291,11 +1295,14 @@ async fn late_304_and_200_cannot_replace_current_manifest_across_sqlite_connecti
                         1=>{
                             assert!(req.to_ascii_lowercase().contains("if-none-match: \"old\""));
                             delayed.notify_one();
-                            resume.lock().unwrap().recv_timeout(Duration::from_secs(12)).unwrap();
+                            tokio::time::timeout(Duration::from_secs(12),resume.notified()).await.unwrap();
                             if late_304 {Reply::status("304 Not Modified")}
                             else {payload("\"interim\"","old-sums",53)}
                         }
-                        2=>payload("\"win\"","new-sums",54),
+                        2=>{
+                            assert!(req.to_ascii_lowercase().contains("if-none-match: \"old\""));
+                            payload("\"win\"","new-sums",54)
+                        },
                         _=>{
                             assert!(req.to_ascii_lowercase().contains("if-none-match: \"win\""));
                             Reply::status("304 Not Modified")
@@ -1306,6 +1313,7 @@ async fn late_304_and_200_cannot_replace_current_manifest_across_sqlite_connecti
                 "/new-sums"=>Reply::ok(format!("{}  {PRIMARY}\n","cd".repeat(32))),
                 "/repos/acme/studio/readme"=>Reply::ok("# Studio"),
                 _=>Reply::ok(r#"{"name":"studio","default_branch":"main"}"#),
+            }
             }
         }).await;
         let sha = |row: &AppDetail| {
@@ -1333,7 +1341,7 @@ async fn late_304_and_200_cannot_replace_current_manifest_across_sqlite_connecti
             let fresh = resolve_app_detail_revalidated(&b, github(&server.base), ID)
                 .await
                 .unwrap();
-            release.send(()).unwrap();
+            release.notify_one();
             fresh
         };
         let (late, winner) = tokio::join!(lag, win);
