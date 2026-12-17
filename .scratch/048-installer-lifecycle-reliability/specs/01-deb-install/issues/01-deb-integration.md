@@ -38,3 +38,7 @@ Blocked by: none
 只交付测试与必要的最小隔离能力，后续修复工单各自提交会在原缺陷下失败的用例。完成后在下方追加证据。
 
 ## Comments
+
+- 云端 Debian / 非特权 UID，c7eda060 起：新增 `installer_e2e_tests::isolated_deb_facade`。临时 CoreRuntime/Facade 读取本地 HTTP Release、ETag 和 SHA256SUMS；真实 dpkg 安装、同版重装、重启盘点、更新，再经真实 apt-get -s 预览、隔离 dpkg 移除、SQLite 读回。原 fixture 在缺 APT 时拼 Remv 的分支已删除。真实 APT 暴露 3.0.3 的 RootDir 与空缓存路径冲突，3796ce2b 修复。
+- 仅测试 dev feature 提供随机私有包根，替换系统授权进程、dpkg 数据/日志和 APT 配置/缓存位置。子进程用受控 PATH、HOME、XDG 与工作目录；发布 IPC、环境和 TOML 都没有引入选择器。数据库文件、可执行文件的 inode、ctime、链接数及模式取自真实临时文件，无 root UID：归档使用与执行者相同的非特权 UID。无真实安装授权、系统升级、跨 UID 或系统重启。
+- 桌面隔离库定向测试 20/20；其中封存后替换源文件、保留 FD 至完成、拒绝覆写并释放 FD 已实跑。验收说明中的「重启」指重建 CoreRuntime。

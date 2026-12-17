@@ -207,11 +207,15 @@ struct MockReleaseSpec<'a> {
 }
 
 async fn start_mock_github(spec: MockReleaseSpec<'_>) -> TestServer {
-    start_mock_github_logged(spec, Default::default()).await
+    start_mock_github_logged(spec, Default::default(), false).await
 }
 
 type RequestLog = Arc<std::sync::Mutex<Vec<String>>>;
-async fn start_mock_github_logged(spec: MockReleaseSpec<'_>, log: RequestLog) -> TestServer {
+async fn start_mock_github_logged(
+    spec: MockReleaseSpec<'_>,
+    log: RequestLog,
+    damaged_payload: bool,
+) -> TestServer {
     let tag = spec.tag_name.to_string();
     let mut checksums = String::new();
     let mut payloads: HashMap<String, Vec<u8>> = HashMap::new();
@@ -250,7 +254,11 @@ async fn start_mock_github_logged(spec: MockReleaseSpec<'_>, log: RequestLog) ->
                 return Reply::ok(checksum_bytes.clone());
             }
             if let Some(bytes) = payloads.get(asset_name) {
-                return Reply::ok(bytes.clone());
+                return Reply::ok(if damaged_payload {
+                    b"corrupt download".to_vec()
+                } else {
+                    bytes.clone()
+                });
             }
             return Reply::status("404 Not Found");
         }
@@ -262,6 +270,7 @@ async fn start_mock_github_logged(spec: MockReleaseSpec<'_>, log: RequestLog) ->
                     key.eq_ignore_ascii_case("if-none-match") && value.trim() == tag_header
                 })
             }) {
+                log.lock().unwrap().push("→304".into());
                 return Reply::status("304 Not Modified").header("ETag", tag_header);
             }
             let mut json_assets: Vec<serde_json::Value> = meta
@@ -2887,6 +2896,7 @@ mod isolated_deb_facade {
     fn boot(data: &Path, sandbox: &Arc<DebSandbox>) -> Arc<crate::runtime::CoreRuntime> {
         let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
         opts.data_dir = Some(data.to_owned());
+        opts.register_protocol = false;
         opts.background_tasks = false;
         opts.init_logger = false;
         let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
@@ -2919,6 +2929,7 @@ mod isolated_deb_facade {
                     assets: vec![(asset_name.as_str(), 5_000_000, build(root, version), true)],
                 },
                 log.clone(),
+                false,
             )
             .await;
             let rt = boot(data.path(), &sandbox);
@@ -2952,7 +2963,38 @@ mod isolated_deb_facade {
                 )
                 .await;
         }
+        let bad = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: "3.0",
+                assets: vec![(
+                    "review-ide_3.0_all.deb",
+                    5_000_000,
+                    build(root, "3.0"),
+                    true,
+                )],
+            },
+            log.clone(),
+            true,
+        )
+        .await;
+        let before = fs::read(root.join("var/log/dpkg.log")).unwrap();
+        let rt = boot(data.path(), &sandbox);
+        assert!(DEB_API
+            .scope(
+                bad.base.clone(),
+                sandbox.scope(rt.installer().install_app_attempt(
+                    req(InstallMode::Update),
+                    None,
+                    Some(102)
+                ))
+            )
+            .await
+            .is_err());
+        assert_eq!(before, fs::read(root.join("var/log/dpkg.log")).unwrap());
+        assert_eq!(fs::read_to_string(&binary).unwrap(), "2.0.0");
+        drop(rt);
         let log = log.lock().unwrap().clone();
+        assert!(log.iter().any(|s| s == "→304"));
         assert!(log.iter().any(|s| s.contains("/dl/SHA256SUMS")));
         assert!(log
             .iter()
