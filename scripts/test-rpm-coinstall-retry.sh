@@ -1,6 +1,6 @@
 #!/bin/sh
 # Actual multilib ownership and recoverable dependency failure. Isolated text
-# files only: no package script, host database, external repository or service.
+# resources and one fixture callback that only returns 42; no host database or services.
 set -eu
 [ "$(id -u)" != 0 ] && [ "$(uname -m)" = x86_64 ]
 rpm=${RPM:-rpm}; build=${RPMBUILD:-rpmbuild}
@@ -62,4 +62,42 @@ else
 fi
 [ "$(rr -q --qf '%{VERSION}' -- "$pkg.x86_64")" = 2 ]
 [ "$(cat "$t/root/opt/$pkg/x86_64/version")" = 'x86_64-2' ]
-echo 'RPM multilib denial, unchanged instances, missing dependency, single-arch retry: passed'
+# Native %pre failure before any v3 payload is changed. The callback is our
+# own static program with no filesystem or subprocess calls, not a shell script.
+mkdir -p "$t/root/var/tmp"
+printf 'int main(void){return 42;}\n' > "$t/status.c"
+cc -static -o "$t/status-only" "$t/status.c"
+cat > "$t/callback.spec" <<SPEC
+Name: yezi-048-precheck-fixture
+Version: 1
+Release: 1
+Summary: inert status fixture
+License: MIT
+%description
+A program returning a fixed nonzero status.
+%install
+mkdir -p %{buildroot}/opt/yezi-048-precheck-fixture
+cp "$t/status-only" %{buildroot}/opt/yezi-048-precheck-fixture/status-only
+%files
+/opt/yezi-048-precheck-fixture/status-only
+SPEC
+"$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/callback.spec" > "$t/build.log" 2>&1 || { cat "$t/build.log" >&2; exit 1; }
+rr -i -- "$(archive yezi-048-precheck-fixture x86_64 1)"
+make_package "$pkg" x86_64 3 ""
+good="$t/v3-ordinary.rpm"
+cp "$(archive "$pkg" x86_64 3)" "$good"
+printf '\n%%pre -p /opt/yezi-048-precheck-fixture/status-only\n# fixture only\n' >> "$t/spec"
+"$build" -bb --target x86_64-linux --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/spec" > "$t/build.log" 2>&1 || { cat "$t/build.log" >&2; exit 1; }
+original=$(rr -q --qf "$stamp" -- "$pkg.x86_64")
+if rr -U -- "$(archive "$pkg" x86_64 3)" >"$t/pre.out" 2>&1; then echo "RPM unexpectedly ignored failing pre-check" >&2; exit 1; fi
+grep -E 'exit status 42|status 42' "$t/pre.out" || { cat "$t/pre.out" >&2; exit 1; }
+[ "$(rr -q --qf "$stamp" -- "$pkg.x86_64")" = "$original" ]
+[ "$(cat "$t/root/opt/$pkg/x86_64/version")" = "x86_64-2" ]
+rr -U -- "$good"
+[ "$(rr -q --qf '%{VERSION}' -- "$pkg.x86_64")" = 3 ]
+[ "$(cat "$t/root/opt/$pkg/x86_64/version")" = "x86_64-3" ]
+updated=$(rr -q --qf "$stamp" -- "$pkg.x86_64")
+if rr -U -- "$(archive "$pkg" x86_64 1)" > "$t/downgrade.out" 2>&1; then echo "RPM unexpectedly accepted a downgrade" >&2; exit 1; fi
+[ "$(rr -q --qf "$stamp" -- "$pkg.x86_64")" = "$updated" ]
+[ "$(cat "$t/root/opt/$pkg/x86_64/version")" = "x86_64-3" ]
+echo 'RPM multilib denial, unchanged instances, missing dependency, failed pre-check, successful retry and downgrade refusal: passed'
