@@ -101,6 +101,18 @@ mod tests {
         };
         assert!(super::native(&single, missing).is_err());
         assert!(super::native(&bytes[..12], A::X86_64).is_err());
+        let silicon = TargetHost::new(O::MacOS, A::Aarch64);
+        let silicon_with_intel = silicon.with_confirmed_guest(A::X86_64);
+        let arm = std::fs::read(root.join("tool-arm64")).unwrap();
+        let intel = std::fs::read(root.join("tool-x86_64")).unwrap();
+        assert_eq!(super::executable(&bytes, silicon_with_intel).unwrap(), arm);
+        if missing == A::Aarch64 {
+            assert!(super::executable(&single, silicon).is_err());
+            assert_eq!(
+                super::executable(&single, silicon_with_intel).unwrap(),
+                intel
+            );
+        }
         for (name, arch, other) in [
             ("tool-x86_64", A::X86_64, A::Aarch64),
             ("tool-arm64", A::Aarch64, A::X86_64),
