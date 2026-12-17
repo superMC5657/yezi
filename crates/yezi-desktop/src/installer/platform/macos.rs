@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 use super::InstallOutcome;
 mod pkg;
+mod pkg_archive;
 #[cfg(target_os = "macos")]
 pub(in crate::installer) fn pkg_candidates(ids: &[String]) -> Vec<PathBuf> {
     pkg::candidates(ids)

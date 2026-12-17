@@ -9,7 +9,7 @@ fn exact<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let value = rows.next()?;
     (!value.is_empty() && rows.next().is_none()).then_some(value)
 }
-fn pkg_id(id: &str) -> bool {
+pub(super) fn pkg_id(id: &str) -> bool {
     id.len() <= 255
         && id.contains('.')
         && id

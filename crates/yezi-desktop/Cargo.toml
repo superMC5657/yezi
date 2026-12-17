@@ -31,6 +31,7 @@ hex.workspace = true
 zip.workspace = true
 tar.workspace = true
 flate2.workspace = true
+roxmltree = "0.21.3"
 xz2.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
