@@ -1,6 +1,6 @@
 # Issue 28 · 通过稳定产品身份核对 macOS 原位替换
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 27
 
 [S08 · macOS 应用包、PKG 与独立程序](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)

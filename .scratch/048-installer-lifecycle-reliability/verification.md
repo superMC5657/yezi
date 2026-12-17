@@ -6,6 +6,18 @@
 
 这不是跨平台发布批准。先看这里及每张工单的原始验收清单；后面标有“中间”“候选”的数据只说明当时的代码。**目标原生签字：0/4。** 云端是 Debian 13 x86_64，用户的真机未变更，未授权或执行向系统层安装软件。真实包实验只写私有根和私有数据库。
 
+### 固定代码候选的最终结果
+
+**实施 28/34；原生 0/4。** 原始实施清单全部签收：01–22、24、27、28、30、32、33。23、25、26、29、31 和 34 仍有明确未完成项，详见下表；35–38 均未批准发布。候选代码 `31c1b1201d767970e9823d7928b4d2de4bbaedc4`；后续仅整理这份记录和对应工单状态。
+
+- **共享逻辑及双壳。** Debian 13 x86_64 实跑格式、工作区所有目标的严格 Clippy、全工作区测试：**1,941 通过、0 失败**。默认忽略 21 项（含另行启用的夹具），云环境的三个 GPUI 单实例 Unix 套接字场景显式跳过；两个真实 umask 子进程不重复计数。重复定向测试不加入总数。
+- **前端。** 与候选完全相同的 `apps/tauri/` 在 `abe2eb58` 实跑 TypeScript、170 个前端测试文件 **1,856 通过**、生产及 Demo 构建。GPUI/Linux 实际离屏控件与队列属于工作区验证；Tauri 真实组件点击到 JS IPC，Core 另从同一请求进入环回 Release、校验并写盘。不是一条跨原生窗口到系统安装器的真实桌面会话。
+- **真实软件包，隔离系统边界。** 私有 APT/dpkg 脚本另跑 Core **15**、Desktop **38**，全部通过。独立验收使用候选 Core 测试二进制（SHA-256 `3b0555e6f4667e3f9cd87e2bd8f4b7a75e3d8791a79f8f1bac64346c02434271`）通过 RPM 多架构/失败重试和 RPM+dpkg 并存两个入口；真实 DNF4 对照和私有 RPM 锁内事务另见 23。这是私有包库结果，不是发行包已部署可信特权组件，也不是 35 的 Ubuntu 原生 deb 签收。
+- **真实二进制与系统观察分开。** 开启夹具后，三种 CPU 的 GUI/CLI、私有 DLL、正式 Inno及自建 MSI/NSIS、三代 Mach-O/私有 dylib 和六种 ELF 等 **7/7**。独立运行用真实无版本资源 GUI PE 再查 MSI 精确产品/视图以及 AppX 成员两次重开，**2/2**。这里在 Linux 核对文件、工作目录、隔离交接或模拟系统登记；没有在 Windows 或 macOS 启动这些二进制。
+- **已修的并发回归。** 改变已确认的宿主架构时，同一发行号的 304 也重新获取新候选的官方摘要。两条 SQLite 连接上迟到的 304 和 200 不能带回旧清单；短读事务在一次快照内读详情和验证标志，网络请求不持有数据库写锁。实际下载字节、仓库命名的本地文件及 SHA 相符；无法证实同一资产时不继承旧摘要。详见 17 的入口和回归名。
+
+复跑共用门禁：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --no-fail-fast`；本云环境只额外过滤 `single_instance::tests::dropping_guard_wakes_blocked_server_thread`、`secondary_forwards_deeplink_and_oversized_frame_is_dropped`、`stale_unix_socket_is_cleaned_up_and_rebound`。包管理器用 `bash scripts/test-deb-isolated.sh`、`sh scripts/test-isolated-rpm-lifecycle.sh`、`sh scripts/test-rpm-coinstall-retry.sh`，受控环境变量和所需夹具见脚本。真实发行数据作为只读输入，不打包第三方安装器。
+
 | 剩余边界 | 已经跑过 | 尚不能签字的原因及复验 |
 | --- | --- | --- |
 | #23 RPM | 真正安装私有 CLI，SQLite 重开、外部同版本换实例、外部更新/卸载、失去入口、邻包复用旧路径、私有 RPM+dpkg 共存；真实 DNF4 的保护包/反向依赖和锁内验证。 | 产品只对可证明安全的新安装采用 `rpm -i`。常规 `rpm -U/-e` 跨认证不能把已批准实例、包管理器政策和最终事务原子绑定；旧授权可能影响新实例。更新与移除由系统包管理器处理。不能用夹具擦除代替产品能力；启用需目标发行版可信事务适配再过 38。 |

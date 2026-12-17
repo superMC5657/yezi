@@ -1,6 +1,6 @@
 # Issue 17 · 统一三平台构建资产的兼容性与自动选择
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03, 05
 
 [S05 · 跨平台选包、仅下载与安装结果](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -29,7 +29,7 @@ Blocked by: 03, 05
 - [x] 本地 HTTP 提供同仓库多产品、stable 与 canary、主程序与辅助工具。打乱顺序，分别走首次请求、304、旧缓存重分类、强制刷新。记录实际请求文件、官方摘要与最终规划，三者一致。
 - [x] 覆盖 Windows x86、x64、ARM64 及可用兼容模式，macOS Intel、Apple Silicon、Universal，Linux x86_64、aarch64、glibc、musl、静态程序和多发行版包。分别验证原生首选、唯一合法备选、明确不兼容和信息不足。
 - [x] 同一应用分别已有 MSI、独立文件、应用包、deb、rpm 和 AppImage 时验证原位更新不跨布局，只有其他产品或不匹配架构时不启动安装器。校验摘要必须属于最终选中的文件。
-- [ ] 两壳首页、详情、列表、批量及重试在相同模式下选中同一资产。变更系统能力、实例或选择时旧异步结果不能覆盖新选择。重跑 03 的 deb 选包场景，与 02 集成后复测防降级。
+- [x] 两壳首页、详情、列表、批量及重试在相同模式下选中同一资产。变更系统能力、实例或选择时旧异步结果不能覆盖新选择。重跑 03 的 deb 选包场景，与 02 集成后复测防降级。
 
 ## 边界与交付
 
@@ -47,7 +47,7 @@ Blocked by: 03, 05
 1. 已验：同一环回 Release 的首次、304、SQLite 旧投影自愈和强制刷新均命中同一默认候选；实际 GET、落盘字节、官方摘要及规划一致。
 2. 已验共享判断：三平台多 CPU、原生/通用/已明确启用的兼容运行模式及未知条件；没有凭命名推定实际兼容层。不是各系统的原生安装验收。
 3. 已验共享规划：以往安装的 MSI、独立文件、应用包、deb、rpm、AppImage 均不跨产品、架构或布局。没有可用后端时不能升级为部署成功；详见下方六布局 HTTP 正反对照。
-4. 联测中：Tauri 与 GPUI 首页/详情和队列使用相同的自动或显式意图；列表、批量、重试及变更选择后的实测完结情况以下方记录为准。
+4. 本节写于联测期间；最终结果见文末。Tauri 与 GPUI 首页/详情和队列使用相同的自动或显式意图；列表、批量、重试及变更选择后的实测完结情况以下方记录为准。
 
 bf6085f9、a6fb609e：Linux 固定 ea8b3fcc 的 `same_default_asset_survives_304_cache_healing_and_refresh_before_download` 已通过：相同 Release 产品、渠道、后置 CLI 与主包，正反顺序，首次 / 304 / SQLite 旧资产重分类 / 强刷，与真实 GET、文件字节、官方摘要及安装规划各自核对。1c43f0e8 固定 b72b476c `cargo test -p yezi-assets --lib` 22/22；x86_64 和 aarch64 同类构建按已知 GNU/musl 优先，静态为可检查的替代，未知宿主不硬猜，名字不是执行凭据。只把动态链接 YeZi 自身实际使用的运行时作宿主证据。静态宿主不得据编译环境虚报目标系统；这次测试不代替 Windows/macOS 真机验证；六布局和两壳的实际联测另列如下。
 
@@ -65,3 +65,5 @@ b8129699：`native_universal_and_confirmed_guest_order_across_desktop_host_facts
 
 
 独审追加复测：完整缓存同时绑定实际 Release 验证标识及 OS、CPU、已确认的兼容运行能力。即使 Release 返回相同 ETag/304，宿主能力改变也会重新核对原来不符合条件的校验清单，而不是把“未尝试”当作“无摘要”；同能力重复读取不重新拉取。只在同一发布和同一资产仍可证时保留旧摘要，不借用其他发行代或文件的摘要。环回复测入口：Catalog 的 same_etag_rechecks_newly_eligible_sidecar_without_repeating_stable_plan 和 Core 的 download_only_verifies_the_exact_sidecar_after_same_release_guest_enablement，不声称在 Windows 或 macOS 真机启用了兼容层。
+
+**最终验收（实施，不含原生发布）。** 在代码 `31c1b120`，两条独立 SQLite 连接配合延后返回的真实 HTTP 304/200，同一 Release 的新摘要不会被迟到的旧结果改写。宿主允许新架构后，Core 从实际 sidecar 取回摘要，选中的文件、真实 GET、哈希与落盘字节完全一致；同一能力重复读取不重复取摘要。GPUI 四项实跑；Core 另跑原 03 的旧外架构 deb 与改名资产、02 的强制复验防降级、跨首次/304/强刷的同一实际文件，共三项通过。与上文同一请求数据的 Tauri 点击及重试测试合看，签收第 4 项；IPC 录制与 Core 实际传输是分段验证，不是目标系统端到端部署。
