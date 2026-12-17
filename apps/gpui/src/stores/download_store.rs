@@ -123,6 +123,14 @@ impl DownloadTaskItem {
             .then(|| (self.downloaded_bytes.saturating_mul(100) / self.total_bytes) as u8)
     }
 
+    /// Null while transfer is indeterminate; an installation step may follow a
+    /// completed transfer even when the originating source did not give a size.
+    pub(crate) fn accessible_transfer_percent(&self) -> Option<f64> {
+        self.transfer_fraction()
+            .filter(|p| self.total_bytes > 0 || *p >= 1.0)
+            .map(|p| f64::from(p) * 100.0)
+    }
+
     /// 只表示文件传输进度。未知总量保留空轨道，失败和取消只显示状态。
     pub(crate) fn transfer_fraction(&self) -> Option<f32> {
         if self.is_tampered() {
@@ -798,13 +806,22 @@ mod lifecycle_tests {
         p.total_bytes = 0;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), Some(0.0));
+        assert_eq!(ds.get(id).unwrap().accessible_transfer_percent(), None);
         p.total_bytes = 40;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), Some(0.25));
+        assert_eq!(
+            ds.get(id).unwrap().accessible_transfer_percent(),
+            Some(25.0)
+        );
         p.state = DownloadState::Installing;
         p.total_bytes = 0;
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), Some(1.0));
+        assert_eq!(
+            ds.get(id).unwrap().accessible_transfer_percent(),
+            Some(100.0)
+        );
         ds.mark_error(id, "setup failed");
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), None);

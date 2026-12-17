@@ -243,7 +243,7 @@ describe('useInstallState：安装流', () => {
     expect(rendered.result.current.downloadTasks[0]).toMatchObject({
       status: 'cancelled', cancellationStage: 'authorization', message: undefined,
     });
-    const failure = '无法核实安装结果，请取消纳管后重试';
+    const failure = '无法核实安装结果，请取消纳管后重试；厂商返回 1602，处理已中止';
     mocks.installApp.mockRejectedValueOnce(failure).mockRejectedValueOnce(cancelled);
     await act(async () => {
       await expect(rendered.result.current.handleBatchInstallApp('acme/tool')).rejects.toBe(failure);
@@ -927,6 +927,35 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     });
     expect(rendered.result.current.installedApps).toEqual([]);
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_failed'), 'error');
+  });
+
+  it.each(['install', 'download'] as const)('%s preserves a same-tick integrity verdict over a later cancellation receipt', async (mode) => {
+    const { rendered, deps } = renderInstall();
+    const active = mode === 'install' ? mocks.installApp : mocks.downloadAsset;
+    let reject!: (e: unknown) => void;
+    active.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    const first = 'acme/a';
+    let pending!: Promise<unknown>;
+    act(() => { pending = mode === 'install'
+      ? rendered.result.current.handleInstallApp(first)
+      : rendered.result.current.handleDownloadAsset(first); });
+    const message = 'checksum differs – vendor /a1602b';
+    const frame: DownloadProgressPayload = {
+      task_id: first, downloaded_bytes: 100, total_bytes: 100, speed_bytes_per_sec: 0,
+      state: 'tampered', message,
+    };
+    await act(async () => {
+      mocks.progressCb?.(frame);
+      reject({ kind: 'cancelled', stage: 'download' });
+      await pending.catch(() => undefined);
+      mocks.progressCb?.({ ...frame, state: 'installing', message: undefined });
+      mocks.progressCb?.(frame);
+    });
+    expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message), 'error');
+    expect(rendered.result.current.downloadTasksById.get(first)).toMatchObject({ status: 'error', isTampered: true, message });
+    expect(rendered.result.current.installingAppIds.has(first)).toBe(false);
+    render(<ModalShell detailAppId={first}>Reopened</ModalShell>);
+    expect(deps.showToast).toHaveBeenCalledTimes(1);
   });
 
   it.each(['install', 'download_only'])('校验失败无需等进度事件，普通重试不会复用异常文件：%s', async (mode) => {

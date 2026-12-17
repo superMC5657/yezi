@@ -15,7 +15,8 @@ use crate::utils::app_helper::{
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
@@ -249,7 +250,11 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                         })
                         .child(
                             div()
+                                .id("detail-download-status")
                                 .min_w_0()
+                                .when(core_state.is_failure(), |label| {
+                                    label.role(gpui::Role::Alert).aria_label(msg_text.clone())
+                                })
                                 .when(!core_state.is_failure(), |label| label.truncate())
                                 .font_weight(FONT_WEIGHT_MEDIUM)
                                 .child(msg_text),
@@ -271,6 +276,18 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
             |col, fraction| {
                 col.child(
                     div()
+                        .id("detail-download-progress")
+                        .role(gpui::Role::ProgressIndicator)
+                        .aria_label(format!(
+                            "{} {}",
+                            t(locale, "detail.install.download"),
+                            task.app_name
+                        ))
+                        .when_some(task.accessible_transfer_percent(), |bar, value| {
+                            bar.aria_min_numeric_value(0.0)
+                                .aria_max_numeric_value(100.0)
+                                .aria_numeric_value(value)
+                        })
                         .w_full()
                         .h(px(4.0))
                         .mt(px(6.0))

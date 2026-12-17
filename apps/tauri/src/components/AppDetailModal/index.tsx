@@ -10,7 +10,8 @@ import {
   OAuthUser,
   ReleaseAsset,
 } from '../../types';
-import { isCancelledDownloadError, tauriApi } from '../../services/api';
+import { tauriApi } from '../../services/api';
+import { cancellationStage, installErrorMessage } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { detectHostArch, detectHostOs, getAppDescription, getCategoryLabel, canInstallRelease, isPortableAssetKind, isProductAssetName, sortAssetsByRelevance } from '../../utils/appHelper';
 import { Header, handleOpenExternal } from './Header';
@@ -327,8 +328,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
       if (res) setDownloadedFile(res);
     } catch (e) {
-      if (!isCancelledDownloadError(e)) {
-        showInstallErrorForApp(reqAppId, e instanceof Error ? e.message : String(e));
+      if (!cancellationStage(e)) {
+        showInstallErrorForApp(reqAppId, installErrorMessage(e, t('install_confirm.unverified_source')));
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
@@ -370,8 +371,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       if (fileName) await onInstall(rawAppId, assetName, dir, fileName);
       else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
-      if (!isCancelledDownloadError(e)) {
-        showInstallErrorForApp(reqAppId, e instanceof Error ? e.message : String(e));
+      if (!cancellationStage(e)) {
+        showInstallErrorForApp(reqAppId, installErrorMessage(e, t('install_confirm.unverified_source')));
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {

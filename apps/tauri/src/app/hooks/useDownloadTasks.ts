@@ -33,7 +33,18 @@ export function useDownloadTasks({
 }: UseDownloadTasksParams) {
   const nextCommandGeneration = useRef(0);
   const [downloadTasks, setDownloadTasks] = useState<DownloadTaskItem[]>([]);
-  const downloadTasksRef = useLatestRef(downloadTasks);
+  // Native events and promise receipts can arrive before React renders.
+  const downloadTasksRef = useRef<DownloadTaskItem[]>([]);
+  const updateTasks = useCallback((update: (previous: DownloadTaskItem[]) => DownloadTaskItem[]) => {
+    const next = update(downloadTasksRef.current);
+    if (next === downloadTasksRef.current) return;
+    downloadTasksRef.current = next;
+    setDownloadTasks(next);
+  }, []);
+  const observedIntegrityFailure = useCallback((key: string) => {
+    const task = downloadTasksRef.current.find((item) => item.appId === key);
+    return task?.isTampered ? task.message || t('detail.install.tamper_blocked') : undefined;
+  }, [t]);
   const appsRef = useLatestRef(apps);
   const appsByIdRef = useLatestRef(appsById);
   const installedAppsRef = useLatestRef(installedApps);
@@ -55,13 +66,14 @@ export function useDownloadTasks({
 
   const upsertTask = useCallback(
     (key: string, updater: (prev: DownloadTaskItem | undefined) => DownloadTaskItem | null) => {
-      setDownloadTasks((prev) => {
+      updateTasks((prev) => {
         const idx = prev.findIndex((item) => item.appId === key);
         const current = idx >= 0 ? prev[idx] : undefined;
         const nextItem = updater(current);
         if (!nextItem) {
           return idx >= 0 ? prev.filter((_, i) => i !== idx) : prev;
         }
+        if (nextItem === current) return prev;
         if (idx >= 0) {
           const next = [...prev];
           next[idx] = nextItem;
@@ -70,7 +82,7 @@ export function useDownloadTasks({
         return [nextItem, ...prev];
       });
     },
-    [],
+    [updateTasks],
   );
 
   const beginDownloadTask = useCallback(
@@ -282,16 +294,16 @@ export function useDownloadTasks({
   const handleDismissDownloadTask = useCallback((id: string) => {
     const key = normalizeId(id);
     if (!key) return;
-    setDownloadTasks((prev) =>
+    updateTasks((prev) =>
       prev.filter((item) => item.appId !== key || item.status === 'downloading' || item.status === 'installing'),
     );
-  }, []);
+  }, [updateTasks]);
 
   const handleClearFinishedDownloads = useCallback(() => {
-    setDownloadTasks((prev) =>
+    updateTasks((prev) =>
       prev.filter((item) => item.status === 'downloading' || item.status === 'installing'),
     );
-  }, []);
+  }, [updateTasks]);
 
   const handleRevealDownloadFile = useCallback(
     async (filePath: string) => {
@@ -316,6 +328,7 @@ export function useDownloadTasks({
   return {
     downloadTasks,
     downloadTasksById,
+    observedIntegrityFailure,
     beginDownloadTask,
     removeDownloadTask,
     markTaskCompleted,

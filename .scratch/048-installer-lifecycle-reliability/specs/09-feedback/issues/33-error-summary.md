@@ -46,3 +46,5 @@ Linux 独立 target：Core 安装服务组 8/8；`package_runner_preserves_the_s
 集成候选 2bb3fee3：package_error_in_real_queue_retains_diagnostics_without_nested_operation_summary 在 Linux 的真实 GPUI 队列通过；不以单条队列回执推断所有操作、批次与两个平台的授权状态。
 
 候选 2bb3fee3 的 Linux Tauri Rust 实际命令序列化测试 package_command_ipc_keeps_public_fields_separate_from_the_diagnostic 已通过（yezi-tauri 3/3），配套 GPUI 队列也通过。补充此处执行证明，不代替不同原生系统的交互式授权。
+
+补验（bb04899d 后）：详情消费同一错误适配器，而非把真实结构化错误显示成 [object Object]；在线计划拒绝授权与含“取消纳管”“中止”“1602”的普通字符串仍为失败。既有案例真实命令序列化、批准凭据 IPC 与 GPUI 队列已运行；新 Tauri 合计五套 Vitest 109/109（含两类 Hook、IPC、活动详情及下载行），tsc 通过，GPU 窗口和新增 Rust 用例另作集成检查。

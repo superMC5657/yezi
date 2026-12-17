@@ -45,3 +45,5 @@ Blocked by: 13
 已提供 Tauri Rust IPC 序列化测试、GPUI AppStore+事件泵并发命令和无帧回执测试；等待集成的 Linux 编译与执行。原生窗口、两壳所有视图的同一完整时序矩阵及原生辅助技术未在此独立实现中验收。
 
 集成候选 2bb3fee3：GPUI 实际事件泵和队列处理了抢先/迟到取消、完整性失败、重试的不同 attempt 及不同应用命令；包括 download_and_install_commands_keep_cancellation_and_tamper_separate、tampered_download_keeps_security_message_across_cancel_and_receipt。未将所有视图下的完整事件序列笼统标作已测。
+
+补验（bb04899d 后）：原交付已通过 Tauri Rust 序列化、Linux GPUI 下载事件泵/队列和健康回执测试，Tauri JS 真 IPC listener 现在也实测无 ID/旧 attempt/已完成帧、不同应用交错及同 attempt 重复帧。Tauri Hook 真问题：同 tick 已看到摘要失败时，迟到普通错误/取消可能使后台提示与列表不一致；同步归约后列表、提示、忙碌状态一致，重开不重复通知。GPUI 以同一状态裁决迟到失败并验证应用卡片展示；对应 `integrity_failure_beats_late_cancel_and_ordinary_error_at_the_real_callback` 交集成复验。保持以真实命令状态而非预估百分比为准；未跑全套原生窗口。

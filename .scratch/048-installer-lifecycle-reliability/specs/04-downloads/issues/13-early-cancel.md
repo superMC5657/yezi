@@ -44,3 +44,5 @@ Blocked by: none
 独立 target：`cargo test --locked -p yezi-desktop --lib -- installer::download` 33 通过；Core 下载服务组 7 通过，另 `cancelling_real_release_request_releases_both_command_paths` 1 通过。两包 strict Clippy 均过。Tauri IPC 13 通过（52ed5863），验证跨应用、迟到取消与下一次尝试分别传入正确 ID。GPUI 真 AppStore/Tokio/事件泵取消与另一应用校验失败回归已写，待集成 Linux 无头验证；原生系统安装器启动后的竞争未验证。
 
 集成候选 2bb3fee3：Linux 的真实 GPUI AppStore、队列和回执处理已通过。single_cancel_before_registration_is_delivered_to_the_attempt_and_waits_for_receipt 只点击一次，一直等待实际登记的接收端；download_and_install_commands_keep_cancellation_and_tamper_separate 和 download_store 的完整性测试通过。尚未将原生安装器已启动后的竞争、所有视图下的完整排列标作已测。
+
+补验（bb04899d 后）：实际 Tauri IPC listener 在跨应用并发、同应用重试、后到旧回执/帧、重复进度之间，仅向 Hook 发出当前 attempt。完成后、无已登记尝试的帧不会进任务。Tauri 同 tick 重放校验失败→取消及迟到安装帧保持正确失败，结束后释放忙碌态；既有真实 HTTP 文件提交/缓存/Release 屏障及 Linux 2bb3fee3 GPUI 队列和事件泵证据保留。原生安装器边界不据此作全部通过。

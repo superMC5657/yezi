@@ -773,11 +773,16 @@ fn installer_failure_ipc_preserves_cancellation_stage_and_real_failures() {
             serde_json::json!({"kind":kind,"message":message})
         );
     }
-    let message = "无法确认归属，请取消纳管";
-    assert_eq!(
-        install_failure_payload(AppError::new(message).into()),
-        message
-    );
+    for message in [
+        "无法确认归属，请取消纳管",
+        "厂商代码 1602，配置中止",
+        "系统拒绝授权",
+    ] {
+        assert_eq!(
+            install_failure_payload(AppError::new(message).into()),
+            message
+        );
+    }
 }
 
 #[tauri::command]

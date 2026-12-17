@@ -104,6 +104,7 @@ export function useInstallState({
     markTaskCompleted,
     markTaskCancelled,
     markTaskError,
+    observedIntegrityFailure,
     markTaskPending,
     handleCancelDownload,
     handleDismissDownloadTask,
@@ -202,19 +203,20 @@ export function useInstallState({
           if (opts.rethrowOnFailure) throw err;
           return { status: 'failed' };
         }
-        const gate = readInstallApproval(err);
+        const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
+        const gate = integrity === undefined ? readInstallApproval(err) : undefined;
         if (!opts.approval && gate) {
           removeDownloadTask(key);
           return { status: 'unverified', approval: gate.token, assetFileName: gate.assetFileName };
         }
-        const pending = installPendingKind(err);
+        const pending = integrity === undefined ? installPendingKind(err) : undefined;
         if (pending) {
           const message = t(`uninstall_review.${pending}`);
           markTaskPending(key, pending);
           if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'warning');
           return { status: 'pending' };
         }
-        const cancelled = !gate && cancellationStage(err);
+        const cancelled = integrity === undefined && !gate && cancellationStage(err);
         if (cancelled) {
           const message = t(cancellationLabel[cancelled]);
           markTaskCancelled(key, cancelled);
@@ -222,8 +224,8 @@ export function useInstallState({
           if (opts.rethrowOnFailure) throw err;
           return { status: 'cancelled' };
         }
-        const errStr = installErrorMessage(err, t('install_confirm.unverified_source'));
-        markTaskError(key, errStr, integrityFailureMessage(err) !== undefined, packageCommandReport(err));
+        const errStr = integrity ?? installErrorMessage(err, t('install_confirm.unverified_source'));
+        markTaskError(key, errStr, integrity !== undefined, packageCommandReport(err));
         // 详情已展示当前任务的错误，离开该应用后才需要全局通知。
         if (!hasInlineFeedback(key)) opts.onError?.(errStr);
         if (opts.rethrowOnFailure) {
@@ -242,6 +244,7 @@ export function useInstallState({
       beginDownloadTask,
       markTaskCancelled,
       markTaskError,
+      observedIntegrityFailure,
       markTaskPending,
       onAppInstalled,
       showToast,
@@ -309,12 +312,12 @@ export function useInstallState({
         }
         return res;
       } catch (err) {
-        if (isCancelledDownloadError(err)) {
+        const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
+        if (integrity === undefined && isCancelledDownloadError(err)) {
           const message = t('toast.download_cancelled');
           markTaskCancelled(key, 'download');
           if (!hasInlineFeedback(key)) showToast(message, 'info');
         } else {
-          const integrity = integrityFailureMessage(err);
           const message = integrity ?? packageCommandReport(err)?.message ?? String(err);
           markTaskError(key, message, integrity !== undefined, packageCommandReport(err));
           if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: message }), 'error');
@@ -330,6 +333,7 @@ export function useInstallState({
       markTaskCancelled,
       markTaskCompleted,
       markTaskError,
+      observedIntegrityFailure,
       removeInstallingId,
       showToast,
       t,

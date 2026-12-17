@@ -304,11 +304,14 @@ pub fn render_download_task_row(
                                         )))
                                         .role(gpui::Role::ProgressIndicator)
                                         .aria_label(transfer_label)
-                                        .when(task.total_bytes > 0 || fraction >= 1.0, |bar| {
-                                            bar.aria_min_numeric_value(0.0)
-                                                .aria_max_numeric_value(100.0)
-                                                .aria_numeric_value(f64::from(fraction) * 100.0)
-                                        })
+                                        .when_some(
+                                            task.accessible_transfer_percent(),
+                                            |bar, value| {
+                                                bar.aria_min_numeric_value(0.0)
+                                                    .aria_max_numeric_value(100.0)
+                                                    .aria_numeric_value(value)
+                                            },
+                                        )
                                         .w_full()
                                         .max_w(px(360.0))
                                         .h(px(4.0))

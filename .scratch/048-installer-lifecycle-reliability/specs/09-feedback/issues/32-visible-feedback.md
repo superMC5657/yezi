@@ -42,3 +42,5 @@ Blocked by: none
 GPUI 由实际 ReviewLayer 的同一可见判定决定是否抑制 Toast；真实 AppStore 队列测试 `separate_review_layer_keeps_the_covered_detail_failure_visible` 和既有焦点/混合批次测试待集成运行。原生视窗显示与系统辅助技术均未冒充测试。
 
 集成候选 2bb3fee3：Linux 实际 GPUI ReviewLayer 与队列的 separate_review_layer_keeps_the_covered_detail_failure_visible、authorization_and_background_download_use_the_visible_modal、only_background_install_failures_need_a_toast 均通过。结合双顺序真实 ModalShell/Hook 组件用例，可确认遮挡判定；完整操作组合及原生绘制不据此判定。
+
+补验（bb04899d 后）：实际 Tauri Hook+Modal 复测同 tick 摘要错误与命令回执、随后重复帧并重开详情，仅出现一次可见错误。生产批量 Hook 真实交付 1 成功/1 失败/1 取消，并检查保留对应 App ID 的具体失败、一次汇总而无逐项通知（`useMyAppsState` 15/15）。对应 GPUI 既有 bonding 混合队列增加逐项可定位断言，并由实际回调回归跨下载/安装后台通知，交集成统一跑；原生屏幕未运行。

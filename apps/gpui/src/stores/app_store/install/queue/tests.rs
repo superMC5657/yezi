@@ -237,6 +237,69 @@ fn header_timeout_feedback_in_both_command_paths_yields_to_a_fresh_download(
 }
 
 #[gpui::test]
+fn integrity_failure_beats_late_cancel_and_ordinary_error_at_the_real_callback(
+    cx: &mut TestAppContext,
+) {
+    use yezi_core::models::{DownloadProgressPayload, DownloadState};
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        for (id, install) in [("acme/tool", true), ("acme/other", false)] {
+            let job = if install {
+                s.quick_install(id, cx);
+                Some(Recorder::take(cx, id, InstallMode::Install, None))
+            } else {
+                s.downloads.begin_command(
+                    id,
+                    DownloadTaskMode::DownloadOnly,
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                );
+                None
+            };
+            let app = make_summary(id, &["linux"]);
+            let attempt_id = s.downloads.get(id).unwrap().attempt_id;
+            let message = "checksum differs – vendor /a1602b";
+            let frame = DownloadProgressPayload {
+                attempt_id,
+                task_id: id.to_owned(),
+                downloaded_bytes: 100,
+                total_bytes: 100,
+                speed_bytes_per_sec: 0,
+                state: DownloadState::Tampered,
+                message: Some(message.to_owned()),
+                file_name: None,
+            };
+            s.downloads.set_cancelling(id, true);
+            s.downloads.apply_progress(&frame, Default::default());
+            assert!(s
+                .app_card_state(&app)
+                .install_status
+                .download_progress_pct
+                .is_none());
+            if let Some(job) = job {
+                s.receive_install(job, Err(AppError::AuthorizationCancelled.into()), cx);
+            } else {
+                s.receive_download(id, Err(AppError::new("late connection closed")), cx);
+            }
+            s.downloads.apply_progress(&frame, Default::default());
+            let receipt = s.downloads.get(id).unwrap();
+            assert_eq!(receipt.status, DownloadTaskStatus::Error);
+            assert_eq!(receipt.message.as_deref(), Some(message));
+            assert!(receipt.is_tampered());
+            let status = s.app_card_state(&app).install_status;
+            assert!(status.download_progress_pct.is_none() && !status.is_installing);
+        }
+        let toasts = s.toast_store().unwrap().read(cx).toasts();
+        assert_eq!(toasts.len(), 2);
+        assert!(toasts
+            .iter()
+            .all(|msg| msg.tone == NoticeTone::Error && msg.text.contains("checksum differs")));
+    });
+}
+
+#[gpui::test]
 fn package_error_in_real_queue_retains_diagnostics_without_nested_operation_summary(
     cx: &mut TestAppContext,
 ) {
@@ -795,6 +858,9 @@ fn binding_failure_counts_as_failure_and_cancel_advances(cx: &mut TestAppContext
         s.receive_install(job, Err(AppError::new("expired binding").into()), cx);
         let job = Recorder::take(cx, "org/c", InstallMode::Update, None);
         s.receive_install(job, Ok(make_installed("org/c", "zip")), cx);
+        let failed = s.downloads.get("org/b").expect("per-app failed receipt");
+        assert_eq!(failed.status, DownloadTaskStatus::Error);
+        assert_eq!(failed.message.as_deref(), Some("expired binding"));
         assert!(!s.library.is_updating_all);
         assert!(s.library.installing_app_ids.is_empty());
         summary(

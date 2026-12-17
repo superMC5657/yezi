@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { act } from 'react';
 import i18n from '../../i18n';
-import type { AppDetailViewModel, ReleaseAsset } from '../../types';
+import type { AppDetailViewModel, DownloadTaskItem, ReleaseAsset } from '../../types';
 
 const hooks = vi.hoisted(() => ({
   cycleAppIcon: vi.fn(async (_id: string) => ({
@@ -84,6 +84,7 @@ const FIXTURE_ASSETS: ReleaseAsset[] = [
 
 type HeaderModule = typeof import('./Header');
 let Header: HeaderModule['Header'];
+let AppDetailModal: typeof import('./index').AppDetailModal;
 let AssetList: typeof import('./AssetList').AssetList;
 let InstallActions: typeof import('./InstallActions').InstallActions;
 let ReadmeSection: typeof import('./ReadmeSection').ReadmeSection;
@@ -91,13 +92,15 @@ let ReadmeSection: typeof import('./ReadmeSection').ReadmeSection;
 beforeEach(async () => {
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   vi.resetModules();
-  const [headerMod, assetMod, installMod, readmeMod] = await Promise.all([
+  const [headerMod, assetMod, installMod, readmeMod, modalMod] = await Promise.all([
     import('./Header'),
     import('./AssetList'),
     import('./InstallActions'),
     import('./ReadmeSection'),
+    import('./index'),
   ]);
   Header = headerMod.Header;
+  AppDetailModal = modalMod.AppDetailModal;
   AssetList = assetMod.AssetList;
   InstallActions = installMod.InstallActions;
   ReadmeSection = readmeMod.ReadmeSection;
@@ -415,6 +418,38 @@ describe('AppDetailModal components i18n (zh-CN <-> en-US)', () => {
     expect(screen.getAllByText('已取消安装授权')).toHaveLength(1);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(bar()).toBeNull();
+  });
+
+  it('retranslates the same live detail task when running, cancelled, and reopened', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const task: DownloadTaskItem = {
+      appId: FIXTURE_APP.id, rawAppId: FIXTURE_APP.id, appName: FIXTURE_APP.name, assetName: 'demo.zip',
+      startedAt: 1, downloadedBytes: 0, totalBytes: 0, speedBytesPerSec: 0,
+      status: 'downloading', mode: 'install',
+    };
+    const detail = (activeDownloadTask: DownloadTaskItem) => <AppDetailModal
+      app={{ ...FIXTURE_APP, releases: FIXTURE_ASSETS }} platformLoading={false}
+      isInstalled={false} onInstall={async () => {}} onLaunch={() => {}} onClose={() => {}}
+      activeDownloadTask={activeDownloadTask} />;
+    const view = render(detail(task));
+    const zhProgress = screen.getByRole('progressbar').getAttribute('aria-label');
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    expect(screen.getByRole('progressbar').getAttribute('aria-label')).not.toBe(zhProgress);
+    const cancelled: DownloadTaskItem = { ...task, status: 'cancelled', cancellationStage: 'authorization' };
+    view.rerender(detail(cancelled));
+    const english = i18n.t('toast.authorization_cancelled');
+    expect(screen.getByText(english)).toBeTruthy();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    expect(screen.queryByText(english)).toBeNull();
+    const chinese = i18n.t('toast.authorization_cancelled');
+    expect(screen.getByText(chinese)).toBeTruthy();
+    view.unmount();
+    const reopen = render(detail(cancelled));
+    expect(screen.getByText(chinese)).toBeTruthy();
+    const diagnostic = 'vendor: ' + '/unbroken_path'.repeat(80);
+    reopen.rerender(detail({ ...task, status: 'error', message: diagnostic }));
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    expect(screen.getByRole('alert').textContent).toBe(diagnostic);
   });
 
   it('switches InstallActions buttons, labels, and dialog titles between Chinese and English', async () => {

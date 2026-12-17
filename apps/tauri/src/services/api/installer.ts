@@ -373,7 +373,8 @@ export async function onDownloadProgress(
   if (!isTauri) return () => {};
   return listen<DownloadProgressPayload>('yezi://download-progress', (e) => {
     const { task_id, attempt_id } = e.payload;
-    if (activeAttempts.get(normalizeId(task_id)) !== attempt_id) return;
+    const attempt = activeAttempts.get(normalizeId(task_id));
+    if (attempt === undefined || attempt !== attempt_id) return;
     callback(e.payload);
   });
 }

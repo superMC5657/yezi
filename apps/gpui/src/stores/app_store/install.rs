@@ -116,13 +116,34 @@ impl AppStore {
         }
     }
 
+    fn prefer_visible_integrity_failure(
+        &self,
+        id: &str,
+        error: yezi_core::AppError,
+        locale: Locale,
+    ) -> yezi_core::AppError {
+        match self.downloads.get(id).filter(|task| task.is_tampered()) {
+            Some(task) if !matches!(error, yezi_core::AppError::IntegrityMismatch(_)) => {
+                yezi_core::AppError::IntegrityMismatch(
+                    task.message
+                        .clone()
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| t(locale, "detail.install.tamper_blocked").to_owned()),
+                )
+            }
+            _ => error,
+        }
+    }
+
     fn receive_download(
         &mut self,
         id: &str,
         result: yezi_core::AppResult<DownloadAssetResult>,
         cx: &mut Context<Self>,
     ) {
-        match result {
+        match result
+            .map_err(|error| self.prefer_visible_integrity_failure(id, error, Locale::current(cx)))
+        {
             Ok(dl) => {
                 self.downloads.mark_completed(id, &dl);
                 if !self.detail_visible(id)

@@ -342,6 +342,7 @@ describe('批量更新逐项授权', () => {
     });
     expect(mocks.installApp.mock.calls.map(args => args[0])).toEqual(['acme/b', 'acme/c']);
     expect(result.current.updates).toEqual(targets.slice(0, 2));
+    expect(result.current.downloadTasksById.get('acme/b')).toMatchObject({ status: 'error', message: 'expired binding' });
     expect(result.current.isUpdatingAll).toBe(false);
     expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_update_partial', { success: 1, failed: 1, skipped: 1 }], 'warning']]);
   });

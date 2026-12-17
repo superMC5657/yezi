@@ -1,6 +1,8 @@
 /** 校验 `services/api` 所有 IPC 请求参数键均为 camelCase。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixture from '../../../../../tests/fixtures/backup-v1.json';
+import * as tauriEvents from '@tauri-apps/api/event';
+import type { DownloadProgressPayload } from '../../types';
 import * as clientModule from './client';
 import * as catalog from './catalog';
 import * as installer from './installer';
@@ -8,6 +10,8 @@ import * as launchpad from './launchpad';
 import issue from '../../../../../tests/fixtures/launchpad-submission.json';
 import * as settings from './settings';
 import * as social from './social';
+
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 
 const CAMEL = /^[a-z][a-zA-Z0-9]*$/;
 
@@ -180,6 +184,54 @@ describe('ipc args naming (camelCase)', () => {
     expect(captured[0]).toMatchObject({
       cmd: 'install_app', args: { appId: 'acme/tool', bindingToken: 'bind', approval: null, allowUnverified: false },
     });
+  });
+
+  it('delivers only current attempt events across concurrent apps, reordered retries, and retired commands', async () => {
+    const delivered = vi.fn();
+    const finish = new Map<string, () => void>();
+    const attempts = new Map<string, number>();
+    let transport!: (event: tauriEvents.Event<DownloadProgressPayload>) => void;
+    const listen = vi.mocked(tauriEvents.listen).mockImplementationOnce(async (_event, callback) => {
+      transport = callback as typeof transport;
+      return () => {};
+    });
+    vi.spyOn(clientModule, 'tauriInvoke').mockImplementation((cmd, args = {}) => {
+      if (cmd !== 'download_asset') throw new Error(cmd);
+      const id = String(args.appId);
+      attempts.set(id, Number(args.attemptId));
+      return new Promise<never>((resolve) => finish.set(id, () => resolve(undefined as never)));
+    });
+    const stop = await installer.onDownloadProgress(delivered);
+    expect(listen).toHaveBeenCalledWith('yezi://download-progress', expect.any(Function));
+    const send = (id: string, attempt: number | undefined, state: DownloadProgressPayload['state']) => transport({
+      event: 'yezi://download-progress', id: 1,
+      payload: { task_id: id, attempt_id: attempt, state, downloaded_bytes: 0, total_bytes: 0, speed_bytes_per_sec: 0 },
+    });
+    send('acme/a', undefined, 'tampered');
+    const a = installer.downloadAsset('acme/a');
+    const b = installer.downloadAsset('acme/b');
+    const old = attempts.get('acme/a');
+    const bId = attempts.get('acme/b');
+    send('acme/a', bId, 'tampered'); // right attempt number, wrong app
+    send('acme/a', old, 'verifying');
+    finish.get('acme/a')!(); await a;
+    send('acme/a', old, 'tampered'); // after receipt
+    const retry = installer.downloadAsset('acme/a');
+    const fresh = attempts.get('acme/a');
+    expect(fresh).not.toBe(old);
+    send('acme/a', old, 'tampered');
+    send('acme/b', bId, 'cancelled');
+    send('acme/a', fresh, 'verifying');
+    send('acme/a', fresh, 'tampered');
+    send('acme/a', fresh, 'tampered');
+    finish.get('acme/a')!(); finish.get('acme/b')!();
+    await Promise.all([retry, b]);
+    send('acme/b', bId, 'verified');
+    expect(delivered.mock.calls.map(([frame]) => [frame.task_id, frame.attempt_id, frame.state])).toEqual([
+      ['acme/a', old, 'verifying'], ['acme/b', bId, 'cancelled'], ['acme/a', fresh, 'verifying'],
+      ['acme/a', fresh, 'tampered'], ['acme/a', fresh, 'tampered'],
+    ]);
+    stop();
   });
 
   it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {

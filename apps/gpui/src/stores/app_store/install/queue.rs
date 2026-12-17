@@ -488,6 +488,10 @@ impl AppStore {
         let id = &job.request.app_id;
         let is_update = job.request.mode == InstallMode::Update;
         let locale = Locale::current(cx);
+        let result = result.map_err(|mut failure| {
+            failure.error = self.prefer_visible_integrity_failure(id, failure.error, locale);
+            failure
+        });
         let outcome = match result {
             Ok(app) => {
                 self.downloads.mark_install_succeeded(id);
