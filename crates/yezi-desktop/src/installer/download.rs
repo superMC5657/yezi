@@ -50,7 +50,8 @@ pub fn resolve_download_dir(state: &dyn InstallerHost) -> Option<std::path::Path
 pub(crate) fn into_app_error(err: DownloadFailure) -> AppError {
     match err {
         DownloadFailure::Cancelled(msg) => AppError::cancelled(msg),
-        DownloadFailure::Failed(msg) | DownloadFailure::Tampered(msg) => AppError::new(msg),
+        DownloadFailure::Failed(msg) => AppError::new(msg),
+        DownloadFailure::Tampered(msg) => AppError::IntegrityMismatch(msg),
     }
 }
 
@@ -708,6 +709,7 @@ mod tests {
         let tampered = || Tampered("SHA-256 mismatch".into());
         assert!(!super::apply_late_cancel::<()>(&Err(tampered()), true));
         let err = super::into_app_error(tampered());
+        assert_eq!(err.kind(), crate::AppErrorKind::IntegrityMismatch);
         assert!(!err.is_cancelled());
         assert!(err.to_string().contains("SHA-256 mismatch"));
         assert!(!super::apply_late_cancel::<()>(

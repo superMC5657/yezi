@@ -160,7 +160,7 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
               </button>
             )}
 
-            {(isCancelled || task.status === 'error') && onRetry && (
+            {!task.isTampered && (isCancelled || task.status === 'error') && onRetry && (
               <button
                 type="button"
                 className="btn-fluent btn-compact btn-secondary"

@@ -1,8 +1,8 @@
 use super::downloader_progress::{
-    persist_stream_to_file_cancellable, sha256_of_file, should_skip_download,
+    persist_stream_to_file_cancellable, sha256_of_file_cancellable, should_skip_download,
     verify_terminal_state, wait_cancelled, DownloadTraceMeta, PersistError, SkipDone,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -40,6 +40,7 @@ struct DownloadRegistryInner {
     // A UI can send the correlated cancel IPC before the command starts.
     // Keep only a small, short-lived set of exact (app, attempt) pairs.
     early_cancels: HashMap<(String, u64), Instant>,
+    recently_closed: VecDeque<(String, u64)>,
 }
 
 /// 进程级在途下载任务注册表：按规范小写 `app_id` 索引取消句柄，并经 `seq` 防 ABA 误删；
@@ -61,6 +62,16 @@ impl Drop for DownloadGuard<'_> {
             if let Some((cur_seq, _)) = guard.tasks.get(&self.key) {
                 if *cur_seq == self.seq {
                     guard.tasks.remove(&self.key);
+                    if let Some(id) = guard
+                        .snapshots
+                        .get(&self.key)
+                        .and_then(|task| task.attempt_id)
+                    {
+                        if guard.recently_closed.len() >= MAX_TERMINAL_SNAPSHOTS {
+                            guard.recently_closed.pop_front();
+                        }
+                        guard.recently_closed.push_back((self.key.clone(), id));
+                    }
                     // A selector or an approval gate can exit before transfer.
                     // Never leave its untouched "downloading" placeholder live.
                     if guard.snapshots.get(&self.key).is_some_and(|t| {
@@ -68,10 +79,7 @@ impl Drop for DownloadGuard<'_> {
                             && t.state == yezi_model::models::DownloadState::Downloading
                             && t.downloaded_bytes == 0
                     }) {
-                        if let Some(task) = guard.snapshots.get_mut(&self.key) {
-                            task.state = yezi_model::models::DownloadState::Error;
-                            task.message = Some("下载准备已结束，未开始传输".into());
-                        }
+                        guard.snapshots.remove(&self.key);
                     }
                 }
             }
@@ -194,7 +202,12 @@ impl DownloadRegistry {
             return (expected.is_none() || expected == observed) && tx.send(true).is_ok();
         }
         let Some(id) = expected else { return false };
-        if observed == Some(id) {
+        if observed == Some(id)
+            || guard
+                .recently_closed
+                .iter()
+                .any(|closed| closed.0 == key && closed.1 == id)
+        {
             return false; // Transfer completed; never cancel the system installer.
         }
         guard
@@ -584,12 +597,12 @@ async fn download_with_idle_timeout(
             if local_len > 0 {
                 // Checking an existing file says nothing about bytes transferred.
                 emit(0, 0, 0, yezi_model::models::DownloadState::Verifying, None);
-                if let Ok((_, actual)) = sha256_of_file(&final_path).await {
-                    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-                        return Err(cancelled_download_err(
-                            trace_meta, local_len, local_len, &mut emit,
-                        ));
-                    }
+                let cached =
+                    sha256_of_file_cancellable(&final_path, cancel_rx.as_deref().cloned()).await;
+                if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    return Err(cancelled_download_err(trace_meta, 0, 0, &mut emit));
+                }
+                if let Ok((_, actual)) = cached {
                     if should_skip_download(local_len, &actual, expected) {
                         return SkipDone {
                             meta: trace_meta,
@@ -702,7 +715,7 @@ async fn download_with_idle_timeout(
         &tmp_path,
         expected_sha256,
         chunk_timeout,
-        cancel_rx,
+        cancel_rx.as_deref_mut(),
         |downloaded| {
             if last_emit.elapsed().as_millis() >= 200
                 || (total_bytes > 0 && downloaded == total_bytes)
@@ -814,11 +827,18 @@ async fn download_with_idle_timeout(
         }
     };
 
-    // 成功后 rename 到最终路径；Windows rename 不覆盖已存在目标，先删后改。
+    // Preserve an existing destination until the verified replacement is committed.
     let mut rename_ok = false;
     let mut last_rename_err: Option<std::io::Error> = None;
     for _ in 0..5 {
-        let _ = tokio::fs::remove_file(&final_path).await;
+        if cancel_rx.as_deref().is_some_and(|rx| *rx.borrow()) {
+            return Err(cancelled_download_err(
+                trace_meta,
+                downloaded,
+                total_bytes,
+                &mut emit,
+            ));
+        }
         match tokio::fs::rename(&tmp_path, &final_path).await {
             Ok(()) => {
                 rename_ok = true;
@@ -1372,6 +1392,91 @@ mod tests {
         assert_eq!(statuses.last().map(String::as_str), Some("cancelled"));
         let remaining: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert!(remaining.is_empty(), "cancelled download must delete .tmp");
+    }
+
+    #[tokio::test]
+    async fn redirects_slow_chunks_body_idle_and_connect_failure_keep_distinct_outcomes() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use yezi_model::models::DownloadState;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release_body, mut hold_body) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            for expected in ["/redirect", "/slow", "/stalled-body"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(std::str::from_utf8(&buf[..n])
+                    .unwrap()
+                    .starts_with(&format!("GET {expected} ")));
+                match expected {
+                    "/redirect" => {
+                        socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    }
+                    "/slow" => {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n").await.unwrap();
+                        for _ in 0..10 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            socket.write_all(b"x").await.unwrap();
+                        }
+                    }
+                    _ => {
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nx").await.unwrap();
+                        (&mut hold_body).await.unwrap();
+                    }
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let bypass = vec!["127.0.0.1".to_owned()];
+        let request = |url| super::DownloadRequest {
+            task_id: "tool",
+            download_url: url,
+            bypass_proxy_hosts: &bypass,
+            asset_name: "asset",
+            expected_sha256: None,
+            custom_download_dir: Some(dir.path()),
+        };
+        let idle = Duration::from_millis(700);
+        let mut terminal = None;
+        let url1 = format!("http://{addr}/redirect");
+        let (path, _) = super::download_with_idle_timeout(
+            request(&url1),
+            None,
+            |_, _, _, state, _| terminal = Some(state),
+            idle,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"xxxxxxxxxx");
+        let url2 = format!("http://{addr}/stalled-body");
+        let err = super::download_with_idle_timeout(
+            request(&url2),
+            None,
+            |_, _, _, state, _| terminal = Some(state),
+            idle,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, super::DownloadFailure::Failed(ref msg) if msg.contains("数据块")),
+            "{err:?}"
+        );
+        assert_eq!(terminal, Some(DownloadState::Error));
+        assert_eq!(std::fs::read(&path).unwrap(), b"xxxxxxxxxx");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        release_body.send(()).unwrap();
+        server.await.unwrap();
+        let err = super::download_with_idle_timeout(request(&url2), None, |_, _, _, _, _| {}, idle)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, super::DownloadFailure::Failed(ref msg) if msg.contains("无法连接")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

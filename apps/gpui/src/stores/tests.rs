@@ -1571,6 +1571,122 @@ fn requested_asset_survives_progress_updates() {
     );
 }
 
+/// Exercise the real GPUI queue, Tokio command and event pump; a recorder
+/// only proves dispatch and would miss cancellation before backend registration.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn download_and_install_commands_keep_cancellation_and_tamper_separate(cx: &mut TestAppContext) {
+    use crate::test_support::wait_until;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let listener = tokio
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio.spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if buf[..n].starts_with(b"GET /bad ") {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
+                        )
+                        .await;
+                } else {
+                    while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+                }
+            });
+        }
+    });
+    let name = "fixture-x86_64.AppImage";
+    let paused = "fixture/pending";
+    let bad = "fixture/corrupt";
+    {
+        let db = core.state.db().unwrap();
+        db.set_setting("download_dir", output.path().to_str().unwrap())
+            .unwrap();
+        for (id, route) in [(paused, "waiting"), (bad, "bad")] {
+            db.save_app_detail(
+                id,
+                &yezi_core::models::AppDetail {
+                    core: make_summary(id, &["linux"]).core,
+                    changelog: String::new(),
+                    readme_markdown: String::new(),
+                    readme_variants: None,
+                    releases: vec![yezi_core::models::ReleaseAsset {
+                        name: name.into(),
+                        download_url: format!("http://{addr}/{route}"),
+                        size_bytes: 1024 * 1024,
+                        sha256: Some("0".repeat(64)),
+                        os: "linux".into(),
+                        arch: "x86_64".into(),
+                        kind: "appimage".into(),
+                        recommended: true,
+                    }],
+                    cached_at: Some(yezi_core::now_secs()),
+                    is_stale: None,
+                    is_private: false,
+                },
+            )
+            .unwrap();
+        }
+    }
+    let (store, _pump) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::ZhCn);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        let pump = crate::app_runtime::spawn_core_event_pump(cx);
+        (AppStore::init(cx), pump)
+    });
+    wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+    store.update(cx, |s, cx| {
+        s.download_asset_only(paused, Some(name.into()), cx);
+        s.install_app_with_options(bad, Some(name.into()), None, false, cx);
+        s.cancel_download(paused, cx);
+    });
+    wait_until(cx, |cx| {
+        [paused, bad].iter().all(|id| {
+            store
+                .read(cx)
+                .downloads
+                .get(id)
+                .is_some_and(|task| task.command_finished)
+        })
+    });
+    cx.update(|cx| {
+        let s = store.read(cx);
+        assert_eq!(
+            s.downloads.get(paused).unwrap().status,
+            DownloadTaskStatus::Cancelled
+        );
+        let task = s.downloads.get(bad).unwrap();
+        assert!(task.is_tampered());
+        assert_eq!(task.status, DownloadTaskStatus::Error);
+        assert_ne!(task.attempt_id, s.downloads.get(paused).unwrap().attempt_id);
+    });
+    store.update(cx, |s, cx| {
+        let failure = s.downloads.get(bad).unwrap().clone();
+        let attempt = failure.attempt_id;
+        s.retry_download_task(failure, cx);
+        assert_eq!(s.downloads.get(bad).unwrap().attempt_id, attempt);
+    });
+    assert_eq!(output.path().read_dir().unwrap().count(), 0);
+    assert!(core
+        .state
+        .db()
+        .unwrap()
+        .get_installed_app(bad)
+        .unwrap()
+        .is_none());
+    server.abort();
+}
+
 #[gpui::test]
 async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
     cx: &mut TestAppContext,

@@ -342,7 +342,8 @@ pub fn render_download_task_row(
                     )
                 })
                 .when(
-                    is_cancelled || task.status == DownloadTaskStatus::Error,
+                    !task.is_tampered()
+                        && (is_cancelled || task.status == DownloadTaskStatus::Error),
                     |this| {
                         this.child(
                             Button::new(SharedString::from(format!("dl-retry-{}", task.app_id)))

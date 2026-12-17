@@ -308,7 +308,7 @@ impl DownloadStore {
             return;
         };
         let item = &mut self.tasks[idx];
-        if item.status == DownloadTaskStatus::Cancelled {
+        if item.status == DownloadTaskStatus::Cancelled || item.is_tampered() {
             return;
         }
         if !res.file_name.is_empty() {
@@ -331,7 +331,7 @@ impl DownloadStore {
             return;
         };
         let item = &mut self.tasks[idx];
-        if item.status == DownloadTaskStatus::Cancelled {
+        if item.status == DownloadTaskStatus::Cancelled || item.is_tampered() {
             return;
         }
         item.status = DownloadTaskStatus::Completed;
@@ -369,6 +369,24 @@ impl DownloadStore {
 
     /// New commands use typed cancellation receipts. An attempted cancellation
     /// alone cannot turn a genuine error into a cancellation.
+    pub(crate) fn mark_command_error(
+        &mut self,
+        id: &str,
+        error: &yezi_core::AppError,
+    ) -> TaskFailureOutcome {
+        if matches!(error, yezi_core::AppError::IntegrityMismatch(_)) {
+            let key = canonical_lookup_id(id);
+            if let Some(&idx) = self.index_by_id.get(&key) {
+                let item = &mut self.tasks[idx];
+                item.last_core_state = Some(DownloadState::Tampered);
+                item.is_cancelling = false;
+                item.status = DownloadTaskStatus::Error;
+                item.message = Some(error.to_string());
+            }
+        }
+        self.mark_error(id, error.to_string())
+    }
+
     pub fn mark_error(&mut self, id: &str, message: impl Into<String>) -> TaskFailureOutcome {
         let key = canonical_lookup_id(id);
         let Some(&idx) = self.index_by_id.get(&key) else {
@@ -837,6 +855,29 @@ mod lifecycle_tests {
         p.attempt_id = Some(second);
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert!(ds.get(id).is_none());
+    }
+
+    #[test]
+    fn typed_mismatch_receipt_needs_no_terminal_progress_frame() {
+        for mode in [DownloadTaskMode::Install, DownloadTaskMode::DownloadOnly] {
+            let mut store = DownloadStore::new();
+            let id = "acme/tool";
+            let attempt =
+                store.begin_command(id, mode, None, None, None, DownloadTaskMeta::default());
+            store.set_cancelling(id, true);
+            let mismatch = yezi_core::AppError::IntegrityMismatch("digest differs".into());
+            assert_eq!(
+                store.mark_command_error(id, &mismatch),
+                TaskFailureOutcome::Error
+            );
+            let mut late = progress(id, DownloadState::Cancelled);
+            late.attempt_id = Some(attempt);
+            store.apply_progress(&late, DownloadTaskMeta::default());
+            let task = store.get(id).unwrap();
+            assert!(task.is_tampered());
+            assert_eq!(task.status, DownloadTaskStatus::Error);
+            assert_eq!(task.message.as_deref(), Some("digest differs"));
+        }
     }
 
     #[test]

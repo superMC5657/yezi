@@ -9,7 +9,7 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { cancellationStage, installErrorMessage, readInstallApproval } from '../../services/api/installer';
+import { cancellationStage, installErrorMessage, integrityFailureMessage, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -214,7 +214,7 @@ export function useInstallState({
           return { status: 'cancelled' };
         }
         const errStr = installErrorMessage(err, t('install_confirm.unverified_source'));
-        markTaskError(key, errStr);
+        markTaskError(key, errStr, integrityFailureMessage(err) !== undefined);
         // 详情已展示当前任务的错误，离开该应用后才需要全局通知。
         if (!hasInlineFeedback(key)) opts.onError?.(errStr);
         if (opts.rethrowOnFailure) {
@@ -301,8 +301,10 @@ export function useInstallState({
           markTaskCancelled(key, message);
           if (!hasInlineFeedback(key)) showToast(message, 'info');
         } else {
-          markTaskError(key, String(err));
-          if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: String(err) }), 'error');
+          const integrity = integrityFailureMessage(err);
+          const message = integrity ?? String(err);
+          markTaskError(key, message, integrity !== undefined);
+          if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: message }), 'error');
         }
         throw err;
       } finally {
@@ -591,6 +593,7 @@ export function useInstallState({
 
   const handleRetryDownloadTask = useCallback(
     (task: DownloadTaskItem) => {
+      if (task.isTampered) return;
       if (task.mode === 'download_only') {
         void handleDownloadAsset(task.rawAppId, task.requestedAsset).catch(() => undefined);
       } else if (task.mode === 'update') {

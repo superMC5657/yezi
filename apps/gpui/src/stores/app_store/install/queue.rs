@@ -533,7 +533,11 @@ impl AppStore {
                 if let Some(stage) = yezi_core::services::cancellation_stage(&err.error) {
                     self.finish_cancellation(id, stage, job.in_batch, cx);
                     Outcome::Skipped
-                } else if self.downloads.mark_error(id, &message).is_user_cancel() {
+                } else if self
+                    .downloads
+                    .mark_command_error(id, &err.error)
+                    .is_user_cancel()
+                {
                     Outcome::Skipped
                 } else {
                     if !job.in_batch && !self.detail_visible(id) {

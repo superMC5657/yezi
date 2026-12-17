@@ -175,6 +175,8 @@ export type DownloadTaskMode = 'install' | 'update' | 'download_only';
 export type DownloadTaskStatus = 'downloading' | 'installing' | 'completed' | 'cancelled' | 'error';
 
 export interface DownloadTaskItem {
+  /** Distinguishes delayed UI acknowledgements, including same-millisecond retries. */
+  commandGeneration?: number;
   appId: string;
   rawAppId: string;
   appName: string;

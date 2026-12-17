@@ -844,6 +844,30 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.install_failed'), 'error');
   });
 
+  it.each(['install', 'download_only'])('校验失败无需等进度事件，普通重试不会复用异常文件：%s', async (mode) => {
+    const { rendered } = renderInstall();
+    const message = 'SHA-256 mismatch: observed bytes differ';
+    const failure = { kind: 'integrity_mismatch', message };
+    const command = mode === 'install' ? mocks.installApp : mocks.downloadAsset;
+    command.mockRejectedValueOnce(failure);
+    await act(async () => {
+      const action = mode === 'install'
+        ? rendered.result.current.handleInstallApp('acme/tool')
+        : rendered.result.current.handleDownloadAsset('acme/tool');
+      if (mode === 'install') await expect(action).rejects.toThrow(message);
+      else await expect(action).rejects.toBe(failure);
+    });
+    act(() => { mocks.progressCb?.({
+      task_id: 'acme/tool', downloaded_bytes: 0, total_bytes: 0,
+      speed_bytes_per_sec: 0, state: 'cancelled',
+    }); });
+    const failed = rendered.result.current.downloadTasks[0];
+    expect(failed).toMatchObject({ status: 'error', isTampered: true, isCancelling: false, message });
+    act(() => { rendered.result.current.handleRetryDownloadTask(failed); });
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.installedApps).toEqual([]);
+  });
+
   it('download_only 完成后保留 completed 状态与文件路径', async () => {
     const { rendered } = renderInstall();
     const res: DownloadAssetResult = {

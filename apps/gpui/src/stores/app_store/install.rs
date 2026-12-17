@@ -124,7 +124,7 @@ impl AppStore {
                     self.finish_cancellation(id, stage, false, cx);
                 } else {
                     let message = err.to_string();
-                    self.downloads.mark_error(id, &message);
+                    self.downloads.mark_command_error(id, &err);
                     if !self.detail_visible(id) {
                         self.emit_toast(
                             t_args(
@@ -297,7 +297,7 @@ impl AppStore {
         task: crate::stores::DownloadTaskItem,
         cx: &mut Context<Self>,
     ) {
-        if YeziGlobal::try_global(cx).is_none() {
+        if task.is_tampered() || YeziGlobal::try_global(cx).is_none() {
             return;
         }
         let raw_id = task.raw_app_id;

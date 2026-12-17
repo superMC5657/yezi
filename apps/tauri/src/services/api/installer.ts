@@ -116,7 +116,15 @@ export function readInstallApproval(error: unknown): InstallApproval | undefined
 }
 
 /** 用户可见错误禁止包含确认令牌、机器前缀或未经检查的文件名。 */
+export function integrityFailureMessage(error: unknown): string | undefined {
+  if (error && typeof error === 'object' && 'kind' in error && error.kind === 'integrity_mismatch' &&
+      'message' in error && typeof error.message === 'string') return error.message;
+  return undefined;
+}
+
 export function installErrorMessage(error: unknown, unverifiedMessage: string): string {
+  const integrity = integrityFailureMessage(error);
+  if (integrity !== undefined) return integrity;
   const normalized = normalizeInstallError(error);
   return normalized instanceof UnverifiedInstallError ? unverifiedMessage : String(normalized);
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type {
   AppSummary,
@@ -28,6 +28,7 @@ export function useDownloadTasks({
   showToast,
   t,
 }: UseDownloadTasksParams) {
+  const nextCommandGeneration = useRef(0);
   const [downloadTasks, setDownloadTasks] = useState<DownloadTaskItem[]>([]);
   const downloadTasksRef = useLatestRef(downloadTasks);
   const appsRef = useLatestRef(apps);
@@ -95,6 +96,7 @@ export function useDownloadTasks({
         customInstallDir,
         singleFileName,
         startedAt: Date.now(),
+        commandGeneration: ++nextCommandGeneration.current,
       };
       upsertTask(key, () => item);
     },
@@ -111,7 +113,7 @@ export function useDownloadTasks({
   const markTaskCompleted = useCallback(
     (key: string, res: DownloadAssetResult) => {
       upsertTask(key, (cur) =>
-        cur
+        cur && !cur.isTampered
           ? {
               ...cur,
               assetName: res.file_name || cur.assetName,
@@ -123,7 +125,7 @@ export function useDownloadTasks({
               downloadResult: res,
               finishedAt: Date.now(),
             }
-          : null,
+          : cur ?? null,
       );
     },
     [upsertTask],
@@ -149,7 +151,7 @@ export function useDownloadTasks({
   );
 
   const markTaskError = useCallback(
-    (key: string, message: string) => {
+    (key: string, message: string, tampered = false) => {
       upsertTask(key, (cur) =>
         cur
           ? {
@@ -158,6 +160,7 @@ export function useDownloadTasks({
               speedBytesPerSec: 0,
               isCancelling: false,
               isVerifying: false,
+              isTampered: cur.isTampered || tampered,
               message: cur.isTampered ? cur.message || message : message,
               finishedAt: Date.now(),
             }
@@ -251,7 +254,7 @@ export function useDownloadTasks({
       upsertTask(key, (item) => (item ? { ...item, isCancelling: true } : null));
       const resetCancelling = () => {
         upsertTask(key, (item) =>
-          item && item.status === 'downloading' && item.startedAt === cur.startedAt ? { ...item, isCancelling: false } : item ?? null,
+          item && item.status === 'downloading' && item.commandGeneration === cur.commandGeneration ? { ...item, isCancelling: false } : item ?? null,
         );
       };
       try {

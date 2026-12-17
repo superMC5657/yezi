@@ -6,6 +6,7 @@ use thiserror::Error;
 #[serde(rename_all = "snake_case")]
 pub enum AppErrorKind {
     UnverifiedChecksum,
+    IntegrityMismatch,
     DraftIdConflict,
     Cancelled,
     InvalidInput,
@@ -24,6 +25,10 @@ pub enum AppError {
 
     #[error("unverified-asset-required: 该资产未提供官方 SHA-256 校验清单，无法验证文件完整性，已默认拒绝安装。可在确认弹窗了解风险后显式继续，或改用带 checksums 清单的版本 ({asset_name})")]
     UnverifiedChecksum { app_id: String, asset_name: String },
+
+    /// A published digest exists and does not match the downloaded bytes.
+    #[error("{0}")]
+    IntegrityMismatch(String),
 
     #[error("draft-id-conflict: 已存在相同 ID：{0}")]
     DraftIdConflict(String),
@@ -78,6 +83,7 @@ impl AppError {
     pub fn kind(&self) -> AppErrorKind {
         match self {
             Self::UnverifiedChecksum { .. } => AppErrorKind::UnverifiedChecksum,
+            Self::IntegrityMismatch(_) => AppErrorKind::IntegrityMismatch,
             Self::DraftIdConflict(_) => AppErrorKind::DraftIdConflict,
             Self::Cancelled(_) | Self::AuthorizationCancelled => AppErrorKind::Cancelled,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,

@@ -624,8 +624,10 @@ pub async fn download_asset(
     app_id: String,
     asset_name: Option<String>,
     attempt_id: Option<u64>,
-) -> AppResult<DownloadAssetResult> {
-    services::download_asset_attempt(&rt.state, app_id, asset_name, attempt_id).await
+) -> Result<DownloadAssetResult, serde_json::Value> {
+    services::download_asset_attempt(&rt.state, app_id, asset_name, attempt_id)
+        .await
+        .map_err(|error| install_failure_payload(error.into()))
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -672,6 +674,9 @@ pub async fn install_app(
 }
 
 fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> serde_json::Value {
+    if let AppError::IntegrityMismatch(message) = &failure.error {
+        return serde_json::json!({"kind":"integrity_mismatch", "message":message});
+    }
     if let Some(stage) = services::cancellation_stage(&failure.error) {
         return serde_json::json!({"kind":"cancelled","stage":stage});
     }
@@ -703,6 +708,10 @@ fn installer_failure_ipc_preserves_cancellation_stage_and_real_failures() {
             serde_json::json!({"kind": "cancelled", "stage": stage})
         );
     }
+    assert_eq!(
+        install_failure_payload(AppError::IntegrityMismatch("digest differs".into()).into()),
+        serde_json::json!({"kind": "integrity_mismatch", "message":"digest differs"})
+    );
     let message = "无法确认归属，请取消纳管";
     assert_eq!(
         install_failure_payload(AppError::new(message).into()),

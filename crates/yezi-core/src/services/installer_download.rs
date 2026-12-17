@@ -63,3 +63,215 @@ pub fn open_folder(path: &std::path::Path) -> AppResult<bool> {
     }
     Ok(super::system::open_desktop_path(path, false)?)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod lifecycle_tests {
+    use crate::installer::InstallRequest;
+    use crate::models::{AppDetail, DownloadState};
+    use crate::runtime::{BootstrapOptions, CoreRuntime};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const FIXTURE_BYTES: usize = 1024 * 1024;
+    fn cached_release(id: &str, name: &str, url: &str) -> AppDetail {
+        serde_json::from_value(serde_json::json!({
+            "id":id, "name":"Tool", "owner":"fixture", "repo":"tool",
+            "icon":"", "icon_bg":"", "description":"", "stars":0, "forks":0, "license":"",
+            "latest_version":"v1", "category":"test", "category_name":"test", "is_verified":false,
+            "platforms":["linux"], "changelog":"", "readme_markdown":"", "cached_at":crate::now_secs(),
+            "releases":[{"name":name,"size_bytes":FIXTURE_BYTES,"os":"linux","arch":"x86_64","kind":"appimage","download_url":url,
+                "sha256":"9bc1b2a288b26af7257a36277ae3816a7d4f16e89c1e7e77d0a5c48bad62b360"}]
+        })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn facade_mismatch_is_a_final_receipt_and_no_installer_is_called() {
+        let data = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let mut options = BootstrapOptions::new(tokio::runtime::Handle::current());
+        options.data_dir = Some(data.path().into());
+        options.background_tasks = false;
+        options.init_logger = false;
+        let rt = CoreRuntime::bootstrap(options).unwrap();
+        let id = "fixture/tool";
+        let name = "tool-x86_64.AppImage";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/asset", listener.local_addr().unwrap());
+        let serve = tokio::spawn(async move {
+            for byte in [b'b', b'b', b'a'] {
+                let content = vec![byte; FIXTURE_BYTES];
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut request = [0; 2048];
+                assert!(sock.read(&mut request).await.unwrap() > 0);
+                sock.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        content.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+                sock.write_all(&content).await.unwrap();
+            }
+        });
+        let detail = cached_release(id, name, &url);
+        rt.state.db().unwrap().save_app_detail(id, &detail).unwrap();
+        rt.state
+            .db()
+            .unwrap()
+            .set_setting("download_dir", downloads.path().to_str().unwrap())
+            .unwrap();
+        let installer = rt.installer();
+        for (attempt, install) in [(21, false), (22, true)] {
+            let error = if install {
+                installer
+                    .install_app_attempt(
+                        InstallRequest {
+                            app_id: id.into(),
+                            asset_name: Some(name.into()),
+                            ..Default::default()
+                        },
+                        None,
+                        Some(attempt),
+                    )
+                    .await
+                    .unwrap_err()
+                    .error
+            } else {
+                installer
+                    .download_asset_attempt(id, Some(name), Some(attempt))
+                    .await
+                    .unwrap_err()
+            };
+            assert!(
+                matches!(error, crate::AppError::IntegrityMismatch(_)),
+                "{error:?}"
+            );
+            let snapshot = installer.downloads_snapshot();
+            assert_eq!(snapshot[0].state, DownloadState::Tampered);
+            assert_eq!(snapshot[0].attempt_id, Some(attempt));
+            assert!(!installer
+                .cancel_download_attempt(id, Some(attempt))
+                .unwrap());
+            assert!(installer.get_installed_apps().await.unwrap().is_empty());
+            assert_eq!(downloads.path().read_dir().unwrap().count(), 0);
+        }
+        let result = installer
+            .download_asset_attempt(id, Some(name), Some(23))
+            .await
+            .unwrap();
+        assert!(result.verified);
+        assert_eq!(
+            std::fs::read(result.file_path).unwrap(),
+            vec![b'a'; FIXTURE_BYTES]
+        );
+        assert_eq!(
+            installer.downloads_snapshot()[0].state,
+            DownloadState::Verified
+        );
+        serve.await.unwrap();
+    }
+    #[tokio::test]
+    async fn facade_reports_cancel_or_idle_timeout_while_headers_are_pending() {
+        let data = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(data.path().into());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let rt = CoreRuntime::bootstrap(opts).unwrap();
+        let installer = rt.installer();
+        let id = "fixture/tool";
+        let name = "tool-x86_64.AppImage";
+        rt.state
+            .db()
+            .unwrap()
+            .set_setting("download_dir", downloads.path().to_str().unwrap())
+            .unwrap();
+        for (attempt, install, cancel) in [
+            (31, false, true),
+            (32, true, true),
+            (33, false, false),
+            (34, true, false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/waiting", listener.local_addr().unwrap());
+            rt.state
+                .db()
+                .unwrap()
+                .save_app_detail(id, &cached_release(id, name, &url))
+                .unwrap();
+            let command = async {
+                if install {
+                    installer
+                        .install_app_attempt(
+                            InstallRequest {
+                                app_id: id.into(),
+                                asset_name: Some(name.into()),
+                                ..Default::default()
+                            },
+                            None,
+                            Some(attempt),
+                        )
+                        .await
+                        .unwrap_err()
+                        .error
+                } else {
+                    installer
+                        .download_asset_attempt(id, Some(name), Some(attempt))
+                        .await
+                        .unwrap_err()
+                }
+            };
+            let blocked = async {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                assert!(sock.read(&mut buf).await.unwrap() > 0);
+                if cancel {
+                    assert!(installer
+                        .cancel_download_attempt(id, Some(attempt))
+                        .unwrap());
+                } else {
+                    // Advance the runtime clock only after the server has read
+                    // the real GET; keep the socket open throughout the stall.
+                    tokio::time::pause();
+                    tokio::time::advance(std::time::Duration::from_secs(
+                        yezi_net::config::get_project_config()
+                            .network
+                            .chunk_timeout_seconds
+                            + 1,
+                    ))
+                    .await;
+                    tokio::time::resume();
+                }
+                while sock.read(&mut buf).await.unwrap_or(0) > 0 {}
+            };
+            let (error, ()) = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                tokio::join!(command, blocked)
+            })
+            .await
+            .unwrap();
+            if cancel {
+                assert_eq!(
+                    crate::services::cancellation_stage(&error),
+                    Some(crate::services::CancellationStage::Download)
+                );
+                assert_eq!(
+                    installer.downloads_snapshot()[0].state,
+                    DownloadState::Cancelled
+                );
+            } else {
+                assert!(error.to_string().contains("响应头超时"), "{error}");
+                assert_eq!(
+                    installer.downloads_snapshot()[0].state,
+                    DownloadState::Error
+                );
+            }
+            assert!(!installer
+                .cancel_download_attempt(id, Some(attempt))
+                .unwrap());
+            assert!(installer.get_installed_apps().await.unwrap().is_empty());
+            assert_eq!(downloads.path().read_dir().unwrap().count(), 0);
+        }
+    }
+}
