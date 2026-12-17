@@ -174,6 +174,154 @@ mod lifecycle_tests {
     }
 
     #[tokio::test]
+    async fn foreign_release_for_three_projected_hosts_downloads_only_the_named_real_archive() {
+        use crate::installer::capabilities::InstallEnvironment;
+        use sha2::{Digest, Sha256};
+        use std::io::{Cursor, Write};
+        use yezi_assets::{DetectedArch as Arch, DetectedOs as Os, TargetHost};
+
+        // The public explicit download command intentionally has no host parameter:
+        // OS/CPU only affect the preceding production capability projection.
+        for (host, local, foreign, script, contents) in [
+            (
+                TargetHost::new(Os::Linux, Arch::X86_64),
+                "linux-x64",
+                (Os::Windows, Arch::Aarch64),
+                "tool.cmd",
+                "@echo off\r\necho fixture\r\n",
+            ),
+            (
+                TargetHost::new(Os::Windows, Arch::Aarch64),
+                "windows-arm64",
+                (Os::MacOS, Arch::X86_64),
+                "tool.command",
+                "#!/bin/sh\nprintf 'mac fixture\\n'\n",
+            ),
+            (
+                TargetHost::new(Os::MacOS, Arch::X86_64),
+                "macos-x64",
+                (Os::Linux, Arch::Aarch64),
+                "tool.sh",
+                "#!/bin/sh\nprintf 'linux fixture\\n'\n",
+            ),
+        ] {
+            let (os, arch) = foreign;
+            let name = format!("tool-{}-{}.zip", os.as_str(), arch.as_str());
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file(script, opts.unix_permissions(0o755))
+                .unwrap();
+            zip.write_all(contents.as_bytes()).unwrap();
+            zip.start_file("release-notes.txt", opts).unwrap();
+            zip.write_all(&vec![b'x'; FIXTURE_BYTES]).unwrap();
+            let bytes = zip.finish().unwrap().into_inner();
+            let sha = hex::encode(Sha256::digest(&bytes));
+            let data = tempfile::tempdir().unwrap();
+            let downloads = tempfile::tempdir().unwrap();
+            let mut options = BootstrapOptions::new(tokio::runtime::Handle::current());
+            options.data_dir = Some(data.path().into());
+            options.background_tasks = false;
+            options.init_logger = false;
+            let rt = CoreRuntime::bootstrap(options).unwrap();
+            let db_file = rusqlite::Connection::open(data.path().join("yezi.db")).unwrap();
+            // Observe actual durable writes, including a transient registration later deleted.
+            db_file
+                .execute_batch("CREATE TABLE observed_download_side_effects(name TEXT NOT NULL);")
+                .unwrap();
+            for table in [
+                "installed_apps",
+                "installation_instances",
+                "installer_evidence",
+                "lifecycle_operations",
+                "installation_revisions",
+                "uninstall_history",
+                "desktop_shortcuts",
+            ] {
+                for action in ["INSERT", "UPDATE", "DELETE"] {
+                    db_file
+                        .execute_batch(&format!(
+                            "CREATE TRIGGER watch_{table}_{action} AFTER {action} ON {table}
+                         BEGIN INSERT INTO observed_download_side_effects VALUES ('{table}'); END;"
+                        ))
+                        .unwrap();
+                }
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let id = "fixture/tool";
+            let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+            let mut detail = cached_release(id, &name, &url);
+            let selected = &mut detail.releases[0];
+            selected.os = os.as_str().into();
+            selected.arch = arch.as_str().into();
+            selected.kind = "zip".into();
+            selected.sha256 = Some(sha.clone());
+            selected.size_bytes = bytes.len() as u64;
+            let mut compatible = selected.clone();
+            compatible.name = format!("tool-{local}.zip");
+            compatible.os = host.os.as_str().into();
+            compatible.arch = host.arch.as_str().into();
+            compatible.download_url =
+                format!("http://{}/not-selected.zip", listener.local_addr().unwrap());
+            detail.releases.insert(0, compatible);
+            InstallEnvironment::default().project(&mut detail, host);
+            assert!(detail.releases[0].actions.unwrap().install.can_attempt());
+            let foreign_actions = detail.releases[1].actions.unwrap();
+            assert!(
+                foreign_actions.download.can_attempt() && !foreign_actions.install.can_attempt()
+            );
+            {
+                let db = rt.state.db().unwrap();
+                db.set_setting("download_dir", downloads.path().to_str().unwrap())
+                    .unwrap();
+                db.save_app_detail(id, &detail).unwrap();
+            }
+            let send = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                let size = socket.read(&mut buf).await.unwrap();
+                assert!(buf[..size].starts_with(format!("GET /{name} HTTP/").as_bytes()));
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                socket.write_all(&bytes).await.unwrap();
+            };
+            let installer = rt.installer();
+            let (result, ()) = tokio::join!(
+                installer.download_asset_attempt(id, Some(&name), Some(310)),
+                send
+            );
+            let result = result.unwrap();
+            assert!(result.verified);
+            assert_eq!(result.sha256, sha);
+            assert_eq!(result.file_name, format!("fixturetool_{name}"));
+            assert_eq!(result.dir, downloads.path());
+            assert_eq!(result.file_path, downloads.path().join(&result.file_name));
+            assert_eq!(std::fs::read(&result.file_path).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(downloads.path()).unwrap().count(), 1);
+            let writes: u32 = db_file
+                .query_row(
+                    "SELECT count(*) FROM observed_download_side_effects",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                writes, 0,
+                "unexpected installation, ownership or shortcut write for {local}"
+            );
+            assert!(installer.get_installed_apps().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn facade_manual_archive_cache_withdrawal_and_unsigned_transport() {
         let data = tempfile::tempdir().unwrap();
         let downloads = tempfile::tempdir().unwrap();
