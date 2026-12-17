@@ -37,3 +37,6 @@ Blocked by: none
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+基线 f55ee5d5。真实 ModalShell + 安装 Hook 的红灯：确认窗先挂载、详情后挂载，后台安装器取消误得 0 次 Toast（反序为 1）；9ed40ee0 修正实际层级/同层顺序/独立审核层与焦点，279e2e4b 修正成功归属。Linux `pnpm --dir apps/tauri exec vitest run src/components/ModalShell.test.tsx src/components/useModalA11y.test.tsx src/app/hooks/useInstallState.test.tsx`：84/84；tsc --noEmit 通过。包含真实 DOM 弹窗、遮挡两种顺序、隐藏 tab、延迟结果与重开、安装/更新/仅下载成功及授权/安装器取消、Tab/Escape；IPC 是受控替身。
+GPUI 由实际 ReviewLayer 的同一可见判定决定是否抑制 Toast；真实 AppStore 队列测试 `separate_review_layer_keeps_the_covered_detail_failure_visible` 和既有焦点/混合批次测试待集成运行。原生视窗显示与系统辅助技术均未冒充测试。

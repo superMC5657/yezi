@@ -28,7 +28,7 @@ Blocked by: none
 
 ## 实施验收清单
 
-- [ ] 本地 HTTP 用屏障暂停 Release、首个响应头、缓存校验、文件提交前等阶段，各只点击一次。可取消阶段收敛为下载取消，安装器调用次数为零。
+- [x] 本地 HTTP 用屏障暂停 Release、首个响应头、缓存校验、文件提交前等阶段，各只点击一次。可取消阶段收敛为下载取消，安装器调用次数为零。
 - [ ] 取消与最后一帧、校验失败、安装开始竞态，保留真实结果。每次结束后锁、任务登记和临时文件均可核对。
 - [ ] Tauri Hook 和 GPUI 队列分别运行延迟回执、连续重试、切换详情和跨应用并发，提交的 attempt 可追踪。
 
@@ -39,3 +39,6 @@ Blocked by: none
 以生产入口复现，保留真实成功及失败的回归测试。用户可见行为先在共享核心定义，再分别验收 Tauri 和 GPUI，包含延迟或失败回执。只涉及渲染时保持核心契约不变。完成后在下方追加证据。
 
 ## Comments
+
+基线 f55ee5d5，Linux，S04 实现 d5bd69be / f32fc241。背压 Release GET 的真实 HTTP 缩小为 9cc01b65；两个入口只点一次，临时 SQLite 无安装副作用、目录空、锁可重取。完整 staging 文件被真实文件系统发布屏障拦住后单次取消（7bce9b2a）；缓存 SHA 每块可取消、响应头/正文单次取消与晚取消保护也有覆盖。
+独立 target：`cargo test --locked -p yezi-desktop --lib -- installer::download` 33 通过；Core 下载服务组 7 通过，另 `cancelling_real_release_request_releases_both_command_paths` 1 通过。两包 strict Clippy 均过。Tauri IPC 13 通过（52ed5863），验证跨应用、迟到取消与下一次尝试分别传入正确 ID。GPUI 真 AppStore/Tokio/事件泵取消与另一应用校验失败回归已写，待集成 Linux 无头验证；原生系统安装器启动后的竞争未验证。
