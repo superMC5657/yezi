@@ -60,3 +60,5 @@ Blocked by: 17, 24
 - [ ] 在 Windows 测试 GUI/CLI 启动工作目录及真实加载。
 - [x] 改名后的独立文件由实际 Release 首次安装，含空格和中文的原路径可经 SQLite 重开及两次更新保留，邻居不变。
 - [ ] 完成自管目录的两次升级、整代 DLL/入口、配置和清单验证，再在 Windows 启动两个布局。
+
+- 在固定候选 `fc58c84b` 运行 Core 公开安装/更新入口的 `linked_portable_directories_keep_complete_versions_and_recovery_after_reopen` 成功。Windows GUI/CLI、同目录两级真实链接的 DLL均使用三个可区分的发行版：逐字节核对整代主程序与库、旧资源退出清单、带空格及中文的原目录、用户自建配置与相邻文件；每次都重新连接 SQLite。只读目标拒绝，写库中断后记录待核实且旧整目录备份完整，不把失败说成成功或自动回滚。这是 Linux 侧对真实文件和数据库的结果，不代表在目标系统成功启动、遇到共享锁、通过签名/隔离策略或批准卸载。
