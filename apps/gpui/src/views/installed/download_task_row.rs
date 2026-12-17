@@ -510,6 +510,7 @@ mod tests {
             single_file_name: None,
             file_path: None,
             sha256: None,
+            source_token: None,
             verified,
             last_core_state: Some(yezi_core::models::DownloadState::Downloading),
             started_at_ms: 0,

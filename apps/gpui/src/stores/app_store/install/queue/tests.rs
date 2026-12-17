@@ -280,6 +280,7 @@ fn run_visibility_matrix(cx: &mut TestAppContext, receipt: MatrixReceipt) {
                         error.map_or_else(
                             || {
                                 Ok(DownloadAssetResult {
+                        source_token:None,
                                     file_path: "/cache/tool".into(),
                                     file_name: "tool".into(),
                                     dir: "/cache".into(),
@@ -465,6 +466,7 @@ fn header_timeout_feedback_in_both_command_paths_yields_to_a_fresh_download(
             s.receive_download(
                 id,
                 Ok(DownloadAssetResult {
+                    source_token: None,
                     file_path: "/cache/tool".into(),
                     file_name: "tool".into(),
                     dir: "/cache".into(),
@@ -1471,6 +1473,7 @@ fn interleaved_command_order_through_real_gpui_receipts_and_event_pump(cx: &mut 
                 "ok" => s.receive_download(
                     key,
                     Ok(DownloadAssetResult {
+                        source_token: None,
                         file_path: "/cache/tool.zip".into(),
                         file_name: "tool.zip".into(),
                         dir: "/cache".into(),

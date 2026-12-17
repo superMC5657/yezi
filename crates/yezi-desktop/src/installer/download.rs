@@ -15,6 +15,28 @@ pub struct DownloadAssetResult {
     pub dir: std::path::PathBuf,
     pub sha256: String,
     pub verified: bool,
+    /// Opaque release identity; never serialize the source URL or any credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_token: Option<String>,
+}
+
+/// Both shells compare the same public release generation. An unversioned or
+/// unstamped source is insufficient evidence to attach an unsigned receipt.
+pub fn source_token(tag: &str, stamp: Option<i64>, asset: &ReleaseAsset) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let stamp = stamp?;
+    if tag.is_empty() || stamp <= 0 || asset.download_url.is_empty() {
+        return None;
+    }
+    let identity = serde_json::to_vec(&(
+        tag,
+        stamp.to_string(),
+        &asset.name,
+        &asset.download_url,
+        asset.size_bytes.to_string(),
+    ))
+    .ok()?;
+    Some(format!("{:x}", Sha256::digest(identity)))
 }
 
 /// 无官方 SHA-256 校验清单时的安装门禁：默认拒绝并返回 [`AppError::UnverifiedChecksum`]，
@@ -169,6 +191,7 @@ pub(crate) struct PreparedDownload {
     pub asset: ReleaseAsset,
     pub dest_path: std::path::PathBuf,
     pub actual_sha256: String,
+    pub source_token: Option<String>,
 }
 
 /// 拉取应用详情（自动择包时绕过 TTL 做条件请求重验，防止回退到已知过期旧版）。
@@ -540,7 +563,7 @@ pub(crate) async fn prepare_and_download_asset(
     missing_asset_err: &str,
 ) -> AppResult<PreparedDownload> {
     let mut session = DownloadSession::begin(hub, state, app_id);
-    let (_, asset) = session
+    let (detail, asset) = session
         .prepare(select_download_asset_typed(
             state,
             app_id,
@@ -556,6 +579,7 @@ pub(crate) async fn prepare_and_download_asset(
         .map_err(into_app_error)?;
 
     Ok(PreparedDownload {
+        source_token: source_token(&detail.core.latest_version, detail.cached_at, &asset),
         asset,
         dest_path,
         actual_sha256,
@@ -601,6 +625,7 @@ pub async fn download_only(
         file_name,
         dir,
         sha256: prep.actual_sha256,
+        source_token: prep.source_token,
         verified,
     })
 }

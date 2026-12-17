@@ -221,6 +221,7 @@ export interface DownloadAssetResult {
   dir: string;
   sha256: string;
   verified: boolean;
+  source_token?: string;
 }
 
 /** 全部合法视图，顺序即侧栏渲染顺序。 */

@@ -85,6 +85,7 @@ pub struct DownloadTaskItem {
     pub single_file_name: Option<String>,
     pub file_path: Option<PathBuf>,
     pub sha256: Option<String>,
+    pub source_token: Option<String>,
     pub verified: Option<bool>,
     /// 最近一次收到的核心侧状态（进度帧或 resync 快照）。
     pub last_core_state: Option<DownloadState>,
@@ -349,6 +350,7 @@ impl DownloadStore {
             single_file_name: None,
             file_path: None,
             sha256: None,
+            source_token: None,
             verified: None,
             last_core_state: Some(DownloadState::Downloading),
             started_at_ms: now_millis(),
@@ -385,6 +387,7 @@ impl DownloadStore {
         item.is_cancelling = false;
         item.file_path = Some(PathBuf::from(&res.file_path));
         item.sha256 = Some(res.sha256.clone());
+        item.source_token.clone_from(&res.source_token);
         item.verified = Some(res.verified);
         item.finished_at_ms = Some(now_millis());
         item.command_finished = true;
@@ -821,6 +824,7 @@ impl DownloadStore {
                 single_file_name: existing.as_ref().and_then(|e| e.single_file_name.clone()),
                 custom_install_dir: existing.as_ref().and_then(|e| e.custom_install_dir.clone()),
                 file_path: existing.as_ref().and_then(|e| e.file_path.clone()),
+                source_token: existing.as_ref().and_then(|e| e.source_token.clone()),
                 sha256: existing.as_ref().and_then(|e| e.sha256.clone()),
                 verified: verified.or_else(|| existing.as_ref().and_then(|e| e.verified)),
                 last_core_state: Some(task.state),

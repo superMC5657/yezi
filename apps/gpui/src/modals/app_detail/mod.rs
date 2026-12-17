@@ -890,6 +890,7 @@ impl Render for AppDetailModal {
         let install_bar = render_install_actions(
             &snap,
             InstallActionsProps {
+                release_stamp: self.detail.as_ref().and_then(|detail| detail.cached_at),
                 primary_asset: sorted_assets.primary.as_ref(),
                 selected_asset_name: self.selected_asset_name.as_deref(),
                 total_assets_count,

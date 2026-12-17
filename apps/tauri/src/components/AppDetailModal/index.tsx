@@ -304,15 +304,35 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   // A refresh can change the default, URL, digest, or capability without changing
   // the app ID. A previous command may finish, but must not populate this choice.
-  const choiceKey = JSON.stringify([app.id, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
-    primaryAsset?.sha256, primaryAsset?.actions]);
+  const choiceKey = JSON.stringify([app.id, app.latest_version, app.cached_at, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
+    primaryAsset?.size_bytes, primaryAsset?.sha256, primaryAsset?.actions]);
   const currentChoiceRef = useRef(choiceKey);
   currentChoiceRef.current = choiceKey;
-  const effectiveDownloadedFile = downloadedFile?.choice === choiceKey ? downloadedFile.result
+  const originInput = app.latest_version && app.cached_at && app.cached_at > 0 && primaryAsset?.download_url
+    ? JSON.stringify([app.latest_version,String(app.cached_at),primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes)])
+    : null;
+  const [origin, setOrigin] = useState<{ input:string; token:string } | null>(null);
+  useEffect(() => {
+    if (!originInput || !globalThis.crypto?.subtle) return;
+    let active = true;
+    void globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(originInput)).then(hash => {
+      if (active) setOrigin({ input:originInput, token:[...new Uint8Array(hash)].map(b=> b.toString(16).padStart(2,'0')).join('') });
+    }).catch(() => {});
+    return () => { active=false; };
+  }, [originInput]);
+  const currentOrigin = origin?.input === originInput ? origin?.token : undefined;
+  const receipt = downloadedFile?.choice === choiceKey ? downloadedFile.result
     : primaryAsset && activeDownloadTask?.mode === 'download_only' && activeDownloadTask.status === 'completed'
       && primaryAsset.name === (activeDownloadTask.requestedAsset ?? activeDownloadTask.assetName)
-      && (!primaryAsset.sha256 || primaryAsset.sha256 === activeDownloadTask.downloadResult?.sha256)
-        ? activeDownloadTask.downloadResult ?? null : null;
+        ? activeDownloadTask.downloadResult : null;
+  // Strong content evidence works for older signed receipts. A bare filename,
+  // a local file path, or two absent digests are not an unsigned source match.
+  const declared = primaryAsset?.sha256?.trim();
+  const sameSource = Boolean(receipt?.source_token && receipt.source_token === currentOrigin);
+  const sameContent = Boolean(declared && /^[0-9a-f]{64}$/i.test(declared) && receipt?.verified && receipt.sha256.toLowerCase() === declared.toLowerCase());
+  const localLegacy = downloadedFile?.choice === choiceKey && !receipt?.source_token;
+  const effectiveDownloadedFile = receipt && (declared ? sameContent && (!receipt.source_token || sameSource) : sameSource || localLegacy)
+    ? receipt : null;
   useEffect(() => { setInstallError(null); }, [choiceKey]);
 
   // 主按钮分流：宿主原生可装（Windows 下 msi/exe/便携 zip，本平台 tar.gz）走安装，其余走应用内仅下载（进度条 + 落盘，不调用安装）
