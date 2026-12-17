@@ -303,10 +303,14 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
             ["--pkgs"] => fs::read_to_string(root.join("ids")).ok(),
             ["--pkg-info", "org.example.fixture"] => fs::read_to_string(root.join("report")).ok(),
             ["--files", "org.example.fixture"] => fs::read_to_string(root.join("files")).ok(),
-            ["--file-info", p] if Path::new(p).starts_with(root.join("home")) => {
-                fs::read_to_string(root.join("owner")).ok()
+            ["--file-info", p] => {
+                let owned = fs::read_to_string(root.join("files")).ok()?;
+                if Path::new(p) == root.join(owned.trim()) {
+                    fs::read_to_string(root.join("owner")).ok()
+                } else {
+                    Some("pkgid: org.other.same-name".into())
+                }
             }
-            ["--file-info", _] => Some("pkgid: org.other.same-name".into()),
             _ => None,
         }
     }
@@ -319,190 +323,195 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
     let scratch = yezi_net::test_support::private_tempdir();
     ROOT.set(scratch.path().canonicalize().unwrap()).unwrap();
     let root = ROOT.get().unwrap();
-    let db = root.join("receipt.sqlite");
-    let open = || TestInstallerHost::new(yezi_db::Database::open(&db).unwrap());
-    let reader = ExternalEvidenceReader {
-        installer: |_, _| panic!("offline check must not reopen a download"),
-        candidates: |expected| candidates_with(expected, &apps(), ROOT.get().unwrap(), query),
-        program: |p| owner_with(p, &apps(), ROOT.get().unwrap(), query),
-    };
-    let app_id = "sample/fixture";
-    fs::write(root.join("ids"), "").unwrap();
-    let expected = ExpectedProduct {
-        product: "org.example.fixture".into(),
-        publisher: SOURCE.into(),
-        msi_code: None,
-        msi_related: vec![],
-        native_stamp: Some("2.1".into()),
-    };
-    let host = open();
-    let rev = host.db().unwrap().installation_revision(app_id).unwrap();
-    let entries = (reader.candidates)(&expected).unwrap();
-    assert!(entries.is_empty());
-    Receipt::prepare(
-        &host,
-        app_id,
-        "Fixture",
-        "v4",
-        None,
-        None,
-        Some(FreshBaseline { expected, entries }),
-        &"a".repeat(64),
-        ExternalAsset {
-            name: "Fixture.pkg".into(),
-            method: "pkg".into(),
-            verifies_download: true,
-            attempt: None,
-        },
-        rev,
-    )
-    .unwrap();
-    drop(host);
-    let add_app = |dir: &Path, bundle_id: &str| {
-        let bundle = dir.join("Fixture.app");
-        let entry = bundle.join("Contents/MacOS/Fixture");
-        fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        fs::write(&entry, b"ordinary fixture program bytes").unwrap();
-        fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(bundle.join("Contents/Info.plist"),format!("<plist><dict><key>CFBundleExecutable</key><string>Fixture</string><key>CFBundleIdentifier</key><string>{bundle_id}</string></dict></plist>")).unwrap();
-        entry
-    };
-    let wrong = add_app(&root.join("Applications"), "org.unrelated.FixtureApp");
-    let entry = add_app(&root.join("home/Applications"), "org.example.FixtureApp");
-    fs::write(
-        root.join("files"),
-        "home/Applications/Fixture.app/Contents/MacOS/Fixture",
-    )
-    .unwrap();
-    fs::write(root.join("ids"), "org.example.fixture").unwrap();
-    fs::write(root.join("report"),format!("package-id: org.example.fixture\nversion: 2.1\ninstall-time: 2222\nvolume: /\nlocation: {}",root.display())).unwrap();
-    fs::write(root.join("owner"), "pkgid: org.other.fixture").unwrap();
-    let host = open();
-    recheck_pending_external(&host, reader).await.unwrap();
-    assert!(host
-        .db()
-        .unwrap()
-        .get_installed_app(app_id)
-        .unwrap()
-        .is_none());
-    drop(host);
-    fs::write(root.join("owner"), "pkgid: org.example.fixture").unwrap();
-    let host = open();
-    recheck_pending_external(&host, reader).await.unwrap();
-    drop(host);
-    let host = open();
-    let rev = {
-        let db = host.db().unwrap();
-        let installed = db.get_managed_record(app_id).unwrap().unwrap();
-        assert_eq!(installed.version, "2.1");
-        assert_eq!(Path::new(&installed.install_path), entry);
-        db.installation_revision(app_id).unwrap()
-    };
-    let expected = ExpectedProduct {
-        product: "org.example.fixture".into(),
-        publisher: SOURCE.into(),
-        msi_code: None,
-        msi_related: vec![],
-        native_stamp: Some("3.1".into()),
-    };
-    let prepare = |host: &TestInstallerHost| {
+    for (location, other, db_name) in [
+        ("Applications", "home/Applications", "system.sqlite"),
+        ("home/Applications", "Applications", "user.sqlite"),
+    ] {
+        let db = root.join(db_name);
+        let open = || TestInstallerHost::new(yezi_db::Database::open(&db).unwrap());
+        let reader = ExternalEvidenceReader {
+            installer: |_, _| panic!("offline check must not reopen a download"),
+            candidates: |expected| candidates_with(expected, &apps(), ROOT.get().unwrap(), query),
+            program: |p| owner_with(p, &apps(), ROOT.get().unwrap(), query),
+        };
+        let app_id = "sample/fixture";
+        fs::write(root.join("ids"), "").unwrap();
+        let expected = ExpectedProduct {
+            product: "org.example.fixture".into(),
+            publisher: SOURCE.into(),
+            msi_code: None,
+            msi_related: vec![],
+            native_stamp: Some("2.1".into()),
+        };
+        let host = open();
+        let rev = host.db().unwrap().installation_revision(app_id).unwrap();
+        let entries = (reader.candidates)(&expected).unwrap();
+        assert!(entries.is_empty());
         Receipt::prepare(
-            host,
+            &host,
             app_id,
             "Fixture",
-            "v5",
-            Some(&entry),
-            program_evidence(&entry, reader),
-            Some(FreshBaseline {
-                expected: expected.clone(),
-                entries: (reader.candidates)(&expected).unwrap(),
-            }),
-            &"b".repeat(64),
+            "v4",
+            None,
+            None,
+            Some(FreshBaseline { expected, entries }),
+            &"a".repeat(64),
             ExternalAsset {
-                name: "Fixture-2.pkg".into(),
+                name: "Fixture.pkg".into(),
                 method: "pkg".into(),
                 verifies_download: true,
-                attempt: Some(48),
+                attempt: None,
             },
             rev,
         )
-        .unwrap()
-    };
-    // Simulate only statuses the caller can prove *independently* of open(1).
-    // For Installer.app itself, nonzero exit is deliberately still unknown.
-    for err in [
-        crate::AppError::AuthorizationCancelled,
-        crate::AppError::invalid_input("拒绝授权"),
-        crate::AppError::new("未能启动系统安装器"),
-    ] {
-        let (mut receipt, replay) = prepare(&host);
-        assert!(!replay);
-        receipt.returned(&host, &err).unwrap();
+        .unwrap();
+        drop(host);
+        let add_app = |dir: &Path, bundle_id: &str| {
+            let bundle = dir.join("Fixture.app");
+            let entry = bundle.join("Contents/MacOS/Fixture");
+            fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            fs::write(&entry, b"ordinary fixture program bytes").unwrap();
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(bundle.join("Contents/Info.plist"),format!("<plist><dict><key>CFBundleExecutable</key><string>Fixture</string><key>CFBundleIdentifier</key><string>{bundle_id}</string></dict></plist>")).unwrap();
+            entry
+        };
+        let wrong = add_app(&root.join(other), "org.unrelated.FixtureApp");
+        let entry = add_app(&root.join(location), "org.example.FixtureApp");
+        fs::write(
+            root.join("files"),
+            format!("{location}/Fixture.app/Contents/MacOS/Fixture"),
+        )
+        .unwrap();
+        fs::write(root.join("ids"), "org.example.fixture").unwrap();
+        fs::write(root.join("report"),format!("package-id: org.example.fixture\nversion: 2.1\ninstall-time: 2222\nvolume: /\nlocation: {}",root.display())).unwrap();
+        fs::write(root.join("owner"), "pkgid: org.other.fixture").unwrap();
+        let host = open();
+        recheck_pending_external(&host, reader).await.unwrap();
         assert!(host
             .db()
             .unwrap()
-            .pending_external_installations()
+            .get_installed_app(app_id)
             .unwrap()
-            .is_empty());
-        assert_eq!(
-            host.db()
-                .unwrap()
-                .get_managed_record(app_id)
-                .unwrap()
-                .unwrap()
-                .version,
-            "2.1"
-        );
-    }
-    let (_, replay) = prepare(&host);
-    assert!(!replay);
-    drop(host);
-    let write_stamp = |version: &str| {
-        fs::write(root.join("report"),format!("package-id: org.example.fixture\nversion: {version}\ninstall-time: 2223\nvolume: /\nlocation: {}",root.display())).unwrap()
-    };
-    for mismatch in [false, true] {
-        if mismatch {
-            write_stamp("3.1");
-            fs::write(root.join("owner"), "pkgid: org.unrelated").unwrap();
-        }
+            .is_none());
+        drop(host);
+        fs::write(root.join("owner"), "pkgid: org.example.fixture").unwrap();
         let host = open();
         recheck_pending_external(&host, reader).await.unwrap();
-        assert_eq!(
-            host.db()
-                .unwrap()
-                .get_managed_record(app_id)
-                .unwrap()
-                .unwrap()
-                .version,
-            "2.1"
-        );
-        assert_eq!(
-            host.db()
+        drop(host);
+        let host = open();
+        let rev = {
+            let db = host.db().unwrap();
+            let installed = db.get_managed_record(app_id).unwrap().unwrap();
+            assert_eq!(installed.version, "2.1");
+            assert_eq!(Path::new(&installed.install_path), entry);
+            db.installation_revision(app_id).unwrap()
+        };
+        let expected = ExpectedProduct {
+            product: "org.example.fixture".into(),
+            publisher: SOURCE.into(),
+            msi_code: None,
+            msi_related: vec![],
+            native_stamp: Some("3.1".into()),
+        };
+        let prepare = |host: &TestInstallerHost| {
+            Receipt::prepare(
+                host,
+                app_id,
+                "Fixture",
+                "v5",
+                Some(&entry),
+                program_evidence(&entry, reader),
+                Some(FreshBaseline {
+                    expected: expected.clone(),
+                    entries: (reader.candidates)(&expected).unwrap(),
+                }),
+                &"b".repeat(64),
+                ExternalAsset {
+                    name: "Fixture-2.pkg".into(),
+                    method: "pkg".into(),
+                    verifies_download: true,
+                    attempt: Some(48),
+                },
+                rev,
+            )
+            .unwrap()
+        };
+        // Simulate only statuses the caller can prove *independently* of open(1).
+        // For Installer.app itself, nonzero exit is deliberately still unknown.
+        for err in [
+            crate::AppError::AuthorizationCancelled,
+            crate::AppError::invalid_input("拒绝授权"),
+            crate::AppError::new("未能启动系统安装器"),
+        ] {
+            let (mut receipt, replay) = prepare(&host);
+            assert!(!replay);
+            receipt.returned(&host, &err).unwrap();
+            assert!(host
+                .db()
                 .unwrap()
                 .pending_external_installations()
                 .unwrap()
-                .len(),
-            1
-        );
-    }
-    fs::write(root.join("owner"), "pkgid: org.example.fixture").unwrap();
-    {
+                .is_empty());
+            assert_eq!(
+                host.db()
+                    .unwrap()
+                    .get_managed_record(app_id)
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                "2.1"
+            );
+        }
+        let (_, replay) = prepare(&host);
+        assert!(!replay);
+        drop(host);
+        let write_stamp = |version: &str| {
+            fs::write(root.join("report"),format!("package-id: org.example.fixture\nversion: {version}\ninstall-time: 2223\nvolume: /\nlocation: {}",root.display())).unwrap()
+        };
+        for mismatch in [false, true] {
+            if mismatch {
+                write_stamp("3.1");
+                fs::write(root.join("owner"), "pkgid: org.unrelated").unwrap();
+            }
+            let host = open();
+            recheck_pending_external(&host, reader).await.unwrap();
+            assert_eq!(
+                host.db()
+                    .unwrap()
+                    .get_managed_record(app_id)
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                "2.1"
+            );
+            assert_eq!(
+                host.db()
+                    .unwrap()
+                    .pending_external_installations()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+        fs::write(root.join("owner"), "pkgid: org.example.fixture").unwrap();
+        {
+            let host = open();
+            recheck_pending_external(&host, reader).await.unwrap();
+        }
         let host = open();
-        recheck_pending_external(&host, reader).await.unwrap();
+        assert_eq!(fs::read(wrong).unwrap(), b"ordinary fixture program bytes");
+        let db = host.db().unwrap();
+        let installed = db.get_managed_record(app_id).unwrap().unwrap();
+        assert_eq!(installed.version, "3.1");
+        assert_eq!(installed.install_path, entry.to_str().unwrap());
+        assert_eq!(
+            installed.install_scope,
+            Some(yezi_model::models::InstallScope::SystemInstaller)
+        );
+        assert!(installed.uninstall_command.is_none());
+        assert!(db.installation(app_id).unwrap().removal_grant.is_none());
+        assert!(db.pending_external_installations().unwrap().is_empty());
     }
-    let host = open();
-    assert_eq!(fs::read(wrong).unwrap(), b"ordinary fixture program bytes");
-    let db = host.db().unwrap();
-    let installed = db.get_managed_record(app_id).unwrap().unwrap();
-    assert_eq!(installed.version, "3.1");
-    assert_eq!(installed.install_path, entry.to_str().unwrap());
-    assert_eq!(
-        installed.install_scope,
-        Some(yezi_model::models::InstallScope::SystemInstaller)
-    );
-    assert!(installed.uninstall_command.is_none());
-    assert!(db.installation(app_id).unwrap().removal_grant.is_none());
-    assert!(db.pending_external_installations().unwrap().is_empty());
 }
 
 #[cfg(all(test, unix))]
