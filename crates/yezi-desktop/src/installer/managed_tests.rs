@@ -630,6 +630,11 @@ fn macos_managed_open_reports_only_acknowledged_launch_services_handoffs() {
             assert!(called);
             match result {
                 Ok(0) => assert!(outcome.unwrap()),
+                Ok(15) => {
+                    let error = outcome.unwrap_err().to_string();
+                    assert!(error.contains("未能确认系统是否已接收启动请求"), "{error}");
+                    assert!(error.contains("先查看应用是否已打开"), "{error}");
+                }
                 Ok(_) => assert!(outcome
                     .unwrap_err()
                     .to_string()

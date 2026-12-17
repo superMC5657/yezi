@@ -1160,12 +1160,13 @@ fn launch_services_handoff(
     }
     command.arg(target);
     let status = run(&mut command).map_err(|err| format!("无法请求 macOS 启动应用程序：{err}"))?;
-    if !status.success() {
-        return Err(format!(
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(_) => Err(format!(
             "macOS 未接受启动请求（{status}）。请从访达打开应用，查看系统提示后重试。"
-        ));
+        )),
+        None => Err("未能确认系统是否已接收启动请求。请先查看应用是否已打开。".into()),
     }
-    Ok(())
 }
 
 /// 解析并启动应用主程序（阻塞；须在阻塞线程池调用）：记录路径直启 → 真实路径探测 →
