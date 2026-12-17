@@ -143,6 +143,12 @@ export function readInstallApproval(error: unknown): InstallApproval | undefined
 }
 
 /** 用户可见错误禁止包含确认令牌、机器前缀或未经检查的文件名。 */
+function publicInstallerText(text: string): string {
+  // These are private bridge fields, not natural-language vendor prefixes.
+  return text.split(/\r?\n/).map(line => line.split(/install-(?:approval|asset):/, 1)[0].trimEnd())
+    .filter(Boolean).join('\n');
+}
+
 export function packageCommandReport(error: unknown): PackageCommandReport | undefined {
   if (!error || typeof error !== 'object') return undefined;
   const r = error as Partial<PackageCommandReport>;
@@ -150,13 +156,16 @@ export function packageCommandReport(error: unknown): PackageCommandReport | und
     && (r.operation === 'install' || r.operation === 'update' || r.operation === 'download')
     && (r.reason_code === 'process_exit' || r.reason_code === 'authorization_or_start')
     && (r.exit_code === null || Number.isSafeInteger(r.exit_code))
-    && typeof r.diagnostic === 'string' && typeof r.message === 'string') return r as PackageCommandReport;
+    && typeof r.diagnostic === 'string' && typeof r.message === 'string') {
+      const report = r as PackageCommandReport;
+      return {...report, message: publicInstallerText(report.message), diagnostic: publicInstallerText(report.diagnostic)};
+    }
   return undefined;
 }
 
 export function integrityFailureMessage(error: unknown): string | undefined {
   if (error && typeof error === 'object' && 'kind' in error && error.kind === 'integrity_mismatch' &&
-      'message' in error && typeof error.message === 'string') return error.message;
+      'message' in error && typeof error.message === 'string') return publicInstallerText(error.message);
   return undefined;
 }
 
@@ -164,7 +173,7 @@ export function installErrorMessage(error: unknown, unverifiedMessage: string): 
   const integrity = integrityFailureMessage(error);
   if (integrity !== undefined) return integrity;
   const normalized = normalizeInstallError(error);
-  return normalized instanceof UnverifiedInstallError ? unverifiedMessage : normalized instanceof Error ? normalized.message : String(normalized);
+  return normalized instanceof UnverifiedInstallError ? unverifiedMessage : publicInstallerText(normalized instanceof Error ? normalized.message : String(normalized));
 }
 
 /** 后端主动取消下载的机器可读错误前缀。 */

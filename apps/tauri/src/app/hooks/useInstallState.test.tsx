@@ -213,6 +213,30 @@ describe('useInstallState：安装流', () => {
     }
   });
 
+  it.each(['download', 'install', 'update'] as const)('%s refusal keeps its operation and hides bridge fields in task and notification', async mode => {
+    const {rendered, deps} = renderInstall();
+    const id = 'org/tool', reason = 'vendor authorization denied (1602)';
+    const privateLine = '\ninstall-approval:' + token;
+    const dto = {kind:'package_command', operation:mode, stage:'system_handoff', reason_code:'authorization_or_start',
+      tool:'pkexec', exit_code:127, diagnostic:reason + privateLine, message:reason + privateLine};
+    (mode === 'download' ? mocks.downloadAsset : mocks.installApp).mockRejectedValueOnce(dto);
+    await act(async () => {
+      const run = mode === 'download' ? rendered.result.current.handleDownloadAsset(id)
+        : mode === 'update' ? rendered.result.current.handleUpdateApp(id) : rendered.result.current.handleInstallApp(id);
+      await run.catch(() => undefined);
+    });
+    const task = rendered.result.current.downloadTasksById.get(id)!;
+    expect(task).toMatchObject({status:'error', message:reason, packageFailure:{operation:mode,
+      reason_code:'authorization_or_start', message:reason, diagnostic:reason}});
+    expect(JSON.stringify(task)).not.toContain(token);
+    const toast = deps.showToast.mock.calls;
+    expect(toast).toHaveLength(1);
+    const key = {download:'toast.asset_download_failed',install:'toast.install_failed',update:'toast.update_failed'}[mode];
+    expect(toast[0][0]).toContain(key);
+    expect(toast[0][1]).toBe('error');
+    expect(JSON.stringify(toast)).not.toContain(token);
+  });
+
   it.each(['download', 'install', 'update'] as const)('%s non-cancelled results respect current visibility and do not replay', async mode => {
     for (const succeeds of [true, false]) for (const place of ['inline', 'covered', 'closed', 'other']) {
       const { rendered, deps } = renderInstall();

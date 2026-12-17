@@ -636,3 +636,41 @@ fn public_logs_never_keep_an_approval_ticket() {
     assert!(shown.contains("phase detail") && shown.contains("useful cause"));
     assert!(!shown.contains("install-approval") && !shown.contains("value-not-for-output"));
 }
+
+#[test]
+fn actual_shell_diagnostic_log_and_export_keep_the_reason_but_not_the_approval() {
+    use log::Log;
+    let dir = tempfile::tempdir().unwrap();
+    let (logger, guard) =
+        StandaloneLogger::new_with_limits(dir.path(), log::LevelFilter::Info, 8_192, 2, false)
+            .unwrap();
+    let token = "a".repeat(64);
+    for target in ["yezi_tauri::commands", "yezi_gpui::stores"] {
+        logger.log(
+            &log::Record::builder()
+                .level(log::Level::Error)
+                .target(target)
+                .args(format_args!(
+                    "installer handoff: useful reason\ninstall-approval:{token}"
+                ))
+                .build(),
+        );
+    }
+    guard.flush();
+    let saved = std::fs::read_to_string(dir.path().join(ACTIVE_LOG_FILE_NAME)).unwrap();
+    assert_eq!(saved.matches("useful reason").count(), 2);
+    assert!(!saved.contains(&token) && !saved.contains("install-approval"));
+    let out = tempfile::tempdir().unwrap();
+    let bundle = write_log_bundle_zip(dir.path(), &out.path().join("logs.zip")).unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(bundle).unwrap()).unwrap();
+    let mut logged = false;
+    for i in 0..zip.len() {
+        use std::io::Read;
+        let mut entry = zip.by_index(i).unwrap();
+        let mut contents = String::new();
+        entry.read_to_string(&mut contents).unwrap();
+        assert!(!contents.contains(&token));
+        logged |= contents.contains("useful reason");
+    }
+    assert!(logged);
+}

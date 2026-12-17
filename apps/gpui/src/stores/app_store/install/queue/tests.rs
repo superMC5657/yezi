@@ -258,7 +258,7 @@ fn run_visibility_matrix(cx: &mut TestAppContext, receipt: MatrixReceipt) {
                     MatrixReceipt::Failed => Some(AppError::PackageCommand {
                         tool: "dpkg".into(),
                         exit_code: Some(2),
-                        diagnostic: "vendor missing dependency (1602)".into(),
+                        diagnostic: "vendor missing dependency (1602)\ninstall-approval:private-receipt-only".into(),
                     }),
                     MatrixReceipt::Cancelled => Some(match stage {
                         CancellationStage::Download => {
@@ -303,7 +303,16 @@ fn run_visibility_matrix(cx: &mut TestAppContext, receipt: MatrixReceipt) {
                     }
                     MatrixReceipt::Failed => {
                         assert_eq!(task.status, DownloadTaskStatus::Error);
-                        assert!(task.package_failure.is_some());
+                        let report=task.package_failure.as_ref().unwrap();
+                        use yezi_core::services::InstallerOperation;
+                        assert_eq!(report.operation, match mode {
+                            DownloadTaskMode::Install => InstallerOperation::Install,
+                            DownloadTaskMode::Update => InstallerOperation::Update,
+                            DownloadTaskMode::DownloadOnly => InstallerOperation::Download,
+                        });
+                        assert!(!report.diagnostic.contains("private-receipt-only"));
+                        assert!(!report.message.contains("private-receipt-only"));
+                        assert!(!task.message.as_deref().unwrap().contains("private-receipt-only"));
                         assert_eq!(
                             task.message
                                 .as_deref()
@@ -329,6 +338,13 @@ fn run_visibility_matrix(cx: &mut TestAppContext, receipt: MatrixReceipt) {
                         }
                         MatrixReceipt::Failed => {
                             assert_eq!(messages[0].tone, NoticeTone::Error);
+                            let prefix=match mode {
+                                DownloadTaskMode::Install => "Install failed",
+                                DownloadTaskMode::Update => "Upgrade failed",
+                                DownloadTaskMode::DownloadOnly => "Download failed",
+                            };
+                            assert_eq!(messages[0].text.matches(prefix).count(),1,"{}",messages[0].text);
+                            assert!(!messages[0].text.contains("private-receipt-only"));
                             assert_eq!(
                                 messages[0]
                                     .text
@@ -542,7 +558,7 @@ fn package_error_in_real_queue_retains_diagnostics_without_nested_operation_summ
             job,
             Err(AppError::PackageCommand {
                 tool: "dpkg".into(),
-                exit_code: Some(2),
+                exit_code: Some(127),
                 diagnostic: "vendor 1602; missing dependency\ninstall-approval:test-private".into(),
             }
             .into()),
@@ -555,7 +571,9 @@ fn package_error_in_real_queue_retains_diagnostics_without_nested_operation_summ
             report.operation,
             yezi_core::services::InstallerOperation::Install
         );
-        assert_eq!(report.exit_code, Some(2));
+        assert_eq!(report.exit_code, Some(127));
+        assert_eq!(report.reason_code, "authorization_or_start");
+        assert!(task.cancellation_stage.is_none());
         assert!(report.diagnostic.contains("1602") && !report.message.contains("test-private"));
         let toasts = s.toast_store().unwrap().read(cx).toasts();
         assert_eq!(toasts.len(), 1);
