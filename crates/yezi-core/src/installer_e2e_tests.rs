@@ -1683,8 +1683,8 @@ fn recording_env(
     run_external_installer: crate::installer::engine::ExternalInstallerRunner,
 ) -> EngineEnv {
     EngineEnv {
-        host,
         run_external_installer,
+        ..EngineEnv::from(host)
     }
 }
 
@@ -1836,7 +1836,10 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
         env,
     )
     .await;
-    assert!(result.unwrap_err().to_string().contains("无法确认安装成功"));
+    assert!(
+        matches!(result, Err(crate::AppError::InstallNeedsVerification)),
+        "{result:?}"
+    );
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
     assert_eq!(registry_state(&state, id), Some(DownloadState::Error));
 }
@@ -1991,10 +1994,56 @@ async fn external_installer_update_case(mutate: bool, reboot: bool) {
                 .version,
             "1.0.0"
         );
+        // The native system may apply the verified change after the restart.
+        // The only substitution here is the platform's static-version reader;
+        // SQLite, the previous digest, on-disk bytes and installer entry are real.
+        let post_reboot = synthetic_pe(2, b"after-reboot-release");
+        std::fs::write(&main_exe, &post_reboot).unwrap();
+        let mut observe = recording_env(win_host(), |_, _, _| {
+            panic!("reconciliation must never invoke the installer")
+        });
+        observe.read_static_version = |path, _, _| {
+            (std::fs::read(path).ok()? == synthetic_pe(2, b"after-reboot-release"))
+                .then(|| "2.0.0".to_owned())
+        };
+        let confirmed = install_or_update_with_sources(
+            None,
+            &reopened,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "e2eowner/e2eexttool".into(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            observe,
+        )
+        .await
+        .expect("changed original program plus the exact observed target version");
+        assert_eq!(confirmed.version, "2.0.0");
+        assert_eq!(Path::new(&confirmed.install_path), main_exe);
+        let db = reopened.db().unwrap();
+        assert_eq!(
+            db.get_installed_app("e2eowner/e2eexttool")
+                .unwrap()
+                .unwrap()
+                .version,
+            "2.0.0"
+        );
+        drop(db);
+        let rows = crate::installer::leftovers::history(&reopened).unwrap();
+        assert!(rows
+            .iter()
+            .all(|row| row.app_id != "e2eowner/e2eexttool" || row.status != "restart_required"));
         return;
     }
     if !mutate {
-        assert!(updated.is_err(), "a no-op process cannot prove an update");
+        assert!(
+            matches!(updated, Err(crate::AppError::InstallNeedsVerification)),
+            "a no-op process cannot prove an update: {updated:?}"
+        );
         let old = state
             .db()
             .unwrap()

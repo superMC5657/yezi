@@ -96,7 +96,6 @@ async fn run(
     }
     host.db().unwrap().save_app_detail(APP, &detail).unwrap();
     let env = EngineEnv {
-        host: yezi_assets::TargetHost::current(),
         run_external_installer: if expect_runner {
             |path, _, _| {
                 Box::pin(async move {
@@ -127,6 +126,7 @@ async fn run(
         } else {
             |_, _, _| panic!("incompatible package reached the system installer")
         },
+        ..EngineEnv::from(yezi_assets::TargetHost::current())
     };
     let root = host.deb.as_ref().unwrap().sandbox.clone().unwrap();
     ROOT.scope(

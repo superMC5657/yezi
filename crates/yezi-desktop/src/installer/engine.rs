@@ -70,12 +70,15 @@ pub type ExternalInstallerRunner =
 pub struct EngineEnv {
     pub host: TargetHost,
     pub run_external_installer: ExternalInstallerRunner,
+    /// Platform evidence reader. Not exposed to IPC, app manifests or settings.
+    pub read_static_version: fn(&str, Option<&AssetKind>, &[String]) -> Option<String>,
 }
 
 impl From<TargetHost> for EngineEnv {
     fn from(host: TargetHost) -> Self {
         Self {
             host,
+            read_static_version: read_static_version_for_app,
             run_external_installer: |path, kind, app_id| {
                 Box::pin(run_external_installer(path, kind, app_id))
             },
@@ -753,7 +756,7 @@ impl InstallEngine {
                 );
                 let kind_c = kind.clone();
                 super::run_blocking(move || {
-                    read_static_version_for_app(&path, Some(&kind_c), &pkg_names)
+                    (env.read_static_version)(&path, Some(&kind_c), &pkg_names)
                 })
                 .await
                 .ok()
@@ -901,7 +904,13 @@ impl InstallEngine {
             version: exec_res
                 .override_version
                 .or_else(|| previous_version.map(|old| old.version.clone()))
-                .unwrap_or_else(|| detail.core.latest_version.clone()),
+                .unwrap_or_else(|| {
+                    if preserve_version {
+                        String::new()
+                    } else {
+                        detail.core.latest_version.clone()
+                    }
+                }),
             version_source: previous_version.map_or(VersionSource::Auto, |old| old.version_source),
             installed_at: yezi_model::now_secs(),
             install_method: install_plan.target_method,
@@ -1386,11 +1395,19 @@ impl InstallEngine {
             } => {
                 // Global discovery may resolve a pre-existing PATH binary or another
                 // installation. Only a new or changed entry can prove a fresh install.
-                let probe = |packages| {
-                    external_candidates(state, &app_id, &app_name, &repo, kind, packages)
+                let probe = |packages, with_digest| {
+                    external_candidates(
+                        state,
+                        &app_id,
+                        &app_name,
+                        &repo,
+                        kind,
+                        packages,
+                        with_digest,
+                    )
                 };
                 let before = if existing_install_path.is_none() {
-                    probe(true).await?
+                    probe(true, true).await?
                 } else {
                     Vec::new()
                 };
@@ -1456,16 +1473,33 @@ impl InstallEngine {
                         if poll > 0 {
                             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                         }
-                        let candidates = probe(poll == 5).await?;
-                        if let Some(candidate) =
-                            candidates.into_iter().find(|c| c.changed_since(&before))
-                        {
+                        let candidates = probe(poll == 5, poll == 5).await?;
+                        let mut changed =
+                            candidates.into_iter().filter(|c| c.changed_since(&before));
+                        if let Some(candidate) = changed.next() {
+                            // Various native sources may report the same program. Two
+                            // distinct new programs are ambiguous, not a first-row win.
+                            let entry = candidate.stamp.as_ref().ok().and_then(Option::as_ref);
+                            if changed.any(|other| {
+                                other
+                                    .stamp
+                                    .as_ref()
+                                    .ok()
+                                    .and_then(Option::as_ref)
+                                    .map(|v| &v.canonical)
+                                    != entry.map(|v| &v.canonical)
+                            }) {
+                                return Err(check.pending_error());
+                            }
                             probed = Some(candidate.path);
                             break;
                         }
                     }
                 }
                 let resolved_path = platform::resolve_post_installer_path(probed, None);
+                if resolved_path.is_empty() {
+                    return Err(check.pending_error());
+                }
                 let mut observed_version = None;
                 if *verify_static_version {
                     let after_static = if !resolved_path.is_empty() {
@@ -1473,7 +1507,7 @@ impl InstallEngine {
                         let pkg_names = linux_package_candidates(state, &app_id, &repo, &app_name);
                         let kind_c = kind.clone();
                         super::run_blocking(move || {
-                            read_static_version_for_app(&p, Some(&kind_c), &pkg_names)
+                            (env.read_static_version)(&p, Some(&kind_c), &pkg_names)
                         })
                         .await
                         .ok()
@@ -1548,7 +1582,7 @@ struct StrategyExecutionResult {
 struct ProgramStamp {
     canonical: PathBuf,
     len: u64,
-    modified: std::time::SystemTime,
+    digest: Option<String>,
 }
 
 async fn bound_program_content(path: &Path, name: &str, id: &str) -> Option<(PathBuf, String)> {
@@ -1584,18 +1618,32 @@ struct ExternalCandidate {
 }
 
 impl ExternalCandidate {
-    fn capture(path: String, name: &str, id: &str) -> Self {
+    fn capture(path: String, name: &str, id: &str, with_digest: bool) -> Self {
         // Compare the actual program, never a directory timestamp. An unknown
         // baseline cannot prove a changed program at that same location.
         let stamp = managed::program_entry(Path::new(&path), name, id).and_then(|entry| {
             let Some(entry) = entry else {
                 return Ok(None);
             };
-            let metadata = entry.metadata()?;
+            let canonical = entry.canonicalize()?;
+            let metadata = std::fs::symlink_metadata(&entry)?;
+            if !metadata.is_file() {
+                return Ok(None);
+            }
+            let digest = if with_digest {
+                let (len, digest) =
+                    super::downloader_progress::sha256_of_file_blocking(&canonical)?;
+                if len != metadata.len() || entry.canonicalize()? != canonical {
+                    return Ok(None);
+                }
+                Some(digest)
+            } else {
+                None
+            };
             Ok(Some(ProgramStamp {
-                canonical: entry.canonicalize()?,
+                canonical,
                 len: metadata.len(),
-                modified: metadata.modified()?,
+                digest,
             }))
         });
         Self { path, stamp }
@@ -1607,7 +1655,12 @@ impl ExternalCandidate {
         };
         stamp.len > 0
             && before.iter().all(|old| match &old.stamp {
-                Ok(Some(previous)) => previous != stamp,
+                Ok(Some(previous)) if previous.canonical == stamp.canonical => previous
+                    .digest
+                    .as_ref()
+                    .zip(stamp.digest.as_ref())
+                    .is_some_and(|(a, b)| a != b),
+                Ok(Some(_)) => true,
                 Ok(None) => true,
                 Err(_) => old.path != self.path,
             })
@@ -1621,6 +1674,7 @@ async fn external_candidates(
     repo: &str,
     kind: &AssetKind,
     packages: bool,
+    with_digest: bool,
 ) -> AppResult<Vec<ExternalCandidate>> {
     let (id, name, repo) = (id.to_owned(), name.to_owned(), repo.to_owned());
     #[cfg(target_os = "linux")]
@@ -1655,7 +1709,7 @@ async fn external_candidates(
                     .chain(paths::linux_binary_candidates(&bin_names))
             }));
         candidates
-            .map(|path| ExternalCandidate::capture(path, &name, &id))
+            .map(|path| ExternalCandidate::capture(path, &name, &id, with_digest))
             .collect()
     })
     .await
@@ -1920,6 +1974,7 @@ mod tests {
                 dir.path().to_string_lossy().into_owned(),
                 "Tool",
                 "owner/tool",
+                true,
             )
         };
         let empty_dir = [capture()];
@@ -1929,10 +1984,19 @@ mod tests {
         assert!(before[0].changed_since(&empty_dir));
         std::fs::write(dir.path().join("notes.txt"), b"unrelated change").unwrap();
         assert!(!capture().changed_since(&before));
-        let same_file =
-            ExternalCandidate::capture(file.to_string_lossy().into_owned(), "Tool", "owner/tool");
+        let same_file = ExternalCandidate::capture(
+            file.to_string_lossy().into_owned(),
+            "Tool",
+            "owner/tool",
+            true,
+        );
         assert!(!same_file.changed_since(&before));
-        std::fs::write(&file, b"version two").unwrap();
+        std::fs::write(&file, b"v1").unwrap();
+        assert!(
+            !capture().changed_since(&before),
+            "re-writing unchanged bytes is not installation evidence"
+        );
+        std::fs::write(&file, b"v2").unwrap();
         assert!(capture().changed_since(&before));
     }
 
