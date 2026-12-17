@@ -237,6 +237,21 @@ describe('AppDetailModal in-place app switch', () => {
     expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined);
   });
 
+  it('retires an open location review when the same package name points at a new release asset', async () => {
+    const install=vi.fn(), source=makeAsset({name:'tool.zip',kind:'portable_zip',upstream_id:'123'});
+    const show=(asset:ReleaseAsset)=><AppDetailModal app={makeApp('Org/Tool','Tool',[asset])} isInstalled={false}
+      platformLoading={false} onClose={()=>{}} onInstall={install} onLaunch={()=>{}}/>;
+    const view=render(show(source));
+    fireEvent.click(screen.getByRole('button',{name:/^安装$|^Install$/i}));
+    expect(await screen.findByText(/确认安装|Confirm install/i)).toBeTruthy();
+    view.rerender(show({...source,upstream_id:'124',download_url:source.download_url+'?replacement'}));
+    expect(screen.queryByText(/确认安装|Confirm install/i)).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:/^安装$|^Install$/i}));
+    fireEvent.click(await screen.findByText(/确认安装|Confirm install/i));
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
   it('previews shared-bin paths before install and invalidates stale names', async () => {
     const onInstall = vi.fn();
     hooks.selectFolder.mockResolvedValueOnce('D:/bin');

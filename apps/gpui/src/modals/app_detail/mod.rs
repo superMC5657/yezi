@@ -541,6 +541,15 @@ impl AppDetailModal {
         let store = self.app_store.clone();
         let seq = self.req_seq;
         let selection = self.selected_asset_name.clone();
+        let Some((tag, reviewed)) = self.detail.as_ref().and_then(|detail| {
+            detail
+                .releases
+                .iter()
+                .find(|a| Some(a.name.as_str()) == asset_name.as_deref())
+                .map(|a| (detail.core.latest_version.clone(), a.clone()))
+        }) else {
+            return;
+        };
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -554,6 +563,9 @@ impl AppDetailModal {
                         if modal.req_seq != seq
                             || modal.app_id != app_id
                             || modal.selected_asset_name != selection
+                            || !modal.detail.as_ref().is_some_and(|d| {
+                                d.core.latest_version == tag && d.releases.contains(&reviewed)
+                            })
                         {
                             return;
                         }

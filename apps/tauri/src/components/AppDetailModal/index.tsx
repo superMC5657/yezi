@@ -103,7 +103,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   };
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgressPayload | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
-  const [locationAsset, setLocationAsset] = useState<string>();
+  const [locationAsset, setLocationAsset] = useState<{ name: string; revision: number }>();
   const [isInstalling, setIsInstalling] = useState(false);
   const [isDownloadingOnly, setIsDownloadingOnly] = useState(false);
   const [downloadedFile, setDownloadedFile] = useState<{ choice: number; result: DownloadAssetResult } | null>(null);
@@ -513,7 +513,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onClose={onClose}
           onRevealDownload={handleRevealDownload}
           onDownloadPrimary={handleDownloadPrimary}
-          onAction={() => portable ? setLocationAsset(primaryAsset?.name) : void handleLaunchOrInstall()}
+          onAction={() => portable && primaryAsset ? setLocationAsset({ name: primaryAsset.name, revision: choiceRevision }) : void handleLaunchOrInstall()}
         />
 
         {/* 完整发布产物抽屉列表（按宿主相关度排序；列表区独立滚动最多展示 3 行，标题常驻） */}
@@ -545,8 +545,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onTargetAlternatives={handleTargetAlternatives}
         />
       </div>
-      {portable && locationAsset && locationAsset === primaryAsset?.name && !isInstalled && canInstallPrimary && (
-        <InstallLocation key={app.id + ':' + locationAsset} asset={locationAsset}
+      {portable && locationAsset && locationAsset.revision === choiceRevision && locationAsset.name === primaryAsset?.name && !isInstalled && canInstallPrimary && (
+        <InstallLocation key={locationAsset.revision} asset={locationAsset.name}
           close={() => setLocationAsset(undefined)}
           install={(dir, fileName) => {
             setLocationAsset(undefined);

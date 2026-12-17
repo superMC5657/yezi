@@ -96,7 +96,7 @@ pub struct ReleaseActions {
     pub uninstall: ActionAvailability,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     /// Stable upstream asset identity (a decimal string to preserve all GitHub IDs in JS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
