@@ -28,7 +28,7 @@ Blocked by: 03, 05
 
 - [x] 本地 HTTP 提供同仓库多产品、stable 与 canary、主程序与辅助工具。打乱顺序，分别走首次请求、304、旧缓存重分类、强制刷新。记录实际请求文件、官方摘要与最终规划，三者一致。
 - [ ] 覆盖 Windows x86、x64、ARM64 及可用兼容模式，macOS Intel、Apple Silicon、Universal，Linux x86_64、aarch64、glibc、musl、静态程序和多发行版包。分别验证原生首选、唯一合法备选、明确不兼容和信息不足。
-- [ ] 同一应用分别已有 MSI、独立文件、应用包、deb、rpm 和 AppImage 时验证原位更新不跨布局，只有其他产品或不匹配架构时不启动安装器。校验摘要必须属于最终选中的文件。
+- [x] 同一应用分别已有 MSI、独立文件、应用包、deb、rpm 和 AppImage 时验证原位更新不跨布局，只有其他产品或不匹配架构时不启动安装器。校验摘要必须属于最终选中的文件。
 - [ ] 两壳首页、详情、列表、批量及重试在相同模式下选中同一资产。变更系统能力、实例或选择时旧异步结果不能覆盖新选择。重跑 03 的 deb 选包场景，与 02 集成后复测防降级。
 
 ## 边界与交付
@@ -50,3 +50,5 @@ Blocked by: 03, 05
 4. 未整体验证：尚缺两壳列表/批量/重试、能力变化异步竞态与 deb 回归组合。
 
 bf6085f9、a6fb609e：Linux 固定 ea8b3fcc 的 `same_default_asset_survives_304_cache_healing_and_refresh_before_download` 已通过：相同 Release 产品、渠道、后置 CLI 与主包，正反顺序，首次 / 304 / SQLite 旧资产重分类 / 强刷，与真实 GET、文件字节、官方摘要及安装规划各自核对。1c43f0e8 固定 b72b476c `cargo test -p yezi-assets --lib` 22/22；x86_64 和 aarch64 同类构建按已知 GNU/musl 优先，静态为可检查的替代，未知宿主不硬猜，名字不是执行凭据。只把动态链接 YeZi 自身实际使用的运行时作宿主证据。静态宿主不得据编译环境虚报目标系统；Windows ARM 仿真/macOS 转译、全部在位布局组合和两壳所有入口尚未完整验证，保留其余原始框。
+
+00cc7549：`release_http_keeps_six_installed_layouts_on_their_own_artifact` 在同一仓库的六种已装布局（MSI、独立 EXE、AppX、deb、RPM、AppImage）分别载入 SQLite 旧实例及真实回环 Release、SHA256SUMS。自动/明确选择都得到同一新文件和实际校验值；显式改错产品、错 CPU 或错安装布局在获取负载前拒绝，唯一包 GET 与实际文件哈希同属于最终候选。此前显式选件绕过布局、MSI 可误转 Setup、AppX 与普通安装程序直到取件后方才区分，本轮已修复。受控 AppX 能力是经注入的已证明可部署条件，不代表此 Linux 机器已原生执行 Windows 安装器。
