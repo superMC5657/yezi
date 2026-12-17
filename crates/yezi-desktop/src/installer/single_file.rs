@@ -697,6 +697,7 @@ impl Deployment {
                 check_name(&name, self.host.os)?;
                 self.guard.lock_path(app_dir)?;
                 self.guard.invalidate()?;
+                super::inplace::executable_destination(app_dir, self.host)?;
                 ensure_dir(app_dir)?;
                 app_dir.join(name)
             }
@@ -705,6 +706,7 @@ impl Deployment {
         self.guard.invalidate()?;
         let parent = target.parent().ok_or("目标缺少目录")?;
         checked_dir(parent)?;
+        super::inplace::executable_destination(parent, self.host)?;
         if self.host.os == DetectedOs::Windows
             && !target
                 .extension()

@@ -70,6 +70,38 @@ fn validate_safe_local_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// An executable must work from its final mount, not just its download folder.
+pub(super) fn executable_destination(dir: &Path, host: TargetHost) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if host.os == yezi_assets::DetectedOs::Linux {
+        use rustix::fs::{statvfs, StatVfsMountFlags};
+        validate_safe_local_path(dir)?;
+        let mut existing = dir;
+        loop {
+            match std::fs::symlink_metadata(existing) {
+                Ok(m) if m.is_dir() => break,
+                Ok(_) => return Err("安装目录不是常规目录，请另选位置".into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    existing = existing.parent().ok_or("无法核实安装目录所在位置")?;
+                }
+                Err(e) => return Err(format!("无法核实安装目录权限，请另选位置：{e}")),
+            }
+        }
+        let mount = statvfs(existing).map_err(|e| format!("无法核实安装目录所在挂载点：{e}"))?;
+        if mount.f_flag.contains(StatVfsMountFlags::NOEXEC) {
+            return Err(
+                "此挂载点禁止执行程序（noexec），请另选可执行的安装位置；不影响仅下载".into(),
+            );
+        }
+        if mount.f_flag.contains(StatVfsMountFlags::RDONLY) {
+            return Err("安装目录位于只读挂载点，请另选可写的安装位置；不影响仅下载".into());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (dir, host);
+    Ok(())
+}
+
 /// 预检目标父目录是否位于安全本地路径且当前进程拥有写权限。
 pub fn preflight_parent_writable(parent_dir: &Path) -> Result<(), String> {
     validate_safe_local_path(parent_dir)?;
@@ -337,6 +369,8 @@ pub(super) fn overlay_external_dedicated_dir_for_app(
     host: TargetHost,
     journal: &super::review::Previous,
 ) -> Result<PathBuf, String> {
+    executable_destination(target_dir, host)?;
+    executable_destination(entry.parent().ok_or("原程序缺少目录")?, host)?;
     overlay_external(
         archive_path,
         archive_kind,

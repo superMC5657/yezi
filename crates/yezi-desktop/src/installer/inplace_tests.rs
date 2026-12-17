@@ -453,3 +453,21 @@ fn zip_strips_single_top_level_dir_but_keeps_multi_root_and_app_bundle() {
         .join("Info.plist")
         .is_file());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_executable_destination_distinguishes_actual_mount_options_without_writing() {
+    use rustix::fs::{statvfs, StatVfsMountFlags};
+    let host = TargetHost::current();
+    let dir = tempfile::tempdir().unwrap();
+    assert!(executable_destination(&dir.path().join("not-created"), host).is_ok());
+    assert!(!dir.path().join("not-created").exists());
+    let disabled = Path::new("/proc");
+    assert!(statvfs(disabled)
+        .unwrap()
+        .f_flag
+        .contains(StatVfsMountFlags::NOEXEC));
+    assert!(executable_destination(disabled, host)
+        .unwrap_err()
+        .contains("noexec"));
+}

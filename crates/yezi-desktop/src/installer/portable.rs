@@ -937,6 +937,7 @@ where
     F: FnOnce(&Path) -> Result<(PathBuf, Option<PathBuf>), String>,
 {
     let parent = app_dir.parent().ok_or("便携目录需要父目录")?;
+    super::inplace::executable_destination(app_dir, policy.host)?;
     super::single_file::ensure_dir(parent)?;
     let staging_path = crate::installer::protected::private_builder()
         .prefix(".yezi-portable-stage-")
