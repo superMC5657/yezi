@@ -1,5 +1,6 @@
 use crate::events::{CoreEvent, UpdateCheckFinished, UpdateCheckProgress};
 use crate::installer::managed::{is_version_newer, should_include_update};
+use crate::installer::{engine::ExternalEvidenceReader, rpm_deployment::RpmReleaseProof};
 use crate::models::{UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp};
 use crate::repositories::detail_service::{self, LightweightRelease};
 use crate::repositories::DetailSources;
@@ -36,6 +37,7 @@ async fn latest_version_for_app(
     app: &crate::models::InstalledApp,
     rule_opt: Option<&UpdateRule>,
     force_refresh: bool,
+    reader: ExternalEvidenceReader,
 ) -> Result<(String, String, Option<bool>), String> {
     if force_refresh
         && crate::scanner::NodePm::from_method(&app.install_method).is_some()
@@ -65,14 +67,30 @@ async fn latest_version_for_app(
     if force_refresh && (!rel.remote_confirmed || rel.tag.trim().is_empty()) {
         return Err("本轮未能确认远端版本".into());
     }
-    let mut changed = None;
-    if app.install_method == "deb"
-        && state
-            .db()?
-            .deployed_deb_release(app)
-            .map_err(|e| e.to_string())?
-            .as_deref()
-            == Some(&rel.tag)
+    let rpm_release = if app.install_method == "rpm" {
+        let proof = RpmReleaseProof::load(&*state.db()?, app).map_err(|e| e.to_string())?;
+        if let Some(proof) = proof {
+            crate::installer::run_blocking(move || proof.confirmed_release(reader))
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let same_rpm = rpm_release.as_deref() == Some(rel.tag.as_str());
+    let mut changed = rpm_release
+        .as_deref()
+        .map(|installed_release| should_include_update(installed_release, &rel.tag, rule_opt));
+    if same_rpm
+        || app.install_method == "deb"
+            && state
+                .db()?
+                .deployed_deb_release(app)
+                .map_err(|e| e.to_string())?
+                .as_deref()
+                == Some(&rel.tag)
     {
         let digests = if force_refresh {
             rel.asset_digests
@@ -87,9 +105,9 @@ async fn latest_version_for_app(
             });
             detail_service::release_digests(raw.as_ref().map(|(_, v)| v.as_str()), &rel.tag)
         };
-        changed = digests
-            .get(&app.asset_name)
-            .map(|sha| !sha.eq_ignore_ascii_case(&app.asset_sha256));
+        if let Some(sha) = digests.get(&app.asset_name) {
+            changed = Some(!sha.eq_ignore_ascii_case(&app.asset_sha256));
+        }
     }
     Ok((rel.tag, rel.body, changed))
 }
@@ -138,6 +156,21 @@ pub(crate) async fn check_for_updates_inner(
     state: &AppState,
     force_refresh: bool,
     sources: DetailSources<'_>,
+) -> crate::AppResult<Vec<UpdateItem>> {
+    check_inventory_with_evidence(
+        state,
+        force_refresh,
+        sources,
+        ExternalEvidenceReader::default(),
+    )
+    .await
+}
+
+pub(crate) async fn check_inventory_with_evidence(
+    state: &AppState,
+    force_refresh: bool,
+    sources: DetailSources<'_>,
+    reader: ExternalEvidenceReader,
 ) -> crate::AppResult<Vec<UpdateItem>> {
     let hub = state.events.as_ref();
     // 仅显式手动刷新（force_refresh == true）回写 update_results，默认只读。
@@ -199,6 +232,7 @@ pub(crate) async fn check_for_updates_inner(
                     &app,
                     rule_opt.as_ref(),
                     force_refresh,
+                    reader,
                 )
                 .await
                 {

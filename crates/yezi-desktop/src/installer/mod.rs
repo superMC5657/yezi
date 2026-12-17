@@ -32,6 +32,7 @@ pub mod portable;
 mod protected;
 mod recovery;
 mod review;
+pub mod rpm_deployment;
 pub mod single_file;
 pub mod startup;
 mod terminal;

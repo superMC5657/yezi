@@ -1042,6 +1042,7 @@ impl InstallEngine {
                 } else {
                     managed::record_installed(&db, &installed_app)?;
                 }
+                super::rpm_deployment::bind(&db,&installed_app,revision)?;
                 if let Some(proof)=&appimage_proof {
                     db.exec_write("UPDATE installation_instances SET layout='appimage',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id,if final_scope==InstallScope::YeziPortable{"yezi"}else{"external"}])?;
                 }

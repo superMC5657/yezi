@@ -5541,10 +5541,15 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
         ("3.0.0", "yezi-048-cli-3.0.0-linux-x86_64.rpm"),
     ] {
         let package = std::fs::read(scratch.join(name)).unwrap();
-        let srv = start_mock_github(MockReleaseSpec {
-            tag_name: v,
-            assets: vec![(name, package.len() as u64, package, true)],
-        })
+        let calls = RequestLog::default();
+        let srv = start_mock_github_logged(
+            MockReleaseSpec {
+                tag_name: v,
+                assets: vec![(name, package.len() as u64, package, true)],
+            },
+            Some(calls.clone()),
+            false,
+        )
         .await;
         let (state, _, _) = setup_state(fixture_state.path());
         crate::repositories::detail_service::resolve_app_detail(
@@ -5612,6 +5617,49 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
                         "2.0.0" => "1:2.0.0-2",
                         _ => "1:2.0.0-3",
                     })));
+        if v == "3.0.0" {
+            // Exercise the real shared update service, replacing only the rpmdb
+            // lookup with its private-root equivalent. No subprocess is launched by a refresh.
+            let current = DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            };
+            for _ in 0..2 {
+                assert!(
+                    crate::services::updates_check::check_inventory_with_evidence(
+                        &opened,
+                        true,
+                        current,
+                        env.external_evidence
+                    )
+                    .await
+                    .unwrap()
+                    .is_empty()
+                );
+            }
+            assert!(calls.lock().unwrap().iter().any(|s| s == "→304"));
+            let different =
+                std::fs::read(scratch.join("yezi-048-cli-1.0.0-linux-x86_64.rpm")).unwrap();
+            let replacement = start_mock_github(MockReleaseSpec {
+                tag_name: v,
+                assets: vec![(name, different.len() as u64, different, true)],
+            })
+            .await;
+            let sources = DetailSources {
+                github_api_base: Some(&replacement.base),
+                forge: None,
+            };
+            let rebuilt = crate::services::updates_check::check_inventory_with_evidence(
+                &opened,
+                true,
+                sources,
+                env.external_evidence,
+            )
+            .await
+            .unwrap();
+            assert_eq!(rebuilt.len(), 1);
+            assert_eq!(rebuilt[0].latest_version, "3.0.0");
+        }
     }
     let package = std::fs::read(scratch.join("wrong.rpm")).unwrap();
     let name = "yezi-048-cli-4.0.0-linux-x86_64.rpm";
@@ -5628,6 +5676,16 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
     crate::repositories::detail_service::resolve_app_detail(&state, source, id, true)
         .await
         .unwrap();
+    let newer = crate::services::updates_check::check_inventory_with_evidence(
+        &state,
+        true,
+        source,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(newer.len(), 1);
+    assert_eq!(newer[0].latest_version, "4.0.0");
     let error = install_or_update_with_sources(
         None,
         &state,
@@ -5659,4 +5717,41 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
         .unwrap()
         .status
         .success());
+    // Simulate a legitimate external replacement in the **private** rpmdb. The
+    // old SQLite receipt cannot suppress the already known upstream release.
+    let tool = fixture().executable;
+    let previous = scratch.join("yezi-048-cli-1.0.0-linux-x86_64.rpm");
+    assert!(std::process::Command::new(&tool)
+        .args(["-e", "--", "yezi-048-cli.x86_64"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new(&tool)
+        .args(["-U", "--"])
+        .arg(previous)
+        .status()
+        .unwrap()
+        .success());
+    let name = "yezi-048-cli-3.0.0-linux-x86_64.rpm";
+    let bytes = std::fs::read(scratch.join(name)).unwrap();
+    let original = start_mock_github(MockReleaseSpec {
+        tag_name: "3.0.0",
+        assets: vec![(name, bytes.len() as u64, bytes, true)],
+    })
+    .await;
+    let src = DetailSources {
+        github_api_base: Some(&original.base),
+        forge: None,
+    };
+    let rows = crate::services::updates_check::check_inventory_with_evidence(
+        &state,
+        true,
+        src,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].latest_version, "3.0.0");
+    assert_eq!(LAUNCHES.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
