@@ -1395,6 +1395,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_fully_written_staging_file_prevents_publication() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("ownerpkg_asset.bin");
+        std::fs::create_dir(&destination).unwrap(); // real retryable rename barrier
+        let bytes = b"complete staging payload";
+        let hash = sha256_hex(bytes);
+        let (url, hits) = spawn_one_shot_http("200 OK", bytes.to_vec()).await;
+        let bypass = vec!["127.0.0.1".to_string()];
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let job = super::download_with_progress_inner(
+            super::DownloadRequest {
+                task_id: "owner/pkg",
+                download_url: &url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "asset.bin",
+                expected_sha256: Some(&hash),
+                custom_download_dir: Some(dir.path()),
+            },
+            Some(&mut rx),
+            |_, _, _, _, _| {},
+        );
+        let cancel = async {
+            loop {
+                let is_staged = std::fs::read_dir(dir.path())
+                    .unwrap()
+                    .flatten()
+                    .any(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "tmp")
+                            && std::fs::read(entry.path())
+                                .is_ok_and(|data| data.as_slice() == bytes)
+                    });
+                if is_staged {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            tx.send(true).unwrap(); // one cancellation, after all bytes are on disk
+                                    // Keep the barrier until the worker acknowledges the cancellation.
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(job, cancel) })
+                .await
+                .unwrap();
+        assert!(
+            matches!(result, Err(super::DownloadFailure::Cancelled(_))),
+            "{result:?}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(destination.is_dir());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
     async fn redirects_slow_chunks_body_idle_and_connect_failure_keep_distinct_outcomes() {
         use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
