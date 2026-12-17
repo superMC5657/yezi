@@ -141,6 +141,8 @@ CONTROL
       --ro-bind / / --bind "$t" "$t" --dev /dev --proc /proc -- /usr/bin/dpkg \
       --root="$t/core-root" --admindir="$t/core-root/var/lib/dpkg" --install "$t/coexist.deb"
     export YEZI_RPM_COEXIST_DEB=1
+  else
+    echo 'dpkg tools unavailable: coexistence assertions skipped' >&2
   fi
   # Include an ordinary bundled resource so the real RPM meets the release cache's minimum file size.
   head -c 5242880 /dev/urandom > "$t/resource.dat"

@@ -349,14 +349,14 @@ pub(crate) async fn import_matched_apps_on(
     {
         use crate::installer::InstallerHost;
         let probe = state.package_probe();
-        return import_matched_apps_impl(
+        import_matched_apps_impl(
             state,
             apps,
             normalize_macos_bundles,
             Default::default(),
             probe,
         )
-        .await;
+        .await
     }
     #[cfg(not(target_os = "linux"))]
     import_matched_apps_impl(state, apps, normalize_macos_bundles).await
