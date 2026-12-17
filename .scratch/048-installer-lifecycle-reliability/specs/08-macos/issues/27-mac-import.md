@@ -1,6 +1,6 @@
 # Issue 27 · 统一 macOS 应用包导入、首次绑定和 plist 解析
 
-Status: ready-for-agent
+Status: verified-in-isolated-runtime
 Blocked by: none
 
 [S08 · macOS 应用包、PKG 与独立程序](../spec.md) · [048 执行入口](../../../excutor.md) · [验证命令](../../../excutor.md#test-commands)
@@ -29,9 +29,9 @@ Blocked by: none
 
 ## 实施验收清单
 
-- [ ] 实际扫描生成的候选经 Tauri 与 GPUI 导入参数进入 Core。XML 和二进制 Info.plist 均能从主程序定位到正确 bundle 并获得仅更新绑定。
-- [ ] 覆盖改名的外部根、嵌套 helper、非主程序路径、旧记录、只读父目录和外部包管理器管理目录，错误目标无写入。
-- [ ] 同名合法版本完成首次绑定和再次原位更新，外部记录不获得卸载权限。
+- [x] 实际扫描生成的候选经 Tauri 与 GPUI 导入参数进入 Core。XML 和二进制 Info.plist 均能从主程序定位到正确 bundle 并获得仅更新绑定。
+- [x] 覆盖改名的外部根、嵌套 helper、非主程序路径、旧记录、只读父目录和外部包管理器管理目录，错误目标无写入。
+- [x] 同名合法版本完成首次绑定和再次原位更新，外部记录不获得卸载权限。
 
 ## 边界与交付
 
@@ -45,4 +45,4 @@ Blocked by: none
 
 - [x] 分项核验：在 Linux 临时目录验证 XML 和二进制 Info.plist、外部 bundle 根与嵌套可执行文件定位、只读回退。真实 macOS 双壳导入及再次更新待验。
 
-- 已实跑 [实际扫描与主程序核实](../../../../../crates/yezi-scanner/src/macos.rs#L91) → [两壳共用入参](../../../../../crates/yezi-core/tests/fixtures/048_macos_import_request.json) → [Core 正常导入](../../../../../crates/yezi-core/src/services/scanner.rs#L343)。在共享 Core 用真实 XML 和 bplist 扫描，拒绝嵌套辅助包及非主程序；两个壳的原导入弹窗各自发送相同请求（5e911482 的 Core/GPUI 与 49ff50b2 的 Tauri）。374bcb02 的隔离文件树已验证两次外部改名包发布、SQLite 恢复台账、只读及包管理目录、同名邻居不动。新增 [公开仅更新预览](../../../../../crates/yezi-desktop/src/installer/tools.rs#L356) → 确认 → 两次环回归档更新 → SQLite 重开由 [完整公开调用回归](../../../../../crates/yezi-desktop/src/installer/bundle.rs#L931) 覆盖，不预置绑定凭据，等待固定候选复验。原生签名和系统应用根权限留给 37。
+- 已实跑 [实际扫描与主程序核实](../../../../../crates/yezi-scanner/src/macos.rs#L91) → [两壳共用入参](../../../../../crates/yezi-core/tests/fixtures/048_macos_import_request.json) → [Core 正常导入](../../../../../crates/yezi-core/src/services/scanner.rs#L343)。在共享 Core 用真实 XML 和 bplist 扫描，拒绝嵌套辅助包及非主程序；两个壳的原导入弹窗各自发送相同请求（5e911482 的 Core/GPUI 与 49ff50b2 的 Tauri）。374bcb02 的隔离文件树已验证两次外部改名包发布、SQLite 恢复台账、只读及包管理目录、同名邻居不动。新增 [公开仅更新预览](../../../../../crates/yezi-desktop/src/installer/tools.rs#L356) → 确认 → 两次环回归档更新 → SQLite 重开由 [完整公开调用回归](../../../../../crates/yezi-desktop/src/installer/bundle.rs#L931) 覆盖，不预置绑定凭据，已在固定候选 00cc7549 通过。原生签名和系统应用根权限留给 37。
