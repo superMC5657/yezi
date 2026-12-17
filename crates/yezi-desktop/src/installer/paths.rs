@@ -665,15 +665,38 @@ impl Registration {
             &app.install_path,
         )
         .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
-        let mut matches = entries.into_iter().filter(|r| r.command() == cmd);
-        let hit = matches.next().ok_or("未找到当前注册项")?;
+        let mut matches = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.command() == cmd);
+        let (index, hit) = matches.next().ok_or("未找到当前注册项")?;
         if matches.next().is_some() {
             return Err("多个注册项指向相同命令，请手动卸载或选择「从列表移除」".into());
         }
         if !hit.executable_binding_ok {
             return Err("官方卸载命令未绑定原始产品代码".into());
         }
-        Ok(hit)
+        let (program, args) = super::uninstall::parse_uninstaller_command(hit.command());
+        if program.eq_ignore_ascii_case("msiexec") || program.eq_ignore_ascii_case("msiexec.exe") {
+            let code =
+                super::platform::windows::msi_product(&args).ok_or("无法核实 MSI 产品代码")?;
+            // msiexec /x has no hive/view argument. Inspect registry keys
+            // even when another registration has no usable uninstall command.
+            if entries.iter().enumerate().any(|(i, row)| {
+                i != index
+                    && row
+                        .key
+                        .rsplit('\\')
+                        .next()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(code))
+            }) {
+                return Err("同一 MSI 产品代码出现在多个安装范围，请使用 Windows 设置卸载".into());
+            }
+        }
+        entries
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| "未找到当前注册项".into())
     }
 
     #[cfg(windows)]

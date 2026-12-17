@@ -387,11 +387,33 @@ fn official_win32_removal_resolves_the_exact_product_and_registry_view() {
         assert_eq!(target.command(), format!("msiexec.exe /x {key}"));
         // If the same ProductCode is also present under another scope, a
         // bare MSI command cannot choose a scope, even with an exact path.
-        let mut shared = all();
-        shared.retain(|r| r.key.rsplit('\\').next() == Some(key));
-        let other = if machine { entries[2] } else { entries[0] };
-        shared.push(row((other.0, other.1, other.2, key), key));
-        assert!(Registration::for_app(shared, &app).is_err());
+        let code = key.to_ascii_uppercase();
+        for other in entries
+            .into_iter()
+            .filter(|o| (o.0, o.1) != (machine, view))
+        {
+            for duplicate_cmd in [
+                format!("msiexec.exe /x {key}"),
+                format!("MsiExec.EXE /X{code}"),
+                format!("MSIEXEC /x {code}"),
+                String::new(),
+            ] {
+                let mut shared = all();
+                shared.retain(|r| r.key.rsplit('\\').next() == Some(key));
+                let mut duplicate = row((other.0, other.1, other.2, &code), key);
+                duplicate.candidate.uninstall_string = duplicate_cmd;
+                duplicate.executable_binding_ok =
+                    Registration::command_is_bound(&code, &duplicate.candidate.uninstall_string);
+                shared.push(duplicate);
+                let error = Registration::for_app(shared, &app)
+                    .err()
+                    .expect("bare MSI command cannot choose a view or hive");
+                assert!(
+                    error.contains("多个注册项") || error.contains("多个安装范围"),
+                    "{error}"
+                );
+            }
+        }
         let wrong = if machine { USER } else { MACHINE_X86 };
         assert!(Registration::for_app(vec![row((machine, view, dir, key), wrong)], &app).is_err());
     }
