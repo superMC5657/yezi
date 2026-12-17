@@ -429,7 +429,10 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     const reqAppId = normalizeId(app.id);
     const rawAppId = app.id;
     if (!primaryAsset) return;
-    const assetName = primaryAsset.name;
+    // A recommendation is not a user selection. Default install/retry must
+    // re-resolve the live release, as the homepage and installed list do.
+    // Reviewed destination/entry choices stay bound to the displayed artifact.
+    const assetName = selectedAssetName ?? (dir || fileName ? primaryAsset.name : undefined);
     setInstallError(null);
     try {
       setIsInstalling(true);

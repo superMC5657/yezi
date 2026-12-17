@@ -468,7 +468,8 @@ pub fn render_install_actions(
     let app_id_uninstall = snap.id.clone();
     let app_id_install = snap.id.clone();
     let app_id_cancel = snap.id.clone();
-    let selected_for_install = primary_asset.map(|a| a.name.clone());
+    let displayed_asset = primary_asset.map(|a| a.name.clone());
+    let selected_for_install = selected_asset_name.map(str::to_owned);
     let store_launch = snap.app_store.clone();
     let store_uninstall = snap.app_store.clone();
     let store_install = snap.app_store.clone();
@@ -733,7 +734,7 @@ pub fn render_install_actions(
                     let mut primary_btn = Button::new(SharedString::from(format!(
                         "detail-primary-action-{}:{}",
                         snap.id,
-                        selected_for_install.as_deref().unwrap_or_default()
+                        displayed_asset.as_deref().unwrap_or_default()
                     )))
                     .debug_selector(|| "detail-primary-action-btn".into())
                     .small()
@@ -755,11 +756,7 @@ pub fn render_install_actions(
                     let primary_action = cx.listener(move |_, _, _, cx| match action_kind {
                         AssetActionKind::DownloadOnly => {
                             store_install.update(cx, |s, cx| {
-                                s.download_asset_only(
-                                    &app_id_install,
-                                    selected_for_install.clone(),
-                                    cx,
-                                );
+                                s.download_asset_only(&app_id_install, displayed_asset.clone(), cx);
                             });
                         }
                         AssetActionKind::Install | AssetActionKind::Portable => {

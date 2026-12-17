@@ -1578,3 +1578,83 @@ fn checksum_gate_window_uses_public_copy_but_retries_the_private_ticket(cx: &mut
         );
     });
 }
+
+#[gpui::test]
+fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mut TestAppContext) {
+    use crate::modals::AppDetailModal;
+    use gpui::{AppContext as _, VisualTestContext};
+    use yezi_core::models::{AppDetail, ReleaseAsset};
+    let id = "acme/tool";
+    let store = setup(cx);
+    let (os, kind, ext) = match crate::utils::app_helper::host_os() {
+        "windows" => ("windows", "msi", "msi"),
+        "macos" => ("macos", "pkg", "pkg"),
+        _ => ("linux", "deb", "deb"),
+    };
+    let asset = |side: &str, recommended| -> ReleaseAsset {
+        let mut asset:ReleaseAsset=serde_json::from_value(serde_json::json!({"name":format!("tool-{side}.{ext}"),"download_url":format!("https://example.invalid/{side}"),"size_bytes":8_000_000,
+            "kind":kind,"os":os,"arch":"universal","recommended":recommended,"upstream_id":"42"})).unwrap();
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        asset.actions = Some(ReleaseActions {
+            install: A::Available,
+            update: A::Available,
+            download: A::Available,
+            uninstall: A::Available,
+        });
+        asset
+    };
+    let a = asset("primary", true);
+    let b = asset("other", false);
+    let detail = AppDetail {
+        core: make_summary(id, &[os]).core,
+        changelog: String::new(),
+        readme_markdown: String::new(),
+        readme_variants: None,
+        releases: vec![b.clone(), a],
+        cached_at: Some(1),
+        is_stale: None,
+        is_private: false,
+    };
+    let (modal, window) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx);
+            let modal = cx.new(|cx| AppDetailModal::new(store.clone(), id.into(), false, cx));
+            (modal.clone(), gpui_component::Root::new(modal, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    modal.update(&mut vcx, |m, cx| {
+        assert!(m.apply_loaded_detail(m.req_seq(), detail, cx));
+    });
+    for expected in [None, Some(b.name.as_str())] {
+        if let Some(selected) = expected {
+            modal.update(&mut vcx, |m, cx| m.select_asset(selected.into(), cx));
+        }
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let button = vcx
+            .debug_bounds("detail-primary-action-btn")
+            .expect("existing install button");
+        vcx.simulate_click(button.center(), gpui::Modifiers::none());
+        store.update(&mut vcx, |s, cx| {
+            let job = Recorder::take(cx, id, InstallMode::Install, None);
+            assert_eq!(job.request.asset_name.as_deref(), expected);
+            s.receive_install(
+                job,
+                Err(AppError::new("fixture transport unavailable").into()),
+                cx,
+            );
+            let task = s.downloads.get(id).unwrap().clone();
+            s.retry_download_task(task, cx);
+            let retry = Recorder::take(cx, id, InstallMode::Install, None);
+            assert_eq!(retry.request.asset_name.as_deref(), expected);
+            s.receive_install(
+                retry,
+                Err(AppError::new("fixture transport unavailable").into()),
+                cx,
+            );
+        });
+    }
+}

@@ -224,7 +224,7 @@ describe('AppDetailModal in-place app switch', () => {
       onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
     expect(screen.queryByRole('button', { name: /安装位置|Install location/i })).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'demo-win-x64.exe', undefined);
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined);
   });
 
   it('installs a specified portable archive into the managed folder by default', async () => {
@@ -234,7 +234,7 @@ describe('AppDetailModal in-place app switch', () => {
       onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i }));
     fireEvent.click(await screen.findByText(/确认安装|Confirm install/i));
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', undefined);
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined);
   });
 
   it('previews shared-bin paths before install and invalidates stale names', async () => {
@@ -298,7 +298,7 @@ describe('AppDetailModal in-place app switch', () => {
     // Start installing App A
     const installBtn = screen.getByRole('button', { name: /^安装$|^Install$/i });
     fireEvent.click(installBtn);
-    expect(onInstall).toHaveBeenCalledWith('Org/AppA', 'alpha-x64.exe', undefined);
+    expect(onInstall).toHaveBeenCalledWith('Org/AppA', undefined, undefined);
 
     // Switch in-place to App B before App A install finishes
     rerender(
@@ -346,7 +346,7 @@ describe('AppDetailModal in-place app switch', () => {
     await act(async () => finishOld());
     await act(async () => fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i })));
     expect(onInstall).toHaveBeenCalledTimes(1);
-    expect(onInstall).toHaveBeenCalledWith(appB.id, ready.name, undefined);
+    expect(onInstall).toHaveBeenCalledWith(appB.id, undefined, undefined);
   });
 
   it('discards stale downloadAsset result and refresh notice after switching apps', async () => {
