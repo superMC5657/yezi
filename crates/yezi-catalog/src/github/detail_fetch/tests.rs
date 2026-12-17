@@ -593,6 +593,7 @@ fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_
         readme_markdown: "# Maccy".to_string(),
         readme_variants: None,
         releases: vec![crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "Maccy.app.zip".to_string(),
             download_url: "https://example.com/Maccy.app.zip".to_string(),
             size_bytes: 5_288_775,

@@ -1,0 +1,11 @@
+{
+  "fields": [
+    "v1.0+fix",
+    "9007199254740997",
+    "示例-x64.zip",
+    "https://example.invalid/archives/%E7%A4%BA%E4%BE%8B.zip?revision=1",
+    "17",
+    ""
+  ],
+  "sha256": "571d92b13766401a864952cfc231807ccdde09d547a347eec900530f66478caf"
+}

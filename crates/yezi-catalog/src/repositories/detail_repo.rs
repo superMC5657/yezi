@@ -361,6 +361,7 @@ mod tests {
         let mut poisoned_detail = detail_payload("p0deje/maccy");
         poisoned_detail.core.platforms = vec!["windows".to_string()];
         poisoned_detail.releases = vec![crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "Maccy.app.zip".to_string(),
             download_url: "https://github.com/p0deje/Maccy/releases/download/2.8.0/Maccy.app.zip"
                 .to_string(),

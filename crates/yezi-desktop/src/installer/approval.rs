@@ -162,6 +162,7 @@ mod tests {
 
     fn asset() -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: "a.zip".into(),
             download_url: "https://fixture.invalid/a.zip".into(),
             size_bytes: 42,

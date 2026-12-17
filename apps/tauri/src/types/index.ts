@@ -36,6 +36,7 @@ export type ActionAvailability = 'available' | 'requires_inspection' | 'wrong_pl
   | 'missing_authorization_tool' | 'missing_removal_helper';
 
 export interface ReleaseAsset {
+  upstream_id?: string;
   name: string;
   download_url: string;
   size_bytes: number;

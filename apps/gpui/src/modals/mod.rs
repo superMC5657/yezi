@@ -406,6 +406,7 @@ mod tests {
             readme_variants: None,
             releases: vec![
                 ReleaseAsset {
+                    upstream_id: None,
                     name: "alpha-win-x64.msi".to_string(),
                     download_url: "https://example.com/alpha.msi".to_string(),
                     size_bytes: 10_000_000,
@@ -417,6 +418,7 @@ mod tests {
                     actions: None,
                 },
                 ReleaseAsset {
+                    upstream_id: None,
                     name: "alpha-linux-x64.AppImage".to_string(),
                     download_url: "https://example.com/alpha.AppImage".to_string(),
                     size_bytes: 12_000_000,
@@ -529,12 +531,10 @@ mod tests {
         for signed in [true, false] {
             let mut original = detail_alpha.clone();
             let file = &mut original.releases[1];
+            file.upstream_id = Some("9007199254740997".to_string());
             file.sha256 = signed.then(|| "ad".repeat(32));
-            let token = yezi_core::installer::download::source_token(
-                &original.core.latest_version,
-                original.cached_at,
-                file,
-            );
+            let token =
+                yezi_core::installer::download::source_token(&original.core.latest_version, file);
             let filename = file.name.clone();
             store.update(&mut vcx, |s, cx| {
                 s.downloads.begin_task(
@@ -557,27 +557,23 @@ mod tests {
                 );
                 cx.notify();
             });
-            for (projected, expected) in [
-                (original.clone(), true),
-                (original.clone(), false),
-                (original.clone(), false),
-                (original.clone(), true),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(step, (mut detail, visible))| {
-                if step == 1 {
-                    detail.releases[1].download_url.push_str("?other");
+            for (step, expected) in [
+                (0, true),
+                (1, signed),
+                (2, false),
+                (3, true),
+                (4, signed),
+                (5, true),
+            ] {
+                let mut projected = original.clone();
+                match step {
+                    1 => projected.releases[1].download_url.push_str("?other"),
+                    2 if signed => projected.releases[1].sha256 = Some("bc".repeat(32)),
+                    2 => projected.releases[1].upstream_id = Some("9007199254740998".into()),
+                    3 => projected.cached_at = Some(1_700_000_001),
+                    4 => projected.releases[1].size_bytes += 1,
+                    _ => {}
                 }
-                if step == 2 {
-                    if signed {
-                        detail.releases[1].sha256 = Some("bc".repeat(32));
-                    } else {
-                        detail.cached_at = Some(1_700_000_001);
-                    }
-                }
-                (detail, visible)
-            }) {
                 modal.update(&mut vcx, |m, cx| {
                     assert!(m.apply_loaded_detail(m.req_seq(), projected, cx));
                 });

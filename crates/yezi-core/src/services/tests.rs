@@ -4,6 +4,7 @@ use super::*;
 fn test_select_best_asset() {
     let assets = vec![
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "app-macos.dmg".to_string(),
             download_url: "http://example.com/dmg".to_string(),
             size_bytes: 1000,
@@ -15,6 +16,7 @@ fn test_select_best_asset() {
             actions: None,
         },
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "app-setup.exe".to_string(),
             download_url: "http://example.com/exe".to_string(),
             size_bytes: 1000,
@@ -26,6 +28,7 @@ fn test_select_best_asset() {
             actions: None,
         },
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "app-linux.AppImage".to_string(),
             download_url: "http://example.com/appimage".to_string(),
             size_bytes: 1000,
@@ -51,6 +54,7 @@ fn test_select_best_asset() {
 fn test_select_best_asset_arch_priority() {
     let assets = vec![
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "rustdesk-1.4.9-aarch64.exe".to_string(),
             download_url: "http://example.com/aarch64".to_string(),
             size_bytes: 1000,
@@ -62,6 +66,7 @@ fn test_select_best_asset_arch_priority() {
             actions: None,
         },
         crate::models::ReleaseAsset {
+            upstream_id: None,
             name: "rustdesk-1.4.9-x86_64.msi".to_string(),
             download_url: "http://example.com/x86_64".to_string(),
             size_bytes: 1000,

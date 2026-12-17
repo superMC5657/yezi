@@ -99,7 +99,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const [locationAsset, setLocationAsset] = useState<string>();
   const [isInstalling, setIsInstalling] = useState(false);
   const [isDownloadingOnly, setIsDownloadingOnly] = useState(false);
-  const [downloadedFile, setDownloadedFile] = useState<{ choice: string; result: DownloadAssetResult } | null>(null);
+  const [downloadedFile, setDownloadedFile] = useState<{ choice: number; result: DownloadAssetResult } | null>(null);
   const [isRevealingFolder, setIsRevealingFolder] = useState(false);
   const [resolvedTargetAlts, setResolvedTargetAlts] = useState<{ appId: string; items: string[] } | null>(null);
   const modalBodyRef = useRef<HTMLDivElement | null>(null);
@@ -304,12 +304,15 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   // A refresh can change the default, URL, digest, or capability without changing
   // the app ID. A previous command may finish, but must not populate this choice.
-  const choiceKey = JSON.stringify([app.id, app.latest_version, app.cached_at, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
+  const choiceKey = JSON.stringify([app.id, app.latest_version, primaryAsset?.upstream_id, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
     primaryAsset?.size_bytes, primaryAsset?.sha256, primaryAsset?.actions]);
-  const currentChoiceRef = useRef(choiceKey);
-  currentChoiceRef.current = choiceKey;
-  const originInput = app.latest_version && app.cached_at && app.cached_at > 0 && primaryAsset?.download_url
-    ? JSON.stringify([app.latest_version,String(app.cached_at),primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes),primaryAsset.sha256?.trim().toLowerCase() ?? ''])
+  const currentChoiceRef = useRef({ key: choiceKey, revision: 0 });
+  if (currentChoiceRef.current.key !== choiceKey) {
+    currentChoiceRef.current = { key: choiceKey, revision: currentChoiceRef.current.revision + 1 };
+  }
+  const choiceRevision = currentChoiceRef.current.revision;
+  const originInput = app.latest_version && primaryAsset?.upstream_id && /^[1-9][0-9]*$/.test(primaryAsset.upstream_id) && primaryAsset.download_url
+    ? JSON.stringify([app.latest_version,primaryAsset.upstream_id,primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes),primaryAsset.sha256?.trim().toLowerCase() ?? ''])
     : null;
   const [origin, setOrigin] = useState<{ input:string; token:string } | null>(null);
   useEffect(() => {
@@ -321,7 +324,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     return () => { active=false; };
   }, [originInput]);
   const currentOrigin = origin?.input === originInput ? origin?.token : undefined;
-  const receipt = downloadedFile?.choice === choiceKey ? downloadedFile.result
+  const receipt = downloadedFile?.choice === choiceRevision ? downloadedFile.result
     : primaryAsset && activeDownloadTask?.mode === 'download_only' && activeDownloadTask.status === 'completed'
       && primaryAsset.name === (activeDownloadTask.requestedAsset ?? activeDownloadTask.assetName)
         ? activeDownloadTask.downloadResult : null;
@@ -330,8 +333,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const declared = primaryAsset?.sha256?.trim();
   const sameSource = Boolean(receipt?.source_token && receipt.source_token === currentOrigin);
   const sameContent = Boolean(declared && /^[0-9a-f]{64}$/i.test(declared) && receipt?.verified && receipt.sha256.toLowerCase() === declared.toLowerCase());
-  const localLegacy = downloadedFile?.choice === choiceKey && !receipt?.source_token;
-  const effectiveDownloadedFile = receipt && (declared ? sameContent && (!receipt.source_token || sameSource) : sameSource || localLegacy)
+  const localLegacy = downloadedFile?.choice === choiceRevision && !receipt?.source_token;
+  const effectiveDownloadedFile = receipt && (declared ? sameContent : sameSource || localLegacy)
     ? receipt : null;
   useEffect(() => { setInstallError(null); }, [choiceKey]);
 
@@ -358,9 +361,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         ? await onDownloadAsset(rawAppId, assetName)
         : await tauriApi.downloadAsset(rawAppId, assetName);
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
-      if (res && currentChoiceRef.current === choiceKey) setDownloadedFile({ choice: choiceKey, result: res });
+      if (res && currentChoiceRef.current.revision === choiceRevision) setDownloadedFile({ choice: choiceRevision, result: res });
     } catch (e) {
-      if (currentChoiceRef.current === choiceKey && !cancellationStage(e)) {
+      if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
         showInstallErrorForApp(reqAppId, installErrorMessage(e, t('install_confirm.unverified_source')));
       }
     } finally {
@@ -404,7 +407,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       if (fileName) await onInstall(rawAppId, assetName, dir, fileName);
       else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
-      if (currentChoiceRef.current === choiceKey && !cancellationStage(e)) {
+      if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
         showInstallErrorForApp(reqAppId, installErrorMessage(e, t('install_confirm.unverified_source')));
       }
     } finally {

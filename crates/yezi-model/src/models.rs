@@ -96,6 +96,9 @@ pub struct ReleaseActions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAsset {
+    /// Stable upstream asset identity (a decimal string to preserve all GitHub IDs in JS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_id: Option<String>,
     pub name: String,
     pub download_url: String,
     pub size_bytes: u64,

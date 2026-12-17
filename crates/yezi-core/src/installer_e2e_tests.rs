@@ -304,9 +304,10 @@ async fn start_mock_github_retirable(
                 return Reply::status("304 Not Modified").header("ETag", tag_header);
             }
             let mut json_assets: Vec<serde_json::Value> = meta
-                .iter()
-                .map(|(name, size)| {
+                .iter().enumerate()
+                .map(|(index,(name, size))| {
                     serde_json::json!({
+                        "id":9_007_199_254_740_993u64 + index as u64,
                         "name": name,
                         "size": size,
                         "digest": payloads.get(name).map(|data|format!("sha256:{}",sha256_hex(data))),
@@ -415,6 +416,19 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
         };
         let mut fresh = host.resolve_detail(ID, false).await.unwrap();
         assert_default(&fresh);
+        let source_id = |detail: &crate::models::AppDetail| {
+            let mut asset = detail
+                .releases
+                .iter()
+                .find(|a| a.name == MAIN)
+                .unwrap()
+                .clone();
+            assert!(asset.upstream_id.is_some());
+            // The unverified case must not use a SHA or a cache timestamp as a surrogate ID.
+            asset.sha256 = None;
+            crate::installer::download::source_token(&detail.core.latest_version, &asset).unwrap()
+        };
+        let origin = source_id(&fresh);
         // Old cache projection: the filename, URL and digest are release facts;
         // recommendation, type and platform reconstructed on this host are not.
         for a in &mut fresh.releases {
@@ -427,8 +441,20 @@ async fn same_default_asset_survives_304_cache_healing_and_refresh_before_downlo
         let before = server.hits();
         assert_default(&host.resolve_detail(ID, false).await.unwrap());
         assert_eq!(server.hits(), before);
-        assert_default(&host.resolve_detail(ID, true).await.unwrap());
+        let refreshed = host.resolve_detail(ID, true).await.unwrap();
+        assert_default(&refreshed);
         assert!(log.lock().unwrap().iter().any(|r| r == "→304"));
+        assert_eq!(source_id(&refreshed), origin);
+        let mut changed = refreshed.clone();
+        changed.cached_at = Some(2); // cache age is not a release identifier
+        assert_eq!(source_id(&changed), origin);
+        changed
+            .releases
+            .iter_mut()
+            .find(|a| a.name == MAIN)
+            .unwrap()
+            .upstream_id = Some("123".into());
+        assert_ne!(source_id(&changed), origin);
         let forced =
             crate::repositories::detail_service::resolve_app_detail(&state, sources, ID, true)
                 .await
@@ -3451,6 +3477,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     ));
 
     let mac_asset = ReleaseAsset {
+        upstream_id: None,
         name: "Foo-2.0.0-arm64.app.zip".to_string(),
         download_url: "https://example.com/Foo.app.zip".to_string(),
         size_bytes: 5_000_000,
@@ -3533,6 +3560,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     ));
 
     let appimage_asset = ReleaseAsset {
+        upstream_id: None,
         name: "Obsidian-1.8.0.AppImage".to_string(),
         download_url: "https://example.com/Obsidian-1.8.0.AppImage".to_string(),
         size_bytes: 80_000_000,
@@ -3790,6 +3818,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
 
     fn mk_asset(url: &str, sha256: Option<&str>) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: "app-win64.zip".to_string(),
             download_url: url.to_string(),
             size_bytes: 1024,

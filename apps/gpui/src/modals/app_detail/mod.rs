@@ -890,7 +890,6 @@ impl Render for AppDetailModal {
         let install_bar = render_install_actions(
             &snap,
             InstallActionsProps {
-                release_stamp: self.detail.as_ref().and_then(|detail| detail.cached_at),
                 primary_asset: sorted_assets.primary.as_ref(),
                 selected_asset_name: self.selected_asset_name.as_deref(),
                 total_assets_count,
@@ -1753,6 +1752,7 @@ mod tests {
             .join("\n\n");
         detail.releases = (0..8)
             .map(|i| ReleaseAsset {
+                upstream_id: None,
                 name: format!("scrollable-v1.0.0-asset-{i}.zip"),
                 download_url: format!("https://example.com/asset-{i}.zip"),
                 size_bytes: 1024 * 1024 * (i as u64 + 1),

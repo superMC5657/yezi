@@ -191,6 +191,7 @@ mod unverified_gate_tests {
             readme_markdown: String::new(),
             readme_variants: None,
             releases: vec![crate::models::ReleaseAsset {
+                upstream_id: None,
                 name: asset.clone(),
                 download_url: format!(
                     "https://github.com/owner/repo/releases/download/v1.0.0/{asset}"

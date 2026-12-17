@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createHash, webcrypto } from 'node:crypto';
+import originWire from '../../../../../tests/fixtures/download_source_token.json';
 import type { AppDetailViewModel, ReleaseAsset, DownloadTaskItem } from '../../types';
 import '../../i18n';
 
@@ -146,30 +147,33 @@ describe('AppDetailModal in-place app switch', () => {
     expect(download).toHaveBeenCalledWith('Org/Tool','old.rar');
     view.rerender(renderFile('new.rar'));
     await act(async () => complete({ file_path:'/tmp/old.rar', file_name:'old.rar', dir:'/tmp',sha256:'a',verified:false }));
-    expect(screen.queryByRole('button',{name:/打开文件夹|Open folder/i})).toBeNull();
+    expect(screen.queryByRole('button',{name:/^(目录|Folder)$/i})).toBeNull();
     expect(view.container.querySelector('.install-asset-name')?.textContent).toBe('new.rar');
   });
 
   it('reopens only the completed task whose digest and source generation still belong to this release', async () => {
+    expect(createHash('sha256').update(JSON.stringify(originWire.fields)).digest('hex')).toBe(originWire.sha256);
     const crypto = vi.spyOn(globalThis,'crypto','get').mockReturnValue(webcrypto as unknown as Crypto);
     try {
       for (const signed of [true,false]) {
         const name='tool-same.rar', tag='1.0', stamp=1740012345;
-        const asset = makeAsset({name,os:'macos',kind:'other',sha256:signed?'ad'.repeat(32):undefined,
+        const asset = makeAsset({name,upstream_id:'9007199254740997',os:'macos',kind:'other',sha256:signed?'ad'.repeat(32):undefined,
           actions:{install:'wrong_platform',update:'wrong_platform',download:'available',uninstall:'requires_inspection'} });
-        const source = createHash('sha256').update(JSON.stringify([tag,String(stamp),name,asset.download_url,String(asset.size_bytes),asset.sha256 ?? ''])).digest('hex');
+        const source = createHash('sha256').update(JSON.stringify([tag,asset.upstream_id,name,asset.download_url,String(asset.size_bytes),asset.sha256 ?? ''])).digest('hex');
         const task:DownloadTaskItem={appId:'org/tool',rawAppId:'Org/Tool',appName:'Tool',assetName:name,requestedAsset:name,
           startedAt:1,downloadedBytes:13,totalBytes:13,speedBytesPerSec:0,mode:'download_only',status:'completed',
           downloadResult:{file_name:'tool-same.rar',file_path:'/tmp/tool-same.rar',dir:'/tmp',sha256:'ad'.repeat(32),verified:signed,source_token:source}};
         const show=(item:ReleaseAsset,cache=stamp,receipt=task)=><AppDetailModal app={{...makeApp('Org/Tool','Tool',[item]),latest_version:tag,cached_at:cache}}
           activeDownloadTask={receipt} isInstalled={false} platformLoading={false} onInstall={vi.fn()} onClose={()=>{}} onLaunch={()=>{}}/>;
-        const opened=()=>screen.queryByRole('button',{name:/打开文件夹|Open folder/i});
+        const opened=()=>screen.queryByRole('button',{name:/^(目录|Folder)$/i});
         const view=render(show(asset));
         await waitFor(()=>expect(opened()).not.toBeNull());
         view.rerender(show({...asset,download_url:asset.download_url+'?new'}));
-        await waitFor(()=>expect(opened()).toBeNull());
-        view.rerender(show(asset,stamp+1));
-        expect(opened()).toBeNull();
+        await waitFor(()=>expect(Boolean(opened())).toBe(signed));
+        view.rerender(show(asset,stamp+1)); // successful 304 touches local cache age only.
+        await waitFor(()=>expect(opened()).not.toBeNull());
+        view.rerender(show({...asset,upstream_id:'9007199254740998',size_bytes:asset.size_bytes+1}));
+        await waitFor(()=>expect(Boolean(opened())).toBe(signed));
         if(signed) {
           view.rerender(show({...asset,sha256:'bc'.repeat(32)}));
           expect(opened()).toBeNull();

@@ -409,6 +409,8 @@ pub struct GitHubReleaseResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GitHubAssetResponse {
+    #[serde(default)]
+    pub id: Option<u64>,
     pub name: String,
     pub size: u64,
     pub browser_download_url: String,

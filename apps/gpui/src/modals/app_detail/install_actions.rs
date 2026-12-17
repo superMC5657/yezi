@@ -26,7 +26,6 @@ use yezi_core::models::{DownloadState, ReleaseAsset};
 
 /// 安装/下载控制条渲染所需的视图状态。
 pub struct InstallActionsProps<'a> {
-    pub release_stamp: Option<i64>,
     pub primary_asset: Option<&'a ReleaseAsset>,
     pub selected_asset_name: Option<&'a str>,
     pub total_assets_count: usize,
@@ -326,7 +325,6 @@ pub fn render_install_actions(
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
     let InstallActionsProps {
-        release_stamp,
         primary_asset,
         selected_asset_name,
         total_assets_count,
@@ -363,7 +361,7 @@ pub fn render_install_actions(
                 && t.status == DownloadTaskStatus::Completed
                 && primary_asset.is_some_and(|asset| {
                     use yezi_core::installer::download::source_token;
-                    let origin = source_token(&snap.latest_version, release_stamp, asset);
+                    let origin = source_token(&snap.latest_version, asset);
                     let same_origin = t
                         .source_token
                         .as_ref()
@@ -382,7 +380,6 @@ pub fn render_install_actions(
                                     && t.sha256
                                         .as_deref()
                                         .is_some_and(|actual| actual.eq_ignore_ascii_case(sha))
-                                    && (t.source_token.is_none() || same_origin)
                             }
                             None => same_origin,
                         }

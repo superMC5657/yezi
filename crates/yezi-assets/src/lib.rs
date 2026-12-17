@@ -87,6 +87,10 @@ pub fn analyze_release(
         let (kind, os, arch) = ctx.classification.to_fields();
         let sha256 = checksums.get(raw_item.name).cloned();
         assets.push(ReleaseAsset {
+            upstream_id: raw_item
+                .upstream_id
+                .filter(|id| *id > 0)
+                .map(|id| id.to_string()),
             name: raw_item.name.to_string(),
             download_url: raw_item.download_url.to_string(),
             size_bytes: raw_item.size_bytes,

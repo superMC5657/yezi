@@ -51,6 +51,7 @@ fn core(id: &str, owner: &str, repo: &str, forge: &str, host: &str) -> AppCore {
 fn asset(name: &str, url: &str) -> ReleaseAsset {
     let (kind, os, arch) = crate::release_assets::classify_asset_fields(name);
     ReleaseAsset {
+        upstream_id: None,
         name: name.to_string(),
         download_url: url.to_string(),
         size_bytes: 20_000_000,
@@ -609,6 +610,7 @@ fn platforms_lite_stale_row_heals_misclassified_maccy_assets_and_respects_catalo
     let mut maccy_stale = detail("p0deje/maccy", "p0deje", "Maccy");
     maccy_stale.core.platforms = vec!["windows".to_string()];
     maccy_stale.releases = vec![ReleaseAsset {
+        upstream_id: None,
         name: "Maccy.app.zip".to_string(),
         download_url: "https://example.com/Maccy.app.zip".to_string(),
         size_bytes: 5_288_775,

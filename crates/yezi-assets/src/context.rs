@@ -14,6 +14,7 @@ use yezi_model::{AssetKind, GitHubAssetResponse};
 /// 原始 Release 资产输入（未过滤的完整列表，保留 `.blockmap`/`.yml`/`.sig` 供 Stage 2 推理使用）。
 #[derive(Debug, Clone, Copy)]
 pub struct RawAsset<'a> {
+    pub upstream_id: Option<u64>,
     pub name: &'a str,
     pub download_url: &'a str,
     pub size_bytes: u64,
@@ -22,6 +23,7 @@ pub struct RawAsset<'a> {
 impl<'a> RawAsset<'a> {
     pub fn from_release_asset(asset: &'a ReleaseAsset) -> Self {
         Self {
+            upstream_id: asset.upstream_id.as_deref().and_then(|id| id.parse().ok()),
             name: asset.name.as_str(),
             download_url: asset.download_url.as_str(),
             size_bytes: asset.size_bytes,
@@ -34,6 +36,7 @@ impl<'a> RawAsset<'a> {
 
     pub fn from_github_asset(asset: &'a GitHubAssetResponse) -> Self {
         Self {
+            upstream_id: asset.id,
             name: asset.name.as_str(),
             download_url: asset.browser_download_url.as_str(),
             size_bytes: asset.size,

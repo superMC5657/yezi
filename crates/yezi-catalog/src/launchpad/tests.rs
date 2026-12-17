@@ -209,6 +209,7 @@ fn preflight_repo(license: Option<&str>) -> crate::forge::ForgeRepoInfo {
 
 fn preflight_asset(name: &str, size_bytes: u64) -> crate::models::ReleaseAsset {
     crate::models::ReleaseAsset {
+        upstream_id: None,
         name: name.to_string(),
         download_url: format!("https://example.com/{name}"),
         size_bytes,

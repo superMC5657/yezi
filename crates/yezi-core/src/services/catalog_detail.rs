@@ -333,6 +333,7 @@ mod catalog_platform_tests {
 
     fn asset(name: &str) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: name.to_string(),
             download_url: String::new(),
             // is_valid 过滤要求超过最小体积门禁（默认 500KB）：默认给足体积，仅占位/签名类用例显式覆写。

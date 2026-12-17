@@ -214,6 +214,7 @@ mod tests {
     use super::*;
     fn asset(kind: &str, os: &str, arch: &str) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: format!("sample.{kind}"),
             kind: kind.into(),
             os: os.into(),

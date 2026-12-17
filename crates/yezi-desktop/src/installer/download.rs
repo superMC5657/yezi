@@ -22,15 +22,18 @@ pub struct DownloadAssetResult {
 
 /// Both shells compare the same public release generation. An unversioned or
 /// unstamped source is insufficient evidence to attach an unsigned receipt.
-pub fn source_token(tag: &str, stamp: Option<i64>, asset: &ReleaseAsset) -> Option<String> {
+pub fn source_token(tag: &str, asset: &ReleaseAsset) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let stamp = stamp?;
-    if tag.is_empty() || stamp <= 0 || asset.download_url.is_empty() {
+    let id = asset.upstream_id.as_deref()?;
+    if tag.is_empty()
+        || id.parse::<u64>().ok().filter(|id| *id > 0).is_none()
+        || asset.download_url.is_empty()
+    {
         return None;
     }
     let identity = serde_json::to_vec(&(
         tag,
-        stamp.to_string(),
+        id,
         &asset.name,
         &asset.download_url,
         asset.size_bytes.to_string(),
@@ -585,7 +588,7 @@ pub(crate) async fn prepare_and_download_asset(
         .map_err(into_app_error)?;
 
     Ok(PreparedDownload {
-        source_token: source_token(&detail.core.latest_version, detail.cached_at, &asset),
+        source_token: source_token(&detail.core.latest_version, &asset),
         asset,
         dest_path,
         actual_sha256,
@@ -645,6 +648,7 @@ mod tests {
 
     fn mk_asset(url: &str, sha256: Option<&str>) -> ReleaseAsset {
         ReleaseAsset {
+            upstream_id: None,
             name: "app-win64.zip".to_string(),
             download_url: url.to_string(),
             size_bytes: 1024,
@@ -873,6 +877,25 @@ mod tests {
             .get_installed_app("owner/app")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn receipt_source_token_matches_public_wire_fixture_without_exposing_url() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/download_source_token.json"
+        ))
+        .unwrap();
+        let f = fixture["fields"].as_array().unwrap();
+        let mut sample = mk_asset(f[3].as_str().unwrap(), None);
+        sample.name = f[2].as_str().unwrap().into();
+        sample.size_bytes = f[4].as_str().unwrap().parse().unwrap();
+        sample.upstream_id = Some(f[1].as_str().unwrap().to_string());
+        assert_eq!(
+            super::source_token(f[0].as_str().unwrap(), &sample).as_deref(),
+            fixture["sha256"].as_str()
+        );
+        sample.upstream_id = None;
+        assert!(super::source_token(f[0].as_str().unwrap(), &sample).is_none());
     }
 
     #[tokio::test]

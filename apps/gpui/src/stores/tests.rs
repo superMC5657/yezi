@@ -1619,6 +1619,7 @@ fn download_and_install_commands_keep_cancellation_and_tamper_separate(cx: &mut 
                     readme_markdown: String::new(),
                     readme_variants: None,
                     releases: vec![yezi_core::models::ReleaseAsset {
+                        upstream_id: None,
                         name: name.into(),
                         download_url: format!("http://{addr}/{route}"),
                         size_bytes: 1024 * 1024,
@@ -1746,6 +1747,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                 readme_variants: None,
                 releases: vec![
                     yezi_core::models::ReleaseAsset {
+                        upstream_id: None,
                         name: "unverified-setup.exe".to_string(),
                         download_url: "https://example.com/unverified-setup.exe".to_string(),
                         size_bytes: 20_000_000,
@@ -1757,6 +1759,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                         actions: None,
                     },
                     yezi_core::models::ReleaseAsset {
+                        upstream_id: None,
                         name: "unverified.dmg".to_string(),
                         download_url: "https://example.com/unverified.dmg".to_string(),
                         size_bytes: 20_000_000,
@@ -1768,6 +1771,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
                         actions: None,
                     },
                     yezi_core::models::ReleaseAsset {
+                        upstream_id: None,
                         name: "unverified.AppImage".to_string(),
                         download_url: "https://example.com/unverified.AppImage".to_string(),
                         size_bytes: 20_000_000,

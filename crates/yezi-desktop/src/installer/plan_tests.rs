@@ -24,6 +24,7 @@ fn mk_installed(app_id: &str, method: &str, path: &str) -> InstalledApp {
 
 fn mk_asset(name: &str, os: &str, arch: &str, kind: &str) -> ReleaseAsset {
     ReleaseAsset {
+        upstream_id: None,
         name: name.to_string(),
         download_url: format!("https://example.com/{name}"),
         size_bytes: 10_000_000,

@@ -5,6 +5,7 @@ fn mk_raw<'a>(items: &[(&'a str, u64)]) -> Vec<RawAsset<'a>> {
     items
         .iter()
         .map(|&(name, size_bytes)| RawAsset {
+            upstream_id: None,
             name,
             download_url: "https://example.com/dl",
             size_bytes,
@@ -746,6 +747,7 @@ fn regression_blockmap_mac_yml_preserves_macos_platform_without_dmg() {
     let mut raw_models: Vec<yezi_model::models::ReleaseAsset> = raw
         .iter()
         .map(|r| yezi_model::models::ReleaseAsset {
+            upstream_id: None,
             name: r.name.to_string(),
             download_url: r.download_url.to_string(),
             size_bytes: r.size_bytes,
@@ -815,6 +817,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
         readme_variants: None,
         releases: vec![
             yezi_model::models::ReleaseAsset {
+                upstream_id: None,
                 name: "Inkscape-1.4-x86_64.AppImage".to_string(),
                 download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-x86_64.AppImage".to_string(),
                 size_bytes: 0,
@@ -826,6 +829,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
                 actions: None,
             },
             yezi_model::models::ReleaseAsset {
+                upstream_id: None,
                 name: "Inkscape-1.4-stub.exe".to_string(),
                 download_url: "https://gitlab.com/inkscape/inkscape/-/releases/v1.4/downloads/Inkscape-1.4-stub.exe".to_string(),
                 size_bytes: 512,
@@ -1022,10 +1026,19 @@ fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tieb
     )
     .is_none());
     assert!(run(&["Studio-win-arm64.msi"], "studio").is_none());
-    assert_eq!(
-        run(&["Studio-win-x86.msi"], "studio").as_deref(),
-        Some("Studio-win-x86.msi")
+    assert!(run(&["Studio-win-x86.msi"], "studio").is_none());
+    let raw = mk_raw(&[("Studio-win-x86.msi", 8_000_000)]);
+    let known = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "studio",
+        host.with_confirmed_guest(DetectedArch::X86),
+        SizeGate::Strict,
     );
+    assert!(known
+        .assets
+        .iter()
+        .any(|asset| asset.recommended && asset.name == "Studio-win-x86.msi"));
     assert!(rank::same_build_line(
         "Studio-beta-v1.0-win-x64.zip",
         "Studio-beta-v2.0-win-x64.zip"
