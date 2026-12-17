@@ -29,7 +29,7 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 ## 实施验收清单
 
 - [x] 在可控工具环境覆盖仅 dpkg、仅 rpm、两者并存、两者皆无、缺 pkexec、缺 helper、未知架构和明确错误架构。可预判的不兼容操作不发起无用下载。
-- [ ] 两壳同一输入得到相同动作和原因。迟到探测不能覆盖已切换应用，运行时新安装工具后可恢复能力。
+- [x] 两壳同一输入得到相同动作和原因。迟到探测不能覆盖已切换应用，运行时新安装工具后可恢复能力。
 - [ ] 测试实际后端执行结果与前端入口一致。无关便携版、MSIX 及跨 OS 的仅下载能力无损。
 
 ## 边界与交付
@@ -48,3 +48,6 @@ Linux 前端按 OS 给 deb、rpm、AppImage 提供安装，但当前设备可能
 - [x] 分项核验：定向 Core 实测拒绝不兼容安装且不下载；两壳保留可用卡片动作。Tauri 实测按资产显示安装或移除的不同原因。新增 GPUI 资产行渲染断言留给集成复核。
 
 集成候选 c3b50c85 已实际执行 asset_drawer_projects_local_block_only_on_affected_rows 和 local_asset_reason_copy_separates_installation_from_removal_in_both_locales，均通过；浏览器 Demo 对没有宿主事实返回未知，命令对齐 4/4。
+
+
+- 无窗口 Linux 集成 e0fb3eae 中 GPUI 实际资产控件的刷新与切换通过；Tauri 对同一不可安装→恢复条件、迟到的旧详情回执及原因显示也通过。真实 Core 在 ea8b3fcc 拒绝将 Windows 资产交给 Linux 安装，拒绝前没有下载请求；显式下载可保存同一份已校验字节（文件名遵循仓库前缀），不增加安装记录。Tauri 为 DOM 实测、GPUI 为实际离屏渲染，不替代原生 35–38。
