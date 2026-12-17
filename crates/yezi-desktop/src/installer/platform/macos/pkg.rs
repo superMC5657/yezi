@@ -82,7 +82,7 @@ fn file_receipt(
     Some((receipt_owner(&file, |_| Some(report))?, ver))
 }
 
-fn eligible_entry(path: &Path, apps: &[PathBuf]) -> Option<String> {
+fn eligible_entry(path: &Path, apps: &[PathBuf], fs_root: &Path) -> Option<String> {
     use yezi_scanner::macos::{checked_bundle_program, read_info_plist};
     let folder = path.parent()?;
     if let Some(contents) = folder.parent().filter(|p| {
@@ -100,14 +100,22 @@ fn eligible_entry(path: &Path, apps: &[PathBuf]) -> Option<String> {
         let id = meta.identifier.filter(|id| pkg_id(id))?;
         return Some(format!("{}:{}", id, path.file_name()?.to_str()?));
     }
-    if folder == Path::new("/usr/local/bin")
-        || (path.starts_with("/opt") && folder.file_name().is_some_and(|n| n == "bin"))
+    let relative = path.strip_prefix(fs_root).ok()?;
+    let logical = Path::new("/").join(relative);
+    let parent = logical.parent()?;
+    if parent == Path::new("/usr/local/bin")
+        || (logical.starts_with("/opt") && parent.file_name().is_some_and(|n| n == "bin"))
     {
-        return Some(path.to_str()?.to_owned());
+        return Some(logical.to_str()?.to_owned());
     }
     None
 }
-fn file_entries(report: &str, files: &str, apps: &[PathBuf]) -> Option<Vec<PathBuf>> {
+fn file_entries(
+    report: &str,
+    files: &str,
+    apps: &[PathBuf],
+    fs_root: &Path,
+) -> Option<Vec<PathBuf>> {
     use std::path::Component;
     if exact(report, "volume:")? != "/" {
         return None;
@@ -131,7 +139,7 @@ fn file_entries(report: &str, files: &str, apps: &[PathBuf]) -> Option<Vec<PathB
             return None;
         }
         let p = dest.join(rel);
-        if eligible_entry(&p, apps).is_none() {
+        if eligible_entry(&p, apps, fs_root).is_none() {
             continue;
         }
         let meta = p.symlink_metadata().ok()?;
@@ -160,11 +168,12 @@ fn roots() -> Vec<PathBuf> {
 }
 #[cfg(target_os = "macos")]
 pub(in crate::installer) fn pkg_candidates(wanted: &ExpectedProduct) -> Option<Vec<PathBuf>> {
-    candidates_with(wanted, &roots(), query)
+    candidates_with(wanted, &roots(), Path::new("/"), query)
 }
 fn candidates_with(
     wanted: &ExpectedProduct,
     apps: &[PathBuf],
+    fs_root: &Path,
     query: impl Fn(&[&str]) -> Option<String>,
 ) -> Option<Vec<PathBuf>> {
     if wanted.publisher != SOURCE || !pkg_id(&wanted.product) {
@@ -179,18 +188,19 @@ fn candidates_with(
         return None;
     }
     let files = query(&["--files", &wanted.product])?;
-    file_entries(&info, &files, apps)
+    file_entries(&info, &files, apps, fs_root)
 }
 #[cfg(target_os = "macos")]
 pub(in crate::installer) fn pkg_owner_evidence(path: &Path) -> Option<ProgramEvidence> {
-    owner_with(path, &roots(), query)
+    owner_with(path, &roots(), Path::new("/"), query)
 }
 fn owner_with(
     path: &Path,
     apps: &[PathBuf],
+    fs_root: &Path,
     query: impl Fn(&[&str]) -> Option<String>,
 ) -> Option<ProgramEvidence> {
-    let comp = eligible_entry(path, apps)?;
+    let comp = eligible_entry(path, apps, fs_root)?;
     let (id, ver) = file_receipt(path, query)?;
     Some(ProgramEvidence {
         msi_registration: None,
@@ -239,22 +249,22 @@ fn pkg_file_list_is_relative_to_the_receipted_location_and_uses_the_declared_pro
     };
     let apps = vec![apps, tmp.path().join("user/Applications")];
     assert_eq!(
-        candidates_with(&expect, &apps, query).unwrap(),
+        candidates_with(&expect, &apps, Path::new("/"), query).unwrap(),
         vec![program.clone()]
     );
-    let p = owner_with(&program, &apps, query).unwrap();
+    let p = owner_with(&program, &apps, Path::new("/"), query).unwrap();
     assert!(expect.matches(&p.identity));
     assert_eq!(p.native_stamp, expect.native_stamp);
-    assert!(
-        candidates_with(&expect, &apps, |_| Some("org.other.package".into()))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(candidates_with(&expect, &apps, Path::new("/"), |_| Some(
+        "org.other.package".into()
+    ))
+    .unwrap()
+    .is_empty());
     for other in [
         "pkgid: org.wrong.package",
         "pkgid: org.example.package\npkgid: org.another.package",
     ] {
-        assert!(owner_with(&program, &apps, |args| {
+        assert!(owner_with(&program, &apps, Path::new("/"), |args| {
             if args.first() == Some(&"--file-info") {
                 Some(other.into())
             } else {
@@ -269,7 +279,8 @@ fn pkg_file_list_is_relative_to_the_receipted_location_and_uses_the_declared_pro
         file_entries(
             &format!("volume: /\nlocation: {}", tmp.path().join("user").display()),
             f,
-            &apps
+            &apps,
+            Path::new("/")
         )
         .unwrap(),
         vec![apps[1].join("Sample.app/Contents/MacOS/Example")]
@@ -308,8 +319,8 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
     let open = || TestInstallerHost::new(yezi_db::Database::open(&db).unwrap());
     let reader = ExternalEvidenceReader {
         installer: |_, _| panic!("offline check must not reopen a download"),
-        candidates: |expected| candidates_with(expected, &apps(), query),
-        program: |p| owner_with(p, &apps(), query),
+        candidates: |expected| candidates_with(expected, &apps(), ROOT.get().unwrap(), query),
+        program: |p| owner_with(p, &apps(), ROOT.get().unwrap(), query),
     };
     let app_id = "sample/fixture";
     fs::write(root.join("ids"), "").unwrap();
@@ -377,4 +388,139 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
     assert!(installed.uninstall_command.is_none());
     assert!(db.installation(app_id).unwrap().removal_grant.is_none());
     assert!(db.pending_external_installations().unwrap().is_empty());
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn cli_pkg_recheck_requires_changed_exact_receipt_and_preserves_system_ownership() {
+    use crate::installer::{
+        engine::{program_evidence, recheck_pending_external, ExternalEvidenceReader},
+        external_check::{ExternalAsset, FreshBaseline, Receipt},
+        InstallerHost, TestInstallerHost,
+    };
+    use std::{fs, os::unix::fs::PermissionsExt, sync::OnceLock};
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    fn query(args: &[&str]) -> Option<String> {
+        let root = ROOT.get()?;
+        match args {
+            ["--pkgs"] => fs::read_to_string(root.join("ids")).ok(),
+            ["--pkg-info", "org.example.cli"] => fs::read_to_string(root.join("report")).ok(),
+            ["--files", "org.example.cli"] => Some("usr/local/bin/fixture".into()),
+            ["--file-info", _] => fs::read_to_string(root.join("owner")).ok(),
+            _ => None,
+        }
+    }
+    let temp = yezi_net::test_support::private_tempdir();
+    ROOT.set(temp.path().canonicalize().unwrap()).unwrap();
+    let root = ROOT.get().unwrap();
+    fs::write(root.join("ids"), "").unwrap();
+    let dl = |name: &str| ExternalAsset {
+        name: name.into(),
+        method: "pkg".into(),
+        verifies_download: true,
+        attempt: None,
+    };
+    let expected = |stamp: &str| ExpectedProduct {
+        product: "org.example.cli".into(),
+        publisher: SOURCE.into(),
+        msi_code: None,
+        msi_related: vec![],
+        native_stamp: Some(stamp.into()),
+    };
+    let write_observation = |stamp: &str, owner: &str| {
+        fs::write(root.join("ids"), "org.example.cli").unwrap();
+        fs::write(root.join("owner"), format!("pkgid: {owner}")).unwrap();
+        fs::write(root.join("report"), format!(
+            "package-id: org.example.cli\nversion: {stamp}\ninstall-time: 1234\nvolume: /\nlocation: {}",
+            root.display()
+        )).unwrap();
+    };
+    let db_path = root.join("state.sqlite");
+    let open = || TestInstallerHost::new(yezi_db::Database::open(&db_path).unwrap());
+    let reader = ExternalEvidenceReader {
+        installer: |_, _| panic!("offline review must not open the original archive"),
+        candidates: |wanted| candidates_with(wanted, &[], ROOT.get().unwrap(), query),
+        program: |p| owner_with(p, &[], ROOT.get().unwrap(), query),
+    };
+    let id = "sample/cli";
+    let host = open();
+    let rev = host.db().unwrap().installation_revision(id).unwrap();
+    Receipt::prepare(
+        &host,
+        id,
+        "Fixture CLI",
+        "9.0",
+        None,
+        None,
+        Some(FreshBaseline {
+            expected: expected("1.0"),
+            entries: Vec::new(),
+        }),
+        &"a".repeat(64),
+        dl("FixtureCLI-1.pkg"),
+        rev,
+    )
+    .unwrap();
+    drop(host);
+
+    let entry = root.join("usr/local/bin/fixture");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, b"ordinary unchanged CLI bytes").unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    write_observation("1.0", "org.example.cli");
+    let host = open();
+    recheck_pending_external(&host, reader).await.unwrap();
+    let rev = {
+        let db = host.db().unwrap();
+        let row = db.get_managed_record(id).unwrap().unwrap();
+        assert_eq!(row.version, "1.0");
+        assert_eq!(Path::new(&row.install_path), entry);
+        db.installation_revision(id).unwrap()
+    };
+    let before = program_evidence(&entry, reader).unwrap();
+    Receipt::prepare(
+        &host,
+        id,
+        "Fixture CLI",
+        "10.0",
+        Some(&entry),
+        Some(before),
+        Some(FreshBaseline {
+            expected: expected("2.0"),
+            entries: Vec::new(),
+        }),
+        &"b".repeat(64),
+        dl("FixtureCLI-2.pkg"),
+        rev,
+    )
+    .unwrap();
+    drop(host);
+
+    // An installer return or an unrelated file owner cannot produce success.
+    for (stamp, owner) in [("1.0", "org.example.cli"), ("2.0", "org.example.other")] {
+        write_observation(stamp, owner);
+        let host = open();
+        recheck_pending_external(&host, reader).await.unwrap();
+        let db = host.db().unwrap();
+        assert_eq!(db.get_managed_record(id).unwrap().unwrap().version, "1.0");
+        assert_eq!(db.pending_external_installations().unwrap().len(), 1);
+    }
+    write_observation("2.0", "org.example.cli");
+    {
+        let host = open();
+        recheck_pending_external(&host, reader).await.unwrap();
+    }
+    let host = open();
+    let db = host.db().unwrap();
+    let installed = db.get_managed_record(id).unwrap().unwrap();
+    assert_eq!(installed.version, "2.0");
+    assert_eq!(
+        installed.install_scope,
+        Some(yezi_model::models::InstallScope::SystemInstaller)
+    );
+    assert_eq!(installed.install_method, "pkg");
+    assert!(installed.uninstall_command.is_none());
+    assert!(db.installation(id).unwrap().removal_grant.is_none());
+    assert!(db.pending_external_installations().unwrap().is_empty());
+    assert_eq!(fs::read(&entry).unwrap(), b"ordinary unchanged CLI bytes");
 }
