@@ -304,6 +304,26 @@ pub async fn import_matched_apps(
         if apps.is_empty() {
             return Ok(0);
         }
+        // Normalize before snapshotting and locking, so persistence and lock identity agree.
+        #[cfg(target_os = "macos")]
+        let apps = apps
+            .into_iter()
+            .map(|mut req| -> Result<_, String> {
+                if let Some(p) = req.install_path.as_deref().map(std::path::Path::new) {
+                    if p.ancestors()
+                        .any(|q| q.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+                    {
+                        req.install_path = Some(
+                            yezi_scanner::macos::verified_scanned_bundle(p)
+                                .ok_or("应用包的主程序与描述不符，请重新扫描")?
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                    }
+                }
+                Ok(req)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let now = crate::now_secs();
         // Snapshot before any slow source/metadata lookup. A tombstone also
         // distinguishes absent -> installed -> absent in another runtime.

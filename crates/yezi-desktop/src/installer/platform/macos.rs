@@ -95,17 +95,8 @@ pub fn find_app_bundle(volume: &Path) -> Option<PathBuf> {
 
 /// 从 `.app/Contents/Info.plist` 读取静态版本号（XML 全平台可读，macOS 额外支持二进制 plist）。
 pub fn read_macos_bundle_version(bundle_path: &Path) -> Option<String> {
-    let plist = bundle_path.join("Contents").join("Info.plist");
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(meta) = yezi_scanner::macos::read_info_plist(&plist) {
-            return meta.version_string().map(str::to_string);
-        }
-    }
-    let bytes = std::fs::read(&plist).ok()?;
-    let xml = String::from_utf8_lossy(&bytes);
-    yezi_scanner::macos::parse_info_plist_xml(&xml)
-        .and_then(|m| m.version_string().map(str::to_string))
+    yezi_scanner::macos::read_info_plist(&bundle_path.join("Contents/Info.plist"))
+        .and_then(|m| m.version_string().map(str::to_owned))
 }
 
 #[cfg(any(target_os = "macos", test))]

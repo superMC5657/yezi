@@ -10797,6 +10797,7 @@ dependencies = [
 name = "yezi-scanner"
 version = "0.3.0"
 dependencies = [
+ "plist",
  "serde",
  "serde_json",
  "tempfile",

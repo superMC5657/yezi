@@ -30,7 +30,7 @@ const MAX_EXECUTABLE: u64 = 512 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
 pub(super) fn prove(app: &InstalledApp) -> AppResult<String> {
-    prove_in(app, &allowed_roots())
+    prove_in(app, &update_roots(Some(app)))
 }
 
 #[cfg(target_os = "macos")]
@@ -44,6 +44,40 @@ fn allowed_roots() -> Vec<PathBuf> {
         roots.push(home.join("Applications"));
     }
     roots
+}
+
+// An explicitly imported, update-only bundle may live in a user-owned directory
+// below HOME. This never adds the directory to uninstall's allowed roots.
+fn update_roots(app: Option<&InstalledApp>) -> Vec<PathBuf> {
+    let mut roots = allowed_roots();
+    if let (Some(app), Some(home)) = (app, super::paths::user_home_dir()) {
+        if let Some(root) = user_update_root(app, &home) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+fn user_update_root(app: &InstalledApp, home: &Path) -> Option<PathBuf> {
+    if app.install_scope != Some(yezi_model::models::InstallScope::ExternalInplace) {
+        return None;
+    }
+    let path = Path::new(&app.install_path);
+    bundle_name(path).ok()?;
+    let parent = path.parent()?;
+    if !home.is_absolute()
+        || !parent.starts_with(home)
+        || super::plan::detect_external_pm(path, None).is_some()
+    {
+        return None;
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    for p in parent.ancestors().take_while(|p| p.starts_with(home)) {
+        let m = walk(p).ok()?.metadata().ok()?;
+        if m.uid() != uid || m.mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    Some(parent.to_owned())
 }
 
 fn read_error(e: Errno) -> crate::AppError {
@@ -180,96 +214,11 @@ fn source<'a>(app: &'a InstalledApp, roots: &[PathBuf]) -> AppResult<(&'a Path, 
     Ok((path, dir, id))
 }
 
-// Read only an unambiguous, top-level CFBundleExecutable in an XML plist.
-// No external entities or binary-plist fallback is used for authorizing a move.
-fn executable_name(xml: &str) -> Option<&str> {
-    use std::sync::OnceLock;
-    static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
-    let tokens = TOKENS.get_or_init(|| {
-        regex::Regex::new(
-            r"(?s)<!--.*?-->|<\?.*?\?>|<!DOCTYPE [^<>\[\]]*>|</?[a-zA-Z][^<>]*>|[^<]+",
-        )
-        .expect("fixed XML tokenizer")
-    });
-    let mut stack = Vec::new();
-    let mut after = 0;
-    let mut value = None;
-    let mut document = false;
-    let mut candidate = false;
-    let mut expect_string = false;
-    let mut scalar: Option<&str> = None;
-    let mut principal_dict = false;
-    for token in tokens.find_iter(xml) {
-        if token.start() != after {
-            return None;
-        }
-        after = token.end();
-        let s = token.as_str();
-        if s.starts_with("<!--") || s.starts_with("<?") || s.starts_with("<!DOCTYPE ") {
-            continue;
-        }
-        if let Some(closing) = s.strip_prefix("</") {
-            let tag = closing.strip_suffix('>')?.trim();
-            if stack.pop()? != tag {
-                return None;
-            }
-            if stack == ["plist", "dict"] {
-                if tag == "key" && candidate {
-                    expect_string = scalar.take()?.trim() == "CFBundleExecutable";
-                    candidate = false;
-                } else if tag == "string" && expect_string {
-                    let name = scalar.take()?;
-                    if name.trim() != name
-                        || name.contains('&')
-                        || name.starts_with('.')
-                        || !super::single_file::safe_component(name)
-                        || value.replace(name).is_some()
-                    {
-                        return None;
-                    }
-                    expect_string = false;
-                }
-            }
-        } else if let Some(opening) = s.strip_prefix('<') {
-            let content = opening.strip_suffix('>')?.trim();
-            let tag = content
-                .split(|c: char| c.is_ascii_whitespace() || c == '/')
-                .next()?;
-            let top = stack == ["plist", "dict"];
-            if (expect_string && !(top && content == "string")) || candidate {
-                return None;
-            }
-            if stack.is_empty() {
-                if document || tag != "plist" {
-                    return None;
-                }
-                document = true;
-            } else if stack == ["plist"] {
-                if tag != "dict" || principal_dict {
-                    return None;
-                }
-                principal_dict = true;
-            }
-            if top && tag == "key" && !content.ends_with('/') {
-                candidate = true;
-                scalar = None;
-            }
-            if !content.ends_with('/') {
-                stack.push(tag);
-            }
-        } else if candidate || (expect_string && stack == ["plist", "dict", "string"]) {
-            if scalar.replace(s).is_some() {
-                return None;
-            }
-        } else if stack.is_empty() && !s.trim().is_empty() {
-            return None;
-        }
-    }
-    if stack.is_empty() && after == xml.len() && !expect_string {
-        value
-    } else {
-        None
-    }
+fn executable_name(input: &[u8]) -> Option<String> {
+    let meta = yezi_scanner::macos::parse_info_plist(input)?;
+    yezi_scanner::macos::verified_main_name(&meta)
+        .filter(|n| super::single_file::safe_component(n))
+        .map(str::to_owned)
 }
 
 fn same_dir(parent: &File, name: &OsStr, expected: &Object) -> AppResult<bool> {
@@ -303,15 +252,14 @@ fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
     if bytes.len() as u64 != info_id.bytes {
         return Err("应用程序包描述文件已变化".into());
     }
-    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
-    let entry = executable_name(text).ok_or("应用程序包缺少可核实的主程序描述")?;
-    let main = file(&macos, OsStr::new(entry))?;
+    let entry = executable_name(&bytes).ok_or("应用程序包缺少可核实的主程序描述")?;
+    let main = file(&macos, OsStr::new(&entry))?;
     let main_id = Regular::read(&main, MAX_EXECUTABLE, true)?;
     let mut hash = Sha256::new();
     let n = io::copy(&mut (&main).take(main_id.bytes + 1), &mut hash)?;
     if n != main_id.bytes
         || Regular::read(&main, MAX_EXECUTABLE, true)? != main_id
-        || Regular::read(&file(&macos, OsStr::new(entry))?, MAX_EXECUTABLE, true)? != main_id
+        || Regular::read(&file(&macos, OsStr::new(&entry))?, MAX_EXECUTABLE, true)? != main_id
         || Regular::read(&info, MAX_INFO, false)? != info_id
         || Regular::read(&file(&contents, info_name)?, MAX_INFO, false)? != info_id
         || !same_dir(&contents, OsStr::new("MacOS"), &macos_id)?
@@ -334,7 +282,7 @@ fn inspect(parent: &File, name: &OsStr, volume: u64) -> AppResult<Snapshot> {
         bundle: bundle_id,
         contents: contents_id,
         macos: macos_id,
-        entry: entry.into(),
+        entry,
         info: info_id,
         executable: main_id,
         info_sha256: hex::encode(Sha256::digest(&bytes)),
@@ -413,7 +361,7 @@ pub(super) fn publish(
         dest,
         upgrade,
         app_id,
-        &allowed_roots(),
+        &update_roots(upgrade.map(|(app, _)| app)),
         journal,
         || Ok(()),
     )
@@ -636,6 +584,18 @@ mod tests {
     }
 
     #[test]
+    fn valid_binary_plist_can_identify_the_same_bound_bundle() {
+        let mut f = fixture();
+        let root = f.root.clone();
+        let path = Path::new(&f.app.install_path);
+        let bytes=hex::decode("62706c6973743030d101025f1012434642756e646c6545786563757461626c655746697874757265080b200000000000000101000000000000000300000000000000000000000000000028").unwrap();
+        fs::write(path.join("Contents/Info.plist"), bytes).unwrap();
+        assert!(prove_in(&f.app, std::slice::from_ref(&root)).is_ok());
+        f.app.install_scope = Some(yezi_model::models::InstallScope::ExternalInplace);
+        assert_eq!(user_update_root(&f.app, &root), Some(root));
+    }
+
+    #[test]
     fn writable_plist_cannot_authorize_a_bundle_move() {
         let f = fixture();
         let plist = Path::new(&f.app.install_path).join("Contents/Info.plist");
@@ -775,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_bundle_with_binary_plist_grants_no_removal_proof() {
+    fn fresh_bundle_with_unreadable_plist_grants_no_removal_proof() {
         let fx = fixture();
         let roots = [fx.root.clone()];
         let stage = new_stage(&fx.root);
@@ -851,20 +811,21 @@ mod tests {
 
     #[test]
     fn package_executable_must_be_unambiguous_and_top_level() {
+        let name = |s: &str| executable_name(s.as_bytes());
         let key = "<key>CFBundleExecutable</key><string>Fixture</string>";
         assert_eq!(
-            executable_name(&format!(
+            name(&format!(
                 "<plist version=\"1.0\"><dict>{key}</dict></plist>"
             )),
-            Some("Fixture")
+            Some("Fixture".to_string())
         );
-        assert!(executable_name(&format!(
+        assert!(name(&format!(
             "<plist><dict><key>Attributes</key><dict>{key}</dict></dict></plist>"
         ))
         .is_none());
-        assert!(executable_name(&format!("<plist><dict>{key}{key}</dict></plist>")).is_none());
-        assert!(executable_name(&format!("<plist><dict/><dict>{key}</dict></plist>")).is_none());
-        assert!(executable_name(
+        assert!(name(&format!("<plist><dict>{key}{key}</dict></plist>")).is_none());
+        assert!(name(&format!("<plist><dict/><dict>{key}</dict></plist>")).is_none());
+        assert!(name(
             "<plist><dict><key>CFBundleExecutable</key><string>../../other</string></dict></plist>"
         )
         .is_none());
