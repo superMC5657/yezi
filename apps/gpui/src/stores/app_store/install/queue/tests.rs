@@ -1941,7 +1941,7 @@ fn featured_and_installed_actions_emit_common_release_intents(cx: &mut TestAppCo
         let fixture = cx.new(|_| FeaturedActionFixture(store.clone(), id.into()));
         ((), gpui_component::Root::new(fixture, window, cx))
     });
-    fn click(vcx: &mut VisualTestContext, selector: &str) {
+    fn click(vcx: &mut VisualTestContext, selector: &'static str) {
         vcx.run_until_parked();
         vcx.update(|window, cx| {
             window.refresh();
@@ -1986,7 +1986,9 @@ fn featured_and_installed_actions_emit_common_release_intents(cx: &mut TestAppCo
         ((), gpui_component::Root::new(v, window, cx))
     });
     let mut list = VisualTestContext::from_window(list.into(), cx);
-    click(&mut list, &format!("row-upd-{id}"));
+    const ROW: &str = "row-upd-acme/studio";
+    assert_eq!(ROW, format!("row-upd-{id}"));
+    click(&mut list, ROW);
     store.update(&mut list, |s, cx| {
         assert_request("list", s, cx);
         s.downloads.dismiss_task(id);
