@@ -573,7 +573,17 @@ impl AppStore {
                 let message = t(locale, key).to_string();
                 self.downloads
                     .mark_pending(id, matches!(error, yezi_core::AppError::RestartRequired(_)));
-                if !job.in_batch && !self.detail_visible(id) {
+                if let Some(global) = YeziGlobal::try_global(cx) {
+                    self.downloads
+                        .apply_confirmed_installs(&global.core.installer().downloads_snapshot());
+                }
+                if !job.in_batch
+                    && !self.detail_visible(id)
+                    && self
+                        .downloads
+                        .get(id)
+                        .is_some_and(|t| t.status == crate::stores::DownloadTaskStatus::Pending)
+                {
                     self.emit_toast(message, NoticeTone::Warning, cx);
                 }
                 Outcome::NeedsReview

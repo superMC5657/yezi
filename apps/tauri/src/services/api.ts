@@ -258,6 +258,7 @@ export const tauriApi = {
   // Installer / Apps / Updates
   installedInventoryJson: installerApi.installedInventoryJson,
   getInstalledApps: installerApi.getInstalledApps,
+  reconciledInstallAttempts: installerApi.reconciledInstallAttempts,
   installApp: installerApi.installApp,
   downloadAsset: installerApi.downloadAsset,
   cancelDownload: installerApi.cancelDownload,

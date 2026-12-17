@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
     target: '/opt/atlas', package: 'atlas:amd64', purge, token: purge ? 'purge' : id,
   })),
   unmanageApp: vi.fn(async () => {}),
+  reconciledInstallAttempts: vi.fn(async () => new Map<string, number>()),
   getInstalledApps: vi.fn(async (): Promise<InstalledApp[]> => []),
   probeAppVersion: vi.fn(async (): Promise<string> => '1.2.3'),
   setAppVersion: vi.fn(async (_id: string, version: string): Promise<string> => version.trim()),
@@ -50,6 +51,7 @@ vi.mock('../../services/api', async () => {
         if (prop === 'revokeReview') return mocks.revokeReview;
         if (prop === 'uninstallApp') return mocks.uninstallApp;
         if (prop === 'unmanageApp') return mocks.unmanageApp;
+        if (prop === 'reconciledInstallAttempts') return mocks.reconciledInstallAttempts;
         if (prop === 'getInstalledApps') return mocks.getInstalledApps;
         if (prop === 'probeAppVersion') return mocks.probeAppVersion;
         if (prop === 'setAppVersion') return mocks.setAppVersion;
@@ -292,6 +294,24 @@ describe('useInstallState：安装流', () => {
       status: 'error', mode: 'update', message: 'Cannot inspect existing file',
     });
     expect(deps.showToast).toHaveBeenCalledTimes(where === 'background' ? 1 : 0);
+  });
+
+  it.each(['restart_required', 'install_needs_verification'])('inventory only clears the exact committed %s attempt', async kind => {
+    const { rendered } = renderInstall();
+    const id = 'acme/reboot';
+    mocks.installApp.mockRejectedValueOnce(Object.assign(new Error('pending'), { kind, attemptId: 77 }));
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 76]]));
+    await act(async () => { await rendered.result.current.handleUpdateApp(id); });
+    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(kind);
+    // Existing file/version, absent proof and a stale attempt do not resolve the receipt.
+    mocks.getInstalledApps.mockResolvedValue([makeInstalled(id)]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(kind);
+    mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 77]]));
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled(id, {version: '2.0'})]);
+    await act(async () => { await rendered.result.current.loadInstalledApps(true); });
+    expect(rendered.result.current.downloadTasksById.has(id)).toBe(false);
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
   });
 
   it('授权取消只在详情显示，包含取消字样的安装错误仍计入批量失败', async () => {

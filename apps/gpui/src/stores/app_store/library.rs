@@ -137,6 +137,8 @@ impl AppStore {
                 let check_remote = std::mem::take(&mut this.library.check_after_inventory);
                 match res {
                     Ok(apps) => {
+                        this.downloads
+                            .apply_confirmed_installs(&core.installer().downloads_snapshot());
                         this.library.set_installed_apps(apps);
                         this.finish_uninstall_feedback(true, cx);
                         this.refresh_cached_updates(cx);

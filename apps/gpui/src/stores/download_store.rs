@@ -656,12 +656,27 @@ impl DownloadStore {
         Some((key, list_changed || status != item.status))
     }
 
+    pub(crate) fn apply_confirmed_installs(&mut self, snapshot: &[DownloadTask]) {
+        for proof in snapshot {
+            if proof.install_reconciled
+                && proof.state.is_completed()
+                && proof.attempt_id.is_some()
+                && self.get(&proof.task_id).is_some_and(|t| {
+                    t.status == DownloadTaskStatus::Pending && t.attempt_id == proof.attempt_id
+                })
+            {
+                self.mark_install_succeeded(&proof.task_id);
+            }
+        }
+    }
+
     /// 收到 `RecvError::Lagged` 后按 `RuntimeSnapshot::downloads` 重建任务列表，保留全部在途与终态任务。
     pub fn apply_resync_snapshot(
         &mut self,
         snapshot_tasks: &[DownloadTask],
         meta_for: impl Fn(&str) -> DownloadTaskMeta,
     ) {
+        self.apply_confirmed_installs(snapshot_tasks);
         for task in snapshot_tasks {
             let key = canonical_lookup_id(&task.task_id);
             if key.is_empty() {
@@ -960,6 +975,35 @@ mod lifecycle_tests {
         p.attempt_id = Some(second);
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert!(ds.get(id).is_none());
+    }
+
+    #[test]
+    fn late_inventory_requires_committed_evidence_for_the_exact_pending_attempt() {
+        for reboot in [false, true] {
+            let mut ds = DownloadStore::new();
+            let id = "acme/tool";
+            let attempt = ds.begin_command(
+                id,
+                DownloadTaskMode::Update,
+                None,
+                None,
+                None,
+                Default::default(),
+            );
+            ds.mark_pending(id, reboot);
+            let mut frame = progress(id, DownloadState::Verified);
+            frame.attempt_id = Some(attempt);
+            let mut proof = DownloadTask::from_progress(frame, 1);
+            ds.apply_confirmed_installs(std::slice::from_ref(&proof));
+            assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Pending);
+            proof.install_reconciled = true;
+            proof.attempt_id = Some(attempt.wrapping_sub(1));
+            ds.apply_confirmed_installs(std::slice::from_ref(&proof));
+            assert_eq!(ds.get(id).unwrap().status, DownloadTaskStatus::Pending);
+            proof.attempt_id = Some(attempt);
+            ds.apply_resync_snapshot(&[proof], |_| unreachable!());
+            assert!(!ds.get(id).unwrap().visible_in_downloads());
+        }
     }
 
     #[test]

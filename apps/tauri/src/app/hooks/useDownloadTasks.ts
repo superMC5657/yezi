@@ -166,12 +166,30 @@ export function useDownloadTasks({
     [upsertTask],
   );
 
-  const markTaskPending = useCallback((key: string, status: PendingInstallStatus) => {
+  const markTaskPending = useCallback((key: string, status: PendingInstallStatus, pendingAttempt?: number) => {
     upsertTask(key, cur => !cur || cur.isTampered ? cur ?? null : {
-      ...cur, status, message: undefined, speedBytesPerSec: 0, isCancelling: false,
+      ...cur, status, pendingAttempt, message: undefined, speedBytesPerSec: 0, isCancelling: false,
       isVerifying: false, finishedAt: Date.now(),
     });
   }, [upsertTask]);
+
+  // A file verdict or a previously installed version is not deployment proof.
+  // Inventory refresh can commit an earlier pending install after its invoke has settled.
+  const pendingKey = downloadTasks.filter(t => t.pendingAttempt !== undefined).map(t => t.pendingAttempt).join(',');
+  useEffect(() => {
+    if (!pendingKey) return;
+    let current = true;
+    void tauriApi.reconciledInstallAttempts().then(proofs => {
+      if (!current || !proofs.size) return;
+      updateTasks(items => {
+        const kept = items.filter(item => !(item.pendingAttempt !== undefined &&
+          (item.status === 'install_needs_verification' || item.status === 'restart_required') &&
+          proofs.get(item.appId) === item.pendingAttempt));
+        return kept.length === items.length ? items : kept;
+      });
+    }).catch(() => { /* No receipt means stay pending. */ });
+    return () => { current = false; };
+  }, [installedApps, pendingKey, updateTasks]);
 
   const markTaskError = useCallback(
     (key: string, message: string, tampered = false, report?: PackageCommandReport) => {

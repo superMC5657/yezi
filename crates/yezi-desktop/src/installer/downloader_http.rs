@@ -206,7 +206,8 @@ impl DownloadRegistry {
                 } else {
                     DownloadState::CompletedUnverified
                 };
-                task.progress.message = Some("安装完成".to_owned());
+                task.install_reconciled = true;
+                task.progress.message = None;
                 task.updated_at = yezi_model::now_secs();
             }
         }
@@ -1334,6 +1335,33 @@ mod tests {
 
         drop(g2);
         assert!(!reg.cancel("owner/app"), "dropped guard removes entry");
+    }
+
+    #[tokio::test]
+    async fn external_commit_marks_only_the_exact_inactive_pending_snapshot() {
+        use yezi_model::models::{DownloadProgressPayload, DownloadState};
+        let reg = super::DownloadRegistry::new();
+        let app = "acme/tool";
+        let (g, _) = super::with_download_attempt(Some(77), async { reg.register(app) }).await;
+        reg.record_progress(&DownloadProgressPayload {
+            task_id: app.into(),
+            attempt_id: Some(77),
+            file_name: Some("app.msi".into()),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            speed_bytes_per_sec: 0,
+            state: DownloadState::RestartRequired,
+            message: None,
+        });
+        reg.settle_external_check(app, "app.msi", Some(77), true);
+        assert!(!reg.snapshot()[0].install_reconciled);
+        drop(g);
+        reg.settle_external_check(app, "old.msi", Some(77), true);
+        reg.settle_external_check(app, "app.msi", Some(76), true);
+        assert!(!reg.snapshot()[0].install_reconciled);
+        reg.settle_external_check(app, "app.msi", Some(77), true);
+        assert!(reg.snapshot()[0].install_reconciled);
+        assert_eq!(reg.snapshot()[0].state, DownloadState::Verified);
     }
 
     #[test]

@@ -220,7 +220,8 @@ export function useInstallState({
         const pending = integrity === undefined ? installPendingKind(err) : undefined;
         if (pending) {
           const message = t(`uninstall_review.${pending}`);
-          markTaskPending(key, pending);
+          const attempt = err && typeof err === 'object' && 'attemptId' in err ? err.attemptId : undefined;
+          markTaskPending(key, pending, typeof attempt === 'number' ? attempt : undefined);
           if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'warning');
           return { status: 'pending' };
         }

@@ -534,6 +534,9 @@ pub struct DownloadProgressPayload {
 pub struct DownloadTask {
     #[serde(flatten)]
     pub progress: DownloadProgressPayload,
+    /// Set only after a pending external deployment is independently observed and committed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub install_reconciled: bool,
     pub updated_at: i64,
 }
 
@@ -541,6 +544,7 @@ impl DownloadTask {
     pub fn from_progress(progress: DownloadProgressPayload, updated_at: i64) -> Self {
         Self {
             progress,
+            install_reconciled: false,
             updated_at,
         }
     }

@@ -54,8 +54,9 @@ export async function installApp(
   singleFileName?: string,
   bindingToken?: string,
 ): Promise<InstalledApp> {
-  try {
-    return await withAttempt(appId, (attemptId) => tauriInvoke<InstalledApp>(CMD.installApp, {
+  return withAttempt(appId, async (attemptId) => {
+    try {
+      return await tauriInvoke<InstalledApp>(CMD.installApp, {
       attemptId,
       appId,
       assetName: assetName || null,
@@ -65,10 +66,15 @@ export async function installApp(
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
       approval: approval ?? null,
-    }));
-  } catch (error) {
-    throw normalizeInstallError(error);
-  }
+      });
+    } catch (error) {
+      const publicError = normalizeInstallError(error);
+      if (publicError instanceof Error && installPendingKind(publicError)) {
+        Object.assign(publicError, { attemptId });
+      }
+      throw publicError;
+    }
+  });
 }
 
 /** 后端拒绝无校验清单资产安装的机器可读错误前缀。 */
@@ -189,6 +195,14 @@ export async function downloadAsset(
     attemptId,
     assetName: assetName || null,
   }));
+}
+
+export async function reconciledInstallAttempts(): Promise<Map<string, number>> {
+  type Frame = DownloadProgressPayload & { install_reconciled?: boolean };
+  const frames = await tauriInvoke<Frame[]>(CMD.downloadProgressSnapshot);
+  return new Map((Array.isArray(frames) ? frames : []).flatMap(f =>
+    f.install_reconciled === true && (f.state === 'verified' || f.state === 'completed_unverified')
+      && typeof f.attempt_id === 'number' ? [[normalizeId(f.task_id), f.attempt_id] as const] : []));
 }
 
 export async function cancelDownload(appId: string): Promise<boolean> {

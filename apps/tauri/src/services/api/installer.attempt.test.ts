@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { DownloadProgressPayload } from '../../types';
-import { cancellationStage, downloadAsset, installApp, installErrorMessage, onDownloadProgress } from './installer';
+import { cancellationStage, downloadAsset, installApp, installErrorMessage, reconciledInstallAttempts, onDownloadProgress } from './installer';
 
 const transport = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -51,7 +51,17 @@ it.each(['restart_required', 'install_needs_verification'])('keeps %s distinct f
   const message = '请重新检查已安装应用';
   transport.invoke.mockRejectedValueOnce({kind, message});
   const error = await installApp('Y/App').catch(e => e);
-  expect(error).toMatchObject({kind, message});
+  expect(error).toMatchObject({kind, message, attemptId: transport.invoke.mock.lastCall?.[1].attemptId});
   expect(cancellationStage(error)).toBeUndefined();
   expect(installErrorMessage(error, '')).toContain(message);
+});
+
+it('a transfer verdict alone never proves external deployment', async () => {
+  transport.invoke.mockResolvedValueOnce([
+    {task_id:'acme/a',attempt_id:1,state:'verified'},
+    {task_id:'acme/b',attempt_id:2,state:'completed_unverified',install_reconciled:true},
+    {task_id:'acme/c',attempt_id:3,state:'restart_required',install_reconciled:true},
+    {task_id:'acme/d',state:'verified',install_reconciled:true},
+  ]);
+  expect(await reconciledInstallAttempts()).toEqual(new Map([['acme/b',2]]));
 });

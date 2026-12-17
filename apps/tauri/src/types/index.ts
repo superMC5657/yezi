@@ -198,6 +198,7 @@ export interface DownloadTaskItem {
   isVerifying?: boolean;
   fileVerdict?: 'verified' | 'completed_unverified';
   awaitingTransferFallback?: boolean;
+  pendingAttempt?: number;
   isTampered?: boolean;
   mode: DownloadTaskMode;
   status: DownloadTaskStatus;
