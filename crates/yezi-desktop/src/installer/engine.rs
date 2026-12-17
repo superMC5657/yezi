@@ -1568,13 +1568,24 @@ impl InstallEngine {
                     revision,
                 )?;
                 if appx && !replay {
+                    let prior_registration = if bound.is_some() {
+                        let db = state.db()?;
+                        db.get_managed_record(&app_id)?
+                            .and_then(|a| super::appx_receipt::Binding::load(&db, &a))
+                    } else {
+                        None
+                    };
                     let approved = check.fresh_before.as_ref().is_some_and(|base| {
                         super::appx_receipt::Intent::read(&base.expected).is_some_and(|intent| {
                             if bound.is_none() {
                                 base.entries.is_empty()
                             } else {
                                 check.bound_before.as_ref().is_some_and(|old| {
-                                    base.entries.as_slice() == std::slice::from_ref(&old.entry)
+                                    prior_registration
+                                        .as_ref()
+                                        .is_some_and(|b| b.is_current(old))
+                                        && base.entries.as_slice()
+                                            == std::slice::from_ref(&old.entry)
                                         && intent.successor(&base.expected, old)
                                         && !intent.registered(&base.expected, old)
                                 })

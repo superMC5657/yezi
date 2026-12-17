@@ -131,7 +131,6 @@ pub(super) fn bind(
     }
     Ok(())
 }
-#[cfg(any(windows, test))]
 #[derive(Serialize, Deserialize)]
 pub(super) struct Binding {
     pub expected: ExpectedProduct,
@@ -140,7 +139,6 @@ pub(super) struct Binding {
     sha: String,
     asset: String,
 }
-#[cfg(any(windows, test))]
 impl Binding {
     pub fn load(db: &yezi_db::Database, app: &yezi_model::models::InstalledApp) -> Option<Self> {
         let raw:String=db.query_scalar_opt("SELECT o.snapshot FROM installation_instances i JOIN lifecycle_operations o USING(app_id,installation_id,generation)
@@ -151,6 +149,12 @@ impl Binding {
         }
         b.aumid()?;
         Some(b)
+    }
+    pub fn is_current(&self, program: &Program) -> bool {
+        self.expected.matches(&program.identity)
+            && self.aumid().as_deref() == Some(program.identity.component.as_str())
+            && program.native_stamp.as_deref() == Some(self.full.as_str())
+            && program.entry == std::path::Path::new(&self.path)
     }
     pub fn aumid(&self) -> Option<String> {
         let allowed = Intent::read(&self.expected)?;
@@ -311,7 +315,8 @@ fn external_package_successor_rotates_generation_without_inheriting_release_sha_
     assert!(binding.external_successor(&old, &program).is_none());
     program.identity.product = binding.expected.product.clone();
     let (new, proof) = binding.external_successor(&old, &program).unwrap();
-    let db = yezi_db::Database::open_in_memory().unwrap();
+    let db_path = dir.path().join("inventory.sqlite");
+    let db = yezi_db::Database::open(&db_path).unwrap();
     db.save_installed_app(&old).unwrap();
     let prior = db.installation(&old.app_id).unwrap();
     db.in_write_scope(|| {
@@ -319,6 +324,8 @@ fn external_package_successor_rotates_generation_without_inheriting_release_sha_
         proof.save_observed(&db, &new)
     })
     .unwrap();
+    drop(db);
+    let db = yezi_db::Database::open(&db_path).unwrap();
     let active = db.installation(&new.app_id).unwrap();
     assert!(active.generation > prior.generation && active.removal_grant.is_none());
     let saved = db.get_managed_record(&new.app_id).unwrap().unwrap();
