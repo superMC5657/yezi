@@ -255,6 +255,11 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                             div()
                                 .id("detail-download-status")
                                 .min_w_0()
+                                .map(|label| {
+                                    #[cfg(test)]
+                                    let label = label.debug_selector(|| msg_text.clone());
+                                    label
+                                })
                                 .when(core_state.is_failure(), |label| {
                                     crate::components::feedback::copyable_diagnostic(
                                         label,
@@ -771,6 +776,77 @@ mod diagnostic_tests {
             } else {
                 render_progress_block(&self.task, locale, theme)
             })
+        }
+    }
+
+    #[gpui::test]
+    fn same_task_row_and_detail_retranslate_during_verify_after_cancel_and_reopen(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::models::DownloadProgressPayload;
+        use yezi_core::services::CancellationStage;
+        let mut tasks = DownloadStore::new();
+        let id = "acme/tool";
+        let at = tasks.begin_command(
+            id,
+            DownloadTaskMode::Install,
+            None,
+            None,
+            None,
+            Default::default(),
+        );
+        tasks.apply_progress(
+            &DownloadProgressPayload {
+                attempt_id: Some(at),
+                task_id: id.into(),
+                downloaded_bytes: 8,
+                total_bytes: 8,
+                speed_bytes_per_sec: 0,
+                state: DownloadState::Verifying,
+                message: None,
+                file_name: None,
+            },
+            Default::default(),
+        );
+        let (view, window) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let app = AppStore::init(cx);
+                let view = cx.new(|_| Diagnostic {
+                    task: tasks.get(id).unwrap().clone(),
+                    app,
+                    row: true,
+                });
+                (view.clone(), gpui_component::Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        for cancelled in [false, true] {
+            if cancelled {
+                tasks.mark_cancelled_at_stage(id, Some(CancellationStage::Authorization));
+            }
+            for row in [true, false, true] {
+                for locale in [Locale::EnUs, Locale::ZhCn] {
+                    view.update(&mut vcx, |v, cx| {
+                        v.task = tasks.get(id).unwrap().clone();
+                        v.row = row;
+                        Locale::set(cx, locale);
+                        cx.notify();
+                    });
+                    vcx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                    let key = if cancelled {
+                        "toast.authorization_cancelled"
+                    } else {
+                        "installed.download_status_verifying"
+                    };
+                    let shown = t(locale, key);
+                    assert!(vcx.debug_bounds(shown).is_some(), "{shown}, row={row}");
+                }
+            }
         }
     }
 

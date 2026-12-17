@@ -293,6 +293,12 @@ pub fn render_download_task_row(
                                             "dl-status-{}",
                                             task.app_id
                                         )))
+                                        .map(|label| {
+                                            #[cfg(test)]
+                                            let label =
+                                                label.debug_selector(|| summary_text.clone());
+                                            label
+                                        })
                                         .when(is_error, |this| {
                                             crate::components::feedback::copyable_diagnostic(
                                                 this,
@@ -533,17 +539,23 @@ mod tests {
     ) {
         use crate::components::app_card::press_card_key;
         use gpui::{AppContext as _, Context, VisualTestContext, Window};
-        struct Row(Entity<AppStore>);
+        struct Row(
+            Entity<AppStore>,
+            Entity<crate::modals::modal_host::ModalHost>,
+        );
         impl gpui::Render for Row {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                render_download_task_row(
-                    &task(1, 2, None),
-                    None,
-                    true,
-                    self.0.clone(),
-                    Locale::EnUs,
-                    YeziTheme::global(cx),
-                )
+                div()
+                    .size_full()
+                    .child(render_download_task_row(
+                        &task(1, 2, None),
+                        None,
+                        true,
+                        self.0.clone(),
+                        Locale::current(cx),
+                        YeziTheme::global(cx),
+                    ))
+                    .child(self.1.clone())
             }
         }
         let store = cx.update(|cx| {
@@ -554,12 +566,18 @@ mod tests {
         });
         let store_for_window = store.clone();
         let window = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            let row = cx.new(|_| Row(store_for_window));
+            let host = cx.new(|cx| {
+                crate::modals::modal_host::ModalHost::new(store_for_window.clone(), window, cx)
+            });
+            let row = cx.new(|_| Row(store_for_window, host));
             gpui_component::Root::new(row, window, cx)
         });
         let mut view = VisualTestContext::from_window(window.into(), cx);
         view.update(|window, cx| window.draw(cx).clear(cx));
         press_card_key(&mut view, "tab");
+        let origin = view
+            .update(|window, cx| window.focused(cx))
+            .expect("task name has keyboard focus");
         press_card_key(&mut view, "enter");
         cx.read(|cx| {
             assert_eq!(
@@ -570,6 +588,9 @@ mod tests {
                 })
             );
         });
+        press_card_key(&mut view, "escape");
+        cx.read(|cx| assert!(store.read(cx).navigation.top_modal().is_none()));
+        assert_eq!(view.update(|window, cx| window.focused(cx)), Some(origin));
     }
 
     #[test]

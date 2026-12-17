@@ -84,3 +84,20 @@ it.each(['restart_required','install_needs_verification'] as const)('renders %s 
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByRole('button',{name:i18n.t('installed.retry_download')})).toBeNull();
 });
+
+
+it('rerenders the same verifying task in English and Chinese before the cancellation receipt', async () => {
+  const language=i18n.language;
+  try {
+    await i18n.changeLanguage('en-US');
+    const current={...task,status:'downloading' as const,isVerifying:true,downloadedBytes:8,totalBytes:8,cancellationStage:undefined};
+    const view=render(<DownloadTaskRow apps={[]} task={current}/>);
+    expect(screen.getByText(i18n.t('installed.download_status_verifying'))).toBeTruthy();
+    await act(async()=>{await i18n.changeLanguage('zh-CN');});
+    expect(screen.getByText(i18n.t('installed.download_status_verifying'))).toBeTruthy();
+    view.rerender(<DownloadTaskRow apps={[]} task={task}/>);
+    expect(screen.getByText(i18n.t('toast.authorization_cancelled'))).toBeTruthy();
+    await act(async()=>{await i18n.changeLanguage('en-US');});
+    expect(screen.getByText(i18n.t('toast.authorization_cancelled'))).toBeTruthy();
+  } finally {await act(async()=>{await i18n.changeLanguage(language);});}
+});
