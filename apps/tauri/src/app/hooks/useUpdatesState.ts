@@ -8,7 +8,7 @@ import type {
   ViewType,
 } from '../../types';
 import { tauriApi } from '../../services/api';
-import { installErrorMessage } from '../../services/api/installer';
+import { installErrorMessage, installPendingKind } from '../../services/api/installer';
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
@@ -270,6 +270,7 @@ export function useUpdatesState({
       let successCount = 0;
       let failCount = 0;
       let skipped = 0;
+      let pending = 0;
       const updatedIds = new Set<string>();
       const executor = installExecutorRef.current;
 
@@ -281,6 +282,8 @@ export function useUpdatesState({
             if (outcome === 'installed') {
               updatedIds.add(normalizeId(u.app_id));
               successCount++;
+            } else if (outcome === 'pending') {
+              pending++;
             } else {
               skipped++;
             }
@@ -297,14 +300,16 @@ export function useUpdatesState({
             updatedIds.add(key);
             successCount++;
           }
-        } catch {
-          failCount++;
+        } catch (err) {
+          if (installPendingKind(err)) pending++; else failCount++;
         }
       }
 
       if (!mounted.current) return;
       setUpdates((prev) => prev.filter((u) => !updatedIds.has(normalizeId(u.app_id))));
-      if (failCount === 0 && skipped === 0) {
+      if (pending > 0) {
+        showToastRef.current(tRef.current('toast.batch_with_pending', { success: successCount, failed: failCount, skipped, pending }), 'warning');
+      } else if (failCount === 0 && skipped === 0) {
         showToastRef.current(tRef.current('toast.batch_update_success', { count: successCount }), 'success');
       } else {
         showToastRef.current(

@@ -27,9 +27,11 @@ struct Batch {
     success: usize,
     failed: usize,
     skipped: usize,
+    pending: usize,
 }
 
 enum Outcome {
+    NeedsReview,
     Success,
     Failed,
     Skipped,
@@ -44,6 +46,7 @@ impl Batch {
 
     fn record(&mut self, outcome: Outcome) {
         match outcome {
+            Outcome::NeedsReview => self.pending += 1,
             Outcome::Success => self.success += 1,
             Outcome::Failed => self.failed += 1,
             Outcome::Skipped => self.skipped += 1,
@@ -51,12 +54,17 @@ impl Batch {
     }
 
     fn summary(&self, locale: Locale) -> (String, NoticeTone) {
-        let partial = self.failed + self.skipped > 0;
+        let partial = self.failed + self.skipped + self.pending > 0;
         let key = match (self.collection.is_some(), partial) {
             (true, false) => "collection.preview.batch_install_done",
             (true, true) => "collection.preview.batch_install_partial",
             (false, false) => "toast.batch_update_success",
             (false, true) => "toast.batch_update_partial",
+        };
+        let key = if self.pending > 0 {
+            "toast.batch_with_pending"
+        } else {
+            key
         };
         let success = self.success.to_string();
         let text = t_args(
@@ -67,6 +75,7 @@ impl Batch {
                 ("success", &success),
                 ("failed", &self.failed.to_string()),
                 ("skipped", &self.skipped.to_string()),
+                ("pending", &self.pending.to_string()),
             ],
         );
         (
@@ -193,6 +202,7 @@ impl AppStore {
             success: 0,
             failed: 0,
             skipped: 0,
+            pending: 0,
         });
         // 合集按钮的 update 尚未退出，不在同一借用内写回弹窗进度。
         let store = cx.weak_entity();
@@ -220,7 +230,7 @@ impl AppStore {
                 continue;
             }
             if let Some(modal) = &batch.collection {
-                let current = batch.success + batch.failed + batch.skipped + 1;
+                let current = batch.success + batch.failed + batch.skipped + batch.pending + 1;
                 let total = current + batch.remaining.len();
                 let _ = modal.update(cx, |modal, cx| {
                     modal.set_install_progress(Some((current, total, name)), cx);
@@ -529,6 +539,24 @@ impl AppStore {
                 self.installs.waiting_gates.push_back(gate);
                 self.show_next_gate(cx);
                 return;
+            }
+            Err(InstallFailure {
+                error:
+                    error @ (yezi_core::AppError::InstallNeedsVerification
+                    | yezi_core::AppError::RestartRequired(_)),
+                ..
+            }) => {
+                let key = if matches!(error, yezi_core::AppError::RestartRequired(_)) {
+                    "uninstall_review.restart_required"
+                } else {
+                    "uninstall_review.install_needs_verification"
+                };
+                let message = t(locale, key).to_string();
+                self.downloads.mark_error(id, &message);
+                if !job.in_batch && !self.detail_visible(id) {
+                    self.emit_toast(message, NoticeTone::Warning, cx);
+                }
+                Outcome::NeedsReview
             }
             Err(err) => {
                 let message = yezi_core::services::user_error_detail(&err.error);

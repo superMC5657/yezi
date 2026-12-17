@@ -1147,6 +1147,7 @@
     "rule_unlocked": "已解除 {{id}} 版本锁定",
     "rule_hidden": "已隐藏 {{id}}",
     "rule_unhidden": "已取消隐藏 {{id}}",
+    "batch_with_pending": "批量结果：成功 {{success}}，待核对 {{pending}}，失败 {{failed}}，跳过或取消 {{skipped}}",
     "batch_update_success": "全部 {{count}} 款应用升级成功",
     "batch_update_partial": "批量升级：成功 {{success}} 款，失败 {{failed}} 款，跳过或取消 {{skipped}} 款",
     "all_latest": "所有应用已是最新版本",

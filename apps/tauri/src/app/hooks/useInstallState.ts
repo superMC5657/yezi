@@ -9,7 +9,7 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { cancellationStage, installErrorMessage, integrityFailureMessage, packageCommandReport, readInstallApproval } from '../../services/api/installer';
+import { cancellationStage, installErrorMessage, installPendingKind, integrityFailureMessage, packageCommandReport, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -20,7 +20,7 @@ function hasInlineFeedback(key: string) {
   return normalizeId(visibleDetailAppId() ?? '') === key;
 }
 
-export type BatchInstallOutcome = 'installed' | 'cancelled' | 'skipped';
+export type BatchInstallOutcome = 'pending' | 'installed' | 'cancelled' | 'skipped';
 
 export { isCancelledDownloadError };
 
@@ -59,6 +59,7 @@ type InstallRunResult =
   | { status: 'skipped' }
   | { status: 'unverified'; approval: string; assetFileName: string }
   | { status: 'cancelled' }
+  | { status: 'pending' }
   | { status: 'failed' };
 
 export function useInstallState({
@@ -205,6 +206,13 @@ export function useInstallState({
           removeDownloadTask(key);
           return { status: 'unverified', approval: gate.token, assetFileName: gate.assetFileName };
         }
+        const pending = installPendingKind(err);
+        if (pending) {
+          const message = t(`uninstall_review.${pending}`);
+          markTaskError(key, message);
+          if (!opts.batch && !hasInlineFeedback(key)) showToast(message, 'warning');
+          return { status: 'pending' };
+        }
         const cancelled = !gate && cancellationStage(err);
         if (cancelled) {
           const message = t(cancellationLabel[cancelled]);
@@ -344,7 +352,7 @@ export function useInstallState({
           if (!confirmed || signal?.aborted || !mounted.current) return 'cancelled';
           result = await run(result.approval);
         }
-        if (result.status === 'cancelled') return 'cancelled';
+        if (result.status === 'cancelled' || result.status === 'pending') return result.status;
         return result.status === 'installed' ? 'installed' : 'skipped';
       } catch (err) {
         if (isCancelledDownloadError(err)) return 'cancelled';

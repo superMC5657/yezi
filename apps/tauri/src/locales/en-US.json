@@ -1147,6 +1147,7 @@
     "rule_unlocked": "Version unlocked for {{id}}",
     "rule_hidden": "Hidden {{id}}",
     "rule_unhidden": "Unhidden {{id}}",
+    "batch_with_pending": "Batch: {{success}} succeeded · {{pending}} pending verification · {{failed}} failed · {{skipped}} skipped or cancelled",
     "batch_update_success": "All {{count}} apps updated",
     "batch_update_partial": "Batch update: {{success}} succeeded · {{failed}} failed · {{skipped}} skipped or cancelled",
     "all_latest": "All apps are up to date",

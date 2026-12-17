@@ -823,3 +823,31 @@ fn rendered_file_review_cancels_then_binds_exactly_once(cx: &mut TestAppContext)
         }
     }
 }
+
+#[gpui::test]
+fn batch_preserves_two_pending_receipts_without_retry(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        s.batch_update_all(["org/a", "org/b", "org/c"].map(make_update).to_vec(), cx)
+    });
+    cx.run_until_parked();
+    store.update(cx, |s, cx| {
+        for (id, error) in [
+            ("org/a", AppError::RestartRequired(3010)),
+            ("org/b", AppError::InstallNeedsVerification),
+        ] {
+            let job = Recorder::take(cx, id, InstallMode::Update, None);
+            s.receive_install(job, Err(error.into()), cx);
+            assert!(!s.library.is_installed(id));
+        }
+        let job = Recorder::take(cx, "org/c", InstallMode::Update, None);
+        s.receive_install(job, Ok(make_installed("org/c", "zip")), cx);
+        Recorder::idle(cx);
+        summary(
+            s,
+            cx,
+            NoticeTone::Warning,
+            "Batch: 1 succeeded · 2 pending verification · 0 failed · 0 skipped or cancelled",
+        );
+    });
+}
