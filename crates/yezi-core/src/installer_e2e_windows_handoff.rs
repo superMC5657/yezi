@@ -353,13 +353,31 @@ async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layout
             })
             .await;
             let (state, _, _) = setup_state(tmp.path());
+            let sources = DetailSources {
+                github_api_base: Some(&site.base),
+                forge: None,
+            };
+            let explicit = if i == 1 {
+                // The picker can only return a name from the release it has
+                // just refreshed. The prior SQLite detail is intentionally
+                // still cached from v1 in this cross-restart fixture.
+                let current = crate::repositories::detail_service::resolve_app_detail_revalidated(
+                    &state,
+                    sources,
+                    "acme/tool",
+                )
+                .await
+                .unwrap();
+                assert_eq!(current.releases.len(), 1);
+                assert_eq!(current.releases[0].name, name);
+                Some(current.releases[0].name.clone())
+            } else {
+                None
+            };
             let done = install_or_update_with_sources(
                 None,
                 &state,
-                DetailSources {
-                    github_api_base: Some(&site.base),
-                    forge: None,
-                },
+                sources,
                 InstallRequest {
                     app_id: "acme/tool".into(),
                     mode: if i == 0 {
@@ -367,7 +385,7 @@ async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layout
                     } else {
                         InstallMode::Update
                     },
-                    asset_name: (i == 1).then(|| name.clone()),
+                    asset_name: explicit,
                     custom_install_dir: (!linked && i == 0)
                         .then(|| user_dir.to_string_lossy().into_owned()),
                     single_file_name: (!linked && i == 0).then_some("我的 tool".into()),
