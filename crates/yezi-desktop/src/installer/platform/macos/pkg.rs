@@ -330,6 +330,8 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
         let db = root.join(db_name);
         let open = || TestInstallerHost::new(yezi_db::Database::open(&db).unwrap());
         let reader = ExternalEvidenceReader {
+            #[cfg(target_os = "linux")]
+            rpm_inventory: |_| None,
             installer: |_, _| panic!("offline check must not reopen a download"),
             candidates: |expected| candidates_with(expected, &apps(), ROOT.get().unwrap(), query),
             program: |p| owner_with(p, &apps(), ROOT.get().unwrap(), query),
@@ -562,6 +564,8 @@ async fn cli_pkg_recheck_requires_changed_exact_receipt_and_preserves_system_own
     let db_path = root.join("state.sqlite");
     let open = || TestInstallerHost::new(yezi_db::Database::open(&db_path).unwrap());
     let reader = ExternalEvidenceReader {
+        #[cfg(target_os = "linux")]
+        rpm_inventory: |_| None,
         installer: |_, _| panic!("offline review must not open the original archive"),
         candidates: |wanted| candidates_with(wanted, &[], ROOT.get().unwrap(), query),
         program: |p| owner_with(p, &[], ROOT.get().unwrap(), query),

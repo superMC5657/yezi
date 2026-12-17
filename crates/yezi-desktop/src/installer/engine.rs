@@ -75,6 +75,8 @@ pub struct ExternalEvidenceReader {
     pub installer: fn(&Path, &AssetKind) -> Option<ExpectedProduct>,
     pub candidates: fn(&ExpectedProduct) -> Option<Vec<PathBuf>>,
     pub program: fn(&Path) -> Option<ProgramEvidence>,
+    #[cfg(target_os = "linux")]
+    pub rpm_inventory: fn(&ExpectedProduct) -> Option<super::platform::linux::RpmInventory>,
 }
 
 impl Default for ExternalEvidenceReader {
@@ -83,6 +85,8 @@ impl Default for ExternalEvidenceReader {
             installer: super::external_identity::installer_product,
             candidates: super::external_identity::installed_candidates,
             program: super::external_identity::program,
+            #[cfg(target_os = "linux")]
+            rpm_inventory: super::platform::linux::rpm_inventory,
         }
     }
 }
@@ -2097,6 +2101,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("tool.exe");
         let reader = ExternalEvidenceReader {
+            #[cfg(target_os = "linux")]
+            rpm_inventory: |_| None,
             program: |_| {
                 Some(ProgramEvidence {
                     msi_registration: None,

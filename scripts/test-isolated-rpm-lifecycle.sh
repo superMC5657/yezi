@@ -170,6 +170,11 @@ SPEC
     "$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/cli.spec" >"$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }
     cp "$t/build/RPMS/x86_64/yezi-048-cli-$native-$rel.x86_64.rpm" "$t/yezi-048-cli-$v-linux-x86_64.rpm"
   done
+  # A real successor is registered but moves its executable outside the scoped
+  # launcher directories; it must remain installed without a trusted entry.
+  sed -e 's/^Version: 2.0.0$/Version: 4.0.0/' -e 's|/opt/yezi-048-cli/bin|/opt/yezi-048-cli/private|g' "$t/cli.spec" > "$t/no-entry.spec"
+  "$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/no-entry.spec" >"$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }
+  cp "$t/build/RPMS/x86_64/yezi-048-cli-4.0.0-3.x86_64.rpm" "$t/no-entry.rpm"
   # A coherent but different package is erroneously attached to the same release.
   sed 's/^Name: yezi-048-cli$/Name: yezi-048-other/' "$t/cli.spec" > "$t/other.spec"
   "$build" -bb --define "_topdir $t/build" --define "_tmppath $t" --define '__os_install_post %{nil}' "$t/other.spec" > "$t/buildlog" 2>&1 || { cat "$t/buildlog" >&2; exit 1; }

@@ -3118,6 +3118,8 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
         ..Default::default()
     };
     let evidence = ExternalEvidenceReader {
+        #[cfg(target_os = "linux")]
+        rpm_inventory: |_| None,
         installer: |_, _| {
             Some(ExpectedProduct {
                 native_stamp: None,
@@ -7060,6 +7062,8 @@ async fn isolated_rpm_writes() {
     let fixture_state = yezi_net::test_support::private_tempdir();
     let mut env = EngineEnv::from(TargetHost::current());
     env.external_evidence = ExternalEvidenceReader {
+        #[cfg(target_os = "linux")]
+        rpm_inventory: |expected| fixture().inventory(expected),
         installer: |path, kind| {
             (*kind == AssetKind::Rpm)
                 .then(|| fixture().archive(path))
@@ -7453,13 +7457,44 @@ async fn isolated_rpm_writes() {
         }
         assert!(deb_entry.is_file());
     }
+    let state = std::sync::Arc::new(state);
+    // Actual surviving package with the executable moved to a non-launchable
+    // location; this must not be conflated with an absent rpmdb instance.
+    assert!(std::process::Command::new(tool)
+        .args(["-U", "--"])
+        .arg(scratch.join("no-entry.rpm"))
+        .status()
+        .unwrap()
+        .success());
+    let rows = crate::services::installer_query::get_installed_apps_with_external_evidence(
+        &state,
+        env.external_evidence,
+    )
+    .await
+    .unwrap();
+    let current = rows.iter().find(|r| r.app_id == id).unwrap();
+    assert_eq!(current.version, "4.0.0");
+    assert!(current.install_path.is_empty());
+    assert!(state.db().unwrap().installation(id).unwrap().generation > latest.generation);
+    assert!(
+        crate::services::installer_query::launch_app(state.clone(), id.into())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("程序入口")
+    );
+    let latest = state.db().unwrap().installation(id).unwrap();
     let refusal = crate::installer::InstallEngine::uninstall(&state, id)
         .await
         .unwrap_err();
     assert!(
         refusal.to_string().contains("RPM") && refusal.to_string().contains("系统软件包管理器")
     );
-    assert!(fixture().owner(&entry).is_some());
+    assert!(!entry.exists());
+    assert!(fixture()
+        .root
+        .join("opt/yezi-048-cli/private/yezi-048-cli")
+        .is_file());
     assert!(std::process::Command::new(tool)
         .args(["-e", "--", "yezi-048-cli.x86_64"])
         .status()
@@ -7483,6 +7518,62 @@ async fn isolated_rpm_writes() {
     .await
     .unwrap();
     assert!(!rows.iter().any(|r| r.app_id == id));
+    let before_launch = std::fs::metadata(&entry).unwrap().permissions();
+    let error = crate::services::installer_query::launch_app(state.clone(), id.into())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("入口"));
+    assert_eq!(
+        std::fs::metadata(&entry).unwrap().permissions(),
+        before_launch
+    );
+    let imported_id = "owner/rpm-import";
+    let request = crate::scanner::ImportAppRequest {
+        app_id: imported_id.into(),
+        app_name: "Imported RPM".into(),
+        version: "untrusted".into(),
+        install_path: Some(entry.to_str().unwrap().into()),
+        uninstall_command: None,
+        installed_at: None,
+        install_method: None,
+        package_name: None,
+        deb_entry_choice: None,
+    };
+    let imported = crate::services::scanner::import_matched_apps_impl(
+        state.clone(),
+        vec![request],
+        false,
+        env.external_evidence,
+        |path| {
+            fixture().routed_owner(
+                Path::new(path),
+                std::env::var_os("YEZI_RPM_COEXIST_DEB")
+                    .map(|_| fixture().root.join("var/lib/dpkg"))
+                    .as_deref(),
+                true,
+            )
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported, 1);
+    let row = state
+        .db()
+        .unwrap()
+        .get_installed_app(imported_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.install_method, "rpm");
+    assert_eq!(row.version, "2.0.0");
+    assert!(row.asset_sha256.is_empty());
+    assert!(
+        crate::installer::InstallEngine::uninstall(&*state, imported_id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("RPM")
+    );
+    assert!(fixture().owner(&entry).is_some());
     let db = state.db().unwrap();
     assert!(db.get_managed_record(id).unwrap().is_some());
     assert!(db.get_cached_update_version(id).unwrap().is_none());
@@ -7837,6 +7928,8 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     let tmp = yezi_net::test_support::private_tempdir();
     ROOT.set(tmp.path().canonicalize().unwrap()).unwrap();
     let evidence = ExternalEvidenceReader {
+        #[cfg(target_os = "linux")]
+        rpm_inventory: |_| None,
         installer: |p, _| {
             let zip = fs::File::open(p).ok()?;
             let mut archive = zip::ZipArchive::new(zip).ok()?;

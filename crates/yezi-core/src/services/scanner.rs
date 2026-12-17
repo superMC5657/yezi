@@ -342,8 +342,32 @@ pub async fn import_matched_apps(
 
 pub(crate) async fn import_matched_apps_on(
     state: Arc<AppState>,
+    apps: Vec<crate::scanner::ImportAppRequest>,
+    normalize_macos_bundles: bool,
+) -> crate::AppResult<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::installer::InstallerHost;
+        let probe = state.package_probe();
+        return import_matched_apps_impl(
+            state,
+            apps,
+            normalize_macos_bundles,
+            Default::default(),
+            probe,
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "linux"))]
+    import_matched_apps_impl(state, apps, normalize_macos_bundles).await
+}
+
+pub(crate) async fn import_matched_apps_impl(
+    state: Arc<AppState>,
     mut apps: Vec<crate::scanner::ImportAppRequest>,
     normalize_macos_bundles: bool,
+    #[cfg(target_os = "linux")] rpm_reader: crate::installer::engine::ExternalEvidenceReader,
+    #[cfg(target_os = "linux")] rpm_probe: fn(&str) -> Option<Option<crate::installer::AssetKind>>,
 ) -> crate::AppResult<usize> {
     // 逐应用文件系统探测（installed_at 回溯）是慢 IO：与扫描同姿势卸 blocking 线程池，
     // 并在获取全局 SQLite 锁之前完成全部校验与探测，最后在单事务内原子落库。
@@ -443,11 +467,23 @@ pub(crate) async fn import_matched_apps_on(
         #[cfg(target_os = "linux")]
         let mut choices = std::collections::BTreeMap::new();
         #[cfg(target_os = "linux")]
+        let mut rpm_bindings = std::collections::BTreeMap::new();
+        #[cfg(target_os = "linux")]
         for app in &mut records {
             let (package, selector) = selections
                 .get(&app.app_id)
                 .map(|(name, key)| (name.as_deref(), key.as_deref()))
                 .unwrap_or_default();
+            if package.is_none() && selector.is_none() {
+                if let Some(binding) =
+                    crate::installer::rpm_deployment::InventoryBinding::prepare_import(
+                        rpm_reader, rpm_probe, app,
+                    )
+                {
+                    rpm_bindings.insert(app.app_id.clone(), binding);
+                    continue;
+                }
+            }
             if let Some((selection, proof)) = crate::installer::prepare_deb_entry_selection(
                 state.as_ref(),
                 &guard,
@@ -471,6 +507,10 @@ pub(crate) async fn import_matched_apps_on(
                 #[cfg(target_os = "linux")]
                 if let Some(choice) = choices.get(&_app.app_id) {
                     choice.finish(_db)?;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(binding) = rpm_bindings.get(&_app.app_id) {
+                    binding.save(_db, _app)?;
                 }
                 Ok(())
             })

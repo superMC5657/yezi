@@ -710,8 +710,11 @@ mod rpm_native;
 #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
 pub use rpm_native::fixture as rpm_fixture;
 #[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use rpm_native::RpmInventory;
+#[cfg(target_os = "linux")]
 pub(in crate::installer) use rpm_native::{
-    rpm_archive_evidence, rpm_candidates, rpm_owner_evidence,
+    rpm_archive_evidence, rpm_candidates, rpm_inventory, rpm_owner_evidence,
 };
 #[cfg(target_os = "linux")]
 pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutcome> {

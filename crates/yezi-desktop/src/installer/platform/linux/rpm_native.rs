@@ -137,31 +137,62 @@ pub(in crate::installer) fn rpm_owner_evidence(path: &Path) -> Option<ProgramEvi
     let db = database().ok()?;
     owner_with(path, path, |args| query(&db, args).ok())
 }
+const INSTANCE_FORMAT: &str =
+    "%{DBINSTANCE}\t%{INSTALLTID}\t%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\n";
+
+fn instance(r: QueryOutput) -> Option<(RpmIdentity, String)> {
+    if !r.stderr.trim().is_empty() {
+        return None;
+    }
+    let (id, rest) = r.stdout.split_once('\t')?;
+    let (tid, row) = rest.split_once('\t')?;
+    let id = id.parse::<std::num::NonZeroU32>().ok()?;
+    let tid = tid.parse::<std::num::NonZeroU32>().ok()?;
+    Some((RpmIdentity::from_query(r.code, row)?, format!("{id}:{tid}")))
+}
+
 fn owner_with(
     path: &Path,
     logical: &Path,
     run: impl Fn(&[&str]) -> Option<QueryOutput>,
 ) -> Option<ProgramEvidence> {
-    // Ask for ownership, version and instance together: separate rpm calls
-    // can straddle a reinstall of the same archive.
-    const OWNER: &str =
-        "%{DBINSTANCE}\t%{INSTALLTID}\t%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\n";
-    let r = run(&["-qf", "--qf", OWNER, "--", logical.to_str()?])?;
-    let (id, rest) = r.stdout.split_once('\t')?;
-    let (tid, row) = rest.split_once('\t')?;
-    let id = id.parse::<std::num::NonZeroU32>().ok()?;
-    let tid = tid.parse::<std::num::NonZeroU32>().ok()?;
-    RpmIdentity::from_query(r.code, row)?.evidence(path, format!("{id}:{tid}"))
+    let (id, stamp) = instance(run(&[
+        "-qf",
+        "--qf",
+        INSTANCE_FORMAT,
+        "--",
+        logical.to_str()?,
+    ])?)?;
+    id.evidence(path, stamp)
 }
+
+#[derive(Debug)]
+pub enum RpmInventory {
+    Missing,
+    Installed {
+        stamp: String,
+        instance: String,
+        version: String,
+        candidates: Vec<PathBuf>,
+    },
+}
+
 pub(in crate::installer) fn rpm_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
-    let db = database().ok()?;
-    candidates_with(expected, Path::new("/"), |args| query(&db, args).ok())
+    Some(match rpm_inventory(expected)? {
+        RpmInventory::Missing => vec![],
+        RpmInventory::Installed { candidates, .. } => candidates,
+    })
 }
-fn candidates_with(
+
+pub(in crate::installer) fn rpm_inventory(expected: &ExpectedProduct) -> Option<RpmInventory> {
+    let db = database().ok()?;
+    inventory_with(expected, Path::new("/"), |args| query(&db, args).ok())
+}
+fn inventory_with(
     expected: &ExpectedProduct,
     root: &Path,
     run: impl Fn(&[&str]) -> Option<QueryOutput>,
-) -> Option<Vec<PathBuf>> {
+) -> Option<RpmInventory> {
     if expected.publisher != SOURCE
         || !expected
             .product
@@ -171,14 +202,14 @@ fn candidates_with(
     {
         return None;
     }
-    let output = run(&["-q", "--qf", FORMAT, "--", &expected.product])?;
+    let output = run(&["-q", "--qf", INSTANCE_FORMAT, "--", &expected.product])?;
     if output.code == Some(1)
         && output.stderr.trim().is_empty()
         && output.stdout.trim() == format!("package {} is not installed", expected.product)
     {
-        return Some(vec![]);
+        return Some(RpmInventory::Missing);
     }
-    let observed = RpmIdentity::from_query(output.code, &output.stdout)?;
+    let (observed, stamp) = instance(output)?;
     if observed.label() != expected.product {
         return None;
     }
@@ -213,12 +244,32 @@ fn candidates_with(
             return None;
         }
         let path = root.join(path.strip_prefix("/").ok()?);
-        let m = std::fs::symlink_metadata(&path).ok()?;
+        let m = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
         if m.is_file() && m.permissions().mode() & 0o111 != 0 {
             paths.push(path.to_owned());
         }
     }
-    Some(paths)
+    // The files query must belong to the same installed instance.
+    let (current, again) = instance(run(&[
+        "-q",
+        "--qf",
+        INSTANCE_FORMAT,
+        "--",
+        &expected.product,
+    ])?)?;
+    if observed != current || stamp != again {
+        return None;
+    }
+    Some(RpmInventory::Installed {
+        stamp: observed.stamp(),
+        instance: stamp,
+        version: observed.version,
+        candidates: paths,
+    })
 }
 
 // This adapter is compiled only with the dedicated Core test feature; it is
@@ -303,7 +354,13 @@ pub mod fixture {
             Ok(mode_with(path, &id, |args| self.run(args))?.flag())
         }
         pub fn candidates(&self, expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
-            candidates_with(expected, self.root, |a| self.run(a))
+            Some(match self.inventory(expected)? {
+                RpmInventory::Missing => vec![],
+                RpmInventory::Installed { candidates, .. } => candidates,
+            })
+        }
+        pub fn inventory(&self, expected: &ExpectedProduct) -> Option<RpmInventory> {
+            inventory_with(expected, self.root, |a| self.run(a))
         }
         pub fn owner(&self, path: &Path) -> Option<ProgramEvidence> {
             let logical = Path::new("/").join(path.strip_prefix(self.root).ok()?);

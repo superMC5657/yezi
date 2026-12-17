@@ -79,7 +79,8 @@ impl RpmReleaseProof {
 /// Same package identity as the deployment, but not proof of any release archive.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
-pub(super) struct InventoryBinding {
+#[doc(hidden)]
+pub struct InventoryBinding {
     product: String,
     stamp: String,
     instance: String,
@@ -96,6 +97,51 @@ pub(super) enum InventoryObservation {
 
 #[cfg(target_os = "linux")]
 impl InventoryBinding {
+    /// Establishes a new observation only for an explicit system import with
+    /// a current, uniquely attributed RPM owner. A legacy unbound row cannot
+    /// silently adopt whatever happens to be at its old path later.
+    pub fn prepare_import(
+        reader: ExternalEvidenceReader,
+        ownership: fn(&str) -> Option<Option<super::AssetKind>>,
+        app: &mut InstalledApp,
+    ) -> Option<Self> {
+        if app.install_method != "system_import"
+            || ownership(&app.install_path) != Some(Some(super::AssetKind::Rpm))
+        {
+            return None;
+        }
+        let path = Path::new(&app.install_path);
+        if !path.is_absolute()
+            || !path.symlink_metadata().ok()?.is_file()
+            || path.canonicalize().ok()? != path
+        {
+            return None;
+        }
+        let proof = (reader.program)(path)?;
+        if proof.identity.publisher != "system:rpmdb"
+            || proof.identity.component != app.install_path
+        {
+            return None;
+        }
+        let version = proof.version?;
+        let binding = Self {
+            product: proof.identity.product,
+            stamp: proof.native_stamp?,
+            instance: proof.rpm_instance?,
+            entry: app.install_path.clone(),
+        };
+        if binding.observe(reader)
+            != InventoryObservation::Present(binding.clone(), version.clone())
+        {
+            return None;
+        }
+        app.install_method = "rpm".into();
+        app.install_scope = Some(yezi_model::models::InstallScope::SystemInstaller);
+        app.asset_name.clear();
+        *app = binding.successor(app, version);
+        Some(binding)
+    }
+
     pub(super) fn load(db: &Database, app: &InstalledApp) -> rusqlite::Result<Option<Self>> {
         let raw: Option<String> = db.query_scalar_opt(
             "SELECT o.snapshot FROM installation_instances i JOIN lifecycle_operations o USING(app_id,installation_id,generation)
@@ -126,47 +172,68 @@ impl InventoryBinding {
             msi_related: vec![],
             msi_code: None,
         };
+        use super::platform::linux::RpmInventory;
         let inspect = || -> Option<InventoryObservation> {
-            let candidates = (reader.candidates)(&expected)?;
-            if candidates.is_empty() {
+            let RpmInventory::Installed {
+                stamp,
+                instance,
+                version,
+                candidates,
+            } = (reader.rpm_inventory)(&expected)?
+            else {
                 return Some(Missing);
-            }
-            let old = Path::new(&self.entry);
-            // Prefer the exact old entry; never resolve a relocated tool by a fuzzy
-            // name. If it has moved there must be a single eligible owned entry.
-            let candidate = if let Some(same) = candidates.iter().find(|p| p.as_path() == old) {
-                same
-            } else {
-                let [only] = candidates.as_slice() else {
-                    return None;
-                };
-                only
             };
-            if !candidate.is_absolute()
-                || !candidate.symlink_metadata().ok()?.is_file()
-                || candidate.canonicalize().ok()? != *candidate
-            {
-                return None;
-            }
-            let proof = (reader.program)(candidate)?;
-            let entry = candidate.to_str()?;
-            if proof.identity.component != entry || !expected.matches(&proof.identity) {
-                return None;
-            }
+            let old = Path::new(&self.entry);
+            // Prefer the exact already bound entry; otherwise permit only one
+            // usable, directly attributed executable. An empty or ambiguous
+            // list means installed without a usable entry, not removed.
+            let candidate = candidates.iter().find(|p| p.as_path() == old).or_else(|| {
+                match candidates.as_slice() {
+                    [one] => Some(one),
+                    _ => None,
+                }
+            });
+            let entry = if let Some(path) = candidate {
+                if !path.is_absolute()
+                    || !path.symlink_metadata().ok()?.is_file()
+                    || path.canonicalize().ok()? != *path
+                {
+                    String::new()
+                } else {
+                    let proof = (reader.program)(path)?;
+                    if !expected.matches(&proof.identity)
+                        || proof.native_stamp.as_ref() != Some(&stamp)
+                        || proof.rpm_instance.as_ref() != Some(&instance)
+                        || Path::new(&proof.identity.component) != path
+                    {
+                        return None;
+                    }
+                    proof.identity.component
+                }
+            } else {
+                String::new()
+            };
             Some(Present(
                 Self {
                     product: self.product.clone(),
-                    stamp: proof.native_stamp?,
-                    instance: proof.rpm_instance?,
-                    entry: entry.into(),
+                    stamp,
+                    instance,
+                    entry,
                 },
-                proof.version?,
+                version,
             ))
         };
         inspect().unwrap_or(Uncertain)
     }
 
-    pub(super) fn save(&self, db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
+    pub fn save(&self, db: &Database, app: &InstalledApp) -> rusqlite::Result<()> {
+        if app.install_method != "rpm"
+            || app.install_path != self.entry
+            || !app.asset_sha256.is_empty()
+            || app.uninstall_command.is_some()
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         let raw = serde_json::to_string(self).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let n = db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,status,snapshot)
           SELECT 'rpm-observed-'||i.installation_id||'-'||i.generation,i.app_id,i.installation_id,i.generation,'rpm_observation','observed',?2
@@ -176,6 +243,13 @@ impl InventoryBinding {
         }
         db.remove_update_result(&app.app_id)?;
         Ok(())
+    }
+
+    pub(super) fn exact_launch_entry(&self, reader: ExternalEvidenceReader) -> Option<&str> {
+        let InventoryObservation::Present(current, _) = self.observe(reader) else {
+            return None;
+        };
+        (!self.entry.is_empty() && &current == self).then_some(self.entry.as_str())
     }
 
     pub(super) fn successor(&self, old: &InstalledApp, version: String) -> InstalledApp {

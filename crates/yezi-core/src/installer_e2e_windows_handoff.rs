@@ -222,6 +222,8 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
             };
             let mut env = recording_env(host, run_handoff);
             env.external_evidence = ExternalEvidenceReader {
+                #[cfg(target_os = "linux")]
+                rpm_inventory: |_| None,
                 installer: installer_observation,
                 candidates: |_| Some(Vec::new()),
                 program: product_observation,

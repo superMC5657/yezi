@@ -1232,6 +1232,20 @@ fn launch_installed_app_with(
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {
         #[cfg(target_os = "linux")]
+        if app.install_method == "rpm" {
+            let binding = super::rpm_deployment::InventoryBinding::load(&state.db()?, app)?;
+            let path = binding
+                .as_ref()
+                .and_then(|b| b.exact_launch_entry(Default::default()))
+                .ok_or("无法核实 RPM 包的程序入口，请从系统软件包管理器核对")?;
+            if state.db()?.installation_revision(app_id)? != revision {
+                return Err("安装状态已变更，请重新打开".into());
+            }
+            // No chmod, installer replay or same-name filesystem discovery.
+            spawn_in_parent_dir(Path::new(path), "启动 RPM 应用程序失败")?;
+            return Ok(true);
+        }
+        #[cfg(target_os = "linux")]
         if app.install_method == "deb"
             || (app.install_method == "system_import" && {
                 let db = state.db()?;
@@ -1252,10 +1266,11 @@ fn launch_installed_app_with(
         (app.app_name.clone(), clean_path, None)
     } else if state.db()?.get_managed_record(app_id)?.is_some_and(|a| {
         a.install_method == "deb"
-            || (cfg!(target_os = "linux") && a.install_method == "system_import")
+            || (cfg!(target_os = "linux")
+                && matches!(a.install_method.as_str(), "rpm" | "system_import"))
     }) {
         // Hidden records still own the catalog id; discovery by name can launch another package.
-        return Err("原 deb 的程序入口已失效，请刷新已安装列表".into());
+        return Err("原系统包的程序入口已失效，请刷新已安装列表".into());
     } else if let Some(c) = state.get_catalog_item(app_id) {
         let p = yezi_scanner::AppScanner::resolve_installed_app_path(&c.name, &c.id, Some(&c.repo))
             .unwrap_or_default();
