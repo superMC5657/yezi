@@ -278,6 +278,22 @@ describe('useInstallState：安装流', () => {
     }
   });
 
+  it.each(['inline', 'background', 'batch'] as const)('retains a failed update preflight in %s without starting the transfer', async where => {
+    const { rendered, deps } = renderInstall();
+    if (where === 'inline') render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);
+    mocks.previewFileConsent.mockRejectedValueOnce(new Error('Cannot inspect existing file'));
+    await act(async () => {
+      const run = where === 'batch' ? rendered.result.current.handleBatchUpdateApp : rendered.result.current.handleUpdateApp;
+      if (where === 'batch') await expect(run('acme/tool')).rejects.toThrow('Cannot inspect existing file');
+      else await run('acme/tool');
+    });
+    expect(mocks.installApp).not.toHaveBeenCalled();
+    expect(rendered.result.current.downloadTasksById.get('acme/tool')).toMatchObject({
+      status: 'error', mode: 'update', message: 'Cannot inspect existing file',
+    });
+    expect(deps.showToast).toHaveBeenCalledTimes(where === 'background' ? 1 : 0);
+  });
+
   it('授权取消只在详情显示，包含取消字样的安装错误仍计入批量失败', async () => {
     const { rendered, deps } = renderInstall();
     render(<ModalShell detailAppId="acme/tool">Tool</ModalShell>);

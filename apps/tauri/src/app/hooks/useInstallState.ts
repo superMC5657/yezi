@@ -199,8 +199,16 @@ export function useInstallState({
         if (bindingToken) revokeUnused(bindingToken);
         if (!mounted.current) return { status: 'cancelled' };
         if (!started) {
-          opts.onError?.(String(err));
-          if (opts.rethrowOnFailure) throw err;
+          // The update preflight failed before any transfer. Retain its reason
+          // on the same task surface as failures after dispatch, including a batch.
+          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName);
+          const message = installErrorMessage(err, t('install_confirm.unverified_source'));
+          markTaskError(key, message);
+          if (!hasInlineFeedback(key)) opts.onError?.(message);
+          if (opts.rethrowOnFailure) {
+            if (message !== String(err) && !(err instanceof Error && message === err.message)) throw new Error(message);
+            throw err;
+          }
           return { status: 'failed' };
         }
         const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
@@ -318,7 +326,7 @@ export function useInstallState({
           markTaskCancelled(key, 'download');
           if (!hasInlineFeedback(key)) showToast(message, 'info');
         } else {
-          const message = integrity ?? packageCommandReport(err)?.message ?? String(err);
+          const message = integrity ?? installErrorMessage(err, t('install_confirm.unverified_source'));
           markTaskError(key, message, integrity !== undefined, packageCommandReport(err));
           if (!hasInlineFeedback(key)) showToast(t('toast.asset_download_failed', { error: message }), 'error');
         }

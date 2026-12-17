@@ -48,3 +48,5 @@ GPUI 由实际 ReviewLayer 的同一可见判定决定是否抑制 Toast；真�
 续验：同一普通下载、授权取消、安装向导取消，分别在已显示同应用详情、被高层遮挡、已关闭或切换应用后投递真实 Hook 回执，共 12 例，Tauri 获准确的 0/1 Toast；批次失败仍由应用 ID 定位，单一汇总。新增 GPUI `cancellation_toast_follows_focus_for_download_authorization_and_installer_stages` 同矩阵并复开检查无重复，待集成结果。
 
 独立运行 GPUI 真实 AppStore 回执，下载/授权/安装器取消在四个界面位置组成的 12 种组合及关闭重开通过；每个场景单独使用 ToastStore 并核对消息 ID。Tauri 单 worker 真 Hook/Modal、独立 GPUI 混合批次都验证一份汇总和可定位失败。非原生 GUI 绘制；未把未独立实测的所有操作/位置笛卡尔积计为通过。
+
+更新预检（读取既有文件、尚未下载）失败现在同样保留失败应用和原因，再按回执到达时的可见性通知。真实 Tauri Hook 分别测试详情可见、后台和批量，Toast 为 0/1/0；批量继续由外层统一汇总。GPUI 同一预检队列新增 update_preflight_failure_remains_locatable_without_dispatch，两项中第一项预检失败、第二项成功且仅一个批量汇总。

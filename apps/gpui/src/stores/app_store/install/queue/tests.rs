@@ -9,6 +9,7 @@ use yezi_core::AppError;
 #[derive(Default)]
 pub(super) struct Recorder {
     attempt: RefCell<Option<(InstallJob, Option<String>)>>,
+    pub(super) next_consent_error: RefCell<Option<AppError>>,
     pub(super) next_consent: RefCell<Option<yezi_core::services::ActionPreview>>,
 }
 impl Global for Recorder {}
@@ -952,6 +953,36 @@ async fn granting_permission_fetches_a_separate_preview_without_removing(cx: &mu
         assert!(s.library.uninstall_reviews.is_empty());
     });
     assert_eq!(std::fs::read(&file).unwrap(), b"untouched");
+}
+
+#[gpui::test]
+fn update_preflight_failure_remains_locatable_without_dispatch(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        cx.global::<Recorder>()
+            .next_consent_error
+            .replace(Some(AppError::new("Cannot inspect existing file")));
+        s.batch_update_all(["org/a", "org/b"].map(make_update).to_vec(), cx);
+    });
+    cx.run_until_parked();
+    store.update(cx, |s, cx| {
+        let failed = s.downloads.get("org/a").unwrap();
+        assert_eq!(failed.status, DownloadTaskStatus::Error);
+        assert_eq!(failed.mode, DownloadTaskMode::Update);
+        assert_eq!(
+            failed.message.as_deref(),
+            Some("Cannot inspect existing file")
+        );
+        busy(s, cx);
+        let job = Recorder::take(cx, "org/b", InstallMode::Update, None);
+        s.receive_install(job, Ok(make_installed("org/b", "zip")), cx);
+        summary(
+            s,
+            cx,
+            NoticeTone::Warning,
+            "Batch update: 1 succeeded · 1 failed · 0 skipped or cancelled",
+        );
+    });
 }
 
 #[gpui::test]

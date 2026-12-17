@@ -295,7 +295,10 @@ impl AppStore {
                 key,
                 update,
                 epoch,
-                Ok(recorder.next_consent.take()),
+                recorder
+                    .next_consent_error
+                    .take()
+                    .map_or_else(|| Ok(recorder.next_consent.take()), Err),
                 cx,
             );
         }
@@ -364,14 +367,26 @@ impl AppStore {
                     ));
             }
             Err(error) => {
-                if !update.as_ref().is_some_and(|job| job.in_batch) {
-                    let label = if update.is_some() {
-                        "toast.update_failed"
-                    } else {
-                        "toast.uninstall_failed"
-                    };
+                let message = yezi_core::services::user_error_detail(&error);
+                let label = if let Some(job) = &update {
+                    let request = &job.request;
+                    let meta = self.resolve_download_meta(&key, &request.app_id);
+                    self.downloads.begin_command(
+                        &request.app_id,
+                        DownloadTaskMode::Update,
+                        request.asset_name.as_deref(),
+                        job.directory.clone(),
+                        request.single_file_name.clone(),
+                        meta,
+                    );
+                    self.downloads.mark_command_error(&key, &error);
+                    (!job.in_batch && !self.detail_visible(&key)).then_some("toast.update_failed")
+                } else {
+                    Some("toast.uninstall_failed")
+                };
+                if let Some(label) = label {
                     self.emit_toast(
-                        t_args(Locale::current(cx), label, &[("error", &error.to_string())]),
+                        t_args(Locale::current(cx), label, &[("error", &message)]),
                         NoticeTone::Error,
                         cx,
                     );
