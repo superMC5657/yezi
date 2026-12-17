@@ -45,3 +45,4 @@ Blocked by: 11, 16, 17
 
 - 实施：Linux RPM 授权前以下载时 SHA-256 检验并封存字节，经可信绝对路径的 rpm 读取包 NEVRA；交接系统认证后，以同一目标数据库查询 name.arch，仅唯一且完全相同的 NEVRA 能通过，否则保留待核实。未将 .deb 路由用于 RPM。
 - 普通用户验证：`cargo test -p yezi-desktop --lib rpm` 核对明确 root/dbpath 的执行参数、epoch/release/arch 不一致、多行状态以及封存后替换原下载的情况。此组不等价于原生安装验收。尚缺单包卸载确认/系统导入和反向依赖、跨中断事务、两壳实际出包，不声明本工单完整通过。
+- 真实 RPM 4.20.1 隔离事务：运行 sh scripts/test-isolated-rpm-lifecycle.sh。以普通用户构建 3 个脚本为空的 noarch 包；bwrap 独立 user namespace + 只读宿主 + 专用临时 root/rpmdb 中首次装 1、更新 2 与 3，每次验包/文件归属、NEVRA 和实际 version 文件，最后仅移除目标并读回数据库和文件均不存在。没有更动宿主包；这是原生 RPM 工具在隔离环境的证据，不替代 YeZi Facade 卸载预览、授权和状态写回。
