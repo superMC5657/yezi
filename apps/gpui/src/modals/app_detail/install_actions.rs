@@ -553,6 +553,7 @@ pub fn render_install_actions(
                 .when_some(completed_download_path.clone(), |r, path| {
                     r.child(
                         Button::new("detail-reveal-download")
+                            .debug_selector(|| "detail-reveal-download".into())
                             .secondary()
                             .small()
                             .h(theme.control(28.0))

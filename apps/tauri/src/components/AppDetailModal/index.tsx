@@ -309,7 +309,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const currentChoiceRef = useRef(choiceKey);
   currentChoiceRef.current = choiceKey;
   const originInput = app.latest_version && app.cached_at && app.cached_at > 0 && primaryAsset?.download_url
-    ? JSON.stringify([app.latest_version,String(app.cached_at),primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes)])
+    ? JSON.stringify([app.latest_version,String(app.cached_at),primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes),primaryAsset.sha256?.trim().toLowerCase() ?? ''])
     : null;
   const [origin, setOrigin] = useState<{ input:string; token:string } | null>(null);
   useEffect(() => {

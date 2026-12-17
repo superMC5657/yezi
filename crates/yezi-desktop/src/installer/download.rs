@@ -34,6 +34,12 @@ pub fn source_token(tag: &str, stamp: Option<i64>, asset: &ReleaseAsset) -> Opti
         &asset.name,
         &asset.download_url,
         asset.size_bytes.to_string(),
+        asset
+            .sha256
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase(),
     ))
     .ok()?;
     Some(format!("{:x}", Sha256::digest(identity)))

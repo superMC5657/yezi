@@ -524,6 +524,78 @@ mod tests {
             assert_eq!(m.selected_asset_name(), Some("alpha-linux-x64.AppImage"));
         });
 
+        // A completed receipt is available in the task list regardless. A detail
+        // must not attach it to another release just because its filename matches.
+        for signed in [true, false] {
+            let mut original = detail_alpha.clone();
+            let file = &mut original.releases[1];
+            file.sha256 = signed.then(|| "ad".repeat(32));
+            let token = yezi_core::installer::download::source_token(
+                &original.core.latest_version,
+                original.cached_at,
+                file,
+            );
+            let filename = file.name.clone();
+            store.update(&mut vcx, |s, cx| {
+                s.downloads.begin_task(
+                    "acme/alpha",
+                    crate::stores::DownloadTaskMode::DownloadOnly,
+                    Some(&filename),
+                    None,
+                    Default::default(),
+                );
+                s.downloads.mark_completed(
+                    "acme/alpha",
+                    &yezi_core::installer::DownloadAssetResult {
+                        file_path: std::path::PathBuf::from("/fixture/released"),
+                        file_name: filename.clone(),
+                        dir: std::path::PathBuf::from("/fixture"),
+                        sha256: "ad".repeat(32),
+                        verified: signed,
+                        source_token: token.clone(),
+                    },
+                );
+                cx.notify();
+            });
+            for (projected, expected) in [
+                (original.clone(), true),
+                (original.clone(), false),
+                (original.clone(), false),
+                (original.clone(), true),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(step, (mut detail, visible))| {
+                if step == 1 {
+                    detail.releases[1].download_url.push_str("?other");
+                }
+                if step == 2 {
+                    if signed {
+                        detail.releases[1].sha256 = Some("bc".repeat(32));
+                    } else {
+                        detail.cached_at = Some(1_700_000_001);
+                    }
+                }
+                (detail, visible)
+            }) {
+                modal.update(&mut vcx, |m, cx| {
+                    assert!(m.apply_loaded_detail(m.req_seq(), projected, cx));
+                });
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                vcx.run_until_parked();
+                assert_eq!(
+                    vcx.debug_bounds("detail-reveal-download").is_some(),
+                    expected
+                );
+                store.read_with(&vcx, |s, _| {
+                    assert!(s.downloads.get("acme/alpha").unwrap().file_path.is_some())
+                });
+            }
+        }
+
         // A synthetic frame with no Core transfer must not hang in “cancelling”.
         store.update(&mut vcx, |s, cx| {
             s.cancel_download("acme/alpha", cx);
