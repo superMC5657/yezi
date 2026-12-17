@@ -856,6 +856,7 @@ impl InstallEngine {
                     install_path: result.path,
                     override_version: Some(result.version),
                     override_scope: None,
+                    rpm_instance: None,
                     image_proof: None,
                     backup: None,
                 }),
@@ -1042,7 +1043,7 @@ impl InstallEngine {
                 } else {
                     managed::record_installed(&db, &installed_app)?;
                 }
-                super::rpm_deployment::bind(&db,&installed_app,revision)?;
+                super::rpm_deployment::bind(&db,&installed_app,revision,exec_res.rpm_instance.as_deref())?;
                 if let Some(proof)=&appimage_proof {
                     db.exec_write("UPDATE installation_instances SET layout='appimage',ownership=?3,file_proof=?1 WHERE app_id=?2",rusqlite::params![proof,installed_app.app_id,if final_scope==InstallScope::YeziPortable{"yezi"}else{"external"}])?;
                 }
@@ -1168,6 +1169,7 @@ impl InstallEngine {
                 })
                 .await??;
                 Ok(StrategyExecutionResult {
+                    rpm_instance: None,
                     image_proof: None,
                     backup: Some(backup),
                     install_path: existing_entry.to_string_lossy().into_owned(),
@@ -1204,6 +1206,7 @@ impl InstallEngine {
                     .await?
                     {
                         return Ok(StrategyExecutionResult {
+                            rpm_instance: None,
                             image_proof: bundle_res.proof,
                             backup: bundle_res.backup,
                             install_path: bundle_res.bundle_path.to_string_lossy().into_owned(),
@@ -1268,6 +1271,7 @@ impl InstallEngine {
                     .map_err(|e| e.to_string())??;
 
                 Ok(StrategyExecutionResult {
+                    rpm_instance: None,
                     image_proof: Some(entry.proof),
                     backup: entry.backup,
                     install_path: entry.main.to_string_lossy().into_owned(),
@@ -1327,6 +1331,7 @@ impl InstallEngine {
                         .await?
                     };
                     Ok(StrategyExecutionResult {
+                        rpm_instance: None,
                         image_proof: res.proof,
                         backup: res.backup,
                         install_path: res.bundle_path.to_string_lossy().into_owned(),
@@ -1401,6 +1406,7 @@ impl InstallEngine {
                     })
                     .await??;
                     Ok(StrategyExecutionResult {
+                        rpm_instance: None,
                         image_proof: Some(identity),
                         backup,
                         install_path: target_file.to_string_lossy().into_owned(),
@@ -1557,6 +1563,7 @@ impl InstallEngine {
                     .to_string_lossy()
                     .into_owned();
                 Ok(StrategyExecutionResult {
+                    rpm_instance: verified.rpm_instance,
                     image_proof: None,
                     backup: None,
                     install_path,
@@ -1606,6 +1613,7 @@ struct ExecutionOptions<'a> {
 }
 
 struct StrategyExecutionResult {
+    rpm_instance: Option<String>,
     image_proof: Option<String>,
     backup: Option<PathBuf>,
     install_path: String,
@@ -1669,6 +1677,7 @@ pub(super) fn program_evidence(
         && entry.canonicalize().ok()? == entry)
         .then_some(super::external_check::Program {
             native_stamp: observed.native_stamp,
+            rpm_instance: observed.rpm_instance,
             entry: entry.to_owned(),
             sha256: digest,
             identity: observed.identity,
@@ -1880,6 +1889,7 @@ mod tests {
         let reader = ExternalEvidenceReader {
             program: |_| {
                 Some(ProgramEvidence {
+                    rpm_instance: None,
                     native_stamp: None,
                     identity: ProductIdentity {
                         product: "tool".into(),

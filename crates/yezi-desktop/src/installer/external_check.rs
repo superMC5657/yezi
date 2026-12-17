@@ -21,6 +21,8 @@ const KIND: &str = "external_install_check";
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Program {
     #[serde(default)]
+    pub rpm_instance: Option<String>,
+    #[serde(default)]
     pub native_stamp: Option<String>,
     pub entry: PathBuf,
     pub sha256: String,
@@ -420,7 +422,7 @@ async fn reconcile_one(
                 [id],
             )?;
             complete(&db, id, check.revision)?;
-            super::rpm_deployment::bind(&db, &app, check.revision)?;
+            super::rpm_deployment::bind(&db, &app, check.revision, evidence.rpm_instance.as_deref())?;
             Ok(())
         })?;
     }

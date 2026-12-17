@@ -192,6 +192,7 @@ fn owner_with(
     let comp = eligible_entry(path, apps)?;
     let (id, ver) = file_receipt(path, query)?;
     Some(ProgramEvidence {
+        rpm_instance: None,
         identity: ProductIdentity {
             product: id,
             publisher: SOURCE.into(),

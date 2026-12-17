@@ -2327,6 +2327,7 @@ fn product_evidence(path: &Path) -> Option<crate::installer::engine::ProgramEvid
         .into_iter()
         .find(|(marker, _, _)| actual == synthetic_pe(2, marker))?;
     Some(ProgramEvidence {
+        rpm_instance: None,
         native_stamp: None,
         identity: ProductIdentity {
             product: product.into(),
@@ -6400,6 +6401,24 @@ async fn isolated_rpm_engine_records_owned_cli_across_two_real_updates() {
     // Simulate a legitimate external replacement in the **private** rpmdb. The
     // old SQLite receipt cannot suppress the already known upstream release.
     let tool = fixture().executable;
+    let same = scratch.join("yezi-048-cli-3.0.0-linux-x86_64.rpm");
+    let entry = fixture().root.join("opt/yezi-048-cli/bin/yezi-048-cli");
+    let old = fixture().owner(&entry).unwrap();
+    assert!(std::process::Command::new(tool)
+        .args(["-U", "--replacepkgs", "--"])
+        .arg(same)
+        .status()
+        .unwrap()
+        .success());
+    let new = fixture().owner(&entry).unwrap();
+    assert_eq!(old.native_stamp, new.native_stamp);
+    assert_ne!(old.rpm_instance, new.rpm_instance);
+    let installed = state.db().unwrap().get_installed_app(id).unwrap().unwrap();
+    let receipt =
+        crate::installer::rpm_deployment::RpmReleaseProof::load(&*state.db().unwrap(), &installed)
+            .unwrap()
+            .unwrap();
+    assert!(receipt.confirmed_release(env.external_evidence).is_none());
     let previous = scratch.join("yezi-048-cli-1.0.0-linux-x86_64.rpm");
     assert!(std::process::Command::new(tool)
         .args(["-e", "--", "yezi-048-cli.x86_64"])

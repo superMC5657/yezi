@@ -44,6 +44,8 @@ impl ExpectedProduct {
 
 #[derive(Clone, Debug)]
 pub struct ProgramEvidence {
+    /// RPM database instance and transaction observed in the same file-owner query.
+    pub rpm_instance: Option<String>,
     pub native_stamp: Option<String>,
     pub identity: ProductIdentity,
     pub version: Option<String>,
@@ -102,6 +104,7 @@ pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
         let id = meta.identifier.as_deref()?;
         // The product namespace is the bundle identifier, not the display name.
         Some(ProgramEvidence {
+            rpm_instance: None,
             native_stamp: None,
             identity: ProductIdentity::new(id, id, meta.executable.as_deref()?)?,
             version: meta.version_string().map(str::to_owned),
@@ -186,6 +189,7 @@ mod win {
     pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
         let fields = version_strings(path, &["ProductName", "CompanyName", "InternalName"])?;
         Some(ProgramEvidence {
+            rpm_instance: None,
             native_stamp: None,
             identity: ProductIdentity::new(&fields[0], &fields[1], &fields[2])?,
             version: AppScanner::read_exe_version(path.to_str()?),

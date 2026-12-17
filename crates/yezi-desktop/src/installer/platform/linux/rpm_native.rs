@@ -23,8 +23,9 @@ impl RpmIdentity {
             msi_code: None,
         }
     }
-    fn evidence(&self, path: &Path) -> Option<ProgramEvidence> {
+    fn evidence(&self, path: &Path, instance: String) -> Option<ProgramEvidence> {
         Some(ProgramEvidence {
+            rpm_instance: Some(instance),
             identity: ProductIdentity {
                 product: self.label(),
                 publisher: SOURCE.into(),
@@ -75,8 +76,16 @@ fn owner_with(
     logical: &Path,
     run: impl Fn(&[&str]) -> Option<QueryOutput>,
 ) -> Option<ProgramEvidence> {
-    let r = run(&["-qf", "--qf", FORMAT, "--", logical.to_str()?])?;
-    RpmIdentity::from_query(r.code, &r.stdout)?.evidence(path)
+    // Ask for ownership, version and instance together: separate rpm calls
+    // can straddle a reinstall of the same archive.
+    const OWNER: &str =
+        "%{DBINSTANCE}\t%{INSTALLTID}\t%{NAME}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\n";
+    let r = run(&["-qf", "--qf", OWNER, "--", logical.to_str()?])?;
+    let (id, rest) = r.stdout.split_once('\t')?;
+    let (tid, row) = rest.split_once('\t')?;
+    let id = id.parse::<std::num::NonZeroU32>().ok()?;
+    let tid = tid.parse::<std::num::NonZeroU32>().ok()?;
+    RpmIdentity::from_query(r.code, row)?.evidence(path, format!("{id}:{tid}"))
 }
 pub(in crate::installer) fn rpm_candidates(expected: &ExpectedProduct) -> Option<Vec<PathBuf>> {
     let db = database().ok()?;
