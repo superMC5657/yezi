@@ -241,6 +241,7 @@ where
         let _hold = (guard, stage);
         #[cfg(unix)]
         {
+            validate_staged_bundle_links(&staged)?;
             let update = placement
                 .old
                 .as_ref()
@@ -278,6 +279,87 @@ where
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The system DMG copier and the archive copier share this read-only gate
+/// after staging and before anything can replace an installed bundle. Inspect
+/// link components individually: never follow a chain outside the staged app.
+#[cfg(unix)]
+fn validate_staged_bundle_links(root: &Path) -> Result<(), String> {
+    use std::{collections::VecDeque, ffi::OsString, fs, path::Component};
+    const INVALID: &str = "应用包链接终点不明确或不在包内";
+    fn relative(target: &Path) -> Result<VecDeque<OsString>, String> {
+        if target.as_os_str().is_empty() {
+            return Err(INVALID.into());
+        }
+        target
+            .components()
+            .map(|p| match p {
+                Component::Normal(s) => Ok(s.to_owned()),
+                Component::CurDir => Ok(".".into()),
+                Component::ParentDir => Ok("..".into()),
+                _ => Err(INVALID.into()),
+            })
+            .collect()
+    }
+    fn resolve(root: &Path, link: &Path, target: &Path) -> Result<(), String> {
+        let parent = link.parent().ok_or(INVALID)?;
+        let mut path = parent.to_path_buf();
+        let mut pending = relative(target)?;
+        let mut budget = 64;
+        while let Some(part) = pending.pop_front() {
+            if part == "." {
+                continue;
+            }
+            if part == ".." {
+                if !path.pop() {
+                    return Err(INVALID.into());
+                }
+                continue;
+            }
+            let next = path.join(&part);
+            let meta = fs::symlink_metadata(root.join(&next)).map_err(|_| INVALID)?;
+            if meta.file_type().is_symlink() {
+                budget -= 1;
+                if budget == 0 {
+                    return Err(INVALID.into());
+                }
+                let mut replacement =
+                    relative(&fs::read_link(root.join(&next)).map_err(|_| INVALID)?)?;
+                replacement.append(&mut pending);
+                pending = replacement;
+            } else {
+                if !meta.is_dir() && (!meta.is_file() || !pending.is_empty()) {
+                    return Err(INVALID.into());
+                }
+                path = next;
+            }
+        }
+        if path.as_os_str().is_empty() || parent.starts_with(path) {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("未得到可核对的真实应用包目录".into());
+    }
+    let mut directories = vec![PathBuf::new()];
+    while let Some(dir) = directories.pop() {
+        for entry in fs::read_dir(root.join(&dir)).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let rel = dir.join(entry.file_name());
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                directories.push(rel);
+            } else if kind.is_symlink() {
+                let target = fs::read_link(entry.path()).map_err(|e| e.to_string())?;
+                resolve(root, &rel, &target)?;
+            } else if !kind.is_file() {
+                return Err("应用包包含不支持的文件类型".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
@@ -844,6 +926,74 @@ mod app_bundle_tests {
             std::fs::read(v1_app.join("Contents").join("MacOS").join("Foo")).unwrap(),
             b"bin-v2"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copied_dmg_layout_checks_framework_before_release_publication() {
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+        let scratch = yezi_net::test_support::private_tempdir();
+        let apps = scratch.path().join("Applications");
+        fs::create_dir(&apps).unwrap();
+        let app = std::ffi::OsStr::new("CopiedKit.app");
+        let sibling = apps.join("neighbor");
+        fs::write(&sibling, b"keep").unwrap();
+        let stage = |variant: &'static str| {
+            move |_src, dst: PathBuf| async move {
+                let fw = dst.join("Contents/Frameworks/Kit.framework");
+                let binary = fw.join("Versions/A/Kit");
+                fs::create_dir_all(binary.parent().unwrap()).unwrap();
+                fs::write(&binary, b"ordinary staged framework").unwrap();
+                fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+                symlink("Versions/Current/Kit", fw.join("Kit")).unwrap();
+                symlink(variant, fw.join("Versions/Current")).unwrap();
+                Ok(())
+            }
+        };
+        // Substitute only the finished ditto tree; use the real publication
+        // path. An ordinary missing resource cannot produce a deployed record.
+        let bad = super::stage_and_swap_app_bundle(
+            Path::new("fixture"),
+            &apps,
+            app,
+            super::Placement::default(),
+            stage("Omitted"),
+        )
+        .await
+        .unwrap_err();
+        assert!(bad.contains("链接"), "{bad}");
+        assert!(!apps.join(app).exists());
+        assert_eq!(fs::read(&sibling).unwrap(), b"keep");
+        let (installed, _, _) = super::stage_and_swap_app_bundle(
+            Path::new("fixture"),
+            &apps,
+            app,
+            super::Placement::default(),
+            stage("A"),
+        )
+        .await
+        .unwrap();
+        let fw = installed.join("Contents/Frameworks/Kit.framework");
+        assert_eq!(
+            fs::read_link(fw.join("Kit")).unwrap(),
+            Path::new("Versions/Current/Kit")
+        );
+        assert_eq!(
+            fs::read_link(fw.join("Versions/Current")).unwrap(),
+            Path::new("A")
+        );
+        assert_eq!(
+            fs::read(fw.join("Kit")).unwrap(),
+            b"ordinary staged framework"
+        );
+        assert_eq!(
+            fs::metadata(fw.join("Kit")).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(fs::read(sibling).unwrap(), b"keep");
     }
 
     #[test]
