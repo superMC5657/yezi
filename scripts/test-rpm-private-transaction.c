@@ -17,6 +17,11 @@
 #include <sys/wait.h>
 
 int main(int argc, char **argv) {
+    /* This read-only query lets the runner reject an old prebuilt helper. */
+    if (argc == 2 && !strcmp(argv[1], "--fixture-version")) {
+        puts("yezi-rpm-txn-v2");
+        return 0;
+    }
     if (argc != 3 || (strcmp(argv[1], "preview") && strcmp(argv[1], "erase") &&
         strcmp(argv[1], "lock-check") && strcmp(argv[1], "contender")))
         return 2;

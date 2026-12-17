@@ -4,6 +4,13 @@
 set -eu
 [ "$(id -u)" != 0 ] || { echo "run as an ordinary user" >&2; exit 1; }
 rpm=${RPM:-rpm}; build=${RPMBUILD:-rpmbuild}
+if [ -n "${YEZI_RPM_TRANSACTION_FIXTURE:-}" ]; then
+    version=$("$YEZI_RPM_TRANSACTION_FIXTURE" --fixture-version 2>/dev/null) || version=unknown
+    [ "$version" = yezi-rpm-txn-v2 ] || {
+        echo "Stale RPM fixture helper; rebuild scripts/test-rpm-private-transaction.c from this checkout." >&2
+        exit 2
+    }
+fi
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 export HOME="$t/home" LC_ALL=C
@@ -125,7 +132,7 @@ exec bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gi
 ENDQUERY
   chmod 700 "$t/query"
   if command -v dpkg-deb >/dev/null && [ -x /usr/bin/dpkg ] && [ -x /usr/bin/dpkg-query ]; then
-    mkdir -p "$t/deb/DEBIAN" "$t/deb/opt/yezi-048-deb/bin" "$t/core-root/var/lib/dpkg"
+    mkdir -p "$t/deb/DEBIAN" "$t/deb/opt/yezi-048-deb/bin" "$t/core-root/var/lib/dpkg" "$t/core-root/var/log"
     touch "$t/core-root/var/lib/dpkg/status"
     cat > "$t/deb/DEBIAN/control" <<CONTROL
 Package: yezi-048-deb
@@ -136,10 +143,10 @@ Description: private coexistence fixture
 CONTROL
     printf '%s\n' '#!/bin/sh' 'exit 0' > "$t/deb/opt/yezi-048-deb/bin/yezi-048-deb"
     chmod 700 "$t/deb/opt/yezi-048-deb/bin/yezi-048-deb"
-    dpkg-deb --build "$t/deb" "$t/coexist.deb"
+    dpkg-deb --root-owner-group --build "$t/deb" "$t/coexist.deb"
     bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 \
       --ro-bind / / --bind "$t" "$t" --dev /dev --proc /proc -- /usr/bin/dpkg \
-      --root="$t/core-root" --admindir="$t/core-root/var/lib/dpkg" --install "$t/coexist.deb"
+      --root="$t/core-root" --admindir="$t/core-root/var/lib/dpkg" --log="$t/core-root/var/log/dpkg.log" --install "$t/coexist.deb"
     export YEZI_RPM_COEXIST_DEB=1
   else
     echo 'dpkg tools unavailable: coexistence assertions skipped' >&2
