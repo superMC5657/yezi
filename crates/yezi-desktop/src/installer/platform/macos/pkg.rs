@@ -275,3 +275,106 @@ fn pkg_file_list_is_relative_to_the_receipted_location_and_uses_the_declared_pro
         vec![apps[1].join("Sample.app/Contents/MacOS/Example")]
     );
 }
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registering() {
+    use crate::installer::{
+        engine::{recheck_pending_external, ExternalEvidenceReader},
+        external_check::{ExternalAsset, FreshBaseline, Receipt},
+        InstallerHost, TestInstallerHost,
+    };
+    use std::{fs, os::unix::fs::PermissionsExt, sync::OnceLock};
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    fn query(args: &[&str]) -> Option<String> {
+        let root = ROOT.get()?;
+        match args {
+            ["--pkgs"] => fs::read_to_string(root.join("ids")).ok(),
+            ["--pkg-info", "org.example.fixture"] => fs::read_to_string(root.join("report")).ok(),
+            ["--files", "org.example.fixture"] => {
+                Some("Applications/Fixture.app/Contents/MacOS/Fixture".into())
+            }
+            ["--file-info", _] => fs::read_to_string(root.join("owner")).ok(),
+            _ => None,
+        }
+    }
+    fn apps() -> Vec<PathBuf> {
+        vec![ROOT.get().unwrap().join("Applications")]
+    }
+    let scratch = yezi_net::test_support::private_tempdir();
+    ROOT.set(scratch.path().canonicalize().unwrap()).unwrap();
+    let root = ROOT.get().unwrap();
+    let db = root.join("receipt.sqlite");
+    let open = || TestInstallerHost::new(yezi_db::Database::open(&db).unwrap());
+    let reader = ExternalEvidenceReader {
+        installer: |_, _| panic!("offline check must not reopen a download"),
+        candidates: |expected| candidates_with(expected, &apps(), query),
+        program: |p| owner_with(p, &apps(), query),
+    };
+    let app_id = "sample/fixture";
+    fs::write(root.join("ids"), "").unwrap();
+    let expected = ExpectedProduct {
+        product: "org.example.fixture".into(),
+        publisher: SOURCE.into(),
+        msi_code: None,
+        msi_related: vec![],
+        native_stamp: Some("2.1".into()),
+    };
+    let host = open();
+    let rev = host.db().unwrap().installation_revision(app_id).unwrap();
+    let entries = (reader.candidates)(&expected).unwrap();
+    assert!(entries.is_empty());
+    Receipt::prepare(
+        &host,
+        app_id,
+        "Fixture",
+        "v4",
+        None,
+        None,
+        Some(FreshBaseline { expected, entries }),
+        &"a".repeat(64),
+        ExternalAsset {
+            name: "Fixture.pkg".into(),
+            method: "pkg".into(),
+            verifies_download: true,
+            attempt: None,
+        },
+        rev,
+    )
+    .unwrap();
+    drop(host);
+    let bundle = root.join("Applications/Fixture.app");
+    let entry = bundle.join("Contents/MacOS/Fixture");
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&entry, b"ordinary fixture program bytes").unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(bundle.join("Contents/Info.plist"),b"<plist><dict><key>CFBundleExecutable</key><string>Fixture</string><key>CFBundleIdentifier</key><string>org.example.FixtureApp</string></dict></plist>").unwrap();
+    fs::write(root.join("ids"), "org.example.fixture").unwrap();
+    fs::write(root.join("report"),format!("package-id: org.example.fixture\nversion: 2.1\ninstall-time: 2222\nvolume: /\nlocation: {}",root.display())).unwrap();
+    fs::write(root.join("owner"), "pkgid: org.other.fixture").unwrap();
+    let host = open();
+    recheck_pending_external(&host, reader).await.unwrap();
+    assert!(host
+        .db()
+        .unwrap()
+        .get_installed_app(app_id)
+        .unwrap()
+        .is_none());
+    drop(host);
+    fs::write(root.join("owner"), "pkgid: org.example.fixture").unwrap();
+    let host = open();
+    recheck_pending_external(&host, reader).await.unwrap();
+    drop(host);
+    let host = open();
+    let db = host.db().unwrap();
+    let installed = db.get_managed_record(app_id).unwrap().unwrap();
+    assert_eq!(installed.version, "2.1");
+    assert_eq!(installed.install_path, entry.to_str().unwrap());
+    assert_eq!(
+        installed.install_scope,
+        Some(yezi_model::models::InstallScope::SystemInstaller)
+    );
+    assert!(installed.uninstall_command.is_none());
+    assert!(db.installation(app_id).unwrap().removal_grant.is_none());
+    assert!(db.pending_external_installations().unwrap().is_empty());
+}
