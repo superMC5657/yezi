@@ -42,3 +42,5 @@ Blocked by: none
 
 基线 f55ee5d5，Linux，S04 实现 d5bd69be / f32fc241。背压 Release GET 的真实 HTTP 缩小为 9cc01b65；两个入口只点一次，临时 SQLite 无安装副作用、目录空、锁可重取。完整 staging 文件被真实文件系统发布屏障拦住后单次取消（7bce9b2a）；缓存 SHA 每块可取消、响应头/正文单次取消与晚取消保护也有覆盖。
 独立 target：`cargo test --locked -p yezi-desktop --lib -- installer::download` 33 通过；Core 下载服务组 7 通过，另 `cancelling_real_release_request_releases_both_command_paths` 1 通过。两包 strict Clippy 均过。Tauri IPC 13 通过（52ed5863），验证跨应用、迟到取消与下一次尝试分别传入正确 ID。GPUI 真 AppStore/Tokio/事件泵取消与另一应用校验失败回归已写，待集成 Linux 无头验证；原生系统安装器启动后的竞争未验证。
+
+集成候选 2bb3fee3：Linux 的真实 GPUI AppStore、队列和回执处理已通过。single_cancel_before_registration_is_delivered_to_the_attempt_and_waits_for_receipt 只点击一次，一直等待实际登记的接收端；download_and_install_commands_keep_cancellation_and_tamper_separate 和 download_store 的完整性测试通过。尚未将原生安装器已启动后的竞争、所有视图下的完整排列标作已测。

@@ -26,7 +26,7 @@ Blocked by: none
 
 ## 实施验收清单
 
-- [ ] 用真实 ModalShell 与真实安装 Hook 复现先开确认、再挂载详情的顺序，也测相反顺序。GPUI 走真实导航与审核层判定。
+- [x] 用真实 ModalShell 与真实安装 Hook 复现先开确认、再挂载详情的顺序，也测相反顺序。GPUI 走真实导航与审核层判定。
 - [ ] 同应用内联可见时 Toast=0。被遮挡、已关闭、切换到其他应用时 Toast=1 且可见。覆盖仅下载、安装、更新、授权取消及安装器取消。
 - [ ] 延迟重放或视图重开不重复通知。批量混合成功、失败、取消后只产生一份汇总，能定位每个失败。
 
@@ -40,3 +40,5 @@ Blocked by: none
 
 基线 f55ee5d5。真实 ModalShell + 安装 Hook 的红灯：确认窗先挂载、详情后挂载，后台安装器取消误得 0 次 Toast（反序为 1）；9ed40ee0 修正实际层级/同层顺序/独立审核层与焦点，279e2e4b 修正成功归属。Linux `pnpm --dir apps/tauri exec vitest run src/components/ModalShell.test.tsx src/components/useModalA11y.test.tsx src/app/hooks/useInstallState.test.tsx`：84/84；tsc --noEmit 通过。包含真实 DOM 弹窗、遮挡两种顺序、隐藏 tab、延迟结果与重开、安装/更新/仅下载成功及授权/安装器取消、Tab/Escape；IPC 是受控替身。
 GPUI 由实际 ReviewLayer 的同一可见判定决定是否抑制 Toast；真实 AppStore 队列测试 `separate_review_layer_keeps_the_covered_detail_failure_visible` 和既有焦点/混合批次测试待集成运行。原生视窗显示与系统辅助技术均未冒充测试。
+
+集成候选 2bb3fee3：Linux 实际 GPUI ReviewLayer 与队列的 separate_review_layer_keeps_the_covered_detail_failure_visible、authorization_and_background_download_use_the_visible_modal、only_background_install_failures_need_a_toast 均通过。结合双顺序真实 ModalShell/Hook 组件用例，可确认遮挡判定；完整操作组合及原生绘制不据此判定。

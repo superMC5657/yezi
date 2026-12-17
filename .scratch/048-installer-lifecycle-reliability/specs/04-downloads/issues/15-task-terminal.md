@@ -43,3 +43,5 @@ Blocked by: 13
 
 基线 f55ee5d5，f32fc241。用同一组下载/安装输入（临时 SQLite、本地 HTTP 包、坏/对 SHA）走真实 InstallerFacade：坏包两次得到 IntegrityMismatch、核心 Tampered 快照及空下载目录；一次新的正确下载确实重新校验并成功。定向 Core 7/7、desktop 下载 33/33。Tauri Hook 的丢帧 typed receipt、晚到进度、不可普通重试、取消不抹除校验失败在 Vitest 通过。
 已提供 Tauri Rust IPC 序列化测试、GPUI AppStore+事件泵并发命令和无帧回执测试；等待集成的 Linux 编译与执行。原生窗口、两壳所有视图的同一完整时序矩阵及原生辅助技术未在此独立实现中验收。
+
+集成候选 2bb3fee3：GPUI 实际事件泵和队列处理了抢先/迟到取消、完整性失败、重试的不同 attempt 及不同应用命令；包括 download_and_install_commands_keep_cancellation_and_tamper_separate、tampered_download_keeps_security_message_across_cancel_and_receipt。未将所有视图下的完整事件序列笼统标作已测。
