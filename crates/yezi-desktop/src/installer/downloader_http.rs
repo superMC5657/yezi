@@ -146,7 +146,8 @@ impl DownloadRegistry {
         let key = yezi_net::forge::coord::canonical_lookup_id(&payload.task_id);
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if guard.snapshots.get(&key).is_some_and(|prev| {
-            (prev.attempt_id.is_some() && prev.attempt_id != payload.attempt_id)
+            prev.install_reconciled
+                || (prev.attempt_id.is_some() && prev.attempt_id != payload.attempt_id)
                 || (prev.state == yezi_model::models::DownloadState::Tampered
                     && payload.state != yezi_model::models::DownloadState::Tampered)
         }) {
@@ -1362,6 +1363,26 @@ mod tests {
         reg.settle_external_check(app, "app.msi", Some(77), true);
         assert!(reg.snapshot()[0].install_reconciled);
         assert_eq!(reg.snapshot()[0].state, DownloadState::Verified);
+        // Delayed delivery for this retired transfer is not another install
+        // decision. A newly registered attempt, however, starts unconfirmed.
+        let mut late = reg.snapshot()[0].progress.clone();
+        for state in [
+            DownloadState::Error,
+            DownloadState::RestartRequired,
+            DownloadState::Verifying,
+        ] {
+            late.state = state;
+            reg.record_progress(&late);
+            let task = &reg.snapshot()[0];
+            assert!(task.install_reconciled);
+            assert_eq!(task.state, DownloadState::Verified);
+        }
+        let (_guard, _) = super::with_download_attempt(Some(78), async { reg.register(app) }).await;
+        reg.record_progress(&late);
+        let fresh = &reg.snapshot()[0];
+        assert_eq!(fresh.attempt_id, Some(78));
+        assert!(!fresh.install_reconciled);
+        assert_eq!(fresh.state, DownloadState::Downloading);
     }
 
     #[test]
