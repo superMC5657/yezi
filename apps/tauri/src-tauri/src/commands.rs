@@ -680,6 +680,65 @@ async fn download_snapshot_ipc_serializes_latest_typed_frame_flat_and_per_attemp
     .await;
 }
 
+#[cfg(test)]
+#[path = "../../../../tests/fixtures/download_order.rs"]
+mod download_order;
+
+#[cfg(test)]
+#[tokio::test]
+async fn interleaved_command_order_retains_the_correct_core_snapshot_and_ipc_rejection() {
+    use yezi_core::installer::{with_download_attempt, DownloadRegistry};
+    use yezi_core::models::DownloadState;
+    let registry = DownloadRegistry::new();
+    let mut guards = std::collections::HashMap::new();
+    for step in download_order::steps() {
+        let id = step.attempt;
+        match step.op.as_str() {
+            "start" => {
+                let (guard, _) =
+                    with_download_attempt(Some(id), async { registry.register(&step.app) }).await;
+                guards.insert(id, guard);
+            }
+            "event" | "snapshot" => registry.record_progress(&step.frame(id)),
+            "mismatch" | "ok" => {
+                if step.op == "mismatch" {
+                    let error = installer_receipt(
+                        AppError::IntegrityMismatch("digest differs".into()).into(),
+                        services::InstallerOperation::Download,
+                    );
+                    assert_eq!(
+                        error,
+                        serde_json::json!({"kind":"integrity_mismatch","message":"digest differs"})
+                    );
+                }
+                registry.record_progress(&step.frame(id));
+                guards.remove(&id);
+            }
+            _ => unreachable!(),
+        }
+        let snap = installer_download_frames(&registry);
+        let current = snap.iter().find(|f| f.task_id == step.app).unwrap();
+        if step.op == "mismatch" {
+            assert_eq!(current.state, DownloadState::Tampered);
+        }
+        if step.op == "ok" {
+            assert_eq!(current.state, DownloadState::Verified);
+        }
+        if step.op == "snapshot" {
+            assert_eq!(current.state, DownloadState::Verifying);
+        }
+        if id == 11 && step.state == Some(DownloadState::Cancelled) {
+            assert_eq!(current.state, DownloadState::Tampered);
+        }
+        if id == 11 && step.state == Some(DownloadState::Error) {
+            assert_eq!(
+                (current.attempt_id, current.state),
+                (Some(13), DownloadState::Downloading)
+            );
+        }
+    }
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn cancel_download(rt: Rt<'_>, app_id: String, attempt_id: Option<u64>) -> AppResult<bool> {
     services::cancel_download_attempt(&rt.state, app_id, attempt_id)

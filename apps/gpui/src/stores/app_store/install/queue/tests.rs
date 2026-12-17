@@ -1337,3 +1337,72 @@ async fn manual_archive_returns_real_facade_rejection_to_gpui_task(cx: &mut Test
         .unwrap()
         .is_none());
 }
+
+#[path = "../../../../../../../tests/fixtures/download_order.rs"]
+mod download_order;
+#[gpui::test]
+fn interleaved_command_order_through_real_gpui_receipts_and_event_pump(cx: &mut TestAppContext) {
+    use crate::stores::DownloadTaskMode;
+    use yezi_core::models::{DownloadState, DownloadTask};
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        let mut attempts = std::collections::HashMap::new();
+        for step in download_order::steps() {
+            let key = step.app.as_str();
+            if step.op == "start" {
+                let at = s.downloads.begin_command(
+                    key,
+                    DownloadTaskMode::DownloadOnly,
+                    None,
+                    None,
+                    None,
+                    Default::default(),
+                );
+                attempts.insert(step.attempt, at);
+                continue;
+            }
+            let f = step.frame(attempts[&step.attempt]);
+            match step.op.as_str() {
+                "event" => {
+                    s.handle_core_event(&yezi_core::events::CoreEvent::DownloadProgress(f), cx)
+                }
+                "snapshot" => s.downloads.apply_resync_snapshot(
+                    &[DownloadTask::from_progress(f, 1)],
+                    |_| unreachable!(),
+                ),
+                "mismatch" => s.receive_download(
+                    key,
+                    Err(AppError::IntegrityMismatch("digest differs".into())),
+                    cx,
+                ),
+                "ok" => s.receive_download(
+                    key,
+                    Ok(DownloadAssetResult {
+                        file_path: "/cache/tool.zip".into(),
+                        file_name: "tool.zip".into(),
+                        dir: "/cache".into(),
+                        sha256: "a".repeat(64),
+                        verified: true,
+                    }),
+                    cx,
+                ),
+                _ => unreachable!(),
+            }
+            let task = s.downloads.get(key).unwrap();
+            if step.op == "mismatch" || step.state == Some(DownloadState::Cancelled) {
+                assert!(task.is_tampered());
+            }
+            if step.op == "snapshot" {
+                assert_eq!(task.last_core_state, Some(DownloadState::Verifying));
+            }
+            if step.op == "ok" {
+                assert_eq!(task.status, DownloadTaskStatus::Completed);
+                assert_eq!(task.verified, Some(true));
+            }
+            if step.attempt == 11 && step.state == Some(DownloadState::Error) {
+                assert_eq!(task.status, DownloadTaskStatus::Downloading);
+                assert!(!task.is_tampered());
+            }
+        }
+    });
+}

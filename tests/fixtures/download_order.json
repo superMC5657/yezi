@@ -1,0 +1,18 @@
+[
+  {"app":"acme/tool","attempt":11,"op":"start"},
+  {"app":"acme/other","attempt":12,"op":"start"},
+  {"app":"acme/tool","attempt":11,"op":"event","state":"downloading"},
+  {"app":"acme/other","attempt":12,"op":"event","state":"verifying"},
+  {"app":"acme/tool","attempt":11,"op":"event","state":"tampered"},
+  {"app":"acme/tool","attempt":11,"op":"event","state":"tampered"},
+  {"app":"acme/tool","attempt":11,"op":"mismatch"},
+  {"app":"acme/tool","attempt":11,"op":"event","state":"cancelled","retired":true},
+  {"app":"acme/other","attempt":12,"op":"ok"},
+  {"app":"acme/tool","attempt":13,"op":"start"},
+  {"app":"acme/tool","attempt":11,"op":"event","state":"error","retired":true},
+  {"app":"acme/tool","attempt":13,"op":"snapshot","state":"verifying"},
+  {"app":"acme/tool","attempt":13,"op":"mismatch"},
+  {"app":"acme/tool","attempt":13,"op":"event","state":"tampered","retired":true},
+  {"app":"acme/tool","attempt":14,"op":"start"},
+  {"app":"acme/tool","attempt":14,"op":"ok"}
+]
