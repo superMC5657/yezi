@@ -7038,7 +7038,7 @@ async fn exercise_reopened_portable_releases(
             assert_eq!(std::str::from_utf8(&ran.stdout).unwrap().trim(), version);
         }
         let state = Arc::new(state);
-        if version == "2.0.0" {
+        if version == "2.0.0" && target == TargetHost::current() {
             let UninstallOutcome::Confirm { token, .. } =
                 uninstall_reviewed(&state, ID.into(), None, false)
                     .await
@@ -7048,7 +7048,7 @@ async fn exercise_reopened_portable_releases(
             };
             outdated = Some(token);
         }
-        if version == "3.0.0" {
+        if version == "3.0.0" && target == TargetHost::current() {
             assert!(
                 uninstall_reviewed(&state, ID.into(), outdated.take(), false)
                     .await
@@ -7062,6 +7062,17 @@ async fn exercise_reopened_portable_releases(
     let state = Arc::new(state);
     let apps = crate::services::get_installed_apps(&state).await.unwrap();
     assert!(apps.iter().any(|a| a.app_id == ID && a.version == "3.0.0"));
+    if target != TargetHost::current() {
+        // The public uninstall facade deliberately rechecks the *running OS*;
+        // the synthetic install target must not give Linux authority over a PE/Mach-O.
+        let err = uninstall_reviewed(&state, ID.into(), None, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("程序系统或架构不匹配"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
+        return;
+    }
     let UninstallOutcome::Confirm { token, .. } =
         uninstall_reviewed(&state, ID.into(), None, false)
             .await
