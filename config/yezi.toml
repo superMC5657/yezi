@@ -33,9 +33,9 @@ asset_max_files = 2000
 [network]
 # HTTP 连接超时（秒）
 connect_timeout_seconds = 15
-# 保留配置字段以兼容外部 yezi.toml；流式下载不设整包总超时，仅依赖建连与分片空闲超时
+# 保留配置字段以兼容外部 yezi.toml；流式下载不设整包总超时，按建连、等待响应头及分片空闲分别计时
 download_timeout_seconds = 300
-# 数据流分片空闲等待超时（秒）
+# 等待下载响应头，以及相邻数据块间的空闲超时（秒）
 chunk_timeout_seconds = 30
 # GitHub / Forge API 请求超时（秒）
 api_timeout_seconds = 12

@@ -55,63 +55,113 @@ pub(crate) fn into_app_error(err: DownloadFailure) -> AppError {
 }
 
 fn apply_late_cancel<T>(res: &Result<T, DownloadFailure>, cancelled: bool) -> bool {
-    cancelled && matches!(res, Ok(_) | Err(DownloadFailure::Failed(_)))
+    cancelled && res.is_ok()
 }
 
-/// 安装与仅下载共用的下载通道：只请求用户选定的通道，不在失败时静默切换到第三方。
-pub(super) async fn download_asset_inner(
-    hub: Option<&EventHub>,
-    state: &dyn InstallerHost,
-    app_id: &str,
-    asset: &ReleaseAsset,
-    custom_download_dir: Option<&std::path::Path>,
-    install_after_download: bool,
-) -> Result<(std::path::PathBuf, String), DownloadFailure> {
-    let resolved = {
-        let mirror = state.mirror().lock().map_err(|e| e.to_string())?;
-        mirror.rewrite_installer_asset_url_resolved(&asset.download_url)
-    };
-    let (guard, cancel_rx) = state.downloads().register(app_id);
+/// One cancel handle from release lookup through the transfer handoff.
+pub(super) struct DownloadSession<'a> {
+    hub: Option<&'a EventHub>,
+    state: &'a dyn InstallerHost,
+    app_id: &'a str,
+    guard: super::downloader_http::DownloadGuard<'a>,
+    rx: tokio::sync::watch::Receiver<bool>,
+}
 
-    let res = super::downloader_http::download_with_progress_opt(
-        hub,
-        Some(state.downloads()),
-        super::DownloadRequest {
-            task_id: app_id,
-            download_url: &resolved.url,
-            bypass_proxy_hosts: &resolved.bypass_hosts(),
-            asset_name: &asset.name,
-            expected_sha256: asset.sha256.as_deref(),
-            custom_download_dir,
-        },
-        Some(cancel_rx.clone()),
-        install_after_download,
-    )
-    .await;
-    // Close the cancel window before checking its final value. This also
-    // covers a cache hit or cancellation during the final flush/rename.
-    drop(guard);
-    if apply_late_cancel(&res, *cancel_rx.borrow()) {
-        let payload = DownloadProgressPayload {
-            attempt_id: super::downloader_http::attempt_id(),
-            task_id: app_id.to_string(),
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            speed_bytes_per_sec: 0,
-            state: DownloadState::Cancelled,
-            message: None,
-            file_name: Some(asset.name.clone()),
-        };
-        state.downloads().record_progress(&payload);
-        if let Some(hub) = hub {
-            payload.emit(hub);
+impl<'a> DownloadSession<'a> {
+    pub(super) fn begin(
+        hub: Option<&'a EventHub>,
+        state: &'a dyn InstallerHost,
+        app_id: &'a str,
+    ) -> Self {
+        let (guard, rx) = state.downloads().register(app_id);
+        Self {
+            hub,
+            state,
+            app_id,
+            guard,
+            rx,
         }
-        return Err(DownloadFailure::Cancelled(format!(
-            "{} 下载已取消",
-            super::DOWNLOAD_CANCELLED_MARKER
-        )));
     }
-    res
+
+    pub(super) async fn prepare<T, E: Into<AppError>>(
+        &mut self,
+        select: impl std::future::Future<Output = Result<T, E>>,
+    ) -> AppResult<T> {
+        tokio::select! {
+            biased;
+            _ = super::downloader_progress::wait_cancelled(Some(&mut self.rx)) => {
+                let payload = DownloadProgressPayload {
+                    attempt_id: super::downloader_http::attempt_id(),
+                    task_id: self.app_id.to_owned(),
+                    downloaded_bytes: 0, total_bytes: 0, speed_bytes_per_sec: 0,
+                    state: DownloadState::Cancelled, message: None, file_name: None,
+                };
+                self.state.downloads().record_progress(&payload);
+                if let Some(hub) = self.hub { payload.emit(hub); }
+                Err(AppError::cancelled(format!("{} 下载已取消", super::DOWNLOAD_CANCELLED_MARKER)))
+            }
+            result = select => result.map_err(Into::into),
+        }
+    }
+
+    pub(super) async fn transfer(
+        self,
+        asset: &ReleaseAsset,
+        custom_download_dir: Option<&std::path::Path>,
+        install_after_download: bool,
+    ) -> Result<(std::path::PathBuf, String), DownloadFailure> {
+        let Self {
+            hub,
+            state,
+            app_id,
+            guard,
+            rx: cancel_rx,
+        } = self;
+        let resolved = {
+            let mirror = state.mirror().lock().map_err(|e| e.to_string())?;
+            mirror.rewrite_installer_asset_url_resolved(&asset.download_url)
+        };
+
+        let res = super::downloader_http::download_with_progress_opt(
+            hub,
+            Some(state.downloads()),
+            super::DownloadRequest {
+                task_id: app_id,
+                download_url: &resolved.url,
+                bypass_proxy_hosts: &resolved.bypass_hosts(),
+                asset_name: &asset.name,
+                expected_sha256: asset.sha256.as_deref(),
+                custom_download_dir,
+            },
+            Some(cancel_rx.clone()),
+            install_after_download,
+        )
+        .await;
+        // Close the cancel window before checking its final value. This also
+        // covers a cache hit or cancellation during the final flush/rename.
+        drop(guard);
+        if apply_late_cancel(&res, *cancel_rx.borrow()) {
+            let payload = DownloadProgressPayload {
+                attempt_id: super::downloader_http::attempt_id(),
+                task_id: app_id.to_string(),
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                speed_bytes_per_sec: 0,
+                state: DownloadState::Cancelled,
+                message: None,
+                file_name: Some(asset.name.clone()),
+            };
+            state.downloads().record_progress(&payload);
+            if let Some(hub) = hub {
+                payload.emit(hub);
+            }
+            return Err(DownloadFailure::Cancelled(format!(
+                "{} 下载已取消",
+                super::DOWNLOAD_CANCELLED_MARKER
+            )));
+        }
+        res
+    }
 }
 
 pub(crate) struct PreparedDownload {
@@ -246,20 +296,21 @@ pub(crate) async fn prepare_and_download_asset(
     asset_name: Option<&str>,
     missing_asset_err: &str,
 ) -> AppResult<PreparedDownload> {
-    let (_, asset) =
-        select_download_asset_typed(state, app_id, asset_name, missing_asset_err).await?;
+    let mut session = DownloadSession::begin(hub, state, app_id);
+    let (_, asset) = session
+        .prepare(select_download_asset_typed(
+            state,
+            app_id,
+            asset_name,
+            missing_asset_err,
+        ))
+        .await?;
     let custom_download_dir = resolve_download_dir(state);
 
-    let (dest_path, actual_sha256) = download_asset_inner(
-        hub,
-        state,
-        app_id,
-        &asset,
-        custom_download_dir.as_deref(),
-        false,
-    )
-    .await
-    .map_err(into_app_error)?;
+    let (dest_path, actual_sha256) = session
+        .transfer(&asset, custom_download_dir.as_deref(), false)
+        .await
+        .map_err(into_app_error)?;
 
     Ok(PreparedDownload {
         asset,
@@ -336,6 +387,8 @@ mod tests {
         locks: crate::installer::InstallLockRegistry,
         releases: Vec<ReleaseAsset>,
         revalidations: Mutex<Vec<bool>>,
+        pause: Option<tokio::sync::Notify>,
+        downloads: crate::installer::DownloadRegistry,
     }
 
     impl super::InstallerHost for SelectionHost {
@@ -346,7 +399,7 @@ mod tests {
             panic!("unexpected download")
         }
         fn downloads(&self) -> &crate::installer::DownloadRegistry {
-            panic!("unexpected download registration")
+            &self.downloads
         }
         fn install_locks(&self) -> &crate::installer::InstallLockRegistry {
             &self.locks
@@ -363,6 +416,10 @@ mod tests {
         > {
             self.revalidations.lock().unwrap().push(revalidate);
             Box::pin(async move {
+                if let Some(pause) = &self.pause {
+                    pause.notify_one();
+                    std::future::pending::<()>().await;
+                }
                 Ok(serde_json::from_value(serde_json::json!({
                     "id":app_id, "name":"app", "owner":"owner", "repo":"app",
                     "icon":"", "icon_bg":"", "description":"", "stars":0, "forks":0,
@@ -391,16 +448,10 @@ mod tests {
         for install in [false, true] {
             let hub = super::EventHub::new(16);
             let mut events = hub.subscribe();
-            super::download_asset_inner(
-                Some(&hub),
-                &host,
-                "owner/app",
-                &asset,
-                Some(dir.path()),
-                install,
-            )
-            .await
-            .unwrap();
+            super::DownloadSession::begin(Some(&hub), &host, "owner/app")
+                .transfer(&asset, Some(dir.path()), install)
+                .await
+                .unwrap();
             let mut states = vec![];
             while let Ok(CoreEvent::DownloadProgress(event)) = events.try_recv() {
                 states.push(event.state);
@@ -455,17 +506,11 @@ mod tests {
             .as_mut()
             .poll(&mut Context::from_waker(&waker))
             .is_pending());
-        let result = crate::installer::with_download_attempt(
-            Some(12),
-            super::download_asset_inner(
-                Some(&hub),
-                host.as_ref(),
-                "owner/app",
-                &asset,
-                Some(dir.path()),
-                true,
-            ),
-        )
+        let result = crate::installer::with_download_attempt(Some(12), async {
+            super::DownloadSession::begin(Some(&hub), host.as_ref(), "owner/app")
+                .transfer(&asset, Some(dir.path()), true)
+                .await
+        })
         .await;
         let CoreEvent::DownloadProgress(event) = first.await.unwrap() else {
             panic!("expected progress");
@@ -502,6 +547,8 @@ mod tests {
             locks: Default::default(),
             releases: vec![local.clone(), other.clone()],
             revalidations: Mutex::default(),
+            pause: None,
+            downloads: Default::default(),
         };
         let (_, selected) =
             super::select_download_asset(&host, "owner/app", Some(&other.name), "missing")
@@ -525,6 +572,43 @@ mod tests {
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
         ));
         assert_eq!(*host.revalidations.lock().unwrap(), [false, true, false]);
+    }
+
+    #[tokio::test]
+    async fn download_only_cancel_at_release_lookup_finishes_without_fetching_asset() {
+        let host = SelectionHost {
+            locks: Default::default(),
+            releases: vec![],
+            revalidations: Default::default(),
+            pause: Some(Default::default()),
+            downloads: Default::default(),
+        };
+        let hub = super::EventHub::new(8);
+        let mut events = hub.subscribe();
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(
+                crate::installer::with_download_attempt(
+                    Some(9),
+                    super::download_only(&hub, &host, "Owner/App", None)
+                ),
+                async {
+                    host.pause.as_ref().unwrap().notified().await;
+                    assert!(host.downloads.cancel_attempt("owner/app", Some(9)));
+                }
+            )
+        })
+        .await
+        .unwrap();
+        assert!(result.unwrap_err().is_cancelled());
+        assert!(!host.downloads.cancel_attempt("owner/app", Some(9)));
+        assert!(host.locks.try_acquire("owner/app").is_ok());
+        let yezi_net::events::CoreEvent::DownloadProgress(frame) = events.try_recv().unwrap()
+        else {
+            panic!("missing cancellation")
+        };
+        assert_eq!(frame.attempt_id, Some(9));
+        assert_eq!(frame.state, yezi_model::models::DownloadState::Cancelled);
+        assert_eq!(host.downloads.snapshot()[0].state, frame.state);
     }
 
     #[test]
@@ -564,7 +648,7 @@ mod tests {
         let err = super::into_app_error(tampered());
         assert!(!err.is_cancelled());
         assert!(err.to_string().contains("SHA-256 mismatch"));
-        assert!(super::apply_late_cancel::<()>(
+        assert!(!super::apply_late_cancel::<()>(
             &Err(Failed("timeout".into())),
             true
         ));

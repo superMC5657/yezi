@@ -37,6 +37,9 @@ struct DownloadRegistryInner {
     seq: u64,
     tasks: HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>,
     snapshots: HashMap<String, DownloadTask>,
+    // A UI can send the correlated cancel IPC before the command starts.
+    // Keep only a small, short-lived set of exact (app, attempt) pairs.
+    early_cancels: HashMap<(String, u64), Instant>,
 }
 
 /// 进程级在途下载任务注册表：按规范小写 `app_id` 索引取消句柄，并经 `seq` 防 ABA 误删；
@@ -58,6 +61,18 @@ impl Drop for DownloadGuard<'_> {
             if let Some((cur_seq, _)) = guard.tasks.get(&self.key) {
                 if *cur_seq == self.seq {
                     guard.tasks.remove(&self.key);
+                    // A selector or an approval gate can exit before transfer.
+                    // Never leave its untouched "downloading" placeholder live.
+                    if guard.snapshots.get(&self.key).is_some_and(|t| {
+                        t.file_name.is_none()
+                            && t.state == yezi_model::models::DownloadState::Downloading
+                            && t.downloaded_bytes == 0
+                    }) {
+                        if let Some(task) = guard.snapshots.get_mut(&self.key) {
+                            task.state = yezi_model::models::DownloadState::Error;
+                            task.message = Some("下载准备已结束，未开始传输".into());
+                        }
+                    }
                 }
             }
         }
@@ -80,6 +95,15 @@ impl DownloadRegistry {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             guard.seq = guard.seq.wrapping_add(1);
             let seq = guard.seq;
+            if let Some(id) = attempt_id() {
+                if guard
+                    .early_cancels
+                    .remove(&(key.clone(), id))
+                    .is_some_and(|when| when.elapsed() < std::time::Duration::from_secs(30))
+                {
+                    tx.send_replace(true);
+                }
+            }
             guard.tasks.insert(key.clone(), (seq, tx));
             guard.snapshots.insert(
                 key.clone(),
@@ -113,6 +137,13 @@ impl DownloadRegistry {
     pub fn record_progress(&self, payload: &DownloadProgressPayload) {
         let key = yezi_net::forge::coord::canonical_lookup_id(&payload.task_id);
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.snapshots.get(&key).is_some_and(|prev| {
+            (prev.attempt_id.is_some() && prev.attempt_id != payload.attempt_id)
+                || (prev.state == yezi_model::models::DownloadState::Tampered
+                    && payload.state != yezi_model::models::DownloadState::Tampered)
+        }) {
+            return;
+        }
         let file_name = payload.file_name.clone().or_else(|| {
             guard
                 .snapshots
@@ -157,14 +188,23 @@ impl DownloadRegistry {
     /// is observable before an installer can take ownership of the file.
     pub fn cancel_attempt(&self, app_id: &str, expected: Option<u64>) -> bool {
         let key = yezi_net::forge::coord::canonical_lookup_id(app_id);
-        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if expected.is_some() && guard.snapshots.get(&key).and_then(|t| t.attempt_id) != expected {
-            return false;
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let observed = guard.snapshots.get(&key).and_then(|t| t.attempt_id);
+        if let Some((_, tx)) = guard.tasks.get(&key) {
+            return (expected.is_none() || expected == observed) && tx.send(true).is_ok();
+        }
+        let Some(id) = expected else { return false };
+        if observed == Some(id) {
+            return false; // Transfer completed; never cancel the system installer.
         }
         guard
-            .tasks
-            .get(&key)
-            .is_some_and(|(_, tx)| tx.send(true).is_ok())
+            .early_cancels
+            .retain(|_, when| when.elapsed() < std::time::Duration::from_secs(30));
+        if guard.early_cancels.len() >= MAX_TERMINAL_SNAPSHOTS {
+            return false;
+        }
+        guard.early_cancels.insert((key, id), Instant::now());
+        true
     }
 }
 
@@ -461,8 +501,22 @@ fn cancelled_download_err(
 
 async fn download_with_progress_inner(
     req: DownloadRequest<'_>,
+    cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    emit: impl FnMut(u64, u64, u64, yezi_model::models::DownloadState, Option<String>),
+) -> Result<(PathBuf, String), DownloadFailure> {
+    let idle = std::time::Duration::from_secs(
+        yezi_net::config::get_project_config()
+            .network
+            .chunk_timeout_seconds,
+    );
+    download_with_idle_timeout(req, cancel_rx, emit, idle).await
+}
+
+async fn download_with_idle_timeout(
+    req: DownloadRequest<'_>,
     mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
     mut emit: impl FnMut(u64, u64, u64, yezi_model::models::DownloadState, Option<String>),
+    chunk_timeout: std::time::Duration,
 ) -> Result<(PathBuf, String), DownloadFailure> {
     let DownloadRequest {
         task_id,
@@ -472,9 +526,7 @@ async fn download_with_progress_inner(
         expected_sha256,
         custom_download_dir,
     } = req;
-    let net_conf = &yezi_net::config::get_project_config().network;
     let client = resolve_download_client(bypass_proxy_hosts)?;
-    let chunk_timeout = std::time::Duration::from_secs(net_conf.chunk_timeout_seconds);
 
     let started = Instant::now();
     let log_file = file_base(asset_name);
@@ -570,7 +622,18 @@ async fn download_with_progress_inner(
         _ = wait_cancelled(cancel_rx.as_deref_mut()) => {
             return Err(cancelled_download_err(trace_meta, 0, 0, &mut emit));
         }
-        res = client.get(download_url).send() => res,
+        res = tokio::time::timeout(chunk_timeout, client.get(download_url).send()) => match res {
+            Ok(received) => received,
+            Err(_) => {
+                // Only bound the wait up to the response headers. A slow body gets
+                // a fresh idle deadline for each chunk, not this initial deadline.
+                yezi_net::proxy::invalidate_proxy_snapshot();
+                let reason = format!("等待下载响应头超时（{} 秒）", chunk_timeout.as_secs());
+                log_download_fail(trace_meta, &reason);
+                emit(0, 0, 0, yezi_model::models::DownloadState::Error, Some(reason.clone()));
+                return Err(reason.into());
+            }
+        },
     };
     if let Err(ref e) = resp_result {
         // 失败即失效快照：紧随其后的用户重试立即感知代理变化。
@@ -595,7 +658,11 @@ async fn download_with_progress_inner(
         Err(e) => {
             // reqwest Display 回显完整 URL（含签名 query）：先脱敏再记/再返回。
             let reason = http_err_reason(&e);
-            let err_msg = format!("无法连接下载服务器: {}", reason);
+            let err_msg = if e.is_connect() {
+                format!("无法连接下载服务器: {reason}")
+            } else {
+                format!("发送下载请求失败: {reason}")
+            };
             log_download_fail(trace_meta, &reason);
             emit(
                 0,
@@ -697,7 +764,7 @@ async fn download_with_progress_inner(
         Err(PersistError::Timeout { downloaded }) => {
             let err_msg = format!(
                 "下载超时：超过 {} 秒未接收到数据块，已中断连接",
-                net_conf.chunk_timeout_seconds
+                chunk_timeout.as_secs()
             );
             log_download_fail(trace_meta, &short_reason(&err_msg));
             emit(
@@ -1178,6 +1245,24 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn cancel_before_registration_is_consumed_only_by_its_attempt() {
+        let registry = super::DownloadRegistry::new();
+        assert!(registry.cancel_attempt("Owner/App", Some(7)));
+        for (app, id, cancelled) in [
+            ("owner/other", 7, false),
+            ("owner/app", 6, false),
+            ("owner/app", 7, true),
+            ("owner/app", 8, false),
+        ] {
+            super::with_download_attempt(Some(id), async {
+                let (_guard, rx) = registry.register(app);
+                assert_eq!(*rx.borrow(), cancelled);
+            })
+            .await;
+        }
+    }
+
     #[test]
     fn download_registry_cancel_and_aba_guard() {
         let reg = super::DownloadRegistry::new();
@@ -1287,6 +1372,53 @@ mod tests {
         assert_eq!(statuses.last().map(String::as_str), Some("cancelled"));
         let remaining: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
         assert!(remaining.is_empty(), "cancelled download must delete .tmp");
+    }
+
+    #[tokio::test]
+    async fn stalled_response_headers_fail_without_an_external_cancel() {
+        use std::time::Duration;
+        use tokio::io::AsyncReadExt;
+        use yezi_model::models::DownloadState;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/stalled", listener.local_addr().unwrap());
+        let (accepted, reached) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            accepted.send(()).unwrap();
+            while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut final_state = None;
+        let bypass = ["127.0.0.1".into()];
+        let download = super::download_with_idle_timeout(
+            super::DownloadRequest {
+                task_id: "fixture",
+                download_url: &url,
+                bypass_proxy_hosts: &bypass,
+                asset_name: "fixture.zip",
+                expected_sha256: None,
+                custom_download_dir: Some(dir.path()),
+            },
+            None,
+            |_, _, _, state, _| final_state = Some(state),
+            Duration::from_millis(350),
+        );
+        let (_, result) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(reached, download)
+        })
+        .await
+        .expect("stalled response did not terminate");
+        assert!(
+            matches!(result, Err(super::DownloadFailure::Failed(ref text)) if text.contains("响应头超时"))
+        );
+        assert_eq!(final_state, Some(DownloadState::Error));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

@@ -501,15 +501,17 @@ impl InstallEngine {
         }
 
         // 选包（含更新资产亲和与 Fail-Closed 格式检查）
-        let (detail, asset) = download::select_download_asset_with_plan(
-            state,
-            &req.app_id,
-            effective_mode,
-            &existing_layout,
-            req.asset_name.as_deref(),
-            host,
-        )
-        .await?;
+        let mut session = download::DownloadSession::begin(hub, state, &req.app_id);
+        let (detail, asset) = session
+            .prepare(download::select_download_asset_with_plan(
+                state,
+                &req.app_id,
+                effective_mode,
+                &existing_layout,
+                req.asset_name.as_deref(),
+                host,
+            ))
+            .await?;
 
         let custom_download_dir = download::resolve_download_dir(state);
         attempt.check(
@@ -535,16 +537,10 @@ impl InstallEngine {
         let download_stage = crate::installer::protected::private_builder()
             .prefix("yezi-install-")
             .tempdir()?;
-        let (dest_path, actual_sha256) = download::download_asset_inner(
-            hub,
-            state,
-            &req.app_id,
-            &asset,
-            Some(download_stage.path()),
-            true,
-        )
-        .await
-        .map_err(download::into_app_error)?;
+        let (dest_path, actual_sha256) = session
+            .transfer(&asset, Some(download_stage.path()), true)
+            .await
+            .map_err(download::into_app_error)?;
 
         let checksum_verified = asset
             .sha256
