@@ -694,7 +694,7 @@ mod tests {
                 .await
         }
         let (path, digest) = fetch(&host, id, &asset, dir.path()).await.unwrap();
-        assert_eq!(path, dir.path().join(name));
+        assert_eq!(path, dir.path().join(format!("fixturetool_{name}")));
         assert_eq!(std::fs::read(&path).unwrap(), valid);
         assert_eq!(digest, sha);
         asset.sha256 = Some(sha.clone());
@@ -707,8 +707,10 @@ mod tests {
             fetch(&host, id, &asset, dir.path()).await,
             Err(DownloadFailure::Tampered(_))
         ));
-        assert!(!path.exists());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        // The obsolete pre-existing destination is not returned or overwritten by
+        // unverified bytes. Only the staging file belongs to this failed attempt.
+        assert_eq!(std::fs::read(&path).unwrap(), b"obsolete cached build");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         let (new_path, confirmed) = fetch(&host, id, &asset, dir.path()).await.unwrap();
         assert_eq!((new_path, confirmed), (path, sha));
         assert_eq!(
