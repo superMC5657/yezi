@@ -1755,3 +1755,75 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
         });
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[gpui::test]
+async fn linux_portable_queue_reopens_installs_updates_and_recovers(cx: &mut TestAppContext) {
+    mod portable {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/portable_shell.rs"
+        ));
+    }
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bin");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("settings.json"), b"user prefs").unwrap();
+    for (i, version) in ["1.0.0", "2.0.0"].into_iter().enumerate() {
+        let (runtime, core) = make_test_core(dir.path());
+        let server = portable::publish(&core, dir.path(), version);
+        let store = cx.update(|cx| {
+            Locale::init(cx, Locale::EnUs);
+            YeziGlobal::init(cx, core.clone(), runtime.clone());
+            cx.new(|cx| AppStore::new(cx))
+        });
+        store.update(cx, |s, cx| s.refresh_installed_apps(cx));
+        cx.condition(&store, |s, _| s.library.installed_loaded)
+            .await;
+        store.update(cx, |s, cx| {
+            assert!(s.library.install_load_error.is_none());
+            assert_eq!(
+                s.library
+                    .installed_apps
+                    .iter()
+                    .find(|a| a.app_id == portable::APP)
+                    .map(|a| a.version.as_str()),
+                (i > 0).then_some("1.0.0")
+            );
+            s.install_with_destination(
+                portable::APP,
+                Some(portable::ASSET.into()),
+                (i == 0).then(|| path.clone()),
+                (i == 0).then(|| portable::INSTALLED.into()),
+                i > 0,
+                cx,
+            );
+        });
+        cx.condition(&store, |s, _| {
+            s.downloads.get(portable::APP).is_some_and(|t| {
+                t.status == DownloadTaskStatus::Error
+                    || !s.library.installing_app_ids.contains(portable::APP)
+            })
+        })
+        .await;
+        store.update(cx, |s, _| {
+            assert_ne!(
+                s.downloads.get(portable::APP).unwrap().status,
+                DownloadTaskStatus::Error,
+                "{:?}",
+                s.downloads.get(portable::APP).unwrap().message
+            );
+        });
+        assert!(core
+            .installer()
+            .downloads_snapshot()
+            .iter()
+            .any(|row| row.task_id == portable::APP
+                && row.state == yezi_core::models::DownloadState::Verified));
+        portable::version_at(&path, version);
+        server.join().unwrap();
+    }
+    let (runtime, core) = make_test_core(dir.path());
+    runtime.block_on(portable::remove_and_restore(&core, &path));
+}
