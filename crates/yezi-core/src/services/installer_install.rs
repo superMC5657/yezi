@@ -166,6 +166,7 @@ mod unverified_gate_tests {
 
     #[test]
     fn dependency_details_is_a_separate_exact_retry_choice_not_printed_as_text() {
+        use super::{package_command_report, user_error_detail, InstallerOperation};
         let choice = format!("deb-repair-details:{}", "ab".repeat(32));
         let error = crate::AppError::DebRepairDetails {
             message: "View only".into(),
