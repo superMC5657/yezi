@@ -245,7 +245,12 @@ impl RenderOnce for HeroBanner {
                 let id_for_detail = action_app_id.clone();
                 h_flex()
                     .id(SharedString::from(install_action_id.clone()))
-                    .card_focus(palette.brand_primary, t(locale, "app.view_details"))
+                    .card_focus(
+                        palette.brand_primary,
+                        install_status
+                            .task_label(locale)
+                            .unwrap_or_else(|| t(locale, "app.view_details").to_string()),
+                    )
                     .debug_selector(|| "featured-hero-open-detail".into())
                     .h(theme.space(30.0))
                     .px(px(12.0))
@@ -279,17 +284,20 @@ impl RenderOnce for HeroBanner {
                         });
                     })
                     .child(Icon::new(YeziIcon::Eye).size(px(14.0)))
-                    .child(t(locale, "app.view_details").to_string())
+                    .child(
+                        install_status
+                            .task_label(locale)
+                            .unwrap_or_else(|| t(locale, "app.view_details").to_string()),
+                    )
                     .into_any_element()
             }
             InstallActionKind::Installing | InstallActionKind::Uninstalling => {
                 let lbl = if action_kind == InstallActionKind::Uninstalling {
                     t(locale, "installed.uninstalling").to_string()
                 } else {
-                    match install_status.download_progress_pct {
-                        Some(pct) => format!("{pct}%"),
-                        None => t(locale, "app.installing").to_string(),
-                    }
+                    install_status
+                        .task_label(locale)
+                        .unwrap_or_else(|| t(locale, "app.installing").to_string())
                 };
                 h_flex()
                     .id(SharedString::from(install_action_id.clone()))

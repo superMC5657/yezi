@@ -1,4 +1,12 @@
 {
+  "card_task": {
+    "blocked": "文件已拦截",
+    "install_failed": "安装失败",
+    "update_failed": "更新失败",
+    "check": "待核对",
+    "restart": "待重启",
+    "transferred": "已传输"
+  },
   "common": {
     "cancel": "取消",
     "save": "保存",

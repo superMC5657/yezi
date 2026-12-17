@@ -2,7 +2,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
-import '../../i18n';
+import i18n from '../../i18n';
+import { CardTaskProvider } from '../../app/CardTaskStatus';
+import { InstallActionButton } from '../../components/InstallActionButton';
+import type { DownloadTaskItem } from '../../types';
+import phases from '../../../../../tests/fixtures/card_task_phases.json';
 import { HeroBanner } from './HeroBanner';
 import { makeApp } from '../test-utils/filterFixture';
 
@@ -67,4 +71,42 @@ describe('HeroBanner primary action', () => {
     expect(ev.defaultPrevented).toBe(true);
     expect(onOpenDetail).toHaveBeenCalledTimes(1);
   });
+});
+
+it('cards and hero render shared byte/phase receipts and inspect terminal failures instead of quick installing', async () => {
+  const language = i18n.language;
+  await i18n.changeLanguage('en-US');
+  try {
+    const actions = { onOpenDetail: vi.fn(), onQuickInstall: vi.fn() };
+    const status = { isInstalled: false, isManaged: false };
+    const content = (tasks: Map<string, DownloadTaskItem>) => <CardTaskProvider tasks={tasks}>
+      <HeroBanner app={HERO} eyebrow="featured" install={status} actions={actions}/>
+      <InstallActionButton app={HERO} status={status} actions={actions}/>
+    </CardTaskProvider>;
+    const { rerender } = render(content(new Map()));
+    for (const {state, bytes, total, label, action} of phases) {
+      const task: DownloadTaskItem = {
+        appId: HERO.id, rawAppId: HERO.id, appName: HERO.name, assetName: 'hero.bin', mode: 'install',
+        status: state === 'error' || state === 'tampered' ? 'error' : state === 'installing'
+          || state === 'restart_required' || state === 'install_needs_verification' ? state : 'downloading',
+        fileVerdict: state === 'verified' || state === 'completed_unverified' ? state : undefined,
+        isVerifying: state === 'verifying', isTampered: state === 'tampered',
+        downloadedBytes: bytes, totalBytes: total, speedBytesPerSec: 0, startedAt: 1,
+      };
+      rerender(content(new Map([[HERO.id, task]])));
+      const buttons = screen.getAllByRole('button', {name: label}) as HTMLButtonElement[];
+      expect(buttons).toHaveLength(2);
+      for (const button of buttons) {
+        expect(button.disabled).toBe(action === 'installing');
+        if (!button.disabled) {
+          const calls = actions.onOpenDetail.mock.calls.length;
+          fireEvent.click(button);
+          expect(actions.onOpenDetail).toHaveBeenCalledTimes(calls + 1);
+          expect(actions.onQuickInstall).not.toHaveBeenCalled();
+        }
+      }
+    }
+    rerender(content(new Map()));
+    expect(screen.getByTestId('featured-hero-action').dataset.action).toBe('get');
+  } finally { await i18n.changeLanguage(language); }
 });

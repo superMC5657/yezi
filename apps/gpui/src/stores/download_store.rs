@@ -95,7 +95,45 @@ pub struct DownloadTaskItem {
     pub(crate) attempt_id: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardTaskPhase {
+    Busy(&'static str),
+    Inspect(&'static str),
+}
 impl DownloadTaskItem {
+    /// Compact status for the existing card action, not a second task model.
+    pub(crate) fn card_phase(&self) -> Option<CardTaskPhase> {
+        use CardTaskPhase::{Busy, Inspect};
+        use DownloadState as S;
+        Some(match self.status {
+            _ if self.is_tampered() => Inspect("card_task.blocked"),
+            DownloadTaskStatus::Error => Inspect(match self.mode {
+                DownloadTaskMode::Install => "card_task.install_failed",
+                DownloadTaskMode::Update => "card_task.update_failed",
+                DownloadTaskMode::DownloadOnly => "installed.download_status_failed",
+            }),
+            DownloadTaskStatus::Pending => {
+                Inspect(if self.last_core_state == Some(S::RestartRequired) {
+                    "card_task.restart"
+                } else {
+                    "card_task.check"
+                })
+            }
+            DownloadTaskStatus::Installing => Busy("app.installing"),
+            DownloadTaskStatus::Downloading => Busy(if self.is_cancelling {
+                "installed.download_status_cancelling"
+            } else {
+                match self.last_core_state {
+                    Some(S::Verifying) => "installed.download_status_verifying",
+                    Some(S::Verified) => "detail.install.hash_verified",
+                    Some(S::CompletedUnverified) => "card_task.transferred",
+                    _ => "detail.install.downloading",
+                }
+            }),
+            _ => return None,
+        })
+    }
+
     pub(crate) fn cancellation_key(stage: yezi_core::services::CancellationStage) -> &'static str {
         use yezi_core::services::CancellationStage::*;
         match stage {
@@ -119,8 +157,12 @@ impl DownloadTaskItem {
     pub(crate) fn transfer_percent(&self) -> Option<u8> {
         (self.status == DownloadTaskStatus::Downloading
             && self.last_core_state == Some(DownloadState::Downloading)
-            && self.downloaded_bytes < self.total_bytes)
-            .then(|| (self.downloaded_bytes.saturating_mul(100) / self.total_bytes) as u8)
+            && self.total_bytes > 0
+            && !self.is_cancelling)
+            .then(|| {
+                ((u128::from(self.downloaded_bytes) * 100 / u128::from(self.total_bytes)).min(100))
+                    as u8
+            })
     }
 
     /// Null while transfer is indeterminate; an installation step may follow a
@@ -847,6 +889,67 @@ mod lifecycle_tests {
         ds.apply_progress(&p, DownloadTaskMeta::default());
         assert_eq!(fraction(&ds), None);
         assert_eq!(ds.get(id).unwrap().message.as_deref(), Some("setup failed"));
+    }
+
+    #[test]
+    fn card_and_featured_status_share_an_actual_byte_phase_and_inspect_terminal_failure() {
+        use crate::components::{resolve_install_action, InstallActionKind, InstallStatus};
+        #[derive(serde::Deserialize)]
+        struct Case {
+            state: DownloadState,
+            bytes: u64,
+            total: u64,
+            label: String,
+            action: String,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/card_task_phases.json"
+        ))
+        .unwrap();
+        for c in cases {
+            let mut ds = DownloadStore::new();
+            let id = "octo/hero";
+            let at = ds.begin_command(
+                id,
+                DownloadTaskMode::Install,
+                None,
+                None,
+                None,
+                Default::default(),
+            );
+            let mut frame = progress(id, c.state);
+            frame.attempt_id = Some(at);
+            frame.downloaded_bytes = c.bytes;
+            frame.total_bytes = c.total;
+            ds.apply_progress(&frame, Default::default());
+            match c.state {
+                DownloadState::Error => {
+                    ds.mark_error(id, "setup failed");
+                }
+                DownloadState::RestartRequired | DownloadState::InstallNeedsVerification => {
+                    ds.mark_pending(id, c.state == DownloadState::RestartRequired);
+                }
+                _ => {}
+            }
+            let task = ds.get(id).unwrap();
+            let mut status = InstallStatus::new(false, Some(false), task.status.is_active())
+                .progress_pct(task.transfer_percent());
+            status.task_phase = task.card_phase();
+            assert_eq!(
+                status.task_label(crate::i18n::Locale::EnUs).as_deref(),
+                Some(c.label.as_str()),
+                "{:?}",
+                c.state
+            );
+            assert_eq!(
+                resolve_install_action(&[], status),
+                if c.action == "detail" {
+                    InstallActionKind::Detail
+                } else {
+                    InstallActionKind::Installing
+                }
+            );
+        }
     }
 
     #[test]

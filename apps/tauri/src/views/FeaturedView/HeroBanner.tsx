@@ -1,3 +1,4 @@
+import { cardTaskAction, useCardTaskPhase } from '../../app/CardTaskStatus';
 import React from 'react';
 import { useCardInstallAction } from '../../services/cardInstallActions';
 import { useTranslation } from 'react-i18next';
@@ -41,7 +42,10 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   const badge = resolveVerifiedBadgeVariant(app);
   const category = categoryName(t, app.category);
   const openDetailAction = t('installed.open_app_detail');
-  const action = resolveInstallAction(app, install, useCardInstallAction(app.id));
+  const phase = useCardTaskPhase(app.id);
+  const phaseLabel = typeof phase === 'number' ? `${phase}%` : phase ? t(phase) : undefined;
+  const normal = resolveInstallAction(app, install, useCardInstallAction(app.id));
+  const action = cardTaskAction(phase) ?? normal;
   const { onOpenDetail } = actions;
   const spinner = (label: string) => (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -51,7 +55,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   );
   const actionContent: Record<InstallActionKind, React.ReactNode> = {
     unknown: spinner(t('app.loading')),
-    installing: spinner(t('app.installing')),
+    installing: spinner(phaseLabel ?? t('app.installing')),
     managed: (
       <>
         <Play size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -61,7 +65,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
     detail: (
       <>
         <Eye size={14} strokeWidth={1.5} aria-hidden="true" />
-        <span>{t('app.view_details')}</span>
+        <span>{phaseLabel ?? t('app.view_details')}</span>
       </>
     ),
     get: (

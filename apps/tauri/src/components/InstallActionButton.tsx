@@ -1,3 +1,4 @@
+import { cardTaskAction, useCardTaskPhase } from '../app/CardTaskStatus';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -85,8 +86,11 @@ interface CompactActionView {
 /** 卡片内的紧凑主操作按钮；点击不冒泡到外层可点击卡片。 */
 export const InstallActionButton: React.FC<InstallActionButtonProps> = ({ app, status, actions }) => {
   const { t } = useTranslation();
-  const kind = resolveInstallAction(app, status, useCardInstallAction(app.id));
-  const detailLabel = t('app.view_details');
+  const phase = useCardTaskPhase(app.id);
+  const phaseLabel = typeof phase === 'number' ? `${phase}%` : phase ? t(phase) : undefined;
+  const normal = resolveInstallAction(app, status, useCardInstallAction(app.id));
+  const kind = cardTaskAction(phase) ?? normal;
+  const detailLabel = phaseLabel ?? t('app.view_details');
   const views: Record<InstallActionKind, CompactActionView> = {
     unknown: {
       label: t('app.loading'),
@@ -113,11 +117,11 @@ export const InstallActionButton: React.FC<InstallActionButtonProps> = ({ app, s
       ),
     },
     installing: {
-      label: t('app.installing_app', { name: app.name }),
+      label: phaseLabel ?? t('app.installing_app', { name: app.name }),
       content: (
         <span style={INLINE_ROW}>
           <span className="spinner-icon" style={{ width: '10px', height: '10px', borderWidth: '1.5px' }} />
-          <span>{t('app.installing')}</span>
+          <span>{phaseLabel ?? t('app.installing')}</span>
         </span>
       ),
     },

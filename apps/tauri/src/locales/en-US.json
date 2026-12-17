@@ -1,4 +1,12 @@
 {
+  "card_task": {
+    "blocked": "File blocked",
+    "install_failed": "Install failed",
+    "update_failed": "Update failed",
+    "check": "Needs review",
+    "restart": "Restart required",
+    "transferred": "Transferred"
+  },
   "common": {
     "cancel": "Cancel",
     "save": "Save",

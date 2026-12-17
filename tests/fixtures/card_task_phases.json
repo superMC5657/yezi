@@ -1,0 +1,13 @@
+[
+  {"state":"downloading","bytes":4,"total":0,"label":"Downloading...","action":"installing"},
+  {"state":"downloading","bytes":4,"total":16,"label":"25%","action":"installing"},
+  {"state":"downloading","bytes":16,"total":16,"label":"100%","action":"installing"},
+  {"state":"verifying","bytes":16,"total":16,"label":"Verifying SHA-256...","action":"installing"},
+  {"state":"verified","bytes":16,"total":16,"label":"Hash verified","action":"installing"},
+  {"state":"completed_unverified","bytes":16,"total":0,"label":"Transferred","action":"installing"},
+  {"state":"installing","bytes":16,"total":16,"label":"Installing...","action":"installing"},
+  {"state":"error","bytes":16,"total":16,"label":"Install failed","action":"detail"},
+  {"state":"tampered","bytes":16,"total":16,"label":"File blocked","action":"detail"},
+  {"state":"restart_required","bytes":16,"total":16,"label":"Restart required","action":"detail"},
+  {"state":"install_needs_verification","bytes":16,"total":16,"label":"Needs review","action":"detail"}
+]
