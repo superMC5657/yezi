@@ -14,9 +14,9 @@
 | [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | `0e62299c`（12）、`c36c0d8e`（13）、`7da5e47e`（14） | 13 独立 Linux：DB 133/133、Catalog 456/456；文件删除时可获取数据库锁，事务回滚不删盘。14 独立：Catalog 462/462、DB 133/133、Core 203 通过（11 原有 ignored）。六个本地库入口的事务、回滚、跨连接修订、重启加载错误与重试均有生产路径测试。12：同一块被锁住的真实 SQLite 库中，点击保存旧版阻塞 1506.28 ms，心跳只能等解锁；新版 1.99 ms 即返回、解锁前已有 UI 心跳，重开库复核写入。使用相同配置与离屏 GPUI 窗口做 16 组常规 + 3 组旧配置 A/B；38 次都有实际 CPU 首次绘制。首屏前 UI 的两次完整设置、五次设置点查、两次额外软件源点查、三次偏好点查，收敛为建 UI 前一次完整设置和一次偏好批读；建 UI 至首画间的前台 SQL 为零。常规样本首画中位 304.32→282.35 ms，尾部波动大；剔除离线夹具后中位 42.14→46.79 ms，不能宣称稳定提升帧率或原生首画速度。冻结候选 GPUI 458 通过、0 失败、3 已有 ignored、仅 3 个本机 socket 被过滤；架构 24/24、格式通过。 |
 | [S05 · Tauri 订阅、图标与首屏](specs/05-tauri-render/spec.md) | 15–18 | `e877ed7b`（15）、`de2a1ea2`（16）、`1dfa8095`（17）、`9504116a`（18） | 十次等间隔 200 ms 的下载或更新推送，3 轮中 App、Sidebar 重渲染各 10→0，目标进度条仍各更新 10 次。在相同 Chromium Demo 中，20 个图标仍全部出现，既不更改五个目录数组，也不触发根组件或侧栏重绘；五次实际按键不再使根组件连续提交五个查询，只在停顿后提交最终词一次。干净单票前端 172 文件、1871/1871，两种构建均通过；非真实 Tauri WebView。16：相同的图标通知原先唤醒 49 个无关订阅，修复后为 0；可见区的预加载/行任务峰值从 40 降为 8/4，20 个目标图标都返回。单票前端 1898/1898，两种构建通过。17：Chromium 156 上，两个真实延迟到达的 256×192 PNG 各使旧版阅读位置偏移 176 px，选区 `[2,10]` 丢失；修复后两次偏移均 0，选区和节点保持，用户开始滚动后不会被强拉回。重复的索引查询从 509,994／32,391 降为预建后 0／0；48 项缓存有界。单票前端 1904/1904，两种构建通过。18：独立树前端 1893/1893；含 16/17 的最终组合 176 文件、1915/1915。旧冷路由导入真实耗时曾达 1208 ms，测试在真实侧栏 focus 预热后等待模块就绪，未延长断言时限；另测慢导入正反例。相同离屏 Chromium、冷配置、回环、实际首页首卡，前后各 3 次：稳定版发布资产 + 注入 Demo IPC（不是原生）由 1,094,133 降到 822,940 字节，减 24.79%；Demo 1,500,107→1,237,403 字节，减 17.51%。四次绑定同源的构建通过；未达到建议的 40%，也没有声称 GPU 或原生 WebView 提速。 |
 | [S06 · GPUI 目录索引、图像与离屏视图](specs/06-gpui-render/spec.md) | 19–21 | — | — |
-| [S07 · 启动聚合、视图取消与稳定版自更新](specs/07-shared-capabilities/spec.md) | 22–25 | — | — |
+| [S07 · 启动聚合、视图取消与稳定版自更新](specs/07-shared-capabilities/spec.md) | 22–25 | `5216f0bf`（25 有限候选，未签收） | 稳定版默认仍走原 updater，候选通过同一 Core 门面。两种构建各编出不同 Linux ELF：真实注册的 Tauri MockRuntime IPC 各 1/1；GPUI 自更新定向 5/5、Core 2/2、Desktop 18/18、架构 24/24、严格 Clippy 通过。前端同一候选全量单 worker 1894/1894；先前并行轮有两条旧设置页超时（1892/1894），未放宽时限。含 18 的冷设置页中/英均进入正确分支；Demo 实际完成取消、原 offer 重试与模拟重启。未验证三平台正式签名产物的原生升级及失败恢复链，未启用切换或修改 CI，不算 25 关闭。 |
 | [S08 · 共享资源、领域规则与长列表](specs/08-shared-models/spec.md) | 26–28 | — | — |
-| [S09 · 数据库、目录与事件性能评估](specs/09-performance-evaluation/spec.md) | 29–30 | — | — |
+| [S09 · 数据库、目录与事件性能评估](specs/09-performance-evaluation/spec.md) | 29–30 | `83275eda`（29） | 在 12 和更早前置均签收后的 `0e62299c` 固定库上，WAL/内存 × 3 种实现 6/6 正反例；两档各 7 轮配对（42 个正式进程，另 6 个热身）。在忙档，原锁／串行／只读池的读等待 p95 中位数为 127.621 / 82.255 / 69.632 ms；按同轮比较，池仅 4/7 优于原锁，低于事前 6/7 门槛。忙档部分请求被拒，权威库存读仍为 89.023 ms，小档写 p95 又超预算。完整逐轮表和离线命令随票；不启用连接池。30 尚待评估。 |
 | [S10 · HTTP 连接池、重试与请求合并](specs/10-http-requests/spec.md) | 31–33 | `1095f2c3`（31）、`ec01f3a8`（32） | 31：六次交替超时请求的 TCP 连接 6→1；20 个并发传输错误，系统代理探测 20→1，三轮一致。Net 132 通过，Desktop 376 通过（4 已有 ignored），趋势 18 通过。32：同一回环慢响应，80 ms 总预算三轮在 81、83、82 ms 中止；无 Content-Length 的 1 MiB 响应，三轮均在读取时拒绝超过 64 KiB 的正文。Net 137/137、Catalog 462/462；安装包仍沿用独立流式下载。33 待签收。 |
 | [S11 · 任务关停、实例隔离与缓存维护](specs/11-runtime-lifecycle/spec.md) | 34–37 | — | — |
 | [S12 · 本地资产协议、色调与分页缓存](specs/12-assets-and-caches/spec.md) | 38–41 | `f89e0ab1`（38）、`06b71b07`（前端 CSP 守卫） | 366 张同图、31 轮：IPC JSON 24,099,271→23,059 字节，构造中位 177.305→1.923 ms；冷开图片的 18,066,858 字节另计，非端到端页面性能。Tauri 实际 crate 本地协议 7/7，架构 15/15，Tauri 包编译/严格 Clippy/格式通过。Linux 裸宿主包归属不可证，原全部测试 exit 101；同一批测试二进制在私有真实 dpkg 数据库 17/17。前端旧 CSP 守卫在合并树误拒本地图标，保留该红测；修正后 9 文件 64/64，两个本地图标来源只允许在 img-src，放进 connect-src 的冻结配置负控按预期被拒；TypeScript 编译通过。未跑三平台原生 WebView，39–41 未签收。 |
@@ -27,6 +27,7 @@
 
 - 改动前：Linux / Rust 1.100.1 / pnpm 10.33.0。原始提交 `78bd06c8` 的 Tauri TypeScript 类型检查通过；Vitest 单 worker 170 文件、1,856 个用例全部通过。仓库未定义 `pnpm test` 脚本，实际执行包内 Vitest。
 - 原始 Demo 冷启动：Chromium 156 新配置目录、回环 HTTP，三次均加载 11 个 JS（1,340,065 字节）与 2 个 CSS（147,389 字节）。10 次、每次间隔 200 ms 的下载进度或更新进度均导致 App、Sidebar 各 10 次渲染；抽查的四张 AppCard 合计 0 次。浏览器中的稳定版门禁页不代表原生 WebView。
+- S04/S05 纯提交 `f2f4b15f`：工作区格式、`cargo check --locked --workspace --all-targets`、相对初始提交的差异检查均通过；两阶段 Rust 源完全相同。check 留下一处测试闭包未用参数，随后以无行为改变的单行修正在本地分支清除；后续严格 Clippy 另记。
 - 此云环境的私有 AF_UNIX 监听返回 EPERM；普通/获准隔离运行的 Xorg/dummy 均无法创建监听。尚无原生 GPUI 帧时、滚动或窗口峰值内存实测。GPUI/全工作区测试只应用本地覆盖文件规定的三项 socket 过滤，其他机器和 CI 不修改。
 
 ## 条件实施结论
@@ -35,7 +36,7 @@
 
 | 项目 | 评估 | 条件工单 | 结论与复测证据 |
 |---|---|---|---|
-| 数据库连接池 | [29](specs/09-performance-evaluation/issues/29-db-concurrency-evaluation.md) | [46](specs/14-conditional-rollout/issues/46-dbpool-rollout.md) | — |
+| 数据库连接池 | [29](specs/09-performance-evaluation/issues/29-db-concurrency-evaluation.md) | [46](specs/14-conditional-rollout/issues/46-dbpool-rollout.md) | **DbPool: keep**。上述收益未过预设门槛，46 保持 `needs-triage`，不作生产改造，不算作已实施。 |
 | 目录快照 | [30](specs/09-performance-evaluation/issues/30-event-and-catalog-evaluation.md) | [47](specs/14-conditional-rollout/issues/47-catalog-snapshot.md) | — |
 | 事件总线 | [30](specs/09-performance-evaluation/issues/30-event-and-catalog-evaluation.md) | [48](specs/14-conditional-rollout/issues/48-eventhub-optimization.md) | — |
 
