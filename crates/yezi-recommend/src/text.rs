@@ -400,7 +400,7 @@ fn feed_chunk_tokens(
     }
     flush_ascii(ascii, out, seen);
     if !cjk.is_empty() {
-        push_cjk_bigrams(cjk, out, seen, chains.as_deref_mut());
+        push_cjk_bigrams(cjk, out, seen, chains);
         cjk.clear();
     }
 }
