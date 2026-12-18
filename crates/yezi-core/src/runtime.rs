@@ -210,6 +210,17 @@ fn saved_download_mirror(
 }
 
 impl CoreRuntime {
+    /// Run a synchronous facade operation on the runtime's blocking pool.
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> crate::AppResult<T> + Send + 'static,
+    ) -> crate::AppResult<T> {
+        self.tokio
+            .spawn_blocking(operation)
+            .await
+            .map_err(|error| crate::AppError::new(error.to_string()))?
+    }
+
     /// 引导并构造隔离的核心运行时实例。
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
         let startup_time = std::time::SystemTime::now();

@@ -43,6 +43,7 @@ pub struct AppImportModal {
     selected_ids: BTreeSet<String>,
     selected_source_by_id: HashMap<String, usize>,
     custom_dirs: Vec<CustomScanDirEntry>,
+    paths_revision: u64,
     is_scope_expanded: bool,
     path_error: Option<String>,
     is_saving_paths: bool,
@@ -67,6 +68,7 @@ impl AppImportModal {
             selected_ids: BTreeSet::new(),
             selected_source_by_id: HashMap::new(),
             custom_dirs: Vec::new(),
+            paths_revision: 0,
             is_scope_expanded: false,
             path_error: None,
             is_saving_paths: false,
@@ -84,11 +86,28 @@ impl AppImportModal {
     }
 
     pub fn reload_custom_dirs(&mut self, cx: &mut Context<Self>) {
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            if let Ok(entries) = global.core.scanner().list_custom_scan_dirs() {
-                self.custom_dirs = entries;
-            }
-        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        self.is_saving_paths = true;
+        self.paths_revision = self.paths_revision.wrapping_add(1);
+        let revision = self.paths_revision;
+        let core = Arc::clone(&global.core);
+        let scanner = core.scanner();
+        spawn_core(
+            cx,
+            async move { core.blocking(move || scanner.list_custom_scan_dirs()).await },
+            move |modal, result, cx| {
+                if modal.paths_revision == revision {
+                    modal.is_saving_paths = false;
+                    if let Ok(entries) = result {
+                        modal.custom_dirs = entries;
+                    }
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
     }
 
     pub fn run_scan(&mut self, cx: &mut Context<Self>) {
@@ -235,15 +254,26 @@ impl AppImportModal {
             return;
         };
         let core = Arc::clone(&global.core);
+        let scanner = core.scanner();
+        let pending = global.writes.enqueue(
+            &global.tokio,
+            core,
+            "setting:custom_scan_dirs".to_owned(),
+            move || scanner.save_custom_scan_dirs(&dirs),
+        );
+        self.paths_revision = self.paths_revision.wrapping_add(1);
+        let revision = self.paths_revision;
         self.is_saving_paths = true;
         self.path_error = None;
         cx.notify();
-        spawn_core(
-            cx,
-            async move { core.scanner().save_custom_scan_dirs(&dirs) },
-            |this, res, cx| {
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = pending.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.paths_revision != revision {
+                    return;
+                }
                 this.is_saving_paths = false;
-                match res {
+                match result {
                     Ok(entries) => {
                         this.custom_dirs = entries;
                         this.run_scan(cx);
@@ -253,8 +283,8 @@ impl AppImportModal {
                         cx.notify();
                     }
                 }
-            },
-        )
+            });
+        })
         .detach();
     }
 

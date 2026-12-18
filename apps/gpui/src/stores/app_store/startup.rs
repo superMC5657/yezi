@@ -3,77 +3,69 @@
 use super::*;
 
 impl AppStore {
-    pub(super) fn load_catalog_sources(&mut self, core: &CoreRuntime) {
-        let settings = core.settings().get_settings().ok();
-        self.library.settings.apply_catalog_sources(
-            settings
-                .as_ref()
-                .and_then(|map| map.get("catalog_source_urls"))
-                .map(String::as_str),
-        );
-    }
+    pub(super) fn load_initial_preferences(&mut self, global: &YeziGlobal, cx: &App) {
+        self.persisted_settings = global.startup.settings.clone();
+        self.library
+            .apply_persisted_settings(&self.persisted_settings);
+        self.catalog
+            .set_show_custom(self.library.settings.show_custom);
 
-    pub(super) fn load_ui_prefs_sync(&mut self, core: &CoreRuntime) {
-        self.load_catalog_sources(core);
-        if let Ok(active) = core.network().active_mirror() {
-            self.library.settings.active_mirror = active;
-        }
-        let settings = core.settings();
         let (raw_platform, needs_migration) = pick_platform_filter_pref(
-            settings
-                .ui_prefs_get(UI_PREF_PLATFORM_FILTER_KEY)
-                .ok()
-                .flatten(),
-            settings
-                .ui_prefs_get(LEGACY_UI_PREF_PLATFORM_FILTER_KEY)
-                .ok()
-                .flatten(),
+            global.ui_pref(UI_PREF_PLATFORM_FILTER_KEY),
+            global.ui_pref(LEGACY_UI_PREF_PLATFORM_FILTER_KEY),
         );
         self.platform_filter.load_from_pref(raw_platform.as_deref());
         if needs_migration {
-            let serialized = self.platform_filter.serialize_selected();
-            if let Err(err) = settings.ui_prefs_set(UI_PREF_PLATFORM_FILTER_KEY, &serialized) {
-                log::warn!(target: "app", "failed to migrate legacy platform filter ui_pref: {err}");
-            }
+            drop(global.set_ui_pref(
+                cx,
+                UI_PREF_PLATFORM_FILTER_KEY,
+                self.platform_filter.serialize_selected(),
+            ));
         }
 
-        let raw_mask = settings
-            .ui_prefs_get(UI_PREF_RECENT_VIEWS_MASK)
-            .ok()
-            .flatten();
+        let raw_mask = global.ui_pref(UI_PREF_RECENT_VIEWS_MASK);
         self.catalog.recent_views_mask =
             crate::stores::catalog_store::RecentViewsMask::from_json(raw_mask.as_deref());
     }
 
-    pub(super) fn persist_platform_filter(&self, cx: &App) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+    pub(super) fn persist_platform_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx).cloned() else {
             return;
         };
-        let serialized = self.platform_filter.serialize_selected();
-        if let Err(err) = global
-            .core
-            .settings()
-            .ui_prefs_set(UI_PREF_PLATFORM_FILTER_KEY, &serialized)
-        {
-            log::warn!(target: "app", "failed to persist platform filter ui_pref: {err}");
-        }
+        let value = self.platform_filter.serialize_selected();
+        let pending = global.set_ui_pref(cx, UI_PREF_PLATFORM_FILTER_KEY, value);
+        cx.spawn(async move |this, cx| {
+            if matches!(pending.await, Ok(crate::app_runtime::PrefOutcome::Reverted)) {
+                let value = global.ui_pref(UI_PREF_PLATFORM_FILTER_KEY);
+                let _ = this.update(cx, |store, cx| {
+                    store.platform_filter.load_from_pref(value.as_deref());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
-    pub(super) fn persist_recent_views_mask(&self, cx: &App) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+    pub(super) fn persist_recent_views_mask(&mut self, cx: &mut Context<Self>) {
+        let Some(global) = YeziGlobal::try_global(cx).cloned() else {
             return;
         };
-        let serialized = self.catalog.recent_views_mask.to_json();
-        if let Err(err) = global
-            .core
-            .settings()
-            .ui_prefs_set(UI_PREF_RECENT_VIEWS_MASK, &serialized)
-        {
-            log::warn!(target: "app", "failed to persist recent views mask ui_pref: {err}");
-        }
+        let value = self.catalog.recent_views_mask.to_json();
+        let pending = global.set_ui_pref(cx, UI_PREF_RECENT_VIEWS_MASK, value);
+        cx.spawn(async move |this, cx| {
+            if matches!(pending.await, Ok(crate::app_runtime::PrefOutcome::Reverted)) {
+                let value = global.ui_pref(UI_PREF_RECENT_VIEWS_MASK);
+                let _ = this.update(cx, |store, cx| {
+                    store.catalog.recent_views_mask =
+                        crate::stores::catalog_store::RecentViewsMask::from_json(value.as_deref());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
-    /// 启动快照装载：`search_apps("")` + `consume_startup_catalog_synced` + `get_settings` + `get_favorites` +
+    /// 启动快照装载：`search_apps("")` + `consume_startup_catalog_synced` + `get_favorites` +
     /// `get_watched_apps` + `get_watch_notifications` + `get_installed_apps` + `get_cached_updates` +
     /// `get_update_rules` + `list_custom_apps` + `get_recently_viewed_apps` + `get_oauth_user` + Top 30 图标预热。
     pub fn load_startup_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -84,19 +76,30 @@ impl AppStore {
 
         let inventory_seq = self.library.begin_inventory();
         let custom_seq = self.custom_reload_seq;
+        let social_serials = self.social_write_serials.clone();
         let catalog_seq = self.catalog_load_seq;
         let updates_revision = self.updates_revision;
+        let update_rules_revision = self.update_rules_revision;
         let resync_generation = self.last_resync_generation;
         spawn_core(
             cx,
             async move {
-                let settings = core.settings().get_settings().unwrap_or_default();
-                let favorites = core.social().get_favorites().unwrap_or_default();
-                let watched = core.social().get_watched_apps().unwrap_or_default();
-                let watch_notifications =
-                    core.social().get_watch_notifications().unwrap_or_default();
-                let update_rules = core.updates().get_update_rules().unwrap_or_default();
-                let custom_entries = core.custom().list_custom_apps(true).unwrap_or_default();
+                let db_core = Arc::clone(&core);
+                let (favorites, watched, watch_notifications, update_rules, custom_entries) = core
+                    .blocking(move || {
+                        Ok((
+                            db_core.social().get_favorites().unwrap_or_default(),
+                            db_core.social().get_watched_apps().unwrap_or_default(),
+                            db_core
+                                .social()
+                                .get_watch_notifications()
+                                .unwrap_or_default(),
+                            db_core.updates().get_update_rules().unwrap_or_default(),
+                            db_core.custom().list_custom_apps(true).unwrap_or_default(),
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default();
                 let downloads = core.installer().downloads_snapshot();
 
                 let catalog_facade = core.catalog();
@@ -109,12 +112,19 @@ impl AppStore {
                     social_facade.get_recently_viewed_apps(),
                     oauth_facade.get_oauth_user(),
                 );
-                let cached_updates = core.updates().get_cached_updates().ok();
+                let db_core = Arc::clone(&core);
+                let (cached_updates, host_quotas) = core
+                    .blocking(move || {
+                        Ok((
+                            db_core.updates().get_cached_updates().ok(),
+                            db_core.network().list_host_quotas().unwrap_or_default(),
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default();
                 let startup_catalog_synced = core.catalog().consume_startup_catalog_synced();
-                let host_quotas = core.network().list_host_quotas().unwrap_or_default();
 
                 StartupSyncSnapshot {
-                    settings,
                     favorites,
                     watched,
                     watch_notifications,
@@ -131,12 +141,34 @@ impl AppStore {
                 }
             },
             move |this, snap, cx| {
-                this.apply_persisted_settings_map(&snap.settings, cx);
+                let favorites_before = this.library.favorite_ids.clone();
+                let watched_before = this.library.watched_ids.clone();
                 this.library.set_favorites_from_raw(&snap.favorites);
                 this.library.set_watched_from_entries(&snap.watched);
+                for (key, serial) in &this.social_write_serials {
+                    if social_serials.get(key) == Some(serial) {
+                        continue;
+                    }
+                    if let Some(key) = key.strip_prefix("favorite:") {
+                        if favorites_before.contains(key) {
+                            this.library.favorite_ids.insert(key.to_owned());
+                        } else {
+                            this.library.favorite_ids.remove(key);
+                        }
+                    }
+                    if let Some(key) = key.strip_prefix("watch:") {
+                        if watched_before.contains(key) {
+                            this.library.watched_ids.insert(key.to_owned());
+                        } else {
+                            this.library.watched_ids.remove(key);
+                        }
+                    }
+                }
                 this.library
                     .merge_watch_notifications(snap.watch_notifications);
-                this.library.update_rules = snap.update_rules;
+                if this.update_rules_revision == update_rules_revision {
+                    this.library.update_rules = snap.update_rules;
+                }
                 if custom_seq == this.custom_reload_seq {
                     this.library
                         .set_custom_app_entries(snap.custom_entries.clone());
@@ -191,25 +223,6 @@ impl AppStore {
             },
         )
         .detach();
-    }
-
-    pub(super) fn apply_persisted_settings_map(
-        &mut self,
-        map: &HashMap<String, String>,
-        cx: &mut Context<Self>,
-    ) {
-        // 启动和导入时已同步读取清单源；异步快照不能回滚之后保存的源和镜像。
-        let sources = self.library.settings.catalog_source_urls.take();
-        let sources_invalid = self.library.settings.catalog_sources_invalid;
-        self.library.apply_persisted_settings(map);
-        self.library.settings.catalog_source_urls = sources;
-        self.library.settings.catalog_sources_invalid = sources_invalid;
-        if let Some(active) =
-            YeziGlobal::try_global(cx).and_then(|g| g.core.network().active_mirror().ok())
-        {
-            self.library.settings.active_mirror = active;
-        }
-        self.sync_library_settings(None, cx);
     }
 
     /// 预热权威目录前 30 个远端/本地图标至 `IconStore`。
@@ -302,50 +315,63 @@ mod tests {
     fn corrupt_catalog_sources_can_be_repaired_without_stale_snapshots_reverting_them(
         cx: &mut gpui::TestAppContext,
     ) {
+        cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let (tokio, core) = crate::stores::tests::make_test_core(dir.path());
-        let clean = core.settings().get_settings().unwrap();
         core.state
             .db()
             .unwrap()
             .set_setting("catalog_source_urls", "{broken")
             .unwrap();
-        let corrupt = core.settings().get_settings().unwrap();
-        assert_eq!(corrupt["catalog_source_urls"], "null");
-
-        cx.update(|cx| {
+        assert_eq!(
+            core.settings().get_settings().unwrap()["catalog_source_urls"],
+            "null"
+        );
+        let store = cx.update(|cx| {
             YeziGlobal::init(cx, Arc::clone(&core), tokio);
-            let store = cx.new(|cx| AppStore::new(cx));
+            let store = AppStore::init(cx);
             store.update(cx, |store, cx| {
-                assert!(store.library.settings.catalog_source_urls.is_none());
                 assert!(store.library.settings.catalog_sources_invalid);
-                store.apply_persisted_settings_map(&clean, cx);
-                assert!(store.library.settings.catalog_sources_invalid);
-
                 store
                     .save_setting("catalog_source_urls", "[]", None, cx)
                     .unwrap();
-                store.apply_persisted_settings_map(&corrupt, cx);
-                assert!(!store.library.settings.catalog_sources_invalid);
-                assert_eq!(store.library.settings.catalog_source_urls, Some(vec![]));
             });
+            store
         });
+        crate::test_support::wait_until(cx, |cx| {
+            let store = store.read(cx);
+            store.is_startup_loaded()
+                && store.library.settings.catalog_source_urls == Some(vec![])
+                && !store.library.settings.catalog_sources_invalid
+        });
+        assert_eq!(
+            core.settings().get_settings().unwrap()["catalog_source_urls"],
+            "[]"
+        );
     }
 
     #[gpui::test]
     fn late_startup_map_cannot_revert_newer_mirror(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let (tokio, core) = crate::stores::tests::make_test_core(dir.path());
-        let stale = core.settings().get_settings().unwrap();
         let latest = "https://chosen.example.org";
-        cx.update(|cx| {
+        let store = cx.update(|cx| {
             YeziGlobal::init(cx, Arc::clone(&core), tokio);
-            let store = cx.new(|cx| AppStore::new(cx));
-            core.network().switch_mirror(latest).unwrap();
+            let store = AppStore::init(cx);
             store.update(cx, |store, cx| {
-                store.apply_persisted_settings_map(&stale, cx);
-                assert_eq!(store.library.settings.active_mirror, latest);
+                store
+                    .save_setting("active_mirror", latest, None, cx)
+                    .unwrap();
             });
+            store
         });
+        crate::test_support::wait_until(cx, |cx| {
+            let store = store.read(cx);
+            store.is_startup_loaded()
+                && store.pending_settings.is_empty()
+                && store.library.settings.active_mirror == latest
+        });
+        assert_eq!(core.network().active_mirror().unwrap(), latest);
     }
 }

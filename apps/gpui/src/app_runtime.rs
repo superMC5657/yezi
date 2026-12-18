@@ -1,5 +1,6 @@
 //! Tokio 运行时与 GPUI 主线程执行器桥接、`CoreRuntime` 引导及 `CoreEvent` 事件泵。
 
+use crate::ordered_writes::OrderedWrites;
 use gpui::{App, AsyncApp, Context, Global, Task, WeakEntity};
 use std::cell::RefCell;
 use std::future::Future;
@@ -8,20 +9,113 @@ use std::sync::Arc;
 use yezi_core::event_stream::{BridgedEvent, CoreEventStream};
 use yezi_core::events::CoreEvent;
 use yezi_core::runtime::{BootstrapError, BootstrapOptions, CoreRuntime, RuntimeSnapshot};
+use yezi_core::services::ShellStartupSettings;
 
 /// 挂在 GPUI 全局上下文上的核心运行时与 Tokio 线程池句柄。
 #[derive(Clone)]
 pub struct YeziGlobal {
     pub core: Arc<CoreRuntime>,
     pub tokio: Arc<tokio::runtime::Runtime>,
+    pub startup: Arc<ShellStartupSettings>,
+    pub(crate) writes: OrderedWrites,
+    ui_prefs: Rc<RefCell<std::collections::HashMap<String, String>>>,
+    pref_serials: Rc<RefCell<std::collections::HashMap<String, u64>>>,
 }
 
 impl Global for YeziGlobal {}
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PrefOutcome {
+    Committed,
+    Superseded,
+    Reverted,
+}
+
 impl YeziGlobal {
     /// 将 `CoreRuntime` 与多线程 Tokio `Runtime` 注册为 GPUI `Global`。
+    pub(crate) fn init_with_startup(
+        cx: &mut App,
+        core: Arc<CoreRuntime>,
+        tokio: Arc<tokio::runtime::Runtime>,
+        startup: ShellStartupSettings,
+        writes: OrderedWrites,
+    ) {
+        let ui_prefs = Rc::new(RefCell::new(startup.ui_prefs.clone()));
+        cx.set_global(Self {
+            core,
+            tokio,
+            startup: Arc::new(startup),
+            writes,
+            ui_prefs,
+            pref_serials: Default::default(),
+        });
+    }
+
+    #[cfg(test)]
     pub fn init(cx: &mut App, core: Arc<CoreRuntime>, tokio: Arc<tokio::runtime::Runtime>) {
-        cx.set_global(Self { core, tokio });
+        let startup = crate::prepare_startup(&core);
+        Self::init_with_startup(cx, core, tokio, startup, OrderedWrites::default());
+    }
+
+    pub fn ui_pref(&self, key: &str) -> Option<String> {
+        self.ui_prefs.borrow().get(key).cloned()
+    }
+
+    pub(crate) fn set_ui_pref(
+        &self,
+        cx: &App,
+        key: &str,
+        value: String,
+    ) -> tokio::sync::oneshot::Receiver<PrefOutcome> {
+        let fallback = self.startup.ui_prefs.get(key).cloned();
+        self.ui_prefs
+            .borrow_mut()
+            .insert(key.to_owned(), value.clone());
+        let key = key.to_owned();
+        let serial = {
+            let mut serials = self.pref_serials.borrow_mut();
+            let current = serials.entry(key.clone()).or_default();
+            *current = current.wrapping_add(1);
+            *current
+        };
+        let pending = self.writes.enqueue_ui_pref(
+            &self.tokio,
+            Arc::clone(&self.core),
+            key.clone(),
+            value,
+            fallback.clone(),
+        );
+        let cache = Rc::clone(&self.ui_prefs);
+        let serials = Rc::clone(&self.pref_serials);
+        let (sender, ack) = tokio::sync::oneshot::channel();
+        cx.spawn(async move |_| {
+            let settled = match pending.await {
+                Ok(Ok(settled)) => settled,
+                _ => crate::ordered_writes::SettledWrite {
+                    result: Err(yezi_core::AppError::new("preference worker closed")),
+                    committed: fallback,
+                },
+            };
+            let outcome = if serials.borrow().get(&key) != Some(&serial) {
+                PrefOutcome::Superseded
+            } else if let Err(error) = settled.result {
+                match settled.committed {
+                    Some(value) => {
+                        cache.borrow_mut().insert(key.clone(), value);
+                    }
+                    None => {
+                        cache.borrow_mut().remove(&key);
+                    }
+                }
+                log::warn!(target: "app", "failed to persist UI preference {key}: {error}");
+                PrefOutcome::Reverted
+            } else {
+                PrefOutcome::Committed
+            };
+            let _ = sender.send(outcome);
+        })
+        .detach();
+        ack
     }
 
     /// 读取已注册的全局运行时句柄。

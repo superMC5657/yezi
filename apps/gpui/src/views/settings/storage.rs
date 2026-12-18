@@ -55,6 +55,8 @@ pub struct StorageSection {
     portable_dir_input: Entity<InputState>,
     scan_dirs: Vec<CustomScanDirEntry>,
     loaded_dirs: bool,
+    dirs_revision: u64,
+    loading_dirs: bool,
     show_custom_dirs: bool,
     notice: Entity<FeedbackState>,
     _subs: Vec<Subscription>,
@@ -109,7 +111,7 @@ impl StorageSection {
                 &app_store,
                 window,
                 |this, store, ev: &AppEvent, window, cx| {
-                    if matches!(ev, AppEvent::DataImported) {
+                    if matches!(ev, AppEvent::ImportedSettingsReady) {
                         let s = store.read(cx).library.settings.clone();
                         let dl = if s.download_dir.trim().is_empty() {
                             DEFAULT_DOWNLOAD_PLACEHOLDER.to_string()
@@ -138,6 +140,8 @@ impl StorageSection {
             portable_dir_input,
             scan_dirs: Vec::new(),
             loaded_dirs: false,
+            dirs_revision: 0,
+            loading_dirs: false,
             show_custom_dirs: false,
             notice,
             _subs: subs,
@@ -162,9 +166,25 @@ impl StorageSection {
             return;
         };
         self.loaded_dirs = true;
-        if let Ok(entries) = global.core.scanner().list_custom_scan_dirs() {
-            self.scan_dirs = entries;
-        }
+        self.loading_dirs = true;
+        self.dirs_revision = self.dirs_revision.wrapping_add(1);
+        let revision = self.dirs_revision;
+        let core = Arc::clone(&global.core);
+        let scanner = core.scanner();
+        spawn_core(
+            cx,
+            async move { core.blocking(move || scanner.list_custom_scan_dirs()).await },
+            move |section, result, cx| {
+                if section.dirs_revision == revision {
+                    section.loading_dirs = false;
+                    if let Ok(entries) = result {
+                        section.scan_dirs = entries;
+                    }
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
     }
 
     fn pick_setting_dir(
@@ -202,7 +222,7 @@ impl StorageSection {
     }
 
     fn pick_add_scan_dir(&mut self, cx: &mut Context<Self>) {
-        if self.scan_dirs.len() >= MAX_CUSTOM_SCAN_DIRS {
+        if self.loading_dirs || self.scan_dirs.len() >= MAX_CUSTOM_SCAN_DIRS {
             return;
         }
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -233,6 +253,9 @@ impl StorageSection {
     }
 
     fn remove_scan_dir(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.loading_dirs {
+            return;
+        }
         let mut dirs: Vec<PathBuf> = self
             .scan_dirs
             .iter()
@@ -249,12 +272,25 @@ impl StorageSection {
             return;
         };
         let core = Arc::clone(&global.core);
+        let scanner = core.scanner();
+        let pending = global.writes.enqueue(
+            &global.tokio,
+            core,
+            "setting:custom_scan_dirs".to_owned(),
+            move || scanner.save_custom_scan_dirs(&dirs),
+        );
+        self.loading_dirs = true;
+        self.dirs_revision = self.dirs_revision.wrapping_add(1);
+        let revision = self.dirs_revision;
         self.notice.update(cx, |n, cx| n.clear(cx));
-        spawn_core(
-            cx,
-            async move { core.scanner().save_custom_scan_dirs(&dirs) },
-            |this, res, cx| {
-                match res {
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = pending.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.dirs_revision != revision {
+                    return;
+                }
+                this.loading_dirs = false;
+                match result {
                     Ok(entries) => {
                         this.scan_dirs = entries;
                     }
@@ -264,8 +300,8 @@ impl StorageSection {
                     }
                 }
                 cx.notify();
-            },
-        )
+            });
+        })
         .detach();
     }
 

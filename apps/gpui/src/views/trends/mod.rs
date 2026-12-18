@@ -100,9 +100,7 @@ impl TrendsView {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
         let mut session = TrendSessionState::default();
         if let Some(global) = YeziGlobal::try_global(cx) {
-            if let Ok(raw) = global.core.settings().ui_prefs_get(TRENDS_PREFS_KEY) {
-                session.opts = parse_trend_opts(raw.as_deref());
-            }
+            session.opts = parse_trend_opts(global.ui_pref(TRENDS_PREFS_KEY).as_deref());
         }
         let store_for_release = app_store.clone();
         cx.on_release(move |_, cx| {
@@ -181,9 +179,7 @@ impl TrendsView {
             return;
         };
         if let Some(json) = serialize_trend_opts(&self.session.opts) {
-            if let Err(err) = global.core.settings().ui_prefs_set(TRENDS_PREFS_KEY, &json) {
-                log::warn!(target: "trends", "failed to persist ui.trends.opts: {err}");
-            }
+            drop(global.set_ui_pref(cx, TRENDS_PREFS_KEY, json));
         }
     }
 

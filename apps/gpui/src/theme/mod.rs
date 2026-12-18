@@ -118,7 +118,7 @@ impl YeziTheme {
     }
 }
 
-fn read_db_settings(cx: &App) -> (ThemePreference, UiScale, FontScale) {
+fn read_initial_settings(cx: &App) -> (ThemePreference, UiScale, FontScale) {
     let Some(global) = YeziGlobal::try_global(cx) else {
         return (
             ThemePreference::default(),
@@ -126,18 +126,12 @@ fn read_db_settings(cx: &App) -> (ThemePreference, UiScale, FontScale) {
             FontScale::default(),
         );
     };
-    let Ok([theme_pref, ui_scale, font_size]) = global.core.settings().theme_settings() else {
-        return (
-            ThemePreference::default(),
-            UiScale::default(),
-            FontScale::default(),
-        );
-    };
-
+    let settings = &global.startup.settings;
+    let value = |key| settings.get(key).map(String::as_str);
     (
-        ThemePreference::from_setting(theme_pref.as_deref()),
-        UiScale::from_setting(ui_scale.as_deref()),
-        FontScale::from_setting(font_size.as_deref()),
+        ThemePreference::from_setting(value("theme")),
+        UiScale::from_setting(value("ui_scale")),
+        FontScale::from_setting(value("font_size")),
     )
 }
 
@@ -236,19 +230,9 @@ fn apply_state(
 
 /// 初始化全局 `YeziTheme` 并把 Linear D4 设计令牌同步进 `gpui_component::Theme`。
 pub fn init(cx: &mut App) {
-    let (preference, ui_scale, font_scale) = read_db_settings(cx);
+    let (preference, ui_scale, font_scale) = read_initial_settings(cx);
     let appearance = cx.window_appearance();
     apply_state(preference, ui_scale, font_scale, appearance, None, cx);
-}
-
-/// 从 `YeziGlobal` 数据库设置重新同步当前主题与缩放配置。
-pub fn sync_from_settings(cx: &mut App, window: Option<&mut Window>) {
-    let (preference, ui_scale, font_scale) = read_db_settings(cx);
-    let appearance = window
-        .as_ref()
-        .map(|w| w.appearance())
-        .unwrap_or_else(|| cx.window_appearance());
-    apply_state(preference, ui_scale, font_scale, appearance, window, cx);
 }
 
 /// 切换 `ThemePreference`（`Light` / `Dark` / `System`）并即时同步 `gpui_component::Theme`。

@@ -131,13 +131,14 @@ fn move_in_keeps_confirmed_aliases_on_failure_and_replaces_them_on_refresh(
 
 #[gpui::test]
 fn card_install_status_tracks_replacement_removal_and_reinstall(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let (tokio, core) = make_test_core(dir.path());
-    cx.update(|cx| {
+    let (store, target, other, cli) = cx.update(|cx| {
         Locale::init(cx, Locale::EnUs);
         let store = AppStore::init(cx);
         YeziGlobal::init(cx, core, tokio);
-        store.update(cx, |s, cx| {
+        let (target, other, cli) = store.update(cx, |s, cx| {
             let target = make_summary("ACME/Tool", &["windows"]);
             assert_eq!(s.app_card_state(&target).install_status.is_managed, None);
 
@@ -173,6 +174,20 @@ fn card_install_status_tracks_replacement_removal_and_reinstall(cx: &mut TestApp
             }
 
             s.unmanage_app("acme/tool", cx);
+            (target, other, cli)
+        });
+        (store, target, other, cli)
+    });
+    crate::test_support::wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .app_card_state(&target)
+            .install_status
+            .is_managed
+            == Some(false)
+    });
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
             assert_eq!(
                 s.app_card_state(&target).install_status.is_managed,
                 Some(false)

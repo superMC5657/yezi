@@ -91,6 +91,7 @@ pub struct AffinityPrivacySection {
     affinity_focus: FocusHandle,
     summary: Option<AffinityProfileSummary>,
     loaded: bool,
+    summary_revision: u64,
     syncing: bool,
     interests: AffinityInterestsState,
     notice: Entity<FeedbackState>,
@@ -124,6 +125,7 @@ impl AffinityPrivacySection {
             affinity_focus: cx.focus_handle(),
             summary: None,
             loaded: false,
+            summary_revision: 0,
             syncing: false,
             interests: AffinityInterestsState::default(),
             notice,
@@ -205,7 +207,11 @@ impl AffinityPrivacySection {
 
         spawn_core(
             cx,
-            async move { core.social().save_interest_seeds(cats_for_core) },
+            async move {
+                let social = core.social();
+                core.blocking(move || social.save_interest_seeds(cats_for_core))
+                    .await
+            },
             move |this, res, cx| {
                 this.interests.saving = false;
                 let locale = Locale::current(cx);
@@ -248,9 +254,26 @@ impl AffinityPrivacySection {
             return;
         };
         self.loaded = true;
-        if let Ok(sum) = global.core.social().get_affinity_profile_summary() {
-            self.summary = Some(sum);
-        }
+        self.summary_revision = self.summary_revision.wrapping_add(1);
+        let revision = self.summary_revision;
+        let core = Arc::clone(&global.core);
+        let social = core.social();
+        spawn_core(
+            cx,
+            async move {
+                core.blocking(move || social.get_affinity_profile_summary())
+                    .await
+            },
+            move |section, result, cx| {
+                if section.summary_revision == revision {
+                    if let Ok(summary) = result {
+                        section.summary = Some(summary);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
     }
 
     fn toggle_setting(&mut self, key: &str, next_val: bool, cx: &mut Context<Self>) {
@@ -258,11 +281,19 @@ impl AffinityPrivacySection {
             return;
         }
         self.notice.update(cx, |n, cx| n.clear(cx));
-        let res = self.app_store.update(cx, |s, cx| {
-            s.save_setting(key, if next_val { "true" } else { "false" }, None, cx)
+        let receipt = self.app_store.update(cx, |s, cx| {
+            s.save_setting_with_ack(key, if next_val { "true" } else { "false" }, None, cx)
         });
-        match res {
-            Ok(()) => self.notify_affinity_updated(cx),
+        match receipt {
+            Ok(receipt) => {
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Err(error)) = receipt.await {
+                        let _ =
+                            this.update(cx, |section, cx| section.show_action_failed(&error, cx));
+                    }
+                })
+                .detach();
+            }
             Err(err) => self.show_action_failed(&err, cx),
         }
         cx.notify();
@@ -338,25 +369,36 @@ impl AffinityPrivacySection {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let locale = Locale::current(cx);
-        match global.core.social().clear_feed_feedback() {
-            Ok(count) => {
-                let cnt = count.to_string();
-                self.notify_affinity_updated(cx);
-                self.notice.update(cx, |n, cx| {
-                    n.show(
-                        t_args(
-                            locale,
-                            "affinity_privacy.clear_feedback_ok",
-                            &[("count", cnt.as_str())],
-                        ),
-                        NoticeTone::Success,
-                        cx,
-                    )
-                });
-            }
-            Err(err) => self.show_action_failed(&err.to_string(), cx),
-        }
+        let core = Arc::clone(&global.core);
+        let social = core.social();
+        self.syncing = true;
+        spawn_core(
+            cx,
+            async move { core.blocking(move || social.clear_feed_feedback()).await },
+            |this, result, cx| {
+                this.syncing = false;
+                match result {
+                    Ok(count) => {
+                        let count = count.to_string();
+                        this.notify_affinity_updated(cx);
+                        this.notice.update(cx, |n, cx| {
+                            n.show(
+                                t_args(
+                                    Locale::current(cx),
+                                    "affinity_privacy.clear_feedback_ok",
+                                    &[("count", &count)],
+                                ),
+                                NoticeTone::Success,
+                                cx,
+                            );
+                        });
+                    }
+                    Err(error) => this.show_action_failed(&error.to_string(), cx),
+                }
+                cx.notify();
+            },
+        )
+        .detach();
         cx.notify();
     }
 }
@@ -850,6 +892,9 @@ mod tests {
             })
         });
 
+        wait_until(cx, |cx| {
+            section.read(cx).current_interest_list() == vec!["dev", "games"]
+        });
         cx.read(|cx| {
             let s = section.read(cx);
             assert_eq!(s.current_interest_list(), vec!["dev", "games"]);
@@ -894,7 +939,10 @@ mod tests {
             assert_eq!(expected_save, vec!["media", "dev"]);
             s.save_interests(expected_save.clone(), cx);
         });
-        wait_until(cx, |cx| !section.read(cx).interests.saving);
+        wait_until(cx, |cx| {
+            let section = section.read(cx);
+            !section.interests.saving && section.current_interest_list() == vec!["media", "dev"]
+        });
 
         assert_eq!(
             core.social()
@@ -921,7 +969,10 @@ mod tests {
         section.update(&mut vcx, |s, cx| {
             s.save_interests(Vec::new(), cx);
         });
-        wait_until(cx, |cx| !section.read(cx).interests.saving);
+        wait_until(cx, |cx| {
+            let section = section.read(cx);
+            !section.interests.saving && section.current_interest_list().is_empty()
+        });
 
         assert!(core
             .social()

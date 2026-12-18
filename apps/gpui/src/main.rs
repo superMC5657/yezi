@@ -7,6 +7,7 @@ pub mod deeplink_router;
 mod frame_trace;
 pub mod i18n;
 pub mod modals;
+mod ordered_writes;
 pub mod shell;
 pub mod single_instance;
 pub mod stores;
@@ -108,6 +109,11 @@ fn main() -> ExitCode {
         );
     }
 
+    let startup = prepare_startup(&core);
+    let initial_locale = locale_from_settings_map(&startup.settings);
+    let writes = ordered_writes::OrderedWrites::default();
+    let writes_for_run = writes.clone();
+    let tokio_for_run = Arc::clone(&tokio);
     let app = gpui_platform::application().with_assets(assets::YeziAssets);
     if let Some(tx_urls) = ipc_tx {
         app.on_open_urls(move |urls| {
@@ -118,9 +124,6 @@ fn main() -> ExitCode {
             }
         });
     }
-
-    // 首帧前同步读取持久化语言，避免英文用户启动时先闪中文。
-    let initial_locale = initial_locale_from_settings(&core);
 
     let settings_on_exit = core.settings();
     let core_for_run = Arc::clone(&core);
@@ -136,7 +139,13 @@ fn main() -> ExitCode {
         }
         window::init_components(cx);
         i18n::Locale::init(cx, initial_locale);
-        app_runtime::YeziGlobal::init(cx, core, tokio);
+        app_runtime::YeziGlobal::init_with_startup(
+            cx,
+            core,
+            tokio_for_run,
+            startup,
+            writes_for_run,
+        );
         theme::init(cx);
         app_runtime::spawn_core_event_pump(cx).detach();
         let app_store = stores::AppStore::init(cx);
@@ -165,6 +174,15 @@ fn main() -> ExitCode {
             frame_trace::milestone("window_opened");
             cx.update(|cx| {
                 theme::attach_window(&handle, cx);
+                let core_on_quit = Arc::clone(&core_for_run);
+                cx.on_app_quit(move |cx| {
+                    // A menu/keyboard quit can bypass a platform close request.
+                    let _ = handle.update(cx, |_, window, _| {
+                        window::persist_main_window_size(window, &core_on_quit);
+                    });
+                    std::future::ready(())
+                })
+                .detach();
 
                 // 主窗口就绪后一次性消费冷启动 CLI 深链
                 if let Some(cli_url) = core_for_run.system().get_cli_deep_link() {
@@ -188,21 +206,34 @@ fn main() -> ExitCode {
         .detach();
     });
 
+    writes.flush(&tokio);
     if let Err(error) = settings_on_exit.flush_window_size() {
         log::warn!(target: "app", "flush window size failed: {error}");
     }
     ExitCode::SUCCESS
 }
 
-/// 从已持久化设置中读取界面语言；读取失败或缺失时回退默认语言。
-fn initial_locale_from_settings(core: &yezi_core::runtime::CoreRuntime) -> i18n::Locale {
-    match core.settings().get_settings() {
-        Ok(map) => locale_from_settings_map(&map),
-        Err(err) => {
-            log::warn!(target: "app", "Failed to read persisted language, using default: {err}");
-            i18n::Locale::default()
-        }
-    }
+/// Prepare the first window's inputs before creating the GPUI application.
+fn prepare_startup(
+    core: &yezi_core::runtime::CoreRuntime,
+) -> yezi_core::services::ShellStartupSettings {
+    use yezi_core::db::{
+        UI_PREF_PENDING_SECTIONS, UI_PREF_PLATFORM_FILTER, UI_PREF_RECENT_VIEWS_MASK,
+        UI_PREF_STARRED_OPTS, UI_PREF_TRENDS_OPTS,
+    };
+    core.settings()
+        .shell_startup_settings(&[
+            UI_PREF_PLATFORM_FILTER,
+            stores::platform_filter::LEGACY_UI_PREF_PLATFORM_FILTER_KEY,
+            UI_PREF_RECENT_VIEWS_MASK,
+            UI_PREF_TRENDS_OPTS,
+            UI_PREF_STARRED_OPTS,
+            UI_PREF_PENDING_SECTIONS,
+        ])
+        .unwrap_or_else(|error| {
+            log::warn!(target: "app", "Failed to read startup settings: {error}");
+            Default::default()
+        })
 }
 
 fn locale_from_settings_map(map: &std::collections::HashMap<String, String>) -> i18n::Locale {

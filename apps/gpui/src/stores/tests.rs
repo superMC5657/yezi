@@ -697,7 +697,12 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             total_checked: 3,
             total_found: 1,
         }));
-    wait_until(cx, |cx| !store.read(cx).library.is_checking_updates);
+    wait_until(cx, |cx| {
+        let library = &store.read(cx).library;
+        !library.is_checking_updates
+            && library.updates.len() == 1
+            && library.updates[0].app_id == "acme/final-update"
+    });
 
     cx.read(|cx| {
         let s = store.read(cx);
@@ -844,6 +849,9 @@ async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestApp
     frame_trace::enable_for_test();
     cx.update(|cx| spawn_core_event_pump_with_stream(rx, cx))
         .await;
+    wait_until(cx, |cx| {
+        single.read(cx).library.updates.is_empty() && batch.read(cx).library.updates.is_empty()
+    });
     assert_eq!(*single_events.borrow(), *batch_events.borrow());
     assert!(matches!(batch_events.borrow().as_slice(), [
         AppEvent::DetailCacheInvalidate { app_id }, AppEvent::Toast(_), AppEvent::OAuthChanged
@@ -1000,6 +1008,7 @@ async fn platform_filter_persists_to_ui_prefs_and_restores_across_restart(cx: &m
             });
         });
 
+        cx.update(|cx| YeziGlobal::global(cx).writes.flush(&tokio));
         let saved = core
             .settings()
             .ui_prefs_get(UI_PREF_PLATFORM_FILTER_KEY)
@@ -1030,6 +1039,7 @@ async fn platform_filter_persists_to_ui_prefs_and_restores_across_restart(cx: &m
                 s.set_selected_platforms(BTreeSet::new(), cx);
             });
         });
+        cx.update(|cx| YeziGlobal::global(cx).writes.flush(&tokio));
     }
 
     {
@@ -1470,10 +1480,12 @@ async fn app_store_home_search_counts_and_toggle_favorite_failure_keeps_state(
 
             // 合法收藏切换持久化并更新 favorite_ids；非法 ID 拒绝且不写入
             s.toggle_favorite("acme/one", false, cx);
-            assert!(s.library.favorite_ids.contains("acme/one"));
             s.toggle_favorite("not a valid id", false, cx);
             assert!(!s.library.favorite_ids.contains("not a valid id"));
         });
+    });
+    wait_until(cx, |cx| {
+        store.read(cx).library.favorite_ids.contains("acme/one")
     });
 }
 
@@ -2285,12 +2297,12 @@ async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestA
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             s.unmanage_app("acme/alpha", cx);
-            assert_eq!(s.library.installed_apps.len(), 1);
-            assert!(s.library.is_checking_updates);
         })
     });
-    cx.condition(&store, |s, _| !s.library.is_checking_updates)
-        .await;
+    cx.condition(&store, |s, _| {
+        !s.library.is_checking_updates && s.library.installed_apps.is_empty()
+    })
+    .await;
     cx.read(|cx| {
         let s = store.read(cx);
         assert!(s.library.installed_apps.is_empty());

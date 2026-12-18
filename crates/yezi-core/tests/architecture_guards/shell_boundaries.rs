@@ -354,6 +354,7 @@ fn worker_parameter(item: &ItemFn) -> Option<usize> {
 // are independent of these names; no concrete DB implementation is required.
 const BLOCKING_METHODS: &[&str] = &[
     "get_settings",
+    "shell_startup_settings",
     "save_setting",
     "ui_prefs_get",
     "ui_prefs_set",
@@ -423,30 +424,19 @@ const RAW_DB_METHODS: &[&str] = &[
     "with_immediate_app_transaction",
 ];
 
-// Each allowance permits at most one existing call in that exact function.
-const GPUI_12_DEBT: &[(&str, &str, &str)] = &[
-    (GPUI_THEME, "read_db_settings", "theme_settings"),
-    (
-        GPUI_WINDOW,
-        "compute_main_window_options",
-        "window_size_inputs",
-    ),
-];
-
 fn lifecycle_exception(file: &str, owner: &str, call: &str) -> bool {
-    GPUI_12_DEBT.contains(&(file, owner, call))
-        || matches!(
-            (file, owner, call),
-            // Required initial state before starting the ordinary UI loop.
-            (TAURI_MAIN, "run", "tauri::async_runtime::block_on")
+    matches!(
+        (file, owner, call),
+        // Required initial state before starting the ordinary UI loop.
+        (TAURI_MAIN, "run", "tauri::async_runtime::block_on")
         | (TAURI_WINDOW, "apply_startup_size", "window_size_inputs")
         | (GPUI_RUNTIME, "bootstrap_core", "block_on")
-        | (GPUI_MAIN, "main", "initial_locale_from_settings")
-        | (GPUI_MAIN, "initial_locale_from_settings", "get_settings")
+        | (GPUI_MAIN, "main", "prepare_startup")
+        | (GPUI_MAIN, "prepare_startup", "shell_startup_settings")
         // Explicit teardown flushes, not a resize or UI command.
         | (TAURI_MAIN, "run", "flush_window_size")
         | (GPUI_MAIN, "main", "flush_window_size")
-        )
+    )
 }
 
 #[derive(Default)]
@@ -836,7 +826,7 @@ impl<'ast> Visit<'ast> for Guard<'_> {
             | ["open", ..]
             | ["reqwest", "blocking", ..]
             | ["tauri", "async_runtime", "block_on"]
-            | ["initial_locale_from_settings"] => true,
+            | ["prepare_startup"] => true,
             _ => false,
         };
         if io {
@@ -964,14 +954,6 @@ fn shells_keep_raw_database_and_blocking_io_off_foreground_paths() {
         .iter()
         .map(|(file, ast)| inspect(file, ast))
         .collect::<Vec<_>>();
-    for &(file, function, api) in GPUI_12_DEBT {
-        assert!(
-            guards
-                .iter()
-                .any(|g| g.file == file && g.allowed_seen.contains(&(function.into(), api.into()))),
-            "remove the spent #12 exception for {file}::{function} -> {api}"
-        );
-    }
     assert_clean(
         &guards
             .into_iter()
@@ -1170,16 +1152,13 @@ fn shell_guard_requires_real_primary_stream_and_rejects_either_raw_subscription(
 }
 
 #[test]
-fn shell_guard_bounds_known_gpui_startup_debt_to_one_specific_method_per_site() {
-    let matching = "fn read_db_settings() { global.core.settings().theme_settings(); }";
-    assert_clean(&snippet(GPUI_THEME, matching));
-    let duplicate = "fn read_db_settings() { core.settings().theme_settings(); core.settings().theme_settings(); }";
-    assert_eq!(snippet(GPUI_THEME, duplicate).len(), 1);
-    assert_eq!(snippet(GPUI_WINDOW, matching).len(), 1);
-    let moved = "fn paint() { core.settings().theme_settings(); }";
-    assert_eq!(snippet(GPUI_THEME, moved).len(), 1);
-    let preloop = "fn main() { initial_locale_from_settings(&core); app.run(move |ctx| {}); }";
+fn shell_guard_rejects_settings_reads_from_theme_and_window() {
+    let theme = "fn read_db_settings() { global.core.settings().theme_settings(); }";
+    assert_eq!(snippet(GPUI_THEME, theme).len(), 1);
+    let window = "fn compute_main_window_options() { core.settings().window_size_inputs(); }";
+    assert_eq!(snippet(GPUI_WINDOW, window).len(), 1);
+    let preloop = "fn main() { prepare_startup(&core); app.run(move |ctx| {}); }";
     assert_clean(&snippet(GPUI_MAIN, preloop));
-    let foreground = "fn main() { app.run(move |ctx| { initial_locale_from_settings(&core); }); }";
+    let foreground = "fn main() { app.run(move |ctx| { prepare_startup(&core); }); }";
     assert_eq!(snippet(GPUI_MAIN, foreground).len(), 1);
 }

@@ -2,6 +2,8 @@
 //! 统一装载启动快照、消费 10 类 `CoreEvent` 与 `Lagged` 快照重建、
 //! 分发 10 类强类型 `AppEvent`，并暴露跨视图同源派生选择器。
 
+#[cfg(test)]
+mod async_io_tests;
 mod catalog;
 mod events;
 mod install;
@@ -69,7 +71,6 @@ impl Global for GlobalAppStore {}
 
 /// 启动期一次性快照批次（后台线程装配，主线程一次性合入）。
 struct StartupSyncSnapshot {
-    settings: HashMap<String, String>,
     favorites: Vec<String>,
     watched: Vec<WatchedApp>,
     watch_notifications: Vec<WatchUpdatedPayload>,
@@ -136,6 +137,12 @@ pub struct AppStore {
     pending_changes: Option<events::CoreChanges>,
     views: super::view_dependencies::ViewDependencies,
     startup_loaded: bool,
+    persisted_settings: HashMap<String, String>,
+    pending_settings: HashMap<String, (u64, String)>,
+    settings_serial: u64,
+    last_setting_edits: HashMap<String, u64>,
+    settings_reload_serial: u64,
+    social_write_serials: HashMap<String, u64>,
     live_catalog_sync_received: bool,
     oauth_load_seq: u64,
     catalog_load_seq: u64,
@@ -147,6 +154,9 @@ pub struct AppStore {
     allowed_catalog: std::cell::RefCell<Option<queries::AllowedCatalog>>,
     last_resync_generation: u64,
     pub(crate) updates_revision: u64,
+    update_rules_revision: u64,
+    inventory_mutations_pending: usize,
+    inventory_refresh_deferred: bool,
     pub(crate) downloads_revision: u64,
     installed_platforms: std::cell::RefCell<Option<queries::InstalledPlatforms>>,
     installs: install::InstallQueue,
@@ -198,6 +208,12 @@ impl AppStore {
             pending_changes: None,
             views: Default::default(),
             startup_loaded: false,
+            persisted_settings: HashMap::new(),
+            pending_settings: HashMap::new(),
+            settings_serial: 0,
+            last_setting_edits: HashMap::new(),
+            settings_reload_serial: 0,
+            social_write_serials: HashMap::new(),
             live_catalog_sync_received: false,
             oauth_load_seq: 0,
             catalog_load_seq: 0,
@@ -208,6 +224,9 @@ impl AppStore {
             search_projection: Default::default(),
             allowed_catalog: Default::default(),
             updates_revision: 0,
+            update_rules_revision: 0,
+            inventory_mutations_pending: 0,
+            inventory_refresh_deferred: false,
             last_resync_generation: 0,
             downloads_revision: 0,
             installed_platforms: Default::default(),
@@ -217,7 +236,7 @@ impl AppStore {
         };
 
         if let Some(global) = YeziGlobal::try_global(cx) {
-            store.load_ui_prefs_sync(&global.core);
+            store.load_initial_preferences(global, cx);
         }
         store
     }

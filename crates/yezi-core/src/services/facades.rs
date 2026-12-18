@@ -1265,6 +1265,13 @@ impl SettingsFacade {
         super::settings::get_settings(&self.state)
     }
 
+    pub fn shell_startup_settings(
+        &self,
+        pref_keys: &[&str],
+    ) -> AppResult<super::settings::ShellStartupSettings> {
+        super::settings::shell_startup_settings(&self.state, pref_keys)
+    }
+
     pub fn save_setting(&self, key: &str, value: &str) -> AppResult<bool> {
         super::settings::save_setting(&self.state, key.to_string(), value.to_string())
     }

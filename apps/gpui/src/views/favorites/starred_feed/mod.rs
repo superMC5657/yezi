@@ -138,12 +138,7 @@ impl StarredFeed {
 
     fn load_saved_opts(cx: &App) -> Option<StarredOpts> {
         let global = YeziGlobal::try_global(cx)?;
-        let raw = global
-            .core
-            .settings()
-            .ui_prefs_get(STARRED_OPTS_PREF_KEY)
-            .ok()
-            .flatten();
+        let raw = global.ui_pref(STARRED_OPTS_PREF_KEY);
         StarredOpts::parse_json(raw.as_deref())
     }
 
@@ -157,10 +152,7 @@ impl StarredFeed {
             },
             None => StarredOpts::SelfAccount,
         };
-        let _ = global
-            .core
-            .settings()
-            .ui_prefs_set(STARRED_OPTS_PREF_KEY, &opts.to_json());
+        drop(global.set_ui_pref(cx, STARRED_OPTS_PREF_KEY, opts.to_json()));
     }
 
     fn can_read_query(key: &str, login: Option<&str>) -> bool {
@@ -340,11 +332,15 @@ impl StarredFeed {
             return;
         };
         if let Some(global) = YeziGlobal::try_global(cx) {
-            let _ = global.core.forge().save_starred_feed_cache(
-                &target.key,
-                &target.owner_scope(),
-                &json,
-            );
+            let forge = global.core.forge();
+            let key = target.key.clone();
+            let owner = target.owner_scope();
+            drop(global.writes.enqueue(
+                &global.tokio,
+                Arc::clone(&global.core),
+                format!("starred-cache:{key}"),
+                move || forge.save_starred_feed_cache(&key, &owner, &json),
+            ));
         }
     }
 
@@ -450,9 +446,10 @@ impl StarredFeed {
         spawn_core(
             cx,
             async move {
+                let forge = core.forge();
                 let cache = core
-                    .forge()
-                    .get_starred_feed_cache(&cache_key)
+                    .blocking(move || forge.get_starred_feed_cache(&cache_key))
+                    .await
                     .ok()
                     .flatten();
                 let Some(entry) = cache else {

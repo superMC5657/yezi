@@ -199,6 +199,22 @@ impl Database {
         Ok(pairs.into_iter().collect())
     }
 
+    /// Fetch just the preference keys needed for one shell startup.
+    pub fn get_ui_prefs(&self, keys: &[&str]) -> Result<HashMap<String, String>> {
+        let mut result = HashMap::new();
+        for chunk in keys.chunks(crate::BATCH_CHUNK) {
+            let marks = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("SELECT key, value FROM ui_prefs WHERE key IN ({marks})");
+            let rows = self.query_vec_uncached(&sql, rusqlite::params_from_iter(chunk), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            result.extend(rows);
+        }
+        Ok(result)
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         self.query_scalar_opt(
             "SELECT value FROM user_settings WHERE key = ?1",

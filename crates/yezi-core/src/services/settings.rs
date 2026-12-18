@@ -90,14 +90,19 @@ pub fn get_runtime_config() -> RuntimeConfigPayload {
 pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String>> {
     let db_settings = {
         let db = state.db()?;
-        let mut settings = db.get_all_settings()?;
-        settings.insert(
-            CATALOG_SOURCES.to_string(),
-            serde_json::to_string(&stored_catalog_extras(&db)?)?,
-        );
-        settings
+        db.get_all_settings()?
     };
+    effective_settings(db_settings)
+}
 
+fn effective_settings(
+    mut db_settings: HashMap<String, String>,
+) -> crate::AppResult<HashMap<String, String>> {
+    let catalog_sources = catalog_extras_from_settings(&db_settings);
+    db_settings.insert(
+        CATALOG_SOURCES.to_string(),
+        serde_json::to_string(&catalog_sources)?,
+    );
     let mut map = get_default_settings();
 
     for (k, v) in db_settings {
@@ -114,6 +119,36 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
         };
     }
     Ok(map)
+}
+
+/// One pre-window read of settings and the explicitly requested shell preferences.
+#[derive(Debug, Clone, Default)]
+pub struct ShellStartupSettings {
+    pub settings: HashMap<String, String>,
+    pub saved_window_size: Option<String>,
+    pub ui_prefs: HashMap<String, String>,
+}
+
+pub(crate) fn shell_startup_settings(
+    state: &AppState,
+    pref_keys: &[&str],
+) -> crate::AppResult<ShellStartupSettings> {
+    let (stored, saved_window_size, ui_prefs) = {
+        let db = state.db()?;
+        let mut stored = db.get_all_settings()?;
+        let saved_window_size = stored.remove(crate::window_size::SAVED_SIZE_KEY);
+        let pref_keys = pref_keys
+            .iter()
+            .map(|key| crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input))
+            .collect::<crate::AppResult<Vec<_>>>()?;
+        let ui_prefs = db.get_ui_prefs(&pref_keys)?;
+        (stored, saved_window_size, ui_prefs)
+    };
+    Ok(ShellStartupSettings {
+        settings: effective_settings(stored)?,
+        saved_window_size,
+        ui_prefs,
+    })
 }
 
 pub use yezi_desktop::sync_launch_on_startup_for_channel;
@@ -134,6 +169,24 @@ pub(crate) fn canonical_mirror_setting(value: &str) -> &str {
         "ghproxy" => crate::config::legacy_mirror_for_migration(),
         url => url,
     }
+}
+
+/// Pure validation and normalization shared with optimistic settings editors.
+pub fn prepared_setting_value(key: &str, value: &str) -> crate::AppResult<String> {
+    if !is_managed_setting_key(key) {
+        return Err(crate::AppError::new(format!("未知的设置键: {}", key)));
+    }
+    if key == CATALOG_SOURCES {
+        let extras = parse_catalog_sources(value).map_err(crate::AppError::invalid_input)?;
+        return Ok(serde_json::to_string(&extras)?);
+    }
+    validate_setting_value(key, value).map_err(crate::AppError::new)?;
+    let normalized = crate::db::normalize_setting_value(key, value);
+    Ok(if key == "active_mirror" {
+        canonical_mirror_setting(&normalized).to_owned()
+    } else {
+        normalized
+    })
 }
 
 /// `save_setting` 核心逻辑（拆出供单测直测状态同步）。
@@ -157,13 +210,11 @@ pub(crate) fn save_setting_inner(
         state.events.emit(crate::events::CoreEvent::CatalogSynced);
         return Ok(true);
     }
-    validate_setting_value(key, value).map_err(crate::AppError::new)?;
-    let value = crate::db::normalize_setting_value(key, value);
+    let value = prepared_setting_value(key, value)?;
     if key == "active_mirror" {
         let mut mirror = state.mirror.lock().map_err(|e| e.to_string())?;
-        let value = canonical_mirror_setting(&value);
-        state.db()?.set_setting(key, value)?;
-        return Ok(mirror.set_active_mirror(value));
+        state.db()?.set_setting(key, &value)?;
+        return Ok(mirror.set_active_mirror(&value));
     }
     {
         let db = state.db()?;

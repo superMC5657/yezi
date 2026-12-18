@@ -167,11 +167,7 @@ impl AppStore {
                 self.library.is_checking_updates = false;
                 self.library.update_check_progress = None;
                 if !covered {
-                    if let Some(global) = YeziGlobal::try_global(cx) {
-                        if let Ok(cached) = global.core.updates().get_cached_updates() {
-                            self.library.replace_updates(cached);
-                        }
-                    }
+                    self.refresh_cached_updates(cx);
                 }
             }
         }
@@ -242,7 +238,9 @@ impl AppStore {
             AppEvent::CatalogSynced => {
                 self.reload_catalog_and_custom(cx);
             }
-            AppEvent::AffinityUpdated | AppEvent::RepositoryStar { .. } => {}
+            AppEvent::AffinityUpdated
+            | AppEvent::ImportedSettingsReady
+            | AppEvent::RepositoryStar { .. } => {}
             AppEvent::ViewNearBottom { .. } => {}
         }
         let notify = !matches!(

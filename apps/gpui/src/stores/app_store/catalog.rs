@@ -444,24 +444,65 @@ impl AppStore {
             return;
         };
         let core = Arc::clone(&global.core);
-        self.load_catalog_sources(&core);
         let custom_seq = self.custom_reload_seq;
+        let settings_serial = self.settings_serial;
+        self.settings_reload_serial = self.settings_reload_serial.wrapping_add(1);
+        let reload_serial = self.settings_reload_serial;
+        let pending_keys = self
+            .pending_settings
+            .keys()
+            .cloned()
+            .collect::<HashSet<_>>();
+        let social_serials = self.social_write_serials.clone();
         spawn_core(
             cx,
             async move {
-                let settings = core.settings().get_settings().unwrap_or_default();
-                let favorites = core.social().get_favorites().unwrap_or_default();
-                let watched = core.social().get_watched_apps().unwrap_or_default();
-                let custom = core.custom().list_custom_apps(true).unwrap_or_default();
-                (settings, favorites, watched, custom)
+                let db_core = Arc::clone(&core);
+                core.blocking(move || {
+                    Ok((
+                        db_core.settings().get_settings().ok(),
+                        db_core.social().get_favorites().ok(),
+                        db_core.social().get_watched_apps().ok(),
+                        db_core.custom().list_custom_apps(true).ok(),
+                    ))
+                })
+                .await
             },
-            move |this, (settings, favorites, watched, custom), cx| {
-                this.apply_persisted_settings_map(&settings, cx);
-                this.library.set_favorites_from_raw(&favorites);
-                this.library.set_watched_from_entries(&watched);
+            move |this, result, cx| {
+                let Ok((settings, favorites, watched, custom)) = result else {
+                    return;
+                };
+                if reload_serial != this.settings_reload_serial {
+                    return;
+                }
+                if let Some(settings) = settings {
+                    for (key, value) in settings {
+                        if !pending_keys.contains(&key)
+                            && !this.pending_settings.contains_key(&key)
+                            && this
+                                .last_setting_edits
+                                .get(&key)
+                                .is_none_or(|serial| *serial <= settings_serial)
+                        {
+                            this.persisted_settings.insert(key, value);
+                        }
+                    }
+                    this.render_effective_settings(None, cx);
+                    cx.emit(AppEvent::ImportedSettingsReady);
+                }
+                if this.social_write_serials == social_serials {
+                    if let Some(favorites) = favorites {
+                        this.library.set_favorites_from_raw(&favorites);
+                    }
+                    if let Some(watched) = watched {
+                        this.library.set_watched_from_entries(&watched);
+                    }
+                }
                 if custom_seq == this.custom_reload_seq {
-                    this.library.set_custom_app_entries(custom.clone());
-                    this.catalog.sync_local_library_from_entries(&custom);
+                    if let Some(custom) = custom {
+                        this.library.set_custom_app_entries(custom.clone());
+                        this.catalog.sync_local_library_from_entries(&custom);
+                    }
                 }
                 cx.notify();
             },
