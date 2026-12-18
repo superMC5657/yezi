@@ -530,8 +530,9 @@ fn plaza_reactions_reply_and_draft_share_the_modal_navigation_context(cx: &mut T
         m.composer_input
             .update(cx, |input, cx| input.set_selected_range(range, cx));
     });
-    vcx.simulate_keystrokes("ctrl-b");
+    vcx.simulate_keystrokes("secondary-b");
     draw(&mut vcx);
+    modal.read_with(&vcx, |m, _| assert_eq!(m.draft_text, "@maker **已有草稿**"));
     click(&mut vcx, "lp-disc-open-detail");
     vcx.simulate_keystrokes("escape");
     draw(&mut vcx);
