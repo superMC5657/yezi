@@ -130,7 +130,7 @@ fn test_split_github_repo_id_and_session_roundtrip() {
         has_org_scope: true,
         is_expired: false,
     };
-    save_oauth_session(&db, "gho_test_token", Some(&user));
+    save_oauth_session(&db, "gho_test_token", Some(&user)).unwrap();
     let (loaded, has_token) = load_oauth_user_snapshot(&db);
     assert_eq!(loaded, Some(user));
     assert!(has_token);
@@ -246,7 +246,7 @@ fn seed_session_fixture(db: &crate::db::Database, host_token: Option<&str>) {
         has_org_scope: true,
         is_expired: false,
     };
-    save_oauth_session(db, "gho_live", Some(&user));
+    save_oauth_session(db, "gho_live", Some(&user)).unwrap();
     if let Some(tok) = host_token {
         db.exec_write(
             "INSERT INTO host_tokens (host, token, updated_at) VALUES ('github.com', ?1, 1)",

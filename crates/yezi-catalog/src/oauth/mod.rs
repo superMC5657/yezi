@@ -190,6 +190,8 @@ pub(crate) async fn authed_req(
 ) -> Result<yezi_net::executor::HttpResponse, String> {
     let headers = star::auth_headers(token)?;
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
+    let quota_order = quota.order();
     let mut req = crate::shared_http_client()
         .request(method.clone(), url)
         .headers(headers);
@@ -202,7 +204,7 @@ pub(crate) async fn authed_req(
     let resp = send_api(req)
         .await
         .map_err(|e| format!("{send_err}: {e}"))?;
-    crate::notify_rate_limit("github.com", resp.headers());
+    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
     auth_attempt.check_401(resp.status().as_u16(), "op=authenticated-github-request");
     Ok(resp)
 }
@@ -352,11 +354,21 @@ pub fn load_oauth_user_snapshot(db: &crate::db::Database) -> (Option<OAuthUser>,
 }
 
 /// 持久化 OAuth 登录令牌与用户快照。
-pub fn save_oauth_session(db: &crate::db::Database, token: &str, user: Option<&OAuthUser>) {
-    let _ = db.set_setting(SETTING_OAUTH_TOKEN, token);
-    if let Some(u) = user {
-        save_oauth_user_snapshot(db, u);
-    }
+pub fn save_oauth_session(
+    db: &crate::db::Database,
+    token: &str,
+    user: Option<&OAuthUser>,
+) -> crate::AppResult<()> {
+    db.with_immediate_app_transaction(|| {
+        db.set_setting(SETTING_OAUTH_TOKEN, token)?;
+        if let Some(user) = user {
+            db.set_setting(SETTING_OAUTH_USER, &serde_json::to_string(user)?)?;
+        } else {
+            db.remove_setting(SETTING_OAUTH_USER)?;
+        }
+        db.advance_oauth_quota_owner()?;
+        Ok(())
+    })
 }
 
 /// 持久化 OAuth 用户快照。

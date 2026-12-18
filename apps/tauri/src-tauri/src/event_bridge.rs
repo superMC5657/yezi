@@ -219,6 +219,8 @@ struct ResyncPayload {
     oauth_user: Option<Option<yezi_core::oauth::OAuthUser>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cached_updates: Option<Vec<UpdateItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_quotas: Option<Vec<yezi_core::models::HostQuotaEvent>>,
 }
 
 async fn emit_resync_snapshot<R: tauri::Runtime>(
@@ -245,7 +247,9 @@ async fn emit_resync_snapshot<R: tauri::Runtime>(
     for task in snap.downloads {
         let _ = handle.emit("yezi://download-progress", task.progress);
     }
-    for quota in snap.host_quotas.into_iter().flatten() {
+    // Keep the legacy per-host replay, but publish the authoritative set too:
+    // an empty set must clear a missed logout/tombstone.
+    for quota in snap.host_quotas.iter().flatten() {
         let _ = handle.emit("yezi://quota-updated", quota);
     }
     for row in cached_updates.iter().flatten() {
@@ -270,6 +274,7 @@ async fn emit_resync_snapshot<R: tauri::Runtime>(
             generation: snap.generation,
             oauth_user: snap.oauth_user,
             cached_updates,
+            host_quotas: snap.host_quotas,
         },
     );
 }
@@ -301,6 +306,7 @@ pub fn spawn<R: tauri::Runtime>(
                         pending: true,
                         generation,
                         oauth_user: None,
+                        host_quotas: None,
                         cached_updates: None,
                     },
                 );
@@ -363,20 +369,23 @@ mod tests {
             pending: false,
             generation: 2,
             oauth_user: None,
+            host_quotas: None,
             cached_updates: None,
         };
         let value = serde_json::to_value(&unknown).unwrap();
         assert!(value.get("oauth_user").is_none());
         assert!(value.get("cached_updates").is_none());
+        assert!(value.get("host_quotas").is_none());
         let empty = ResyncPayload {
             oauth_user: Some(None),
             cached_updates: Some(Vec::new()),
+            host_quotas: Some(Vec::new()),
             ..unknown
         };
         assert_eq!(
             serde_json::to_value(empty).unwrap(),
             serde_json::json!({
-                "pending": false, "generation": 2, "oauth_user": null, "cached_updates": []
+                "pending": false, "generation": 2, "oauth_user": null, "cached_updates": [], "host_quotas": []
             })
         );
     }
@@ -391,6 +400,86 @@ mod icon_event_tests {
         Listener,
     };
     use yezi_core::runtime::BootstrapOptions;
+
+    #[test]
+    fn native_quota_bridge_keeps_fifty_legacy_frames_and_replaces_after_a_missed_clear() {
+        let home = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        opts.data_dir = Some(home.path().to_path_buf());
+        let core = tauri::async_runtime::block_on(async { CoreRuntime::bootstrap(opts).unwrap() });
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let icons = IconForwarder::new(AssetPresenter::for_app(app.handle(), &core), &core);
+        let (live, observed) = std::sync::mpsc::channel();
+        app.listen_any("yezi://quota-updated", move |event| {
+            live.send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap())
+                .unwrap();
+        });
+        let (snapshots, recovered) = std::sync::mpsc::channel();
+        app.listen_any("yezi://resync-snapshot", move |event| {
+            snapshots
+                .send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap())
+                .unwrap();
+        });
+        let mut stream = yezi_core::event_stream::CoreEventStream::new(core.clone());
+        turns_forward_live_quotas(&core, &app, &icons, &mut stream);
+        let rows = observed.try_iter().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 50);
+        assert_eq!(rows[0]["rate_limit_remaining"], 100);
+        assert_eq!(rows[49]["rate_limit_remaining"], 51);
+        assert!(
+            rows[0].get("revision").is_none(),
+            "old wire DTO is unchanged"
+        );
+        tauri::async_runtime::block_on(async {
+            let mut witness = core.events.subscribe();
+            core.notify_auth_expired();
+            loop {
+                if matches!(witness.recv().await, Ok(CoreEvent::OAuthExpired)) {
+                    break;
+                }
+            }
+            for _ in 0..yezi_core::events::EventHub::DEFAULT_CAPACITY + 1 {
+                core.events.emit(CoreEvent::AffinityUpdated);
+            }
+            let Some(yezi_core::event_stream::BridgedEvent::Resync { snapshot, .. }) =
+                stream.next(|_| {}).await
+            else {
+                panic!("expected real lag after a missed quota clear");
+            };
+            emit_resync_snapshot(app.handle(), &icons.presenter, snapshot).await;
+        });
+        let latest = recovered
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(latest["host_quotas"], serde_json::json!([]));
+        assert!(tauri::async_runtime::block_on(core.shutdown()));
+    }
+
+    fn turns_forward_live_quotas(
+        core: &Arc<CoreRuntime>,
+        app: &tauri::App<tauri::test::MockRuntime>,
+        icons: &IconForwarder,
+        stream: &mut yezi_core::event_stream::CoreEventStream,
+    ) {
+        tauri::async_runtime::block_on(async {
+            let mut headers = Default::default();
+            core.notify_rate_limit("github.com", &headers);
+            headers.insert("x-ratelimit-limit", "6000".parse().unwrap());
+            for left in (51..=100).rev() {
+                headers.insert("x-ratelimit-remaining", left.to_string().parse().unwrap());
+                core.notify_rate_limit("github.com", &headers);
+                let Some(yezi_core::event_stream::BridgedEvent::Event(event)) =
+                    stream.next(|_| {}).await
+                else {
+                    panic!("live quota event missing");
+                };
+                forward(app.handle(), icons, event, None).await;
+            }
+        });
+    }
 
     fn test_event(path: std::path::PathBuf) -> IconReadyPayload {
         IconReadyPayload {

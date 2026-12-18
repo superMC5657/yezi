@@ -1,3 +1,4 @@
+import type { HostQuota } from './settings';
 import { listen } from '@tauri-apps/api/event';
 import type {
   DeveloperProfile,
@@ -166,6 +167,7 @@ export interface RecoverySnapshot {
   generation: number;
   oauth_user?: OAuthUser | null;
   cached_updates?: UpdateItem[];
+  host_quotas?: HostQuota[];
 }
 
 export async function onResyncSnapshot(callback: (snapshot: RecoverySnapshot) => void): Promise<() => void> {

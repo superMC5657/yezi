@@ -84,6 +84,8 @@ pub struct RuntimeSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_updates: Option<Vec<models::UpdateItem>>,
     pub host_quotas: Option<Vec<models::HostQuotaEvent>>,
+    #[serde(skip)]
+    pub quota_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_user: Option<Option<crate::oauth::OAuthUser>>,
 }
@@ -409,7 +411,7 @@ impl CoreRuntime {
         let mirror_summary = mirror.active_summary();
 
         let events = Arc::new(EventHub::default());
-        let (quota_tx, mut quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
+        let (quota_tx, quota_rx) = mpsc::unbounded_channel::<yezi_net::signals::QuotaWrite>();
         let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<u64>();
         let signals = RuntimeSignals::with_channels_in(Arc::clone(&events), quota_tx, auth_tx, net)
             .with_runtime_tasks(tasks);
@@ -417,11 +419,12 @@ impl CoreRuntime {
             .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)
             .ok()
             .flatten();
-        signals.replace_oauth_session(
+        signals.replace_oauth_session_with_fallback(
             saved_oauth
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
+            saved_token.as_deref(),
         );
 
         let db_arc = Arc::new(Mutex::new(db));
@@ -502,27 +505,15 @@ impl CoreRuntime {
         // durable operation can still enqueue a quota or OAuth update.
         {
             let tasks = signals.tasks();
-            let quota_stop = tasks.signal_shutdown();
-            let quota_hub = Arc::clone(&events);
-            let db_for_quota = Arc::clone(&db_arc);
-            tasks.spawn_signal_processor(&opts.tokio, async move {
-                while let Some(ev) = next_drained(&mut quota_rx, &quota_stop).await {
-                    let db = Arc::clone(&db_for_quota);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(db) = db.lock() {
-                            let _ = db.update_host_rate_limit(
-                                &ev.host,
-                                ev.rate_limit_remaining,
-                                ev.rate_limit_limit,
-                                ev.rate_limit_reset,
-                            );
-                        }
-                        ev
-                    })
-                    .await
-                    .map(|ev| quota_hub.emit(CoreEvent::QuotaUpdated(ev)));
-                }
-            });
+            tasks.spawn_signal_processor(
+                &opts.tokio,
+                crate::quota_writer::run(
+                    quota_rx,
+                    tasks.signal_shutdown(),
+                    Arc::clone(&db_arc),
+                    signals.clone(),
+                ),
+            );
 
             let auth_stop = tasks.signal_shutdown();
             let auth_hub = Arc::clone(&events);
@@ -540,15 +531,15 @@ impl CoreRuntime {
                         if !state.signals.is_auth_generation(generation) {
                             return;
                         }
-                        if crate::oauth::revoke_oauth_session(
+                        if let Ok(fallback) = crate::oauth::revoke_oauth_session(
                             &state.catalog.context,
                             &db,
                             &state.github_token,
                             crate::oauth::RevokeReason::AuthExpired401,
-                        )
-                        .is_ok()
-                        {
-                            state.signals.replace_oauth_session(None);
+                        ) {
+                            state
+                                .signals
+                                .replace_oauth_session_with_fallback(None, fallback.as_deref());
                             state
                                 .social_clock
                                 .lock()
@@ -675,9 +666,10 @@ impl CoreRuntime {
     pub(crate) fn read_snapshot(&self, generation: u64) -> RuntimeSnapshot {
         let downloads = self.state.downloads.snapshot();
         let cached_updates = crate::services::updates_check::get_cached_updates(&self.state).ok();
-        let host_quotas = self
+        let (host_quotas, quota_revision) = self
             .signals
-            .quota_snapshot(|| self.state.db().ok()?.list_host_quotas().ok());
+            .quota_snapshot_marked(|| self.state.db().ok()?.list_host_quotas().ok())
+            .map_or((None, 0), |(rows, revision)| (Some(rows), revision));
         let oauth_user = self.state.db().ok().and_then(|db| {
             let (user, token) = crate::oauth::read_oauth_user_snapshot(&db).ok()?;
             if user.is_none() && token {
@@ -691,6 +683,7 @@ impl CoreRuntime {
             downloads,
             cached_updates,
             host_quotas,
+            quota_revision,
             oauth_user,
         }
     }
@@ -1097,11 +1090,22 @@ mod tests {
             assert!(crate::check_auth_expired(401, "local session fixture"));
         })
         .await;
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut rec1,
+            Duration::from_secs(2),
+        )
+        .await;
         assert!(matches!(
             rec1.recv_timeout(Duration::from_secs(2)).await,
             Some(CoreEvent::OAuthExpired)
         ));
         assert!(!rt1.signals.is_auth_generation(gen1));
+        assert!(
+            rec1.recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
+        );
         assert!(rt2.signals.is_auth_generation(gen2));
         assert!(rec2.drain().is_empty());
 
@@ -1280,7 +1284,8 @@ mod tests {
                     has_org_scope: false,
                     is_expired: false,
                 }),
-            );
+            )
+            .unwrap();
         };
         write_session("synthetic-session-a", "alice");
         let requested = Arc::new(Semaphore::new(0));
@@ -1344,6 +1349,11 @@ mod tests {
         assert!(identity
             .unwrap()
             .is_some_and(|u| u.login == "bob" && !u.is_expired));
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut recorded,
+            Duration::from_secs(2),
+        )
+        .await;
         assert!(
             recorded
                 .recv_timeout(Duration::from_millis(250))
@@ -1366,6 +1376,11 @@ mod tests {
         assert!(user.is_some_and(|u| u.login == "bob" && !u.is_expired));
 
         let _ = strict("synthetic-session-b").await;
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut recorded,
+            Duration::from_secs(2),
+        )
+        .await;
         assert!(matches!(
             recorded.recv_timeout(Duration::from_secs(2)).await,
             Some(CoreEvent::OAuthExpired)
@@ -1373,6 +1388,13 @@ mod tests {
         let (user, has_oauth) = crate::oauth::load_oauth_user_snapshot(&rt.state.db().unwrap());
         assert!(!has_oauth);
         assert!(user.is_some_and(|u| u.login == "bob" && u.is_expired));
+        assert!(
+            recorded
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
+        );
     }
 
     #[tokio::test]
@@ -1389,7 +1411,7 @@ mod tests {
             has_org_scope: true,
             is_expired: false,
         };
-        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user));
+        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user)).unwrap();
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::AUTHORIZATION,
@@ -1400,7 +1422,12 @@ mod tests {
         assert!(attempt.check_401(401, "queued-401-fixture"));
         // On the current-thread runtime no worker can receive this until the
         // first await, after the new generation is already committed.
-        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user));
+        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user)).unwrap();
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut events,
+            Duration::from_secs(2),
+        )
+        .await;
         assert!(events
             .recv_timeout(Duration::from_millis(250))
             .await
@@ -1409,11 +1436,23 @@ mod tests {
 
         let attempt = AuthAttempt::for_headers(Some(&rt.state.signals), &headers);
         assert!(attempt.check_401(401, "current-401-fixture"));
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut events,
+            Duration::from_secs(2),
+        )
+        .await;
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(2)).await,
             Some(CoreEvent::OAuthExpired)
         ));
         assert!(rt.state.active_github_token().is_none());
+        assert!(
+            events
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
+        );
     }
 
     #[tokio::test]
@@ -1421,21 +1460,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
 
-        {
-            let db = rt.state.db().unwrap();
-            crate::oauth::save_oauth_session(
-                &db,
-                "gho_expired_token",
-                Some(&crate::oauth::OAuthUser {
-                    login: "alice".to_string(),
-                    avatar_url: "https://example.com/alice.png".to_string(),
-                    has_list_scope: true,
-                    has_org_scope: false,
-                    is_expired: false,
-                }),
-            );
-        }
-        *rt.state.github_token.lock().unwrap() = Some("gho_expired_token".to_string());
+        let fixture = "gho_expired_token";
+        crate::services::oauth::store_oauth_login(
+            &rt.state,
+            fixture,
+            Some(&crate::oauth::OAuthUser {
+                login: "alice".to_string(),
+                avatar_url: "https://example.com/alice.png".to_string(),
+                has_list_scope: true,
+                has_org_scope: false,
+                is_expired: false,
+            }),
+        )
+        .unwrap();
+        rt.state.signals.notify_rate_limit_event(
+            serde_json::from_value(serde_json::json!({
+                "host": "github.com", "rate_limit_remaining": 12, "rate_limit_limit": 60,
+            }))
+            .unwrap(),
+        );
 
         let mut rec = EventRecorder::new(&rt.events);
 
@@ -1446,14 +1489,21 @@ mod tests {
                 .header("x-ratelimit-limit", "60")
         })
         .await;
-        let client = reqwest::Client::new();
-        let resp = client
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
             .get(format!("{}/user", srv.base))
             .send()
             .await
             .unwrap();
         rt.scope(async {
-            crate::notify_rate_limit("github.com", resp.headers());
+            let attempt = yezi_net::signals::QuotaAttempt::for_headers(
+                None,
+                "github.com",
+                &reqwest::header::HeaderMap::new(),
+            );
+            attempt.observe(attempt.order(), resp.status().as_u16(), resp.headers());
             assert!(crate::check_auth_expired(
                 resp.status().as_u16(),
                 "test-401-order"
@@ -1485,22 +1535,17 @@ mod tests {
                 }
                 CoreEvent::QuotaUpdated(q) => {
                     saw_quota = true;
-                    assert_eq!(q.rate_limit_remaining, Some(59));
-                    let db = rt.state.db().unwrap();
-                    let quotas = db.list_host_quotas().unwrap();
-                    assert!(
-                        quotas
-                            .iter()
-                            .any(|row| row.host == "github.com"
-                                && row.rate_limit_remaining == Some(59)),
-                        "quota must be persisted in DB before QuotaUpdated"
+                    assert_eq!(
+                        q.rate_limit_remaining, None,
+                        "401 headers cannot publish stale OAuth quotas"
                     );
                 }
                 _ => {}
             }
         }
         assert!(saw_expired, "expected CoreEvent::OAuthExpired");
-        assert!(saw_quota, "expected CoreEvent::QuotaUpdated");
+        assert!(saw_quota, "expected session quota invalidation");
+        assert!(rt.network().list_host_quotas().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1535,12 +1580,17 @@ mod tests {
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
         {
             let db = rt.state.db().unwrap();
-            crate::oauth::save_oauth_session(&db, "gho_no_bg", None);
+            crate::oauth::save_oauth_session(&db, "gho_no_bg", None).unwrap();
         }
         *rt.state.github_token.lock().unwrap() = Some("gho_no_bg".to_string());
         let mut rec = EventRecorder::new(&rt.events);
 
         rt.notify_auth_expired();
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut rec,
+            Duration::from_millis(500),
+        )
+        .await;
         let ev = rec.recv_timeout(Duration::from_millis(500)).await;
         assert!(matches!(ev, Some(CoreEvent::OAuthExpired)));
         assert!(rt.state.github_token.lock().unwrap().is_none());
@@ -1552,6 +1602,10 @@ mod tests {
         let ev = rec.recv_timeout(Duration::from_millis(500)).await;
         assert!(
             matches!(ev, Some(CoreEvent::QuotaUpdated(q)) if q.rate_limit_remaining == Some(7))
+        );
+        assert!(
+            rec.recv_timeout(Duration::from_millis(250)).await.is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
         );
     }
 
@@ -1865,6 +1919,7 @@ async fn issue34_shutdown_cancels_reads_drains_real_sqlite_and_tracks_running_bl
                         host: "fixture.invalid".into(),
                         rate_limit_remaining: Some(23),
                         rate_limit_limit: Some(60),
+                        revision: 0,
                         rate_limit_reset: Some(90),
                     });
                     signals.notify_auth_expired();

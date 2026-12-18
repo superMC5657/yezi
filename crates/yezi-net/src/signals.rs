@@ -1,6 +1,8 @@
 //! 运行时任务局部信号路由（限流配额 / 401 过期 / 画像更新）与共享 HTTP 客户端入口。
 
 use crate::events::{CoreEvent, EventHub};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use yezi_model::models::HostQuotaEvent;
@@ -15,13 +17,128 @@ static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 #[derive(Default)]
 struct QuotaSnapshot {
     complete: bool,
-    latest: std::collections::BTreeMap<String, HostQuotaEvent>,
+    latest: BTreeMap<String, HostQuotaEvent>,
+    orders: BTreeMap<String, u64>,
+    revision: u64,
+    session_epoch: u64,
+}
+
+#[derive(Default)]
+struct QuotaState {
+    snapshot: Mutex<QuotaSnapshot>,
+    issued: AtomicU64,
+}
+
+/// An accepted observation ordered before publication and handed to the durable worker.
+#[derive(Clone)]
+pub struct QuotaWrite {
+    pub event: HostQuotaEvent,
+    /// Only the GitHub quota slot follows this runtime's changing OAuth account.
+    pub oauth_generation: Option<u64>,
+}
+
+pub fn is_github_quota_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("api.github.com")
+}
+
+fn credential(headers: &reqwest::header::HeaderMap) -> Option<&str> {
+    headers
+        .get(reqwest::header::AUTHORIZATION)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|header| header.split_once(' '))
+        .filter(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token")
+        })
+        .map(|(_, token)| token)
+        .filter(|token| !token.is_empty())
+}
+
+fn fingerprint(token: &str) -> String {
+    yezi_model::sha256_digest_hex(token.as_bytes())
+}
+
+/// Capture provenance before sending, not while processing possibly late response headers.
+pub struct QuotaAttempt {
+    // Deep README/forge continuations already retain the auth attempt.
+    // Keep the additional quota stamp pointer-sized across awaits.
+    authority: Option<Box<QuotaAuthority>>,
+}
+
+struct QuotaAuthority {
+    signals: RuntimeSignals,
+    host: String,
+    generation: Option<u64>,
+}
+
+impl QuotaAttempt {
+    pub fn for_headers(
+        signals: Option<&RuntimeSignals>,
+        host: &str,
+        headers: &reqwest::header::HeaderMap,
+    ) -> Self {
+        let host = host.trim().to_ascii_lowercase();
+        let authority = signals
+            .cloned()
+            .or_else(RuntimeSignals::current)
+            .and_then(|signals| {
+                let mut generation = None;
+                if is_github_quota_host(&host) {
+                    let request = signals.request_generation();
+                    let session = signals.oauth_session.lock().ok()?;
+                    let sent = credential(headers).map(fingerprint);
+                    if request != session.generation || sent != session.quota_fingerprint {
+                        return None;
+                    }
+                    generation = Some(request);
+                }
+                Some(Box::new(QuotaAuthority {
+                    signals,
+                    host,
+                    generation,
+                }))
+            });
+        Self { authority }
+    }
+
+    /// Reserve an order for an actual transport attempt, including retries.
+    pub fn order(&self) -> u64 {
+        self.authority
+            .as_ref()
+            .map_or(0, |authority| authority.signals.next_quota_order())
+    }
+
+    pub fn observe(&self, order: u64, status: u16, headers: &reqwest::header::HeaderMap) {
+        if status == 401 {
+            return;
+        }
+        let Some(authority) = self.authority.as_deref() else {
+            return;
+        };
+        let QuotaAuthority {
+            signals,
+            host,
+            generation,
+        } = authority;
+        let Some((remaining, limit, reset)) = extract_rate_limit_headers(headers) else {
+            return;
+        };
+        if signals.accept_quota(
+            quota_payload(host, remaining, limit, reset),
+            *generation,
+            order,
+        ) {
+            signals
+                .net()
+                .observe_quota_warning(host, remaining, limit, reset);
+        }
+    }
 }
 
 #[derive(Default)]
 struct OAuthSession {
     generation: u64,
     fingerprint: Option<String>,
+    quota_fingerprint: Option<String>,
 }
 
 /// A request's revocation authority, bound before transport to the credential it
@@ -93,8 +210,8 @@ impl AuthAttempt {
 pub struct RuntimeSignals {
     pub(crate) net: Arc<crate::context::NetContext>,
     events: Arc<EventHub>,
-    latest_quotas: Arc<Mutex<QuotaSnapshot>>,
-    quota_tx: Option<mpsc::UnboundedSender<HostQuotaEvent>>,
+    latest_quotas: Arc<QuotaState>,
+    quota_tx: Option<mpsc::UnboundedSender<QuotaWrite>>,
     auth_tx: Option<mpsc::UnboundedSender<u64>>,
     oauth_session: Arc<Mutex<OAuthSession>>,
     flights: Arc<crate::singleflight::FlightRegistry>,
@@ -120,7 +237,7 @@ impl RuntimeSignals {
 
     pub fn with_channels(
         events: Arc<EventHub>,
-        quota_tx: mpsc::UnboundedSender<HostQuotaEvent>,
+        quota_tx: mpsc::UnboundedSender<QuotaWrite>,
         auth_tx: mpsc::UnboundedSender<u64>,
     ) -> Self {
         Self::with_channels_in(events, quota_tx, auth_tx, Arc::default())
@@ -128,7 +245,7 @@ impl RuntimeSignals {
 
     pub fn with_channels_in(
         events: Arc<EventHub>,
-        quota_tx: mpsc::UnboundedSender<HostQuotaEvent>,
+        quota_tx: mpsc::UnboundedSender<QuotaWrite>,
         auth_tx: mpsc::UnboundedSender<u64>,
         net: Arc<crate::context::NetContext>,
     ) -> Self {
@@ -223,10 +340,40 @@ impl RuntimeSignals {
     /// Call under the Core credential-write lock for every login, revocation or
     /// logout, including a new login that presents the same token.
     pub fn replace_oauth_session(&self, oauth_token: Option<&str>) {
+        self.replace_oauth_session_with_fallback(oauth_token, None);
+    }
+
+    /// PAT fallback can observe quotas but never acquires authority to revoke OAuth.
+    pub fn replace_oauth_session_with_fallback(
+        &self,
+        oauth_token: Option<&str>,
+        fallback: Option<&str>,
+    ) {
         let mut session = self.oauth_session.lock().unwrap_or_else(|e| e.into_inner());
+        let announce = session.generation != 0;
         session.generation += 1;
-        session.fingerprint =
-            oauth_token.map(|token| yezi_model::sha256_digest_hex(token.as_bytes()));
+        session.fingerprint = oauth_token.map(fingerprint);
+        session.quota_fingerprint = oauth_token.or(fallback).map(fingerprint);
+        let mut quotas = self
+            .latest_quotas
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        quotas.session_epoch = session.generation;
+        if announce {
+            for host in ["api.github.com", "github.com"] {
+                quotas.latest.remove(host);
+                quotas.orders.remove(host);
+                quotas.revision += 1;
+                self.events.emit(CoreEvent::QuotaUpdated(HostQuotaEvent {
+                    host: host.into(),
+                    rate_limit_remaining: None,
+                    rate_limit_limit: None,
+                    rate_limit_reset: None,
+                    revision: quotas.revision,
+                }));
+            }
+        }
     }
 
     /// Opaque credential session, distinct even if a new login has the same name or token.
@@ -257,20 +404,35 @@ impl RuntimeSignals {
         }
     }
 
-    /// Read the persisted baseline once; live observations always win, including ones
-    /// received concurrently with the cold read. A failed cold read remains retryable.
+    /// Read a persisted baseline once. A missing read never claims a full snapshot.
     pub fn quota_snapshot(
         &self,
         cold: impl FnOnce() -> Option<Vec<HostQuotaEvent>>,
     ) -> Option<Vec<HostQuotaEvent>> {
-        let lock = || self.latest_quotas.lock().unwrap_or_else(|e| e.into_inner());
+        self.quota_snapshot_marked(cold).map(|(rows, _)| rows)
+    }
+
+    pub fn quota_snapshot_marked(
+        &self,
+        cold: impl FnOnce() -> Option<Vec<HostQuotaEvent>>,
+    ) -> Option<(Vec<HostQuotaEvent>, u64)> {
+        let lock = || {
+            self.latest_quotas
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        };
         let state = lock();
         if state.complete {
-            return Some(state.latest.values().cloned().collect());
+            return Some((state.latest.values().cloned().collect(), state.revision));
         }
+        let epoch = state.session_epoch;
         drop(state);
         let baseline = cold()?;
         let mut state = lock();
+        if !state.complete && state.session_epoch != epoch {
+            return None;
+        }
         if !state.complete {
             for row in baseline {
                 state
@@ -280,17 +442,59 @@ impl RuntimeSignals {
             }
             state.complete = true;
         }
-        Some(state.latest.values().cloned().collect())
+        Some((state.latest.values().cloned().collect(), state.revision))
     }
 
+    fn next_quota_order(&self) -> u64 {
+        self.latest_quotas.issued.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Trusted, synchronous runtime injection. HTTP transports must use QuotaAttempt.
     pub fn notify_rate_limit_event(&self, ev: HostQuotaEvent) {
-        let mut latest = self.latest_quotas.lock().unwrap_or_else(|e| e.into_inner());
-        latest
-            .latest
-            .insert(ev.host.to_ascii_lowercase(), ev.clone());
-        if let Some(ref tx) = self.quota_tx {
-            let _ = tx.send(ev);
+        let generation = is_github_quota_host(ev.host.trim()).then(|| self.request_generation());
+        self.accept_quota(ev, generation, self.next_quota_order());
+    }
+
+    fn accept_quota(&self, mut ev: HostQuotaEvent, generation: Option<u64>, order: u64) -> bool {
+        ev.host = ev.host.trim().to_ascii_lowercase();
+        if ev.host.is_empty() {
+            return false;
         }
+        let session = self.oauth_session.lock().unwrap_or_else(|e| e.into_inner());
+        if generation.is_some_and(|g| g != session.generation) {
+            return false;
+        }
+        let mut latest = self
+            .latest_quotas
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if latest.orders.get(&ev.host).is_some_and(|old| order <= *old)
+            || latest.latest.get(&ev.host).is_some_and(|old| {
+                old.rate_limit_reset
+                    .zip(ev.rate_limit_reset)
+                    .is_some_and(|(old, new)| new < old)
+            })
+        {
+            return false;
+        }
+        ev.revision = latest.revision + 1;
+        if let Some(ref tx) = self.quota_tx {
+            if tx
+                .send(QuotaWrite {
+                    event: ev.clone(),
+                    oauth_generation: generation,
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+        latest.revision = ev.revision;
+        latest.orders.insert(ev.host.clone(), order);
+        latest.latest.insert(ev.host.clone(), ev.clone());
+        self.events.emit(CoreEvent::QuotaUpdated(ev));
+        true
     }
 }
 
@@ -343,18 +547,23 @@ pub fn extract_rate_limit_headers(
     Some((remaining, limit, reset))
 }
 
+fn quota_payload(host: &str, remaining: u32, limit: u32, reset: Option<i64>) -> HostQuotaEvent {
+    HostQuotaEvent {
+        host: host.to_ascii_lowercase(),
+        rate_limit_remaining: Some(remaining),
+        rate_limit_limit: Some(limit),
+        rate_limit_reset: reset,
+        revision: 0,
+    }
+}
+
 pub fn notify_rate_limit_with(
     signals: Option<&RuntimeSignals>,
     host: &str,
     headers: &reqwest::header::HeaderMap,
 ) {
     if let Some((remaining, limit, reset)) = extract_rate_limit_headers(headers) {
-        let ev = HostQuotaEvent {
-            host: host.to_lowercase(),
-            rate_limit_remaining: Some(remaining),
-            rate_limit_limit: Some(limit),
-            rate_limit_reset: reset,
-        };
+        let ev = quota_payload(host, remaining, limit, reset);
         if let Some(sig) = signals.cloned().or_else(RuntimeSignals::scoped) {
             sig.notify_rate_limit_event(ev);
             sig.net.observe_quota_warning(host, remaining, limit, reset);
@@ -394,6 +603,8 @@ pub async fn probe_and_announce_rate_limit_with(
     };
     let headers = probe_headers(token);
     let attempt = AuthAttempt::for_headers(signals, &headers);
+    let quota = QuotaAttempt::for_headers(signals, "github.com", &headers);
+    let order = quota.order();
     if let Ok(resp) = client
         .get("https://api.github.com/rate_limit")
         .headers(headers)
@@ -401,7 +612,7 @@ pub async fn probe_and_announce_rate_limit_with(
         .await
     {
         let quotas = extract_rate_limit_headers(resp.headers());
-        notify_rate_limit_with(signals, "github.com", resp.headers());
+        quota.observe(order, resp.status().as_u16(), resp.headers());
         attempt.check_401(resp.status().as_u16(), "op=rate-limit");
         quotas
     } else {

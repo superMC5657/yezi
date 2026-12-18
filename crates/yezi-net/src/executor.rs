@@ -304,6 +304,9 @@ impl HttpExecutor {
                 crate::signals::AuthAttempt::for_headers(None, &headers),
             )
         });
+        let quota = spec
+            .observe_host_quota
+            .map(|host| crate::signals::QuotaAttempt::for_headers(None, host, &headers));
         let mut retries = 0;
         let mut client = initial.clone();
         let result = loop {
@@ -313,14 +316,15 @@ impl HttpExecutor {
             };
             let next = timeout_at(deadline, async {
                 let budget = deadline.saturating_duration_since(Instant::now());
+                let quota_order = quota.as_ref().map_or(0, |attempt| attempt.order());
                 let resp = client
                     .get(&url)
                     .timeout(budget)
                     .headers(headers.clone())
                     .send()
                     .await?;
-                if let Some(host) = spec.observe_host_quota {
-                    crate::notify_rate_limit(host, resp.headers());
+                if let Some(quota) = &quota {
+                    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
                 }
                 if let Some((ctx, attempt)) = &auth_check {
                     attempt.check_401(resp.status().as_u16(), ctx);

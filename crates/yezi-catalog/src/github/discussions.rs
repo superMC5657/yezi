@@ -305,6 +305,8 @@ async fn graphql_post_raw(
     );
     use yezi_net::executor::{send, success_body, MAX_API_BYTES};
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
+    let quota_order = quota.order();
     let request = ctx
         .client
         .post(format!("{}/graphql", ctx.api_base.trim_end_matches('/')))
@@ -318,7 +320,7 @@ async fn graphql_post_raw(
     )
     .await
     .map_err(|e| GqlError::Other(format!("请求 GitHub 讨论接口失败: {e}")))?;
-    crate::notify_rate_limit("github.com", resp.headers());
+    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
     let status = resp.status().as_u16();
     if auth_attempt.check_401(status, &format!("op={op}")) {
         return Err(GqlError::Unauthorized);

@@ -217,6 +217,7 @@ impl AppStore {
             self.library.replace_updates(updates.clone());
         }
         if let Some(quotas) = &snapshot.host_quotas {
+            self.quota_events_revision = self.quota_events_revision.wrapping_add(1);
             self.library.replace_host_quotas(quotas.clone());
         }
         if let Some(user) = &snapshot.oauth_user {

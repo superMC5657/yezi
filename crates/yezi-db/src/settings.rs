@@ -311,6 +311,52 @@ impl Database {
         Ok(val.filter(|t| !clean(t).is_empty()))
     }
 
+    /// Bump the durable quota ownership slot in the same transaction that replaces the OAuth token.
+    /// This identifier is private bookkeeping, not a token, its digest, or an exported setting.
+    pub fn advance_oauth_quota_owner(&self) -> Result<()> {
+        self.require_transaction()?;
+        const EPOCH: &str = "_internal_github_quota_epoch";
+        let mut current = self
+            .get_setting(EPOCH)?
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        // If an older profile is partially restored, don't reuse any durable
+        // owner number that is still present on a quota row.
+        for host in ["github.com", "api.github.com"] {
+            let prior = self
+                .get_setting(Self::github_quota_marker(host).unwrap())?
+                .and_then(|value| value.strip_prefix("oauth:")?.parse::<u64>().ok())
+                .unwrap_or(0);
+            current = current.max(prior);
+        }
+        let next = current
+            .checked_add(1)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        self.set_setting(EPOCH, &next.to_string())
+    }
+
+    fn current_github_quota_owner(&self) -> Result<Option<String>> {
+        if self
+            .get_setting("github_oauth_token")?
+            .is_some_and(|token| !token.trim().is_empty())
+        {
+            // Legacy persisted counters had no credential provenance.
+            Ok(self
+                .get_setting("_internal_github_quota_epoch")?
+                .map(|epoch| format!("oauth:{epoch}")))
+        } else {
+            Ok(Some("no-oauth".into()))
+        }
+    }
+
+    fn github_quota_marker(host: &str) -> Option<&'static str> {
+        match host {
+            "github.com" => Some("_internal_quota_owner_github"),
+            "api.github.com" => Some("_internal_quota_owner_github_api"),
+            _ => None,
+        }
+    }
+
     pub fn update_host_rate_limit(
         &self,
         host: &str,
@@ -318,26 +364,71 @@ impl Database {
         limit: Option<u32>,
         reset: Option<i64>,
     ) -> Result<()> {
-        let now = now_secs();
-        self.exec_write(
-            r#"
-            INSERT INTO host_tokens (host, token, rate_limit_remaining, rate_limit_limit, rate_limit_reset, updated_at)
-            VALUES (?1, '', ?2, ?3, ?4, ?5)
-            ON CONFLICT(host) DO UPDATE SET
-                rate_limit_remaining = excluded.rate_limit_remaining,
-                rate_limit_limit = excluded.rate_limit_limit,
-                rate_limit_reset = excluded.rate_limit_reset,
-                updated_at = excluded.updated_at;
-            "#,
-            params![clean(host).to_lowercase(), remaining, limit, reset, now],
-        )?;
-        Ok(())
+        self.update_host_rate_limit_batch(&[yezi_model::models::HostQuotaEvent {
+            host: host.to_ascii_lowercase(),
+            rate_limit_remaining: remaining,
+            rate_limit_limit: limit,
+            rate_limit_reset: reset,
+            revision: 0,
+        }])
     }
 
-    /// 读取已落库的主机限额快照（按 host 升序）。
+    /// Atomically commit the latest counters and the scope under which they were observed.
+    /// The enclosing runtime credential lock excludes an account transition between admission and commit.
+    pub fn update_host_rate_limit_batch(
+        &self,
+        events: &[yezi_model::models::HostQuotaEvent],
+    ) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let now = now_secs();
+        self.with_immediate_transaction(|| {
+            let owner = if events.iter().any(|event| Self::github_quota_marker(&clean(&event.host).to_ascii_lowercase()).is_some()) {
+                match self.current_github_quota_owner()? {
+                    Some(owner) => Some(owner),
+                    None => {
+                        // Existing users can keep their saved token on upgrade.
+                        // Seed an owner only with the first *fresh* successful
+                        // batch; unscoped old data never becomes trusted.
+                        self.advance_oauth_quota_owner()?;
+                        self.current_github_quota_owner()?
+                    }
+                }
+            } else {
+                None
+            };
+            for event in events {
+                let host = clean(&event.host).to_ascii_lowercase();
+                self.exec_write(
+                    r#"
+                    INSERT INTO host_tokens (host, token, rate_limit_remaining, rate_limit_limit, rate_limit_reset, updated_at)
+                    VALUES (?1, '', ?2, ?3, ?4, ?5)
+                    ON CONFLICT(host) DO UPDATE SET
+                        rate_limit_remaining = excluded.rate_limit_remaining,
+                        rate_limit_limit = excluded.rate_limit_limit,
+                        rate_limit_reset = excluded.rate_limit_reset,
+                        updated_at = excluded.updated_at;
+                    "#,
+                    params![host, event.rate_limit_remaining, event.rate_limit_limit, event.rate_limit_reset, now],
+                )?;
+                if let Some(key) = Self::github_quota_marker(&host) {
+                    if let Some(owner) = &owner {
+                        self.set_setting(key, owner)?;
+                    } else {
+                        self.remove_setting(key)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Persisted quotas for the active durable account scope (by canonical host).
     pub fn list_host_quotas(&self) -> Result<Vec<yezi_model::models::HostQuotaEvent>> {
-        self.query_vec(
-            r#"
+        self.in_read_scope(|| {
+            let rows = self.query_vec(
+                r#"
             SELECT host, rate_limit_remaining, rate_limit_limit, rate_limit_reset
             FROM host_tokens
             WHERE rate_limit_remaining IS NOT NULL
@@ -345,15 +436,28 @@ impl Database {
                OR rate_limit_reset IS NOT NULL
             ORDER BY host ASC
             "#,
-            [],
-            |row| {
-                Ok(yezi_model::models::HostQuotaEvent {
-                    host: row.get(0)?,
-                    rate_limit_remaining: row.get(1)?,
-                    rate_limit_limit: row.get(2)?,
-                    rate_limit_reset: row.get(3)?,
-                })
-            },
-        )
+                [],
+                |row| {
+                    Ok(yezi_model::models::HostQuotaEvent {
+                        host: row.get(0)?,
+                        rate_limit_remaining: row.get(1)?,
+                        rate_limit_limit: row.get(2)?,
+                        rate_limit_reset: row.get(3)?,
+                        revision: 0,
+                    })
+                },
+            )?;
+            let mut result = Vec::with_capacity(rows.len());
+            let owner = self.current_github_quota_owner()?;
+            for row in rows {
+                if let Some(key) = Self::github_quota_marker(&row.host) {
+                    if owner.is_none() || self.get_setting(key)? != owner {
+                        continue;
+                    }
+                }
+                result.push(row);
+            }
+            Ok(result)
+        })
     }
 }

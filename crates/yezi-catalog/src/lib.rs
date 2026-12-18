@@ -10,8 +10,8 @@ pub(crate) use yezi_model::date_utils;
 pub(crate) use yezi_model::models;
 pub(crate) use yezi_model::{evict_oldest_by_order, now_secs, sha256_digest_hex};
 pub(crate) use yezi_net::{
-    config, events, forge, log_support, mirror, notify_rate_limit, notify_rate_limit_with, proxy,
-    shared_http_client, z_log, RuntimeSignals,
+    config, events, forge, log_support, mirror, notify_rate_limit_with, proxy, shared_http_client,
+    z_log, RuntimeSignals,
 };
 
 #[cfg(test)]

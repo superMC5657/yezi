@@ -1900,6 +1900,7 @@ mod shared_data_tests {
                 import_user_data,
                 validate_custom_draft,
                 list_host_quotas,
+                get_startup_snapshot,
                 ui_prefs_get,
                 ui_prefs_set,
                 set_app_hidden,
@@ -2025,6 +2026,50 @@ mod shared_data_tests {
             .block_on(export_after_pick(social, move || Ok(Some(bad))))
             .is_err());
         assert_eq!(std::fs::read(&blocked).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn registered_settings_and_startup_ipc_share_the_unflushed_quota() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(home.path(), &runtime);
+        let host = "unflushed.native.fixture";
+        {
+            let db = rt.state.db().unwrap();
+            db.update_host_rate_limit(host, Some(55), Some(100), None)
+                .unwrap();
+            db.conn().execute_batch("CREATE TRIGGER defer_quota BEFORE UPDATE OF rate_limit_remaining ON host_tokens
+                WHEN NEW.host = 'unflushed.native.fixture' BEGIN SELECT RAISE(ABORT, 'quota fixture'); END;").unwrap();
+        }
+        let mut headers = Default::default();
+        rt.notify_rate_limit(host, &headers); // Infer the bridge header type without adding a shell dependency.
+        headers.insert("x-ratelimit-remaining", "12".parse().unwrap());
+        headers.insert("x-ratelimit-limit", "100".parse().unwrap());
+        rt.notify_rate_limit(host, &headers);
+        with_ipc(&rt, |invoke| {
+            let settings = invoke("list_host_quotas", json!({})).unwrap();
+            assert_eq!(settings[0]["rate_limit_remaining"], 12);
+            assert_eq!(
+                invoke("get_startup_snapshot", json!({})).unwrap()["host_quotas"],
+                settings
+            );
+            assert!(settings[0].get("revision").is_none());
+            assert_eq!(
+                rt.state.db().unwrap().list_host_quotas().unwrap()[0].rate_limit_remaining,
+                Some(55)
+            );
+        });
+        rt.state
+            .db()
+            .unwrap()
+            .conn()
+            .execute_batch("DROP TRIGGER defer_quota;")
+            .unwrap();
+        assert!(runtime.block_on(rt.shutdown()));
+        assert_eq!(
+            rt.state.db().unwrap().list_host_quotas().unwrap()[0].rate_limit_remaining,
+            Some(12)
+        );
     }
 
     #[test]

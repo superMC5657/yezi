@@ -884,6 +884,7 @@ mod tests {
                     host: host.to_string(),
                     rate_limit_remaining: Some(10),
                     rate_limit_limit: Some(60),
+                    revision: 0,
                     rate_limit_reset: None,
                 },
             );
@@ -894,6 +895,7 @@ mod tests {
                 host: "gitea.com".to_string(),
                 rate_limit_remaining: None,
                 rate_limit_limit: None,
+                revision: 0,
                 rate_limit_reset: None,
             },
         );

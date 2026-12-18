@@ -1348,7 +1348,26 @@ pub struct NetworkFacade {
 
 impl NetworkFacade {
     pub fn list_host_quotas(&self) -> AppResult<Vec<crate::models::HostQuotaEvent>> {
-        Ok(self.state.db()?.list_host_quotas()?)
+        let mut failure = None;
+        self.state
+            .signals
+            .quota_snapshot(|| {
+                match self
+                    .state
+                    .db()
+                    .map_err(crate::AppError::from)
+                    .and_then(|db| db.list_host_quotas().map_err(crate::AppError::from))
+                {
+                    Ok(rows) => Some(rows),
+                    Err(error) => {
+                        failure = Some(error);
+                        None
+                    }
+                }
+            })
+            .ok_or_else(|| {
+                failure.unwrap_or_else(|| crate::AppError::new("配额读取期间账号状态已切换"))
+            })
     }
 
     pub fn active_mirror(&self) -> AppResult<String> {
@@ -1476,6 +1495,8 @@ mod facade_tests {
         assert_eq!(icon_error.err().unwrap().to_string(), "unauthorized");
         assert_eq!(draft_error.err().unwrap().to_string(), "rate limited");
         let timeout = Duration::from_secs(2);
+        crate::quota_consistency_tests::assert_github_quota_tombstones(&mut icon_events, timeout)
+            .await;
         assert!(matches!(
             icon_events.recv_timeout(timeout).await,
             Some(CoreEvent::OAuthExpired)
@@ -1483,6 +1504,13 @@ mod facade_tests {
         assert!(matches!(draft_events.recv_timeout(timeout).await,
             Some(CoreEvent::QuotaUpdated(q)) if q.host == "draft.fixture" && q.rate_limit_remaining == Some(7)));
         assert!(icons.network().list_host_quotas().unwrap().is_empty());
+        assert!(
+            icon_events
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
+        );
         assert_eq!(drafts.network().list_host_quotas().unwrap().len(), 1);
     }
 

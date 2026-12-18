@@ -55,6 +55,7 @@ async fn oauth_device_poll_inner(
         crate::oauth::DevicePollOutcome::Authorized { access_token } => {
             let clean_token = access_token.trim().to_string();
             let user = crate::oauth::fetch_oauth_user(&clean_token).await.ok();
+            store_oauth_login(state, &clean_token, user.as_ref())?;
             // 登录成功：只记 GitHub login 用户名，不记 token/device_code/user_code。
             if state
                 .signals
@@ -67,7 +68,6 @@ async fn oauth_device_poll_inner(
                 }
                 ev.info();
             }
-            store_oauth_login(state, &clean_token, user.as_ref());
             crate::probe_and_announce_rate_limit_with(Some(&state.signals), Some(&clean_token))
                 .await;
             crate::recommend::spawn_github_affinity_sync(
@@ -119,42 +119,47 @@ pub(crate) fn store_oauth_login(
     state: &AppState,
     clean_token: &str,
     user: Option<&crate::oauth::OAuthUser>,
-) {
-    if let Ok(db) = state.db() {
-        state
-            .social_clock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset();
-        let _ = db.clear_launchpad_viewer_upvotes();
-        let previous = crate::oauth::load_oauth_user_snapshot(&db).0;
-        let previous_token = crate::oauth::resolve_github_token(&db, &state.github_token);
-        let switching = match previous.as_ref().zip(user) {
-            Some((old, new)) => !old.login.eq_ignore_ascii_case(&new.login),
-            None => {
-                (previous.is_some() || previous_token.is_some())
-                    && previous_token.as_deref() != Some(clean_token)
-            }
-        };
-        if switching {
-            // A replacement login can happen without a separate logout. Never
-            // expose the outgoing account's persistent private cache to it.
-            let _ = crate::oauth::revoke_oauth_session(
-                &state.catalog.context,
-                &db,
-                &state.github_token,
-                crate::oauth::RevokeReason::ManualLogout,
-            );
+) -> crate::AppResult<()> {
+    let db = state.db()?;
+    state
+        .social_clock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reset();
+    let _ = db.clear_launchpad_viewer_upvotes();
+    let previous = crate::oauth::load_oauth_user_snapshot(&db).0;
+    let previous_token = crate::oauth::resolve_github_token(&db, &state.github_token);
+    let switching = match previous.as_ref().zip(user) {
+        Some((old, new)) => !old.login.eq_ignore_ascii_case(&new.login),
+        None => {
+            (previous.is_some() || previous_token.is_some())
+                && previous_token.as_deref() != Some(clean_token)
         }
-        if user.is_none() {
-            let _ = db.remove_setting(crate::oauth::SETTING_OAUTH_USER);
+    };
+    let fallback = if switching {
+        // A replacement login must not expose the outgoing account's private state.
+        Some(crate::oauth::revoke_oauth_session(
+            &state.catalog.context,
+            &db,
+            &state.github_token,
+            crate::oauth::RevokeReason::ManualLogout,
+        )?)
+    } else {
+        None
+    };
+    if let Err(error) = crate::oauth::save_oauth_session(&db, clean_token, user) {
+        if let Some(fallback) = fallback {
+            state
+                .signals
+                .replace_oauth_session_with_fallback(None, fallback.as_deref());
         }
-        crate::oauth::save_oauth_session(&db, clean_token, user);
-        state.signals.replace_oauth_session(Some(clean_token));
-        if let Ok(mut t) = state.github_token.lock() {
-            *t = Some(clean_token.to_owned());
-        }
+        return Err(error);
     }
+    state.signals.replace_oauth_session(Some(clean_token));
+    if let Ok(mut token) = state.github_token.lock() {
+        *token = Some(clean_token.to_owned());
+    }
+    Ok(())
 }
 
 /// 当前 OAuth 登录用户；未登录或快照无效返回 null（过期快照原样返回，`is_expired` 供 UI 处理重登）。
@@ -233,23 +238,27 @@ where
         .await
 }
 
+pub(crate) fn revoke_manual_oauth_session(state: &AppState) -> crate::AppResult<Option<String>> {
+    let db = state.db()?;
+    state
+        .social_clock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reset();
+    let fallback = crate::oauth::revoke_oauth_session(
+        &state.catalog.context,
+        &db,
+        &state.github_token,
+        crate::oauth::RevokeReason::ManualLogout,
+    )?;
+    state
+        .signals
+        .replace_oauth_session_with_fallback(None, fallback.as_deref());
+    Ok(fallback)
+}
+
 pub async fn oauth_logout(state: &AppState) -> crate::AppResult<bool> {
-    let fallback_pat = {
-        let db = state.db()?;
-        state
-            .social_clock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset();
-        let fallback = crate::oauth::revoke_oauth_session(
-            &state.catalog.context,
-            &db,
-            &state.github_token,
-            crate::oauth::RevokeReason::ManualLogout,
-        )?;
-        state.signals.replace_oauth_session(None);
-        fallback
-    };
+    let fallback_pat = revoke_manual_oauth_session(state)?;
     if state
         .signals
         .net()

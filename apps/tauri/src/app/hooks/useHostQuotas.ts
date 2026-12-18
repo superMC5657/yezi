@@ -8,19 +8,28 @@ const EMPTY: readonly HostQuota[] = [];
 function makeQuotaStore() {
   let rows = EMPTY;
   const subscribers = new Set<() => void>();
+  const apply = (items: readonly HostQuota[], replace: boolean) => {
+    if (!replace && items.length === 0) return;
+    const merged = new Map((replace ? EMPTY : rows).map((row) => [row.host.toLowerCase(), row]));
+    for (const item of items) {
+      const host = item.host.toLowerCase();
+      if (item.rate_limit_remaining == null && item.rate_limit_limit == null && item.rate_limit_reset == null) {
+        merged.delete(host);
+      } else {
+        merged.set(host, item);
+      }
+    }
+    rows = [...merged.values()].sort((a, b) => a.host.localeCompare(b.host));
+    subscribers.forEach((listener) => listener());
+  };
   return {
     getSnapshot: () => rows,
     subscribe: (listener: () => void) => {
       subscribers.add(listener);
       return () => { subscribers.delete(listener); };
     },
-    merge: (items: readonly HostQuota[]) => {
-      if (items.length === 0) return;
-      const merged = new Map(rows.map((row) => [row.host, row]));
-      items.forEach((item) => merged.set(item.host, item));
-      rows = [...merged.values()].sort((a, b) => a.host.localeCompare(b.host));
-      subscribers.forEach((listener) => listener());
-    },
+    merge: (items: readonly HostQuota[]) => apply(items, false),
+    replace: (items: readonly HostQuota[]) => apply(items, true),
   };
 }
 
@@ -32,16 +41,30 @@ export function useHostQuotas(startup: Promise<StartupSnapshot> | undefined) {
     if (!tauriApi.onQuotaUpdated && !startup) return;
     const ctx = newMountCtx();
     const liveHosts = new Set<string>();
+    let recoveryGeneration = 0;
+    let completedRecovery = 0;
+    let recovered = false;
     const listening = tauriApi.onQuotaUpdated?.((quota) => {
       if (!ctx.mounted) return;
-      liveHosts.add(quota.host);
+      liveHosts.add(quota.host.toLowerCase());
       store.merge([quota]);
     });
     if (listening) trackSubscription(ctx, listening);
+    const recovery = tauriApi.onResyncSnapshot?.(snapshot => {
+      if (!ctx.mounted || snapshot.generation < recoveryGeneration || snapshot.generation <= completedRecovery) return;
+      recoveryGeneration = snapshot.generation;
+      if (snapshot.pending) return;
+      completedRecovery = snapshot.generation;
+      if (Array.isArray(snapshot.host_quotas)) {
+        recovered = true;
+        store.replace(snapshot.host_quotas);
+      }
+    });
+    if (recovery) trackSubscription(ctx, recovery);
     // Listen before applying the possibly older startup frame; a live host wins per host.
     const hydrate = (rows: HostQuota[] | undefined) => {
-      if (ctx.mounted && Array.isArray(rows)) {
-        store.merge(rows.filter((row) => !liveHosts.has(row.host)));
+      if (ctx.mounted && !recovered && Array.isArray(rows)) {
+        store.merge(rows.filter((row) => !liveHosts.has(row.host.toLowerCase())));
       }
     };
     if (startup) {

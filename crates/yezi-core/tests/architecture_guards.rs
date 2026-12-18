@@ -619,6 +619,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
         host: "github.com".to_string(),
         rate_limit_remaining: Some(4999),
         rate_limit_limit: Some(5000),
+        revision: 0,
         rate_limit_reset: Some(1_700_000_000),
     };
     assert_eq!(

@@ -532,6 +532,7 @@ mod tests {
             downloads: vec![],
             generation: if login == "alice" { 1 } else { 2 },
             cached_updates: Some(vec![]),
+            quota_revision: 0,
             host_quotas: Some(vec![]),
             oauth_user: Some(Some(OAuthUser {
                 login: login.into(),

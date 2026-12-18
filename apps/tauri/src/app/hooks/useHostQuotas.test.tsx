@@ -55,3 +55,47 @@ it('renders startup and live quotas without a second read or rollback by a delay
   view.unmount();
   expect(release).toHaveBeenCalledOnce();
 });
+
+it('clears missed old account quotas on recovery and rejects tardy pre-logout hydration', async () => {
+  type RecoveryQuota = import('../../services/api/social').RecoverySnapshot & { host_quotas?: HostQuota[] };
+  let emit!: (event: HostQuota) => void;
+  let recover: ((item: RecoveryQuota) => void) | undefined;
+  let hydrate!: (snapshot: StartupSnapshot) => void;
+  vi.spyOn(tauriApi, 'onQuotaUpdated').mockImplementation(async callback => {
+    emit = callback;
+    return () => {};
+  });
+  vi.spyOn(tauriApi, 'onResyncSnapshot').mockImplementation(async callback => {
+    recover = callback;
+    return () => {};
+  });
+  const startup = new Promise<StartupSnapshot>(resolve => { hydrate = resolve; });
+  const q = (remaining: number): HostQuota => ({
+    host: 'github.com', rate_limit_remaining: remaining, rate_limit_limit: 6000,
+    rate_limit_reset: 2_000_000_000,
+  });
+  function Fixture() { return <HostQuotaRows store={useHostQuotas(startup)} />; }
+  const view = render(<Fixture />);
+  await act(async () => { emit(q(123)); });
+  expect(view.getByText(/github\.com/).textContent).toContain('123');
+  await act(async () => {
+    recover?.({ generation: 10, pending: true });
+    recover?.({ generation: 10, host_quotas: [] });
+    recover?.({ generation: 9, host_quotas: [q(999)] });
+    hydrate({ generation: 1, host_quotas: [q(123)] } as StartupSnapshot);
+  });
+  expect(view.queryByText(/github\.com/)).toBeNull();
+  await act(async () => {
+    for (let i = 100; i > 50; i--) emit(q(i));
+  });
+  expect(view.getByText(/github\.com/).textContent).toContain('51');
+  await act(async () => {
+    recover?.({ generation: 10, host_quotas: [] }); // duplicate old commit
+    recover?.({ generation: 11 }); // failed read is not an empty commit
+  });
+  expect(view.getByText(/github\.com/).textContent).toContain('51');
+  await act(async () => {
+    emit({ ...q(0), rate_limit_remaining: null, rate_limit_limit: null, rate_limit_reset: null });
+  });
+  expect(view.queryByText(/github\.com/)).toBeNull();
+});

@@ -25,6 +25,7 @@ pub struct CoreEventStream {
     seen: SignalMarks,
     lag: Option<u64>,
     retained: VecDeque<CoreEvent>,
+    quota_revision: u64,
 }
 
 impl CoreEventStream {
@@ -41,6 +42,7 @@ impl CoreEventStream {
             fence: hub.fence(),
             lag: None,
             retained: VecDeque::new(),
+            quota_revision: 0,
         }
     }
 
@@ -51,6 +53,11 @@ impl CoreEventStream {
         self.retained.len() + self.rx.len()
     }
 
+    fn is_covered_quota(&self, event: &CoreEvent) -> bool {
+        matches!(event, CoreEvent::QuotaUpdated(row)
+            if row.revision != 0 && row.revision <= self.quota_revision)
+    }
+
     /// Drain only immediately available events; any recovery is performed by next().
     pub fn try_event(&mut self) -> Option<CoreEvent> {
         if let Some(ev) = self.retained.pop_front() {
@@ -59,16 +66,19 @@ impl CoreEventStream {
         if self.lag.is_some() {
             return None;
         }
-        match self.rx.try_recv() {
-            Ok(ev) => {
-                self.seen.observe(&ev);
-                Some(ev)
+        loop {
+            match self.rx.try_recv() {
+                Ok(ev) if self.is_covered_quota(&ev) => {}
+                Ok(ev) => {
+                    self.seen.observe(&ev);
+                    return Some(ev);
+                }
+                Err(TryRecvError::Lagged(n)) => {
+                    self.lag = Some(n);
+                    return None;
+                }
+                Err(_) => return None,
             }
-            Err(TryRecvError::Lagged(n)) => {
-                self.lag = Some(n);
-                None
-            }
-            Err(_) => None,
         }
     }
 
@@ -76,16 +86,20 @@ impl CoreEventStream {
         if let Some(ev) = self.retained.pop_front() {
             return Some(BridgedEvent::Event(ev));
         }
-        let skipped = match self.lag.take() {
-            Some(n) => n,
-            None => match self.rx.recv().await {
-                Ok(ev) => {
-                    self.seen.observe(&ev);
-                    return Some(BridgedEvent::Event(ev));
+        let skipped = if let Some(n) = self.lag.take() {
+            n
+        } else {
+            loop {
+                match self.rx.recv().await {
+                    Ok(ev) if self.is_covered_quota(&ev) => {}
+                    Ok(ev) => {
+                        self.seen.observe(&ev);
+                        return Some(BridgedEvent::Event(ev));
+                    }
+                    Err(RecvError::Closed) => return None,
+                    Err(RecvError::Lagged(n)) => break n,
                 }
-                Err(RecvError::Closed) => return None,
-                Err(RecvError::Lagged(n)) => n,
-            },
+            }
         };
         let (marks, backlog) = self.fence.cut(&mut self.rx);
         let missed_signals = marks.missed_since(&self.seen);
@@ -128,12 +142,14 @@ impl CoreEventStream {
                     }
                     if s.host_quotas.is_none() {
                         s.host_quotas = retry.host_quotas;
+                        s.quota_revision = retry.quota_revision;
                     }
                 }
                 s
             })
             .await
             .ok()?;
+        self.quota_revision = self.quota_revision.max(snapshot.quota_revision);
         Some(BridgedEvent::Resync {
             skipped,
             snapshot,
@@ -226,6 +242,7 @@ mod tests {
                 host: "github.com".into(),
                 rate_limit_remaining: Some(10),
                 rate_limit_limit: Some(100),
+                revision: 0,
                 rate_limit_reset: None,
             });
         let snapshot = rt.resync_snapshot();

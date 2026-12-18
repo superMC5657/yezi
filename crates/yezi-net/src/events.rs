@@ -40,7 +40,7 @@ pub struct UpdateCheckFinished {
 /// 核心运行时向 UI 广播的 10 类强类型领域事件。
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
-    /// 主机速率限制配额已落库更新。
+    /// 主机配额已接受并立即可见；后台按批持久化。
     QuotaUpdated(HostQuotaEvent),
     /// 关注应用发现新版本提醒。
     WatchUpdated(WatchUpdatedPayload),
@@ -324,6 +324,7 @@ mod tests {
                 host: "github.com".to_string(),
                 rate_limit_remaining: Some(4999),
                 rate_limit_limit: Some(5000),
+                revision: 0,
                 rate_limit_reset: Some(1_700_000_000),
             }),
             CoreEvent::WatchUpdated(WatchUpdatedPayload {

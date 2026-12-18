@@ -53,13 +53,15 @@ pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     let client = authed_client()?;
     let headers = auth_headers(token)?;
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
+    let quota_order = quota.order();
     let req = client
         .get(format!("{}/user", GITHUB_API_BASE))
         .headers(headers);
     let resp = super::send_api(req)
         .await
         .map_err(|e| format!("获取 GitHub 用户信息失败: {}", e))?;
-    crate::notify_rate_limit("github.com", resp.headers());
+    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
     let scopes: Vec<String> = resp
         .headers()
         .get("x-oauth-scopes")

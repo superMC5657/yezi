@@ -347,3 +347,8 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod quota_consistency_tests;
+
+mod quota_writer;

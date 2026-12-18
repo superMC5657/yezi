@@ -46,8 +46,10 @@ async fn readme_api_get(
 ) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
     use yezi_net::executor::{send, success_body};
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", headers);
+    let quota_order = quota.order();
     send(request.headers(headers.clone()), timeout, cap, |resp| {
-        crate::notify_rate_limit("github.com", resp.headers());
+        quota.observe(quota_order, resp.status().as_u16(), resp.headers());
         auth_attempt.check_401(resp.status().as_u16(), ctx);
         success_body(resp)
     })
@@ -412,6 +414,8 @@ async fn list_root_paths(
     );
     let contents_url = CatalogService::request_url(&canonical_contents, api_base);
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", headers);
+    let quota_order = quota.order();
     let mut got_success = false;
     let contents = yezi_net::executor::send(
         client.get(&contents_url).headers(headers.clone()),
@@ -419,7 +423,7 @@ async fn list_root_paths(
         MAX_ROOT_LIST_BYTES,
         |resp| {
             got_success = resp.status().is_success();
-            crate::notify_rate_limit("github.com", resp.headers());
+            quota.observe(quota_order, resp.status().as_u16(), resp.headers());
             auth_attempt.check_401(
                 resp.status().as_u16(),
                 &format!("op=readme-contents owner={owner} repo={repo}"),

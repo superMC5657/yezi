@@ -611,6 +611,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
         host: "github.com".to_string(),
         rate_limit_remaining: Some(4200),
         rate_limit_limit: Some(5000),
+        revision: 0,
         rate_limit_reset: Some(1_700_000_999),
     }));
     core.events
@@ -2395,6 +2396,7 @@ fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_sna
                 has_list_scope: true,
                 has_org_scope: true,
             })),
+            quota_revision: 0,
             host_quotas: None,
         };
         s.handle_resync_snapshot(&snap, cx);
@@ -2705,4 +2707,81 @@ fn issue24_icon_indexes_patch_duplicates_only_and_leave_unrelated_search_revisio
             eprintln!("YEZI24_ICON cold_index_rows={cold} warm_full_scans=0 warm_point_hits={} unrelated_search_revision_delta=0", exact_hits + 1);
         });
     });
+}
+
+#[gpui::test]
+async fn actual_quota_store_recovers_a_missed_logout_without_reviving_startup(
+    cx: &mut TestAppContext,
+) {
+    use crate::views::settings::oauth_account_card::format_all_quota_lines;
+    cx.executor().allow_parking();
+    crate::frame_trace::enable_for_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let (store, _pump) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        (AppStore::init(cx), spawn_core_event_pump(cx))
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+    let mut headers = Default::default();
+    core.notify_rate_limit("github.com", &headers);
+    headers.insert("x-ratelimit-limit", "6000".parse().unwrap());
+    let mut events = core.events.subscribe();
+    for remaining in (51..=100).rev() {
+        headers.insert(
+            "x-ratelimit-remaining",
+            remaining.to_string().parse().unwrap(),
+        );
+        core.notify_rate_limit("github.com", &headers);
+        assert!(matches!(events.try_recv(), Ok(CoreEvent::QuotaUpdated(row))
+            if row.rate_limit_remaining == Some(remaining)));
+    }
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .library
+            .host_quotas
+            .get("github.com")
+            .is_some_and(|q| q.rate_limit_remaining == Some(51))
+    });
+    cx.read(|cx| {
+        let lines = format_all_quota_lines(&store.read(cx).library.host_quotas, Locale::EnUs);
+        assert_eq!(lines[0].0, "github.com");
+        assert!(lines[0].1.contains("51"));
+    });
+
+    // The runtime processes revocation, but keep the GPUI executor out of the
+    // loop until its real broadcast receiver has lagged past both tombstones.
+    let mut auth = core.events.subscribe();
+    tokio.block_on(async {
+        core.notify_auth_expired();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if matches!(auth.recv().await, Ok(CoreEvent::OAuthExpired)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("Core completes the real revocation");
+    });
+    for _ in 0..yezi_core::events::EventHub::DEFAULT_CAPACITY + 1 {
+        core.events.emit(CoreEvent::AffinityUpdated);
+    }
+    wait_until(cx, |cx| store.read(cx).library.host_quotas.is_empty());
+    assert_eq!(crate::frame_trace::value("event.lagged"), 1);
+    headers.insert("x-ratelimit-remaining", "70".parse().unwrap());
+    core.notify_rate_limit("github.com", &headers);
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .library
+            .host_quotas
+            .get("github.com")
+            .is_some_and(|q| q.rate_limit_remaining == Some(70))
+    });
+    assert!(tokio.block_on(core.shutdown()));
 }

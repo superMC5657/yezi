@@ -65,7 +65,7 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
         has_org_scope: true,
         is_expired: false,
     };
-    save_oauth_session(db, "gho_account_a", Some(&user));
+    save_oauth_session(db, "gho_account_a", Some(&user)).unwrap();
     if let Some(pat) = host_pat {
         db.exec_write(
             "INSERT INTO host_tokens (host, token, updated_at) VALUES ('github.com', ?1, 1)",
