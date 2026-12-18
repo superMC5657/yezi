@@ -1,3 +1,4 @@
+import { isResolvedLocalAssetUrl } from '../localAssetUrl';
 import type { FetchTrendsOptions, TrendBoardId, TrendRepo } from '../../types';
 import { normalizeId } from '../normalizeId';
 import { clearTrendEnrichCache } from './enrich';
@@ -59,7 +60,7 @@ export function sweepExpiredTrendsCache(): void {
 
 /** 判断图标是否为 `data:` 内联 URI（仅用于展示，不写入持久富卡池）。 */
 export function isDataIcon(icon: unknown): boolean {
-  return typeof icon === 'string' && icon.trim().startsWith('data:');
+  return typeof icon === 'string' && isResolvedLocalAssetUrl(icon.trim());
 }
 
 /** 图标缺失判定：空串或 `data:` 视为缺失（重挂自愈共用）。 */

@@ -218,3 +218,107 @@ describe('非真实 Tauri 运行时', () => {
     expect(imgSrcs(view.container)).toEqual([PNG]);
   });
 });
+
+it.each([
+  'yezi-asset://localhost/cache/a.png?v=0123456789abcdef',
+  'http://yezi-asset.localhost/cache/a.png?v=0123456789abcdef',
+  'data:image/png;base64,iVBO',
+])('patches a trusted response %s into both img and srcset without broadening source trust', async local => {
+  api.fetchOrCacheAssetUrl.mockResolvedValue(local);
+  const page = mount(`<img src="${PNG}" srcset="${PNG} 1x">`);
+  await flush();
+  expect(imgSrcs(page.container)).toEqual([local]);
+  expect(page.container.querySelector('img')?.getAttribute('srcset')).toBe(`${local} 1x`);
+  expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(1);
+  expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledWith(PNG, 'o/r');
+  expect(getSyncCachedAssetUri(PNG)).toBe(local);
+});
+
+it('rejects nonlocal backend results and still memoizes large legacy images within budget', async () => {
+  api.fetchOrCacheAssetUrl.mockResolvedValueOnce('https://foreign.invalid/forged.png');
+  expect(await resolveCachedAssetUri(PNG)).toBe('');
+  expect(getSyncCachedAssetUri(PNG)).toBeUndefined();
+  const large = 'data:image/png;base64,' + 'A'.repeat(300_000);
+  api.fetchOrCacheAssetUrl.mockResolvedValueOnce(large);
+  expect(await resolveCachedAssetUri(PNG)).toBe(large);
+  expect(await resolveCachedAssetUri(PNG)).toBe(large);
+  expect(getSyncCachedAssetUri(PNG)).toBe(large);
+  expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(2);
+});
+
+it('retains 120 legacy-size and 120 short-protocol mappings independently, with per-format LRU', async () => {
+  const remote = (kind: string, i: number) => `https://example.invalid/${kind}/${i}.png`;
+  const inline = 'data:image/png;base64,' + 'A'.repeat(65_500);
+  const handle = 'yezi-asset://localhost/cache/logo.png?v=0123456789abcdef';
+  api.fetchOrCacheAssetUrl.mockImplementation(async url => url.includes('/legacy/') ? inline : handle);
+  for (let i = 0; i < 120; i++) {
+    await resolveCachedAssetUri(remote('legacy', i));
+    await resolveCachedAssetUri(remote('protocol', i));
+  }
+  expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(240);
+  // A second visit in reverse order reuses both sets. The same filename
+  // on different URLs is a different key; each format retains its own quota.
+  for (let i = 119; i >= 0; i--) {
+    expect(await resolveCachedAssetUri(remote('protocol', i))).toBe(handle);
+    expect(await resolveCachedAssetUri(remote('legacy', i))).toBe(inline);
+  }
+  expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(240);
+  await resolveCachedAssetUri(remote('protocol', 120));
+  await resolveCachedAssetUri(remote('legacy', 120));
+  for (const [kind, value] of [['legacy', inline], ['protocol', handle]]) {
+    expect(getSyncCachedAssetUri(remote(kind, 119))).toBeUndefined();
+    expect(getSyncCachedAssetUri(remote(kind, 0))).toBe(value);
+    expect(getSyncCachedAssetUri(remote(kind, 120))).toBe(value);
+  }
+});
+
+it('enforces the inline byte ceiling and a separate, much smaller URL mapping ceiling', async () => {
+  const inline = 'data:image/png;base64,' + 'A'.repeat(1024 * 1024);
+  const handle = 'http://yezi-asset.localhost/cache/logo.png?v=0123456789abcdef';
+  api.fetchOrCacheAssetUrl.mockImplementation(async url => url.includes('/legacy/') ? inline : handle);
+  const remote = (i: number) => `https://example.invalid/legacy/${i}.png`;
+  for (let i = 0; i < 47; i++) await resolveCachedAssetUri(remote(i));
+  expect(getSyncCachedAssetUri(remote(0))).toBe(inline); // protect a real read
+  await resolveCachedAssetUri(remote(47));
+  expect(getSyncCachedAssetUri(remote(1))).toBeUndefined();
+  expect(getSyncCachedAssetUri(remote(0))).toBe(inline);
+
+  const long = (i: number) => `https://example.invalid/long/${i}/${'a'.repeat(7000)}.png`;
+  for (let i = 0; i < 36; i++) await resolveCachedAssetUri(long(i));
+  expect(getSyncCachedAssetUri(long(0))).toBe(handle);
+  await resolveCachedAssetUri(long(36));
+  expect(getSyncCachedAssetUri(long(1))).toBeUndefined();
+  expect(getSyncCachedAssetUri(long(0))).toBe(handle);
+  expect(getSyncCachedAssetUri(remote(0))).toBe(inline);
+});
+
+it('drops visible proxy images and both caches on OAuth changes, without reusing old flights', async () => {
+  const handle = 'http://yezi-asset.localhost/cache/logo.png?v=0123456789abcdef';
+  api.fetchOrCacheAssetUrl.mockResolvedValueOnce(handle).mockResolvedValueOnce(dataFor(GIF));
+  const page = mount(`<p>retained text</p><img src="${PNG}" srcset="${GIF} 1x">`);
+  await flush();
+  expect(imgSrcs(page.container)).toEqual([handle]);
+  expect(page.container.querySelector('img')?.getAttribute('srcset')).toBe(`${dataFor(GIF)} 1x`);
+  const text = page.container.querySelector('p');
+  act(() => window.dispatchEvent(new Event('yezi:oauth-changed')));
+  expect(page.container.querySelector('p')).toBe(text);
+  expect(imgSrcs(page.container)).toEqual([ASSET_PLACEHOLDER_SRC]);
+  expect(page.container.querySelector('img')?.hasAttribute('srcset')).toBe(false);
+  expect(getSyncCachedAssetUri(PNG)).toBeUndefined();
+  expect(getSyncCachedAssetUri(GIF)).toBeUndefined();
+
+  let stale!: (value: string) => void;
+  let fresh!: (value: string) => void;
+  api.fetchOrCacheAssetUrl.mockImplementationOnce(() => new Promise(resolve => { stale = resolve; }));
+  const old = resolveCachedAssetUri(PNG, 'old/private');
+  act(() => window.dispatchEvent(new Event('yezi:oauth-changed')));
+  api.fetchOrCacheAssetUrl.mockImplementationOnce(() => new Promise(resolve => { fresh = resolve; }));
+  const next = resolveCachedAssetUri(PNG, 'new/private');
+  stale(handle);
+  expect(await old).toBe('');
+  expect(resolveCachedAssetUri(PNG, 'new/private')).toBe(next);
+  expect(getSyncCachedAssetUri(PNG)).toBeUndefined();
+  fresh(dataFor(PNG));
+  expect(await next).toBe(dataFor(PNG));
+  expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(4);
+});

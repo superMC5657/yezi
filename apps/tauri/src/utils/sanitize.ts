@@ -1,3 +1,4 @@
+import { isReservedAssetOrigin } from '../services/localAssetUrl';
 /** 客户端 HTML 净化器：基于 DOMParser 白名单过滤 README/Changelog/Discussion，防御 XSS 与样式劫持。 */
 
 const ALLOWED_TAGS = new Set([
@@ -75,7 +76,8 @@ function resolveRelativeAssetUrl(url: string, baseUrl: string): string | null {
   const cleanPath = url.replace(/^\.?\/?/, '').replace(/^(\.\.\/)+/, '');
   try {
     const resolved = new URL(cleanPath, cleanBase);
-    return ALLOWED_HTTP_PROTOCOLS.has(resolved.protocol) ? resolved.toString() : null;
+    return ALLOWED_HTTP_PROTOCOLS.has(resolved.protocol) && !isReservedAssetOrigin(resolved.href)
+      ? resolved.toString() : null;
   } catch {
     return null;
   }
@@ -88,7 +90,7 @@ function sanitizeHref(rawVal: string, repoBaseUrl?: string): string | null {
 
   // 先剥离全部 ASCII C0 控制符与空白再检测协议，防止 `java&#x09;script:` / `\u0001javascript:` 绕过。
   const compact = trimmed.replace(CONTROL_AND_SPACE_RE, '');
-  if (!compact) return null;
+  if (!compact || isReservedAssetOrigin(compact)) return null;
 
   if (compact.startsWith('#')) {
     if (HAS_CONTROL_RE.test(trimmed)) return null;
@@ -123,7 +125,7 @@ function sanitizeImgUrl(rawVal: string, rawBaseUrl?: string): string | null {
   if (!trimmed) return null;
 
   const compact = trimmed.replace(CONTROL_AND_SPACE_RE, '');
-  if (!compact) return null;
+  if (!compact || isReservedAssetOrigin(compact)) return null;
 
   if (compact.startsWith('//') || compact.startsWith('#')) return null;
 

@@ -1,3 +1,4 @@
+import { isResolvedLocalAssetUrl } from '../localAssetUrl';
 /**
  * 趋势榜 `TrendBoardSession` 会话控制器：管理抓榜水合、enrich/lite 补验、settle 兜底与事件同步。
  */
@@ -375,7 +376,7 @@ export function createTrendBoardSession(
         }
         if (next !== prevEnriched) {
           updateEnrichedApps(next);
-          if (typeof icon === 'string' && !icon.startsWith('data:')) {
+          if (typeof icon === 'string' && !isResolvedLocalAssetUrl(icon)) {
             for (const k of Object.keys(next)) {
               if (next[k] !== prevEnriched[k] && !isPrivateKey(k)) patchFreshRepoCard(k, next[k]);
             }

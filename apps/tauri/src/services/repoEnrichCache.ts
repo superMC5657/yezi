@@ -1,3 +1,4 @@
+import { isReservedAssetOrigin, isResolvedLocalAssetUrl } from './localAssetUrl';
 /**
  * 单仓富卡共享缓存（`Repo Enrich Cache`）：SQLite `repo_card_cache` 的前端 M1 镜像，
  * 搜索、趋势、Star 列表与应用详情共用同一池。
@@ -83,8 +84,8 @@ function isPlaceholderLicense(v: unknown): boolean {
   return t === '...' || t === 'OpenSource' || /^(unknown|noassertion)$/i.test(t);
 }
 
-function isDataIcon(v: unknown): boolean {
-  return typeof v === 'string' && v.startsWith('data:');
+function isTransientIcon(v: unknown): boolean {
+  return typeof v === 'string' && (isResolvedLocalAssetUrl(v) || isReservedAssetOrigin(v));
 }
 
 function coordKeyOf(owner: unknown, repo: unknown): string {
@@ -135,7 +136,7 @@ function putCard(key: string, timestamp: number, incoming: AppSummary): void {
   const cur = cardPool.get(k);
   const merged = fillMissingFromPrev(cur?.data, { ...stripCatalogAnnotations(incoming) });
   const resolved = stripCatalogAnnotations(resolveIconWithBuffer(cur?.data, merged));
-  const data = isDataIcon(resolved.icon) ? { ...resolved, icon: '' } : resolved;
+  const data = isTransientIcon(resolved.icon) ? { ...resolved, icon: '' } : resolved;
   const ts = cur ? Math.max(cur.timestamp, timestamp) : timestamp;
   if (cur) cardPool.delete(k);
   cardPool.set(k, { timestamp: ts, data });
@@ -298,7 +299,7 @@ export function putRepoEnrichMemory(
     if (!Array.isArray(summary.platforms)) continue;
     const key = normalizeId(rawKey);
     if (!key) continue;
-    if (isDataIcon(summary.icon)) {
+    if (isTransientIcon(summary.icon)) {
       admitIconHit({ id: key, icon: summary.icon, via: 'm2' });
     }
     putCard(key, at, summary);
@@ -352,7 +353,7 @@ export function snapshotSettledRepoCards(repos?: TrendRepo[]): Record<string, Ap
     !!hit &&
     readLoose(hit.data, 'is_stale') !== true &&
     isFresh(hit.timestamp, now, REPO_ENRICH_CACHE_TTL_MS) &&
-    !isDataIcon(hit.data.icon);
+    !isTransientIcon(hit.data.icon);
   if (repos && repos.length > 0) {
     for (const r of repos) {
       const ck = coordKeyOf(r.owner, r.repo);
@@ -389,7 +390,7 @@ export function snapshotRepoCardsForRepos(repos: readonly TrendRepo[]): Record<s
     const hit = (ck ? cardPool.get(ck) : undefined) ?? (idKey ? cardPool.get(idKey) : undefined);
     if (!hit || readLoose(hit.data, 'is_stale') === true) continue;
     if (!isFresh(hit.timestamp, now, REPO_ENRICH_CACHE_TTL_MS)) continue;
-    if (isDataIcon(hit.data.icon)) continue;
+    if (isTransientIcon(hit.data.icon)) continue;
     out[targetKey] = hit.data;
   }
   return out;
@@ -399,7 +400,7 @@ export function snapshotRepoCardsForRepos(repos: readonly TrendRepo[]): Record<s
 
 /** 图标粘性合并：`data:` 原样透出，其余经 `resolveIconWithBuffer` 合并。 */
 export function mergeIconSticky(prev: AppSummary | undefined, next: AppSummary): AppSummary {
-  if (isDataIcon(next.icon)) return next;
+  if (isTransientIcon(next.icon)) return next;
   return resolveIconWithBuffer(prev, next);
 }
 
@@ -408,8 +409,8 @@ export function fillMissingFromPrev(prev: AppSummary | undefined, merged: AppSum
   if (!prev) return merged;
   const incomingIcon = richStr(merged.icon);
   const prevIcon = richStr(prev.icon);
-  if (incomingIcon === '' || incomingIcon.startsWith('data:')) {
-    merged.icon = prevIcon !== '' && !prevIcon.startsWith('data:') ? prev.icon : '';
+  if (incomingIcon === '' || isTransientIcon(incomingIcon)) {
+    merged.icon = prevIcon !== '' && !isTransientIcon(prevIcon) ? prev.icon : '';
   }
   if (richStr(merged.name) === '' || richStr(merged.name) === '加载中...') merged.name = prev.name;
   for (const f of ['description', 'description_en'] as const) {
@@ -784,7 +785,7 @@ export function upsertRepoCardFromDetail(
     }
   }
   const merged = fillMissingFromPrev(prev, appSummaryFromDetail(detail));
-  if (isDataIcon(merged.icon)) merged.icon = '';
+  if (isTransientIcon(merged.icon)) merged.icon = '';
   const at = Date.now();
   for (const k of keys) putCard(k, at, merged);
   if (detail.is_private === true) recordSharedPrivateRepos(keys);
@@ -833,7 +834,7 @@ interface HydrateCardsResult {
 
 /** AppIcon 会按 URL 或图片路径触发本地缓存；私有卡仅直显内联图，其余使用徽章。 */
 export function inlinePrivateRepoIcon(summary: AppSummary): AppSummary {
-  return { ...summary, icon: isDataIcon(summary.icon) ? summary.icon : '' };
+  return { ...summary, icon: isResolvedLocalAssetUrl(summary.icon) ? summary.icon : '' };
 }
 
 function buildCatalogIndex(opts: HydrateCardsOptions | undefined): Map<string, AppSummary> {

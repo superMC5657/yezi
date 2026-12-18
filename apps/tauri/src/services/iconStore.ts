@@ -4,6 +4,7 @@
  */
 import type { AppSummary } from '../types';
 import { normalizeId, normalizeIdSet } from './normalizeId';
+import { isReservedAssetOrigin, isResolvedLocalAssetUrl, isVersionedAssetUrl } from './localAssetUrl';
 import { getOrFetchIcon } from './api/catalog';
 
 /** 空图标判定 SSOT（读透适配统一用此件，不各自 `trim()===''` 散写）。 */
@@ -55,10 +56,12 @@ export interface IconReadyPayload {
   level: number;
   /** 缓存正交：`live|m2`（M2首屏直填不走emit）。 */
   via?: string;
+  local_url?: string;
   context: IconHitContext;
 }
 
 interface AdmitIconHitArgs extends IconHit {
+  localUrl?: string;
   /**
    * Search 世代门控期望值：当前搜索 id（字符串或取值函数）。
    * 双非空且与命中 `search_id` 不等即丢弃；任一为空即放行。
@@ -188,7 +191,7 @@ function resolveIconTargets(hit: Pick<IconHit, 'id'>): string[] {
 export function isRemoteHttpIconUrl(icon: unknown): boolean {
   if (typeof icon !== 'string') return false;
   const u = icon.trim().toLowerCase();
-  return u.startsWith('http://') || u.startsWith('https://');
+  return (u.startsWith('http://') || u.startsWith('https://')) && !isReservedAssetOrigin(icon.trim());
 }
 
 /** URL 键按去空白小写比较（不走 `normalizeId`，避免同仓不同图标文件互串缓存）。 */
@@ -511,6 +514,7 @@ export function ensureIconReadySubscription(
       admitIconHit({
         id: asStr(raw['id']),
         icon: asStr(raw['icon']),
+        localUrl: asStr(raw['local_url']),
         level: typeof raw['level'] === 'number' ? (raw['level'] as number) : undefined,
         via: asStr(raw['via']),
         context: ctx,
@@ -584,7 +588,7 @@ function queueIconFetches(items: (string | { id?: string; icon: string })[]): vo
   for (const item of items) {
     const icon = typeof item === 'string' ? item : item.icon;
     const id = typeof item === 'string' ? undefined : item.id;
-    if (typeof icon !== 'string' || icon === '' || icon.startsWith('data:')) continue;
+    if (typeof icon !== 'string' || icon === '' || isResolvedLocalAssetUrl(icon) || isReservedAssetOrigin(icon)) continue;
     if (!isRemoteHttpIconUrl(icon) && !icon.includes('.png') && !icon.includes('.svg') && !icon.includes('.jpg') && !icon.includes('.webp') && !icon.includes('.ico')) continue;
     if (iconDataCache.has(icon)) {
       const aliases = new Set<string>();
@@ -754,7 +758,7 @@ function startIconFetch(url: string, ids: Set<string>): void {
     .then(() => getOrFetchIcon(ids.values().next().value, url))
     .then(data => {
       if (iconFetchJobs.get(url) !== job) return;
-      if (typeof data !== 'string' || !data.startsWith('data:')) throw new Error('icon fetch returned no data uri');
+      if (typeof data !== 'string' || !isResolvedLocalAssetUrl(data)) throw new Error('icon fetch returned no data uri');
       const aliases = liveAliases(url, ids);
       rememberIconData(url, data, aliases);
       iconPreloadBackoffUntil.delete(url);
@@ -965,7 +969,7 @@ function resolveVia(args: AdmitIconHitArgs): string {
 
 /** Memory-only icons (`data:` always; `m2` only without remote http, otherwise heals via persist path). */
 function isMemoryOnlyIcon(icon: string, via: string): boolean {
-  return icon.startsWith('data:') || (via === 'm2' && !isRemoteHttpIconUrl(icon));
+  return isResolvedLocalAssetUrl(icon) || (via === 'm2' && !isRemoteHttpIconUrl(icon));
 }
 
 /** Best remembered pure level across targets (lower wins, L5 ranks highest). */
@@ -982,7 +986,7 @@ function findBestStoredLevel(targets: string[]): number | undefined {
 /** 提取可落盘的远端 http(s) 图标 URL（排除 `data:` 与空值）。 */
 function pickPersistIconUrl(icon: string): string {
   const value = typeof icon === 'string' ? icon.trim() : '';
-  if (value === '' || value.startsWith('data:')) return '';
+  if (value === '' || isResolvedLocalAssetUrl(value)) return '';
   return isRemoteHttpIconUrl(value) ? value : '';
 }
 
@@ -1030,7 +1034,7 @@ function admitMemoryOnlyHit(
   force: boolean,
   patch?: AdmitIconHitArgs['patch'],
 ): AdmitIconHitResult {
-  const isData = icon.startsWith('data:');
+  const isData = isResolvedLocalAssetUrl(icon);
   for (const t of targets) {
     try {
       invalidateIconCache(t);
@@ -1070,6 +1074,7 @@ function admitRemoteHit(
   nextLevel: number | undefined,
   force: boolean,
   patch?: AdmitIconHitArgs['patch'],
+  localUrl?: string,
 ): AdmitIconHitResult {
   const persistUrl = pickPersistIconUrl(icon);
   if (persistUrl === '') {
@@ -1081,15 +1086,26 @@ function admitRemoteHit(
     for (const t of targets) iconLevelById.delete(t);
   }
   invalidateTargets(targets);
-  try {
-    queueIconFetches(targets.map((t) => ({ id: t, icon: persistUrl })));
-  } catch {
-    // 预热入队失败不阻塞列表写透（由 AppIcon 挂载时按需读取或降级为首字母徽章）
+  const locallyResolved = isVersionedAssetUrl(localUrl);
+  if (locallyResolved) {
+    // Keep the remote value for list/persistent observers. Only the display
+    // cache gets the handle; late legacy IPC cannot replace it.
+    iconFetchJobs.delete(persistUrl);
+    iconPreloadQueue.delete(persistUrl);
+    iconPreloadBackoffUntil.delete(persistUrl);
+    rememberIconData(persistUrl, localUrl, targets);
+  } else {
+    try {
+      queueIconFetches(targets.map((t) => ({ id: t, icon: persistUrl })));
+    } catch {
+      // The mounted icon can retry through the legacy local-cache path.
+    }
   }
   patchTargets(targets, persistUrl, patch);
   for (const t of targets) rememberBufferedIcon(t, persistUrl);
   notifyIconWrites(targets, persistUrl, pureLevel);
-  return { accepted: true, targets, icon: persistUrl, level: pureLevel, queued: true };
+  if (locallyResolved) notifyIconDataReady([persistUrl, ...targets]);
+  return { accepted: true, targets, icon: persistUrl, level: pureLevel, queued: !locallyResolved };
 }
 
 /** 唯一图标写入入口：依次执行 L5 徽章处理、世代门控、优先级单调比较与内存/远端分发。 */
@@ -1105,6 +1121,9 @@ export function admitIconHit(args: AdmitIconHitArgs): AdmitIconHitResult {
   }
   if (rawIcon === '') {
     return admitEmptyHit(targets, args.getCurrentIcon);
+  }
+  if (isReservedAssetOrigin(rawIcon) && !isVersionedAssetUrl(rawIcon)) {
+    return { accepted: false, targets, reason: 'invalid-local-asset' };
   }
   const icon = rawIcon;
 
@@ -1139,7 +1158,7 @@ export function admitIconHit(args: AdmitIconHitArgs): AdmitIconHitResult {
     return admitMemoryOnlyHit(targets, icon, pureLevel, force, args.patch);
   }
 
-  return admitRemoteHit(targets, icon, pureLevel, via, nextLevel, force, args.patch);
+  return admitRemoteHit(targets, icon, pureLevel, via, nextLevel, force, args.patch, args.localUrl);
 }
 
 /** 仅供测试：清空 `level`/图标记忆（含展示数据态与世代门控态）。 */
@@ -1215,12 +1234,12 @@ export function admitIconCycleResult(
   if (!cycle || typeof cycle !== 'object') return { accepted: false, reason: 'empty-hit' };
   const level =
     typeof cycle.level === 'number' && Number.isFinite(cycle.level) ? cycle.level : undefined;
+  const url = typeof cycle.url === 'string' ? cycle.url.trim() : '';
   const persist = pickCyclePersistIconUrl(cycle);
   if (persist !== '') {
-    return admitIconHit({ id: appId, icon: persist, level, force: true, patch: opts?.patch });
+    return admitIconHit({ id: appId, icon: persist, localUrl: url, level, force: true, patch: opts?.patch });
   }
-  const url = typeof cycle.url === 'string' ? cycle.url.trim() : '';
-  if (url.startsWith('data:')) return { accepted: false, reason: 'data-transient' };
+  if (isResolvedLocalAssetUrl(url)) return { accepted: false, reason: 'data-transient' };
   if (level === 5) return admitIconHit({ id: appId, icon: '', level: 5, patch: opts?.patch });
   return { accepted: false, reason: 'empty-noop' };
 }

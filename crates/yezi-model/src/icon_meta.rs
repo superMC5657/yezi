@@ -27,6 +27,31 @@ pub struct IconReadyPayload {
     pub context: IconFetchCtx,
 }
 
+/// Local Tauri image presentation transport is never a persistable remote URL.
+pub fn is_local_asset_presentation_url(value: &str) -> bool {
+    let value = value.trim();
+    if value
+        .get(..11)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("yezi-asset:"))
+    {
+        return true;
+    }
+    if !value.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    }) {
+        return false;
+    }
+    url::Url::parse(value)
+        .ok()
+        .and_then(|url| {
+            url.host_str().map(|host| {
+                host.trim_end_matches('.')
+                    .eq_ignore_ascii_case("yezi-asset.localhost")
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// README 正文插图关键词表（用于 `is_readme_body_image` 按文件名 stem 精确排除）。
 pub const BODY_IMAGE_KEYWORDS: &[&str] = &[
     "screenshot",

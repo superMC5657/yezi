@@ -260,7 +260,8 @@ impl CatalogItem {
     /// 判定图标是否为远端 `http(s)://` URL（排除空串与 `data:`）。
     pub fn is_remote_http_icon(ic: &str) -> bool {
         let t = ic.trim();
-        t.starts_with("http://") || t.starts_with("https://")
+        (t.starts_with("http://") || t.starts_with("https://"))
+            && !crate::icon_meta::is_local_asset_presentation_url(t)
     }
 
     /// 将应用详情中的保鲜字段合并回目录项（`stars`/`forks`/`default_version` 实时更新，

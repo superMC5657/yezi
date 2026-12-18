@@ -139,7 +139,7 @@ pub(crate) fn sanitize_card_icon(icon: &str) -> String {
     if lower.starts_with("data:") || yezi_model::icon_meta::is_readme_body_image(t) {
         return String::new();
     }
-    if lower.starts_with("https://") || lower.starts_with("http://") {
+    if yezi_model::CatalogItem::is_remote_http_icon(&lower) {
         t.to_string()
     } else {
         String::new()

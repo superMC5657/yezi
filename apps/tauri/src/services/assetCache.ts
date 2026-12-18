@@ -5,6 +5,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { splitSrcsetCandidates } from '../utils/sanitize';
 import { tauriApi } from './api';
+import { isReservedAssetOrigin, isResolvedLocalAssetUrl, isVersionedAssetUrl } from './localAssetUrl';
 import { markdownScrollAnchor } from './markdownScrollAnchor';
 import { isRealTauriRuntime } from './tauriRuntime';
 
@@ -12,18 +13,29 @@ import { isRealTauriRuntime } from './tauriRuntime';
 export const ASSET_PLACEHOLDER_SRC =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
-const MAX_ENTRIES = 120;
-/** `data:` 字符总量上限（约 48MB）：单图可达 5MB × base64 膨胀，仅按条数限不住内存。 */
-const MAX_TOTAL_CHARS = 48 * 1024 * 1024;
-/** README / 更新日志图片解析并发上限。 */
+const MAX_ENTRIES_PER_FORMAT = 120;
+const MAX_LEGACY_PAYLOAD_CHARS = 48 * 1024 * 1024;
+const MAX_PROTOCOL_MAPPING_CHARS = 256 * 1024;
+const MAX_REMOTE_KEY_CHARS = 8 * 1024;
+// Combined cap: 240 entries and 48 Mi + 120×8 Ki + 256 Ki characters.
+// Legacy preserves its previous payload-only budget; protocol counts both strings.
 const ASSET_RESOLVE_CONCURRENCY = 4;
 
 const PENDING_SRC_ATTR = 'data-yezi-src';
 const PENDING_SRCSET_ATTR = 'data-yezi-srcset';
+const PROXIED_SRC_ATTR = 'data-yezi-proxied-src';
+const PROXIED_SRCSET_ATTR = 'data-yezi-proxied-srcset';
 
-const resolvedAssetMemCache = new Map<string, string>();
-let resolvedAssetChars = 0;
+type AssetMemo = {
+  values: Map<string, string>;
+  chars: number;
+  limit: number;
+  countKey: boolean;
+};
+const legacyMemo: AssetMemo = { values: new Map(), chars: 0, limit: MAX_LEGACY_PAYLOAD_CHARS, countKey: false };
+const protocolMemo: AssetMemo = { values: new Map(), chars: 0, limit: MAX_PROTOCOL_MAPPING_CHARS, countKey: true };
 const inflightAssetPromises = new Map<string, Promise<string>>();
+let assetSession = 0;
 
 function isHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
@@ -42,28 +54,49 @@ function isDynamicAssetUrl(url: string): boolean {
 
 /** 可经后端代理/缓存的远端图片候选（含动态徽章，禁止 WebView 直连）。 */
 function isCacheableAssetUrl(url: string): boolean {
-  return isHttpUrl(url.trim());
+  const key = url.trim();
+  return isHttpUrl(key) && !isReservedAssetOrigin(key);
+}
+
+function cost(memo: AssetMemo, url: string, uri: string): number {
+  return uri.length + (memo.countKey ? url.length : 0);
+}
+
+function unlink(memo: AssetMemo, key: string): void {
+  const old = memo.values.get(key);
+  if (old === undefined) return;
+  memo.values.delete(key);
+  memo.chars -= cost(memo, key, old);
 }
 
 function remember(url: string, uri: string): void {
-  if (resolvedAssetMemCache.has(url)) return;
-  resolvedAssetMemCache.set(url, uri);
-  resolvedAssetChars += uri.length;
-  while (
-    resolvedAssetMemCache.size > MAX_ENTRIES ||
-    (resolvedAssetChars > MAX_TOTAL_CHARS && resolvedAssetMemCache.size > 1)
-  ) {
-    const oldest = resolvedAssetMemCache.keys().next().value as string | undefined;
+  const memo = isVersionedAssetUrl(uri) ? protocolMemo : legacyMemo;
+  const chars = cost(memo, url, uri);
+  if (url.length > MAX_REMOTE_KEY_CHARS || chars > memo.limit) return;
+  unlink(legacyMemo, url);
+  unlink(protocolMemo, url);
+  memo.values.set(url, uri);
+  memo.chars += chars;
+  while (memo.values.size > MAX_ENTRIES_PER_FORMAT || memo.chars > memo.limit) {
+    const oldest = memo.values.keys().next().value;
     if (oldest === undefined) break;
-    resolvedAssetChars -= resolvedAssetMemCache.get(oldest)?.length ?? 0;
-    resolvedAssetMemCache.delete(oldest);
+    unlink(memo, oldest);
   }
+}
+
+function touch(memo: AssetMemo, key: string): string | undefined {
+  const value = memo.values.get(key);
+  if (value === undefined) return undefined;
+  memo.values.delete(key);
+  memo.values.set(key, value);
+  return value;
 }
 
 /** 同步查内存缓存（0ms 首屏直填用）。 */
 export function getSyncCachedAssetUri(url: string | null | undefined): string | undefined {
   if (!url) return undefined;
-  return resolvedAssetMemCache.get(url.trim());
+  const key = url.trim();
+  return touch(protocolMemo, key) ?? touch(legacyMemo, key);
 }
 
 /** 解析远端图片为 `data:` URI（同 URL 并发去重），非真实运行时或非候选 URL 原样返回；真实运行时失败返回空串以防 WebView 直连。 */
@@ -74,15 +107,17 @@ export function resolveCachedAssetUri(url: string, appId?: string): Promise<stri
   }
   const isDynamic = isDynamicAssetUrl(key);
   if (!isDynamic) {
-    const hit = resolvedAssetMemCache.get(key);
+    const hit = getSyncCachedAssetUri(key);
     if (hit) return Promise.resolve(hit);
   }
   const inflight = inflightAssetPromises.get(key);
   if (inflight) return inflight;
+  const session = assetSession;
   const p = tauriApi
     .fetchOrCacheAssetUrl(key, appId ?? '')
     .then((res) => {
-      if (typeof res === 'string' && res.startsWith('data:')) {
+      if (session !== assetSession) return '';
+      if (typeof res === 'string' && isResolvedLocalAssetUrl(res)) {
         if (!isDynamic) remember(key, res);
         return res;
       }
@@ -90,16 +125,27 @@ export function resolveCachedAssetUri(url: string, appId?: string): Promise<stri
     })
     .catch(() => '')
     .finally(() => {
-      inflightAssetPromises.delete(key);
+      if (inflightAssetPromises.get(key) === p) inflightAssetPromises.delete(key);
     });
   inflightAssetPromises.set(key, p);
   return p;
 }
 
-export function __resetAssetCacheForTests(): void {
-  resolvedAssetMemCache.clear();
-  resolvedAssetChars = 0;
+function invalidateAssetSession(): void {
+  assetSession += 1;
+  for (const memo of [protocolMemo, legacyMemo]) {
+    memo.values.clear();
+    memo.chars = 0;
+  }
   inflightAssetPromises.clear();
+}
+
+export function __resetAssetCacheForTests(): void {
+  invalidateAssetSession();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('yezi:oauth-changed', invalidateAssetSession);
 }
 
 interface SrcsetCandidate {
@@ -139,6 +185,7 @@ export function prepareInitialHtml(baseHtml: string): PreparedMarkdownHtml {
     const src = (img.getAttribute('src') || '').trim();
     originalImageSources.push(src);
     if (src && isCacheableAssetUrl(src)) {
+      img.setAttribute(PROXIED_SRC_ATTR, '');
       const hit = getSyncCachedAssetUri(src);
       if (hit) {
         img.setAttribute('src', hit);
@@ -154,6 +201,7 @@ export function prepareInitialHtml(baseHtml: string): PreparedMarkdownHtml {
       const cands = parseSrcset(srcset);
       const remote = cands.filter((c) => isCacheableAssetUrl(c.url));
       if (remote.length > 0) {
+        img.setAttribute(PROXIED_SRCSET_ATTR, '');
         const misses = remote.filter((c) => !getSyncCachedAssetUri(c.url));
         if (misses.length === 0) {
           img.setAttribute('srcset', buildSrcset(cands, (u) => getSyncCachedAssetUri(u) ?? u));
@@ -204,7 +252,7 @@ function bindPendingImages(container: HTMLDivElement) {
   const patch = (url: string, out: string) => {
     resolved.set(url, out);
     for (const image of sourceTargets.get(url) ?? []) {
-      if (out.startsWith('data:')) {
+      if (isResolvedLocalAssetUrl(out)) {
         scrollAnchor.beforeUpdate(image);
         image.src = out;
       }
@@ -216,7 +264,7 @@ function bindPendingImages(container: HTMLDivElement) {
       if (!remote.every(c => resolved.has(c.url))) continue;
       // Fail closed on any unresolved/failed remote candidate. No source ever
       // falls back to its original HTTP(S) value in the desktop runtime.
-      if (remote.every(c => resolved.get(c.url)?.startsWith('data:'))) {
+      if (remote.every(c => isResolvedLocalAssetUrl(resolved.get(c.url)))) {
         scrollAnchor.beforeUpdate(image);
         image.srcset = buildSrcset(candidates, u => resolved.get(u) ?? u);
       }
@@ -261,12 +309,33 @@ export function useResolvedMarkdownImages(baseHtml: string, appId?: string) {
   }, []);
 
   useLayoutEffect(() => {
-    if (!container || mounted.current !== container || !prepared?.pending.length) return;
+    if (!container || mounted.current !== container || !prepared) return;
     let cancelled = false;
     const isCancelled = () => cancelled || mounted.current !== container;
-    const { patch, dispose } = bindPendingImages(container);
-    void resolveWithPool(prepared.pending, appId, ASSET_RESOLVE_CONCURRENCY, patch, isCancelled);
-    return () => { cancelled = true; dispose(); };
+    const binding = prepared.pending.length > 0 ? bindPendingImages(container) : null;
+    const clearVisibleAssets = () => {
+      cancelled = true;
+      binding?.dispose();
+      // Keep the existing text/selection and image layout; drop only images
+      // that came from the old authenticated proxy session.
+      for (const image of container.querySelectorAll<HTMLImageElement>(`img[${PROXIED_SRC_ATTR}]`)) {
+        image.src = ASSET_PLACEHOLDER_SRC;
+        image.removeAttribute(PENDING_SRC_ATTR);
+      }
+      for (const image of container.querySelectorAll<HTMLImageElement>(`img[${PROXIED_SRCSET_ATTR}]`)) {
+        image.removeAttribute('srcset');
+        image.removeAttribute(PENDING_SRCSET_ATTR);
+      }
+    };
+    window.addEventListener('yezi:oauth-changed', clearVisibleAssets);
+    if (binding) {
+      void resolveWithPool(prepared.pending, appId, ASSET_RESOLVE_CONCURRENCY, binding.patch, isCancelled);
+    }
+    return () => {
+      cancelled = true;
+      binding?.dispose();
+      window.removeEventListener('yezi:oauth-changed', clearVisibleAssets);
+    };
   }, [container, prepared, appId]);
 
   return { htmlProps, containerRef, originalImageSources: prepared?.originalImageSources };

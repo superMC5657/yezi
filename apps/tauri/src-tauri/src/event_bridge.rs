@@ -1,12 +1,12 @@
 //! Translate the shared recovery stream into backwards-compatible WebView events.
-use crate::icon_codec;
+use crate::icon_codec::{self, AssetPresenter, AssetScope};
 use serde::Serialize;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 use yezi_core::event_stream::{BridgedEvent, CoreEventStream};
 use yezi_core::events::CoreEvent;
-use yezi_core::icons::IconFetchCtx;
+use yezi_core::icons::{IconFetchCtx, IconReadyPayload};
 use yezi_core::models::UpdateItem;
 use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
 
@@ -19,14 +19,140 @@ struct TauriIconReadyPayload {
     level: i32,
     via: String,
     context: IconFetchCtx,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_url: Option<String>,
+}
+
+const MAX_PENDING_ICONS: usize = 16;
+const ICON_READY_EVENT: &str = "yezi://icon-ready";
+
+fn emit_icon<R: tauri::Runtime>(
+    handle: &AppHandle<R>,
+    event: IconReadyPayload,
+    local_url: Option<String>,
+) {
+    let url = event.url.trim();
+    if !url.is_empty() {
+        let _ = handle.emit(
+            ICON_READY_EVENT,
+            TauriIconReadyPayload {
+                id: event.id,
+                icon: url.to_owned(),
+                level: event.level,
+                via: event.via,
+                context: event.context,
+                local_url,
+            },
+        );
+    }
+}
+
+#[derive(Default)]
+struct IconQueue {
+    pending: VecDeque<(u64, IconReadyPayload)>,
+    ticket: u64,
+    running: bool,
+}
+
+/// One off-thread projector; the core event pump never waits for disk.
+/// Before a non-icon event/resync or on saturation, emit unprojected icons in
+/// original order via the legacy path. The worker cannot emit a flushed ticket.
+#[derive(Clone)]
+struct IconForwarder {
+    presenter: AssetPresenter,
+    queue: Arc<Mutex<IconQueue>>,
+}
+
+impl IconForwarder {
+    fn new(presenter: AssetPresenter) -> Self {
+        Self {
+            presenter,
+            queue: Arc::default(),
+        }
+    }
+
+    fn flush<R: tauri::Runtime>(&self, handle: &AppHandle<R>) {
+        if !self.presenter.uses_protocol() {
+            return;
+        }
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        Self::flush_locked(&mut queue, handle);
+    }
+
+    fn flush_locked<R: tauri::Runtime>(queue: &mut IconQueue, handle: &AppHandle<R>) {
+        for (_, event) in queue.pending.drain(..) {
+            emit_icon(handle, event, None);
+        }
+    }
+
+    fn push<R: tauri::Runtime>(&self, handle: &AppHandle<R>, event: IconReadyPayload) {
+        if event.url.trim().is_empty() {
+            return;
+        }
+        if !self.presenter.uses_protocol() || event.path.as_os_str().is_empty() {
+            self.flush(handle);
+            emit_icon(handle, event, None);
+            return;
+        }
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.pending.len() >= MAX_PENDING_ICONS {
+            Self::flush_locked(&mut queue, handle);
+            emit_icon(handle, event, None);
+            return;
+        }
+        queue.ticket += 1;
+        let ticket = queue.ticket;
+        queue.pending.push_back((ticket, event));
+        if queue.running {
+            return;
+        }
+        queue.running = true;
+        drop(queue);
+        let worker = self.clone();
+        let handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let next = {
+                    let mut queue = worker.queue.lock().unwrap_or_else(|e| e.into_inner());
+                    match queue.pending.front() {
+                        Some((ticket, event)) => Some((*ticket, event.path.clone())),
+                        None => {
+                            queue.running = false;
+                            None
+                        }
+                    }
+                };
+                let Some((ticket, path)) = next else {
+                    return;
+                };
+                let presenter = worker.presenter.clone();
+                let url = tauri::async_runtime::spawn_blocking(move || {
+                    presenter.protocol_url(&path, AssetScope::Icons)
+                })
+                .await
+                .ok()
+                .flatten();
+                let mut queue = worker.queue.lock().unwrap_or_else(|e| e.into_inner());
+                if queue
+                    .pending
+                    .front()
+                    .is_some_and(|(current, _)| *current == ticket)
+                {
+                    if let Some((_, event)) = queue.pending.pop_front() {
+                        emit_icon(&handle, event, url);
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// 在阻塞线程池中编码更新项图标；线程池任务失败时保留原始图标字段。
-async fn adapt_update_item_blocking(item: UpdateItem, icons_dir: PathBuf) -> UpdateItem {
+async fn adapt_update_item_blocking(item: UpdateItem, presenter: AssetPresenter) -> UpdateItem {
     let fallback = item.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut item = item;
-        icon_codec::adapt_update_item(&mut item, &icons_dir);
+        icon_codec::adapt_update_item(&mut item, &presenter);
         item
     })
     .await
@@ -34,7 +160,14 @@ async fn adapt_update_item_blocking(item: UpdateItem, icons_dir: PathBuf) -> Upd
 }
 
 /// 将一条核心事件转发为对应的 `yezi://*` Tauri 事件。
-async fn forward(handle: &AppHandle, icons_dir: &std::path::Path, event: CoreEvent) {
+async fn forward<R: tauri::Runtime>(
+    handle: &AppHandle<R>,
+    icons: &IconForwarder,
+    event: CoreEvent,
+) {
+    if !matches!(&event, CoreEvent::IconReady(_)) {
+        icons.flush(handle);
+    }
     match event {
         CoreEvent::QuotaUpdated(ev) => {
             let _ = handle.emit("yezi://quota-updated", ev);
@@ -51,21 +184,7 @@ async fn forward(handle: &AppHandle, icons_dir: &std::path::Path, event: CoreEve
         CoreEvent::CatalogSynced => {
             let _ = handle.emit("yezi://catalog-synced", ());
         }
-        CoreEvent::IconReady(payload) => {
-            let icon = payload.url.trim();
-            if !icon.is_empty() {
-                let _ = handle.emit(
-                    "yezi://icon-ready",
-                    TauriIconReadyPayload {
-                        id: payload.id,
-                        icon: icon.to_string(),
-                        level: payload.level,
-                        via: payload.via,
-                        context: payload.context,
-                    },
-                );
-            }
-        }
+        CoreEvent::IconReady(payload) => icons.push(handle, payload),
         CoreEvent::DownloadProgress(payload) => {
             let _ = handle.emit("yezi://download-progress", payload);
         }
@@ -73,7 +192,7 @@ async fn forward(handle: &AppHandle, icons_dir: &std::path::Path, event: CoreEve
             let _ = handle.emit("yezi://update-check-progress", payload);
         }
         CoreEvent::UpdateItemFound(item) => {
-            let item = adapt_update_item_blocking(item, icons_dir.to_path_buf()).await;
+            let item = adapt_update_item_blocking(item, icons.presenter.clone()).await;
             let _ = handle.emit("yezi://update-item-found", item);
         }
         CoreEvent::UpdateCheckFinished(payload) => {
@@ -94,17 +213,17 @@ struct ResyncPayload {
 
 async fn emit_resync_snapshot(
     handle: &AppHandle,
-    icons_dir: &std::path::Path,
+    presenter: &AssetPresenter,
     snap: RuntimeSnapshot,
 ) {
     let cached_updates = match snap.cached_updates {
         Some(rows) if !rows.is_empty() => {
             let fallback = rows.clone();
-            let dir = icons_dir.to_owned();
+            let presenter = presenter.clone();
             Some(
                 tauri::async_runtime::spawn_blocking(move || {
                     let mut rows = rows;
-                    icon_codec::adapt_update_items(&mut rows, &dir);
+                    icon_codec::adapt_update_items(&mut rows, &presenter);
                     rows
                 })
                 .await
@@ -146,13 +265,14 @@ async fn emit_resync_snapshot(
 }
 
 pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
-    let icons_dir = runtime.state.icons_dir();
+    let icons = IconForwarder::new(AssetPresenter::for_app(&handle, &runtime));
     let mut stream = CoreEventStream::new(runtime);
     tauri::async_runtime::spawn(async move {
         let mut retained = 0;
         let mut restored = std::collections::HashSet::new();
         while let Some(message) = stream
             .next(|generation| {
+                icons.flush(&handle);
                 let _ = handle.emit(
                     "yezi://resync-snapshot",
                     ResyncPayload {
@@ -175,7 +295,7 @@ pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
                             continue;
                         }
                     }
-                    forward(&handle, &icons_dir, event).await;
+                    forward(&handle, &icons, event).await;
                 }
                 BridgedEvent::Resync {
                     skipped,
@@ -189,13 +309,13 @@ pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
                         .iter()
                         .map(|d| d.task_id.clone())
                         .collect();
-                    emit_resync_snapshot(&handle, &icons_dir, snapshot).await;
+                    emit_resync_snapshot(&handle, &icons.presenter, snapshot).await;
                     for ev in missed_signals {
                         if matches!(ev, CoreEvent::OAuthExpired) {
                             let _ =
                                 handle.emit("yezi://oauth-expired", Recovered { recovered: true });
                         } else {
-                            forward(&handle, &icons_dir, ev).await;
+                            forward(&handle, &icons, ev).await;
                         }
                     }
                 }
@@ -235,5 +355,117 @@ mod tests {
                 "pending": false, "generation": 2, "oauth_user": null, "cached_updates": []
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod icon_event_tests {
+    use super::*;
+    use crate::icon_codec::AssetRoots;
+    use tauri::{
+        test::{mock_builder, mock_context, noop_assets},
+        Listener,
+    };
+    use yezi_core::runtime::BootstrapOptions;
+
+    fn test_event(path: std::path::PathBuf) -> IconReadyPayload {
+        IconReadyPayload {
+            id: "fixture/icon".into(),
+            path,
+            url: "https://example.invalid/icon.png".into(),
+            level: 2,
+            via: "live".into(),
+            context: IconFetchCtx::Search {
+                search_id: "active".into(),
+                gen: 9,
+            },
+        }
+    }
+
+    #[test]
+    fn icon_ready_verified_bridge_emits_local_url_while_legacy_does_not() {
+        for verified in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone());
+            opts.background_tasks = false;
+            opts.init_logger = false;
+            opts.register_protocol = false;
+            opts.data_dir = Some(home.path().join("data"));
+            opts.cache_dir = Some(home.path().join("cache"));
+            let core =
+                tauri::async_runtime::block_on(async { CoreRuntime::bootstrap(opts).unwrap() });
+            let icons = core.icons().icons_dir();
+            std::fs::create_dir_all(&icons).unwrap();
+            let path = icons.join("fixture.svg");
+            std::fs::write(
+                &path,
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,
+            )
+            .unwrap();
+            let mut roots =
+                AssetRoots::new(core.paths.data_dir.clone(), core.paths.cache_dir.clone());
+            if verified {
+                roots.activate_verified_fixture();
+            }
+            let app = mock_builder()
+                .manage(Arc::new(roots))
+                .build(mock_context(noop_assets()))
+                .unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            app.listen_any(ICON_READY_EVENT, move |event| {
+                send.send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap())
+                    .unwrap();
+            });
+            let forwarder = IconForwarder::new(AssetPresenter::for_app(app.handle(), &core));
+            tauri::async_runtime::block_on(forward(
+                app.handle(),
+                &forwarder,
+                CoreEvent::IconReady(test_event(path)),
+            ));
+            let event = receive
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(event["icon"], "https://example.invalid/icon.png");
+            assert_eq!(event["context"]["gen"], 9);
+            if verified {
+                assert!(event["local_url"]
+                    .as_str()
+                    .unwrap()
+                    .contains("/icons/fixture.svg?v="));
+            } else {
+                assert!(event.get("local_url").is_none());
+            }
+            // An event mentioning a path outside the authorized icon root has
+            // no local URL even in verified mode.
+            forwarder.push(app.handle(), test_event(home.path().join("outside.svg")));
+            let event = receive
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+            assert!(event.get("local_url").is_none());
+            if verified {
+                // Simulate a worker waiting for disk. A non-icon event must
+                // progress without waiting and flush older icon frames in order.
+                let waiting = IconForwarder::new(forwarder.presenter.clone());
+                waiting.queue.lock().unwrap().running = true;
+                for id in ["fixture/first", "fixture/second"] {
+                    let mut pending = test_event(icons.join("fixture.svg"));
+                    pending.id = id.to_owned();
+                    waiting.push(app.handle(), pending);
+                }
+                tauri::async_runtime::block_on(forward(
+                    app.handle(),
+                    &waiting,
+                    CoreEvent::AffinityUpdated,
+                ));
+                for id in ["fixture/first", "fixture/second"] {
+                    let event = receive
+                        .recv_timeout(std::time::Duration::from_secs(3))
+                        .unwrap();
+                    assert_eq!(event["id"], id);
+                    assert!(event.get("local_url").is_none());
+                }
+                assert!(waiting.queue.lock().unwrap().pending.is_empty());
+            }
+        }
     }
 }

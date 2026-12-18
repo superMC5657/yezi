@@ -1,7 +1,7 @@
 //! Tauri 薄 IPC 命令转发层：全部 `#[tauri::command]` 仅做参数解包、转发至 `yezi-core`
 //! 门面及 WebView 图标/资源路径适配，严禁承载领域逻辑、SQL 或网络请求（见 ADR-0037）。
 
-use crate::icon_codec::{self, TauriIconCycleResult};
+use crate::icon_codec::{self, AssetPresenter, AssetScope, TauriIconCycleResult};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -47,24 +47,22 @@ where
         .map_err(|e| AppError::new(e.to_string()))?
 }
 
-/// 在阻塞线程池内将核心返回值中位于 `icons_dir` 的本地图标路径编码为 `data:` URI
-/// （canonicalize、读文件与 base64 均为同步 IO）。
-async fn with_icons<T, F>(rt: &CoreRuntime, mut value: T, adapt: F) -> AppResult<T>
+/// Project local icons using the active WebView's compatibility mode off-thread.
+async fn with_icons<T, F>(presenter: AssetPresenter, mut value: T, adapt: F) -> AppResult<T>
 where
     T: Send + 'static,
-    F: FnOnce(&mut T, &Path) + Send + 'static,
+    F: FnOnce(&mut T, &AssetPresenter) + Send + 'static,
 {
-    let icons_dir = rt.icons().icons_dir();
     blocking(move || {
-        adapt(&mut value, &icons_dir);
+        adapt(&mut value, &presenter);
         Ok(value)
     })
     .await
 }
 
-fn adapt_optional_summaries(rows: &mut [Option<AppSummary>], icons_dir: &Path) {
+fn adapt_optional_summaries(rows: &mut [Option<AppSummary>], presenter: &AssetPresenter) {
     for row in rows.iter_mut().flatten() {
-        icon_codec::adapt_summary(row, icons_dir);
+        icon_codec::adapt_summary(row, presenter);
     }
 }
 
@@ -166,8 +164,9 @@ pub fn consume_startup_catalog_synced(rt: Rt<'_>) -> bool {
 // ---------------------------------------------------------------------------
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_app_details(
+pub async fn get_app_details<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     id: String,
     force_refresh: Option<bool>,
 ) -> AppResult<AppDetail> {
@@ -175,7 +174,12 @@ pub async fn get_app_details(
         .detail()
         .get_app_details(&id, force_refresh.unwrap_or(false))
         .await?;
-    with_icons(&rt, detail, icon_codec::adapt_detail).await
+    with_icons(
+        AssetPresenter::for_app(&app, &rt),
+        detail,
+        icon_codec::adapt_detail,
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -198,37 +202,43 @@ pub async fn cached_card_actions(
 }
 
 #[tauri::command]
-pub async fn get_cached_app_details_batch(
+pub async fn get_cached_app_details_batch<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     ids: Vec<String>,
 ) -> AppResult<Vec<Option<AppSummary>>> {
     let rows = rt.detail().get_cached_app_details_batch(ids).await?;
-    with_icons(&rt, rows, |rows, dir| adapt_optional_summaries(rows, dir)).await
+    with_icons(AssetPresenter::for_app(&app, &rt), rows, |rows, dir| {
+        adapt_optional_summaries(rows, dir)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn get_confirmed_icons_batch(
+pub async fn get_confirmed_icons_batch<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     ids: Vec<String>,
 ) -> AppResult<Vec<Option<String>>> {
     let icons = rt.detail().get_confirmed_icons_batch(ids).await?;
-    let icons_dir = rt.icons().icons_dir();
+    let presenter = AssetPresenter::for_app(&app, &rt);
     blocking(move || {
         Ok(icons
             .into_iter()
-            .map(|opt| opt.and_then(|icon| icon_codec::confirmed_icon_to_string(icon, &icons_dir)))
+            .map(|opt| opt.and_then(|icon| icon_codec::confirmed_icon_to_string(icon, &presenter)))
             .collect())
     })
     .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_repo_cards_batch(
+pub async fn get_repo_cards_batch<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     ids: Vec<String>,
 ) -> AppResult<Vec<Option<HydratedRepoCard>>> {
     let cards = rt.detail().get_repo_cards_batch(ids).await?;
-    with_icons(&rt, cards, |cards, dir| {
+    with_icons(AssetPresenter::for_app(&app, &rt), cards, |cards, dir| {
         for card in cards.iter_mut().flatten() {
             icon_codec::adapt_repo_card(card, dir);
         }
@@ -248,12 +258,13 @@ pub fn build_collection_deeplink(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn resolve_collection_apps(
+pub async fn resolve_collection_apps<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     app_ids: Vec<String>,
 ) -> AppResult<Vec<AppSummary>> {
     let apps = rt.detail().resolve_collection_apps(app_ids).await?;
-    with_icons(&rt, apps, |apps, dir| {
+    with_icons(AssetPresenter::for_app(&app, &rt), apps, |apps, dir| {
         icon_codec::adapt_summaries(apps, dir)
     })
     .await
@@ -261,20 +272,21 @@ pub async fn resolve_collection_apps(
 
 /// Tauri 壳层图片与动态徽章代理：复用 `yezi-core` 落盘，成功转 `data:` URI，落盘或编码失败时返回原 URL。
 #[tauri::command(rename_all = "camelCase")]
-pub async fn fetch_or_cache_asset_url(
+pub async fn fetch_or_cache_asset_url<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     url: String,
     app_id: Option<String>,
 ) -> AppResult<String> {
     let fallback = url.trim().to_string();
-    let cache_dir = rt.icons().cache_dir();
+    let presenter = AssetPresenter::for_app(&app, &rt);
     match rt
         .detail()
         .fetch_or_cache_asset(&url, app_id.as_deref())
         .await
     {
         Ok(path) => {
-            let uri = blocking(move || Ok(icon_codec::path_to_data_uri_in_dir(&path, &cache_dir)))
+            let uri = blocking(move || Ok(presenter.present(&path, AssetScope::Cache)))
                 .await
                 .ok()
                 .flatten();
@@ -297,8 +309,9 @@ pub async fn get_readme_variants(
 
 #[tauri::command(rename_all = "camelCase")]
 #[allow(clippy::too_many_arguments)]
-pub async fn get_similar_apps(
+pub async fn get_similar_apps<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     app_id: String,
     name: Option<String>,
     owner: Option<String>,
@@ -319,31 +332,39 @@ pub async fn get_similar_apps(
             limit,
         })
         .await?;
-    with_icons(&rt, res, icon_codec::adapt_similar_apps).await
+    with_icons(
+        AssetPresenter::for_app(&app, &rt),
+        res,
+        icon_codec::adapt_similar_apps,
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_category_apps(
+pub async fn get_category_apps<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     category: String,
     page: Option<u32>,
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
 ) -> AppResult<FeedPage> {
+    let presenter = AssetPresenter::for_app(&app, &rt);
     let rt = Arc::clone(rt.inner());
     blocking(move || {
         let mut page_res =
             rt.catalog()
                 .get_category_apps(&category, page, per_page, allowed_ids)?;
-        icon_codec::adapt_feed_page(&mut page_res, &rt.icons().icons_dir());
+        icon_codec::adapt_feed_page(&mut page_res, &presenter);
         Ok(page_res)
     })
     .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_latest_catalog_apps(
+pub async fn get_latest_catalog_apps<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     since_days: Option<u32>,
     min_days: Option<u32>,
     max_days: Option<u32>,
@@ -355,34 +376,37 @@ pub async fn get_latest_catalog_apps(
         min_days,
         max_days: max_days.or(since_days),
     };
+    let presenter = AssetPresenter::for_app(&app, &rt);
     let rt = Arc::clone(rt.inner());
     blocking(move || {
         let mut page_res =
             rt.catalog()
                 .get_latest_catalog_apps(window, page, per_page, allowed_ids)?;
-        icon_codec::adapt_feed_page(&mut page_res, &rt.icons().icons_dir());
+        icon_codec::adapt_feed_page(&mut page_res, &presenter);
         Ok(page_res)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn search_apps(
+pub async fn search_apps<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     query: String,
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> AppResult<Vec<AppSummary>> {
     let apps = rt.catalog().search_apps(&query, limit, offset).await?;
-    with_icons(&rt, apps, |apps, dir| {
+    with_icons(AssetPresenter::for_app(&app, &rt), apps, |apps, dir| {
         icon_codec::adapt_summaries(apps, dir)
     })
     .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn search_apps_online(
+pub async fn search_apps_online<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     query: String,
     search_id: Option<String>,
     page: Option<u32>,
@@ -399,12 +423,18 @@ pub async fn search_apps_online(
             force_refresh.unwrap_or(false),
         )
         .await?;
-    with_icons(&rt, res, icon_codec::adapt_online_search).await
+    with_icons(
+        AssetPresenter::for_app(&app, &rt),
+        res,
+        icon_codec::adapt_online_search,
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn enrich_trend_repos(
+pub async fn enrich_trend_repos<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
     force_refresh: Option<bool>,
@@ -413,7 +443,7 @@ pub async fn enrich_trend_repos(
         .catalog()
         .enrich_trend_repos(repos, board, force_refresh.unwrap_or(false))
         .await?;
-    with_icons(&rt, rows, |rows, dir| {
+    with_icons(AssetPresenter::for_app(&app, &rt), rows, |rows, dir| {
         for row in rows.iter_mut().flatten() {
             icon_codec::adapt_summary(&mut row.summary, dir);
         }
@@ -431,8 +461,9 @@ pub async fn get_developer_profile(rt: Rt<'_>, developer: String) -> AppResult<D
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn list_github_starred(
+pub async fn list_github_starred<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     username: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
@@ -447,7 +478,12 @@ pub async fn list_github_starred(
             force_refresh.unwrap_or(false),
         )
         .await?;
-    with_icons(&rt, res, icon_codec::adapt_starred_page).await
+    with_icons(
+        AssetPresenter::for_app(&app, &rt),
+        res,
+        icon_codec::adapt_starred_page,
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -533,9 +569,12 @@ pub async fn record_app_view(rt: Rt<'_>, app_id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn get_recently_viewed_apps(rt: Rt<'_>) -> AppResult<Vec<RecentlyViewedApp>> {
+pub async fn get_recently_viewed_apps<R: tauri::Runtime>(
+    rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
+) -> AppResult<Vec<RecentlyViewedApp>> {
     let items = rt.social().get_recently_viewed_apps().await?;
-    with_icons(&rt, items, |items, dir| {
+    with_icons(AssetPresenter::for_app(&app, &rt), items, |items, dir| {
         icon_codec::adapt_recently_viewed(items, dir)
     })
     .await
@@ -630,8 +669,9 @@ pub async fn import_user_data(rt: Rt<'_>, json: String) -> AppResult<ImportUserD
 // ---------------------------------------------------------------------------
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_or_fetch_icon(
+pub async fn get_or_fetch_icon<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     app_id: Option<String>,
     remote_url: String,
 ) -> AppResult<String> {
@@ -642,12 +682,12 @@ pub async fn get_or_fetch_icon(
     {
         return Ok(trimmed.to_string());
     }
-    let icons_dir = rt.icons().icons_dir();
+    let presenter = AssetPresenter::for_app(&app, &rt);
     let hit = rt
         .icons()
         .get_or_fetch_icon(app_id.as_deref(), &remote_url)
         .await?;
-    let uri = blocking(move || Ok(icon_codec::path_to_data_uri_in_dir(&hit.path, &icons_dir)))
+    let uri = blocking(move || Ok(presenter.present(&hit.path, AssetScope::Icons)))
         .await
         .ok()
         .flatten();
@@ -655,20 +695,25 @@ pub async fn get_or_fetch_icon(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn cycle_app_icon(rt: Rt<'_>, app_id: String) -> AppResult<TauriIconCycleResult> {
-    let icons_dir = rt.icons().icons_dir();
+pub async fn cycle_app_icon<R: tauri::Runtime>(
+    rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
+    app_id: String,
+) -> AppResult<TauriIconCycleResult> {
+    let presenter = AssetPresenter::for_app(&app, &rt);
     let res = rt.icons().cycle_app_icon(&app_id).await?;
-    blocking(move || Ok(TauriIconCycleResult::from_core(res, &icons_dir))).await
+    blocking(move || Ok(TauriIconCycleResult::from_core(res, &presenter))).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn restore_or_fetch_icon_cycle(
+pub async fn restore_or_fetch_icon_cycle<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     app_id: String,
 ) -> AppResult<TauriIconCycleResult> {
-    let icons_dir = rt.icons().icons_dir();
+    let presenter = AssetPresenter::for_app(&app, &rt);
     let res = rt.icons().restore_or_fetch_icon_cycle(&app_id).await?;
-    blocking(move || Ok(TauriIconCycleResult::from_core(res, &icons_dir))).await
+    blocking(move || Ok(TauriIconCycleResult::from_core(res, &presenter))).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1066,15 +1111,21 @@ pub async fn unmanage_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_launchpad_feed(
+pub async fn get_launchpad_feed<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     force_refresh: Option<bool>,
 ) -> AppResult<LaunchpadFeedResponse> {
     let feed = rt
         .launchpad()
         .get_launchpad_feed(force_refresh.unwrap_or(false))
         .await?;
-    with_icons(&rt, feed, icon_codec::adapt_launchpad_feed).await
+    with_icons(
+        AssetPresenter::for_app(&app, &rt),
+        feed,
+        icon_codec::adapt_launchpad_feed,
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1304,15 +1355,17 @@ pub async fn unfollow_github_user(
 // ---------------------------------------------------------------------------
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn get_featured_page(
+pub async fn get_featured_page<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     visit_seed: u64,
     allowed_ids: Option<Vec<String>>,
 ) -> AppResult<FeaturedPage> {
+    let presenter = AssetPresenter::for_app(&app, &rt);
     let rt = Arc::clone(rt.inner());
     blocking(move || {
         let mut page = rt.catalog().get_featured_page(visit_seed, allowed_ids)?;
-        icon_codec::adapt_featured_page(&mut page, &rt.icons().icons_dir());
+        icon_codec::adapt_featured_page(&mut page, &presenter);
         Ok(page)
     })
     .await
@@ -1512,8 +1565,9 @@ pub async fn save_search_list_cache(
 // ---------------------------------------------------------------------------
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn check_for_updates(
+pub async fn check_for_updates<R: tauri::Runtime>(
     rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
     force_refresh: Option<bool>,
     from_inventory: Option<bool>,
 ) -> AppResult<Vec<UpdateItem>> {
@@ -1526,7 +1580,7 @@ pub async fn check_for_updates(
             .check_for_updates(force_refresh.unwrap_or(false))
             .await?
     };
-    with_icons(&rt, items, |items, dir| {
+    with_icons(AssetPresenter::for_app(&app, &rt), items, |items, dir| {
         icon_codec::adapt_update_items(items, dir)
     })
     .await
@@ -1627,11 +1681,15 @@ pub async fn client_update_restart<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub async fn get_cached_updates(rt: Rt<'_>) -> AppResult<Vec<UpdateItem>> {
+pub async fn get_cached_updates<R: tauri::Runtime>(
+    rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
+) -> AppResult<Vec<UpdateItem>> {
+    let presenter = AssetPresenter::for_app(&app, &rt);
     let rt = Arc::clone(rt.inner());
     blocking(move || {
         let mut items = rt.updates().get_cached_updates()?;
-        icon_codec::adapt_update_items(&mut items, &rt.icons().icons_dir());
+        icon_codec::adapt_update_items(&mut items, &presenter);
         Ok(items)
     })
     .await
@@ -1672,7 +1730,10 @@ pub async fn set_app_hidden(rt: Rt<'_>, app_id: String, is_hidden: bool) -> AppR
 #[test]
 fn icon_cycle_commands_keep_small_futures() {
     // IPC 多层包装会放大 Future 的栈占用，给 Windows 默认 1 MiB 栈留出余量。
-    fn check<F>(name: &str, _: impl FnOnce(Rt<'static>, String) -> F) {
+    fn check<F>(
+        name: &str,
+        _: impl FnOnce(Rt<'static>, tauri::AppHandle<tauri::test::MockRuntime>, String) -> F,
+    ) {
         let size = std::mem::size_of::<F>();
         assert!(size < 16 * 1024, "{name} future uses {size} bytes");
     }

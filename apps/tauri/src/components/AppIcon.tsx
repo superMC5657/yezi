@@ -12,6 +12,7 @@ import {
   subscribeIconWriteKey,
 } from '../services/iconStore';
 import { getIconPlateTone, iconToneKey, measureIconTone } from '../services/iconTone';
+import { isReservedAssetOrigin, isResolvedLocalAssetUrl } from '../services/localAssetUrl';
 import { normalizeId } from '../services/normalizeId';
 import { isRealTauriRuntime } from '../services/tauriRuntime';
 
@@ -38,10 +39,11 @@ const IMAGE_EXTENSIONS = ['.png', '.svg', '.jpg', '.webp', '.ico'];
 export function isRemoteIcon(icon: string | undefined | null): boolean {
   if (!icon) return false;
   const value = icon.trim().toLowerCase();
+  if (isReservedAssetOrigin(icon.trim())) return isResolvedLocalAssetUrl(icon.trim());
   if (
     value.startsWith('http://') ||
     value.startsWith('https://') ||
-    value.startsWith('data:')
+    isResolvedLocalAssetUrl(icon.trim())
   ) {
     return true;
   }
@@ -70,7 +72,7 @@ export function resolveDisplaySrc(
   appIdNorm: string,
 ): string {
   if (!activeIcon) return '';
-  if (activeIcon.startsWith('data:')) return activeIcon;
+  if (isResolvedLocalAssetUrl(activeIcon)) return activeIcon;
   if (hasIconOverride) return activeIcon;
   const fromUrlCache = getCachedIconDataUri(activeIcon);
   if (fromUrlCache) return fromUrlCache;
@@ -154,13 +156,13 @@ export const AppIcon: React.FC<AppIconProps> = ({
   const readData = useCallback(() => {
     const src = resolveDisplaySrc(activeIcon, overridden, appIdNorm);
     // null distinct from an unchanged remote URL: wake up to show the failure badge.
-    return realTauri && !overridden && remoteKey && !src.startsWith('data:') &&
+    return realTauri && !overridden && remoteKey && !isResolvedLocalAssetUrl(src) &&
       isIconInPreloadBackoff(remoteKey) ? null : src;
   }, [activeIcon, overridden, appIdNorm, realTauri, remoteKey]);
   const snapshot = useSyncExternalStore(subscribeData, readData);
   const displaySrc = snapshot ?? activeIcon;
-  const dataRevision = displaySrc.startsWith('data:') && !overridden
-    ? getCachedIconDataRevision(activeIcon.startsWith('data:') ? appIdNorm : activeIcon, displaySrc)
+  const dataRevision = isResolvedLocalAssetUrl(displaySrc) && !overridden
+    ? getCachedIconDataRevision(isResolvedLocalAssetUrl(activeIcon) ? appIdNorm : activeIcon, displaySrc)
       ?? getCachedIconDataRevision(appIdNorm, displaySrc)
     : undefined;
   const toneKey = useMemo(
@@ -169,7 +171,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
   );
 
   useEffect(() => {
-    if (overridden || !remoteKey || displaySrc.startsWith('data:')) return;
+    if (overridden || !remoteKey || isResolvedLocalAssetUrl(displaySrc)) return;
     const request = () => requestIconLocalCache(appIdNorm || undefined, remoteKey);
     const element = containerRef.current;
     if (loading === 'eager' || typeof IntersectionObserver !== 'function' || !element) {
@@ -203,7 +205,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
     realTauri &&
     iconOverride === undefined &&
     isRemoteHttpIconUrl(activeIcon) &&
-    !displaySrc.startsWith('data:');
+    !isResolvedLocalAssetUrl(displaySrc);
   const awaitingBackend = blockedRemoteInTauri && !backendFailed;
 
   const handleError = () => {

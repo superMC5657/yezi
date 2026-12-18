@@ -121,10 +121,14 @@ impl AssetRoot {
     }
 }
 
+// Admission is a compiled release decision, never a setting, URL parameter, or IPC input.
+const VERIFIED_WEBVIEWS: &[(&str, &str)] = &[];
+
 pub(crate) struct AssetRoots {
     icons: AssetRoot,
     cache: AssetRoot,
     readers: tokio::sync::Semaphore,
+    verified_webview: bool,
 }
 
 impl AssetRoots {
@@ -134,10 +138,17 @@ impl AssetRoots {
             // Body, README and other unrelated cache entries are not assets.
             cache: AssetRoot::new(cache_dir, "assets"),
             readers: tokio::sync::Semaphore::new(8),
+            verified_webview: VERIFIED_WEBVIEWS
+                .contains(&(std::env::consts::OS, std::env::consts::ARCH)),
         };
         let _ = roots.icons.get();
         let _ = roots.cache.get();
         roots
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activate_verified_fixture(&mut self) {
+        self.verified_webview = true;
     }
 
     fn root(&self, scope: AssetScope) -> &AssetRoot {
@@ -298,14 +309,7 @@ fn url_for_path(
     ))
 }
 
-/// Encoder for the IPC migration in ticket 39; no file body enters IPC.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "38 installs the protocol; 39 switches the IPC encoder"
-    )
-)]
+/// Build a versioned display handle without reading or transferring the file body.
 pub(crate) fn path_to_asset_url(
     path: &Path,
     scope: AssetScope,
@@ -533,6 +537,54 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     });
 }
 
+/// The only presenter used by IPC and events. Legacy display remains the release
+/// default until each target's native WebView passes the protocol acceptance.
+#[derive(Clone)]
+pub(crate) struct AssetPresenter {
+    roots: Option<Arc<AssetRoots>>,
+    icons_dir: PathBuf,
+    cache_dir: PathBuf,
+}
+
+impl AssetPresenter {
+    pub(crate) fn for_app<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+        rt: &yezi_core::runtime::CoreRuntime,
+    ) -> Self {
+        use tauri::Manager as _;
+        Self {
+            roots: app
+                .try_state::<Arc<AssetRoots>>()
+                .map(|state| Arc::clone(state.inner())),
+            icons_dir: rt.icons().icons_dir(),
+            cache_dir: rt.icons().cache_dir(),
+        }
+    }
+
+    pub(crate) fn uses_protocol(&self) -> bool {
+        self.roots
+            .as_ref()
+            .is_some_and(|roots| roots.verified_webview)
+    }
+
+    pub(crate) fn protocol_url(&self, path: &Path, scope: AssetScope) -> Option<String> {
+        let roots = self.roots.as_ref().filter(|roots| roots.verified_webview)?;
+        path_to_asset_url(path, scope, roots)
+    }
+
+    pub(crate) fn present(&self, path: &Path, scope: AssetScope) -> Option<String> {
+        self.protocol_url(path, scope).or_else(|| {
+            // Dynamic badges and older out-of-protocol cache entries retain the
+            // existing bounded-root display path on any platform.
+            let root = match scope {
+                AssetScope::Icons => &self.icons_dir,
+                AssetScope::Cache => &self.cache_dir,
+            };
+            path_to_data_uri_in_dir(path, root)
+        })
+    }
+}
+
 /// 仅当 `path` 严格位于 `allowed_dir` 内部且为有效图片文件时，编码为 `data:<mime>;base64,...` URI。
 pub fn path_to_data_uri_in_dir(path: &Path, allowed_dir: &Path) -> Option<String> {
     use base64::Engine as _;
@@ -563,11 +615,11 @@ pub struct TauriIconCycleResult {
 }
 
 impl TauriIconCycleResult {
-    pub fn from_core(core: CoreIconCycleResult, icons_dir: &Path) -> Self {
+    pub(crate) fn from_core(core: CoreIconCycleResult, presenter: &AssetPresenter) -> Self {
         let url = core
             .path
             .as_deref()
-            .and_then(|p| path_to_data_uri_in_dir(p, icons_dir))
+            .and_then(|p| presenter.present(p, AssetScope::Icons))
             .unwrap_or_default();
         Self {
             url,
@@ -583,7 +635,7 @@ impl TauriIconCycleResult {
 
 /// 若字符串为位于 `icons_dir` 内的本地绝对文件路径，则转为 `data:` URI；
 /// 远端 URL / 既有 `data:` URI / 空串 / 目录外路径原样保留（不越界读取磁盘）。
-pub fn adapt_icon_str(icon: &mut String, icons_dir: &Path) {
+pub(crate) fn adapt_icon_str(icon: &mut String, presenter: &AssetPresenter) {
     let trimmed = icon.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("data:")
@@ -594,93 +646,99 @@ pub fn adapt_icon_str(icon: &mut String, icons_dir: &Path) {
     }
     let path = Path::new(trimmed);
     if path.is_absolute() {
-        if let Some(uri) = path_to_data_uri_in_dir(path, icons_dir) {
+        if let Some(uri) = presenter.present(path, AssetScope::Icons) {
             *icon = uri;
+        } else if presenter.uses_protocol() {
+            // An unpresentable filesystem path is not a WebView display value.
+            icon.clear();
         }
     }
 }
 
-pub fn adapt_opt_icon(icon: &mut Option<String>, icons_dir: &Path) {
+pub(crate) fn adapt_opt_icon(icon: &mut Option<String>, presenter: &AssetPresenter) {
     if let Some(ref mut s) = icon {
-        adapt_icon_str(s, icons_dir);
+        adapt_icon_str(s, presenter);
     }
 }
 
-pub fn adapt_summary(app: &mut AppSummary, icons_dir: &Path) {
-    adapt_icon_str(&mut app.core.icon, icons_dir);
+pub(crate) fn adapt_summary(app: &mut AppSummary, presenter: &AssetPresenter) {
+    adapt_icon_str(&mut app.core.icon, presenter);
 }
 
-pub fn adapt_summaries(apps: &mut [AppSummary], icons_dir: &Path) {
+pub(crate) fn adapt_summaries(apps: &mut [AppSummary], presenter: &AssetPresenter) {
     for app in apps {
-        adapt_summary(app, icons_dir);
+        adapt_summary(app, presenter);
     }
 }
 
-pub fn adapt_detail(detail: &mut AppDetail, icons_dir: &Path) {
-    adapt_icon_str(&mut detail.core.icon, icons_dir);
+pub(crate) fn adapt_detail(detail: &mut AppDetail, presenter: &AssetPresenter) {
+    adapt_icon_str(&mut detail.core.icon, presenter);
 }
 
-pub fn adapt_repo_card(card: &mut HydratedRepoCard, icons_dir: &Path) {
-    adapt_summary(&mut card.summary, icons_dir);
+pub(crate) fn adapt_repo_card(card: &mut HydratedRepoCard, presenter: &AssetPresenter) {
+    adapt_summary(&mut card.summary, presenter);
 }
 
-pub fn adapt_feed_page(page: &mut FeedPage, icons_dir: &Path) {
-    adapt_summaries(&mut page.items, icons_dir);
+pub(crate) fn adapt_feed_page(page: &mut FeedPage, presenter: &AssetPresenter) {
+    adapt_summaries(&mut page.items, presenter);
 }
 
-pub fn adapt_online_search(res: &mut OnlineSearchResult, icons_dir: &Path) {
-    adapt_summaries(&mut res.rows, icons_dir);
+pub(crate) fn adapt_online_search(res: &mut OnlineSearchResult, presenter: &AssetPresenter) {
+    adapt_summaries(&mut res.rows, presenter);
 }
 
-pub fn adapt_starred_page(res: &mut StarredPageResult, icons_dir: &Path) {
-    adapt_summaries(&mut res.rows, icons_dir);
+pub(crate) fn adapt_starred_page(res: &mut StarredPageResult, presenter: &AssetPresenter) {
+    adapt_summaries(&mut res.rows, presenter);
 }
 
-pub fn adapt_featured_page(page: &mut FeaturedPage, icons_dir: &Path) {
+pub(crate) fn adapt_featured_page(page: &mut FeaturedPage, presenter: &AssetPresenter) {
     for pick in &mut page.hero {
-        adapt_summary(&mut pick.app, icons_dir);
+        adapt_summary(&mut pick.app, presenter);
     }
     for shelf in &mut page.shelves {
         for pick in &mut shelf.items {
-            adapt_summary(&mut pick.app, icons_dir);
+            adapt_summary(&mut pick.app, presenter);
         }
     }
 }
 
-pub fn adapt_similar_apps(res: &mut SimilarAppsResponse, icons_dir: &Path) {
+pub(crate) fn adapt_similar_apps(res: &mut SimilarAppsResponse, presenter: &AssetPresenter) {
     for item in &mut res.items {
-        adapt_summary(&mut item.app, icons_dir);
+        adapt_summary(&mut item.app, presenter);
     }
 }
 
-pub fn adapt_launchpad_feed(res: &mut LaunchpadFeedResponse, icons_dir: &Path) {
+pub(crate) fn adapt_launchpad_feed(res: &mut LaunchpadFeedResponse, presenter: &AssetPresenter) {
     for entry in &mut res.spotlight {
-        adapt_summary(&mut entry.summary, icons_dir);
+        adapt_summary(&mut entry.summary, presenter);
     }
     for entry in &mut res.items {
-        adapt_summary(&mut entry.summary, icons_dir);
+        adapt_summary(&mut entry.summary, presenter);
     }
 }
 
-pub fn adapt_recently_viewed(items: &mut [RecentlyViewedApp], icons_dir: &Path) {
+pub(crate) fn adapt_recently_viewed(items: &mut [RecentlyViewedApp], presenter: &AssetPresenter) {
     for item in items {
-        adapt_summary(&mut item.summary, icons_dir);
+        adapt_summary(&mut item.summary, presenter);
     }
 }
 
-pub fn adapt_update_item(item: &mut UpdateItem, icons_dir: &Path) {
-    adapt_opt_icon(&mut item.icon, icons_dir);
+pub(crate) fn adapt_update_item(item: &mut UpdateItem, presenter: &AssetPresenter) {
+    adapt_opt_icon(&mut item.icon, presenter);
 }
 
-pub fn adapt_update_items(items: &mut [UpdateItem], icons_dir: &Path) {
+pub(crate) fn adapt_update_items(items: &mut [UpdateItem], presenter: &AssetPresenter) {
     for item in items {
-        adapt_update_item(item, icons_dir);
+        adapt_update_item(item, presenter);
     }
 }
 
-pub fn confirmed_icon_to_string(icon: ConfirmedIcon, icons_dir: &Path) -> Option<String> {
+pub(crate) fn confirmed_icon_to_string(
+    icon: ConfirmedIcon,
+    presenter: &AssetPresenter,
+) -> Option<String> {
     match icon {
-        ConfirmedIcon::LocalPath(p) => path_to_data_uri_in_dir(&p, icons_dir),
+        ConfirmedIcon::LocalPath(p) => presenter.present(&p, AssetScope::Icons),
         ConfirmedIcon::RemoteUrl(url) => Some(url),
     }
 }
@@ -711,12 +769,17 @@ mod tests {
         std::fs::write(&outside_file, MINIMAL_PNG).unwrap();
 
         let mut inside_str = inside_file.to_string_lossy().into_owned();
-        adapt_icon_str(&mut inside_str, &icons_dir);
+        let presenter = AssetPresenter {
+            roots: None,
+            icons_dir: icons_dir.clone(),
+            cache_dir: outside_dir.clone(),
+        };
+        adapt_icon_str(&mut inside_str, &presenter);
         assert!(inside_str.starts_with("data:image/png;base64,"));
 
         let orig_outside = outside_file.to_string_lossy().into_owned();
         let mut outside_str = orig_outside.clone();
-        adapt_icon_str(&mut outside_str, &icons_dir);
+        adapt_icon_str(&mut outside_str, &presenter);
         assert_eq!(outside_str, orig_outside);
 
         let _ = std::fs::remove_dir_all(&base);
@@ -1001,5 +1064,191 @@ mod asset_protocol_tests {
         std::fs::write(&outside, png(false)).unwrap();
         assert!(path_to_asset_url(&good, AssetScope::Icons, &roots).is_some());
         assert!(path_to_asset_url(&outside, AssetScope::Icons, &roots).is_none());
+    }
+}
+
+#[cfg(test)]
+mod asset_search_ipc_tests {
+    use super::*;
+    use base64::Engine as _;
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use tauri::{ipc::InvokeResponseBody, WebviewWindowBuilder};
+    use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
+
+    const ROWS: usize = 366;
+    const IMAGE_TEXT: usize = 48 * 1024;
+
+    fn asset_image(index: usize) -> Vec<u8> {
+        let mut asset = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AIAAAAGEAIFZbtZXAAAAAElFTkSuQmCC")
+            .unwrap();
+        let iend = asset.split_off(asset.len() - 12);
+        let mut text = format!("Comment\0fixture-{index:04} ").into_bytes();
+        text.resize(IMAGE_TEXT, b'x');
+        asset.extend_from_slice(&(text.len() as u32).to_be_bytes());
+        let start = asset.len();
+        asset.extend_from_slice(b"tEXt");
+        asset.extend_from_slice(&text);
+        let mut crc = !0u32;
+        for byte in &asset[start..] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        asset.extend_from_slice(&(!crc).to_be_bytes());
+        asset.extend_from_slice(&iend);
+        asset
+    }
+
+    /// Catalog search projects remote catalog metadata by design. Measure that
+    /// real response separately from the actual confirmed icon IPC that reads
+    /// disk-backed icons for the same 366 IDs.
+    #[test]
+    fn search_apps_empty_actual_ipc_response_body() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data = fixture.path().join("data");
+        let cache = fixture.path().join("cache");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut opts = BootstrapOptions::new(rt.handle().clone());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        opts.data_dir = Some(data.clone());
+        opts.cache_dir = Some(cache.clone());
+        let core = rt.block_on(async { CoreRuntime::bootstrap(opts).unwrap() });
+        let icons = core.icons().icons_dir();
+        std::fs::create_dir_all(&icons).unwrap();
+        let bundled = core.state.catalog.search_local_catalog("");
+        assert_eq!(
+            bundled.len(),
+            ROWS,
+            "fixed bundled catalog sample at the issue baseline"
+        );
+        let ids = bundled
+            .iter()
+            .map(|row| row.core.id.clone())
+            .collect::<Vec<_>>();
+        let cycles = bundled
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let filename = format!("icon-{i:04}.png");
+                let remote = row.core.icon.trim();
+                let remote = if remote.is_empty() {
+                    format!("https://example.invalid/{filename}")
+                } else {
+                    remote.to_owned()
+                };
+                std::fs::write(icons.join(&filename), asset_image(i)).unwrap();
+                yezi_core::db::AppIconCycle {
+                    app_id: row.core.id.clone(),
+                    owner: row.core.owner.clone(),
+                    repo: row.core.repo.clone(),
+                    level: 1,
+                    is_cataloged: true,
+                    l1_url: remote.clone(),
+                    selected_url: remote,
+                    cache_file: filename,
+                    updated_at: 1_700_000_000,
+                    ..Default::default()
+                }
+            })
+            .collect::<Vec<_>>();
+        core.state
+            .db()
+            .unwrap()
+            .upsert_icon_cycles_batch(&cycles)
+            .unwrap();
+
+        let invoke = |verified| {
+            let mut roots = AssetRoots::new(data.clone(), cache.clone());
+            assert!(
+                !roots.verified_webview,
+                "fixture must cover shipped compatibility policy"
+            );
+            if verified {
+                roots.activate_verified_fixture();
+            }
+            let app = mock_builder()
+                .manage(core.clone())
+                .manage(Arc::new(roots))
+                .invoke_handler(tauri::generate_handler![
+                    crate::commands::search_apps,
+                    crate::commands::get_confirmed_icons_batch
+                ])
+                .build(mock_context(noop_assets()))
+                .unwrap();
+            let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .unwrap();
+            let read = |cmd: &str, args| match get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(args),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .unwrap()
+            {
+                InvokeResponseBody::Json(body) => body,
+                InvokeResponseBody::Raw(_) => panic!("expected exact JSON IPC body"),
+            };
+            (
+                read("search_apps", serde_json::json!({"query": ""})),
+                read("get_confirmed_icons_batch", serde_json::json!({"ids": ids})),
+            )
+        };
+
+        let legacy = invoke(false);
+        let candidate = invoke(true);
+        assert_eq!(
+            legacy.0, candidate.0,
+            "the real search command doesn't hydrate local icon paths"
+        );
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&legacy.0).unwrap();
+        assert_eq!(rows.len(), ROWS);
+        assert!(rows.iter().all(|row| {
+            let value = row["icon"].as_str().unwrap();
+            value.is_empty() || value.starts_with("http://") || value.starts_with("https://")
+        }));
+        let old: Vec<String> = serde_json::from_str(&legacy.1).unwrap();
+        let new: Vec<String> = serde_json::from_str(&candidate.1).unwrap();
+        assert_eq!(old.len(), ROWS);
+        assert_eq!(new.len(), ROWS);
+        let expected_origin = if cfg!(windows) {
+            "http://yezi-asset.localhost/"
+        } else {
+            "yezi-asset://localhost/"
+        };
+        for (i, (a, b)) in old.iter().zip(&new).enumerate() {
+            let encoded = a.strip_prefix("data:image/png;base64,").unwrap();
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap(),
+                asset_image(i)
+            );
+            assert!(b.starts_with(&format!("{expected_origin}icons/icon-{i:04}.png?v=")));
+        }
+        assert!(candidate.1.len() * 10 < legacy.1.len());
+        println!("ASSET_IPC rows={} search_legacy_bytes={} search_protocol_bytes={} icons_legacy_bytes={} icons_protocol_bytes={}",
+            ROWS, legacy.0.len(), candidate.0.len(), legacy.1.len(), candidate.1.len());
+        if let Some(path) = std::env::var_os("YEZI_ASSET_IPC_FIXTURE_OUT") {
+            let path = PathBuf::from(path);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("search-legacy.json"), legacy.0).unwrap();
+            std::fs::write(path.join("search-protocol.json"), candidate.0).unwrap();
+            std::fs::write(path.join("legacy.json"), legacy.1).unwrap();
+            std::fs::write(path.join("protocol.json"), candidate.1).unwrap();
+        }
     }
 }

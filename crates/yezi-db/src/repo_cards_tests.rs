@@ -428,3 +428,29 @@ fn hot_dao_query_plans_use_key_lookups_or_lru_index() {
         }
     }
 }
+
+#[test]
+fn repo_card_filters_native_display_origins_but_keeps_remote_urls() {
+    let db = db();
+    let id = "fixture/native";
+    let remote = "https://example.invalid/icons/test.png";
+    let mut seed = full(id);
+    seed.core.icon = remote.into();
+    assert!(db.upsert_repo_card(&up(seed, false, None)).unwrap());
+    for display in [
+        "yezi-asset://localhost/icons/test.png?v=0000000000000001",
+        "http://yezi-asset.localhost/icons/test.png?v=0000000000000001",
+        "HTTPS://YEZI-ASSET.LOCALHOST.:8070/icons/test.png",
+        "http:///yezi-asset.localhost/test.png",
+    ] {
+        assert_eq!(sanitize_card_icon(display), "");
+        assert!(!db.sync_repo_card_icon(id, display, false).unwrap());
+        let mut incoming = full(id);
+        incoming.core.icon = display.into();
+        db.upsert_repo_card(&up(incoming, false, None)).unwrap();
+        assert_eq!(
+            db.get_repo_card(id).unwrap().unwrap().summary.core.icon,
+            remote
+        );
+    }
+}

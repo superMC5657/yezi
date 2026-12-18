@@ -1,3 +1,4 @@
+import { isResolvedLocalAssetUrl } from '../../services/localAssetUrl';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppDetail, AppDetailViewModel, AppSummary, ReadmeVariant } from '../../types';
 import { tauriApi } from '../../services/api';
@@ -383,7 +384,7 @@ export function useDetailCacheSync({
     const rawDetailIcon = typeof detail.icon === 'string' ? detail.icon.trim() : '';
     // data: URL 仅用于即时展示，不写回列表或持久化缓存
     const patchedIcon =
-      rawDetailIcon !== '' && !rawDetailIcon.startsWith('data:') ? rawDetailIcon : undefined;
+      rawDetailIcon !== '' && !isResolvedLocalAssetUrl(rawDetailIcon) ? rawDetailIcon : undefined;
     // stale 离线详情不具权威性，不触发平台确认或治愈
     const isStaleDetail = Boolean(detail.is_stale);
     const detailPlatforms = !isStaleDetail && detail.platforms && detail.platforms.length > 0 ? detail.platforms : undefined;
