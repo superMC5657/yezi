@@ -643,9 +643,7 @@ impl InstallEngine {
         if !single_file::safe_component(&asset.name) {
             return Err("资产名不安全".into());
         }
-        let download_stage = crate::installer::protected::private_builder()
-            .prefix("yezi-install-")
-            .tempdir()?;
+        let download_stage = super::protected::download_stage()?;
         let (dest_path, actual_sha256) = session
             .transfer(&asset, Some(download_stage.path()), true)
             .await

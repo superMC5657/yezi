@@ -137,6 +137,36 @@ impl Files {
     }
 }
 
+pub(super) fn download_stage() -> std::io::Result<tempfile::TempDir> {
+    let root = std::env::temp_dir();
+    #[cfg(windows)]
+    let root = expand_temp_alias(root)?;
+    private_builder().prefix("yezi-install-").tempdir_in(root)
+}
+
+// Windows can supply an 8.3 alias in TEMP. Expand only the system temp root
+// before creating the stage. Keep reparse points visible to pin_downloaded.
+#[cfg(windows)]
+fn expand_temp_alias(root: PathBuf) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+
+    if !root.as_os_str().as_encoded_bytes().contains(&b'~') {
+        return Ok(root);
+    }
+    let short: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+    let mut long = vec![0u16; 32768];
+    // SAFETY: the input is NUL-terminated and the output size is in UTF-16 units.
+    let len = unsafe { GetLongPathNameW(short.as_ptr(), long.as_mut_ptr(), long.len() as u32) };
+    if len == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if len as usize >= long.len() {
+        return Err(std::io::Error::other("临时目录路径过长"));
+    }
+    Ok(std::ffi::OsString::from_wide(&long[..len as usize]).into())
+}
+
 pub(super) fn private_builder() -> tempfile::Builder<'static, 'static> {
     let builder = tempfile::Builder::new();
     #[cfg(unix)]
