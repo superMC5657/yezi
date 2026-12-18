@@ -13,6 +13,8 @@ impl AppStore {
         let prev_trimmed = self.catalog.search_query.trim().to_string();
         let next_trimmed = q.trim().to_string();
         if prev_trimmed != next_trimmed {
+            self.local_search_read.cancel();
+            self.online_search_read.cancel();
             let seq = self.search.begin_query(&q);
             if let Some(icon_store) = &self.icon_store {
                 let sid = self.search.current_search_id.clone();
@@ -28,6 +30,26 @@ impl AppStore {
         self.catalog.set_search_query(q);
         self.platform_filter.advance_backfill_seq();
         cx.notify();
+    }
+
+    // Only the active search route owns these read subscriptions. Keep cached
+    // rows/pagination; a cancelled local query can be resumed when it reenters.
+    pub(crate) fn track_search_reader(&mut self, reader: gpui::EntityId) {
+        self.search_readers.insert(reader);
+    }
+
+    pub(crate) fn release_search_reader(&mut self, reader: gpui::EntityId, cx: &mut Context<Self>) {
+        if !self.search_readers.remove(&reader) || !self.search_readers.is_empty() {
+            return;
+        }
+        self.local_search_read.cancel();
+        self.online_search_read.cancel();
+        self.search.leave_route();
+        if let Some(icons) = &self.icon_store {
+            icons.update(cx, |icons, _| {
+                icons.advance_search_gate(Some(self.search.current_search_id.clone()));
+            });
+        }
     }
 
     pub fn set_search_local_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
@@ -56,6 +78,7 @@ impl AppStore {
     }
 
     fn run_local_catalog_search(&mut self, trimmed: String, cx: &mut Context<Self>) {
+        crate::frame_trace::count("24.search.local.started");
         let seq = self.search.begin_local_search();
         let Some(global) = YeziGlobal::try_global(cx) else {
             // 无核心运行时（如纯前端测试）：从内存全量目录过滤作为本地兜底。
@@ -76,12 +99,17 @@ impl AppStore {
             return;
         };
         let core = Arc::clone(&global.core);
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move { core.catalog().search_apps(&trimmed, None, None).await },
-            move |this, res, cx| this.finish_local_catalog_search(seq, res, cx),
-        )
-        .detach();
+            move |this, res, cx| {
+                if crate::views::ViewRoute::from_store(this) == crate::views::ViewRoute::HomeSearch
+                {
+                    this.finish_local_catalog_search(seq, res, cx);
+                }
+            },
+        );
+        self.local_search_read.replace(task);
         cx.notify();
     }
 
@@ -152,6 +180,7 @@ impl AppStore {
     }
 
     pub(super) fn clear_private_search_cache(&mut self, cx: &mut Context<Self>) {
+        self.online_search_read.cancel();
         self.search_projection.get_mut().take();
         crate::stores::local_image::clear(cx);
         if let Some(cache) = crate::stores::AssetImageCache::try_global(cx) {
@@ -194,7 +223,7 @@ impl AppStore {
         self.catalog
             .recent_views_mask
             .mark_cleared(&self.catalog.recently_viewed, now_sec);
-        self.catalog.recently_viewed.clear();
+        self.catalog.clear_recently_viewed();
         self.persist_recent_views_mask(cx);
         cx.notify();
     }
@@ -261,7 +290,13 @@ impl AppStore {
             let query = query.to_owned();
             // 已移除源的条目不能在重查完成前或失败后继续显示。
             self.catalog.set_search_local_apps(Vec::new());
-            self.run_local_catalog_search(query, cx);
+            if crate::views::ViewRoute::from_store(self) == crate::views::ViewRoute::HomeSearch {
+                self.run_local_catalog_search(query, cx);
+            } else {
+                // Invalidate immediately, but leave the read for the next active subscriber.
+                self.local_search_read.cancel();
+                self.search.begin_local_search();
+            }
         }
 
         spawn_core(

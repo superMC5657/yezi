@@ -1,7 +1,7 @@
 //! 最新入库视图（`LatestView`）：7d / 30d / 90d 时间窗、后端 `allowed_ids` 预过滤分页、
 //! `matched_ids` 侧栏平台分布上报、精确 `CountBadge` 与空态分流。
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
@@ -69,6 +69,7 @@ pub fn compute_window_platform_counts(
 }
 
 pub struct LatestView {
+    page_read: TaskSlot,
     app_store: Entity<AppStore>,
     active_window: LatestTimeWindow,
     fetched_apps: Rc<Vec<Rc<AppSummary>>>,
@@ -98,6 +99,7 @@ impl LatestView {
         });
 
         let mut view = Self {
+            page_read: TaskSlot::default(),
             app_store,
             active_window: LatestTimeWindow::Days30,
             fetched_apps: Rc::new(Vec::new()),
@@ -201,7 +203,7 @@ impl LatestView {
         cx.notify();
 
         let core_win = win.to_core();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.catalog().get_latest_catalog_apps(
@@ -212,7 +214,9 @@ impl LatestView {
                 )
             },
             move |this, res, cx| {
-                if this.gen_seq != gen {
+                if this.gen_seq != gen
+                    || ViewRoute::from_store(this.app_store.read(cx)) != ViewRoute::Latest
+                {
                     return;
                 }
                 this.loading = false;
@@ -252,8 +256,8 @@ impl LatestView {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.page_read.replace(task);
     }
 
     fn sync_sidebar_counts(&mut self, cx: &mut Context<Self>) {
@@ -302,6 +306,7 @@ impl LatestView {
             RouteChange::CountsChanged => self.sync_sidebar_counts(cx),
             RouteChange::Left => {
                 self.last_reported_counts = None;
+                self.page_read.cancel();
                 self.gen_seq = self.gen_seq.wrapping_add(1);
                 self.loading = false;
             }

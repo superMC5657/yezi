@@ -4,7 +4,7 @@ pub mod model;
 pub mod profile_header;
 pub mod repos_list;
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{skeleton_box, EmptyState};
 use crate::i18n::{t, Locale};
@@ -30,8 +30,11 @@ use std::sync::Arc;
 use yezi_core::models::{DeveloperProfile, GitHubAccountType};
 
 pub struct DeveloperProfileModal {
+    profile_read: TaskSlot,
+    following_read: TaskSlot,
     app_store: Entity<AppStore>,
     login: String,
+    reads_closed: bool,
     req_seq: u64,
     profile: Option<DeveloperProfile>,
     is_loading: bool,
@@ -79,8 +82,11 @@ impl DeveloperProfileModal {
         let subs = vec![sub_input, sub_store];
 
         let mut modal = Self {
+            profile_read: TaskSlot::default(),
+            following_read: TaskSlot::default(),
             app_store,
             login,
+            reads_closed: false,
             req_seq: 0,
             profile: None,
             is_loading: true,
@@ -115,7 +121,17 @@ impl DeveloperProfileModal {
         cx.notify();
     }
 
+    pub(crate) fn close_reads(&mut self) {
+        self.reads_closed = true;
+        self.profile_read.cancel();
+        self.following_read.cancel();
+    }
+
     pub fn load_profile(&mut self, cx: &mut Context<Self>) {
+        if self.reads_closed {
+            return;
+        }
+        self.following_read.cancel();
         let Some(global) = YeziGlobal::try_global(cx) else {
             self.is_loading = false;
             return;
@@ -132,11 +148,11 @@ impl DeveloperProfileModal {
 
         let core = Arc::clone(&global.core);
         let dev = self.login.clone();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move { core.forge().get_developer_profile(&dev).await },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.req_seq != seq {
                     return;
                 }
                 this.is_loading = false;
@@ -156,8 +172,8 @@ impl DeveloperProfileModal {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.profile_read.replace(task);
     }
 
     fn check_following(
@@ -180,7 +196,7 @@ impl DeveloperProfileModal {
         self.follow_checking = true;
         let core = Arc::clone(&global.core);
         let login_owned = target_login.to_string();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.oauth()
@@ -188,7 +204,7 @@ impl DeveloperProfileModal {
                     .await
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.req_seq != seq {
                     return;
                 }
                 this.follow_checking = false;
@@ -197,8 +213,8 @@ impl DeveloperProfileModal {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.following_read.replace(task);
     }
 
     pub fn handle_follow_click(&mut self, cx: &mut Context<Self>) {

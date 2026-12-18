@@ -24,6 +24,7 @@ pub use yezi_core::icons::IconLane;
 
 /// 图标内存容器与预热队列的单表条数上限（LRU 淘汰，已落盘条目淘汰后由后端重新读取）。
 pub const ICON_STORE_MAX_ENTRIES: usize = 600;
+const MAX_PRELOAD_IN_FLIGHT: usize = 12;
 /// 列表组装图标预热单批上限。
 pub const ASSEMBLED_ROW_ICON_QUEUE_CAP: usize = 30;
 /// 远端资产路径 LRU 上限，仍被视图使用的路径保留到最后一个读者离开。
@@ -361,6 +362,7 @@ pub struct IconStore {
     backoff_until: HashMap<String, Instant>,
     retried_decode_failures: HashSet<String>,
     preload_scheduled: bool,
+    preload_in_flight: usize,
     search_gate: KeyedGateSlot,
     trend_gate: KeyedGateSlot,
     starred_gate: GenGateSlot,
@@ -391,6 +393,7 @@ impl IconStore {
             backoff_until: HashMap::new(),
             retried_decode_failures: HashSet::new(),
             preload_scheduled: false,
+            preload_in_flight: 0,
             search_gate: KeyedGateSlot::default(),
             trend_gate: KeyedGateSlot::default(),
             starred_gate: GenGateSlot::default(),
@@ -1383,10 +1386,7 @@ impl IconStore {
             }
             return true;
         }
-        let entry = self
-            .preload_queue
-            .entry(remote_url.to_string())
-            .or_default();
+        let entry = self.preload_queue.entry(norm_url).or_default();
         if !id_lower.is_empty() {
             entry.insert(id_lower.to_string());
         }
@@ -1401,7 +1401,10 @@ impl IconStore {
     }
 
     fn schedule_preload_drain(&mut self, cx: &mut Context<Self>) {
-        if self.preload_scheduled || self.preload_queue.is_empty() {
+        if self.preload_scheduled
+            || self.preload_queue.is_empty()
+            || self.preload_in_flight >= MAX_PRELOAD_IN_FLIGHT
+        {
             return;
         }
         self.preload_scheduled = true;
@@ -1419,13 +1422,17 @@ impl IconStore {
         if self.preload_queue.is_empty() {
             return;
         }
-        let batch: Vec<(String, HashSet<String>)> = self.preload_queue.drain().collect();
         let Some(global) = YeziGlobal::try_global(cx) else {
+            self.preload_queue.clear();
             return;
         };
         let core = global.core.clone();
 
-        for (url, aliases) in batch {
+        while self.preload_in_flight < MAX_PRELOAD_IN_FLIGHT {
+            let Some(url) = self.preload_queue.keys().next().cloned() else {
+                break;
+            };
+            let aliases = self.preload_queue.remove(&url).unwrap_or_default();
             let norm_url = normalize_url_key(&url);
             if let Some(cached) = self.url_to_path.get(&norm_url).cloned() {
                 if is_local_image_path(&cached) {
@@ -1446,6 +1453,8 @@ impl IconStore {
             let primary_id = aliases.iter().next().cloned();
             let fetched_for = primary_id.clone();
             self.pending_urls.insert(norm_url.clone(), aliases);
+            self.preload_in_flight += 1;
+            crate::frame_trace::count("24.icon.dispatched");
             let core_cloned = core.clone();
             let url_for_fetch = url.clone();
             let norm_for_done = norm_url.clone();
@@ -1460,6 +1469,10 @@ impl IconStore {
                         .await
                 },
                 move |this, res, cx| {
+                    // Old-session work still occupies capacity until it really
+                    // completes. Retire its permit, never the newer URL entry.
+                    this.preload_in_flight -= 1;
+                    this.schedule_preload_drain(cx);
                     if this.session != session {
                         return;
                     }
@@ -2897,5 +2910,245 @@ mod tests {
             s.queue_assembled_row_icons(&rows, cx);
             assert!(s.pending_count() <= ASSEMBLED_ROW_ICON_QUEUE_CAP);
         });
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn issue24_bounded_icon_queue_drains_sixty_retiring_old_session_permits(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::AppContext as _;
+    use yezi_core::runtime::BootstrapOptions;
+    cx.executor().allow_parking();
+    let rt = crate::app_runtime::build_tokio_runtime().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = BootstrapOptions::new(rt.handle().clone());
+    opts.data_dir = Some(dir.path().to_path_buf());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = crate::app_runtime::bootstrap_core(&rt, opts).unwrap();
+    crate::test_support::use_offline_catalog_fixture(&core);
+    let icons = cx.update(|cx| {
+        YeziGlobal::init(cx, core, rt);
+        crate::frame_trace::enable_for_test();
+        cx.new(|_| IconStore::new())
+    });
+    icons.update(cx, |s, cx| {
+        for i in 0..60 {
+            assert!(s.enqueue_remote_fetch(
+                "",
+                &format!("data:image/png;base64,offline-fixture-{i}"),
+                cx
+            ));
+        }
+        assert!(s.enqueue_remote_fetch(
+            "fixture/alias",
+            "data:image/png;base64,offline-fixture-0",
+            cx
+        ));
+        s.drain_preload_queue(cx);
+        assert_eq!(s.preload_in_flight, 12);
+        assert_eq!(s.preload_queue.len(), 48);
+    });
+    crate::test_support::wait_until(cx, |cx| {
+        let s = icons.read(cx);
+        assert!(s.preload_in_flight <= 12);
+        s.preload_in_flight == 0 && s.preload_queue.is_empty()
+    });
+    assert_eq!(crate::frame_trace::value("24.icon.dispatched"), 60);
+
+    // Clear the owning session before the foreground executor can consume
+    // any result. Capacity still reflects old work but issuing a new identical
+    // URL is legal and the old callback cannot consume the younger request.
+    icons.update(cx, |s, cx| {
+        for i in 0..12 {
+            assert!(s.enqueue_remote_fetch(
+                "",
+                &format!("data:image/png;base64,session-fixture-{i}"),
+                cx
+            ));
+        }
+        s.drain_preload_queue(cx);
+        assert_eq!(s.preload_in_flight, 12);
+        s.clear_session(cx);
+        assert!(s.enqueue_remote_fetch(
+            "fixture/new",
+            "data:image/png;base64,session-fixture-0",
+            cx
+        ));
+        s.drain_preload_queue(cx);
+        assert_eq!(s.preload_queue.len(), 1);
+        assert!(s.pending_urls.is_empty());
+        assert_eq!(s.preload_in_flight, 12);
+    });
+    crate::test_support::wait_until(cx, |cx| {
+        let s = icons.read(cx);
+        assert!(s.preload_in_flight <= 12);
+        s.preload_queue.is_empty() && s.pending_urls.is_empty() && s.preload_in_flight == 0
+    });
+    assert_eq!(crate::frame_trace::value("24.icon.dispatched"), 73);
+    eprintln!("YEZI24_QUEUE fixture=60 peak=12 refill=60 prior_session_permits_honored=true");
+}
+
+#[cfg(test)]
+mod issue24_shared_asset_test {
+    use super::*;
+    use gpui::{
+        div, AppContext as _, Context, Entity, Render, TestAppContext, VisualTestContext, Window,
+    };
+    use std::cell::Cell;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::rc::Rc;
+    use std::sync::mpsc;
+    use yezi_core::runtime::BootstrapOptions;
+
+    struct Reader {
+        cache: Entity<AssetImageCache>,
+        url: String,
+        delivered: Rc<Cell<bool>>,
+    }
+
+    impl Render for Reader {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let cache = self.cache.read(cx);
+            cache.track(&self.url, window);
+            if cache.peek_cached(&self.url).is_some() {
+                self.delivered.set(true);
+            }
+            div()
+        }
+    }
+
+    struct Readers {
+        first: Option<Entity<Reader>>,
+        second: Entity<Reader>,
+    }
+
+    impl Render for Readers {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            div()
+                .children(self.first.clone())
+                .child(self.second.clone())
+        }
+    }
+
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn issue24_two_view_readers_share_one_asset_when_the_first_leaves(cx: &mut TestAppContext) {
+        const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>"#;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/issue24.svg", listener.local_addr().unwrap());
+        let (request, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                    Err(e) => panic!("fixture did not receive the shared request: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request_line = String::new();
+            let mut input = BufReader::new(&mut stream);
+            input.read_line(&mut request_line).unwrap();
+            assert!(request_line.starts_with("GET /issue24.svg "));
+            loop {
+                let mut line = String::new();
+                if input.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            request.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(5)).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", SVG.len()).unwrap();
+            stream.write_all(SVG).unwrap();
+            assert!(
+                matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        });
+        cx.executor().allow_parking();
+        let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(temp.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
+        let first_hit = Rc::new(Cell::new(false));
+        let second_hit = Rc::new(Cell::new(false));
+        let (cache, a, b) = cx.update(|cx| {
+            YeziGlobal::init(cx, core, tokio);
+            let cache = cx.new(|_| AssetImageCache::new());
+            let make = |hit: Rc<Cell<bool>>, cx: &mut gpui::App| {
+                cx.new(|_| Reader {
+                    cache: cache.clone(),
+                    url: url.clone(),
+                    delivered: hit,
+                })
+            };
+            let a = make(first_hit.clone(), cx);
+            let b = make(second_hit.clone(), cx);
+            (cache, a, b)
+        });
+        let window = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |_, _| Readers {
+            first: Some(a.clone()),
+            second: b.clone(),
+        });
+        let pair = window.root(cx).unwrap();
+        let mut window = VisualTestContext::from_window(window.into(), cx);
+        draw(&mut window);
+        let tracked = Resource::Asset(url.clone());
+        assert!(cache.read_with(&window, |c, _| c.views.is_tracked(&tracked)));
+        cache.update(&mut window, |c, cx| {
+            assert!(c.ensure_cached(&url, None, cx).is_none());
+            assert!(c.ensure_cached(&url, None, cx).is_none());
+            assert_eq!(c.in_flight.len(), 1);
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        pair.update(&mut window, |pair, cx| {
+            pair.first = None;
+            cx.notify();
+        });
+        draw(&mut window);
+        assert!(cache.read_with(&window, |c, _| c.views.is_tracked(&tracked)));
+        crate::frame_trace::enable_for_test();
+        release.send(()).unwrap();
+        server.join().unwrap();
+        crate::test_support::wait_until(cx, |cx| cache.read(cx).peek_cached(&url).is_some());
+        assert_eq!(crate::frame_trace::value("notify.consumer"), 1);
+        draw(&mut window);
+        assert!(
+            !first_hit.get(),
+            "removed reader must not apply shared result"
+        );
+        assert!(second_hit.get(), "remaining reader must apply it");
+        let path = cache.read_with(&window, |c, _| c.peek_cached(&url).unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), SVG);
     }
 }

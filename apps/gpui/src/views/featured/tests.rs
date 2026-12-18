@@ -547,7 +547,11 @@ fn late_discovery_results_cannot_preheat_or_restore_counts_after_leaving(cx: &mu
         Some("dev")
     );
     store.update(cx, |s, cx| s.navigate(ViewType::Settings, cx));
-    crate::test_support::wait_until(cx, |_| value("wake.core_result") >= 3);
+    // All three route-owned reads must be aborted, not merely discarded
+    // after the corresponding Core futures finish.
+    crate::test_support::wait_until(cx, |_| value("24.read.abort") == 3);
+    cx.run_until_parked();
+    assert_eq!(value("wake.core_result"), 0);
     for route in ["featured", "latest", "categories"] {
         assert_eq!(value(&format!("request.{route}")), 1);
         assert_eq!(value(&format!("preheat.{route}")), 0);

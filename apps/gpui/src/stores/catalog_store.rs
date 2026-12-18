@@ -137,6 +137,56 @@ struct CategoryProjection {
     value: Rc<CategoryStats>,
 }
 
+type IconPositions = HashMap<String, Vec<usize>>;
+
+#[derive(Debug, Clone, Default)]
+struct IconIndexes {
+    raw: OnceCell<IconPositions>,
+    merged_duplicates: OnceCell<IconPositions>,
+    local: OnceCell<IconPositions>,
+    search: OnceCell<IconPositions>,
+    online: OnceCell<IconPositions>,
+    extra: OnceCell<IconPositions>,
+    recents: OnceCell<IconPositions>,
+}
+
+fn icon_positions<'a>(rows: impl Iterator<Item = &'a AppSummary>) -> IconPositions {
+    let mut positions: IconPositions = HashMap::new();
+    for (index, row) in rows.enumerate() {
+        crate::frame_trace::count("24.icon.index_row");
+        let key = canonical_lookup_id(&row.core.id);
+        // The old walker also accepted a blank-key batch for a malformed row.
+        positions.entry(key).or_default().push(index);
+    }
+    positions
+}
+
+fn patch_one_icon(row: &mut AppSummary, path: &str) -> bool {
+    crate::frame_trace::count("24.icon.point_hit");
+    if row.core.icon == path {
+        return false;
+    }
+    row.core.icon.clear();
+    row.core.icon.push_str(path);
+    true
+}
+
+fn patch_indexed_icons(
+    rows: &mut [AppSummary],
+    positions: &IconPositions,
+    icons: &HashMap<String, String>,
+) -> bool {
+    let mut changed = false;
+    for (key, icon) in icons {
+        if let Some(indices) = positions.get(key) {
+            for &index in indices {
+                changed |= patch_one_icon(&mut rows[index], icon);
+            }
+        }
+    }
+    changed
+}
+
 /// 全局目录与搜索隔离容器。
 #[derive(Debug, Clone)]
 pub struct CatalogStore {
@@ -158,6 +208,7 @@ pub struct CatalogStore {
     /// 合并远端全量与本地库的权威派生切片。
     pub full_merged_catalog_apps: Vec<AppSummary>,
     merged_positions: OnceCell<HashMap<String, usize>>,
+    icon_indexes: IconIndexes,
     trend_positions: OnceCell<HashMap<String, (bool, usize)>>,
     catalog_ids: OnceCell<HashSet<String>>,
     merged_catalog_ids: OnceCell<HashSet<String>>,
@@ -200,6 +251,7 @@ impl CatalogStore {
             show_custom: true,
             full_merged_catalog_apps: Vec::new(),
             merged_positions: Default::default(),
+            icon_indexes: IconIndexes::default(),
             trend_positions: Default::default(),
             catalog_ids: Default::default(),
             merged_catalog_ids: Default::default(),
@@ -354,6 +406,7 @@ impl CatalogStore {
 
     pub(crate) fn set_uncataloged_extras(&mut self, apps: Vec<AppSummary>) {
         self.uncataloged_extra_apps = apps;
+        self.icon_indexes.extra.take();
         self.extra_positions.take();
         self.extras_revision = self.extras_revision.wrapping_add(1);
     }
@@ -487,6 +540,7 @@ impl CatalogStore {
 
     pub fn recompute_merged(&mut self) {
         self.merged_positions.take();
+        self.icon_indexes.merged_duplicates.take();
         self.trend_positions.take();
         self.merged_catalog_ids.take();
         self.merged_local_aliases.take();
@@ -503,6 +557,7 @@ impl CatalogStore {
     /// 刷新权威全量远端目录（不会触碰 `search_local_apps`），并重标最近浏览行。
     pub fn set_full_catalog_apps(&mut self, apps: Vec<AppSummary>) {
         self.full_catalog_apps = apps;
+        self.icon_indexes.raw.take();
         self.catalog_ids.take();
         self.full_catalog_loaded = true;
         self.recompute_merged();
@@ -512,28 +567,31 @@ impl CatalogStore {
     /// 更新顶栏搜索本地结果（不会触碰 `full_catalog_apps`）。
     pub fn set_search_local_apps(&mut self, apps: Vec<AppSummary>) {
         self.search_revision = self.search_revision.wrapping_add(1);
+        self.icon_indexes.search.take();
         self.search_local_apps = apps;
     }
 
     /// 更新在线搜索结果（不会触碰 `full_catalog_apps`）。
     pub fn set_online_apps(&mut self, apps: Vec<AppSummary>) {
         self.search_revision = self.search_revision.wrapping_add(1);
+        self.icon_indexes.online.take();
         self.online_apps = apps;
     }
 
     /// 设置顶栏搜索词；若搜索词清空则清空搜索结果段，绝不影响 `full_catalog_apps`。
     pub fn set_search_query(&mut self, query: impl Into<String>) {
         let query = query.into();
-        if self.search_query.trim() != query.trim() {
+        let changed = self.search_query.trim() != query.trim();
+        if changed {
             self.search_revision = self.search_revision.wrapping_add(1);
+        }
+        if changed || query.trim().is_empty() {
+            self.icon_indexes.search.take();
+            self.icon_indexes.online.take();
             self.search_local_apps.clear();
             self.online_apps.clear();
         }
         self.search_query = query;
-        if self.search_query.trim().is_empty() {
-            self.search_local_apps.clear();
-            self.online_apps.clear();
-        }
     }
 
     /// 从后端 `custom_apps` 全量条目刷新本地库摘要并重标最近浏览行。
@@ -541,6 +599,7 @@ impl CatalogStore {
         self.local_library_loaded = true;
         self.local_revision = self.local_revision.wrapping_add(1);
         self.explicit_local_aliases.take();
+        self.icon_indexes.local.take();
         self.local_library_summaries = entries
             .iter()
             .filter(|e| !e.archived && is_local_library_status(Some(e.status.as_str())))
@@ -604,8 +663,14 @@ impl CatalogStore {
 
     pub fn set_recently_viewed(&mut self, items: Vec<RecentlyViewedApp>) {
         let filtered = self.recent_views_mask.filter_items(items);
+        self.icon_indexes.recents.take();
         self.recently_viewed = filtered;
         self.restamp_recent_views();
+    }
+
+    pub(crate) fn clear_recently_viewed(&mut self) {
+        self.icon_indexes.recents.take();
+        self.recently_viewed.clear();
     }
 
     pub fn recently_viewed_summaries(&self) -> Vec<AppSummary> {
@@ -629,22 +694,62 @@ impl CatalogStore {
         )
     }
 
-    /// 每批只遍历一次列表，空路径表示显式首字母徽章。
+    /// Only touch the affected positions. The first merged slot already has
+    /// a canonical index; retain the extra slots (including malformed keys)
+    /// separately so duplicates receive the same update as the old walker.
     pub(super) fn patch_icon_batch(&mut self, icons: &HashMap<String, String>) {
-        self.search_revision = self.search_revision.wrapping_add(1);
-        let rows = self
-            .full_catalog_apps
-            .iter_mut()
-            .chain(&mut self.full_merged_catalog_apps)
-            .chain(&mut self.local_library_summaries)
-            .chain(&mut self.search_local_apps)
-            .chain(&mut self.online_apps)
-            .chain(&mut self.uncataloged_extra_apps)
-            .chain(self.recently_viewed.iter_mut().map(|r| &mut r.summary));
-        for row in rows {
-            if let Some(icon) = icons.get(&canonical_lookup_id(&row.core.id)) {
-                row.core.icon.clone_from(icon);
+        if icons.is_empty() {
+            return;
+        }
+        let first = self.merged_positions();
+        let first_hits: Vec<_> = icons
+            .iter()
+            .filter_map(|(key, icon)| first.get(key).map(|&index| (index, icon)))
+            .collect();
+        let duplicates = self.icon_indexes.merged_duplicates.get_or_init(|| {
+            let mut out: IconPositions = HashMap::new();
+            if first.len() != self.full_merged_catalog_apps.len() {
+                for (index, app) in self.full_merged_catalog_apps.iter().enumerate() {
+                    crate::frame_trace::count("24.icon.index_row");
+                    let key = canonical_lookup_id(&app.core.id);
+                    if first.get(&key) != Some(&index) {
+                        out.entry(key).or_default().push(index);
+                    }
+                }
             }
+            out
+        });
+        for (index, icon) in first_hits {
+            patch_one_icon(&mut self.full_merged_catalog_apps[index], icon);
+        }
+        patch_indexed_icons(&mut self.full_merged_catalog_apps, duplicates, icons);
+        macro_rules! patch {
+            ($rows:ident, $index:ident) => {{
+                let positions = self
+                    .icon_indexes
+                    .$index
+                    .get_or_init(|| icon_positions(self.$rows.iter()));
+                patch_indexed_icons(&mut self.$rows, positions, icons)
+            }};
+        }
+        patch!(full_catalog_apps, raw);
+        patch!(local_library_summaries, local);
+        let local_search_changed = patch!(search_local_apps, search);
+        let online_changed = patch!(online_apps, online);
+        patch!(uncataloged_extra_apps, extra);
+        let recents = self
+            .icon_indexes
+            .recents
+            .get_or_init(|| icon_positions(self.recently_viewed.iter().map(|row| &row.summary)));
+        for (key, icon) in icons {
+            if let Some(indices) = recents.get(key) {
+                for &index in indices {
+                    patch_one_icon(&mut self.recently_viewed[index].summary, icon);
+                }
+            }
+        }
+        if local_search_changed || online_changed {
+            self.search_revision = self.search_revision.wrapping_add(1);
         }
     }
 

@@ -15,7 +15,7 @@ pub use reasons::{category_name, format_reason, format_reasons, seed_display_nam
 pub use recent_strip::{RecentStrip, RECENT_SECTION_MAX};
 pub use shelf_card::{ShelfCard, SHELF_CARD_MAX};
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     skeleton_box, EmptyState, FeaturedCardGrid, FeaturedGridVariant, FilterEmptyState, StatusBanner,
@@ -53,6 +53,7 @@ pub use model::*;
 
 /// 精选页视图实体。
 pub struct FeaturedView {
+    page_read: TaskSlot,
     app_store: Entity<AppStore>,
     visit_seed: u32,
     page: Option<FeaturedPage>,
@@ -90,6 +91,7 @@ impl FeaturedView {
             app_store.update(cx, |store, cx| store.refresh_recent_views_if_needed(cx));
         }
         let mut view = Self {
+            page_read: TaskSlot::default(),
             app_store,
             visit_seed: next_visit_seed(),
             page: None,
@@ -200,6 +202,7 @@ impl FeaturedView {
         match self.candidates.sync(ViewRoute::Featured, store.read(cx)) {
             RouteChange::Left => {
                 self.debounce_task = None;
+                self.page_read.cancel();
                 self.issued_seq = self.issued_seq.wrapping_add(1);
                 self.loading = false;
             }
@@ -277,11 +280,13 @@ impl FeaturedView {
         let allowed_ids = ids.as_ref().clone();
         let seed = self.visit_seed as u64;
         let core = Arc::clone(&global.core);
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move { core.catalog().get_featured_page(seed, Some(allowed_ids)) },
             move |this, res, cx| {
-                if seq != this.issued_seq {
+                if seq != this.issued_seq
+                    || ViewRoute::from_store(this.app_store.read(cx)) != ViewRoute::Featured
+                {
                     return;
                 }
                 match res {
@@ -298,8 +303,8 @@ impl FeaturedView {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.page_read.replace(task);
     }
 
     fn queue_visible_icons(&self, cx: &mut App) {

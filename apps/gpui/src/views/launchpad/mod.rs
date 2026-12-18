@@ -18,7 +18,7 @@ use gpui_component::{Disableable as _, Icon};
 use yezi_core::icons::IconLane;
 use yezi_core::launchpad::LaunchpadFeedResponse;
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem, SegmentedControl,
@@ -126,6 +126,10 @@ fn adaptive_card_grid(
 }
 /// 广场视图组件。
 pub struct LaunchpadView {
+    feed_read: TaskSlot,
+    pulse_read: TaskSlot,
+    // Retain the request policy while an interrupted pulse awaits re-entry.
+    pending_pulse_force: Option<bool>,
     app_store: Entity<AppStore>,
     state: LaunchpadFeedState,
     // ModalHost drops closed views. Hold only the controllers with outstanding writes;
@@ -174,14 +178,21 @@ impl LaunchpadView {
             if matches!(event, AppEvent::OAuthChanged) {
                 this.writing.clear();
                 this.state.reset_viewer();
-                if this.initial_load_started {
+                this.cancel_reads();
+                this.pending_pulse_force = None;
+                if this.was_active {
                     this.load_feed(true, cx);
+                } else {
+                    this.initial_load_started = false;
                 }
                 cx.notify();
             }
         });
         let was_active = app_store.read(cx).current_view() == ViewType::Launchpad;
         Self {
+            feed_read: TaskSlot::default(),
+            pulse_read: TaskSlot::default(),
+            pending_pulse_force: None,
             app_store,
             state: LaunchpadFeedState::default(),
             writing: HashMap::new(),
@@ -200,8 +211,13 @@ impl LaunchpadView {
     fn sync_route(&mut self, cx: &mut Context<Self>) {
         let active = self.app_store.read(cx).current_view() == ViewType::Launchpad;
         if self.was_active && !active {
+            self.cancel_reads();
             self.last_reported_counts = None;
             self.advance_icon_gate(cx);
+        } else if let (true, false, Some(force_refresh)) =
+            (active, self.was_active, self.pending_pulse_force)
+        {
+            self.sync_discussions_pulse(self.state.feed_gen, force_refresh, cx);
         }
         self.was_active = active;
     }
@@ -243,7 +259,20 @@ impl LaunchpadView {
         }
     }
 
+    fn cancel_reads(&mut self) {
+        self.feed_read.cancel();
+        self.pulse_read.cancel();
+        self.state.feed_gen = self.state.feed_gen.wrapping_add(1);
+        if self.state.loading || self.state.refreshing {
+            self.state.loading = false;
+            self.state.refreshing = false;
+            self.initial_load_started = false;
+        }
+    }
+
     fn load_feed(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        self.pulse_read.cancel();
+        self.pending_pulse_force = None;
         self.initial_load_started = true;
         let gen = self.state.begin_load(force_refresh);
         self.begin_icon_gate(cx);
@@ -254,14 +283,16 @@ impl LaunchpadView {
             self.state.refreshing = false;
             return;
         };
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 let res = core.launchpad().get_launchpad_feed(force_refresh).await;
                 (res, IconLane::Launchpad.current())
             },
             move |this, (res, lane_gen), cx| {
-                if gen != this.state.feed_gen {
+                if gen != this.state.feed_gen
+                    || this.app_store.read(cx).current_view() != ViewType::Launchpad
+                {
                     return;
                 }
                 match res {
@@ -279,17 +310,19 @@ impl LaunchpadView {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.feed_read.replace(task);
     }
 
     fn sync_discussions_pulse(&mut self, gen: u64, force_refresh: bool, cx: &mut Context<Self>) {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
             return;
         };
+        self.pending_pulse_force = Some(force_refresh);
+        crate::frame_trace::count("24.launchpad.pulse.started");
         let captured_versions = self.state.capture_mutation_versions();
         let watermark = self.app_store.read(cx).repository_star_watermark();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.launchpad()
@@ -297,12 +330,25 @@ impl LaunchpadView {
                     .await
             },
             move |this, res, cx| {
+                if !this.accept_discussion_pulse(gen, cx) {
+                    return;
+                }
                 if let Ok(pulses) = res {
                     this.apply_discussion_pulse(gen, &pulses, &captured_versions, watermark, cx);
                 }
             },
-        )
-        .detach();
+        );
+        self.pulse_read.replace(task);
+    }
+
+    fn accept_discussion_pulse(&mut self, gen: u64, cx: &App) -> bool {
+        if gen != self.state.feed_gen
+            || self.app_store.read(cx).current_view() != ViewType::Launchpad
+        {
+            return false;
+        }
+        self.pending_pulse_force = None;
+        true
     }
 
     pub(crate) fn apply_discussion_pulse(
@@ -1458,6 +1504,126 @@ pub(crate) mod tests {
         assert_eq!(
             state.feed.as_ref().unwrap().items[0].summary.core.platforms,
             vec!["windows".to_string()]
+        );
+    }
+
+    #[gpui::test]
+    fn issue24_launchpad_reentry_restarts_only_the_interrupted_pulse(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+        use crate::frame_trace;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        use yezi_core::runtime::BootstrapOptions;
+
+        struct DropProbe(Arc<AtomicBool>);
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.0.store(true, SeqCst);
+            }
+        }
+
+        cx.executor().allow_parking();
+        let (store, view) = cx.update(|cx| {
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| s.navigate(ViewType::Launchpad, cx));
+            let view = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+            (store, view)
+        });
+        view.update(cx, |v, cx| {
+            v.set_test_feed(
+                LaunchpadFeedResponse {
+                    spotlight: vec![],
+                    items: vec![make_entry("alice/tool-one", false, &["windows"])],
+                    discussions_repo: "yezi/discussions".to_owned(),
+                    submit_issue_url: String::new(),
+                    submit_web_url: String::new(),
+                    generated_at: None,
+                    cached_at: None,
+                    is_stale: false,
+                },
+                cx,
+            );
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = build_tokio_runtime().unwrap();
+        let mut opts = BootstrapOptions::new(runtime.handle().clone());
+        opts.data_dir = Some(temp.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = bootstrap_core(&runtime, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
+        // A brand-new DB has no Launchpad manifest: the real resumed Core
+        // pulse returns an empty successful response without using the network.
+        cx.update(|cx| YeziGlobal::init(cx, core, runtime));
+        frame_trace::enable_for_test();
+        let started = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let obsolete = Rc::new(Cell::new(false));
+        let (release_old, held) = tokio::sync::oneshot::channel::<()>();
+        let first_gen = view.update(cx, |v, cx| {
+            let first_gen = v.state.feed_gen;
+            v.pending_pulse_force = Some(true);
+            let task = spawn_core(
+                cx,
+                {
+                    let started = started.clone();
+                    let dropped = dropped.clone();
+                    async move {
+                        let _probe = DropProbe(dropped);
+                        started.store(true, SeqCst);
+                        let _ = held.await;
+                    }
+                },
+                {
+                    let obsolete = obsolete.clone();
+                    move |v, (), cx| {
+                        if v.accept_discussion_pulse(first_gen, cx) {
+                            obsolete.set(true);
+                        }
+                    }
+                },
+            );
+            v.pulse_read.replace(task);
+            first_gen
+        });
+
+        crate::test_support::wait_until(cx, |_| started.load(SeqCst));
+        store.update(cx, |s, cx| s.navigate(ViewType::Home, cx));
+        crate::test_support::wait_until(cx, |_| dropped.load(SeqCst));
+        assert!(release_old.send(()).is_err());
+        assert!(!obsolete.get());
+        view.read_with(cx, |v, _| {
+            assert!(!v.was_active);
+            assert!(v.initial_load_started);
+            assert_eq!(v.pending_pulse_force, Some(true));
+        });
+
+        store.update(cx, |s, cx| s.navigate(ViewType::Launchpad, cx));
+        crate::test_support::wait_until(cx, |cx| {
+            let v = view.read(cx);
+            v.was_active
+                && v.pending_pulse_force.is_none()
+                && frame_trace::value("24.launchpad.pulse.started") == 1
+        });
+        view.update(cx, |v, cx| {
+            assert_eq!(v.state.feed_gen, first_gen + 1);
+            assert!(!v.accept_discussion_pulse(first_gen, cx));
+            assert_eq!(v.state.feed.as_ref().unwrap().items.len(), 1);
+        });
+
+        store.update(cx, |s, cx| s.navigate(ViewType::Home, cx));
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.was_active));
+        store.update(cx, |s, cx| s.navigate(ViewType::Launchpad, cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.was_active));
+        assert_eq!(frame_trace::value("24.launchpad.pulse.started"), 1);
+        assert!(!obsolete.get());
+        println!(
+            "YEZI24_LAUNCHPAD aborted=1 resumed=1 obsolete_applied=0 settled_reentries_refetched=0"
         );
     }
 

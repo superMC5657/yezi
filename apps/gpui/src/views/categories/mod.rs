@@ -1,6 +1,6 @@
 //! 分类浏览视图（`CategoriesView`）：10 大官方功能分类大厅与单分类分页子页。
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     featured_grid_columns, AppCard, AppRowList, CountBadge, FeaturedGridVariant, FilterEmptyState,
@@ -32,6 +32,7 @@ mod tests;
 pub use model::*;
 
 pub struct CategoriesView {
+    page_read: TaskSlot,
     app_store: Entity<AppStore>,
     selected_category: Option<String>,
     paged_ids: Vec<String>,
@@ -60,6 +61,7 @@ impl CategoriesView {
         });
 
         let mut view = Self {
+            page_read: TaskSlot::default(),
             app_store,
             selected_category: None,
             paged_ids: Vec::new(),
@@ -115,6 +117,7 @@ impl CategoriesView {
 
     /// 清空单分类分页态并作废在途请求，回到大厅。
     fn reset_to_hall_state(&mut self) {
+        self.page_read.cancel();
         self.selected_category = None;
         self.gen_seq = self.gen_seq.wrapping_add(1);
         self.paged_ids.clear();
@@ -187,7 +190,7 @@ impl CategoriesView {
         self.loading = true;
         self.error = false;
         cx.notify();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.catalog().get_category_apps(
@@ -198,7 +201,9 @@ impl CategoriesView {
                 )
             },
             move |this, res, cx| {
-                if this.gen_seq != gen {
+                if this.gen_seq != gen
+                    || ViewRoute::from_store(this.app_store.read(cx)) != ViewRoute::Categories
+                {
                     return;
                 }
                 this.loading = false;
@@ -228,8 +233,8 @@ impl CategoriesView {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.page_read.replace(task);
     }
 
     fn sync_sidebar_counts(&mut self, cx: &mut Context<Self>) {

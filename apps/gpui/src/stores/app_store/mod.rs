@@ -21,7 +21,8 @@ pub use platform::PlatformBackfillOutcome;
 pub use queries::AppCardState;
 
 use crate::app_runtime::{
-    on_core_event_with_coverage, on_resync_snapshot, spawn_core, CoreEventSubscription, YeziGlobal,
+    on_core_event_with_coverage, on_resync_snapshot, spawn_core, CoreEventSubscription, TaskSlot,
+    YeziGlobal,
 };
 use crate::components::ToastStore;
 use crate::i18n::{t, t_args, Locale};
@@ -106,6 +107,9 @@ pub struct AppStore {
     pub downloads: DownloadStore,
     pub navigation: crate::stores::navigation::NavigationStore,
     pub search: SearchStore,
+    local_search_read: TaskSlot,
+    pub(crate) online_search_read: TaskSlot,
+    search_readers: HashSet<gpui::EntityId>,
     pub enrich_cache: RepoEnrichCache,
     pub starred_session: StarredSessionStore,
     repository_stars: repository_star::Stars,
@@ -182,6 +186,9 @@ impl AppStore {
             downloads: DownloadStore::new(),
             navigation: crate::stores::navigation::NavigationStore::new(),
             search: SearchStore::new(),
+            local_search_read: TaskSlot::default(),
+            online_search_read: TaskSlot::default(),
+            search_readers: HashSet::new(),
             enrich_cache: RepoEnrichCache::new(),
             starred_session: StarredSessionStore::new(),
             repository_stars: Default::default(),

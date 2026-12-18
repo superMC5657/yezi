@@ -8,7 +8,7 @@ pub mod install_actions;
 pub mod readme_section;
 pub mod similar_apps;
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::i18n::{t_args, Locale};
 use crate::modals::app_detail::asset_list::{prepare_sorted_assets, render_asset_list};
 use crate::modals::app_detail::header::{render_detail_header, DetailHeaderState};
@@ -145,8 +145,13 @@ impl DetailSnapshot {
 
 /// 应用详情弹窗 GPUI 实体视图。
 pub struct AppDetailModal {
+    detail_read: TaskSlot,
+    readme_read: TaskSlot,
+    similar_read: TaskSlot,
+    icon_read: TaskSlot,
     app_store: Entity<AppStore>,
     app_id: String,
+    reads_closed: bool,
     req_seq: u64,
     detail: Option<AppDetail>,
     is_loading: bool,
@@ -214,8 +219,13 @@ impl AppDetailModal {
         let subs = vec![sub_store, sub_events];
 
         let mut modal = Self {
+            detail_read: TaskSlot::default(),
+            readme_read: TaskSlot::default(),
+            similar_read: TaskSlot::default(),
+            icon_read: TaskSlot::default(),
             app_store,
             app_id: app_id.clone(),
+            reads_closed: false,
             req_seq: 0,
             detail: None,
             is_loading: true,
@@ -443,7 +453,7 @@ impl AppDetailModal {
         res: Result<Vec<ReadmeVariant>, String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.req_seq != seq {
+        if self.reads_closed || self.req_seq != seq {
             return false;
         }
         self.variants_loading = false;
@@ -560,7 +570,8 @@ impl AppDetailModal {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(dir) = paths.into_iter().next() {
                     let _ = this.update(cx, |modal, cx| {
-                        if modal.req_seq != seq
+                        if modal.reads_closed
+                            || modal.req_seq != seq
                             || modal.app_id != app_id
                             || modal.selected_asset_name != selection
                             || !modal.detail.as_ref().is_some_and(|d| {
@@ -680,7 +691,35 @@ impl AppDetailModal {
         .into();
     }
 
+    fn cancel_reads(&mut self) {
+        self.detail_read.cancel();
+        self.readme_read.cancel();
+        self.similar_read.cancel();
+        self.icon_read.cancel();
+        self.variants_loading = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_pending_detail_read(
+        &mut self,
+        task: impl std::future::Future<Output = ()> + Send + 'static,
+        delivered: std::rc::Rc<std::cell::Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) {
+        let task = spawn_core(cx, task, move |_, (), _| delivered.set(true));
+        self.detail_read.replace(task);
+    }
+
+    pub(crate) fn close_reads(&mut self) {
+        self.reads_closed = true;
+        self.cancel_reads();
+    }
+
     fn begin_load_for_current(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        if self.reads_closed {
+            return;
+        }
+        self.cancel_reads();
         self.req_seq = self.req_seq.wrapping_add(1);
         self.is_loading = self.detail.is_none();
         self.is_refreshing = force_refresh;
@@ -716,7 +755,7 @@ impl AppDetailModal {
         let id_owned = self.app_id.clone();
         let seq = self.req_seq;
 
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 let detail = core
@@ -726,7 +765,7 @@ impl AppDetailModal {
                 Ok::<_, yezi_core::AppError>(detail)
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.req_seq != seq {
                     return;
                 }
                 match res {
@@ -741,8 +780,8 @@ impl AppDetailModal {
                     }
                 }
             },
-        )
-        .detach();
+        );
+        self.detail_read.replace(task);
     }
 
     fn load_readme_variants(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
@@ -759,7 +798,7 @@ impl AppDetailModal {
         let seq = self.req_seq;
         self.variants_loading = true;
 
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.detail()
@@ -774,8 +813,8 @@ impl AppDetailModal {
                     cx,
                 );
             },
-        )
-        .detach();
+        );
+        self.readme_read.replace(task);
     }
 
     fn load_similar_apps(&mut self, cx: &mut Context<Self>) {
@@ -800,11 +839,11 @@ impl AppDetailModal {
             limit: Some(4),
         };
 
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move { core.detail().get_similar_apps(query).await },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.req_seq != seq {
                     return;
                 }
                 if let Ok(resp) = res {
@@ -833,8 +872,8 @@ impl AppDetailModal {
                     cx.notify();
                 }
             },
-        )
-        .detach();
+        );
+        self.similar_read.replace(task);
     }
 
     fn load_star_and_icon_state(&mut self, cx: &mut Context<Self>) {
@@ -848,11 +887,11 @@ impl AppDetailModal {
             store.request_repository_star(&self.app_id, None, cx, |_| {});
         });
 
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move { core.icons().restore_or_fetch_icon_cycle(&id_owned).await },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.req_seq != seq {
                     return;
                 }
                 if let Ok(cycle) = res {
@@ -873,8 +912,8 @@ impl AppDetailModal {
                     cx.notify();
                 }
             },
-        )
-        .detach();
+        );
+        self.icon_read.replace(task);
     }
 }
 

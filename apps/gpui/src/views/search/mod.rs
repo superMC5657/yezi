@@ -36,6 +36,7 @@ pub struct SearchResultsView {
     app_store: Entity<AppStore>,
     local_visible_count: usize,
     last_query: String,
+    was_active: bool,
     last_pull_at: Option<(u64, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -43,6 +44,18 @@ pub struct SearchResultsView {
 impl SearchResultsView {
     pub fn new(app_store: Entity<AppStore>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_query = app_store.read(cx).catalog.search_query.clone();
+        let was_active = ViewRoute::from_store(app_store.read(cx)) == ViewRoute::HomeSearch;
+        let reader = cx.entity_id();
+        if was_active {
+            app_store.update(cx, |s, _| s.track_search_reader(reader));
+        }
+        cx.on_release(move |this, cx| {
+            if this.was_active {
+                this.app_store
+                    .update(cx, |s, cx| s.release_search_reader(reader, cx));
+            }
+        })
+        .detach();
         let sub = cx.observe(&app_store, |this, store, cx| {
             this.on_store_changed(store, cx);
         });
@@ -62,6 +75,7 @@ impl SearchResultsView {
             app_store,
             local_visible_count: SEARCH_LOCAL_PAGE,
             last_query: initial_query,
+            was_active,
             last_pull_at: None,
             _subscriptions: vec![sub, sub_ev],
         }
@@ -98,14 +112,31 @@ impl SearchResultsView {
 
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
         let s = store.read(cx);
-        if ViewRoute::from_store(s) != ViewRoute::HomeSearch {
+        let active = ViewRoute::from_store(s) == ViewRoute::HomeSearch;
+        let was_active = std::mem::replace(&mut self.was_active, active);
+        if !active {
             if s.catalog.search_query != self.last_query {
                 self.last_query.clear();
             }
+            if was_active {
+                let reader = cx.entity_id();
+                store.update(cx, |s, cx| s.release_search_reader(reader, cx));
+            }
             return;
         }
-        if s.catalog.search_query != self.last_query {
-            self.last_query.clone_from(&s.catalog.search_query);
+        let query = &s.catalog.search_query;
+        let query_changed = query != &self.last_query;
+        if query_changed {
+            self.last_query.clone_from(query);
+        }
+        if !was_active {
+            let reader = cx.entity_id();
+            store.update(cx, |s, _| s.track_search_reader(reader));
+            if !query_changed {
+                Self::kick_pending_local_search(&store, cx);
+            }
+        }
+        if query_changed {
             self.local_visible_count = SEARCH_LOCAL_PAGE;
             self.last_pull_at = None;
             if let Some(shell) = crate::views::ViewShell::try_global(cx) {

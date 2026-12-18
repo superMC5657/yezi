@@ -2640,3 +2640,69 @@ fn category19_preview_projection_matches_the_old_stable_sort_and_count() {
         );
     }
 }
+
+#[gpui::test]
+fn issue24_icon_indexes_patch_duplicates_only_and_leave_unrelated_search_revision(
+    cx: &mut TestAppContext,
+) {
+    use crate::frame_trace;
+    use yezi_core::services::RecentlyViewedApp;
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            let c = &mut s.catalog;
+            let key = "fixture/wanted";
+            let wanted = || make_summary(key, &["linux"]);
+            let raws = (0..998)
+                .map(|i| make_summary(&format!("fixture/app{i}"), &["linux"]))
+                .chain([wanted(), make_summary("FIXTURE/WANTED", &["linux"])])
+                .collect();
+            c.set_full_catalog_apps(raws);
+            c.sync_local_library_from_entries(&[make_custom_entry(key, "collected", false, &["linux"])]);
+            c.set_uncataloged_extras(vec![wanted(), wanted()]);
+            c.set_recently_viewed(vec![RecentlyViewedApp { summary: wanted(), viewed_at: 1_000 }]);
+            c.set_search_local_apps(vec![make_summary("fixture/search-only", &["linux"])]);
+            c.set_online_apps(vec![make_summary("fixture/online-only", &["linux"])]);
+            let rev = c.search_revision;
+            frame_trace::enable_for_test();
+            c.patch_icon_batch(&HashMap::from([(key.into(), "icon-a.svg".into())]));
+            let cold = frame_trace::value("24.icon.index_row");
+            assert!(cold >= 1000);
+            assert_eq!(c.search_revision, rev);
+            frame_trace::reset();
+            c.patch_icon_batch(&HashMap::from([(key.into(), "icon-b.svg".into())]));
+            assert_eq!(frame_trace::value("24.icon.index_row"), 0);
+            assert_eq!(c.search_revision, rev);
+            let mut exact_hits = 0u64;
+            for rows in [&c.full_catalog_apps, &c.full_merged_catalog_apps, &c.local_library_summaries, &c.uncataloged_extra_apps] {
+                for app in rows.iter().filter(|app| app.core.id.eq_ignore_ascii_case(key)) {
+                    assert_eq!(app.core.icon, "icon-b.svg");
+                    exact_hits += 1;
+                }
+            }
+            assert_eq!(c.recently_viewed[0].summary.core.icon, "icon-b.svg");
+            assert_eq!(frame_trace::value("24.icon.point_hit"), exact_hits + 1);
+            assert!(c.full_catalog_apps[0].core.icon.is_empty());
+            assert!(c.search_local_apps[0].core.icon.is_empty());
+            c.set_search_local_apps(vec![wanted()]);
+            c.set_online_apps(vec![wanted()]);
+            let new_rev = c.search_revision;
+            let batch = HashMap::from([(key.into(), String::new())]);
+            // Write nonempty before testing the explicit letter badge in both search lanes.
+            c.patch_icon_batch(&HashMap::from([(key.into(), "icon-c.svg".into())]));
+            assert_eq!(c.search_revision, new_rev.wrapping_add(1));
+            c.patch_icon_batch(&batch);
+            assert_eq!(c.search_revision, new_rev.wrapping_add(2));
+            assert!(c.search_local_apps[0].core.icon.is_empty());
+            assert!(c.online_apps[0].core.icon.is_empty());
+            c.patch_icon_batch(&batch);
+            assert_eq!(c.search_revision, new_rev.wrapping_add(2));
+            c.clear_recently_viewed();
+            c.set_search_query("");
+            c.patch_icon_batch(&HashMap::from([(key.into(), "last.svg".into())]));
+            assert!(c.search_local_apps.is_empty());
+            assert!(c.recently_viewed.is_empty());
+            eprintln!("YEZI24_ICON cold_index_rows={cold} warm_full_scans=0 warm_point_hits={} unrelated_search_revision_delta=0", exact_hits + 1);
+        });
+    });
+}

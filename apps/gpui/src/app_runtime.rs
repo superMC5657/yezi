@@ -197,6 +197,21 @@ pub fn show_fatal_startup_error(title: &str, message: &str) {
     }
 }
 
+/// A view's subscription to one replaceable read. Do not store persistent writes
+/// or shared producers here: neither is owned by a visible consumer.
+#[derive(Default)]
+pub(crate) struct TaskSlot(Option<Task<()>>);
+
+impl TaskSlot {
+    pub(crate) fn replace(&mut self, task: Task<()>) {
+        self.0 = Some(task);
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.0 = None;
+    }
+}
+
 struct AbortOnDrop(Option<tokio::task::AbortHandle>);
 
 impl AbortOnDrop {
@@ -208,6 +223,7 @@ impl AbortOnDrop {
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         if let Some(handle) = self.0.take() {
+            crate::frame_trace::count("24.read.abort");
             handle.abort();
         }
     }
@@ -1015,4 +1031,77 @@ mod tests {
             ]
         );
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn issue24_slot_replacement_aborts_old_tokio_read_and_delivers_new(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    struct Owner {
+        read: TaskSlot,
+        result: Option<&'static str>,
+    }
+    struct DropCheck(Arc<AtomicBool>);
+    impl Drop for DropCheck {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+
+    cx.executor().allow_parking();
+    let rt = build_tokio_runtime().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mut opts = BootstrapOptions::new(rt.handle().clone());
+    opts.data_dir = Some(temp.path().to_path_buf());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = bootstrap_core(&rt, opts).unwrap();
+    crate::test_support::use_offline_catalog_fixture(&core);
+    let started = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let owner = cx.update(|cx| {
+        YeziGlobal::init(cx, core, rt);
+        crate::frame_trace::enable_for_test();
+        let owner = cx.new(|_| Owner {
+            read: TaskSlot::default(),
+            result: None,
+        });
+        let (started, dropped) = (started.clone(), dropped.clone());
+        owner.update(cx, |owner, cx| {
+            let task = spawn_core(
+                cx,
+                async move {
+                    let _drop = DropCheck(dropped);
+                    started.store(true, SeqCst);
+                    let _ = held.await;
+                    "old"
+                },
+                |owner, value, _| owner.result = Some(value),
+            );
+            owner.read.replace(task);
+        });
+        owner
+    });
+    crate::test_support::wait_until(cx, |_| started.load(SeqCst));
+    let replaced_at = std::time::Instant::now();
+    cx.update(|cx| {
+        owner.update(cx, |owner, cx| {
+            let task = spawn_core(cx, async { "new" }, |owner, value, _| {
+                owner.result = Some(value)
+            });
+            owner.read.replace(task);
+        });
+    });
+    crate::test_support::wait_until(cx, |cx| {
+        dropped.load(SeqCst) && owner.read(cx).result == Some("new")
+    });
+    assert!(release.send(()).is_err());
+    assert_eq!(crate::frame_trace::value("24.read.abort"), 1);
+    eprintln!(
+        "YEZI24_REPLACED drop_ack_and_new_result_us={}",
+        replaced_at.elapsed().as_micros()
+    );
 }

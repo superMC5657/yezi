@@ -15,7 +15,7 @@ use yezi_core::icons::IconLane;
 use yezi_core::models::AppSummary;
 use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind};
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption, StatusBanner,
@@ -87,6 +87,9 @@ pub(crate) fn queue_summary_icons(
 
 /// 趋势榜视图组件。
 pub struct TrendsView {
+    board_read: TaskSlot,
+    cached_enrich_read: TaskSlot,
+    online_enrich_read: TaskSlot,
     app_store: Entity<AppStore>,
     session: TrendSessionState,
     initial_load_started: bool,
@@ -134,6 +137,9 @@ impl TrendsView {
         });
         let was_active = app_store.read(cx).current_view() == ViewType::Trends;
         Self {
+            board_read: TaskSlot::default(),
+            cached_enrich_read: TaskSlot::default(),
+            online_enrich_read: TaskSlot::default(),
             app_store,
             session,
             initial_load_started: false,
@@ -144,6 +150,9 @@ impl TrendsView {
     }
 
     fn invalidate_pending(&mut self) {
+        self.board_read.cancel();
+        self.cached_enrich_read.cancel();
+        self.online_enrich_read.cancel();
         self.session.board_gen = self.session.board_gen.saturating_add(1);
         if self.session.loading || self.session.refreshing || self.session.enriching {
             self.session.loading = false;
@@ -224,6 +233,8 @@ impl TrendsView {
     }
 
     fn fetch_board(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        self.cached_enrich_read.cancel();
+        self.online_enrich_read.cancel();
         self.initial_load_started = true;
         let (gen, cache_key) = self.session.begin_fetch(force_refresh);
         self.begin_icon_gate(cx);
@@ -241,7 +252,7 @@ impl TrendsView {
             self.session.refreshing = false;
             return;
         };
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.trends()
@@ -249,7 +260,9 @@ impl TrendsView {
                     .await
             },
             move |this, res, cx| {
-                if gen != this.session.board_gen {
+                if gen != this.session.board_gen
+                    || this.app_store.read(cx).current_view() != ViewType::Trends
+                {
                     return;
                 }
                 match res {
@@ -266,8 +279,8 @@ impl TrendsView {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.board_read.replace(task);
     }
 
     fn hydrate_from_cache(&mut self, cx: &App) -> Vec<String> {
@@ -296,11 +309,13 @@ impl TrendsView {
         }
 
         self.session.enriching = true;
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move { core_batch.detail().get_repo_cards_batch(uncached_ids).await },
             move |this, res, cx| {
-                if gen != this.session.board_gen {
+                if gen != this.session.board_gen
+                    || this.app_store.read(cx).current_view() != ViewType::Trends
+                {
                     return;
                 }
                 if let Ok(cards) = res {
@@ -320,8 +335,8 @@ impl TrendsView {
                 }
                 this.start_online_enrich(gen, force_refresh, cx);
             },
-        )
-        .detach();
+        );
+        self.cached_enrich_read.replace(task);
     }
 
     fn start_online_enrich(&mut self, gen: u64, force_refresh: bool, cx: &mut Context<Self>) {
@@ -346,7 +361,7 @@ impl TrendsView {
         };
         let board = Some(self.session.opts.board);
         self.session.enriching = true;
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 let res = core
@@ -360,7 +375,9 @@ impl TrendsView {
                 (res, IconLane::Trend.current())
             },
             move |this, (res, lane_gen), cx| {
-                if gen != this.session.board_gen {
+                if gen != this.session.board_gen
+                    || this.app_store.read(cx).current_view() != ViewType::Trends
+                {
                     return;
                 }
                 this.pin_icon_gate(lane_gen, cx);
@@ -381,8 +398,8 @@ impl TrendsView {
                 this.report_counts_if_needed(cx);
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.online_enrich_read.replace(task);
     }
 
     fn schedule_backfill_and_icons(&self, cx: &mut Context<Self>) {

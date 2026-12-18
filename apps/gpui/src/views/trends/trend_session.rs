@@ -1,6 +1,7 @@
 //! 趋势榜会话状态：榜单 SWR 缓存、`board_gen` 竞态防线、批次目录对齐与未收录仓库异步充实。
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use yezi_core::db::UI_PREF_TRENDS_OPTS;
@@ -69,10 +70,72 @@ pub fn serialize_trend_opts(opts: &TrendOpts) -> Option<String> {
     serde_json::to_string(opts).ok()
 }
 
-/// 榜单快照 L1 缓存项（支持 SWR）。
-#[derive(Debug, Clone)]
-pub struct CachedTrendBoard {
-    pub response: TrendBoardResponse,
+const BOARD_CACHE_CAPACITY: usize = 200;
+
+#[derive(Debug)]
+struct CachedTrendBoard {
+    response: TrendBoardResponse,
+    received_at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct TrendBoardCache {
+    entries: HashMap<String, CachedTrendBoard>,
+    oldest_first: VecDeque<String>,
+}
+
+fn board_ttl(key: &str) -> Duration {
+    Duration::from_secs(match key.split('|').next() {
+        Some("daily") => 60 * 60,
+        Some("weekly" | "monthly" | "new") => 12 * 60 * 60,
+        _ => 5 * 60,
+    })
+}
+
+impl TrendBoardCache {
+    fn expire(&mut self, now: Instant) {
+        self.entries.retain(|key, entry| {
+            now.checked_duration_since(entry.received_at)
+                .is_some_and(|age| age < board_ttl(key))
+        });
+        self.oldest_first
+            .retain(|key| self.entries.contains_key(key));
+    }
+
+    fn touch(&mut self, key: &str) {
+        self.oldest_first.retain(|k| k != key);
+        self.oldest_first.push_back(key.to_owned());
+    }
+
+    fn read(&mut self, key: &str, now: Instant) -> Option<&TrendBoardResponse> {
+        self.expire(now);
+        if self.entries.contains_key(key) {
+            self.touch(key);
+        }
+        self.entries.get(key).map(|entry| &entry.response)
+    }
+
+    fn write(&mut self, key: &str, response: TrendBoardResponse, now: Instant) {
+        // A stale fallback can be rendered, but is not a newly fetched snapshot.
+        if response.stale || response.status == TrendBoardStatus::Error {
+            return;
+        }
+        self.expire(now);
+        self.entries.insert(
+            key.to_owned(),
+            CachedTrendBoard {
+                response,
+                received_at: now,
+            },
+        );
+        self.touch(key);
+        while self.entries.len() > BOARD_CACHE_CAPACITY {
+            let Some(oldest) = self.oldest_first.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
 }
 
 /// 单条展示用的趋势行：保留原始榜单名次与 `stars_gained`，按优先级关联目录或充实摘要。
@@ -109,7 +172,7 @@ pub struct TrendSessionState {
     pub error_kind: Option<TrendErrorKind>,
     pub stale: bool,
     pub repos: Vec<TrendRepoItem>,
-    pub l1_boards: HashMap<String, CachedTrendBoard>,
+    l1_boards: TrendBoardCache,
     /// 本机已充实条目（L1 `RepoEnrichCache` + L2 `get_repo_cards_batch` + 在线 `enrich_trend_repos`）。
     pub enriched_by_id: HashMap<String, AppSummary>,
     /// 本轮平台懒回填落定后的追踪标志。
@@ -126,14 +189,10 @@ impl TrendSessionState {
         if force_refresh {
             self.refreshing = !self.repos.is_empty();
             self.loading = self.repos.is_empty();
-        } else if let Some(cached) = self.l1_boards.get(&key) {
-            self.repos = cached.response.repos.clone();
-            self.stale = cached.response.stale;
-            self.error_kind = if cached.response.status == TrendBoardStatus::Error {
-                cached.response.error_kind
-            } else {
-                None
-            };
+        } else if let Some(cached) = self.l1_boards.read(&key, Instant::now()) {
+            self.repos = cached.repos.clone();
+            self.stale = cached.stale;
+            self.error_kind = cached.error_kind;
             self.loading = false;
             self.refreshing = true;
         } else {
@@ -163,23 +222,18 @@ impl TrendSessionState {
                 self.error_kind = Some(response.error_kind.unwrap_or(TrendErrorKind::Unavailable));
                 if !response.repos.is_empty() {
                     self.repos = response.repos.clone();
-                    self.l1_boards
-                        .insert(key.to_string(), CachedTrendBoard { response });
                 }
             }
             TrendBoardStatus::Empty => {
                 self.error_kind = None;
                 self.repos.clear();
-                self.l1_boards
-                    .insert(key.to_string(), CachedTrendBoard { response });
             }
             TrendBoardStatus::Ok => {
                 self.error_kind = None;
                 self.repos = response.repos.clone();
-                self.l1_boards
-                    .insert(key.to_string(), CachedTrendBoard { response });
             }
         }
+        self.l1_boards.write(key, response, Instant::now());
         true
     }
 
@@ -637,5 +691,40 @@ mod tests {
         let items = session.build_display_items(&[]);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].item.stars_gained, None);
+    }
+}
+
+#[cfg(test)]
+mod issue24_cache_tests {
+    use super::*;
+
+    #[test]
+    fn issue24_board_cache_enforces_ttl_lru_and_ignores_stale_renewal() {
+        let base = Instant::now();
+        for (key, ttl) in [
+            ("daily", 3600),
+            ("weekly", 43200),
+            ("monthly", 43200),
+            ("new", 43200),
+            ("healthy", 300),
+        ] {
+            let mut cache = TrendBoardCache::default();
+            cache.write(key, TrendBoardResponse::empty(), base);
+            let just_before = base + Duration::from_secs(ttl - 1);
+            assert!(cache.read(key, just_before).is_some());
+            cache.write(key, TrendBoardResponse::ok(Vec::new(), true), just_before);
+            assert!(cache.read(key, base + Duration::from_secs(ttl)).is_none());
+            assert!(cache.entries.is_empty());
+        }
+
+        let mut cache = TrendBoardCache::default();
+        for i in 0..BOARD_CACHE_CAPACITY {
+            cache.write(&format!("daily|{i}"), TrendBoardResponse::empty(), base);
+        }
+        assert!(cache.read("daily|0", base).is_some());
+        cache.write("daily|last", TrendBoardResponse::empty(), base);
+        assert_eq!(cache.entries.len(), BOARD_CACHE_CAPACITY);
+        assert!(cache.read("daily|1", base).is_none());
+        assert!(cache.read("daily|0", base).is_some());
     }
 }
