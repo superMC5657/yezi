@@ -1,5 +1,6 @@
 //! A preview is a session-only capability. SQLite holds a generation, never its secret.
 use super::{
+    blocking_io::{FileAccess, FileContext},
     leftovers::{History, Outcome},
     InstallerHost,
 };
@@ -167,11 +168,11 @@ impl Operation {
         app: &InstalledApp,
     ) -> AppResult<()> {
         let expected = self.instance.file_proof.clone().ok_or("缺少原始包证明")?;
-        let dest = super::protected::private_root(
-            &state.installer_data_dir().ok_or("无恢复目录")?,
-            &self.record.id,
-        )?
-        .join("Application.app");
+        let root = state.installer_data_dir().ok_or("无恢复目录")?;
+        let id = self.record.id.clone();
+        let dest = super::run_blocking(move || super::protected::private_root(&root, &id))
+            .await??
+            .join("Application.app");
         self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
         let detail = serde_json::to_string(&self.record)?;
         {
@@ -188,10 +189,16 @@ impl Operation {
         files: super::protected::Files,
     ) -> AppResult<()> {
         let root = state.installer_data_dir().ok_or("没有可用的恢复目录")?;
-        let dest = super::protected::private_root(&root, &self.record.id)?;
-        self.record.size_bytes = files.entries.keys().try_fold(0u64, |total, rel| {
-            total.checked_add(files.root.join(rel).metadata().ok()?.len())
-        });
+        let id = self.record.id.clone();
+        let (dest, size, files) = super::run_blocking(move || -> AppResult<_> {
+            let dest = super::protected::private_root(&root, &id)?;
+            let size = files.entries.keys().try_fold(0u64, |total, rel| {
+                total.checked_add(files.root.join(rel).metadata().ok()?.len())
+            });
+            Ok((dest, size, files))
+        })
+        .await??;
+        self.record.size_bytes = size;
         self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
         self.record.digest = Some(serde_json::to_string(&files).map_err(|e| e.to_string())?);
         let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
@@ -202,41 +209,51 @@ impl Operation {
         super::run_blocking(move || files.move_to(&dest)).await?
     }
 
-    pub(super) fn finish(
+    pub(super) async fn finish(
         &mut self,
         state: &dyn InstallerHost,
         status: &str,
         remove: bool,
     ) -> AppResult<()> {
         #[cfg(any(windows, test))]
-        let stamp = super::coordination::current_guard()
-            .ok_or("缺少卸载锁")?
-            .app_revision(&self.record.app_id)?;
-        let db = state.db()?;
+        let guard = super::coordination::current_guard().ok_or("缺少卸载锁")?;
         self.record.status = status.into();
         let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
-        db.durable(|| {
-            if remove {
-                let current = db.installation(&self.record.app_id)?;
-                if current.installation_id != self.instance.installation_id
-                    || current.generation != self.instance.generation
-                {
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
+        let access = FileContext::capture(state)?;
+        let app_id = self.record.app_id.clone();
+        let operation_id = self.record.id.clone();
+        let instance = self.instance.clone();
+        let status = status.to_owned();
+        super::run_blocking(move || {
+            #[cfg(any(windows, test))]
+            let stamp = guard.app_revision(&app_id)?;
+            let db = access.file_db()?;
+            db.durable(|| {
+                if remove {
+                    let current = db.installation(&app_id)?;
+                    if current.installation_id != instance.installation_id
+                        || current.generation != instance.generation
+                    {
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                    db.remove_installed_app(&app_id)?;
+                    #[cfg(any(windows, test))]
+                    if db.exec_write(
+                        "UPDATE lifecycle_operations SET removed_revision=?1,resource_stamp=?2 WHERE id=?3 AND status='pending'",
+                        params![db.installation_revision(&app_id)?, stamp, operation_id],
+                    )? != 1
+                    {
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
                 }
-                db.remove_installed_app(&self.record.app_id)?;
-                #[cfg(any(windows,test))]
-                if db.exec_write("UPDATE lifecycle_operations SET removed_revision=?1,resource_stamp=?2 WHERE id=?3 AND status='pending'",
-                    params![db.installation_revision(&self.record.app_id)?,stamp,self.record.id])?!=1{
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
-                }
-            }
-            db.exec_write(
-                "UPDATE lifecycle_operations SET status=?1 WHERE id=?2 AND status='pending'",
-                params![status, self.record.id],
-            )?;
-            db.save_uninstall_history(&self.record.id, "operation", &detail)
-        })?;
-        Ok(())
+                db.exec_write(
+                    "UPDATE lifecycle_operations SET status=?1 WHERE id=?2 AND status='pending'",
+                    params![status, operation_id],
+                )?;
+                db.save_uninstall_history(&operation_id, "operation", &detail)
+            })?;
+            Ok(())
+        }).await?
     }
 }
 

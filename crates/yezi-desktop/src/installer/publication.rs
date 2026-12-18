@@ -1,7 +1,10 @@
 //! Durable two-phase publication for objects that YeZi can move back without
 //! invoking an installer. The SQLite status is authoritative; filesystem
 //! evidence decides whether an uncommitted switch can safely be reversed.
-use super::{coordination, portable, single_file, InstallerHost};
+use super::{
+    blocking_io::{FileAccess, FileContext},
+    coordination, portable, single_file, InstallerHost,
+};
 use crate::AppResult;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -529,13 +532,14 @@ fn verifies(kind: Object, path: &Path, proof: &str) -> bool {
 }
 
 fn undo(
-    state: &dyn InstallerHost,
+    state: &(impl FileAccess + ?Sized),
+    desktop: Option<&Path>,
     guard: &coordination::InstallLockGuard,
     app: &str,
     id: &str,
 ) -> AppResult<()> {
     let loaded = {
-        let db = state.db()?;
+        let db = state.file_db()?;
         load(&db, id, app)?
     };
     let Some((status, raw)) = loaded else {
@@ -550,7 +554,7 @@ fn undo(
     guard.lock_path(&plan.target)?;
     super::protected::owned(state, app, &plan.target)?;
     let unchanged = || -> AppResult<bool> {
-        let db = state.db()?;
+        let db = state.file_db()?;
         Ok(
             load(&db, id, app)?.is_some_and(|(s, snapshot)| s == COMMITTING && snapshot == raw)
                 && plan.still_previous(&db, app)?,
@@ -605,8 +609,8 @@ fn undo(
     }
     if let Some(link) = &plan.shortcut {
         if let Some(proof) = &link.proof {
-            let desktop = state.desktop_dir().ok_or(UNSAFE)?;
-            if link.path.parent() != Some(desktop.as_path())
+            let desktop = desktop.ok_or(UNSAFE)?;
+            if link.path.parent() != Some(desktop)
                 || !link
                     .path
                     .extension()
@@ -627,7 +631,7 @@ fn undo(
             }
         }
     }
-    let db = state.db()?;
+    let db = state.file_db()?;
     db.durable(|| {
         if !plan.still_previous(&db, app)?
             || db.exec_write(
@@ -656,9 +660,31 @@ pub(super) fn reconcile_app(
 ) -> AppResult<()> {
     let ids = state.db()?.pending_install_publications(app)?;
     for id in ids {
-        undo(state, guard, app, &id)?;
+        undo(state, state.desktop_dir().as_deref(), guard, app, &id)?;
     }
     Ok(())
+}
+
+pub(super) async fn reconcile_app_async(
+    state: &dyn InstallerHost,
+    guard: &coordination::InstallLockGuard,
+    app: &str,
+) -> AppResult<()> {
+    let ids = state.db()?.pending_install_publications(app)?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let access = FileContext::capture(state)?;
+    let desktop = state.desktop_dir();
+    let guard = guard.clone();
+    let app = app.to_owned();
+    super::run_blocking(move || {
+        for id in ids {
+            undo(&access, desktop.as_deref(), &guard, &app, &id)?;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 pub(super) fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {

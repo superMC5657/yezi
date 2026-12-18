@@ -185,6 +185,8 @@ pub fn proof(path: &Path) -> Result<String, String> {
     {
         return Err("目标不是独立的普通文件".into());
     }
+    #[cfg(all(test, target_os = "linux"))]
+    let _observation = super::offload_tests::observe_proof(path);
     let sha = digest((&file).take(before.len().saturating_add(1)))?;
     if stamp(&before) != stamp(&fs::symlink_metadata(path).map_err(reason)?) {
         return Err("文件已变化".into());

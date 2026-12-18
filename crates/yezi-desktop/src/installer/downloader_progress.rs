@@ -194,6 +194,41 @@ pub async fn persist_stream_to_file_cancellable<S, B, E>(
     tmp_path: &Path,
     expected_sha256: Option<&str>,
     chunk_timeout: std::time::Duration,
+    cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+    on_progress: impl FnMut(u64),
+) -> Result<(u64, String), PersistError<E>>
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err(PersistError::Cancelled { downloaded: 0 });
+    }
+    let (mut temporary, file) = super::downloader_http::TempFileGuard::create_exact(tmp_path)
+        .await
+        .map_err(PersistError::Create)?;
+    let result = persist_to_open_file(
+        stream,
+        file,
+        expected_sha256,
+        chunk_timeout,
+        cancel_rx,
+        on_progress,
+    )
+    .await;
+    if result.is_ok() {
+        temporary.disarm();
+    } else {
+        temporary.cleanup().await;
+    }
+    result
+}
+
+pub(super) async fn persist_to_open_file<S, B, E>(
+    stream: &mut S,
+    mut file: tokio::fs::File,
+    expected_sha256: Option<&str>,
+    chunk_timeout: std::time::Duration,
     mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(u64, String), PersistError<E>>
@@ -202,12 +237,6 @@ where
     B: AsRef<[u8]>,
 {
     use tokio::io::AsyncWriteExt;
-    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-        return Err(PersistError::Cancelled { downloaded: 0 });
-    }
-    let mut file = tokio::fs::File::create(tmp_path)
-        .await
-        .map_err(PersistError::Create)?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     loop {
@@ -215,14 +244,12 @@ where
             biased;
             _ = wait_cancelled(cancel_rx.as_deref_mut()) => {
                 drop(file);
-                let _ = tokio::fs::remove_file(tmp_path).await;
                 return Err(PersistError::Cancelled { downloaded });
             }
             res = tokio::time::timeout(chunk_timeout, stream.next()) => match res {
                 Ok(Some(Ok(chunk))) => Some(chunk),
                 Ok(Some(Err(e))) => {
                     drop(file);
-                    let _ = tokio::fs::remove_file(tmp_path).await;
                     return Err(PersistError::Stream {
                         downloaded,
                         source: e,
@@ -231,7 +258,6 @@ where
                 Ok(None) => None,
                 Err(_) => {
                     drop(file);
-                    let _ = tokio::fs::remove_file(tmp_path).await;
                     return Err(PersistError::Timeout { downloaded });
                 }
             }
@@ -242,7 +268,6 @@ where
         };
         let bytes = chunk.as_ref();
         if let Err(e) = file.write_all(bytes).await {
-            let _ = tokio::fs::remove_file(tmp_path).await;
             return Err(PersistError::Write {
                 downloaded,
                 source: e,
@@ -255,7 +280,6 @@ where
     // Tokio 的最后一笔写入可能仍在后台执行，调用方拿到结果就会重命名并读取文件。
     if let Err(source) = file.flush().await {
         drop(file);
-        let _ = tokio::fs::remove_file(tmp_path).await;
         return Err(PersistError::Write { downloaded, source });
     }
     drop(file);
@@ -263,7 +287,6 @@ where
     if let Some(expected) = expected_sha256 {
         let exp_clean = expected.trim();
         if !exp_clean.is_empty() && !yezi_model::verify_sha256_str(&actual_hash, exp_clean) {
-            let _ = tokio::fs::remove_file(tmp_path).await;
             return Err(PersistError::Tampered {
                 downloaded,
                 expected: exp_clean.to_lowercase(),

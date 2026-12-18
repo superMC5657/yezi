@@ -263,7 +263,9 @@ fn setup_cancellation_depends_on_the_installer_engine() {
 #[cfg(target_os = "windows")]
 pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
-    let setup_kind = sniff_setup_kind_from_file(installer_path);
+    let source = installer_path.to_owned();
+    let setup_kind =
+        crate::installer::run_blocking(move || sniff_setup_kind_from_file(&source)).await?;
     let silent_args = silent_args_for_setup_kind(&setup_kind);
     let status = match tokio::process::Command::new(installer_path)
         .args(&silent_args)

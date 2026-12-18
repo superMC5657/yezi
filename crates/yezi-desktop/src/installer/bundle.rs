@@ -29,11 +29,11 @@ const MAX_INFO: u64 = 8 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 512 * 1024 * 1024;
 
 pub(super) fn prove_for_installer(
-    _state: &dyn super::InstallerHost,
+    _state: &(impl super::blocking_io::FileAccess + ?Sized),
     app: &InstalledApp,
 ) -> AppResult<String> {
     #[cfg(test)]
-    if let Some(root) = _state.bundle_test_root() {
+    if let Some(root) = _state.file_bundle_root() {
         return prove_in(app, &[root.to_owned()]);
     }
     prove_in(app, &update_roots(Some(app)))

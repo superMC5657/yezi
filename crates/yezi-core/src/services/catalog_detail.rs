@@ -22,8 +22,7 @@ pub async fn get_app_details(
             force_refresh,
         )))
         .await?;
-    use crate::installer::InstallerHost;
-    let environment = state.install_environment();
+    let environment = crate::installer::capabilities::for_host(state).await?;
     environment.project(&mut detail, crate::installer::local_target_host());
     if state
         .db()?

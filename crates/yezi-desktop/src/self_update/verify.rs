@@ -4,11 +4,8 @@ use futures_util::StreamExt;
 use minisign_verify::{PublicKey, Signature};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-
-static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// 客户端更新下载进度快照。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,11 +134,7 @@ where
     tokio::fs::create_dir_all(&cache_dir).await?;
 
     let file_name = sanitize_asset_filename(update.asset_name.as_deref(), &update.url);
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = cache_dir.join(format!("{file_name}.tmp.{}.{}", std::process::id(), nonce));
     let final_path = cache_dir.join(&file_name);
-
-    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
 
     let client = self_update_download_client(&update.url)?;
     let resp = tokio::select! {
@@ -180,51 +173,64 @@ where
         .chunk_timeout_seconds;
     let chunk_timeout = Duration::from_secs(if chunk_secs > 0 { chunk_secs } else { 30 });
 
-    let mut file = tokio::fs::File::create(&tmp_path).await?;
-    let mut stream = resp.bytes_stream();
+    let (mut tmp_guard, mut file) = TempFileGuard::create_in(&cache_dir).await?;
+    let tmp_path = tmp_guard.path().to_owned();
     let mut downloaded: u64 = 0;
-
-    loop {
-        let next_chunk = tokio::select! {
-            biased;
-            _ = crate::installer::downloader_progress::wait_cancelled(cancel_rx.as_mut()) => {
-                drop(file);
-                return Err(SelfUpdateError::Cancelled);
-            }
-            res = tokio::time::timeout(chunk_timeout, stream.next()) => {
-                match res {
-                    Ok(Some(Ok(bytes))) => Some(bytes),
-                    Ok(Some(Err(err))) => {
-                        drop(file);
-                        return Err(SelfUpdateError::Download(format!("读取数据流失败: {err}")));
-                    }
-                    Ok(None) => None,
-                    Err(_) => {
-                        drop(file);
-                        return Err(SelfUpdateError::Download("下载分片空闲超时".to_string()));
+    let result = async move {
+        let mut stream = resp.bytes_stream();
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                _ = crate::installer::downloader_progress::wait_cancelled(cancel_rx.as_mut()) => {
+                    drop(file);
+                    return Err(SelfUpdateError::Cancelled);
+                }
+                res = tokio::time::timeout(chunk_timeout, stream.next()) => {
+                    match res {
+                        Ok(Some(Ok(bytes))) => Some(bytes),
+                        Ok(Some(Err(err))) => {
+                            drop(file);
+                            return Err(SelfUpdateError::Download(format!("读取数据流失败: {err}")));
+                        }
+                        Ok(None) => None,
+                        Err(_) => {
+                            drop(file);
+                            return Err(SelfUpdateError::Download("下载分片空闲超时".to_string()));
+                        }
                     }
                 }
-            }
-        };
+            };
 
-        let Some(chunk) = next_chunk else {
-            break;
-        };
-        file.write_all(&chunk).await?;
-        downloaded += chunk.len() as u64;
-        on_progress(ClientUpdateProgress { downloaded, total });
+            let Some(chunk) = next_chunk else {
+                break;
+            };
+            file.write_all(&chunk).await?;
+            downloaded += chunk.len() as u64;
+            on_progress(ClientUpdateProgress { downloaded, total });
+        }
+
+        file.flush().await?;
+        drop(file);
+
+        verify_file_async(&tmp_path, pubkey_b64, &update.signature).await?;
+
+        if tokio::fs::try_exists(&final_path).await.unwrap_or(false) {
+            let _ = tokio::fs::remove_file(&final_path).await;
+        }
+        tokio::fs::rename(&tmp_path, &final_path).await?;
+        Ok::<_, SelfUpdateError>((downloaded, final_path))
     }
-
-    file.flush().await?;
-    drop(file);
-
-    verify_file_async(&tmp_path, pubkey_b64, &update.signature).await?;
-
-    if final_path.exists() {
-        let _ = tokio::fs::remove_file(&final_path).await;
-    }
-    tokio::fs::rename(&tmp_path, &final_path).await?;
-    tmp_guard.disarm();
+    .await;
+    let (downloaded, final_path) = match result {
+        Ok(done) => {
+            tmp_guard.disarm();
+            done
+        }
+        Err(error) => {
+            tmp_guard.cleanup().await;
+            return Err(error);
+        }
+    };
 
     let mut ev = yezi_net::z_log::WideEvent::new("self_update", "verified");
     ev.field("version", &update.version)

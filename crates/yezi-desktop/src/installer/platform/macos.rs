@@ -224,61 +224,75 @@ where
             return Err("升级包的原安装位置或名称不同，未替换原应用".into());
         }
     }
+    use crate::installer::{blocking_io::StagedDirectory, run_blocking};
     let guard = crate::installer::coordination::current_guard();
-    if let Some(guard) = guard.as_ref() {
-        guard.lock_path(&dest_app)?;
-        guard.invalidate()?;
+    if let Some(guard) = guard.clone() {
+        let dest = dest_app.clone();
+        run_blocking(move || -> Result<(), String> {
+            guard.lock_path(&dest)?;
+            guard.invalidate()
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     } else if !placement.app_id.is_empty() {
         return Err("缺少应用安装锁".into());
     }
-    let stage = crate::installer::protected::private_builder()
-        .prefix(".yezi-stage-")
-        .tempdir_in(apps_dir)
+    let stage = StagedDirectory::in_dir(apps_dir.to_owned(), ".yezi-stage-")
+        .await
         .map_err(|e| e.to_string())?;
     let staged = stage.path().join(app_name);
-    copy_fn(src_app.to_owned(), staged.clone()).await?;
-    tokio::task::spawn_blocking(move || {
-        let _hold = (guard, stage);
-        #[cfg(unix)]
-        {
-            validate_staged_bundle_links(&staged)?;
-            let update = placement
-                .old
-                .as_ref()
-                .map(|(app, proof)| (app, proof.as_str()));
-            #[cfg(test)]
-            if let Some(root) = placement.fixture_root.as_deref() {
-                return crate::installer::bundle::publish_in_fixture(
+    if let Err(error) = stage
+        .scope(copy_fn(src_app.to_owned(), staged.clone()))
+        .await
+    {
+        stage.close().await;
+        return Err(error);
+    }
+    let result = stage
+        .scope(run_blocking(move || {
+            let _hold = guard;
+            #[cfg(unix)]
+            {
+                validate_staged_bundle_links(&staged)?;
+                let update = placement
+                    .old
+                    .as_ref()
+                    .map(|(app, proof)| (app, proof.as_str()));
+                #[cfg(test)]
+                if let Some(root) = placement.fixture_root.as_deref() {
+                    return crate::installer::bundle::publish_in_fixture(
+                        &staged,
+                        &dest_app,
+                        update,
+                        &placement.app_id,
+                        root,
+                        &placement.journal,
+                    )
+                    .map(|(backup, proof)| (dest_app, backup, proof))
+                    .map_err(|error| error.to_string());
+                }
+                crate::installer::bundle::publish(
                     &staged,
                     &dest_app,
                     update,
                     &placement.app_id,
-                    root,
                     &placement.journal,
                 )
                 .map(|(backup, proof)| (dest_app, backup, proof))
-                .map_err(|error| error.to_string());
+                .map_err(|e| e.to_string())
             }
-            crate::installer::bundle::publish(
-                &staged,
-                &dest_app,
-                update,
-                &placement.app_id,
-                &placement.journal,
-            )
-            .map(|(backup, proof)| (dest_app, backup, proof))
-            .map_err(|e| e.to_string())
-        }
-        #[cfg(not(unix))]
-        {
-            // Only compiled for cross-platform fixture tests, never for a native macOS installation.
-            crate::installer::portable::move_directory_without_replacement(&staged, &dest_app)
-                .map_err(|e| e.to_string())?;
-            Ok((dest_app, None, None))
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
+            #[cfg(not(unix))]
+            {
+                // Only compiled for cross-platform fixture tests, never for a native macOS installation.
+                crate::installer::portable::move_directory_without_replacement(&staged, &dest_app)
+                    .map_err(|e| e.to_string())?;
+                Ok((dest_app, None, None))
+            }
+        }))
+        .await
+        .map_err(|e| e.to_string());
+    stage.close().await;
+    result?
 }
 
 /// The system DMG copier and the archive copier share this read-only gate
@@ -407,42 +421,52 @@ pub(in crate::installer) async fn try_install_app_archive_into(
     target_parent_dir: &Path,
     placement: Placement,
 ) -> Result<Option<InstalledBundleResult>, String> {
-    let unpack_guard = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let archive_owned = archive_path.to_path_buf();
+    use crate::installer::{blocking_io::StagedDirectory, run_blocking};
+    let unpack_guard = StagedDirectory::create().await.map_err(|e| e.to_string())?;
+    let archive_owned = archive_path.to_owned();
     let kind_owned = archive_kind.clone();
-    let unpack_path = unpack_guard.path().to_path_buf();
-
-    let promote_dir = tokio::task::spawn_blocking(move || {
-        unpack_archive_to_staging(&archive_owned, &kind_owned, &unpack_path)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    let Some(src_app) = find_app_bundle(&promote_dir) else {
+    let unpack_path = unpack_guard.path().to_owned();
+    let parent = target_parent_dir.to_owned();
+    let found = unpack_guard
+        .scope(run_blocking(move || -> Result<_, String> {
+            let promote_dir = unpack_archive_to_staging(&archive_owned, &kind_owned, &unpack_path)?;
+            let Some(src_app) = find_app_bundle(&promote_dir) else {
+                return Ok(None);
+            };
+            let app_name = src_app
+                .file_name()
+                .ok_or("无法获取 .app 目录名称")?
+                .to_os_string();
+            crate::installer::single_file::ensure_dir(&parent)?;
+            preflight_parent_writable(&parent)?;
+            Ok(Some((src_app, app_name)))
+        }))
+        .await
+        .map_err(|e| e.to_string())??;
+    let Some((src_app, app_name)) = found else {
+        unpack_guard.close().await;
         return Ok(None);
     };
-    let app_name = src_app
-        .file_name()
-        .ok_or_else(|| "无法获取 .app 目录名称".to_string())?
-        .to_os_string();
+    let source_lease = unpack_guard.clone();
 
-    crate::installer::single_file::ensure_dir(target_parent_dir)?;
-    preflight_parent_writable(target_parent_dir)?;
-
-    let (dest_bundle, backup, proof) = stage_and_swap_app_bundle(
+    let result = stage_and_swap_app_bundle(
         &src_app,
         target_parent_dir,
         &app_name,
         placement,
         |src, dst| async move {
-            tokio::task::spawn_blocking(move || copy_dir_recursive_sync(&src, &dst))
-                .await
-                .map_err(|e| e.to_string())?
+            run_blocking(move || {
+                let _source = source_lease;
+                copy_dir_recursive_sync(&src, &dst)
+            })
+            .await
+            .map_err(|e| e.to_string())?
         },
     )
-    .await?;
-
-    let detected_version = read_macos_bundle_version(&dest_bundle);
+    .await;
+    unpack_guard.close().await;
+    let (dest_bundle, backup, proof) = result?;
+    let detected_version = observe_bundle_version(&dest_bundle).await?;
 
     Ok(Some(InstalledBundleResult {
         bundle_path: dest_bundle,
@@ -511,7 +535,11 @@ pub(in crate::installer) async fn install_dmg_into(
     };
     let mount = DmgMountGuard::new(volume_path);
 
-    let Some(target_app) = find_app_bundle(mount.volume()) else {
+    let volume = mount.volume().to_owned();
+    let Some(target_app) = crate::installer::run_blocking(move || find_app_bundle(&volume))
+        .await
+        .map_err(|e| e.to_string())?
+    else {
         mount.detach().await;
         return Err("DMG 挂载卷内未发现有效 .app 应用程序包".to_string());
     };
@@ -520,16 +548,21 @@ pub(in crate::installer) async fn install_dmg_into(
         .file_name()
         .ok_or_else(|| "无法获取 .app 目录名称".to_string())?
         .to_os_string();
-
-    let dest_parent = match target_parent_dir {
-        Some(dir) => {
-            crate::installer::single_file::ensure_dir(dir)?;
-            dir.to_path_buf()
-        }
-        None => default_fresh_macos_apps_dir(),
-    };
-    crate::installer::single_file::checked_dir(&dest_parent)?;
-    preflight_parent_writable(&dest_parent)?;
+    let custom = target_parent_dir.map(Path::to_owned);
+    let dest_parent = crate::installer::run_blocking(move || -> Result<_, String> {
+        let dest = match custom {
+            Some(dir) => {
+                crate::installer::single_file::ensure_dir(&dir)?;
+                dir
+            }
+            None => default_fresh_macos_apps_dir(),
+        };
+        crate::installer::single_file::checked_dir(&dest)?;
+        preflight_parent_writable(&dest)?;
+        Ok(dest)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     let app_name_for_err = app_name.to_string_lossy().to_string();
     let dest_parent_for_err = dest_parent.display().to_string();
@@ -558,7 +591,7 @@ pub(in crate::installer) async fn install_dmg_into(
     mount.detach().await;
     let (dest_bundle, backup, proof) = install_res?;
 
-    let detected_version = read_macos_bundle_version(&dest_bundle);
+    let detected_version = observe_bundle_version(&dest_bundle).await?;
 
     Ok(InstalledBundleResult {
         bundle_path: dest_bundle,
@@ -566,6 +599,13 @@ pub(in crate::installer) async fn install_dmg_into(
         proof,
         detected_version,
     })
+}
+
+async fn observe_bundle_version(path: &Path) -> Result<Option<String>, String> {
+    let path = path.to_owned();
+    crate::installer::run_blocking(move || read_macos_bundle_version(&path))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// macOS PKG 安装体。

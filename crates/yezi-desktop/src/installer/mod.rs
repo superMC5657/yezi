@@ -1,5 +1,6 @@
 pub mod actions;
 mod approval;
+mod blocking_io;
 #[cfg(any(target_os = "macos", all(unix, test)))]
 mod bundle;
 pub mod capabilities;
@@ -46,6 +47,8 @@ pub mod version_probe;
 #[cfg(any(windows, test))]
 mod windows_path;
 
+#[cfg(all(test, target_os = "linux"))]
+mod offload_tests;
 #[cfg(test)]
 mod tests;
 
@@ -80,9 +83,12 @@ pub trait InstallerHost: Sync {
     }
 
     fn install_environment(&self) -> capabilities::InstallEnvironment {
+        self.install_environment_probe()()
+    }
+    fn install_environment_probe(&self) -> capabilities::EnvironmentProbe {
         #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
         if let Some(sandbox) = self.deb_test_system() {
-            return capabilities::InstallEnvironment {
+            return Box::new(move || capabilities::InstallEnvironment {
                 deb_tools: true,
                 pkexec: true,
                 deb_removal_helper: true,
@@ -94,9 +100,9 @@ pub trait InstallerHost: Sync {
                 .map(str::to_owned)
                 .collect(),
                 ..Default::default()
-            };
+            });
         }
-        capabilities::InstallEnvironment::local()
+        capabilities::local_probe()
     }
     #[cfg(windows)]
     fn windows_discovery(&self) -> bool {
@@ -193,17 +199,17 @@ impl InstallerHost for TestInstallerHost {
         self.bundle_root.as_deref()
     }
 
-    fn install_environment(&self) -> capabilities::InstallEnvironment {
+    fn install_environment_probe(&self) -> capabilities::EnvironmentProbe {
         #[cfg(target_os = "linux")]
         if self.deb.is_some() {
-            return capabilities::InstallEnvironment {
+            return Box::new(|| capabilities::InstallEnvironment {
                 deb_tools: true,
                 pkexec: true,
                 deb_removal_helper: true,
                 ..Default::default()
-            };
+            });
         }
-        capabilities::InstallEnvironment::local()
+        capabilities::local_probe()
     }
 
     #[cfg(target_os = "linux")]
@@ -263,16 +269,6 @@ impl InstallerHost for TestInstallerHost {
     }
 }
 
-/// The non-native adapter exists only for in-crate Unix tests with their own
-/// disposable application root. No IPC or runtime setting can supply it.
-pub(super) fn supports_mac_bundles(_state: &dyn InstallerHost) -> bool {
-    #[cfg(all(test, unix))]
-    if _state.bundle_test_root().is_some() {
-        return true;
-    }
-    cfg!(target_os = "macos")
-}
-
 /// 同步阻塞闭包卸到 Tokio 阻塞线程池（注册表枚举、文件系统探测、解压、进程启动等）。
 pub async fn run_blocking<T, F>(f: F) -> crate::AppResult<T>
 where
@@ -280,8 +276,9 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     let guard = coordination::current_guard();
+    let stages = blocking_io::current_stages();
     tokio::task::spawn_blocking(move || {
-        let _guard = guard;
+        let _lifetime = (guard, stages);
         f()
     })
     .await

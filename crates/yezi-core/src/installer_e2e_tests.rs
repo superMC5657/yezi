@@ -40,8 +40,8 @@ struct SourcesHost<'a> {
 }
 
 impl InstallerHost for SourcesHost<'_> {
-    fn install_environment(&self) -> crate::installer::capabilities::InstallEnvironment {
-        crate::installer::capabilities::InstallEnvironment {
+    fn install_environment_probe(&self) -> crate::installer::capabilities::EnvironmentProbe {
+        let fixture = crate::installer::capabilities::InstallEnvironment {
             windows_app_deployment: FIXTURE_APPX_DEPLOYMENT
                 .try_with(|allowed| *allowed)
                 .unwrap_or(false),
@@ -50,7 +50,8 @@ impl InstallerHost for SourcesHost<'_> {
             private_rpm_transactions: PRIVATE_RPM_TRANSACTIONS.try_with(|b| *b).unwrap_or(false),
             pkexec: self.system_tools,
             ..Default::default()
-        }
+        };
+        Box::new(move || fixture)
     }
     fn uninstaller_source(&self) -> crate::installer::UninstallerSource {
         // This simulated installation reports its own uninstaller. Never scan
