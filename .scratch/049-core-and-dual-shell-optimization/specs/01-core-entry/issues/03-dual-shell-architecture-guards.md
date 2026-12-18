@@ -47,3 +47,4 @@ Blocked by: 01, 02
 - 独立原版回放：仅套 03，严格报告 Tauri 两处 mkdir（23/24，唯一失败为前台守卫）；叠 01 日志补丁后 24/24。真实 `cargo test --locked --offline -p yezi-core --test architecture_guards` 在 da4f084c + 两份窄补丁的云端 Linux 冻结树中 24/24。
 - 最终冻结源：`0e8e5e55` + 纯 03（包含 01 Tauri 日志迁移、38、43 及之前 lint 修正），逐文件 SHA 清单 `e811a807fde7db958040658b939ca5532e0da0576c44f56d95cee00c70a3bb8f`。Dot 云 Linux 的 `cargo test --locked --offline -p yezi-core --test architecture_guards` 24/24、无忽略；`cargo clippy --locked --offline --workspace --all-targets -- -D warnings` 退出 0（2m49s）。首轮 Clippy 因未加载现有 GTK sysroot 未启动完；在同一 SHA 正确加载环境后完整重跑通过。Clippy 编译两个壳层及所有本机 target，不是 Windows/macOS 原生测试。
 - 12 移除同步主题/窗口读时，同步删 `GPUI_12_DEBT` 中相应原调用及更新 `shell_guard_bounds_known_gpui_startup_debt_to_one_specific_method_per_site` 的期望。守卫拒绝给相同位置增加第二次调用，也拒绝保留已经不发生的豁免。
+- 实现与关联验证提交：`079162ea`。

@@ -50,3 +50,4 @@ Blocked by: 31
 - 改前基线 `1095f2c3`（Dot 云 Linux、真实 reqwest、HTTP/1.1 回环）：复现仅对 `send` 给 80 ms 预算而随后无界读 body 的旧调用形态。服务立即发响应头，延迟 250 ms 才写主体；三轮均等待到接受完整 4096 B，慢流与第二个同轮请求共耗 258–279 ms。另一个无 Content-Length 响应，预期限制 64 KiB，但旧无界读三轮均接收完整 1 MiB。
 - 改后同一回环、相同响应：80 ms 总预算在 81、83、82 ms 中断慢流；三轮均在无 Content-Length 的流式读取阶段拒绝超 64 KiB（明确 TooLarge），不等 EOF；附加回归覆盖可控截断、原 IconCdn 池和同一 host 豁免、授权/Cookie/URL userinfo 不发出及两种 Retry-After 格式。
 - 新 executor 统一流式读取（连接、Header、Body 与 D7 重试共用总预算；429 保留调用方限额策略）。大文件下载、分片空闲超时和协同取消由原安装器保持。最终 `cargo test --locked -p yezi-net --lib` 137/137（无失败或忽略，含新增 Latin-1 与 UTF-16 BOM 兼容测试）；最终 `cargo test --locked -p yezi-catalog --lib` 462/462（无失败或忽略），涵盖清单镜像、趋势直连回退、图标、Readme、OAuth 等。最早排队的 Catalog 命令持有字符集依赖更新前的清单，已用最终版本实际重新执行通过。仅计 Dot 云 Linux；无公网服务或原生 Windows/macOS 验证声明。
+- 实现与关联验证提交：`ec01f3a8`。

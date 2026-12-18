@@ -47,3 +47,4 @@ Blocked by: 42
 - Core 全量：211 通过、11 个原有忽略（`43-core-final.log`，exit 0）；同一改动的自更新过滤组 13 通过（`43-self-update-final.log`，exit 0）。没有增加跳过项。冻结基线及逐文件源码 SHA-256 见 `43-frozen-overlay.sha256`。
 - Windows GNU 使用云端隔离 MinGW，`cargo check --locked -p yezi-desktop --tests --target x86_64-pc-windows-gnu`（含 Windows SetupExe PE 嗅探 worker）exit 0（`43-windows-cross-final.log`）。Windows/macOS 原生权限、交互、Windows 路径占用及 macOS 原生 DMG 未运行；Linux 只覆盖其不依赖原生系统的夹具。
 - 扩展严格 lint 的冻结基线先在未修改的 `yezi-recommend/src/text.rs:403` 停止。叠加主线已提交的 `5b7f3c33` 后，合并 `--all-targets -D warnings` 在本工单未修改的 `yezi-core/src/startup_maintenance.rs:97` 测试处报 `needless_borrows_for_generic_args`（`43-clippy-with-5b7f3c33.log`），未加忽略或把该文件混入 43。
+- 实现与关联验证提交：`f29e2a42`。

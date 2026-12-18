@@ -47,3 +47,4 @@ Blocked by: none
 - 全量 `cargo test --locked -p yezi-catalog --lib` 449/449，其中名称含 recommend 的 44 项通过，未过滤。首次 `cargo test --locked -p yezi-recommend --lib` 在编译并行变动的 yezi-db 时遇到重复方法定义（E0592），未进入推荐单测；等待数据库变更整合后重跑。
 - 数据库整合后重新执行 `cargo test --locked -p yezi-recommend --lib`：32/32，零失败/忽略/过滤；加上 Catalog 449/449（含 recommend 44 项），本票门禁已关闭。
 - 实施提交：`5c5af0f3`。
+- 实现与关联验证提交：`5c5af0f3`、`5b7f3c33`。

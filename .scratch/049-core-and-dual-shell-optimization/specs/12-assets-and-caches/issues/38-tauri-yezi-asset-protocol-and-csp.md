@@ -56,3 +56,4 @@ Blocked by: 01, 13
 
 - 组合冻结树 `b56995f810616c436966c5ea2fdedc42c72afeb4`（02/05/07/42/38）逐字节与文件模式核验 1,919 项；其中 `icon_codec.rs` 与 38 独立候选一致（SHA-256 `f936142d0469233192c64ae2e8c82c59250ec05813486128ea8be1d2909be370`）。Dot Linux、Rust 1.100.1：真实 Tauri `--all-targets` check、严格 Clippy、全树格式均 exit 0；架构 15/15，7 文件白名单不变；真实 Tauri crate 的 38 专项 7/7（焦点运行过滤 7 个非 38 库测试）；完整库套件同样包含这 7 项。
 - 默认宿主的完整 Tauri 测试原跑 exit 101：仅既有 `manual_archive_ipc::linux_portable_ipc_reopens_installs_updates_and_recovers` 遇包管理归属不可验证；协议与其他 IPC 当时均通过。原始失败保留，不改断言。用同一树同四个已核验 SHA 的测试二进制，经 01 验证的私有真实 dpkg runner 整套单线程复跑 exit 0，17 passed / 0 failed / 0 ignored / 0 filtered；隔离库同时证实已注册包正例和独立文件无归属反例。未启动浏览器或宣称 Windows/macOS 原生通过。
+- 实现与关联验证提交：`f89e0ab1`、`06b71b07`。

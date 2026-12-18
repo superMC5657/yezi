@@ -54,3 +54,4 @@ Blocked by: 01
 - 02+05 冻结树 d86ea3541a：Tauri TypeScript、生产和 Demo 均成功；完整两 worker Vitest 172 文件、1868/1868，均退出 0。未将 Web 构建算作原生 Tauri/Linux WebView 测试。
 
 - 最终集成验证：02、05、07 冻结树 `63eb9a8391137987ca65ba2d5f59deefc4309917`，重新编译、校验来源与测试二进制。Linux GPUI 454 通过，0 失败，3 原有手工忽略，仅按云端规则过滤 3 个 Unix socket。实际运行并通过卸载不确定/目录打不开、恢复与删备份不同文案、组合历史操作与末页、动态 UTC、本地夏令时等用例。没有把真实 Windows/macOS 文件操作列为通过。
+- 实现与关联验证提交：`bf7bf285`。

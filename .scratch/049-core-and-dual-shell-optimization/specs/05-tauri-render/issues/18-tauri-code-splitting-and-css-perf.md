@@ -67,3 +67,4 @@ Blocked by: 15
 范围：稳定包使用注入的仓库测试 IPC（不计入响应字节），Demo 使用其实际发行 mock。未验证原生 WebView、真实网络、远程图标或原生合成帧耗时。
 
 同一冻结源的 `pnpm --dir apps/tauri build`、`build:demo` 均通过；`pnpm --dir apps/tauri check --maxWorkers=1` 通过 172 文件、1893/1893（含 `App.*.test.tsx`、`i18n.test.ts`、CSP 与直接调用边界）。
+- 实现与关联验证提交：`9504116a`。

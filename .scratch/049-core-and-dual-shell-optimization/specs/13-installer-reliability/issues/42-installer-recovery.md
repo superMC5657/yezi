@@ -53,3 +53,4 @@ Blocked by: 13, 14
 - Core 公共安装集成入口：`cargo test --locked -p yezi-core --lib -- installer_e2e_tests`，59 通过、11 个原有忽略、144 个由工单指定过滤器排除，exit 0（`42-core-production-final.log`）。测试没有碰用户目录或用户现有应用。
 - Windows GNU 交叉检查：使用云端隔离的 MinGW `cargo check --locked -p yezi-desktop --tests --target x86_64-pc-windows-gnu`，exit 0（`42-windows-cross-mingw.log`），只检查编译，不执行 Windows 程序。
 - 冻结输入为 `7da5e47ebe54eb16103512cda129e63fb914bc7a` 加本工单源文件；逐文件哈希见 `42-frozen-overlay.sha256`。保留两条验收命令的退出码，不新增跳过项。
+- 实现与关联验证提交：`bf8c785b`。

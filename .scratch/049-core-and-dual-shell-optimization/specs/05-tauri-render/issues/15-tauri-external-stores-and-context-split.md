@@ -57,3 +57,4 @@ Blocked by: 01, 02
 范围：进度测量为 jsdom + 模拟 Tauri 回调；图标与输入为 Chromium + 本地 HTTP 打包 Demo。未运行原生 WebView 或远程图标/真实网络延迟测量。
 
 干净 `4329ea52 + 15` 导出源：`pnpm --dir apps/tauri check --maxWorkers=1` 172 文件、1871/1871 通过（包含 `App.*.test.tsx` 与 `noDirectInvoke.test.ts`）；`build`、`build:demo` 均通过。主工作树在中途额外合入 38 后的一次组合检查为 1870/1871，唯一失败是 38 新增本机资源协议源与旧 CSP 断言不符；此失败不计入独立 15 验收，也未在本票更改该断言。
+- 实现与关联验证提交：`e877ed7b`。

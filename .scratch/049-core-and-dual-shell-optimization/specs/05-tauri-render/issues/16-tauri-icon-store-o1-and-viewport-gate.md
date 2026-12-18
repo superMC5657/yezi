@@ -54,3 +54,4 @@ Blocked by: 15
   - 原始结果与可重放脚本：`.git/049-local/artifacts/s05/16/` 的 `e877ed7b.result.json`、`candidate.result.json`、`verify.py`、各自归档与源码校验记录。没有运行原生 Windows/macOS/Linux WebView，也没有声称首帧、端到端延迟或堆内存改善。
 - 生产构建及 Demo 构建均 exit 0；独立聚焦的 4 个 Vitest 文件 18/18，覆盖键控投送、飞行上限/失败续补、L5 晚到拒绝、别名 LRU、跨视图取消和共享画布污染恢复。
 - 锁定依赖的同一 e877ed7b 冻结候选，完整 `pnpm --dir apps/tauri check --maxWorkers=1` exit 0（TypeScript；175/175 文件，1898/1898 测试）。只关闭此环境的自动依赖重装，未过滤测试；原始日志 `full-check.log`，生产与 Demo 独立构建日志同目录。
+- 实现与关联验证提交：`de2a1ea2`。
