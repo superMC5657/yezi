@@ -60,3 +60,7 @@ Blocked by: none
 
 - 同一二次冻结测试树：Core 库 208 通过、0 失败、11 原有忽略、0 过滤。Tauri 默认特性以私有真实 dpkg namespace 做 Cargo runner 执行 `cargo test --locked -p yezi-tauri -- --test-threads=1`：库 7、阻塞验证 1、实际 IPC 2，共 10/10，0 跳过，主程序与 Rustdoc 门禁无用例且通过。每个容器均验证一个包所有路径和一个不受包管理的路径；不把宿主缺失/不可信数据库的拒绝记作通过。Tauri 前端 172 文件、1866/1866，类型、生产构建、Demo 构建均通过。工作区没有定义 `test` 脚本，本轮以实际 Vitest 全量替代执行计划中的 `pnpm --dir apps/tauri test`。
 - 独立将 01 纯差异应用到已提交前置 `7da5e47e`（不含 02）；`cargo test --locked -p yezi-core --lib facade_tests` 6/6 通过，证明可单独入库。独立双壳证据仍是上述冻结集成树；不声明已覆盖真实 WebView 绘制、系统 GUI 延迟、Windows/macOS 或最终工作区回归。
+
+- 03 的全命令审计定位到日志桥两处遗漏：`zlog_get_dir` 在同步处理期间创建目录，`zlog_export_bundle` 在进入阻塞池前创建目录。两处现均在阻塞池执行；目录查询仍尽力创建并返回配置路径，导出仍先检查目录，再由原生保存框选取目标，取消返回 `null`，目录错误按原样拒绝，ZIP 仍由 Core 打包。两个 IPC 名称、零参数和响应类型不变。
+- 以受测 38 的冻结基线 `b56995f810` 做同目录红绿对照（两个原文件与 `06c364e7` 的 Git blob 一致）。旧生产代码上，单 worker 饱和时两个生产命令首轮 poll 各独立失败（退出 101，`command ran synchronously`），而真实 Mock IPC 的路径/错误回归 1/1 通过。测试对旧同步查询仅套一层 async，以便首轮 poll 调用原函数；两轮仅清理 `yezi-tauri` 包，并核对重新编译的可执行文件及 SHA-256。
+- 同一控制基线修复后，Linux 默认特性的 `cargo test --locked -p yezi-tauri -- --test-threads=1` 在私有真实 dpkg 命名空间全绿：21 通过（库 15、阻塞与 IPC 合同 4、安装 IPC 2），0 失败、0 忽略、0 过滤，Rustdoc 门禁、`cargo fmt --all -- --check` 和 `cargo clippy --locked -p yezi-tauri --all-targets -- -D warnings` 均通过。新增覆盖包括正常创建、被普通文件阻挡时的原始 IO 错误、取消与真 ZIP（包含日志和说明，不包含业务文件）；成功保存用注入的选择路径替代原生对话框，未运行真实 WebView 或系统保存框、Windows/macOS 原生测试，也未测量 UI 延迟。
