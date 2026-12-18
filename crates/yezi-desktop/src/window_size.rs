@@ -70,18 +70,23 @@ pub fn restored_size(saved: (f64, f64), work_area: (f64, f64)) -> (f64, f64) {
 /// 计算启动时主窗口逻辑尺寸：优先恢复合法的 `window_size` 记录并夹紧到 `[MIN, work_area]`；
 /// 无有效记录时按 `ui_scale` 放宽默认宽度以容纳 4 列卡片，高度取 `DEFAULT_HEIGHT`（并适配工作区）。
 pub fn compute_startup_window_size(db: &yezi_db::Database, work_area: (f64, f64)) -> (f64, f64) {
+    let saved = db.get_setting(SAVED_SIZE_KEY).ok().flatten();
+    let scale = db.get_setting(UI_SCALE_KEY).ok().flatten();
+    startup_size_from_inputs(saved.as_deref(), scale.as_deref(), work_area)
+}
+
+/// 仅用已读取的设置计算窗口尺寸，不接触数据库。
+pub fn startup_size_from_inputs(
+    saved: Option<&str>,
+    ui_scale: Option<&str>,
+    work_area: (f64, f64),
+) -> (f64, f64) {
     let valid_work_area = work_area.0.is_finite()
         && work_area.1.is_finite()
         && work_area.0 > 0.0
         && work_area.1 > 0.0;
 
-    if let Some(saved) = db
-        .get_setting(SAVED_SIZE_KEY)
-        .ok()
-        .flatten()
-        .as_deref()
-        .and_then(parse_saved_size)
-    {
+    if let Some(saved) = saved.and_then(parse_saved_size) {
         return if valid_work_area {
             restored_size(saved, work_area)
         } else {
@@ -92,8 +97,7 @@ pub fn compute_startup_window_size(db: &yezi_db::Database, work_area: (f64, f64)
         };
     }
 
-    let ui_scale = db.get_setting(UI_SCALE_KEY).ok().flatten();
-    let zoom = ui_zoom_factor(ui_scale.as_deref());
+    let zoom = ui_zoom_factor(ui_scale);
     let width = if valid_work_area {
         startup_width(zoom, work_area.0).unwrap_or(DEFAULT_WIDTH)
     } else {
@@ -113,17 +117,26 @@ pub fn persist_window_size(
     is_maximized: bool,
     is_minimized: bool,
 ) {
+    if let Some(value) = window_size_to_save(logical_size, is_maximized, is_minimized) {
+        if let Err(e) = db.set_setting(SAVED_SIZE_KEY, &value) {
+            log::warn!(target: "app", "save window size failed: {e}");
+        }
+    }
+}
+
+pub fn window_size_to_save(
+    logical_size: (f64, f64),
+    is_maximized: bool,
+    is_minimized: bool,
+) -> Option<String> {
     if is_maximized || is_minimized {
-        return;
+        return None;
     }
     let (w, h) = logical_size;
     if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
-        return;
+        return None;
     }
-    let value = format_saved_size(w, h);
-    if let Err(e) = db.set_setting(SAVED_SIZE_KEY, &value) {
-        log::warn!(target: "app", "save window size failed: {e}");
-    }
+    Some(format_saved_size(w, h))
 }
 
 #[cfg(test)]

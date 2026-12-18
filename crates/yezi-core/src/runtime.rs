@@ -173,6 +173,7 @@ pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
 
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
 pub struct CoreRuntime {
+    window_writes: crate::services::window_writes::WindowWrites,
     pub state: Arc<AppState>,
     pub events: Arc<EventHub>,
     pub paths: RuntimePaths,
@@ -499,6 +500,7 @@ impl CoreRuntime {
         }
 
         Ok(Arc::new(Self {
+            window_writes: Default::default(),
             state,
             events,
             paths,
@@ -645,6 +647,7 @@ impl CoreRuntime {
     /// 应用设置、运行期配置与独立 `ui_prefs` 存储门面。
     pub fn settings(&self) -> crate::services::SettingsFacade {
         crate::services::SettingsFacade {
+            window_writes: self.window_writes.clone(),
             state: Arc::clone(&self.state),
         }
     }

@@ -12,13 +12,15 @@ pub async fn get_app_details(
     force_refresh: bool,
 ) -> crate::AppResult<AppDetail> {
     let clean_id = crate::services::require_app_id(&id)?;
+    // Keep the large network/cache future out of its callers' scope frames,
+    // including the draft enrichment path and both UI dispatch stacks.
     let mut detail = state
-        .scope(detail_service::resolve_app_detail(
+        .scope(Box::pin(detail_service::resolve_app_detail(
             state,
             DetailSources::default(),
             &clean_id,
             force_refresh,
-        ))
+        )))
         .await?;
     use crate::installer::InstallerHost;
     let environment = state.install_environment();

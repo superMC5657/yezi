@@ -21,6 +21,7 @@ pub mod system;
 pub mod trends_cache;
 pub mod updates_check;
 pub mod updates_rules;
+pub(crate) mod window_writes;
 
 #[cfg(test)]
 mod tests;

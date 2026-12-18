@@ -23,10 +23,6 @@ use gpui::{px, App, Global, SharedString, Subscription, Window, WindowAppearance
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{Theme, ThemeMode};
 
-const SETTING_KEY_THEME: &str = "theme";
-const SETTING_KEY_UI_SCALE: &str = "ui_scale";
-const SETTING_KEY_FONT_SIZE: &str = "font_size";
-
 /// 用户主题偏好设置（对应 SQLite `user_settings.theme`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ThemePreference {
@@ -130,17 +126,13 @@ fn read_db_settings(cx: &App) -> (ThemePreference, UiScale, FontScale) {
             FontScale::default(),
         );
     };
-    let Ok(db) = global.core.state.db() else {
+    let Ok([theme_pref, ui_scale, font_size]) = global.core.settings().theme_settings() else {
         return (
             ThemePreference::default(),
             UiScale::default(),
             FontScale::default(),
         );
     };
-
-    let theme_pref = db.get_setting(SETTING_KEY_THEME).ok().flatten();
-    let ui_scale = db.get_setting(SETTING_KEY_UI_SCALE).ok().flatten();
-    let font_size = db.get_setting(SETTING_KEY_FONT_SIZE).ok().flatten();
 
     (
         ThemePreference::from_setting(theme_pref.as_deref()),

@@ -12,12 +12,13 @@ pub async fn download_asset(
     state
         .scope(async move {
             let app_id = super::require_app_id(&app_id)?;
-            crate::installer::download::download_only(
+            // 堆上固定传输 Future，避免实例作用域、尝试编号和壳调度层反复搬移大状态。
+            Box::pin(crate::installer::download::download_only(
                 state.events.as_ref(),
                 state,
                 &app_id,
                 asset_name.as_deref(),
-            )
+            ))
             .await
         })
         .await

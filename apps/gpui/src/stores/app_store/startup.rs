@@ -109,12 +109,7 @@ impl AppStore {
                 );
                 let cached_updates = core.updates().get_cached_updates().unwrap_or_default();
                 let startup_catalog_synced = core.catalog().consume_startup_catalog_synced();
-                let host_quotas = core
-                    .state
-                    .db()
-                    .ok()
-                    .and_then(|db| db.list_host_quotas().ok())
-                    .unwrap_or_default();
+                let host_quotas = core.network().list_host_quotas().unwrap_or_default();
 
                 StartupSyncSnapshot {
                     settings,

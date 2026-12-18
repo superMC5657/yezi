@@ -7884,6 +7884,7 @@ async fn exercise_reopened_portable_releases(
             drop(state);
             // New connection: no fault injection, rolls back on exactly the old generation.
             let (check, _, _) = setup_state(tmp.path());
+            let check = Arc::new(check);
             let apps = crate::services::get_installed_apps(&check).await.unwrap();
             assert!(apps.iter().any(|a| a.app_id == ID
                 && a.version == "1.0.0"

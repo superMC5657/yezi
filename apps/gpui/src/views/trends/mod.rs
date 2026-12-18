@@ -365,7 +365,11 @@ impl TrendsView {
             async move {
                 let res = core
                     .catalog()
-                    .enrich_trend_repos(requests, board, force_refresh)
+                    .enrich_trend_repos(
+                        requests,
+                        board.map(|b| b.as_str().to_owned()),
+                        force_refresh,
+                    )
                     .await;
                 (res, IconLane::Trend.current())
             },

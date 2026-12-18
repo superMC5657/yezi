@@ -131,7 +131,7 @@ fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRu
 }
 
 pub async fn check_for_updates(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<UpdateItem>> {
     super::installer_query::get_installed_apps(state).await?;

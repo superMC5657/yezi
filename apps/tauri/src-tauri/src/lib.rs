@@ -183,6 +183,16 @@ pub fn run() {
             z_log::zlog_get_dir,
             z_log::zlog_export_bundle
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                use tauri::Manager;
+                if let Some(rt) = app.try_state::<std::sync::Arc<CoreRuntime>>() {
+                    if let Err(error) = rt.settings().flush_window_size() {
+                        log::warn!(target: "app", "flush window size failed: {error}");
+                    }
+                }
+            }
+        });
 }

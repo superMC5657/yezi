@@ -122,6 +122,7 @@ fn main() -> ExitCode {
     // 首帧前同步读取持久化语言，避免英文用户启动时先闪中文。
     let initial_locale = initial_locale_from_settings(&core);
 
+    let settings_on_exit = core.settings();
     let core_for_run = Arc::clone(&core);
     app.run(move |cx| {
         frame_trace::milestone("platform_ready");
@@ -187,6 +188,9 @@ fn main() -> ExitCode {
         .detach();
     });
 
+    if let Err(error) = settings_on_exit.flush_window_size() {
+        log::warn!(target: "app", "flush window size failed: {error}");
+    }
     ExitCode::SUCCESS
 }
 
