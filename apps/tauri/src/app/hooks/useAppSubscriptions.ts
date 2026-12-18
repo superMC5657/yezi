@@ -37,6 +37,7 @@ interface UseAppSubscriptionsParams {
   library: {
     setFavoriteIds: React.Dispatch<React.SetStateAction<Set<string>>>;
     setOAuthUser: React.Dispatch<React.SetStateAction<OAuthUser | null>>;
+    startupSettings?: Promise<Record<string, string>>;
     captureSettingsSnapshot: (source?: 'startup') => (persisted: Record<string, string>) => void;
   };
   notify: {
@@ -62,7 +63,7 @@ export function useAppSubscriptions({
     findById,
   } = catalogLists;
   const { currentSearchIdRef, activeQuery, localResultSeqRef } = searchContext;
-  const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot } = library;
+  const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot, startupSettings } = library;
 
   const startupAuthRead = useRef<Promise<OAuthUser | null> | undefined>(undefined);
   const captureSettingsSnapshotRef = useLatestRef(captureSettingsSnapshot);
@@ -278,7 +279,8 @@ export function useAppSubscriptions({
       const current = () => ctx.mounted && read === snapshotRead;
       const applySettings = captureSettingsSnapshotRef.current(source);
       // 收藏和设置独立落位：慢收藏不能延迟或回放已经读取的设置。
-      tauriApi.getSettings().then((persisted) => {
+      const settingsRead = source === 'startup' && startupSettings ? startupSettings : tauriApi.getSettings();
+      settingsRead.then((persisted) => {
         if (current()) applySettings(persisted);
       }).catch(() => {});
       tauriApi.getFavorites().then((favs) => {

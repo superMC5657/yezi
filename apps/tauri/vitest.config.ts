@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'jsdom',
+    setupFiles: ['./src/test/setupI18n.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],

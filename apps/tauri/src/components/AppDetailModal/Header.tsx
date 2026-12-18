@@ -1,3 +1,4 @@
+import { lazyNamed } from '../../lib/lazyNamed';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
@@ -14,7 +15,6 @@ import { tauriApi, type AppIconCycleResult } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { formatStars } from '../../services/trends';
 import { AppIconFrame } from '../AppIconFrame';
-import { ShareBadgeModal } from '../ShareBadgeModal';
 import { admitIconCycleResult, pickCyclePersistIconUrl } from '../../services/iconStore';
 import { notifyToast } from '../../useToasts';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../VerifiedBadge';
@@ -32,6 +32,8 @@ import { useDetailStarVerify } from './useDetailStarVerify';
 import { IconLevelBadge, ICON_LEVEL_NAME_KEYS } from './IconLevelBadge';
 import { zlogWarn } from '../../lib/z-log';
 import { BookmarkGlyph, StarGlyph } from '../icons/AccentGlyphs';
+
+const ShareBadgeModal = lazyNamed(() => import('../ShareBadgeModal'), 'ShareBadgeModal');
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -467,13 +469,15 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {shareBadgeOpen && (
-        <ShareBadgeModal
-          id={app.id}
-          name={displayName}
-          kind="catalog"
-          layer="confirm"
-          onClose={() => setShareBadgeOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <ShareBadgeModal
+            id={app.id}
+            name={displayName}
+            kind="catalog"
+            layer="confirm"
+            onClose={() => setShareBadgeOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       <AppIconFrame

@@ -1,3 +1,4 @@
+import '../styles/components-manage.css';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { CountLabel } from '../components/CountBadge';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';

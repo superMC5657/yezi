@@ -169,6 +169,13 @@
   transition: border-color 0.12s var(--ease-smooth), background 0.12s var(--ease-smooth);
 }
 
+/* Skip offscreen contents; never contain active controls or their flyouts. */
+.featured-shelf-card:not(:hover):not(:focus-within) {
+  content-visibility: auto;
+  contain: layout style;
+  contain-intrinsic-block-size: auto 112px;
+}
+
 .featured-shelf-card:hover {
   border-color: var(--border-highlight);
   background: color-mix(in srgb, var(--text-primary) 3%, var(--bg-acrylic-card));

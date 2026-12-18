@@ -1,3 +1,4 @@
+import '../../styles/components-developer-profile.css';
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';

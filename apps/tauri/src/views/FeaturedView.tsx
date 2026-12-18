@@ -1,3 +1,4 @@
+import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -49,12 +50,13 @@ interface FeaturedViewProps extends ViewAppActions {
   onOpenAffinitySettings: () => void;
 }
 
-const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'localApps', 'visibleAppsById');
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'localApps', 'visibleAppsById', 'selectedPlatforms');
 
 export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   const {
     apps,
     visibleAppsById,
+    selectedPlatforms,
     installedIds = EMPTY_IDS,
     installingIds,
     managedIds = null,
@@ -70,8 +72,8 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const seed = useMemo(() => visitSeed(), []);
-  const allowedIds = useMemo(() => apps.map((a) => a.id), [apps]);
-  const { page, loading, failed, reload, dismissedIds, dismiss } = useFeaturedPage(allowedIds, seed);
+  const { allowedIds, key: allowedKey } = useCatalogFeedFilter(apps, selectedPlatforms);
+  const { page, loading, failed, reload, dismissedIds, dismiss } = useFeaturedPage(allowedIds, allowedKey, apps.length > 0, seed);
   const annotate = useRowAnnotator(apps, localApps);
 
   const appById = useMemo(() => {

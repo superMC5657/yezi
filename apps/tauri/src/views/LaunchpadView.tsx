@@ -1,3 +1,4 @@
+import '../styles/components-launchpad.css';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -7,13 +8,11 @@ import { tauriApi } from '../services/api';
 import { CountBadge } from '../components/CountBadge';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { FlyoutMenu } from '../components/FlyoutMenu';
-import { ShareBadgeModal } from '../components/ShareBadgeModal';
 import { StatusBanner } from '../components/StatusBanner';
 import { EMPTY_IDS, FilterEmptyState, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
 import { libraryFields, useAppContextProps, type AppContextProps } from '../app/AppContext';
 import { useLatestCallback } from '../app/hooks/mountCtx';
 import { LaunchpadCard } from './LaunchpadView/LaunchpadCard';
-import { LaunchpadSubmitModal } from './LaunchpadView/LaunchpadSubmitModal';
 import { lazyNamed } from '../lib/lazyNamed';
 import { sortLaunchpadItems } from './LaunchpadView/sortLaunchpad';
 import {
@@ -34,6 +33,10 @@ import { normalizeId } from '../services/normalizeId';
 import type { LaunchpadEntry, LaunchpadSortMode } from '../types';
 import { hasDiscussion, useLaunchpadFeed } from './LaunchpadView/useLaunchpadFeed';
 import { scrollBehavior } from '../lib/motion';
+
+const LaunchpadSubmitModal = lazyNamed(() => import('./LaunchpadView/LaunchpadSubmitModal'), 'LaunchpadSubmitModal');
+
+const ShareBadgeModal = lazyNamed(() => import('../components/ShareBadgeModal'), 'ShareBadgeModal');
 
 interface LaunchpadViewProps extends AppContextProps {
   /** 深链定位的新品 id（高亮并滚动到卡片后经 `onFocusConsumed` 清除）。 */
@@ -388,21 +391,25 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
       )}
 
       {submitWizardOpen && (
-        <LaunchpadSubmitModal
-          submitIssueUrl={submitIssueUrl}
-          oauthUser={oauthUser}
-          onClose={() => setSubmitWizardOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <LaunchpadSubmitModal
+            submitIssueUrl={submitIssueUrl}
+            oauthUser={oauthUser}
+            onClose={() => setSubmitWizardOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       {shareEntry && (
-        <ShareBadgeModal
-          id={shareEntry.summary.id}
-          name={shareEntry.summary.name}
-          kind="launchpad"
-          layer="base"
-          onClose={() => setShareEntry(null)}
-        />
+        <React.Suspense fallback={null}>
+          <ShareBadgeModal
+            id={shareEntry.summary.id}
+            name={shareEntry.summary.name}
+            kind="launchpad"
+            layer="base"
+            onClose={() => setShareEntry(null)}
+          />
+        </React.Suspense>
       )}
     </ViewShell>
   );

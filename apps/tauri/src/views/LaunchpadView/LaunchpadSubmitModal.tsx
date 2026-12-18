@@ -1,3 +1,4 @@
+import '../../styles/components-launchpad-submit.css';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {

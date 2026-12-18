@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import i18n from './i18n';
+import { chooseStartupLanguage, initializeI18n } from './i18n';
 import './styles/fluent.css';
 import { initZLog } from './lib/z-log';
 import { appZoomFactor, fontScaleFor } from './utils/density';
@@ -28,38 +28,19 @@ async function bootstrap(): Promise<void> {
           : display.theme;
         document.documentElement.setAttribute('data-theme', effective);
       }
-      if (display.language) {
-        document.documentElement.lang = display.language;
-        void i18n.changeLanguage(display.language);
-      }
     } catch {
       // 预先应用属于尽力而为（best-effort）；App 后续会通过 get_settings 应用相同数值
     }
-    const [{ initBrowserLockdown }, { tauriApi }, { App }] = await Promise.all([
-      import('./utils/browserLockdown'),
-      import('./services/api'),
-      import('./App'),
-    ]);
-    initBrowserLockdown((url) => tauriApi.openUrl(url));
-    ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-      <React.StrictMode>
-        <ErrorBoundary>
-          <App />
-        </ErrorBoundary>
-      </React.StrictMode>
-    );
-    return;
   }
 
-  const [{ initBrowserLockdown }, { isTauri, tauriApi }, { App }] = await Promise.all([
+  const [{ initBrowserLockdown }, { isTauri, tauriApi }] = await Promise.all([
     import('./utils/browserLockdown'),
     import('./services/api'),
-    import('./App'),
   ]);
   initBrowserLockdown((url) => tauriApi.openUrl(url));
 
   // YeZi 仅以 Tauri 桌面端形态运行；浏览器直接打开时给出明确提示，不做模拟降级
-  if (!isTauri) {
+  if (!isTauri && !import.meta.env.VITE_DEMO) {
     ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
       <div
         style={{
@@ -80,10 +61,14 @@ async function bootstrap(): Promise<void> {
       </div>
     );
   } else {
+    // Start both lanes together and give App the same authoritative settings promise.
+    const startupSettings = tauriApi.getSettings();
+    const localeReady = chooseStartupLanguage(startupSettings).then(language => initializeI18n(language));
+    const [{ App }] = await Promise.all([import('./App'), localeReady]);
     ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
       <React.StrictMode>
         <ErrorBoundary>
-          <App />
+          <App startupSettings={startupSettings} />
         </ErrorBoundary>
       </React.StrictMode>
     );

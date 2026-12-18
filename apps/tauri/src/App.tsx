@@ -10,12 +10,6 @@ import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/Toast';
 import { FeaturedView } from './views/FeaturedView';
 import { SearchResultsView } from './views/SearchResultsView';
-import { LatestView } from './views/LatestView';
-import { TrendsView } from './views/TrendsView';
-import { LaunchpadView } from './views/LaunchpadView';
-import { CategoriesView } from './views/CategoriesView';
-import { InstalledView } from './views/InstalledView';
-import { FavoritesView } from './views/FavoritesView';
 import { EmptyState } from './components/EmptyState';
 import { FilterEmptyState } from './views/ViewShell';
 import { Search } from 'lucide-react';
@@ -48,11 +42,17 @@ import { useToasts } from './useToasts';
 import { useAppSettings } from './useAppSettings';
 import { noteStarredLogin } from './services/starred/starredMemory';
 import { useTranslation } from 'react-i18next';
-import { lazyNamed, whenIdle } from './lib/lazyNamed';
+import { lazyNamed } from './lib/lazyNamed';
 import { scrollBehavior } from './lib/motion';
 import './i18n';
 
 // 非首屏页面与弹窗按需分块：设置、收录页与各类弹窗不参与冷启动解析。
+const LatestView = lazyNamed(() => import('./views/LatestView'), 'LatestView');
+const TrendsView = lazyNamed(() => import('./views/TrendsView'), 'TrendsView');
+const LaunchpadView = lazyNamed(() => import('./views/LaunchpadView'), 'LaunchpadView');
+const CategoriesView = lazyNamed(() => import('./views/CategoriesView'), 'CategoriesView');
+const InstalledView = lazyNamed(() => import('./views/InstalledView'), 'InstalledView');
+const FavoritesView = lazyNamed(() => import('./views/FavoritesView'), 'FavoritesView');
 const SettingsView = lazyNamed(() => import('./views/SettingsView'), 'SettingsView');
 const PendingView = lazyNamed(() => import('./views/PendingView'), 'PendingView');
 const AppDetailModal = lazyNamed(() => import('./components/AppDetailModal'), 'AppDetailModal');
@@ -61,6 +61,27 @@ const AppImportModal = lazyNamed(() => import('./components/AppImportModal'), 'A
 const RulesManagerModal = lazyNamed(() => import('./components/RulesManagerModal'), 'RulesManagerModal');
 const CollectionPreviewModal = lazyNamed(() => import('./components/CollectionPreviewModal'), 'CollectionPreviewModal');
 
+const routePreloads: Partial<Record<ViewType, () => Promise<unknown>>> = {
+  latest: LatestView.preload,
+  trends: TrendsView.preload,
+  launchpad: LaunchpadView.preload,
+  categories: CategoriesView.preload,
+  installed: InstalledView.preload,
+  favorites: FavoritesView.preload,
+  pending: PendingView.preload,
+  settings: SettingsView.preload,
+};
+
+function preloadRoute(view: ViewType) {
+  void routePreloads[view]?.().catch(() => undefined);
+}
+
+function preloadCardDetail(event: React.SyntheticEvent<HTMLElement>) {
+  if (event.target instanceof Element && event.target.closest('.app-card, .featured-shelf-card')) {
+    void AppDetailModal.preload().catch(() => undefined);
+  }
+}
+
 /** 安装请求：无校验资产警示弹窗确认后需携原上下文重试。 */
 interface InstallAppRequest {
   id: string;
@@ -68,11 +89,14 @@ interface InstallAppRequest {
   customInstallDir?: string;
 }
 
-export const App: React.FC = () => {
+export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }> = ({ startupSettings }) => {
   const [currentView, setCurrentView] = useState<ViewType>('home');
   // 集中导航入口：全部视图切换（Sidebar/搜索回跳/深链 open_view/账号设置/趋势跳转）唯一收口，
   // 合法 ViewType 校验收口于 types（非法视图拒绝，不回落 home）。
-  const navigate = useMemo(() => createNavigate(setCurrentView), [setCurrentView]);
+  const navigate = useMemo(
+    () => createNavigate(view => React.startTransition(() => setCurrentView(view))),
+    [],
+  );
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const catalogLists = useCatalogLists();
   const {
@@ -128,9 +152,6 @@ export const App: React.FC = () => {
     handleDismissWatchNotification,
     handleRestoreWatchNotification,
   } = useWatchState({ isRulesModalOpen, showToast, t });
-
-  // 详情弹窗几乎必开：首屏空闲时预取其分块，首次点卡片无需等待。
-  useEffect(() => whenIdle(() => void AppDetailModal.preload().catch(() => undefined)), []);
 
   const customAppsStore = useCustomApps();
   const { customApps, customAppEntries, customIds, localLibrarySummaries } = customAppsStore;
@@ -238,6 +259,7 @@ export const App: React.FC = () => {
       setFavoriteIds,
       setOAuthUser,
       captureSettingsSnapshot,
+      startupSettings,
     },
     notify: { showToast, t },
   });
@@ -484,6 +506,7 @@ export const App: React.FC = () => {
           oauthUser={oauthUser}
           currentView={currentView}
           onSelectView={navigate}
+          onPreloadView={preloadRoute}
           updatesCount={myApps.updatableInstalledCount}
           favoritesCount={platformFilteredFavoriteCount}
           onOpenAccount={handleOpenAccountSettings}
@@ -501,7 +524,8 @@ export const App: React.FC = () => {
           actions={appActions}
           reportPlatformCounts={platformFilter.reportViewPlatformCounts}
         >
-          <main ref={contentRef} className="content-area">
+          <main ref={contentRef} className="content-area" onPointerOver={preloadCardDetail} onFocus={preloadCardDetail}>
+            <React.Suspense fallback={<div className="route-pending" aria-busy="true" />}>
             {currentView === 'home' && (
               // 搜索双段空态：平台未选或原始搜索命中全被平台筛空时呈带重置入口的 FilterEmptyState；
               // 否则本地段与在线段都为空时走整页空态（保留在线搜索入口）；任一段有结果即进 SearchResultsView。
@@ -610,12 +634,7 @@ export const App: React.FC = () => {
             )}
 
             {currentView === 'pending' && (
-              <React.Suspense fallback={null}>
-                <PendingView
-                  customApps={customAppsStore}
-                  onNotify={notifyLaunchpad}
-                />
-              </React.Suspense>
+              <PendingView customApps={customAppsStore} onNotify={notifyLaunchpad} />
             )}
 
             {currentView === 'favorites' && (
@@ -643,21 +662,20 @@ export const App: React.FC = () => {
             )}
 
             {currentView === 'settings' && (
-              <React.Suspense fallback={null}>
-                <SettingsView
-                  oauthUser={oauthUser}
-                  catalogSync={catalogSync}
-                  onSelectMirror={handleSelectMirror}
-                  theme={settings.theme}
-                  onSetTheme={handleSetTheme}
-                  settings={settings}
-                  onUpdateSetting={handleUpdateSetting}
-                  installedCount={installedApps.length}
-                  updateRulesCount={updateRules.length + activeDismissedWatches.length}
-                  onOpenRules={openRules}
-                />
-              </React.Suspense>
+              <SettingsView
+                oauthUser={oauthUser}
+                catalogSync={catalogSync}
+                onSelectMirror={handleSelectMirror}
+                theme={settings.theme}
+                onSetTheme={handleSetTheme}
+                settings={settings}
+                onUpdateSetting={handleUpdateSetting}
+                installedCount={installedApps.length}
+                updateRulesCount={updateRules.length + activeDismissedWatches.length}
+                onOpenRules={openRules}
+              />
             )}
+            </React.Suspense>
           </main>
         </AppContextProvider>
         </CardTaskProvider>

@@ -296,6 +296,13 @@
   transition: background 0.12s var(--ease-smooth);
 }
 
+/* Skip offscreen contents; never contain active controls or their flyouts. */
+.manage-view .installed-list-row:not(:hover):not(:focus-within) {
+  content-visibility: auto;
+  contain: layout style;
+  contain-intrinsic-block-size: auto 54px;
+}
+
 .manage-row:first-child,
 .manage-view .installed-list-row.manage-row:first-child {
   border-top-left-radius: var(--radius-lg) !important;

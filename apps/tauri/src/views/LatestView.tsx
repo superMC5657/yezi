@@ -1,3 +1,4 @@
+import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -41,12 +42,13 @@ interface LatestViewProps extends ViewAppActions {
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
 }
 
-const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById');
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById', 'selectedPlatforms');
 
 export const LatestView: React.FC<LatestViewProps> = (props) => {
   const {
     apps,
     visibleAppsById,
+    selectedPlatforms,
     platformResolvedOtherIds = EMPTY_IDS,
     installedIds = EMPTY_IDS,
     installingIds,
@@ -74,8 +76,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
   const [matchedIds, setMatchedIds] = useState<string[] | null>(null);
 
   // 平台过滤后的可见目录 ID（小写、排序），交给后端在分页前过滤；`allowedKey` 作为稳定依赖签名。
-  const allowedIds = useMemo(() => apps.map((a) => a.id.toLowerCase()).sort(), [apps]);
-  const allowedKey = useMemo(() => allowedIds.join('\n'), [allowedIds]);
+  const { allowedIds, key: allowedKey } = useCatalogFeedFilter(apps, selectedPlatforms);
 
   const nextPageRef = useRef(2);
   const hasMoreRef = useRef(false);

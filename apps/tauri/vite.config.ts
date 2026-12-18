@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { brandIcon } from './vite.shared';
+import { brandIcon, vendorChunk } from './vite.shared';
 
 // Vite 配置文档参考：https://vitejs.dev/config/
 export default defineConfig({
@@ -24,6 +24,7 @@ export default defineConfig({
   // 3. 允许访问以 VITE_ 或 TAURI_ENV_ 开头的环境变量
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
+    rollupOptions: { output: { manualChunks: vendorChunk } },
     // Tauri 支持 es2021
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
     minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,

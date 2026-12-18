@@ -2,7 +2,7 @@ import { useLatestCallback } from './app/hooks/mountCtx';
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AppSettings } from './types';
 import { tauriApi, DEFAULT_SETTINGS } from './services/api';
-import i18n, { getSystemLanguage } from './i18n';
+import i18n, { changeUiLanguage, resolveLanguage } from './i18n';
 import { appZoomFactor, fontScaleFor } from './utils/density';
 import { useCatalogSync } from './app/hooks/useCatalogSync';
 import { notifyToast } from './useToasts';
@@ -40,7 +40,10 @@ export function useAppSettings() {
     }
     return 'dark';
   });
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    language: i18n.language === 'en-US' ? 'en-US' : 'zh-CN',
+  }));
   // 每个设置的写入序号：只有最后一次写入才回滚 / 回放副作用，避免在途旧写覆盖新值。
   const latestWriteSeq = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
@@ -114,9 +117,7 @@ export function useAppSettings() {
     if (!merged.download_dir) {
       merged.download_dir = DEFAULT_SETTINGS.download_dir;
     }
-    if (!persisted.language) {
-      merged.language = getSystemLanguage();
-    }
+    merged.language = resolveLanguage(persisted.language);
     const keepMirror = source === 'startup' && latestWriteSeq.current.active_mirror;
     const keepSources = catalogWriteAtRead !== (latestWriteSeq.current.catalog_source_urls ?? 0)
       || (source === 'startup' && !!latestWriteSeq.current.catalog_source_urls);
@@ -132,7 +133,7 @@ export function useAppSettings() {
         catalogSync.invalidateFeedback();
       }
     }
-    void i18n.changeLanguage(merged.language);
+    void changeUiLanguage(merged.language).catch(() => undefined);
 
     applyTheme(merged.theme);
     applyFontSize(merged.font_size);
@@ -217,7 +218,14 @@ export function useAppSettings() {
     }
 
     if (key === 'language') {
-      void i18n.changeLanguage(String(value));
+      try {
+        await changeUiLanguage(String(value));
+      } catch (error) {
+        if (latestWriteSeq.current.language === seq) {
+          setSettings(prev => ({ ...prev, language: resolveLanguage(i18n.language) }));
+          notifyToast(i18n.t('settings.persist_failed', { error: String(error) }), 'error');
+        }
+      }
     } else {
       applyVisualSetting(key, value);
     }

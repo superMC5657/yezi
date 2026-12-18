@@ -11,6 +11,7 @@ interface SidebarProps {
   oauthUser?: OAuthUser | null;
   currentView: ViewType;
   onSelectView: (view: ViewType) => void;
+  onPreloadView?: (view: ViewType) => void;
   /** 「我的应用」角标：可用更新数（可操作的数字比已装总数更有用）；缺席/0 时不渲染。 */
   updatesCount?: number;
   /** 收藏应用计数；>0 时以数字徽标渲染，缺席/0 时不渲染。 */
@@ -146,6 +147,7 @@ const NAV_ITEM_META = {
 export const Sidebar = React.memo(function Sidebar({
   currentView,
   onSelectView,
+  onPreloadView,
   updatesCount = 0,
   favoritesCount = 0,
   onOpenAccount,
@@ -193,6 +195,8 @@ export const Sidebar = React.memo(function Sidebar({
         className={`nav-item ${isSelected ? 'active' : ''}`}
         data-view-id={item.id}
         onClick={() => onSelectView(item.id)}
+        onPointerEnter={() => onPreloadView?.(item.id)}
+        onFocus={() => onPreloadView?.(item.id)}
         title={isCollapsed ? item.label : undefined}
         aria-label={item.label}
       >

@@ -1,3 +1,5 @@
+import '../styles/components-categories.css';
+import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CountBadge } from '../components/CountBadge';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
@@ -73,12 +75,13 @@ const CATEGORY_DEFINITIONS = [
   { id: 'games', Icon: Gamepad2, nameKey: 'categories.cat_games_name' as const, descKey: 'categories.cat_games_desc' as const },
 ];
 
-const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById');
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById', 'selectedPlatforms');
 
 export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
   const {
     apps,
     visibleAppsById,
+    selectedPlatforms,
     platformResolvedOtherIds = EMPTY_IDS,
     installedIds = EMPTY_IDS,
     installingIds,
@@ -111,8 +114,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
   const loadMoreRef = React.useRef(() => {});
 
   // 平台过滤后的可见目录 ID（小写、排序），交给后端在分页前过滤；`allowedKey` 作为稳定依赖签名。
-  const allowedIds = useMemo(() => apps.map((a) => a.id.toLowerCase()).sort(), [apps]);
-  const allowedKey = useMemo(() => allowedIds.join('\n'), [allowedIds]);
+  const { allowedIds, key: allowedKey } = useCatalogFeedFilter(apps, selectedPlatforms);
 
   const appendPageIds = (rows: AppSummary[]) => {
     const seen = new Set(pagedIdsRef.current);
