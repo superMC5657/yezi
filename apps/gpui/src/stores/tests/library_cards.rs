@@ -187,7 +187,7 @@ fn card_install_status_tracks_replacement_removal_and_reinstall(cx: &mut TestApp
             == Some(false)
     });
     cx.update(|cx| {
-        store.update(cx, |s, cx| {
+        store.update(cx, |s, _| {
             assert_eq!(
                 s.app_card_state(&target).install_status.is_managed,
                 Some(false)
