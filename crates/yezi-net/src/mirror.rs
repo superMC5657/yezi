@@ -229,6 +229,7 @@ impl MirrorManager {
     fn ping_client(timeout_ms: u64, extra_hosts: &[String]) -> reqwest::Client {
         let builder = reqwest::Client::builder()
             .timeout(std::time::Duration::from_millis(timeout_ms))
+            .connect_timeout(crate::config::connect_timeout())
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
         let builder = crate::proxy::apply_proxy(builder, extra_hosts);
         builder.build().unwrap_or_default()

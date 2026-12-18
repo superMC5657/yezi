@@ -229,14 +229,18 @@ async fn verify_image(
     url: &str,
     timeout: std::time::Duration,
 ) -> Option<(usize, String)> {
-    if let Ok(Ok(head_res)) = tokio::time::timeout(
-        timeout,
-        client
-            .head(url)
-            .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
-            .send(),
-    )
-    .await
+    tokio::time::timeout(timeout, verify_image_inner(client, url))
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usize, String)> {
+    if let Ok(head_res) = client
+        .head(url)
+        .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
+        .send()
+        .await
     {
         if is_terminal_http_miss(head_res.status()) {
             return None;
@@ -257,31 +261,32 @@ async fn verify_image(
                 return None;
             }
             if let Some(len) = len {
-                match fetch_range_head(client, url, timeout).await {
+                match fetch_range_head(client, url).await {
                     RangeProbeOutcome::Verified(hit) => return hit,
                     RangeProbeOutcome::NeedFallback => {
                         return Some((len, ctype));
                     }
                 }
             }
-            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url, timeout).await {
+            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
                 return hit;
             }
         } else {
-            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url, timeout).await {
+            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
                 return hit;
             }
         }
     } else {
-        if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url, timeout).await {
+        if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
             return hit;
         }
     }
-    let req = client
+    let resp = client
         .get(url)
         .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
-        .send();
-    let resp = tokio::time::timeout(timeout, req).await.ok()?.ok()?;
+        .send()
+        .await
+        .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -322,11 +327,7 @@ fn parse_total_len_headers(headers: &HeaderMap) -> Option<usize> {
 }
 
 /// Range 请求拉取首 32KB 验证 content-type 与魔数；服务端忽略 Range 返回全量时仅取首块截断。
-async fn fetch_range_head(
-    client: &reqwest::Client,
-    url: &str,
-    timeout: std::time::Duration,
-) -> RangeProbeOutcome {
+async fn fetch_range_head(client: &reqwest::Client, url: &str) -> RangeProbeOutcome {
     use futures_util::StreamExt;
     let req = client
         .get(url)
@@ -336,7 +337,7 @@ async fn fetch_range_head(
             format!("bytes=0-{}", PROBE_RANGE_BYTES - 1),
         )
         .send();
-    let Ok(Ok(resp)) = tokio::time::timeout(timeout, req).await else {
+    let Ok(resp) = req.await else {
         return RangeProbeOutcome::NeedFallback;
     };
     let status = resp.status();
@@ -387,15 +388,13 @@ pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -
     if !crate::icons::url_ext_allowed(url) {
         return false;
     }
-    let timeout = crate::config::api_timeout_or(std::time::Duration::from_secs(8));
-    if let Ok(Ok(head_res)) = tokio::time::timeout(
-        timeout,
-        client
-            .head(url)
-            .headers(crate::forge::http::icon_headers())
-            .send(),
-    )
-    .await
+    let timeout = crate::config::api_timeout_capped(std::time::Duration::from_secs(8));
+    if let Ok(head_res) = client
+        .head(url)
+        .headers(crate::forge::http::icon_headers())
+        .timeout(timeout)
+        .send()
+        .await
     {
         if is_terminal_http_miss(head_res.status()) {
             return false;
@@ -423,15 +422,17 @@ pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -
         }
     }
 
-    let req = client
+    let Ok(resp) = client
         .get(url)
+        .timeout(timeout)
         .headers(crate::forge::http::icon_headers())
         .header(
             reqwest::header::RANGE,
             format!("bytes=0-{}", PREFLIGHT_ICON_RANGE_CAP - 1),
         )
-        .send();
-    let Ok(Ok(resp)) = tokio::time::timeout(timeout, req).await else {
+        .send()
+        .await
+    else {
         return false;
     };
     let status = resp.status();
@@ -485,10 +486,15 @@ struct GitTreeNode {
     size: Option<u64>,
 }
 
-/// 快路径 SimpleIcons 单 slug 超时（未配置回退 1500ms）。
+/// 快路径 SimpleIcons 单 slug 最多 1500ms，包含回退与读响应体。
 pub(crate) fn simple_icon_timeout() -> std::time::Duration {
-    crate::config::api_timeout_or(std::time::Duration::from_millis(1500))
+    crate::config::api_timeout_capped(std::time::Duration::from_millis(1500))
 }
+
+fn branch_probe_timeout() -> std::time::Duration {
+    crate::config::api_timeout_capped(std::time::Duration::from_secs(5))
+}
+
 /// 慢路径 Git Trees 超时（未配置回退 12s）。
 fn trees_timeout() -> std::time::Duration {
     crate::config::api_timeout_or(std::time::Duration::from_secs(12))
@@ -548,11 +554,12 @@ pub(crate) async fn resolve_probe_branches(
         return vec![known];
     }
     let repo_api = crate::github::github_repo_endpoint(owner, repo);
-    if let Ok(Ok(resp)) = tokio::time::timeout(
-        crate::config::api_timeout_or(std::time::Duration::from_secs(5)),
-        client.get(&repo_api).headers(headers.clone()).send(),
-    )
-    .await
+    if let Ok(resp) = client
+        .get(&repo_api)
+        .headers(headers.clone())
+        .timeout(branch_probe_timeout())
+        .send()
+        .await
     {
         if resp.status().is_success() {
             if let Ok(v) = resp.json::<serde_json::Value>().await {

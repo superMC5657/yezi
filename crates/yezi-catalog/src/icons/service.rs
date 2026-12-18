@@ -94,13 +94,13 @@ async fn probe_readme(
         reqwest::header::ACCEPT,
         reqwest::header::HeaderValue::from_static("application/vnd.github.raw"),
     );
-    let req = api_client.get(&readme_url).headers(headers);
-
-    if let Ok(Ok(resp)) = tokio::time::timeout(
-        crate::config::api_timeout_or(std::time::Duration::from_secs(8)),
-        req.send(),
-    )
-    .await
+    let timeout = crate::config::api_timeout_capped(std::time::Duration::from_secs(8));
+    if let Ok(resp) = api_client
+        .get(&readme_url)
+        .headers(headers)
+        .timeout(timeout)
+        .send()
+        .await
     {
         if resp.status().is_success() {
             if let Ok(raw_readme) = resp.text().await {

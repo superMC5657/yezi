@@ -59,7 +59,7 @@ fn build_client(
 ) -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_secs))
-        .connect_timeout(std::time::Duration::from_secs(5))
+        .connect_timeout(crate::config::connect_timeout())
         .tcp_keepalive(std::time::Duration::from_secs(60))
         .pool_max_idle_per_host(20)
         .pool_idle_timeout(std::time::Duration::from_secs(90));
@@ -319,7 +319,7 @@ fn build_manifest_client(
     let cfg = crate::config::get_project_config();
     let builder = reqwest::Client::builder()
         .pool_max_idle_per_host(10)
-        .connect_timeout(std::time::Duration::from_secs(5))
+        .connect_timeout(crate::config::connect_timeout())
         .tcp_keepalive(std::time::Duration::from_secs(60))
         .timeout(std::time::Duration::from_secs(
             cfg.network.api_timeout_seconds,

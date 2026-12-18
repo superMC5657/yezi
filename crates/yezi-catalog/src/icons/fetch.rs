@@ -92,7 +92,7 @@ pub(crate) async fn probe_l2_simple(
     repo: &str,
 ) -> Option<String> {
     tokio::time::timeout(
-        crate::config::api_timeout_or(std::time::Duration::from_millis(8000)),
+        crate::config::api_timeout_capped(std::time::Duration::from_secs(8)),
         super::probe::probe_simple_icons(client, owner, repo),
     )
     .await

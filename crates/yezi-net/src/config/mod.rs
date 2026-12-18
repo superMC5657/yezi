@@ -9,6 +9,7 @@ mod template;
 mod tests;
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 pub(super) const EMBEDDED_CONFIG: &str = include_str!("../../../../config/yezi.toml");
 pub(crate) const CONFIG_FILE: &str = "yezi.toml";
@@ -208,6 +209,28 @@ pub fn api_timeout_or(fallback: std::time::Duration) -> std::time::Duration {
     } else {
         fallback
     }
+}
+
+/// 短探测使用自己的预算；全局 API 配置只能将它缩短。
+pub fn api_timeout_capped(preferred: Duration) -> Duration {
+    capped_timeout(get_project_config().network.api_timeout_seconds, preferred)
+}
+
+fn capped_timeout(secs: u64, preferred: Duration) -> Duration {
+    if secs == 0 {
+        preferred
+    } else {
+        preferred.min(Duration::from_secs(secs))
+    }
+}
+
+/// 单次建连最多等两分钟；显式配置 0 时使用 5 秒兜底。
+pub fn connect_timeout() -> Duration {
+    effective_connect_timeout(get_project_config().network.connect_timeout_seconds)
+}
+
+fn effective_connect_timeout(secs: u64) -> Duration {
+    Duration::from_secs(if secs == 0 { 5 } else { secs.min(120) })
 }
 
 #[cfg(test)]
