@@ -1,0 +1,10 @@
+
+# S09 isolated benchmark only: dependencies stay in the existing test profile.
+[profile.test.package.yezi-catalog]
+opt-level = 2
+
+[profile.test.package.yezi-recommend]
+opt-level = 2
+
+[profile.test.package.yezi-net]
+opt-level = 2
