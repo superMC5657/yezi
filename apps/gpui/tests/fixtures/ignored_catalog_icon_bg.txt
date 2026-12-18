@@ -1,0 +1,1 @@
+linear-gradient(135deg, #e11d48, #be123c)

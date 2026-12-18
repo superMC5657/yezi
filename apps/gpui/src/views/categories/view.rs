@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::components::app_card::CardFocus as _;
+use crate::i18n::t_static;
 
 impl Render for CategoriesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -94,8 +95,8 @@ impl Render for CategoriesView {
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .child(
                                 current_meta
-                                    .map(|m| t(locale, m.name_key).to_string())
-                                    .unwrap_or_else(|| t(locale, "categories.title").to_string()),
+                                    .map(|m| t_static(locale, m.name_key))
+                                    .unwrap_or_else(|| t_static(locale, "categories.title")),
                             ),
                     )
                     .child(CountBadge::new(if selected_cat.is_some() {
@@ -112,7 +113,7 @@ impl Render for CategoriesView {
                         .px(px(8.0))
                         .text_size(theme.typography.sm)
                         .icon(Icon::new(YeziIcon::ArrowLeft).size(px(13.0)))
-                        .label(t(locale, "categories.back_to_hall").to_string())
+                        .label(t_static(locale, "categories.back_to_hall"))
                         .on_click(move |_, _, cx| {
                             let _ = view_back.update(cx, |this, cx| {
                                 this.select_category(None, cx);
@@ -241,9 +242,7 @@ impl Render for CategoriesView {
                                                         .text_color(palette.text_primary)
                                                         .text_size(title_size)
                                                         .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                        .child(
-                                                            t(locale, meta.name_key).to_string(),
-                                                        ),
+                                                        .child(t_static(locale, meta.name_key)),
                                                 )
                                                 .child(
                                                     div()
@@ -295,7 +294,7 @@ impl Render for CategoriesView {
                                 .text_size(theme.typography.sm)
                                 .line_height(relative(1.5))
                                 .line_clamp(2)
-                                .child(t(locale, meta.desc_key).to_string()),
+                                .child(t_static(locale, meta.desc_key)),
                         )
                         .child(
                             h_flex()
@@ -400,16 +399,14 @@ impl Render for CategoriesView {
                         div().mb(px(16.0)).child(
                             FilterEmptyState::new(
                                 "categories-hall-filter-reset",
-                                t(locale, "categories.no_apps_device_filter").to_string(),
-                                t(locale, "categories.reset_device_filter").to_string(),
+                                t_static(locale, "categories.no_apps_device_filter"),
+                                t_static(locale, "categories.reset_device_filter"),
                                 move |_, _, cx| {
                                     store_reset_hall
                                         .update(cx, |s, cx| s.reset_platform_filter(cx));
                                 },
                             )
-                            .description(
-                                t(locale, "categories.no_apps_device_filter_desc").to_string(),
-                            ),
+                            .description(t_static(locale, "categories.no_apps_device_filter_desc")),
                         ),
                     )
                 })
@@ -448,8 +445,8 @@ impl Render for CategoriesView {
                 this.child(
                     FilterEmptyState::new(
                         "categories-sub-filter-reset",
-                        t(locale, "categories.category_empty_for_platform").to_string(),
-                        t(locale, "categories.reset_device_filter").to_string(),
+                        t_static(locale, "categories.category_empty_for_platform"),
+                        t_static(locale, "categories.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset_sub.update(cx, |s, cx| s.reset_platform_filter(cx));
                             let _ = view_reset.update(cx, |this, cx| {
@@ -488,7 +485,7 @@ impl Render for CategoriesView {
                         .justify_center()
                         .text_color(palette.text_secondary)
                         .text_size(theme.typography.base)
-                        .child(t(locale, "categories.list_loading").to_string()),
+                        .child(t_static(locale, "categories.list_loading")),
                 )
             })
             .when(self.error && !self.loading, |this| {
@@ -503,7 +500,7 @@ impl Render for CategoriesView {
                             div()
                                 .text_color(palette.text_primary)
                                 .text_size(theme.typography.base)
-                                .child(t(locale, "categories.list_error").to_string()),
+                                .child(t_static(locale, "categories.list_error")),
                         )
                         .child(
                             Button::new("categories-retry-btn")
@@ -511,7 +508,7 @@ impl Render for CategoriesView {
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
                                 .text_size(theme.typography.sm)
-                                .label(t(locale, "categories.retry").to_string())
+                                .label(t_static(locale, "categories.retry"))
                                 .on_click(move |_, _, cx| {
                                     let _ = view_retry.update(cx, |this, cx| this.retry(cx));
                                 }),
@@ -532,7 +529,7 @@ impl Render for CategoriesView {
                                 .h(theme.space(30.0))
                                 .px(px(12.0))
                                 .text_size(theme.typography.base)
-                                .label(t(locale, "categories.load_more").to_string())
+                                .label(t_static(locale, "categories.load_more"))
                                 .on_click(move |_, _, cx| {
                                     let _ = view_more.update(cx, |this, cx| this.load_more(cx));
                                 }),

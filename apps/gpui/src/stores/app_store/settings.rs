@@ -138,9 +138,17 @@ impl AppStore {
     ) {
         self.catalog
             .set_show_custom(self.library.settings.show_custom);
-        Locale::set(cx, self.library.settings.language);
-        if YeziTheme::try_global(cx).is_some() {
-            let settings = &self.library.settings;
+        let settings = &self.library.settings;
+        if cx.try_global::<Locale>().copied() != Some(settings.language) {
+            Locale::set(cx, settings.language);
+        }
+        // A receipt repeats the optimistic values. Only publish a different projection;
+        // the window appearance observer independently handles system light/dark changes.
+        if YeziTheme::try_global(cx).is_some_and(|theme| {
+            theme.preference != settings.theme
+                || theme.ui_scale != settings.ui_scale
+                || theme.font_scale != settings.font_scale
+        }) {
             apply_theme_settings(
                 settings.theme,
                 settings.ui_scale,

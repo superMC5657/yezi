@@ -12,6 +12,7 @@ use crate::views::settings::client_update_row::ClientUpdateRow;
 use crate::views::settings::{
     settings_fill_button_ext, settings_row, settings_row_label, settings_section,
 };
+use gpui::InteractiveElement as _;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, IntoElement,
     ParentElement as _, Render, Styled as _, Window,
@@ -92,6 +93,7 @@ impl Render for UpdatesRulesSection {
         };
 
         let card_body = v_flex()
+            .debug_selector(|| format!("settings-update-frequency-{active_update_freq}"))
             .w_full()
             .when_some(self.save_error.clone(), |this, err| {
                 this.child(div().px(px(16.0)).pt(px(8.0)).child(InlineNotice::new(

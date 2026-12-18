@@ -3,7 +3,7 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, CountBadge};
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t, t_args, t_static, Locale};
 use crate::stores::{AppStore, PlatformId, ViewFocus, ViewType, PLATFORM_IDS, VIEW_TYPES};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR};
 use gpui::{
@@ -117,7 +117,7 @@ impl Sidebar {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let (_, icon, i18n_key) = nav_slot_and_icon(view);
-        let label: SharedString = t(locale, i18n_key).to_string().into();
+        let label: SharedString = t_static(locale, i18n_key);
         let is_selected = current_view == view;
         let collapsed = self.is_collapsed;
 
@@ -210,12 +210,12 @@ impl Sidebar {
         let collapsed = self.is_collapsed;
 
         let label = if pid == PlatformId::Other {
-            t(locale, "nav.platforms_other").to_string()
+            t_static(locale, "nav.platforms_other")
         } else {
-            pid.default_label().to_string()
+            SharedString::new_static(pid.default_label())
         };
         let tip: SharedString = if collapsed {
-            label.into()
+            label.clone()
         } else {
             format!("{label} · {count}").into()
         };
@@ -373,9 +373,9 @@ impl Sidebar {
             .map(|this| match oauth_user {
                 Some(user) => {
                     let display = if user.is_expired {
-                        t(locale, "sidebar.account_expired_tag").to_string()
+                        t_static(locale, "sidebar.account_expired_tag")
                     } else {
-                        truncate_login(&user.login)
+                        truncate_login(&user.login).into()
                     };
                     let has_avatar = !user.avatar_url.trim().is_empty();
                     this.child(
@@ -425,7 +425,7 @@ impl Sidebar {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(t(locale, "sidebar.account_login_btn").to_string()),
+                                .child(t_static(locale, "sidebar.account_login_btn")),
                         )
                     }),
             })
@@ -581,7 +581,7 @@ impl Render for Sidebar {
                         .text_color(palette.text_tertiary)
                         .text_size(theme.typography.sm)
                         .font_weight(FONT_WEIGHT_MEDIUM)
-                        .child(t(locale, "nav.groups.discovery").to_string()),
+                        .child(t_static(locale, "nav.groups.discovery")),
                 )
             })
             .children(discovery_items)
@@ -603,7 +603,7 @@ impl Render for Sidebar {
                         .text_color(palette.text_tertiary)
                         .text_size(theme.typography.sm)
                         .font_weight(FONT_WEIGHT_MEDIUM)
-                        .child(t(locale, "nav.groups.assets").to_string()),
+                        .child(t_static(locale, "nav.groups.assets")),
                 )
             })
             .children(asset_items)
@@ -638,7 +638,7 @@ impl Render for Sidebar {
                                 .text_color(palette.text_tertiary)
                                 .text_size(theme.typography.sm)
                                 .font_weight(FONT_WEIGHT_MEDIUM)
-                                .child(t(locale, "nav.groups.platforms").to_string()),
+                                .child(t_static(locale, "nav.groups.platforms")),
                         )
                         .child(
                             div()
@@ -685,7 +685,7 @@ impl Render for Sidebar {
                                             }
                                         },
                                     ))
-                                    .child(t(locale, "nav.platforms_show_all").to_string()),
+                                    .child(t_static(locale, "nav.platforms_show_all")),
                             )
                         }),
                 )

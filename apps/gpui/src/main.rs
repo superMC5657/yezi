@@ -290,3 +290,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod render_regressions;

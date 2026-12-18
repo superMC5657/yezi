@@ -471,6 +471,7 @@ impl Render for NetworkAccountSection {
                             ),
                     )
                     .when(self.catalog_advanced_open, |this| {
+                        let this = this.debug_selector(|| "settings-catalog-expanded".into());
                         this.child(self.render_catalog_editor(locale, theme, cx))
                     })
                     .when_some(

@@ -16,7 +16,7 @@ pub mod storage;
 pub mod updates_rules;
 
 use crate::assets::YeziIcon;
-use crate::i18n::{t, Locale};
+use crate::i18n::{t, t_static, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewShell;
@@ -288,21 +288,13 @@ impl SettingsView {
                 }
             }
         });
-        let sub_store = cx.observe_in(&app_store, window, |this, _, window, cx| {
-            this.consume_navigation_focus(window, cx);
-            cx.notify();
+        let sub_store = cx.observe_in(&app_store, window, |this, store, window, cx| {
+            // No stored render projection: on re-entry the sections read the current store.
+            if store.read(cx).current_view() == ViewType::Settings {
+                this.consume_navigation_focus(window, cx);
+                cx.notify();
+            }
         });
-
-        let subs = vec![
-            sub_input,
-            sub_store,
-            cx.observe(&appearance, |_, _, cx| cx.notify()),
-            cx.observe(&updates_rules, |_, _, cx| cx.notify()),
-            cx.observe(&storage, |_, _, cx| cx.notify()),
-            cx.observe(&network, |_, _, cx| cx.notify()),
-            cx.observe(&affinity, |_, _, cx| cx.notify()),
-            cx.observe(&data_backup, |_, _, cx| cx.notify()),
-        ];
 
         let mut view = Self {
             app_store,
@@ -316,7 +308,7 @@ impl SettingsView {
             affinity,
             data_backup,
             affinity_anchor_top: Rc::new(Cell::new(None)),
-            _subscriptions: subs,
+            _subscriptions: vec![sub_input, sub_store],
         };
         view.consume_navigation_focus(window, cx);
         view
@@ -445,7 +437,7 @@ impl Render for SettingsView {
                                     .text_size(theme.typography.base)
                                     .font_weight(FONT_WEIGHT_REGULAR)
                                     .text_color(palette.text_tertiary)
-                                    .child(t(locale, "nav.items.settings").to_string()),
+                                    .child(t_static(locale, "nav.items.settings")),
                             )
                             .child(
                                 div()
@@ -459,7 +451,7 @@ impl Render for SettingsView {
                                     .text_size(theme.typography.md)
                                     .font_weight(FONT_WEIGHT_SEMIBOLD)
                                     .text_color(palette.text_primary)
-                                    .child(t(locale, "settings.general_preferences").to_string()),
+                                    .child(t_static(locale, "settings.general_preferences")),
                             ),
                     )
                     .child(
@@ -536,7 +528,7 @@ impl Render for SettingsView {
                         .text_center()
                         .text_size(theme.typography.base)
                         .text_color(palette.text_tertiary)
-                        .child(t(locale, "settings.search_no_results").to_string()),
+                        .child(t_static(locale, "settings.search_no_results")),
                 )
             })
     }

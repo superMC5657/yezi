@@ -1,6 +1,7 @@
 //! `StarredFeed` 的渲染层。
 
 use super::*;
+use crate::i18n::t_static;
 
 impl Render for StarredFeed {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -152,7 +153,7 @@ impl Render for StarredFeed {
                     .text_center()
                     .text_size(theme.typography.base)
                     .text_color(palette.text_secondary)
-                    .child(t(locale, "favorites.syncing").to_string())
+                    .child(t_static(locale, "favorites.syncing"))
                     .into_any_element()
             } else if total_loaded == 0 && !self.loading {
                 if error_msg.is_some() {
@@ -169,14 +170,14 @@ impl Render for StarredFeed {
             } else if filtered_count == 0 && total_loaded > 0 {
                 FilterEmptyState::new(
                     "starred-filter-empty-reset",
-                    t(locale, "favorites.starred_filter_empty_title").to_string(),
-                    t(locale, "favorites.reset_device_filter").to_string(),
+                    t_static(locale, "favorites.starred_filter_empty_title"),
+                    t_static(locale, "favorites.reset_device_filter"),
                     move |_, _, cx| {
                         store_reset_plat.update(cx, |s, cx| s.reset_platform_filter(cx));
                     },
                 )
                 .icon(YeziIcon::Star)
-                .description(t(locale, "favorites.starred_filter_empty_desc").to_string())
+                .description(t_static(locale, "favorites.starred_filter_empty_desc"))
                 .into_any_element()
             } else {
                 v_flex()
@@ -192,7 +193,7 @@ impl Render for StarredFeed {
                                 div()
                                     .text_size(theme.typography.base)
                                     .text_color(palette.text_secondary)
-                                    .child(t(locale, "favorites.starred_order_hint").to_string()),
+                                    .child(t_static(locale, "favorites.starred_order_hint")),
                             )
                             .child(
                                 Button::new("starred-favorite-cataloged")
@@ -246,9 +247,9 @@ impl Render for StarredFeed {
                                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                                             .text_color(palette.text_primary)
                                             .child(if self.loading_more {
-                                                t(locale, "search.online_loading_more").to_string()
+                                                t_static(locale, "search.online_loading_more")
                                             } else {
-                                                t(locale, "search.online_armed_more").to_string()
+                                                t_static(locale, "search.online_armed_more")
                                             }),
                                     )
                                     .child(

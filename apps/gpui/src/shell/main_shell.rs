@@ -128,25 +128,12 @@ impl MainShellView {
     pub fn modal_stack<'a>(&self, cx: &'a App) -> &'a [OpenModal] {
         &self.app_store.read(cx).navigation.modal_stack
     }
-
-    fn render_modal_host_slot(&self, cx: &App) -> Option<AnyElement> {
-        if self.app_store.read(cx).navigation.modal_stack.is_empty() {
-            return None;
-        }
-        Some(
-            self.modal_host
-                .clone()
-                .cached(StyleRefinement::default().absolute().inset_0().size_full())
-                .into_any_element(),
-        )
-    }
 }
 
 impl Render for MainShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.shell");
         let sidebar_width = self.sidebar.read(cx).width();
-        let modal_overlay = self.render_modal_host_slot(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
@@ -202,8 +189,13 @@ impl Render for MainShellView {
                             .cached(StyleRefinement::default().flex_1().min_w_0().h_full()),
                     ),
             )
-            // 弹窗托管层位于主内容上方、`ToastLayer` 下方（GPUI 后子元素绘制在最前）
-            .when_some(modal_overlay, |this, modal| this.child(modal))
+            // Keep the host attached above content and below review/toasts. Its empty
+            // render is an inert div; the host can invalidate itself without shell notify.
+            .child(
+                self.modal_host
+                    .clone()
+                    .cached(StyleRefinement::default().absolute().inset_0().size_full()),
+            )
             .child(self.review.clone())
             .children(self.toast_layer.clone())
     }

@@ -6,7 +6,7 @@ use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
 };
-use crate::i18n::{t, Locale};
+use crate::i18n::{t_static, Locale};
 use crate::stores::selectors::count_platform_rows;
 use crate::stores::{AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -342,15 +342,15 @@ impl Render for LatestView {
         let window_options = vec![
             SegmentedOption::new(
                 LatestTimeWindow::Days7,
-                t(locale, "latest.filter_7d").to_string(),
+                t_static(locale, "latest.filter_7d"),
             ),
             SegmentedOption::new(
                 LatestTimeWindow::Days30,
-                t(locale, "latest.filter_30d").to_string(),
+                t_static(locale, "latest.filter_30d"),
             ),
             SegmentedOption::new(
                 LatestTimeWindow::Days90,
-                t(locale, "latest.filter_90d").to_string(),
+                t_static(locale, "latest.filter_90d"),
             ),
         ];
 
@@ -389,7 +389,7 @@ impl Render for LatestView {
                                     .text_color(palette.text_primary)
                                     .text_size(theme.typography.base)
                                     .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .child(t(locale, "latest.title").to_string()),
+                                    .child(t_static(locale, "latest.title")),
                             )
                             .when(show_count_badge, |this| {
                                 this.child(CountBadge::new(badge_val))
@@ -417,20 +417,20 @@ impl Render for LatestView {
                 this.child(
                     FilterEmptyState::new(
                         "latest-filter-reset",
-                        t(locale, "categories.no_apps_device_filter").to_string(),
-                        t(locale, "categories.reset_device_filter").to_string(),
+                        t_static(locale, "categories.no_apps_device_filter"),
+                        t_static(locale, "categories.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset.update(cx, |s, cx| s.reset_platform_filter(cx));
                         },
                     )
-                    .description(t(locale, "categories.no_apps_device_filter_desc").to_string()),
+                    .description(t_static(locale, "categories.no_apps_device_filter_desc")),
                 )
             })
             .when(window_empty, |this| {
                 let desc = if self.active_window == LatestTimeWindow::Days90 {
-                    t(locale, "latest.empty_desc_90d").to_string()
+                    t_static(locale, "latest.empty_desc_90d")
                 } else {
-                    t(locale, "latest.empty_desc").to_string()
+                    t_static(locale, "latest.empty_desc")
                 };
                 this.child(
                     v_flex()
@@ -459,7 +459,7 @@ impl Render for LatestView {
                                     * theme.font_scale.factor()))
                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                 .text_color(palette.text_primary)
-                                .child(t(locale, "latest.empty_title").to_string()),
+                                .child(t_static(locale, "latest.empty_title")),
                         )
                         .child(
                             div()
@@ -481,7 +481,7 @@ impl Render for LatestView {
                                             .h(theme.space(28.0))
                                             .px(px(8.0))
                                             .text_size(theme.typography.sm)
-                                            .label(t(locale, "latest.switch_to_30d").to_string())
+                                            .label(t_static(locale, "latest.switch_to_30d"))
                                             .on_click(move |_, _, cx| {
                                                 let _ = v30.update(cx, |this, cx| {
                                                     this.set_window(LatestTimeWindow::Days30, cx);
@@ -497,7 +497,7 @@ impl Render for LatestView {
                                             .h(theme.space(28.0))
                                             .px(px(8.0))
                                             .text_size(theme.typography.sm)
-                                            .label(t(locale, "latest.switch_to_90d").to_string())
+                                            .label(t_static(locale, "latest.switch_to_90d"))
                                             .on_click(move |_, _, cx| {
                                                 let _ = v90.update(cx, |this, cx| {
                                                     this.set_window(LatestTimeWindow::Days90, cx);
@@ -512,9 +512,7 @@ impl Render for LatestView {
                                             .h(theme.space(28.0))
                                             .px(px(8.0))
                                             .text_size(theme.typography.sm)
-                                            .label(
-                                                t(locale, "latest.explore_categories").to_string(),
-                                            )
+                                            .label(t_static(locale, "latest.explore_categories"))
                                             .on_click(move |_, _, cx| {
                                                 store_cat.update(cx, |s, cx| {
                                                     s.navigate(ViewType::Categories, cx);
@@ -557,7 +555,7 @@ impl Render for LatestView {
                         .justify_center()
                         .text_color(palette.text_secondary)
                         .text_size(theme.typography.base)
-                        .child(t(locale, "latest.list_loading").to_string()),
+                        .child(t_static(locale, "latest.list_loading")),
                 )
             })
             .when(self.error && !self.loading, |this| {
@@ -572,7 +570,7 @@ impl Render for LatestView {
                             div()
                                 .text_color(palette.text_primary)
                                 .text_size(theme.typography.base)
-                                .child(t(locale, "latest.list_error").to_string()),
+                                .child(t_static(locale, "latest.list_error")),
                         )
                         .child(
                             Button::new("latest-retry-btn")
@@ -580,7 +578,7 @@ impl Render for LatestView {
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
                                 .text_size(theme.typography.sm)
-                                .label(t(locale, "latest.retry").to_string())
+                                .label(t_static(locale, "latest.retry"))
                                 .on_click(move |_, _, cx| {
                                     let _ = view_retry.update(cx, |this, cx| this.retry(cx));
                                 }),
@@ -603,7 +601,7 @@ impl Render for LatestView {
                                     .h(theme.space(30.0))
                                     .px(px(12.0))
                                     .text_size(theme.typography.base)
-                                    .label(t(locale, "latest.load_more").to_string())
+                                    .label(t_static(locale, "latest.load_more"))
                                     .on_click(move |_, _, cx| {
                                         let _ = view_more.update(cx, |this, cx| this.load_more(cx));
                                     }),

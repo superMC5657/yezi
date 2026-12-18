@@ -264,6 +264,8 @@ pub struct FavoritesView {
     hydrated_sig: Option<(u64, Vec<String>)>,
     /// 本次进入视图内用户是否手动切过页签（离页复位）；手动选签后不再自动落「关注」签。
     user_picked_tab: bool,
+    route_active: bool,
+    offscreen_dirty: bool,
     last_reported_counts: Option<PlatformCounts>,
     _subscriptions: Vec<Subscription>,
 }
@@ -294,18 +296,21 @@ impl FavoritesView {
                 }
                 AppEvent::DataImported | AppEvent::CustomAppsChanged { .. } => {
                     this.hydrated_sig = None;
-                    cx.notify();
+                    this.notify_if_active(cx);
                 }
                 _ => {}
             },
         );
         let sub_store = cx.observe(&app_store, |this, _, cx| {
-            this.sync_route_and_hydration(cx);
-            cx.notify();
+            if this.sync_route_and_hydration(cx) {
+                cx.notify();
+            }
         });
         let sub_starred = cx.observe(&starred_feed, |this, _, cx| {
-            this.sync_platform_counts(cx);
-            cx.notify();
+            if this.is_active(cx) {
+                this.sync_platform_counts(cx);
+                cx.notify();
+            }
         });
 
         let mut view = Self {
@@ -317,6 +322,8 @@ impl FavoritesView {
             search_input,
             hydrated_sig: None,
             user_picked_tab: false,
+            route_active: false,
+            offscreen_dirty: false,
             last_reported_counts: None,
             _subscriptions: vec![sub_input, sub_events, sub_store, sub_starred],
         };
@@ -353,7 +360,19 @@ impl FavoritesView {
         self.search_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
         });
-        cx.notify();
+        self.notify_if_active(cx);
+    }
+
+    fn is_active(&self, cx: &App) -> bool {
+        self.app_store.read(cx).current_view() == ViewType::Favorites
+    }
+
+    fn notify_if_active(&mut self, cx: &mut Context<Self>) {
+        if self.is_active(cx) {
+            cx.notify();
+        } else {
+            self.offscreen_dirty = true;
+        }
     }
 
     #[cfg(test)]
@@ -390,21 +409,23 @@ impl FavoritesView {
         pools
     }
 
-    fn sync_route_and_hydration(&mut self, cx: &mut Context<Self>) {
-        let current_view = self.app_store.read(cx).navigation.current_view;
-        if current_view != ViewType::Favorites {
-            self.user_picked_tab = false;
-            self.pools = None;
-            self.sync_tab_activity(cx);
-            if self.last_reported_counts.is_some() {
+    fn sync_route_and_hydration(&mut self, cx: &mut Context<Self>) -> bool {
+        let active = self.is_active(cx);
+        let was_active = std::mem::replace(&mut self.route_active, active);
+        if !active {
+            self.offscreen_dirty = true;
+            if was_active {
+                // Stop the watched/starred feeds once when leaving, not on every hidden notify.
+                self.user_picked_tab = false;
+                self.sync_tab_activity(cx);
                 self.last_reported_counts = None;
-                self.app_store.update(cx, |s, cx| {
-                    s.report_view_platform_counts(ViewType::Favorites, None, cx);
-                });
             }
-            return;
+            return false;
         }
 
+        if std::mem::take(&mut self.offscreen_dirty) {
+            self.pools = None;
+        }
         let notification_count = self.app_store.read(cx).library.watch_notifications.len();
         if should_auto_open_watched(self.user_picked_tab, self.active_tab, notification_count) {
             self.user_picked_tab = true;
@@ -413,6 +434,7 @@ impl FavoritesView {
         self.sync_tab_activity(cx);
         self.maybe_hydrate_uncataloged(cx);
         self.sync_platform_counts(cx);
+        true
     }
 
     fn maybe_hydrate_uncataloged(&mut self, cx: &mut Context<Self>) {
@@ -461,7 +483,7 @@ impl FavoritesView {
                     s.set_uncataloged_extra_apps(by_id.into_values().collect(), cx);
                 });
                 this.sync_platform_counts(cx);
-                cx.notify();
+                this.notify_if_active(cx);
             },
         )
         .detach();

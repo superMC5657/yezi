@@ -12,7 +12,7 @@ pub use search_controller::{
 
 use crate::assets::YeziIcon;
 use crate::components::{AppCard, AppCardVariant, CountBadge, FilterEmptyState};
-use crate::i18n::{t, Locale};
+use crate::i18n::{t_static, Locale};
 use crate::stores::{AppEvent, AppStore, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewRoute;
@@ -202,14 +202,14 @@ impl Render for SearchResultsView {
                 .child(
                     FilterEmptyState::new(
                         "search-platform-reset",
-                        t(locale, "featured.empty_title").to_string(),
-                        t(locale, "featured.reset_device_filter").to_string(),
+                        t_static(locale, "featured.empty_title"),
+                        t_static(locale, "featured.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset.update(cx, |s, cx| s.reset_platform_filter(cx));
                         },
                     )
                     .icon(YeziIcon::Search)
-                    .description(t(locale, "featured.empty_desc").to_string()),
+                    .description(t_static(locale, "featured.empty_desc")),
                 )
                 .into_any_element();
         }
@@ -280,7 +280,7 @@ impl Render for SearchResultsView {
                             .text_color(palette.text_primary)
                             .text_size(theme.typography.base)
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .child(t(locale, "search.local_results").to_string()),
+                            .child(t_static(locale, "search.local_results")),
                     )
                     .when(!is_searching_local, |row| {
                         row.child(CountBadge::new(local_total))
@@ -290,14 +290,14 @@ impl Render for SearchResultsView {
                 this.child(
                     FilterEmptyState::new(
                         "search-local-filter-reset",
-                        t(locale, "featured.empty_title").to_string(),
-                        t(locale, "featured.reset_device_filter").to_string(),
+                        t_static(locale, "featured.empty_title"),
+                        t_static(locale, "featured.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset_local.update(cx, |s, cx| s.reset_platform_filter(cx));
                         },
                     )
                     .icon(YeziIcon::Search)
-                    .description(t(locale, "featured.empty_desc").to_string()),
+                    .description(t_static(locale, "featured.empty_desc")),
                 )
             })
             .when(local_count == 0 && !local_filtered_out, |this| {
@@ -310,7 +310,7 @@ impl Render for SearchResultsView {
                         .text_center()
                         .text_color(palette.text_tertiary)
                         .text_size(theme.typography.xs)
-                        .child(t(locale, "search.local_empty").to_string()),
+                        .child(t_static(locale, "search.local_empty")),
                 )
             })
             .when(local_count > 0, |this| this.child(local_cards))
@@ -328,7 +328,7 @@ impl Render for SearchResultsView {
                                 .h(theme.space(30.0))
                                 .px(px(12.0))
                                 .text_size(theme.typography.base)
-                                .label(t(locale, "search.local_load_more").to_string())
+                                .label(t_static(locale, "search.local_load_more"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.local_visible_count != local_count
                                         || this.app_store.read(cx).search.search_seq != seq
