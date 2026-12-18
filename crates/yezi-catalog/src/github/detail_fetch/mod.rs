@@ -72,21 +72,18 @@ pub(crate) fn repo_real_description_from_etag(
             Ok(Some(p)) => p,
             _ => continue,
         };
-        let desc_opt = serde_json::from_str::<serde_json::Value>(&payload)
-            .ok()
-            .and_then(|v| {
-                v.get("description")
-                    .and_then(|d| d.as_str())
-                    .map(|s| s.to_string())
-            })
-            .map(|s: String| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .filter(|s| !is_placeholder_description(s));
-        if let Some(real) = desc_opt {
+        if let Some(real) = real_description_from_payload(&payload) {
             return Some(real);
         }
     }
     None
+}
+
+pub(crate) fn real_description_from_payload(payload: &str) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let description = doc.get("description")?.as_str()?.trim();
+    (!description.is_empty() && !is_placeholder_description(description))
+        .then(|| description.to_owned())
 }
 
 /// 详情页内部解析的仓库基础信息与收录项。

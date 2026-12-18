@@ -22,6 +22,27 @@ fn parse_releases(raw: &str) -> Vec<ReleaseAsset> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+// Same classification as the former full-detail recent-history path (including
+// download-only assets); avoid changing the platforms exposed by the detail DAO.
+fn detail_summary_platforms(
+    app_id: &str,
+    repo: &str,
+    forge: Option<&str>,
+    mut releases: Vec<ReleaseAsset>,
+) -> Option<String> {
+    if releases.is_empty() {
+        return None;
+    }
+    let platforms = yezi_assets::heal_release_assets_with_gate(
+        &mut releases,
+        repo,
+        yezi_assets::TargetHost::current(),
+        yezi_assets::size_gate_for_app(app_id, forge),
+    );
+    // Empty is a valid classification and is distinct from no releases.
+    Some(serde_json::to_string(&platforms).expect("string array serializes"))
+}
+
 fn parse_readme_variants(raw: Option<String>) -> Option<Vec<ReadmeVariant>> {
     let text = raw?;
     if text.trim().is_empty() {
@@ -147,24 +168,75 @@ impl Database {
         app_ids: &[String],
         with_releases: bool,
     ) -> Result<HashMap<String, AppDetail>> {
+        self.app_detail_projections(
+            app_ids,
+            "platforms_json",
+            if with_releases { "releases_json" } else { "''" },
+        )
+    }
+
+    /// History projection: retain legacy release-based platform healing without
+    /// selecting the release, README, or changelog bodies.
+    pub fn get_recent_app_detail_summaries_batch(
+        &self,
+        app_ids: &[String],
+    ) -> Result<HashMap<String, AppDetail>> {
+        self.app_detail_projections(
+            app_ids,
+            "COALESCE(summary_platforms_json, platforms_json)",
+            "''",
+        )
+    }
+
+    fn app_detail_projections(
+        &self,
+        app_ids: &[String],
+        platforms_col: &str,
+        releases_col: &str,
+    ) -> Result<HashMap<String, AppDetail>> {
         let keys: Vec<_> = dedup_clean_refs(app_ids)
             .into_iter()
             .map(str::to_lowercase)
             .collect();
-        let releases_col = if with_releases { "releases_json" } else { "''" };
         let rows = self.query_in_chunks(
             &keys,
             |ph| {
                 format!(
                     "SELECT app_id, name, owner, repo, description, description_en, \
                      icon, icon_bg, stars, forks, license, latest_version, category, category_name, \
-                     forge, forge_host, homepage, platforms_json, '', '', NULL, {releases_col}, cached_at, is_private \
+                     forge, forge_host, homepage, {platforms_col}, '', '', NULL, {releases_col}, cached_at, is_private \
                      FROM app_details WHERE app_id IN ({ph})"
                 )
             },
             row_to_app_detail,
         )?;
         Ok(rows.into_iter().map(|d| (d.core.id.clone(), d)).collect())
+    }
+
+    pub(crate) fn backfill_detail_summary_platforms(&self) -> Result<()> {
+        self.require_transaction()?;
+        // Stream the existing cache one body at a time, ordered by a stable key
+        // so updating the projected field cannot affect the remaining rows.
+        let mut stmt = self.conn.prepare(
+            "SELECT app_id, repo, forge, releases_json FROM app_details
+             WHERE releases_json <> '[]' ORDER BY app_id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let repo: String = row.get(1)?;
+            let forge: Option<String> = opt_non_empty(row.get(2)?);
+            let releases = parse_releases(&row.get::<_, String>(3)?);
+            if let Some(platforms) =
+                detail_summary_platforms(&id, &repo, forge.as_deref(), releases)
+            {
+                self.exec_write(
+                    "UPDATE app_details SET summary_platforms_json=?2 WHERE app_id=?1",
+                    params![id, platforms],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// 刷新 `app_details.cached_at` 时间戳（304 命中零开销延长保鲜期）。
@@ -224,6 +296,16 @@ impl Database {
         let platforms_json =
             serde_json::to_string(&detail.core.platforms).unwrap_or_else(|_| "[]".into());
         let releases_json = serde_json::to_string(&detail.releases).unwrap_or_else(|_| "[]".into());
+        let summary_platforms_json = detail_summary_platforms(
+            &clean_id,
+            &detail.core.repo,
+            detail
+                .core
+                .forge
+                .as_deref()
+                .filter(|f| !f.trim().is_empty()),
+            detail.releases.clone(),
+        );
         let readme_variants_json: Option<String> = detail
             .readme_variants
             .as_ref()
@@ -237,13 +319,13 @@ impl Database {
                 icon, icon_bg, stars, forks, license, latest_version,
                 category, category_name, forge, forge_host, homepage,
                 platforms_json, changelog, readme_markdown,
-                readme_variants_json, releases_json, cached_at, is_private
+                readme_variants_json, releases_json, cached_at, is_private, summary_platforms_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20,
-                ?21, ?22, ?23, ?24
+                ?21, ?22, ?23, ?24, ?25
             )
             ON CONFLICT(app_id) DO UPDATE SET
                 name = excluded.name,
@@ -268,7 +350,8 @@ impl Database {
                 readme_variants_json = excluded.readme_variants_json,
                 releases_json = excluded.releases_json,
                 cached_at = excluded.cached_at,
-                is_private = excluded.is_private;
+                is_private = excluded.is_private,
+                summary_platforms_json = excluded.summary_platforms_json;
             "#,
             params![
                 clean_id,
@@ -295,6 +378,7 @@ impl Database {
                 releases_json,
                 now,
                 detail.is_private as i64,
+                summary_platforms_json,
             ],
         )?;
         Ok(())

@@ -147,15 +147,28 @@ impl CatalogService {
         url: &str,
     ) -> rusqlite::Result<Option<String>> {
         // 拿到直连全量响应才能撤下镜像补位条目，即使官方 ETag 本身没有改变。
-        if url == official_url()
-            && db
-                .catalog_snapshot_urls()?
-                .iter()
-                .any(|key| key == OFFICIAL_SUPPLEMENT)
-        {
+        if url == official_url() {
+            if db.has_catalog_source_snapshot(OFFICIAL_SUPPLEMENT)? {
+                return Ok(None);
+            }
+        } else if db.catalog_snapshot_is_trusted(url)? {
             return Ok(None);
         }
-        Ok(cached_snapshot(db, url)?.and_then(|s| s.etag))
+        db.get_catalog_source_etag(url)
+    }
+
+    /// HTTP conditional requests may use only a snapshot whose exact contents
+    /// passed validation. A body/validator write invalidates this bit in SQLite;
+    /// inspecting it never loads the body into the conditional request path.
+    pub fn conditional_manifest_etag(
+        &self,
+        db: &Database,
+        url: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        if !db.can_reuse_catalog_source_etag(url)? {
+            return Ok(None);
+        }
+        self.cached_manifest_etag(db, url)
     }
 
     /// 与设置写入共用调用方事务；在提交前 read_projection、提交后 publish_projection。
@@ -241,6 +254,11 @@ impl CatalogService {
             };
             if changed {
                 db.save_catalog_snapshot_in_tx(url, &snapshot)?;
+            }
+            // A verified existing snapshot (including a v13 cache read during
+            // bootstrap) can participate without an extra round trip or rewrite.
+            if snapshot.etag.is_some() {
+                db.confirm_catalog_source_snapshot_in_tx(url)?;
             }
             for item in &snapshot.items {
                 if seen.insert(item.id.clone()) {

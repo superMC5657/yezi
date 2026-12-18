@@ -659,8 +659,17 @@ mod tests {
             [],
         )
         .unwrap();
-        // Simulate a mixed-case legacy row, then perform the actual normalizing migration.
-        db.conn.pragma_update(None, "user_version", 12).unwrap();
+        // Restore the v12 fixture layout as well as its stamp before exercising
+        // the real normalization chain on the mixed-case row.
+        db.conn
+            .execute_batch(
+                "DROP TABLE launchpad_feed_baselines;
+             DROP TRIGGER catalog_snapshot_condition_invalidated;
+             ALTER TABLE catalog_source_snapshots DROP COLUMN conditional_ready;
+             ALTER TABLE app_details DROP COLUMN summary_platforms_json;
+             PRAGMA user_version=12;",
+            )
+            .unwrap();
         db.init_schema().unwrap();
         db.add_favorite("acme/player", true).unwrap();
         db.record_app_view_at("acme/viewed", 1_700_000_000).unwrap();

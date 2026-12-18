@@ -243,6 +243,61 @@ async fn removed_while_fetching_discards_late_results_even_after_readding() {
 }
 
 #[tokio::test]
+async fn corrupt_snapshot_forces_unconditional_request_then_repairs_validator() {
+    let server = serve(|req| {
+        if req.to_ascii_lowercase().contains("if-none-match:") {
+            return Reply::status("304 Not Modified");
+        }
+        Reply::ok(serde_json::json!([item("tool", "Tool")]).to_string()).header("ETag", "\"v1\"")
+    })
+    .await;
+    let db = Database::open_in_memory().unwrap();
+    write_extras(&db, &[&server.base]);
+    let config = without_primary();
+    let state = restart(db, &config);
+    assert!(
+        sync_with_config(&state, false, &config)
+            .await
+            .unwrap()
+            .updated
+    );
+    {
+        let db = state.db().unwrap();
+        clear_catalog_sync_cycle(&db).unwrap();
+        assert_eq!(
+            state
+                .catalog
+                .cached_manifest_etag(&db, &server.base)
+                .unwrap()
+                .as_deref(),
+            Some("\"v1\"")
+        );
+        db.exec_write(
+            "UPDATE catalog_source_snapshots SET items_json='{' WHERE url=?1",
+            [&server.base],
+        )
+        .unwrap();
+    }
+    assert!(
+        sync_with_config(&state, false, &config)
+            .await
+            .unwrap()
+            .updated
+    );
+    clear_catalog_sync_cycle(&state.db().unwrap()).unwrap();
+    let not_modified = sync_with_config(&state, false, &config).await.unwrap();
+    assert!(!not_modified.updated);
+    assert_eq!(not_modified.failed_sources, 0);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[0].to_ascii_lowercase().contains("if-none-match:"));
+    assert!(!requests[1].to_ascii_lowercase().contains("if-none-match:"));
+    assert!(requests[2]
+        .to_ascii_lowercase()
+        .contains("if-none-match: \"v1\""));
+}
+
+#[tokio::test]
 async fn unsolicited_304_is_not_success_without_a_snapshot() {
     let server = serve(|_| Reply::status("304 Not Modified")).await;
     let db = Database::open_in_memory().unwrap();

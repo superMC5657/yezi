@@ -144,6 +144,21 @@ impl Database {
         Ok(())
     }
 
+    /// Compare-and-touch only the representation validated by a 304 response.
+    pub fn touch_etag_if_matches(
+        &self,
+        url: &str,
+        etag: &str,
+        payload: &str,
+        timestamp: i64,
+    ) -> Result<bool> {
+        Ok(self.exec_write(
+            "UPDATE api_etag_cache SET last_checked_at=?4
+             WHERE endpoint_url=?1 AND etag=?2 AND payload_json=?3",
+            params![url, etag, payload, timestamp],
+        )? != 0)
+    }
+
     /// 删除指定端点的 ETag 缓存记录（如分页收缩时清理不再存在的尾页缓存）。
     pub fn delete_etag(&self, endpoint_url: &str) -> Result<()> {
         self.exec_write(

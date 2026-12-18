@@ -280,7 +280,7 @@ async fn sync_with_config(
                     let etag = if force {
                         None
                     } else {
-                        state.catalog.cached_manifest_etag(&db, url)?
+                        state.catalog.conditional_manifest_etag(&db, url)?
                     };
                     requests.push((index, url.clone(), etag));
                 }

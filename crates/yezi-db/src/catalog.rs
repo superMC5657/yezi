@@ -108,7 +108,41 @@ impl Database {
         })
     }
 
-    /// 损坏的 JSON 视为缓存缺失，不能只拿 ETag 做条件请求。
+    /// Read the HTTP validator without selecting or decoding the manifest body.
+    pub fn get_catalog_source_etag(&self, source_url: &str) -> Result<Option<String>> {
+        self.query_scalar_opt::<Option<String>, _>(
+            "SELECT etag FROM catalog_source_snapshots WHERE url=?1",
+            [source_url],
+        )
+        .map(Option::flatten)
+    }
+
+    pub fn has_catalog_source_snapshot(&self, source_url: &str) -> Result<bool> {
+        self.record_exists(
+            "SELECT 1 FROM catalog_source_snapshots WHERE url=?1",
+            [source_url],
+        )
+    }
+
+    pub fn can_reuse_catalog_source_etag(&self, source_url: &str) -> Result<bool> {
+        self.record_exists(
+            "SELECT 1 FROM catalog_source_snapshots WHERE url=?1 AND conditional_ready=1",
+            [source_url],
+        )
+    }
+
+    /// Only after the catalog layer validates the exact stored payload.
+    pub fn confirm_catalog_source_snapshot_in_tx(&self, source_url: &str) -> Result<()> {
+        self.require_transaction()?;
+        self.exec_write(
+            "UPDATE catalog_source_snapshots SET conditional_ready=1
+             WHERE url=?1 AND conditional_ready=0 AND etag IS NOT NULL",
+            [source_url],
+        )?;
+        Ok(())
+    }
+
+    /// 完整读取时，损坏的 JSON 视为快照缺失。
     pub fn catalog_snapshot(&self, url: &str) -> Result<Option<StoredCatalogSnapshot>> {
         self.conn
             .prepare_cached(

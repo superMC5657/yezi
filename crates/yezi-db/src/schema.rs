@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 13;
+const CURRENT_USER_VERSION: i64 = 14;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -542,6 +542,7 @@ impl Database {
                     10 => self.migrate_v10_to_v11()?,
                     11 => self.migrate_v11_to_v12()?,
                     12 => self.migrate_v12_to_v13()?,
+                    13 => self.migrate_v13_to_v14()?,
                     other => {
                         return Err(rusqlite::Error::SqliteFailure(
                             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -864,6 +865,46 @@ impl Database {
             }
         }
         self.conn.execute_batch(include_str!("indexes_v13.sql"))
+    }
+
+    fn migrate_v13_to_v14(&self) -> Result<()> {
+        self.ensure_column(
+            "app_details",
+            "summary_platforms_json",
+            "ALTER TABLE app_details ADD COLUMN summary_platforms_json TEXT",
+        )?;
+        self.ensure_column(
+            "catalog_source_snapshots",
+            "conditional_ready",
+            "ALTER TABLE catalog_source_snapshots ADD COLUMN conditional_ready INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.conn.execute_batch(
+            "CREATE TRIGGER catalog_snapshot_condition_invalidated
+                AFTER UPDATE OF items_json, etag, trusted ON catalog_source_snapshots
+                WHEN OLD.conditional_ready <> 0 BEGIN
+                    UPDATE catalog_source_snapshots SET conditional_ready=0 WHERE url=NEW.url;
+                END;
+             CREATE TABLE launchpad_feed_baselines (
+                feed_key TEXT NOT NULL REFERENCES launchpad_feed_cache(source_url) ON DELETE CASCADE,
+                item_order INTEGER NOT NULL,
+                repo_id TEXT,
+                discussion_repo TEXT NOT NULL,
+                discussion_number INTEGER NOT NULL,
+                node_id TEXT NOT NULL,
+                base_upvotes INTEGER NOT NULL,
+                base_comments INTEGER,
+                base_stars INTEGER NOT NULL,
+                base_forks INTEGER NOT NULL,
+                latest_version TEXT,
+                PRIMARY KEY (feed_key, item_order)
+             );
+             CREATE INDEX idx_launchpad_feed_baselines_discussion
+                ON launchpad_feed_baselines(feed_key, discussion_repo, discussion_number);
+             CREATE INDEX idx_launchpad_feed_baselines_repo
+                ON launchpad_feed_baselines(feed_key, repo_id);"
+        )?;
+        self.backfill_detail_summary_platforms()?;
+        self.backfill_launchpad_feed_baselines()
     }
 
     /// 读 `PRAGMA user_version`（迁移链与 schema 迁移测试共用读口）。

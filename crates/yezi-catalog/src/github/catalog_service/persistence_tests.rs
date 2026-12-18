@@ -760,16 +760,24 @@ fn only_valid_source_snapshots_enable_conditional_fetch_or_official_seed() {
     let official = sources::official_url();
     db.seed_catalog_apps_if_empty(&[item("o/legacy")]).unwrap();
     db.save_etag(official, "unrelated", "[]", 123).unwrap();
-    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+    assert_eq!(svc.conditional_manifest_etag(&db, official).unwrap(), None);
     reconcile(&svc, &db, Some(official), &[], &[]);
     assert!(!svc.is_cataloged("o/legacy"));
     assert!(svc.get_catalog_count() > 0);
-    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+    assert_eq!(svc.conditional_manifest_etag(&db, official).unwrap(), None);
     reconcile(&svc, &db, None, &[A], &[snapshot(A, "a", &["o/a"])]);
     assert_eq!(svc.get_catalog_count(), 1);
+    assert_eq!(
+        svc.conditional_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("a")
+    );
     db.exec_write("UPDATE catalog_source_snapshots SET items_json = '{'", [])
         .unwrap();
-    assert_eq!(svc.cached_manifest_etag(&db, A).unwrap(), None);
+    assert_eq!(svc.conditional_manifest_etag(&db, A).unwrap(), None);
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("a")
+    );
     reconcile(&svc, &db, None, &[A], &[]);
     assert_eq!(svc.get_catalog_count(), 0);
     assert!(db.catalog_snapshot_urls().unwrap().is_empty());
@@ -1057,4 +1065,28 @@ fn changed_and_removed_source_discard_derived_metadata_but_keep_repo_data_and_ic
     assert!(fav_flag(&db, "o/replace"));
     assert!(!fav_flag(&db, "o/remove"));
     assert_eq!(db.get_favorites().unwrap().len(), 2);
+}
+
+#[test]
+fn cached_manifest_validator_does_not_parse_items_json() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    db.exec_write(
+        "INSERT INTO catalog_source_snapshots(url,items_json,etag,trusted)
+         VALUES(?1,'not a JSON document','W/tag',0)",
+        [A],
+    )
+    .unwrap();
+    assert!(db.catalog_snapshot(A).unwrap().is_none());
+    assert!(svc.conditional_manifest_etag(&db, A).unwrap().is_none());
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("W/tag")
+    );
+    db.exec_write(
+        "UPDATE catalog_source_snapshots SET trusted=1 WHERE url=?1",
+        [A],
+    )
+    .unwrap();
+    assert_eq!(svc.cached_manifest_etag(&db, A).unwrap(), None);
 }

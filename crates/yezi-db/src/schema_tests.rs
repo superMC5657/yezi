@@ -526,8 +526,9 @@ fn legacy_etag_db(path: &std::path::Path, version: i64) {
         "CREATE TABLE api_etag_cache(endpoint_url TEXT PRIMARY KEY, etag TEXT NOT NULL,
              payload_json TEXT NOT NULL, last_checked_at INTEGER NOT NULL);
          CREATE TABLE app_details(app_id TEXT PRIMARY KEY, name TEXT NOT NULL,
-             owner TEXT NOT NULL, repo TEXT NOT NULL, cached_at INTEGER NOT NULL DEFAULT 0);
-         INSERT INTO app_details VALUES
+             owner TEXT NOT NULL, repo TEXT NOT NULL, cached_at INTEGER NOT NULL DEFAULT 0,
+             forge TEXT DEFAULT 'github', releases_json TEXT NOT NULL DEFAULT '[]');
+         INSERT INTO app_details(app_id,name,owner,repo,cached_at) VALUES
              ('Owner/Repo','old','O','R',8), ('owner/repo','tie','O','R',9),
              ('OWNER/REPO','winner','O','R',9), ('oWner/repo','older','O','R',5);",
     )
@@ -578,7 +579,6 @@ const INDEXES: &[&str] = &[
 ];
 
 fn assert_v13(db: &Database) {
-    assert_eq!(db.user_version().unwrap(), 13);
     for index in INDEXES {
         assert!(db
             .record_exists(
@@ -614,6 +614,7 @@ fn v10_and_v11_open_through_v13_and_reopen() {
         legacy_etag_db(&path, version);
         for _ in 0..2 {
             let db = Database::open(&path).unwrap();
+            assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
             assert_v13(&db);
             assert_connection_pragmas(&db);
         }
@@ -656,7 +657,9 @@ fn failed_v13_open_rolls_back_data_ddl_and_stamp_and_can_retry() {
             .execute_batch(&format!("DROP TABLE {blocker}"))
             .unwrap();
     }
-    assert_v13(&Database::open(&path).unwrap());
+    let db = Database::open(&path).unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    assert_v13(&db);
 }
 
 fn assert_connection_pragmas(db: &Database) {
@@ -743,4 +746,75 @@ fn immediate_rollback_restores_inventory_hidden_ids_and_revision() {
     assert!(failed.is_err());
     assert!(db.get_installed_app(&app.app_id).unwrap().is_none());
     assert_eq!(db.inventory_revision(), before);
+}
+
+#[test]
+fn v14_rollback_preserves_v13_then_backfills_before_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v14-retry.sqlite");
+    legacy_etag_db(&path, 11);
+    let blocker = "idx_launchpad_feed_baselines_repo";
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE {blocker}(broken TEXT);
+             CREATE TABLE launchpad_feed_cache (
+                source_url TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+                payload_bytes INTEGER NOT NULL, cached_at INTEGER NOT NULL
+             );"
+        ))
+        .unwrap();
+        let manifest = r#"{"version":1,"items":[{
+            "id":"o/r","owner":"o","repo":"r","discussion_repo":"board/feed",
+            "discussion_number":55,"discussion_node_id":"D_55","discussion_upvotes":6,
+            "discussion_comments_count":3,"stars":10} ]}"#;
+        conn.execute(
+            "INSERT INTO launchpad_feed_cache VALUES('feed',?1,length(?1),80)",
+            [manifest],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE app_details SET releases_json=?1 WHERE name='winner'",
+            [r#"[{"name":"r-2.0.AppImage","download_url":"https://example.test/r.AppImage","size_bytes":50000000,"kind":"other","os":"other","arch":"other","recommended":false}]"#],
+        ).unwrap();
+    }
+    assert!(Database::open(&path).is_err(), "v14 index name is occupied");
+    {
+        let db = Database::from_connection(rusqlite::Connection::open(&path).unwrap());
+        assert_eq!(db.user_version().unwrap(), 13);
+        assert_v13(&db);
+        assert!(!db
+            .record_exists(
+                "SELECT 1 FROM sqlite_schema WHERE name='launchpad_feed_baselines'",
+                []
+            )
+            .unwrap());
+        assert!(!db.record_exists("SELECT 1 FROM pragma_table_info('app_details') WHERE name='summary_platforms_json'", []).unwrap());
+        db.conn
+            .execute_batch(&format!("DROP TABLE {blocker}"))
+            .unwrap();
+    }
+    for delta in [1, 2] {
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+        assert_connection_pragmas(&db);
+        assert_v13(&db);
+        let projected = db
+            .query_scalar_opt::<String, _>(
+                "SELECT summary_platforms_json FROM app_details WHERE app_id='owner/repo'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(projected.as_deref(), Some(r#"["linux"]"#));
+        db.adjust_launchpad_repo_stars("O", "R", 1).unwrap();
+        let st = db
+            .get_launchpad_discussion_state("board/feed", 55)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (st.stars, st.upvote_count, st.comments_count),
+            (Some(10 + delta), 6, Some(3))
+        );
+        assert_eq!(st.node_id, "D_55");
+    }
 }
