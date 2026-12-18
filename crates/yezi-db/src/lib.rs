@@ -261,20 +261,22 @@ impl Database {
     }
 
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        let _ = conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;",
-        );
-        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
-        let db = Self::from_connection(conn);
-        db.init_schema()?;
-        Ok(db)
+        Self::open_connection(Connection::open(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        Self::open_connection(Connection::open_in_memory()?)
+    }
+
+    fn open_connection(conn: Connection) -> Result<Self> {
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA cache_size = -16000;
+             PRAGMA temp_store = MEMORY;",
+        )?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         let db = Self::from_connection(conn);
         db.init_schema()?;

@@ -519,3 +519,228 @@ fn failed_v12_rolls_back_before_version_stamp() {
         )
         .unwrap());
 }
+
+fn legacy_etag_db(path: &std::path::Path, version: i64) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE api_etag_cache(endpoint_url TEXT PRIMARY KEY, etag TEXT NOT NULL,
+             payload_json TEXT NOT NULL, last_checked_at INTEGER NOT NULL);
+         CREATE TABLE app_details(app_id TEXT PRIMARY KEY, name TEXT NOT NULL,
+             owner TEXT NOT NULL, repo TEXT NOT NULL, cached_at INTEGER NOT NULL DEFAULT 0);
+         INSERT INTO app_details VALUES
+             ('Owner/Repo','old','O','R',8), ('owner/repo','tie','O','R',9),
+             ('OWNER/REPO','winner','O','R',9), ('oWner/repo','older','O','R',5);",
+    )
+    .unwrap();
+    for (url, _) in ENDPOINTS {
+        conn.execute(
+            "INSERT INTO api_etag_cache VALUES (?1,'tag','{}',10)",
+            [url],
+        )
+        .unwrap();
+    }
+    conn.pragma_update(None, "user_version", version).unwrap();
+}
+
+const ENDPOINTS: &[(&str, Option<&str>)] = &[
+    (
+        "https://api.github.com/repos/Owner/Repo/releases?page=2",
+        Some("owner/repo"),
+    ),
+    (
+        "https://codeberg.org/api/v1/repos/O/R",
+        Some("codeberg:o/r"),
+    ),
+    (
+        "https://forge.test:8443/api/v1/repos/O/R",
+        Some("gitea:forge.test:8443/o/r"),
+    ),
+    (
+        "https://gitlab.com/api/v4/projects/O%2FR/releases",
+        Some("gitlab:o/r"),
+    ),
+    (
+        "https://git.example/api/v4/projects/O%2fR",
+        Some("gitlab:git.example/o/r"),
+    ),
+    ("https://api.github.com.evil/repos/O/R", None),
+    ("https://gitlab.com/api/v4/projects/1234", None),
+    ("https://api.github.com/user/starred", None),
+];
+
+const INDEXES: &[&str] = &[
+    "idx_api_etag_last_checked",
+    "idx_api_etag_repo_id",
+    "idx_user_repo_signals_relation",
+    "idx_lifecycle_ops_app_kind_status",
+    "idx_catalog_apps_source_url",
+    "idx_user_feed_feedback_created",
+];
+
+fn assert_v13(db: &Database) {
+    assert_eq!(db.user_version().unwrap(), 13);
+    for index in INDEXES {
+        assert!(db
+            .record_exists(
+                "SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?1",
+                [index]
+            )
+            .unwrap());
+    }
+    for (url, expected) in ENDPOINTS {
+        let actual: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT repo_id FROM api_etag_cache WHERE endpoint_url=?1",
+                [url],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(actual.as_deref(), *expected, "{url}");
+    }
+    let rows: Vec<(String, String)> = db
+        .query_vec("SELECT app_id,name FROM app_details", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(rows, vec![("owner/repo".into(), "winner".into())]);
+}
+
+#[test]
+fn v10_and_v11_open_through_v13_and_reopen() {
+    for version in [10, 11] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("upgrade.db");
+        legacy_etag_db(&path, version);
+        for _ in 0..2 {
+            let db = Database::open(&path).unwrap();
+            assert_v13(&db);
+            assert_connection_pragmas(&db);
+        }
+    }
+}
+
+#[test]
+fn failed_v13_open_rolls_back_data_ddl_and_stamp_and_can_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("retry.db");
+    legacy_etag_db(&path, 11);
+    let blocker = "idx_user_feed_feedback_created";
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&format!("CREATE TABLE {blocker}(id INTEGER)"))
+            .unwrap();
+    }
+    assert!(Database::open(&path).is_err());
+    {
+        let db = Database::from_connection(rusqlite::Connection::open(&path).unwrap());
+        assert_eq!(db.user_version().unwrap(), 12);
+        assert_eq!(
+            db.query_scalar_opt::<i64, _>("SELECT COUNT(*) FROM app_details", [])
+                .unwrap(),
+            Some(4)
+        );
+        assert!(!db
+            .record_exists(
+                "SELECT 1 FROM pragma_table_info('api_etag_cache') WHERE name='repo_id'",
+                []
+            )
+            .unwrap());
+        assert!(!db
+            .record_exists(
+                "SELECT 1 FROM sqlite_schema WHERE name='idx_api_etag_last_checked'",
+                []
+            )
+            .unwrap());
+        db.conn
+            .execute_batch(&format!("DROP TABLE {blocker}"))
+            .unwrap();
+    }
+    assert_v13(&Database::open(&path).unwrap());
+}
+
+fn assert_connection_pragmas(db: &Database) {
+    for (pragma, value) in [
+        ("foreign_keys", 1),
+        ("cache_size", -16000),
+        ("temp_store", 2),
+    ] {
+        assert_eq!(
+            db.conn
+                .pragma_query_value(None, pragma, |row| row.get::<_, i64>(0))
+                .unwrap(),
+            value
+        );
+    }
+}
+
+#[test]
+fn configured_connections_enforce_foreign_keys_and_cascade() {
+    let db = Database::open_in_memory().unwrap();
+    assert_connection_pragmas(&db);
+    // Disable the pre-existing compatibility trigger to test the FK action itself.
+    db.conn
+        .execute_batch(
+            "DROP TRIGGER desktop_shortcut_ended;
+        INSERT INTO installation_instances(app_id, installation_id) VALUES ('a','valid');
+        INSERT INTO desktop_shortcuts VALUES ('valid','p','t','proof');
+        DELETE FROM installation_instances WHERE app_id='a'",
+        )
+        .unwrap();
+    assert!(!db
+        .record_exists("SELECT 1 FROM desktop_shortcuts", [])
+        .unwrap());
+    assert!(db
+        .conn
+        .execute(
+            "INSERT INTO desktop_shortcuts VALUES ('absent','p','t','proof')",
+            []
+        )
+        .is_err());
+}
+
+#[test]
+fn fresh_and_upgraded_v13_have_same_logical_schema() {
+    let fresh = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v12.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        // Historical v9 snapshot and its actual migrations give us a non-current layout.
+        conn.execute_batch(include_str!(
+            "../../yezi-core/tests/fixtures/tauri_v0_2_4_sanitized.sql"
+        ))
+        .unwrap();
+    }
+    let upgraded = Database::open(&path).unwrap();
+    // Historical app tables can differ in physical column order; compare names/types/
+    // defaults/PK positions and index targets/order rather than CREATE TABLE text.
+    let schema = |db: &Database| -> Vec<String> {
+        db.query_vec(
+            "SELECT 'C:'||s.name||':'||p.name||':'||p.type||':'||p.[notnull]||':'||coalesce(p.dflt_value,'NULL')||':'||p.pk
+             FROM sqlite_schema s, pragma_table_info(s.name) p WHERE s.type='table'
+             UNION ALL SELECT 'I:'||s.name||':'||i.name||':'||i.[unique]||':'||i.partial||':'||x.seqno||':'||x.name||':'||x.[desc]
+             FROM sqlite_schema s, pragma_index_list(s.name) i, pragma_index_xinfo(i.name) x
+             WHERE s.type='table' AND x.[key]=1 ORDER BY 1", [], |r| r.get(0)
+        ).unwrap()
+    };
+    assert_eq!(schema(&fresh), schema(&upgraded));
+}
+
+#[test]
+fn immediate_rollback_restores_inventory_hidden_ids_and_revision() {
+    let db = Database::open_in_memory().unwrap();
+    let app = crate::tests::fixtures::sample_app();
+    db.save_installed_app(&app).unwrap();
+    db.publish_inventory(std::slice::from_ref(&app.app_id), &[]);
+    let before = db.inventory_revision();
+    let failed: rusqlite::Result<()> = db.with_immediate_transaction(|| {
+        db.save_installed_app(&app)?;
+        assert!(db.get_installed_app(&app.app_id)?.is_some());
+        db.publish_inventory(&["other".into()], &[]);
+        Err(rusqlite::Error::InvalidQuery)
+    });
+    assert!(failed.is_err());
+    assert!(db.get_installed_app(&app.app_id).unwrap().is_none());
+    assert_eq!(db.inventory_revision(), before);
+}

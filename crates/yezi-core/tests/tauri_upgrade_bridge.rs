@@ -6,7 +6,7 @@ use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
 /// Tauri v0.2.4 (`3ce119d`) schema version; unified v11 converges v9, v10-main (`install_scope`), and v10-gpui (`ui_prefs`).
 const TAURI_V0_2_4_USER_VERSION: i64 = 9;
-const GPUI_USER_VERSION: i64 = 12;
+const GPUI_USER_VERSION: i64 = 13;
 
 fn fixture_db() -> PathBuf {
     let path =
@@ -230,7 +230,7 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     );
     assert!(!settings.contains_key("catalog_source_url"));
 
-    // 9. Migration to v12 ensures both GPUI `ui_prefs` and `installed_apps.install_scope` exist and work
+    // 9. Migration to v13 ensures both GPUI `ui_prefs` and `installed_apps.install_scope` exist and work
     assert_eq!(user_version(db), GPUI_USER_VERSION);
     assert!(table_exists(db, "ui_prefs"));
     assert!(column_exists(db, "installed_apps", "install_scope"));

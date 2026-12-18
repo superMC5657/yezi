@@ -2,12 +2,14 @@ use super::{clean, Database};
 use rusqlite::{params, Result};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::sync::Arc;
 use yezi_model::models::{InstallScope, InstalledApp, VersionSource};
 
 #[derive(Default, Clone)]
 pub(crate) struct Inventory {
     revision: Cell<u64>,
-    missing: RefCell<HashSet<String>>,
+    // Transaction rollback snapshots share the set until a mutation changes it.
+    missing: RefCell<Arc<HashSet<String>>>,
 }
 
 impl Inventory {
@@ -17,7 +19,10 @@ impl Inventory {
     }
 
     fn changed(&self, id: &str) {
-        self.missing.borrow_mut().remove(id);
+        let mut missing = self.missing.borrow_mut();
+        if missing.contains(id) {
+            Arc::make_mut(&mut missing).remove(id);
+        }
         self.revision.set(self.revision.get().wrapping_add(1));
     }
 }
@@ -56,8 +61,8 @@ impl Database {
         let mut hidden = self.inventory.missing.borrow_mut();
         let mut next: HashSet<_> = missing.iter().cloned().collect();
         next.extend(uncertain.iter().filter(|id| hidden.contains(*id)).cloned());
-        if *hidden != next {
-            *hidden = next;
+        if **hidden != next {
+            *hidden = Arc::new(next);
             self.inventory
                 .revision
                 .set(self.inventory_revision().wrapping_add(1));
@@ -173,5 +178,30 @@ impl Database {
             "SELECT detail FROM uninstall_history WHERE id=?1 AND kind=?2",
             params![id, kind],
         )
+    }
+}
+
+#[cfg(test)]
+mod inventory_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_write_keeps_inventory_allocation_and_rollback_restores_it() {
+        let db = Database::open_in_memory().unwrap();
+        db.publish_inventory(&["hidden".to_owned()], &[]);
+        let original = Arc::clone(&db.inventory.missing.borrow());
+        db.with_immediate_transaction(|| {
+            db.exec_write("INSERT INTO user_settings VALUES ('pref','value')", [])?;
+            assert!(Arc::ptr_eq(&original, &db.inventory.missing.borrow()));
+            Ok(())
+        })
+        .unwrap();
+        let result: Result<()> = db.with_immediate_transaction(|| {
+            db.inventory.changed("hidden");
+            assert!(!Arc::ptr_eq(&original, &db.inventory.missing.borrow()));
+            Err(rusqlite::Error::InvalidQuery)
+        });
+        assert!(result.is_err());
+        assert!(Arc::ptr_eq(&original, &db.inventory.missing.borrow()));
     }
 }

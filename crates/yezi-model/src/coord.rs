@@ -91,6 +91,54 @@ pub fn canonical_lookup_id(raw: &str) -> String {
     canonical_app_id(trimmed).unwrap_or_else(|| trimmed.to_lowercase())
 }
 
+/// Identify a repository-scoped conditional-cache key. Account, search, raw-content
+/// and unrecognised API paths have no repository association.
+pub fn repo_id_from_api_endpoint(endpoint: &str) -> Option<String> {
+    let (scheme, rest) = endpoint.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") || endpoint.chars().any(char::is_control) {
+        return None;
+    }
+    let path = rest.split(['?', '#']).next()?;
+    let (authority, path) = path.split_once('/')?;
+    if !valid_host_segment(authority) {
+        return None;
+    }
+    let host = normalize_url_host(authority, true);
+    let (forge, host, owner, repo) = if host == "api.github.com" {
+        let (prefix, path) = path.split_once('/')?;
+        if !prefix.eq_ignore_ascii_case("repos") {
+            return None;
+        }
+        let mut parts = path.split('/');
+        (
+            ForgeType::GitHub,
+            "github.com",
+            urlencoding::decode(parts.next()?).ok()?,
+            urlencoding::decode(parts.next()?).ok()?,
+        )
+    } else if let Some(path) = path.strip_prefix("api/v1/repos/") {
+        let mut parts = path.split('/');
+        let forge = if ForgeType::Codeberg.matches_host(&host) {
+            ForgeType::Codeberg
+        } else {
+            ForgeType::Gitea
+        };
+        (
+            forge,
+            host.as_str(),
+            urlencoding::decode(parts.next()?).ok()?,
+            urlencoding::decode(parts.next()?).ok()?,
+        )
+    } else {
+        let project = path.strip_prefix("api/v4/projects/")?.split('/').next()?;
+        let decoded = urlencoding::decode(project).ok()?;
+        let (owner, repo) = decoded.split_once('/')?;
+        return checked_coord(ForgeType::GitLab, &host, owner, repo)
+            .and_then(|coord| canonical_app_id(&coord.to_app_id()));
+    };
+    checked_coord(forge, host, &owner, &repo).and_then(|coord| canonical_app_id(&coord.to_app_id()))
+}
+
 pub struct RepositoryUrlParser;
 
 /// 校验主机名（可选 `:port` 与单个尾部 FQDN 点），拒绝 `@` userinfo、控制/空白字符、
