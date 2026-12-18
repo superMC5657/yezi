@@ -199,6 +199,16 @@ describe('LaunchpadView', () => {
     expect(props.onOpenAccount).toHaveBeenCalled();
   });
 
+  it('空选择隐藏未决平台的置顶行和普通行', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(
+      feed([entry('a/pinned', { is_pinned: true, platforms: [] })], [entry('b/pending', { platforms: [] })]),
+    );
+    renderView({ selectedPlatforms: new Set<PlatformId>() });
+    await screen.findByRole('button', { name: '重置设备筛选' });
+    expect(screen.queryByTestId('launchpad-star-a/pinned')).toBeNull();
+    expect(screen.queryByTestId('launchpad-star-b/pending')).toBeNull();
+  });
+
   it('平台筛空时渲染 FilterEmptyState，侧栏上报全量未裁剪分布', async () => {
     api.getLaunchpadFeed.mockResolvedValue(
       feed([entry('a/win', { is_pinned: true, platforms: ['windows'] })], [entry('b/mac', { platforms: ['macos'] })]),

@@ -323,6 +323,14 @@ describe('TrendsView 平台过滤与榜单口径计数', () => {
     });
   });
 
+  it('空选择不放行平台未决的裸远端行', async () => {
+    enrichSpy = vi.spyOn(tauriApi, 'enrichTrendRepos').mockRejectedValue(new Error('offline'));
+    const { container } = renderBoard({ selectedPlatforms: new Set() });
+    await clickTrendsRefresh();
+    await waitFor(() => expect(container.querySelector('.trends-empty:not(.trends-error) .filter-empty-reset')).not.toBeNull());
+    expect(container.querySelectorAll('.trend-uncataloged-row, .app-card')).toHaveLength(0);
+  });
+
   it('不传 selectedPlatforms 时不过滤（3 个裸行保留）', async () => {
     enrichSpy = vi.spyOn(tauriApi, 'enrichTrendRepos').mockRejectedValue(new Error('offline'));
     const { container } = renderBoard();

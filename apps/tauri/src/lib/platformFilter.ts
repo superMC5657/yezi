@@ -71,13 +71,14 @@ export function isPlatformLoading(
 }
 
 /**
- * 加载中行过滤：loading 行恒可见（不看 Other 勾选），落定后再走 matchPlatformSet。
+ * 加载中行过滤：非空选择时 loading 行可见（不看 Other 勾选），落定后再走 matchPlatformSet。
  */
 export function matchPlatformSetWithLoading(
   app: LoadingRow,
   selected: ReadonlySet<string>,
   resolvedOtherIds: ReadonlySet<string>,
 ): boolean {
+  if (selected.size === 0) return false;
   if (isPlatformLoading(app, resolvedOtherIds)) return true;
   return matchPlatformSet(app, selected);
 }

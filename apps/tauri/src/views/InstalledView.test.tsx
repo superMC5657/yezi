@@ -678,6 +678,10 @@ describe('installed platform filter covers apps outside the catalog', () => {
     'windows',
   );
 
+  it('empty selection excludes installed entries even when their platform rows are missing', () => {
+    expect(selectPlatformFilteredInstalled(apps, [], new Set(), new Set())).toEqual([]);
+  });
+
   it('resolves platforms from catalog, then hydrated card, then install method', () => {
     expect(rows).toEqual([
       { id: 'acme/linux-tool', platforms: ['linux'] },

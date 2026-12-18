@@ -69,13 +69,14 @@ function buildInstalledRowLookup(rows: readonly InstalledPlatformRow[]): Map<str
   return map;
 }
 
-/** 已装列表按平台行过滤（加载中行恒可见，落定后走 matchPlatformSet）。 */
+/** 已装列表按平台行过滤（非空选择时加载中行可见，落定后走 matchPlatformSet）。 */
 export function selectPlatformFilteredInstalled(
   installedApps: readonly InstalledApp[],
   rows: readonly InstalledPlatformRow[],
   selectedPlatforms: ReadonlySet<string>,
   platformResolvedOtherIds: ReadonlySet<string>,
 ): InstalledApp[] {
+  if (selectedPlatforms.size === 0) return [];
   const byId = buildInstalledRowLookup(rows);
   return installedApps.filter((inst) => {
     const row = byId.get(normalizeId(inst.app_id));

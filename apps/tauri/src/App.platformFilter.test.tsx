@@ -1,5 +1,5 @@
 /** 测试 App 级平台筛选状态、localStorage 持久化与跨视图计数一致性。 */
-import { describe, expect, it, afterEach, vi } from 'vitest';
+import { describe, expect, it, afterEach, onTestFinished, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppSummary } from './types';
 import {
@@ -422,7 +422,7 @@ vi.mock('./services/api', () => {
           });
         }
         if (prop === 'getPlatformsLite') {
-          return async (id: string) => ({ id, platforms: [], is_stale: false });
+          return async (id: string) => ({ id, platforms: [], is_stale: id === 'acme/win-tool' });
         }
         if (prop === 'recordSearchQuery') return async () => undefined;
         if (emptyLists.has(prop)) return async () => [];
@@ -571,7 +571,10 @@ describe('App cross-view counts match visible content', () => {
     await expectFavorites(['WinTool'], ['CrossKit']);
   });
 
-  it('an empty sidebar selection (0/6) shows the reset entry in every view', async () => {
+  it('an empty sidebar selection shows the reset entry even for unresolved platform rows', async () => {
+    const original = APP_CATALOG[0];
+    APP_CATALOG[0] = { ...original, platforms: [] };
+    onTestFinished(() => { APP_CATALOG[0] = original; });
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify([]));
     render(<App />);
 
@@ -582,6 +585,12 @@ describe('App cross-view counts match visible content', () => {
         expect(root.querySelectorAll('.app-grid .app-card')).toHaveLength(0);
       });
     };
+
+    const search = screen.getByRole('textbox');
+    fireEvent.change(search, { target: { value: 'win-tool' } });
+    fireEvent.keyDown(search, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(document.querySelector('.search-empty-state .filter-empty-reset')).not.toBeNull());
+    expect(screen.queryByText('WinTool')).toBeNull();
 
     navigate('latest');
     await expectReset('latest-view');

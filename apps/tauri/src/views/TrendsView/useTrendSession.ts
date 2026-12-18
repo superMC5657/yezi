@@ -58,20 +58,20 @@ export function useTrendSession({
     return items;
   }, [trendResult, matchingBase]);
 
-  // enrich 按当前可见行排队；可见行又依赖 enrich 结果过滤，故经会话内 ref 读取最新值。
-  const displayItemsRef = useRef<DisplayTrendItem[]>([]);
+  // enrich 队列依赖上轮补齐的平台；经 ref 让会话读取最新候选。
+  const enrichmentItemsRef = useRef<DisplayTrendItem[]>([]);
   const { enrichedApps, combinedConfirmed } = useTrendEnrichment({
     trendResult,
     rawItems: rawDisplayItems,
-    getDisplayItems: () => displayItemsRef.current,
+    getDisplayItems: () => enrichmentItemsRef.current,
     activeBoard,
     boardReady,
     refreshEnrichForceRef,
     globalConfirmed: platformResolvedOtherIds,
   });
 
-  // 全局设备平台过滤接入榜单行（含未收录行）：加载中行恒可见，落定后再走 matchPlatformSet。
-  const displayItems = useMemo<DisplayTrendItem[]>(() => {
+  // 即使空选择也保留未决远端行作为 enrich 候选，以便侧栏按全榜单计数。
+  const enrichmentItems = useMemo<DisplayTrendItem[]>(() => {
     if (!selectedPlatforms) return rawDisplayItems;
     return rawDisplayItems.filter((item) => {
       if (item.type === 'catalog') {
@@ -83,7 +83,8 @@ export function useTrendSession({
       return matchPlatformSet(enriched ?? { platforms: [] }, selectedPlatforms);
     });
   }, [rawDisplayItems, selectedPlatforms, enrichedApps, platformResolvedOtherIds, combinedConfirmed]);
-  displayItemsRef.current = displayItems;
+  enrichmentItemsRef.current = enrichmentItems;
+  const displayItems = selectedPlatforms?.size === 0 ? [] : enrichmentItems;
 
   return {
     setBoard: board.setBoard,
