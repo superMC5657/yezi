@@ -56,3 +56,4 @@ Blocked by: 02, 16, 17, 38
 - 原始 IPC、Chromium、Rust/ELF 校验、构建及原生准备日志位于 `.git/049-local/artifacts/s12-39/`。生产默认仍未切换，因此本单保持开放，不据这些结果解锁依赖原生门禁的后续票。
 - 最终前端按 5216f0bf（含 18 和 25）加本单冻结：TypeScript 与全部 Vitest 179/179 文件、1943/1943 测试，稳定版及 Demo 构建 exit 0。Rust 的资产源码在缓存修订前后相同，沿用已核验真实 ELF 与已交还的主构建队列。
 - 兼容门禁实现提交（不代表原生签收）：`b4c9a318`。
+- latest IPC 勘误 `ad832d27`：保留六个平铺请求参数与同一 CoreRuntime；原 8/7 参数严格 lint 保留为负例，修复后 Tauri all-targets strict Clippy 通过。独立基线真实 MockRuntime latest 2/2；22 候选组合 latest 2/2、startup 1/1。成功、真实 SQLite 失败及缺失 Core 都走原生命令注册路径；未运行系统 WebView，不改变 39 的原生签收状态。
