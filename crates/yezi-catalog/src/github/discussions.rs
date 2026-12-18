@@ -303,17 +303,20 @@ async fn graphql_post_raw(
         Some(ctx.token),
         crate::forge::http::AuthScheme::Bearer,
     );
-    let resp = ctx
+    use yezi_net::executor::{send, success_body, MAX_API_BYTES};
+    let request = ctx
         .client
         .post(format!("{}/graphql", ctx.api_base.trim_end_matches('/')))
         .headers(headers)
-        .json(&json!({ "query": query, "variables": variables }))
-        .send()
-        .await
-        .map_err(|e| {
-            crate::proxy::note_transport_error(&e);
-            GqlError::Other(format!("请求 GitHub 讨论接口失败: {}", e))
-        })?;
+        .json(&json!({ "query": query, "variables": variables }));
+    let resp = send(
+        request,
+        super::http::api_timeout(),
+        MAX_API_BYTES,
+        success_body,
+    )
+    .await
+    .map_err(|e| GqlError::Other(format!("请求 GitHub 讨论接口失败: {e}")))?;
     crate::notify_rate_limit("github.com", resp.headers());
     let status = resp.status().as_u16();
     if crate::check_auth_expired(status, &format!("op={op}")) {
@@ -335,7 +338,6 @@ async fn graphql_post_raw(
         .is_none_or(|remaining| remaining > 5);
     let payload = resp
         .json()
-        .await
         .map_err(|e| GqlError::Other(format!("解析 GitHub 讨论响应失败: {}", e)))?;
     Ok((payload, can_page))
 }

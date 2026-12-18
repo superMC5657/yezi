@@ -380,7 +380,7 @@ async fn probe_repo_icon(
     branch: &str,
     has_token: bool,
 ) -> Option<crate::icons::ProbedIcon> {
-    let icon_client = crate::forge::http::new_icon_client().unwrap_or_default();
+    let icon_client = crate::forge::http::icon_client();
     if !has_token {
         return crate::icons::probe_l2_simple(&icon_client, owner, repo)
             .await

@@ -187,7 +187,7 @@ pub(crate) async fn authed_req(
     token: &str,
     body: Option<serde_json::Value>,
     send_err: &str,
-) -> Result<reqwest::Response, String> {
+) -> Result<yezi_net::executor::HttpResponse, String> {
     let mut req = crate::shared_http_client()
         .request(method.clone(), url)
         .headers(star::auth_headers(token)?);
@@ -197,10 +197,9 @@ pub(crate) async fn authed_req(
     if let Some(b) = body {
         req = req.json(&b);
     }
-    let resp = req
-        .send()
+    let resp = send_api(req)
         .await
-        .map_err(|e| format!("{}: {}", send_err, e))?;
+        .map_err(|e| format!("{send_err}: {e}"))?;
     crate::notify_rate_limit("github.com", resp.headers());
     Ok(resp)
 }
@@ -226,21 +225,37 @@ pub(crate) fn map_auth_status(
     Ok(())
 }
 
+async fn send_api(
+    req: reqwest::RequestBuilder,
+) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
+    use yezi_net::executor::{send, success_body, MAX_API_BYTES};
+    send(
+        req,
+        crate::github::http::api_timeout(),
+        MAX_API_BYTES,
+        success_body,
+    )
+    .await
+}
+
 /// Device Flow 共用 POST：JsonApi 预设 + json body 收敛于此，调用方自行映射 transport 错误以保留文案差异。
 async fn post_oauth_json(
     url: &str,
     body: &serde_json::Value,
-) -> Result<reqwest::Response, reqwest::Error> {
-    crate::shared_http_client()
+) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
+    let req = crate::shared_http_client()
         .post(url)
         .headers(crate::forge::http::preset_headers(
             crate::forge::http::ApiPreset::JsonApi,
             None,
             crate::forge::http::AuthScheme::Bearer,
         ))
-        .json(body)
-        .send()
-        .await
+        .json(body);
+    use yezi_net::executor::{send, BodyMode};
+    send(req, crate::github::http::api_timeout(), 1024 * 1024, |_| {
+        BodyMode::RejectOverflow
+    })
+    .await
 }
 
 /// 发起 Device Flow：向 GitHub 申请 `device_code` 与用户验证码。
@@ -267,7 +282,6 @@ pub async fn request_device_code(client_id: &str) -> Result<DeviceStartResult, S
     }
     let body: DeviceCodeResponse = resp
         .json()
-        .await
         .map_err(|e| format!("解析设备验证码响应失败: {}", e))?;
     Ok(body.into())
 }
@@ -287,10 +301,7 @@ pub async fn poll_device_once(
     )
     .await
     .map_err(|e| format!("连接 GitHub 授权服务失败: {}", e))?;
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取授权响应失败: {}", e))?;
+    let text = resp.text();
     Ok(classify_device_poll(&text))
 }
 

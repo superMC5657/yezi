@@ -1,7 +1,7 @@
 use super::http::{
-    check_trends_text_url, decode_truncated_utf8, parse_retry_after_ms,
-    resolve_retry_after_delay_ms, send_direct_first, should_notify_trends_auth_expired,
-    trends_auth_headers, TrendSend, TrendVia, DOFORCE_RETRY_DEFAULT_WAIT_MS,
+    check_trends_text_url, decode_truncated_utf8, resolve_retry_after_delay_ms, send_direct_first,
+    should_notify_trends_auth_expired, trends_auth_headers, TrendSend, TrendVia,
+    DOFORCE_RETRY_DEFAULT_WAIT_MS,
 };
 use super::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind, TrendRepoItem};
 use super::parse::{
@@ -43,7 +43,7 @@ async fn run_against(url: String, with_proxy: bool) -> (Option<u16>, String, Tre
     match outcome {
         TrendSend::Resp(r) => {
             let s = r.status().as_u16();
-            (Some(s), r.text().await.unwrap_or_default(), via)
+            (Some(s), r.text(), via)
         }
         _ => (None, String::new(), via),
     }
@@ -257,10 +257,13 @@ fn parses_doforce_and_github_search_and_sorts_boards() {
 
 #[test]
 fn retry_after_parses_seconds_http_date_and_caps() {
-    assert_eq!(parse_retry_after_ms(Some("30")), Some(30_000));
-    assert_eq!(parse_retry_after_ms(Some("0")), Some(0));
-    assert_eq!(parse_retry_after_ms(Some("nope")), None);
-    assert_eq!(parse_retry_after_ms(None), None);
+    assert_eq!(
+        yezi_net::executor::parse_retry_after_ms(Some("30")),
+        Some(30_000)
+    );
+    assert_eq!(yezi_net::executor::parse_retry_after_ms(Some("0")), Some(0));
+    assert_eq!(yezi_net::executor::parse_retry_after_ms(Some("nope")), None);
+    assert_eq!(yezi_net::executor::parse_retry_after_ms(None), None);
     assert_eq!(
         resolve_retry_after_delay_ms(None),
         Some(DOFORCE_RETRY_DEFAULT_WAIT_MS)
@@ -270,7 +273,7 @@ fn retry_after_parses_seconds_http_date_and_caps() {
     let future = (time::OffsetDateTime::now_utc() + time::Duration::seconds(20))
         .format(&time::format_description::well_known::Rfc2822)
         .unwrap();
-    let ms = parse_retry_after_ms(Some(&future)).unwrap();
+    let ms = yezi_net::executor::parse_retry_after_ms(Some(&future)).unwrap();
     assert!(ms > 0 && ms <= 21_000);
 }
 

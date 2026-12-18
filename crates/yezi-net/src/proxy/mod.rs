@@ -563,27 +563,38 @@ pub fn apply_proxy(builder: ClientBuilder, extra_hosts: &[String]) -> ClientBuil
     apply_proxy_snapshot(builder, &current_proxy_snapshot(), extra_hosts)
 }
 
-/// 连接池构建失败时的兜底 Client：仍按快照挂载代理（不回落 reqwest 自行读取 OS 代理），
-/// 连代理都挂不上时退为显式直连。
-pub fn fallback_client(snap: &ProxySnapshot, extra_hosts: &[String]) -> reqwest::Client {
-    apply_proxy_snapshot(reqwest::Client::builder(), snap, extra_hosts)
-        .build()
-        .or_else(|_| reqwest::Client::builder().no_proxy().build())
-        .unwrap_or_default()
+/// 兜底也严格采用已选定的路由；失败时返回错误，不回退到隐式代理或直连。
+pub fn fallback_client(
+    snap: &ProxySnapshot,
+    extra_hosts: &[String],
+) -> Result<reqwest::Client, String> {
+    apply_proxy_snapshot(
+        reqwest::Client::builder()
+            .connect_timeout(crate::config::connect_timeout())
+            .timeout(crate::client_registry::api_request_timeout()),
+        snap,
+        extra_hosts,
+    )
+    .build()
+    .map_err(|e| e.to_string())
 }
 
 /// 传输层错误记账：连接失败或超时即失效快照，下一次取池时重探系统代理。
 pub fn note_transport_error(e: &reqwest::Error) {
     if e.is_connect() || e.is_timeout() {
-        let last = ERROR_FLIGHT
-            .result
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if !ERROR_FLIGHT.busy.load(Ordering::Acquire)
-            && !last.is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(2))
-        {
-            invalidate_proxy_snapshot();
-        }
+        note_timeout();
+    }
+}
+
+pub(crate) fn note_timeout() {
+    let last = ERROR_FLIGHT
+        .result
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !ERROR_FLIGHT.busy.load(Ordering::Acquire)
+        && !last.is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(2))
+    {
+        invalidate_proxy_snapshot();
     }
 }
 

@@ -5,6 +5,7 @@ pub mod app_dirs;
 pub mod client_registry;
 pub mod config;
 pub mod events;
+pub mod executor;
 pub mod forge;
 pub mod log_support;
 pub mod minisign_util;

@@ -10766,8 +10766,10 @@ name = "yezi-net"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "futures-util",
  "log",
+ "mime",
  "minisign-verify 0.2.5",
  "reqwest 0.12.28",
  "serde",

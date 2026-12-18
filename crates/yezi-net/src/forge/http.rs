@@ -53,6 +53,14 @@ pub fn new_icon_client() -> Result<reqwest::Client, String> {
 pub fn api_client() -> reqwest::Client {
     new_api_client().unwrap_or_else(|_| {
         crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &[])
+            .expect("could not initialize HTTP transport for the selected route")
+    })
+}
+
+pub fn icon_client() -> reqwest::Client {
+    new_icon_client().unwrap_or_else(|_| {
+        crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &[])
+            .expect("could not initialize icon transport for the selected route")
     })
 }
 
@@ -104,101 +112,28 @@ pub fn icon_headers() -> HeaderMap {
     preset_headers(ApiPreset::IconCdn, None, AuthScheme::Bearer)
 }
 
-/// 429 `Retry-After` 退避口径：秒值转毫秒并封顶 60s，缺失/非数字取 5s 缺省。
-/// 只解析秒值形态；HTTP-date 形态无日期解析依赖，按缺省处理。
-pub(crate) fn retry_after_delay_ms(headers: &HeaderMap) -> u64 {
-    const RETRY_AFTER_MAX_MS: u64 = 60_000;
-    const RETRY_AFTER_DEFAULT_MS: u64 = 5_000;
-    headers
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(|secs| secs.saturating_mul(1000).min(RETRY_AFTER_MAX_MS))
-        .unwrap_or(RETRY_AFTER_DEFAULT_MS)
-}
+#[cfg(test)]
+use crate::executor::retry_after_delay_ms;
 
-/// 有限重试的 5xx / 传输错误退避阶梯。
-pub(crate) const D7_RETRY_BACKOFF_MS: [u64; 2] = [200, 800];
-
-/// 带重试统计的 GET 执行结果。
-pub struct D7Get {
-    pub result: Result<reqwest::Response, reqwest::Error>,
-    pub retries: u8,
-}
-
-/// 共享 GET 重试执行器：仅对超时/连接错误、429 与 5xx 做有限次退避重试，并在传输错误时探测代理变更。
-pub async fn get_with_d7_retry_observed<F>(
+#[cfg(test)]
+async fn get_with_d7_retry_observed<F>(
     client: &reqwest::Client,
     url: &str,
     headers: &HeaderMap,
-    mut on_response: F,
-) -> D7Get
+    on_response: F,
+) -> crate::executor::ExecutedGet
 where
     F: FnMut(&reqwest::Response),
 {
-    let mut attempt: usize = 0;
-    let mut active = client.clone();
-    loop {
-        match active
-            .get(url)
-            .timeout(client_registry::api_request_timeout())
-            .headers(headers.clone())
-            .send()
-            .await
-        {
-            Ok(resp) => {
-                on_response(&resp);
-                let status = resp.status();
-                let retryable = status.as_u16() == 429 || status.is_server_error();
-                if retryable && attempt < D7_RETRY_BACKOFF_MS.len() {
-                    let delay_ms = if status.as_u16() == 429 {
-                        retry_after_delay_ms(resp.headers())
-                    } else {
-                        D7_RETRY_BACKOFF_MS[attempt]
-                    };
-                    drop(resp);
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                    attempt += 1;
-                    continue;
-                }
-                return D7Get {
-                    result: Ok(resp),
-                    retries: attempt as u8,
-                };
-            }
-            Err(e) => {
-                if (e.is_timeout() || e.is_connect()) && attempt < D7_RETRY_BACKOFF_MS.len() {
-                    if crate::proxy::refresh_after_transport_error().await {
-                        if let Ok(fresh) = new_api_client() {
-                            active = fresh;
-                        }
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        D7_RETRY_BACKOFF_MS[attempt],
-                    ))
-                    .await;
-                    attempt += 1;
-                    continue;
-                }
-                crate::proxy::note_transport_error(&e);
-                return D7Get {
-                    result: Err(e),
-                    retries: attempt as u8,
-                };
-            }
-        }
-    }
-}
-
-/// 无响应观察回调的 GET 重试便捷入口。
-pub(crate) async fn get_with_d7_retry(
-    client: &reqwest::Client,
-    url: &str,
-    headers: &HeaderMap,
-) -> Result<reqwest::Response, reqwest::Error> {
-    get_with_d7_retry_observed(client, url, headers, |_| {})
-        .await
-        .result
+    use crate::executor::{HttpExecutor, HttpRequestSpec};
+    HttpExecutor::get_with_client(
+        HttpRequestSpec::api_get(),
+        client,
+        url,
+        headers,
+        on_response,
+    )
+    .await
 }
 
 /// 有界响应体读取失败原因。
@@ -224,25 +159,14 @@ pub async fn read_body_capped(
     resp: reqwest::Response,
     cap: usize,
 ) -> Result<Vec<u8>, BodyReadError> {
-    use futures_util::StreamExt;
-    if resp.content_length().is_some_and(|len| len > cap as u64) {
-        return Err(BodyReadError::TooLarge);
-    }
-    let initial = resp
-        .content_length()
-        .map(|len| len as usize)
-        .unwrap_or(0)
-        .min(cap);
-    let mut buf = Vec::with_capacity(initial);
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(BodyReadError::Transport)?;
-        if buf.len().saturating_add(chunk.len()) > cap {
-            return Err(BodyReadError::TooLarge);
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
+    use crate::executor::{read_body, BodyMode, HttpError};
+    read_body(resp, cap, BodyMode::RejectOverflow)
+        .await
+        .map(|(body, _)| body)
+        .map_err(|err| match err {
+            HttpError::Transport(err) => BodyReadError::Transport(err),
+            _ => BodyReadError::TooLarge,
+        })
 }
 
 // 无令牌清单同步传输（收录目录与广场清单共用）
@@ -250,6 +174,7 @@ pub async fn read_body_capped(
 pub fn manifest_client() -> reqwest::Client {
     client_registry::configured(PoolKind::Manifest, &[]).unwrap_or_else(|_| {
         crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &[])
+            .expect("could not initialize HTTP transport for the selected route")
     })
 }
 
@@ -332,9 +257,20 @@ async fn fetch_manifest_once(
     if let Some(etag) = cached_etag {
         builder = builder.header(reqwest::header::IF_NONE_MATCH, etag);
     }
-    let resp = builder.send().await.map_err(|e| {
-        crate::proxy::note_transport_error(&e);
-        fail(format!("请求{label}失败: {e}"), true)
+    use crate::executor::{send, success_body, HttpError};
+    let resp = send(
+        builder,
+        client_registry::api_request_timeout(),
+        req.max_bytes,
+        success_body,
+    )
+    .await
+    .map_err(|e| match e {
+        HttpError::TooLarge => fail(
+            format!("{label}超过 {} 上限", human_size(req.max_bytes)),
+            false,
+        ),
+        e => fail(format!("请求{label}失败: {e}"), true),
     })?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_MODIFIED {
@@ -355,17 +291,8 @@ async fn fetch_manifest_once(
         .get("etag")
         .and_then(|h| h.to_str().ok())
         .map(str::to_string);
-    let body = read_body_capped(resp, req.max_bytes)
-        .await
-        .map_err(|e| match e {
-            BodyReadError::TooLarge => fail(
-                format!("{label}超过 {} 上限", human_size(req.max_bytes)),
-                false,
-            ),
-            BodyReadError::Transport(e) => fail(format!("读取{label}失败: {e}"), true),
-        })?;
     Ok(RawManifestFetch {
-        body: Some(body),
+        body: Some(resp.body),
         etag,
     })
 }
@@ -444,20 +371,6 @@ async fn fetch_manifest<T>(
     mirror_result
         .await
         .map_err(|reason: String| format!("{primary_err}；{reason}"))
-}
-
-/// 统一 HTTP 限流上报跨度（只负责 `x-ratelimit` 上报，不直接刷屏打日志）。
-pub struct HttpSpan;
-
-impl HttpSpan {
-    pub fn start() -> Self {
-        Self
-    }
-
-    /// 统一 rate_limit 入口：透传给 `crate::notify_rate_limit`。
-    pub fn notify(&self, resp: &reqwest::Response, rate_host: &str) {
-        crate::notify_rate_limit(rate_host, resp.headers());
-    }
 }
 
 #[cfg(test)]

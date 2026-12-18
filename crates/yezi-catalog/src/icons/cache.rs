@@ -545,56 +545,47 @@ pub(crate) async fn download_icon_bytes(
         return Err("图标链接不能为空".into());
     }
 
-    let last_err = match client
+    use yezi_net::executor::{send, success_body, HttpError};
+    let request = client
         .get(url_trimmed)
-        .headers(crate::forge::http::icon_headers())
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            if resp.status().is_success() {
-                let ctype = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let ctype_log = if ctype.trim().is_empty() {
-                    "-".to_string()
-                } else {
-                    ctype.trim().to_string()
-                };
-                match crate::forge::http::read_body_capped(resp, MAX_ICON_BYTES).await {
-                    Ok(bytes) if !bytes.is_empty() && is_valid_image(&bytes) => {
-                        return Ok(bytes);
-                    }
-                    Ok(bytes) if bytes.is_empty() => {
-                        format!("响应内容为空(content-type={})", ctype_log)
-                    }
-                    Ok(_) => format!("响应内容不是有效图片格式(content-type={})", ctype_log),
-                    Err(crate::forge::http::BodyReadError::TooLarge) => {
-                        format!("响应内容超过 5 MiB 上限(content-type={})", ctype_log)
-                    }
-                    Err(crate::forge::http::BodyReadError::Transport(_)) => {
-                        "读取响应内容失败".to_string()
-                    }
-                }
-            } else {
-                format!("HTTP 状态码: {}", resp.status())
+        .headers(crate::forge::http::icon_headers());
+    let mut content_type = String::from("-");
+    let last_err = match send(
+        request,
+        yezi_net::client_registry::api_request_timeout(),
+        MAX_ICON_BYTES,
+        |resp| {
+            if let Some(ctype) = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                content_type = ctype.to_string();
             }
-        }
-        Err(e) => format!("请求失败: {}", e),
+            success_body(resp)
+        },
+    )
+    .await
+    {
+        Ok(resp) if !resp.status().is_success() => format!("HTTP 状态码: {}", resp.status()),
+        Ok(resp) if resp.body.is_empty() => format!("响应内容为空(content-type={content_type})"),
+        Ok(resp) if is_valid_image(&resp.body) => return Ok(resp.body),
+        Ok(_) => format!("响应内容不是有效图片格式(content-type={content_type})"),
+        Err(HttpError::TooLarge) => format!("响应内容超过 5 MiB 上限(content-type={content_type})"),
+        Err(e) => format!("请求失败: {e}"),
     };
 
     Err(format!("拉取远程图标失败 ({}): {}", url_trimmed, last_err))
 }
 
 pub(super) fn new_configured_icon_client() -> reqwest::Client {
-    crate::forge::http::new_icon_client().unwrap_or_default()
+    crate::forge::http::icon_client()
 }
 
 pub(super) fn new_configured_api_client() -> reqwest::Client {
-    crate::forge::http::new_api_client().unwrap_or_default()
+    crate::forge::http::api_client()
 }
 
 pub(super) async fn ensure_icons_dir_async(icons_dir: &Path) -> PathBuf {

@@ -96,24 +96,16 @@ async fn probe_readme(
         reqwest::header::HeaderValue::from_static("application/vnd.github.raw"),
     );
     let timeout = crate::config::api_timeout_capped(std::time::Duration::from_secs(8));
-    if let Ok(resp) = api_client
-        .get(&readme_url)
-        .headers(headers)
-        .timeout(timeout)
-        .send()
-        .await
-    {
+    let request = api_client.get(&readme_url).headers(headers);
+    use yezi_net::executor::{send, success_body, MAX_TEXT_BYTES};
+    if let Ok(resp) = send(request, timeout, MAX_TEXT_BYTES, success_body).await {
         if resp.status().is_success() {
-            if let Ok(raw_readme) = resp.text().await {
-                let logo = crate::github::CatalogService::extract_logo_from_readme(
-                    &raw_readme,
-                    owner,
-                    repo,
-                );
-                if let Some(url) = logo {
-                    if crate::github::markdown::is_http_url(url.trim()) {
-                        return url;
-                    }
+            let raw_readme = resp.text();
+            if let Some(url) =
+                crate::github::CatalogService::extract_logo_from_readme(&raw_readme, owner, repo)
+            {
+                if crate::github::markdown::is_http_url(url.trim()) {
+                    return url;
                 }
             }
         }

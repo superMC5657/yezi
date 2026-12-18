@@ -207,53 +207,33 @@ async fn fetch_single_checksum_manifest(
     headers: &HeaderMap,
     timeout: std::time::Duration,
 ) -> Result<String, (String, String)> {
-    use futures_util::StreamExt;
-    let deadline = tokio::time::Instant::now() + timeout;
-    let send_fut = client.get(url).headers(headers.clone()).send();
-    let res = match tokio::time::timeout_at(deadline, send_fut).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            return Err((
-                "err".to_string(),
-                crate::log_support::short_reason(&e.to_string()),
-            ));
-        }
-        Err(_) => {
-            return Err((
-                "timeout".to_string(),
-                format!("timeout_{}s", timeout.as_secs()),
-            ));
-        }
-    };
-    let status = res.status().as_u16();
-    if !res.status().is_success() {
-        return Err((status.to_string(), format!("http_{}", status)));
+    use yezi_net::executor::{send, success_body, HttpError};
+    let resp = send(
+        client.get(url).headers(headers.clone()),
+        timeout,
+        MAX_CHECKSUM_BYTES,
+        success_body,
+    )
+    .await
+    .map_err(|e| match e {
+        HttpError::TooLarge => ("too_large".to_string(), "exceeds_1mb".to_string()),
+        e if e.is_timeout() => (
+            "timeout".to_string(),
+            format!("timeout_{}s", timeout.as_secs()),
+        ),
+        e => (
+            "err".to_string(),
+            crate::log_support::short_reason(&e.to_string()),
+        ),
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err((
+            status.as_u16().to_string(),
+            format!("http_{}", status.as_u16()),
+        ));
     }
-    if res
-        .content_length()
-        .is_some_and(|len| len > MAX_CHECKSUM_BYTES as u64)
-    {
-        return Err(("too_large".to_string(), "exceeds_1mb".to_string()));
-    }
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
-    let mut stream = res.bytes_stream();
-    let read_res = tokio::time::timeout_at(deadline, async {
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res.map_err(|_| ("read_err", "read_failed"))?;
-            if buf.len().saturating_add(chunk.len()) > MAX_CHECKSUM_BYTES {
-                return Err(("too_large", "exceeds_1mb"));
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Ok(())
-    })
-    .await;
-    match read_res {
-        Ok(Ok(())) => {}
-        Ok(Err((tag, reason))) => return Err((tag.to_string(), reason.to_string())),
-        Err(_) => return Err(("read_err".to_string(), "read_timeout".to_string())),
-    }
-    String::from_utf8(buf).map_err(|_| ("decode_err".to_string(), "invalid_utf8".to_string()))
+    String::from_utf8(resp.body).map_err(|_| ("decode_err".to_string(), "invalid_utf8".to_string()))
 }
 
 /// Checksum Manifest〈校验清单〉拉取 adapter（入参为 `(资产名, 原始 download_url)` 投影，

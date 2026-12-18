@@ -29,33 +29,19 @@ const README_MEMO_CAP: usize = 512;
 /// 根目录列举响应体字节上限（2 MiB），防止异常超大响应导致内存峰值。
 const MAX_ROOT_LIST_BYTES: usize = 2 * 1024 * 1024;
 
-/// 流式读取有限大小响应体：超过 `max_bytes` 或超时即返回 `None`。
-async fn read_bounded_bytes(
-    resp: reqwest::Response,
-    max_bytes: usize,
+async fn readme_api_get(
+    request: reqwest::RequestBuilder,
     timeout: std::time::Duration,
-) -> Option<Vec<u8>> {
-    use futures_util::StreamExt;
-    if resp
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
-        return None;
-    }
-    let mut buf = Vec::with_capacity(8 * 1024);
-    let mut stream = resp.bytes_stream();
-    let res = tokio::time::timeout(timeout, async {
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res.ok()?;
-            if buf.len().saturating_add(chunk.len()) > max_bytes {
-                return None;
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Some(buf)
+    cap: usize,
+    ctx: &str,
+) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
+    use yezi_net::executor::{send, success_body};
+    send(request, timeout, cap, |resp| {
+        crate::notify_rate_limit("github.com", resp.headers());
+        crate::check_auth_expired(resp.status().as_u16(), ctx);
+        success_body(resp)
     })
-    .await;
-    res.ok().flatten()
+    .await
 }
 
 /// 有界写入：表满且为新键时先清过期条目，仍满则驱逐写入时间最早的一条。
@@ -354,19 +340,18 @@ async fn fetch_repo_default_branch(
 ) -> Option<String> {
     let canonical = crate::github::github_repo_endpoint(owner, repo);
     let url = CatalogService::request_url(&canonical, api_base);
-    let span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&url).headers(headers.clone()).send();
-    let resp = tokio::time::timeout(api_timeout, req).await.ok()?.ok()?;
-    span.notify(&resp, "github.com");
-    crate::check_auth_expired(
-        resp.status().as_u16(),
+    let resp = readme_api_get(
+        client.get(&url).headers(headers.clone()),
+        api_timeout,
+        MAX_ROOT_LIST_BYTES,
         &format!("op=readme-repo owner={owner} repo={repo}"),
-    );
+    )
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }
     resp.json::<GitHubRepoResponse>()
-        .await
         .ok()
         .and_then(|r| r.default_branch)
         .map(|b| b.trim().to_string())
@@ -391,17 +376,29 @@ async fn list_root_paths(
         urlencoding::encode(branch)
     );
     let contents_url = CatalogService::request_url(&canonical_contents, api_base);
-    let span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&contents_url).headers(headers.clone()).send();
-    if let Ok(Ok(resp)) = tokio::time::timeout(api_timeout, req).await {
-        span.notify(&resp, "github.com");
-        crate::check_auth_expired(
-            resp.status().as_u16(),
-            &format!("op=readme-contents owner={owner} repo={repo}"),
-        );
+    let mut got_success = false;
+    let contents = yezi_net::executor::send(
+        client.get(&contents_url).headers(headers.clone()),
+        api_timeout,
+        MAX_ROOT_LIST_BYTES,
+        |resp| {
+            got_success = resp.status().is_success();
+            crate::notify_rate_limit("github.com", resp.headers());
+            crate::check_auth_expired(
+                resp.status().as_u16(),
+                &format!("op=readme-contents owner={owner} repo={repo}"),
+            );
+            yezi_net::executor::success_body(resp)
+        },
+    )
+    .await;
+    // A successful listing with an unreadable body is not a missing endpoint.
+    if contents.is_err() && got_success {
+        return None;
+    }
+    if let Ok(resp) = contents {
         if resp.status().is_success() {
-            let bytes = read_bounded_bytes(resp, MAX_ROOT_LIST_BYTES, api_timeout).await?;
-            if let Ok(entries) = serde_json::from_slice::<Vec<ContentsEntry>>(&bytes) {
+            if let Ok(entries) = resp.json::<Vec<ContentsEntry>>() {
                 let mut paths = Vec::new();
                 for e in entries {
                     if e.entry_type.as_deref() == Some("dir") {
@@ -427,19 +424,18 @@ async fn list_root_paths(
         urlencoding::encode(branch)
     );
     let tree_url = CatalogService::request_url(&canonical_tree, api_base);
-    let tree_span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&tree_url).headers(headers.clone()).send();
-    let resp = tokio::time::timeout(api_timeout, req).await.ok()?.ok()?;
-    tree_span.notify(&resp, "github.com");
-    crate::check_auth_expired(
-        resp.status().as_u16(),
+    let resp = readme_api_get(
+        client.get(&tree_url).headers(headers.clone()),
+        api_timeout,
+        MAX_ROOT_LIST_BYTES,
         &format!("op=readme-trees owner={owner} repo={repo}"),
-    );
+    )
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let bytes = read_bounded_bytes(resp, MAX_ROOT_LIST_BYTES, api_timeout).await?;
-    match serde_json::from_slice::<GitTreeResponse>(&bytes) {
+    match resp.json::<GitTreeResponse>() {
         Ok(tree) => {
             let paths = tree
                 .tree
@@ -482,19 +478,19 @@ async fn fetch_readme_text(
         ACCEPT,
         HeaderValue::from_static("application/vnd.github.v3.raw"),
     );
-    let span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&url).headers(raw_headers).send();
-    if let Ok(Ok(resp)) = tokio::time::timeout(api_timeout, req).await {
-        span.notify(&resp, "github.com");
-        crate::check_auth_expired(
-            resp.status().as_u16(),
-            &format!("op=readme-raw owner={owner} repo={repo}"),
-        );
+    use yezi_net::executor::{send, success_body, MAX_TEXT_BYTES};
+    if let Ok(resp) = readme_api_get(
+        client.get(&url).headers(raw_headers),
+        api_timeout,
+        MAX_TEXT_BYTES,
+        &format!("op=readme-raw owner={owner} repo={repo}"),
+    )
+    .await
+    {
         if resp.status().is_success() {
-            if let Ok(text) = resp.text().await {
-                if !text.trim().is_empty() {
-                    return Some(text);
-                }
+            let text = resp.text();
+            if !text.trim().is_empty() {
+                return Some(text);
             }
         }
     }
@@ -514,14 +510,14 @@ async fn fetch_readme_text(
         reqwest::header::USER_AGENT,
         crate::forge::http::USER_AGENT_VALUE,
     );
-    let resp = tokio::time::timeout(api_timeout, req.send())
+    let resp = send(req, api_timeout, MAX_TEXT_BYTES, success_body)
         .await
-        .ok()?
         .ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    resp.text().await.ok().filter(|t| !t.trim().is_empty())
+    let text = resp.text();
+    (!text.trim().is_empty()).then_some(text)
 }
 
 impl CatalogService {

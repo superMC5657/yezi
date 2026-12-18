@@ -1,5 +1,6 @@
 use super::models::{TrendErrorKind, TrendFetchError};
 use crate::CatalogHost;
+use yezi_net::executor::{self, BodyMode, HttpError, HttpResponse};
 
 /// 趋势榜单抓取白名单：仅允许 GitHub 官方域及 `[trends].doforce_url` 主机，防 SSRF。
 const TRENDS_GITHUB_HOSTS: [&str; 2] = ["github.com", "api.github.com"];
@@ -53,7 +54,8 @@ fn trend_direct_client() -> reqwest::Client {
     let extra = [crate::proxy::trend_host()];
     yezi_net::client_registry::configured(yezi_net::client_registry::PoolKind::TrendDirect, &extra)
         .unwrap_or_else(|_| {
-            crate::proxy::fallback_client(&crate::proxy::ProxySnapshot::direct(), &extra)
+            crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &extra)
+                .expect("could not initialize trends transport for the selected route")
         })
 }
 
@@ -74,9 +76,9 @@ impl std::fmt::Display for TrendVia {
 }
 
 pub(crate) enum TrendSend {
-    Resp(reqwest::Response),
+    Resp(HttpResponse),
     Timeout,
-    Failed(reqwest::Error),
+    Failed(HttpError),
 }
 
 impl TrendSend {
@@ -124,16 +126,22 @@ async fn send_trends_once_with(
     extra_headers: &reqwest::header::HeaderMap,
     timeout: std::time::Duration,
 ) -> TrendSend {
-    let send_fut = client
+    let request = client
         .get(url.clone())
-        .timeout(timeout)
         .headers(extra_headers.clone())
-        .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
-        .send();
-    match tokio::time::timeout(timeout, send_fut).await {
-        Err(_) => TrendSend::Timeout,
-        Ok(Err(e)) => TrendSend::Failed(e),
-        Ok(Ok(resp)) => TrendSend::Resp(resp),
+        .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE);
+    match executor::send(request, timeout, MAX_TRENDS_BYTES, |r| {
+        if r.status().is_success() {
+            BodyMode::Truncate
+        } else {
+            BodyMode::Skip
+        }
+    })
+    .await
+    {
+        Err(e) if e.is_timeout() => TrendSend::Timeout,
+        Err(e) => TrendSend::Failed(e),
+        Ok(resp) => TrendSend::Resp(resp),
     }
 }
 
@@ -155,27 +163,9 @@ pub(crate) async fn send_direct_first(
     }
 }
 
-/// 解析 `Retry-After` 等待毫秒数：支持纯秒数或 RFC 2822 HTTP-date。
-pub(crate) fn parse_retry_after_ms(raw: Option<&str>) -> Option<u64> {
-    let t = raw?.trim();
-    if t.is_empty() {
-        return None;
-    }
-    if t.bytes().all(|b| b.is_ascii_digit()) {
-        return t.parse::<u64>().ok().map(|s| s.saturating_mul(1000));
-    }
-    if let Ok(dt) = time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc2822) {
-        let now = time::OffsetDateTime::now_utc();
-        let diff = dt - now;
-        let ms = diff.whole_milliseconds();
-        return Some(if ms <= 0 { 0 } else { ms as u64 });
-    }
-    None
-}
-
 /// 解析 429 响应允许的重试等待时间（超出上限返回 `None` 不重试，缺失返回默认等待）。
 pub(crate) fn resolve_retry_after_delay_ms(raw: Option<&str>) -> Option<u64> {
-    let wait = parse_retry_after_ms(raw).unwrap_or(DOFORCE_RETRY_DEFAULT_WAIT_MS);
+    let wait = executor::parse_retry_after_ms(raw).unwrap_or(DOFORCE_RETRY_DEFAULT_WAIT_MS);
     if wait > DOFORCE_RETRY_MAX_WAIT_MS {
         return None;
     }
@@ -258,7 +248,10 @@ pub(crate) async fn fetch_trends_text(
             ));
         }
         TrendSend::Failed(e) => {
-            let reason = crate::log_support::http_err_reason(&e);
+            let reason = match &e {
+                HttpError::Transport(e) => crate::log_support::http_err_reason(e),
+                _ => crate::log_support::short_reason(&e.to_string()),
+            };
             let is_timeout = e.is_timeout();
             return Err(make_err(
                 if is_timeout {
@@ -314,29 +307,8 @@ pub(crate) async fn fetch_trends_text(
         ));
     }
 
-    use futures_util::StreamExt;
-    let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
-    let mut truncated = false;
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| {
-            let reason = crate::log_support::short_reason(&e.to_string());
-            make_err(
-                TrendErrorKind::Network,
-                None,
-                None,
-                format!("trends: read body failed: {}", reason),
-            )
-        })?;
-        let remaining = MAX_TRENDS_BYTES - buf.len();
-        if chunk.len() > remaining {
-            buf.extend_from_slice(&chunk[..remaining]);
-            truncated = true;
-            break;
-        }
-        buf.extend_from_slice(&chunk);
-    }
-
+    let truncated = resp.truncated;
+    let buf = resp.body;
     let body = if truncated {
         let text = decode_truncated_utf8(buf);
         let mut ev = crate::z_log::WideEvent::new("trends", "body truncated").with_started(start);

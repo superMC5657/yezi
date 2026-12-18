@@ -51,10 +51,10 @@ fn is_insufficient_scopes(err: &serde_json::Value) -> bool {
 /// 拉取当前令牌对应的 GitHub 用户（`login` + `avatar_url` + `has_list_scope` + `has_org_scope`）。
 pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     let client = authed_client()?;
-    let resp = client
+    let req = client
         .get(format!("{}/user", GITHUB_API_BASE))
-        .headers(auth_headers(token)?)
-        .send()
+        .headers(auth_headers(token)?);
+    let resp = super::send_api(req)
         .await
         .map_err(|e| format!("获取 GitHub 用户信息失败: {}", e))?;
     crate::notify_rate_limit("github.com", resp.headers());
@@ -91,7 +91,6 @@ pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     }
     let body: UserBody = resp
         .json()
-        .await
         .map_err(|e| format!("解析用户信息失败: {}", e))?;
     Ok(OAuthUser {
         login: body.login.clone(),
@@ -220,11 +219,8 @@ async fn post_star_list_graphql(
     payload: &serde_json::Value,
     op_label: &str,
 ) -> Result<Result<serde_json::Value, AddToListOutcome>, String> {
-    let resp = client
-        .post(gql_url)
-        .headers(headers.clone())
-        .json(payload)
-        .send()
+    let req = client.post(gql_url).headers(headers.clone()).json(payload);
+    let resp = super::send_api(req)
         .await
         .map_err(|e| format!("{}: {}", op_label, e))?;
     if !resp.status().is_success() {
@@ -236,7 +232,6 @@ async fn post_star_list_graphql(
     }
     let val: serde_json::Value = resp
         .json()
-        .await
         .map_err(|e| format!("解析{}响应失败: {}", op_label, e))?;
     if let Some(errs) = val.get("errors").and_then(|e| e.as_array()) {
         for err in errs {
@@ -637,11 +632,8 @@ pub(crate) async fn add_repo_to_star_list_with_base(
         }
     });
 
-    let add_resp = client
-        .post(&gql_url)
-        .headers(headers)
-        .json(&add_payload)
-        .send()
+    let req = client.post(&gql_url).headers(headers).json(&add_payload);
+    let add_resp = super::send_api(req)
         .await
         .map_err(|e| format!("更新列表项失败: {}", e))?;
 
@@ -654,7 +646,6 @@ pub(crate) async fn add_repo_to_star_list_with_base(
 
     let add_val: serde_json::Value = add_resp
         .json()
-        .await
         .map_err(|e| format!("解析更新列表响应失败: {}", e))?;
 
     if let Some(errs) = add_val.get("errors").and_then(|e| e.as_array()) {

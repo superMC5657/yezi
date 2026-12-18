@@ -785,8 +785,11 @@ fn spawn_asset_quota_prune(db: SharedDb, assets_dir: std::path::PathBuf) {
 }
 
 /// 读取响应头文本值（去空白，空值视为缺失）。
-fn header_text(resp: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {
-    resp.headers()
+fn header_text(
+    headers: &reqwest::header::HeaderMap,
+    name: reqwest::header::HeaderName,
+) -> Option<String> {
+    headers
         .get(name)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
@@ -802,7 +805,9 @@ async fn fetch_remote_asset(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<ConditionalResult, String> {
-    let client = crate::forge::http::new_icon_client().unwrap_or_else(|_| reqwest::Client::new());
+    use yezi_net::executor::{send, BodyMode, HttpError};
+    let client = crate::forge::http::new_icon_client()
+        .or_else(|_| crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &[]))?;
     let mut request = client
         .get(download_url)
         .headers(crate::forge::http::icon_headers());
@@ -812,28 +817,43 @@ async fn fetch_remote_asset(
     if let Some(value) = last_modified.map(str::trim).filter(|s| !s.is_empty()) {
         request = request.header(reqwest::header::IF_MODIFIED_SINCE, value);
     }
-    let resp = request.send().await.map_err(|e| e.to_string())?;
+    let check_content_type = crate::icons::infer_ext_from_url(download_url).is_none();
+    let valid_type = |headers: &reqwest::header::HeaderMap| {
+        !check_content_type
+            || header_text(headers, reqwest::header::CONTENT_TYPE)
+                .is_none_or(|ctype| is_image_content_type(&ctype))
+    };
+    let resp = send(
+        request,
+        yezi_net::client_registry::api_request_timeout(),
+        MAX_ASSET_BYTES,
+        |r| {
+            if r.status().is_success() && valid_type(r.headers()) {
+                BodyMode::RejectOverflow
+            } else {
+                BodyMode::Skip
+            }
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        HttpError::TooLarge => "asset too large".to_string(),
+        e => e.to_string(),
+    })?;
     if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(ConditionalResult::NotModified);
     }
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
-    let content_type_new = header_text(&resp, reqwest::header::CONTENT_TYPE).unwrap_or_default();
-    if crate::icons::infer_ext_from_url(download_url).is_none()
-        && !content_type_new.is_empty()
-        && !is_image_content_type(&content_type_new)
-    {
+    if !valid_type(resp.headers()) {
         return Err("non-image content-type".to_string());
     }
-    let etag_new = header_text(&resp, reqwest::header::ETAG);
-    let last_modified_new = header_text(&resp, reqwest::header::LAST_MODIFIED);
-    let buf = crate::forge::http::read_body_capped(resp, MAX_ASSET_BYTES)
-        .await
-        .map_err(|e| match e {
-            crate::forge::http::BodyReadError::TooLarge => "asset too large".to_string(),
-            crate::forge::http::BodyReadError::Transport(e) => e.to_string(),
-        })?;
+    let content_type_new =
+        header_text(resp.headers(), reqwest::header::CONTENT_TYPE).unwrap_or_default();
+    let etag_new = header_text(resp.headers(), reqwest::header::ETAG);
+    let last_modified_new = header_text(resp.headers(), reqwest::header::LAST_MODIFIED);
+    let buf = resp.body;
     if buf.is_empty() {
         return Err("empty body".to_string());
     }

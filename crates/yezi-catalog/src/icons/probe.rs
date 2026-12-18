@@ -2,6 +2,7 @@
 
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
+use yezi_net::executor::{send, success_body, BodyMode};
 
 /// 探测命中结果（SimpleIcons CDN 或 `raw.githubusercontent.com` URL）。
 pub(crate) struct ProbedIcon {
@@ -281,12 +282,16 @@ async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usiz
             return hit;
         }
     }
-    let resp = client
-        .get(url)
-        .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
-        .send()
-        .await
-        .ok()?;
+    let resp = send(
+        client
+            .get(url)
+            .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE),
+        yezi_net::client_registry::api_request_timeout(),
+        5 * 1024 * 1024,
+        success_body,
+    )
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -299,7 +304,7 @@ async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usiz
     if !headers_hit(&ctype, None) {
         return None;
     }
-    let bytes = resp.bytes().await.ok()?;
+    let bytes = &resp.body;
     if bytes.len() < MIN_IMAGE_BYTES {
         return None;
     }
@@ -328,16 +333,27 @@ fn parse_total_len_headers(headers: &HeaderMap) -> Option<usize> {
 
 /// Range 请求拉取首 32KB 验证 content-type 与魔数；服务端忽略 Range 返回全量时仅取首块截断。
 async fn fetch_range_head(client: &reqwest::Client, url: &str) -> RangeProbeOutcome {
-    use futures_util::StreamExt;
-    let req = client
+    let request = client
         .get(url)
         .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
         .header(
             reqwest::header::RANGE,
             format!("bytes=0-{}", PROBE_RANGE_BYTES - 1),
-        )
-        .send();
-    let Ok(resp) = req.await else {
+        );
+    let Ok(resp) = send(
+        request,
+        yezi_net::client_registry::api_request_timeout(),
+        PROBE_RANGE_BYTES,
+        |resp| {
+            if resp.status().is_success() {
+                BodyMode::PrefixUntil(|bytes| bytes.len() >= MIN_IMAGE_BYTES)
+            } else {
+                BodyMode::Skip
+            }
+        },
+    )
+    .await
+    else {
         return RangeProbeOutcome::NeedFallback;
     };
     let status = resp.status();
@@ -359,13 +375,9 @@ async fn fetch_range_head(client: &reqwest::Client, url: &str) -> RangeProbeOutc
     if !headers_hit(&ctype, total_len) {
         return RangeProbeOutcome::Verified(None);
     }
-    // 只取流首块：即使服务器忽略 Range 返回全量，也仅截取 32KB 窗口避免全量等待。
-    let mut fused = resp.bytes_stream().fuse();
-    let Some(Ok(mut first)) = fused.next().await else {
+    let first = &resp.body;
+    if first.is_empty() {
         return RangeProbeOutcome::NeedFallback;
-    };
-    if first.len() > PROBE_RANGE_BYTES {
-        first.truncate(PROBE_RANGE_BYTES);
     }
     if first.len() < MIN_IMAGE_BYTES && total_len.is_none_or(|n| n < MIN_IMAGE_BYTES) {
         return RangeProbeOutcome::Verified(None);
@@ -384,7 +396,6 @@ async fn fetch_range_head(client: &reqwest::Client, url: &str) -> RangeProbeOutc
 /// D8 首包验图（token-less 图标池）：校验扩展名、HEAD 预检（404/410 短路 + Content-Type/长度），
 /// 再发 `Range: bytes=0-65535` 读取至多 64 KiB，校验长度 ≥300B 与图片魔数。
 pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -> bool {
-    use futures_util::StreamExt;
     if !crate::icons::url_ext_allowed(url) {
         return false;
     }
@@ -422,16 +433,23 @@ pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -
         }
     }
 
-    let Ok(resp) = client
+    let request = client
         .get(url)
-        .timeout(timeout)
         .headers(crate::forge::http::icon_headers())
         .header(
             reqwest::header::RANGE,
             format!("bytes=0-{}", PREFLIGHT_ICON_RANGE_CAP - 1),
-        )
-        .send()
-        .await
+        );
+    let Ok(resp) = send(request, timeout, PREFLIGHT_ICON_RANGE_CAP, |resp| {
+        if resp.status().is_success() {
+            BodyMode::PrefixUntil(|head| {
+                head.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(head).is_some()
+            })
+        } else {
+            BodyMode::Skip
+        }
+    })
+    .await
     else {
         return false;
     };
@@ -452,25 +470,7 @@ pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -
         return false;
     }
 
-    let mut stream = resp.bytes_stream();
-    let mut head = Vec::with_capacity(4096);
-    while let Some(chunk_res) = stream.next().await {
-        let Ok(chunk) = chunk_res else {
-            return false;
-        };
-        let remaining = PREFLIGHT_ICON_RANGE_CAP.saturating_sub(head.len());
-        if remaining == 0 {
-            break;
-        }
-        let take = chunk.len().min(remaining);
-        head.extend_from_slice(&chunk[..take]);
-        if head.len() >= PREFLIGHT_ICON_RANGE_CAP
-            || (head.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(&head).is_some())
-        {
-            break;
-        }
-    }
-    head.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(&head).is_some()
+    resp.body.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(&resp.body).is_some()
 }
 
 #[derive(Debug, Deserialize)]
@@ -554,15 +554,16 @@ pub(crate) async fn resolve_probe_branches(
         return vec![known];
     }
     let repo_api = crate::github::github_repo_endpoint(owner, repo);
-    if let Ok(resp) = client
-        .get(&repo_api)
-        .headers(headers.clone())
-        .timeout(branch_probe_timeout())
-        .send()
-        .await
+    if let Ok(resp) = send(
+        client.get(&repo_api).headers(headers.clone()),
+        branch_probe_timeout(),
+        MAX_TREE_BYTES,
+        success_body,
+    )
+    .await
     {
         if resp.status().is_success() {
-            if let Ok(v) = resp.json::<serde_json::Value>().await {
+            if let Ok(v) = resp.json::<serde_json::Value>() {
                 let branch = v.get("default_branch").and_then(|x| x.as_str());
                 if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
                     remember_repo_default_branch(owner, repo, b);
@@ -591,23 +592,9 @@ pub(crate) const MAX_TREE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_TREE_NODES: usize = 20_000;
 
 /// 判断累加下一分块后是否仍在 `cap` 上限内。
+#[cfg(test)]
 pub(crate) fn tree_body_within_cap(accumulated: usize, next_chunk: usize, cap: usize) -> bool {
     accumulated.saturating_add(next_chunk) <= cap
-}
-
-/// 流式读取 Trees 响应体，超过 `cap` 即中断返回 `None`。
-async fn read_bounded_tree_bytes(resp: reqwest::Response, cap: usize) -> Option<Vec<u8>> {
-    use futures_util::StreamExt;
-    let mut buf = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.ok()?;
-        if !tree_body_within_cap(buf.len(), chunk.len(), cap) {
-            return None;
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Some(buf)
 }
 
 /// 快路径：SimpleIcons 品牌库（免鉴权），每 slug 超时经配置（未设置回退 1500ms），命中即返。
@@ -661,21 +648,10 @@ pub(crate) async fn probe_trees(
         urlencoding::encode(repo),
         urlencoding::encode(branch)
     );
-    let req = client.get(&tree_url).headers(headers.clone()).send();
-    if let Ok(Ok(resp)) = tokio::time::timeout(trees_timeout(), req).await {
+    let req = client.get(&tree_url).headers(headers.clone());
+    if let Ok(resp) = send(req, trees_timeout(), MAX_TREE_BYTES, success_body).await {
         if resp.status().is_success() {
-            if let Some(len) = resp
-                .headers()
-                .get(reqwest::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<usize>().ok())
-            {
-                if len > MAX_TREE_BYTES {
-                    return None;
-                }
-            }
-            let bytes = read_bounded_tree_bytes(resp, MAX_TREE_BYTES).await?;
-            let tree: GitTree = serde_json::from_slice(&bytes).ok()?;
+            let tree: GitTree = resp.json().ok()?;
             if tree.tree.len() > MAX_TREE_NODES {
                 return None;
             }
