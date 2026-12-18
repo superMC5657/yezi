@@ -402,6 +402,23 @@ describe('SettingsView additional catalog sources', () => {
   });
 });
 
+describe('SettingsView affinity search', () => {
+  it('finds Interests by the title and the existing Interest directions query', async () => {
+    await i18n.changeLanguage('en-US');
+    renderSettings(baseSettings({ language: 'en-US' }));
+    const search = screen.getByPlaceholderText(i18n.t('settings.search_placeholder'));
+    for (const query of ['Interests', '  Interest directions  ']) {
+      fireEvent.change(search, { target: { value: query } });
+      const affinity = document.getElementById('settings-affinity');
+      expect(affinity, query).not.toBeNull();
+      expect(within(affinity as HTMLElement).getByText('Interests')).toBeTruthy();
+    }
+    fireEvent.change(search, { target: { value: 'unmatched interest term' } });
+    expect(document.getElementById('settings-affinity')).toBeNull();
+    expect(screen.getByText(i18n.t('settings.search_no_results'))).toBeTruthy();
+  });
+});
+
 describe('SettingsView proxy save', () => {
   it('测速与保存使用相同的 HTTPS 镜像地址，但测速本身不保存', async () => {
     const { tauriApi } = await import('../services/api');

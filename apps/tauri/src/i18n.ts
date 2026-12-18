@@ -5,8 +5,8 @@ const languages = ['zh-CN', 'en-US'] as const;
 type SupportedLanguage = (typeof languages)[number];
 
 const localeImports = {
-  'zh-CN': () => import('./locales/zh-CN.json'),
-  'en-US': () => import('./locales/en-US.json'),
+  'zh-CN': () => import('../../../assets/locales/zh-CN.json'),
+  'en-US': () => import('../../../assets/locales/en-US.json'),
 };
 
 export function getSystemLanguage(): SupportedLanguage {

@@ -28,7 +28,8 @@ pub const DEVELOPER_REPOS_PAGE_SIZE: usize = 100;
 /// GitHub Starred 列表单页最大数量（GitHub 允许的最大上限，单次拉取最大化配额效益）
 pub const GITHUB_STARRED_MAX_PAGE_SIZE: usize = 100;
 pub use yezi_model::github_meta::{
-    github_latest_release_endpoint, github_readme_endpoint, github_repo_endpoint, GITHUB_API_BASE,
+    github_latest_release_endpoint, github_readme_endpoint, github_repo_endpoint, DEFAULT_ICON_BG,
+    GITHUB_API_BASE,
 };
 
 pub struct CatalogService {

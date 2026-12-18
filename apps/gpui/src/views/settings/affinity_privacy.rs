@@ -31,12 +31,13 @@ pub fn matches_affinity_search(query: &str, locale: Locale) -> bool {
         return true;
     }
     let hay = format!(
-        "{} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {}",
         t(locale, "settings.affinity_profile"),
         t(locale, "affinity_privacy.title"),
         t(locale, "affinity_privacy.local_source"),
         t(locale, "affinity_privacy.github_source"),
         t(locale, "affinity_privacy.interests_title"),
+        t(locale, "affinity_privacy.interests_search_alias"),
         t(locale, "affinity_privacy.clear_feedback_btn"),
         "affinity privacy profile signal recommendation feedback 方向 重新选择 兴趣 画像 推荐 偏好 隐私 directions reselect interests",
     )
@@ -824,6 +825,18 @@ mod tests {
 
     #[test]
     fn affinity_search_matches_interest_direction_keywords() {
+        assert_eq!(
+            t(Locale::EnUs, "affinity_privacy.interests_title"),
+            "Interests"
+        );
+        for query in ["Interests", "  Interest directions  "] {
+            assert!(matches_affinity_search(query, Locale::EnUs), "{query}");
+        }
+        assert!(matches_affinity_search("兴趣方向", Locale::ZhCn));
+        assert!(!matches_affinity_search(
+            "unmatched interest term",
+            Locale::EnUs
+        ));
         for q in [
             "方向",
             "重新选择",

@@ -7,8 +7,8 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 use yezi_core::models::{AppCore, AppSummary};
 
-const ZH_CN_RAW: &str = include_str!("../locales/zh-CN.json");
-const EN_US_RAW: &str = include_str!("../locales/en-US.json");
+const ZH_CN_RAW: &str = include_str!("../../../assets/locales/zh-CN.json");
+const EN_US_RAW: &str = include_str!("../../../assets/locales/en-US.json");
 
 static CATALOG: LazyLock<I18nCatalog> = LazyLock::new(|| {
     I18nCatalog::from_json_strs(ZH_CN_RAW, EN_US_RAW)
@@ -671,6 +671,8 @@ mod tests {
                 prev.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'.');
             let matched_len = if boundary_ok && stripped[i..].starts_with("t_args") {
                 Some(6)
+            } else if boundary_ok && stripped[i..].starts_with("t_static") {
+                Some("t_static".len())
             } else if boundary_ok && stripped[i..].starts_with('t') {
                 Some(1)
             } else {
@@ -757,6 +759,89 @@ mod tests {
             }
         }
         None
+    }
+
+    fn placeholders(mut text: &str) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        while let Some((_, after)) = text.split_once("{{") {
+            let Some((name, rest)) = after.split_once("}}") else {
+                panic!("unclosed translation placeholder: {after:?}");
+            };
+            assert!(!name.trim().is_empty(), "empty translation placeholder");
+            names.insert(name.trim());
+            text = rest;
+        }
+        names
+    }
+
+    #[test]
+    fn shared_catalog_has_matching_placeholders_and_no_retired_leaves() {
+        for (key, en) in &CATALOG.en_us {
+            let zh = CATALOG.zh_cn.get(key).expect("matching zh-CN key");
+            assert_eq!(placeholders(en), placeholders(zh), "{key}");
+        }
+        for (key, names) in [
+            (
+                "collection.preview.batch_install_partial",
+                &["failed", "skipped", "success"][..],
+            ),
+            ("client_update.manual_install_deb", &["path"][..]),
+            ("client_update.relaunch_failed", &["error"][..]),
+            ("settings.quota_remaining", &["limit", "remaining"][..]),
+        ] {
+            assert_eq!(
+                placeholders(&CATALOG.en_us[key]),
+                names.iter().copied().collect(),
+                "{key}"
+            );
+        }
+
+        let old = include_str!("../../../tests/fixtures/retired-locale-keys.txt");
+        for key in old.lines() {
+            assert!(
+                !CATALOG.zh_cn.contains_key(key),
+                "retired key returned: {key}"
+            );
+            assert!(
+                !CATALOG.en_us.contains_key(key),
+                "retired key returned: {key}"
+            );
+        }
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(!manifest.join("locales").exists());
+        assert!(!manifest.join("../tauri/src/locales").exists());
+    }
+
+    #[test]
+    fn static_translation_call_keys_are_also_scanned() {
+        assert_eq!(
+            extract_i18n_call_keys(
+                r#"t_static(locale, "nav.items.home"); t_args(locale, "settings.persist_failed", args)"#
+            ),
+            ["nav.items.home", "settings.persist_failed"],
+        );
+    }
+
+    #[test]
+    fn shared_dynamic_plural_reasons_keep_their_interpolation() {
+        for (locale, expected) in [
+            (
+                Locale::ZhCn,
+                "合集安装：成功 2 款，失败 3 款，跳过或取消 5 款",
+            ),
+            (
+                Locale::EnUs,
+                "Collection install: 2 succeeded · 3 failed · 5 skipped or cancelled",
+            ),
+        ] {
+            let runtime_key = ["collection", "preview", "batch_install_partial"].join(".");
+            let result = t_args(
+                locale,
+                &runtime_key,
+                &[("success", "2"), ("failed", "3"), ("skipped", "5")],
+            );
+            assert_eq!(result, expected);
+        }
     }
 
     #[test]

@@ -3,8 +3,7 @@
 use gpui::{px, transparent_black, Hsla, Pixels, Rgba};
 use gpui_component::{ThemeColor, ThemeMode};
 
-/// 与 `yezi-core` 同值的默认应用图标渐变字符串。
-pub const DEFAULT_ICON_BG: &str = "linear-gradient(135deg, #475569, #334155)";
+pub use yezi_core::github::DEFAULT_ICON_BG;
 
 /// Linear D4 圆角常量（px）。
 pub const RADIUS_XS: f32 = 4.0;
