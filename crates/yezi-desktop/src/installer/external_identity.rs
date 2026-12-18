@@ -178,17 +178,19 @@ mod win {
         };
         let translations = query(r"\VarFileInfo\Translation", 1)?;
         let mut proven: Option<Vec<String>> = None;
-        for lang in translations.chunks_exact(4).take(64) {
-            let language = u16::from_le_bytes([lang[0], lang[1]]);
-            let codepage = u16::from_le_bytes([lang[2], lang[3]]);
+        let (translations, _) = translations.as_chunks::<4>();
+        for &[l0, l1, c0, c1] in translations.iter().take(64) {
+            let language = u16::from_le_bytes([l0, l1]);
+            let codepage = u16::from_le_bytes([c0, c1]);
             let entry = fields
                 .iter()
                 .map(|field| {
                     let key = format!(r"\StringFileInfo\{language:04x}{codepage:04x}\{field}");
-                    let raw = query(&key, 2)?;
+                    let (raw, _) = query(&key, 2)?.as_chunks::<2>();
                     let utf16: Vec<_> = raw
-                        .chunks_exact(2)
-                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                        .iter()
+                        .copied()
+                        .map(u16::from_le_bytes)
                         .take_while(|v| *v != 0)
                         .collect();
                     let text = String::from_utf16(&utf16).ok()?;

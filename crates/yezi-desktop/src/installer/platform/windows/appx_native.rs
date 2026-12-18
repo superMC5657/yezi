@@ -64,10 +64,20 @@ fn standard_user() -> bool {
 }
 struct Apartment;
 impl Apartment {
+    fn initialize(mode: RO_INIT_TYPE) -> Option<Self> {
+        // windows-rs caches agile activation factories for the process lifetime.
+        // Keep the MTA alive for as long as those pointers can be reused, even
+        // after the last worker balances its own RoInitialize.
+        static MTA: std::sync::OnceLock<Option<CO_MTA_USAGE_COOKIE>> = std::sync::OnceLock::new();
+        MTA.get_or_init(|| unsafe { CoIncrementMTAUsage() }.ok())
+            .as_ref()?;
+        unsafe { RoInitialize(mode) }.ok()?;
+        Some(Self)
+    }
+
     fn open() -> Option<Self> {
         // Called on blocking workers. Do not change a preexisting STA.
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
-        Some(Self)
+        Self::initialize(RO_INIT_MULTITHREADED)
     }
 }
 impl Drop for Apartment {
@@ -77,22 +87,28 @@ impl Drop for Apartment {
 }
 
 pub(in crate::installer) fn available() -> bool {
+    standard_user() && deployment_api_available()
+}
+
+fn deployment_api_available() -> bool {
     // Detail cards can be projected on an already initialized UI STA. The
     // capability probe is synchronous and never waits for a deployment there.
-    let Some(_apt) = Apartment::open().or_else(|| {
-        unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }
-            .ok()
-            .map(|_| Apartment)
-    }) else {
+    let Some(_apt) = Apartment::open().or_else(|| Apartment::initialize(RO_INIT_SINGLETHREADED))
+    else {
         return false;
     };
-    standard_user()
-        && ApiInformation::IsMethodPresent(
-            &HSTRING::from("Windows.Management.Deployment.PackageManager"),
-            &HSTRING::from("RequestAddPackageAsync"),
-        )
-        .unwrap_or(false)
+    ApiInformation::IsMethodPresent(
+        &HSTRING::from("Windows.Management.Deployment.PackageManager"),
+        &HSTRING::from("RequestAddPackageAsync"),
+    )
+    .unwrap_or(false)
         && PackageManager::new().is_ok()
+}
+
+#[test]
+fn deployment_probe_survives_worker_apartment_teardown() {
+    let probe = || std::thread::spawn(deployment_api_available).join().unwrap();
+    assert_eq!(probe(), probe());
 }
 
 fn text(s: PWSTR) -> Option<String> {
@@ -256,9 +272,9 @@ fn registered(package: &Package) -> Option<Registered> {
             CoCreateInstance(&AppxFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         read_member(&factory.CreateManifestReader(&stream(&manifest)?).ok()?)?
     };
-    if id.FullName().ok()?.to_string() != member.full
-        || id.FamilyName().ok()?.to_string() != family
-        || id.Publisher().ok()?.to_string() != publisher
+    if id.FullName().ok()? != member.full
+        || id.FamilyName().ok()? != family
+        || id.Publisher().ok()? != publisher
     {
         return None;
     }
@@ -405,7 +421,7 @@ pub(in crate::installer) fn launch(
             return None;
         }
         let app = apps.GetAt(0).ok()?;
-        if app.AppUserModelId().ok()?.to_string() != id {
+        if app.AppUserModelId().ok()? != id {
             return None;
         }
         app.LaunchAsync().ok()?.get().ok()

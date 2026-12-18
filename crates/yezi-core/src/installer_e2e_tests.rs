@@ -3389,7 +3389,7 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
             .find(|item| item.app_id == id)
             .expect("unique correct system product should settle locally");
         assert_eq!(result.version, "2.0.0");
-        assert_eq!(Path::new(&result.install_path), new);
+        assert_eq!(Path::new(&result.install_path), new.canonicalize().unwrap());
         assert_eq!(result.asset_name, "FreshTool-2.0.0-Setup.exe");
         assert_eq!(
             result.asset_sha256,
@@ -5216,7 +5216,13 @@ mod isolated_deb_facade {
         .unwrap();
         let native = native.trim();
         let foreign = if native == "arm64" { "amd64" } else { "arm64" };
-        independent_dpkg(&sandbox, &["--add-architecture", foreign]);
+        // --add-architecture can run host pkg-config hooks even with --root.
+        // Seed only the disposable dpkg database, with its native architecture first.
+        fs::write(
+            root.join("var/lib/dpkg/arch"),
+            format!("{native}\n{foreign}\n"),
+        )
+        .unwrap();
         let log = RequestLog::default();
         let rt = boot(data.path(), &sandbox).await;
         // An architecture-neutral asset filename can contain a registered foreign package.

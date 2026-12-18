@@ -666,7 +666,7 @@ mod app_bundle_tests {
     #[tokio::test]
     async fn tar_framework_preserves_relative_chain_after_staging_and_publication() {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = yezi_net::test_support::private_tempdir();
         let archive = tmp.path().join("Kit.app.tar.gz");
         let out = flate2::write::GzEncoder::new(
             std::fs::File::create(&archive).unwrap(),
