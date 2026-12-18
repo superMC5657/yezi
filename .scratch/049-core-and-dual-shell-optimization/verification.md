@@ -19,7 +19,7 @@
 | [S09 · 数据库、目录与事件性能评估](specs/09-performance-evaluation/spec.md) | 29–30 | — | — |
 | [S10 · HTTP 连接池、重试与请求合并](specs/10-http-requests/spec.md) | 31–33 | `1095f2c3`（31）、`ec01f3a8`（32） | 31：六次交替超时请求的 TCP 连接 6→1；20 个并发传输错误，系统代理探测 20→1，三轮一致。Net 132 通过，Desktop 376 通过（4 已有 ignored），趋势 18 通过。32：同一回环慢响应，80 ms 总预算三轮在 81、83、82 ms 中止；无 Content-Length 的 1 MiB 响应，三轮均在读取时拒绝超过 64 KiB 的正文。Net 137/137、Catalog 462/462；安装包仍沿用独立流式下载。33 待签收。 |
 | [S11 · 任务关停、实例隔离与缓存维护](specs/11-runtime-lifecycle/spec.md) | 34–37 | — | — |
-| [S12 · 本地资产协议、色调与分页缓存](specs/12-assets-and-caches/spec.md) | 38–41 | — | — |
+| [S12 · 本地资产协议、色调与分页缓存](specs/12-assets-and-caches/spec.md) | 38–41 | `f89e0ab1`（38） | 366 张同图、31 轮：IPC JSON 24,099,271→23,059 字节，构造中位 177.305→1.923 ms；冷开图片的 18,066,858 字节另计，非端到端页面性能。Tauri 实际 crate 本地协议 7/7，架构 15/15，Tauri 包编译/严格 Clippy/格式通过。Linux 裸宿主包归属不可证，原全部测试 exit 101；同一批测试二进制在私有真实 dpkg 数据库 17/17。未跑三平台原生 WebView，39–41 未签收。 |
 | [S13 · 安装恢复、扫描与错误分类](specs/13-installer-reliability/spec.md) | 42–45 | `bf8c785b`（42）、`f29e2a42`（43）、`4ce7f99a`（44） | 42：真实第二 SQLite 连接写入冲突后恢复可运行旧版；四个 SIGKILL 时点、受阻回滚和重复重启验证通过。Desktop 安装 354 通过（4 既有忽略）、Core 安装 E2E 59 通过（11 既有忽略）、DB 133/133；Windows GNU 含测试交叉编译通过，不代表 Windows/macOS 原生。43：52 MiB AppImage、含 32 个子目录的 ZIP 夹具（含 8 MiB 文件）在原版大文件校验时阻塞单线程 Tokio；修复后 22 次真实校验期间均能响应心跳。未宣称哈希本身更快。Desktop 安装 358 通过、Core 211 通过；Windows GNU 含测试交叉编译。44：Linux scanner 78 通过，3 个既有 ignored，0 filtered。Windows GNU `cargo check --locked -p yezi-scanner --all-targets --target x86_64-pc-windows-gnu` 通过，未在 Windows 上运行。 |
 | [S14 · 按实测启用的核心重构](specs/14-conditional-rollout/spec.md) | 46–48 | — | — |
 
