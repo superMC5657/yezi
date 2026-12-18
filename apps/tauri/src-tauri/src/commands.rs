@@ -145,6 +145,15 @@ pub async fn get_custom_app_pr_payload(rt: Rt<'_>, id: String) -> AppResult<Stri
 }
 
 #[tauri::command]
+pub fn validate_custom_draft(
+    rt: Rt<'_>,
+    item: CatalogItem,
+    strict: bool,
+) -> Vec<services::DraftValidationIssue> {
+    rt.custom().validate_custom_draft(&item, strict)
+}
+
+#[tauri::command]
 pub fn get_license_allowlist(rt: Rt<'_>) -> LicenseAllowlist {
     rt.custom().get_license_allowlist()
 }
@@ -699,6 +708,38 @@ pub async fn export_backup_file(
         Ok(Some(saved))
     })
     .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn export_backup_to(
+    rt: Rt<'_>,
+    file_name: String,
+) -> AppResult<Option<services::BackupExport>> {
+    let social = rt.social();
+    let safe_name = social.validate_export_file_name(&file_name)?;
+    let dir = rt.paths.log_dir.clone();
+    export_after_pick(social, move || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(rfd::FileDialog::new()
+            .set_directory(&dir)
+            .set_file_name(&safe_name)
+            .add_filter("JSON", &["json"])
+            .save_file())
+    })
+    .await
+}
+
+async fn export_after_pick(
+    social: services::SocialFacade,
+    pick: impl FnOnce() -> AppResult<Option<std::path::PathBuf>> + Send + 'static,
+) -> AppResult<Option<services::BackupExport>> {
+    tokio::task::spawn_blocking(move || {
+        pick()?
+            .map(|path| social.export_backup_with_report(&path))
+            .transpose()
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?
 }
 
 #[tauri::command]
@@ -1501,6 +1542,37 @@ pub fn get_runtime_config(rt: Rt<'_>) -> RuntimeConfigPayload {
 }
 
 #[tauri::command]
+pub async fn list_host_quotas(rt: Rt<'_>) -> AppResult<Vec<yezi_core::models::HostQuotaEvent>> {
+    let settings = rt.network();
+    blocking(move || settings.list_host_quotas()).await
+}
+
+#[tauri::command]
+pub async fn ui_prefs_get(rt: Rt<'_>, key: String) -> AppResult<Option<String>> {
+    let settings = rt.settings();
+    blocking(move || settings.ui_prefs_get(&key)).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn ui_prefs_set(
+    rt: Rt<'_>,
+    key: String,
+    value: String,
+    only_if_missing: Option<bool>,
+) -> AppResult<String> {
+    let settings = rt.settings();
+    blocking(move || {
+        if only_if_missing.unwrap_or(false) {
+            settings.migrate_ui_pref(&key, &value)
+        } else {
+            settings.ui_prefs_set(&key, &value)?;
+            Ok(value)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_settings(rt: Rt<'_>) -> AppResult<HashMap<String, String>> {
     let rt = Arc::clone(rt.inner());
     blocking(move || rt.settings().get_settings()).await
@@ -1782,4 +1854,281 @@ fn icon_cycle_commands_keep_small_futures() {
     }
     check("cycle_app_icon", cycle_app_icon);
     check("restore_or_fetch_icon_cycle", restore_or_fetch_icon_cycle);
+}
+
+#[cfg(test)]
+mod shared_data_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use yezi_core::runtime::BootstrapOptions;
+
+    fn core(dir: &Path, runtime: &tokio::runtime::Runtime) -> Arc<CoreRuntime> {
+        let mut opts = BootstrapOptions::new(runtime.handle().clone());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        opts.data_dir = Some(dir.into());
+        runtime.block_on(async { CoreRuntime::bootstrap(opts).unwrap() })
+    }
+
+    fn fixture_item() -> CatalogItem {
+        serde_json::from_value(json!({
+            "id": "fixture/new", "owner": "fixture", "repo": "new", "name": "New",
+            "icon": "", "icon_bg": "", "description": "Fixture", "category": "dev",
+            "category_name": "Development", "aliases": [], "default_version": "v1",
+            "license": "MIT", "stars": 0, "forks": 0, "is_verified": false,
+            "homepage": "https://example.invalid", "platforms": []
+        }))
+        .unwrap()
+    }
+
+    type InvokeFixture<'a> = dyn Fn(&str, Value) -> Result<Value, Value> + 'a;
+
+    fn with_ipc(rt: &Arc<CoreRuntime>, run: impl FnOnce(&InvokeFixture<'_>)) {
+        let app = mock_builder()
+            .manage(rt.clone())
+            .invoke_handler(tauri::generate_handler![
+                export_backup_to,
+                import_user_data,
+                validate_custom_draft,
+                list_host_quotas,
+                ui_prefs_get,
+                ui_prefs_set,
+                set_app_hidden,
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        run(&|cmd, body| {
+            get_ipc_response(
+                &webview,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .map(|reply| reply.deserialize::<Value>().unwrap())
+        });
+    }
+
+    #[test]
+    fn backup_picker_boundary_round_trip_uses_actual_files_and_core_in_both_directions() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let to_gpui = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let source = core(from.path(), &runtime);
+        source.custom().save_custom_app(fixture_item()).unwrap();
+        {
+            let db = source.state.db().unwrap();
+            db.add_favorite("fixture/new", false).unwrap();
+            db.watch_app("fixture/new", false).unwrap();
+            db.set_setting("theme", "dark").unwrap();
+            db.set_setting("github_token", "fixture-never-backup-pat")
+                .unwrap();
+            db.set_setting("github_oauth_token", "fixture-never-backup-oauth")
+                .unwrap();
+        }
+        let social = source.social();
+        source
+            .settings()
+            .ui_prefs_set("ui.filter.platforms", r#"["fixture-never-backup-pref"]"#)
+            .unwrap();
+        let tauri_path = from.path().join("tauri.json");
+        let picked = tauri_path.clone();
+        let result = runtime
+            .block_on(export_after_pick(social.clone(), move || Ok(Some(picked))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.path, tauri_path);
+        assert_eq!((result.favorites, result.watched), (1, 1));
+
+        let gpui_path = from.path().join("gpui.json");
+        social.export_backup_to(&gpui_path).unwrap(); // Production GPUI's facade entry.
+        let from_tauri = std::fs::read_to_string(tauri_path).unwrap();
+        let from_gpui = std::fs::read_to_string(gpui_path).unwrap();
+        assert_eq!(from_tauri, from_gpui);
+        assert!(!from_tauri.contains("fixture-never-backup"));
+        assert!(!from_tauri.contains("github_token"));
+        assert!(!from_tauri.contains("ui.filter.platforms"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&from_tauri).unwrap()["version"],
+            1
+        );
+
+        let db_gpui = core(to_gpui.path(), &runtime);
+        assert_eq!(
+            db_gpui
+                .social()
+                .import_user_data(&from_tauri)
+                .unwrap()
+                .custom_apps_restored,
+            1
+        );
+        drop(db_gpui);
+        let db_tauri = core(to.path(), &runtime);
+        with_ipc(&db_tauri, |invoke| {
+            let ret = invoke("import_user_data", json!({ "json": from_gpui })).unwrap();
+            assert_eq!(ret["favorites_added"], 1);
+            assert_eq!(ret["watched_added"], 1);
+            assert_eq!(ret["custom_apps_restored"], 1);
+            let duplicate = invoke("import_user_data", json!({ "json": from_gpui })).unwrap();
+            assert_eq!(duplicate["favorites_added"], 0);
+            assert_eq!(duplicate["watched_added"], 0);
+            assert!(invoke("export_backup_to", json!({ "fileName": "../escape.json" })).is_err());
+        });
+        drop(db_tauri);
+        for path in [to.path(), to_gpui.path()] {
+            let target = core(path, &runtime);
+            assert_eq!(target.settings().get_settings().unwrap()["theme"], "dark");
+            assert_eq!(
+                target.custom().list_custom_apps(false).unwrap()[0].id,
+                "fixture/new"
+            );
+            assert_eq!(target.social().get_favorites().unwrap(), ["fixture/new"]);
+            assert_eq!(
+                target.social().get_watched_apps().unwrap()[0].app_id,
+                "fixture/new"
+            );
+            assert_eq!(
+                target
+                    .settings()
+                    .ui_prefs_get("ui.filter.platforms")
+                    .unwrap(),
+                None
+            );
+        }
+
+        assert!(runtime
+            .block_on(export_after_pick(social.clone(), || Ok(None)))
+            .unwrap()
+            .is_none());
+        let blocked = from.path().join("regular-file");
+        std::fs::write(&blocked, b"untouched").unwrap();
+        let bad = blocked.join("backup.json");
+        assert!(runtime
+            .block_on(export_after_pick(social, move || Ok(Some(bad))))
+            .is_err());
+        assert_eq!(std::fs::read(&blocked).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn shared_validation_preferences_quota_and_hidden_rules_use_registered_ipc() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(dir.path(), &runtime);
+        rt.state
+            .db()
+            .unwrap()
+            .update_host_rate_limit("api.github.com", Some(0), Some(60), Some(2_000_000_000))
+            .unwrap();
+        with_ipc(&rt, |invoke| {
+            let valid = fixture_item();
+            assert_eq!(
+                invoke(
+                    "validate_custom_draft",
+                    json!({ "item": valid, "strict": true })
+                )
+                .unwrap(),
+                json!([])
+            );
+            let mut partial = valid.clone();
+            partial.name.clear();
+            partial.homepage = Some("file:///fixture".into());
+            assert_eq!(
+                invoke(
+                    "validate_custom_draft",
+                    json!({ "item": partial, "strict": false })
+                )
+                .unwrap(),
+                json!([])
+            );
+            let errors = invoke(
+                "validate_custom_draft",
+                json!({ "item": partial, "strict": true }),
+            )
+            .unwrap();
+            assert_eq!(
+                errors,
+                json!([
+                    { "field": "name", "code": "name_required" }, { "field": "homepage", "code": "homepage_scheme" }
+                ])
+            );
+            let gate = rt.custom().get_license_allowlist();
+            assert_eq!(services::draft_field_errors(&partial, Some(&gate)).len(), 2);
+
+            let unset = "ui.trends.opts";
+            assert_eq!(
+                invoke("ui_prefs_get", json!({ "key": unset })).unwrap(),
+                Value::Null
+            );
+            assert_eq!(
+                invoke(
+                    "ui_prefs_set",
+                    json!({ "key": unset, "value": "{}", "onlyIfMissing": true })
+                )
+                .unwrap(),
+                "{}"
+            );
+            assert_eq!(
+                invoke("ui_prefs_get", json!({ "key": unset })).unwrap(),
+                "{}"
+            );
+            let key = "ui.filter.platforms";
+            assert_eq!(
+                invoke("ui_prefs_get", json!({ "key": key })).unwrap(),
+                Value::Null
+            );
+            assert!(invoke(
+                "ui_prefs_set",
+                json!({ "key": key, "value": "bad", "onlyIfMissing": true })
+            )
+            .is_err());
+            assert_eq!(
+                invoke("ui_prefs_get", json!({ "key": key })).unwrap(),
+                Value::Null
+            );
+            rt.settings().ui_prefs_set(key, "[]").unwrap(); // Another shell won between GET and migration.
+            assert_eq!(
+                invoke(
+                    "ui_prefs_set",
+                    json!({ "key": key, "value": "[\"windows\"]", "onlyIfMissing": true })
+                )
+                .unwrap(),
+                "[]"
+            );
+            assert_eq!(
+                rt.settings().ui_prefs_get(key).unwrap().as_deref(),
+                Some("[]")
+            );
+            let quotas = invoke("list_host_quotas", json!({})).unwrap();
+            assert_eq!(quotas, json!(rt.network().list_host_quotas().unwrap()));
+            assert_eq!(quotas[0]["rate_limit_remaining"], 0);
+            assert_eq!(quotas[0]["rate_limit_reset"], 2_000_000_000);
+
+            rt.updates().set_app_frozen("fixture/new", true).unwrap();
+            rt.updates().set_app_hidden("fixture/new", true).unwrap();
+            invoke(
+                "set_app_hidden",
+                json!({ "appId": "fixture/new", "isHidden": false }),
+            )
+            .unwrap();
+            let rule = rt
+                .updates()
+                .get_update_rules()
+                .unwrap()
+                .into_iter()
+                .find(|row| row.app_id == "fixture/new")
+                .unwrap();
+            assert!(!rule.is_hidden && rule.is_frozen);
+        });
+    }
 }

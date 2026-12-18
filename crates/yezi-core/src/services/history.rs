@@ -184,15 +184,41 @@ pub fn export_backup_to(
     state: &AppState,
     out_path: &std::path::Path,
 ) -> crate::AppResult<std::path::PathBuf> {
+    Ok(export_backup_with_report(state, out_path)?.path)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BackupExport {
+    #[serde(serialize_with = "serialize_display_path")]
+    pub path: std::path::PathBuf,
+    pub favorites: usize,
+    pub watched: usize,
+}
+
+fn serialize_display_path<S: serde::Serializer>(
+    path: &std::path::Path,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+pub fn export_backup_with_report(
+    state: &AppState,
+    out_path: &std::path::Path,
+) -> crate::AppResult<BackupExport> {
     if out_path.as_os_str().is_empty() || out_path.to_string_lossy().trim().is_empty() {
         return Err(crate::AppError::invalid_input("导出文件路径为空"));
     }
-    let json = {
+    let backup = {
         let db = state.db()?;
-        crate::userdata::build_user_data_backup(&db)?
+        crate::userdata::build_backup(&db)?
     };
-    write_export_json(out_path, &json).map_err(crate::AppError::new)?;
-    Ok(out_path.to_path_buf())
+    write_export_json(out_path, &backup.json).map_err(crate::AppError::new)?;
+    Ok(BackupExport {
+        path: out_path.to_path_buf(),
+        favorites: backup.favorites,
+        watched: backup.watched,
+    })
 }
 
 // 手动跨设备同步：导入侧（导出见 `export_backup_to`）

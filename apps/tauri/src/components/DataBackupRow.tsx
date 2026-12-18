@@ -10,7 +10,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { tauriApi } from '../services/api';
-import { UserDataBackup, UserDataBackupSettings } from '../types';
 import { InlineNotice } from './InlineNotice';
 import { type FeedbackEntry, useFeedbackState } from './useFeedbackState';
 
@@ -23,89 +22,6 @@ function formatLocalStamp(date: Date = new Date()): string {
   );
 }
 
-// 出于安全考虑，github_token（PAT 凭据）永不写入备份文件；
-// 导入侧白名单（crates/yezi-core/src/userdata/mod.rs `IMPORT_SETTINGS_ALLOWLIST`）同样拒绝该键。
-export const BACKUP_EXCLUDED_KEYS = ['github_token'] as const;
-
-const toOptionalNumber = (v: unknown): number | undefined => {
-  if (typeof v === 'number') return v;
-  if (typeof v === 'string' && v.trim() !== '') return Number(v);
-  return undefined;
-};
-
-const toOptionalBool = (v: unknown): boolean | undefined => {
-  if (typeof v === 'boolean') return v;
-  if (v === 'true') return true;
-  if (v === 'false') return false;
-  return undefined;
-};
-
-// 纯函数导出组装（version 为 1，保证导出 → JSON → 导入无损往返）。
-// `showCustom`/`show_custom` 按存在性透传，缺席时保持默认开启。
-const buildBackupSettings = (
-  settings: Record<string, unknown>,
-): UserDataBackupSettings => {
-  const base: UserDataBackupSettings = {
-    theme: settings.theme as string | undefined,
-    language: settings.language as string | undefined,
-    ui_scale: settings.ui_scale as string | undefined,
-    font_size: settings.font_size as string | undefined,
-    portable_dir: settings.portable_dir as string | undefined,
-    download_dir: settings.download_dir as string | undefined,
-    custom_scan_dirs: settings.custom_scan_dirs as string | undefined,
-    active_mirror: settings.active_mirror as string | undefined,
-    launch_on_startup: toOptionalBool(settings.launch_on_startup),
-    update_frequency: settings.update_frequency as string | undefined,
-    detail_cache_ttl_minutes: toOptionalNumber(settings.detail_cache_ttl_minutes),
-    catalog_source_urls: settings.catalog_source_urls as string | undefined,
-    watch_notify_frequency: settings.watch_notify_frequency as string | undefined,
-  };
-  const showRaw =
-    (settings as Record<string, unknown>).showCustom ??
-    (settings as Record<string, unknown>).show_custom;
-  if (showRaw !== undefined) {
-    const normalized =
-      typeof showRaw === 'boolean'
-        ? String(showRaw)
-        : typeof showRaw === 'number'
-          ? String(showRaw)
-          : String(showRaw).trim();
-    if (normalized !== '') {
-      (base as Record<string, unknown>).showCustom = normalized;
-    }
-  }
-  return base;
-};
-
-/** 备份中的草稿 payload（CustomAppEntry 最小子集；由核心服务逐条恢复）。 */
-interface BackupCustomAppItem {
-  id: string;
-  item: Record<string, unknown>;
-}
-
-type UserDataBackupWithCustom = UserDataBackup & {
-  custom_apps?: BackupCustomAppItem[];
-};
-
-/** 备份含草稿：customApps 缺席或为空时不写入该键。 */
-export const buildUserDataBackup = (
-  favorites: string[],
-  watched: string[],
-  settings: Record<string, unknown>,
-  customApps?: BackupCustomAppItem[],
-): UserDataBackupWithCustom => {
-  const backup: UserDataBackupWithCustom = {
-    version: 1,
-    favorites,
-    watched,
-    settings: buildBackupSettings(settings),
-  };
-  if (customApps && customApps.length > 0) {
-    backup.custom_apps = customApps;
-  }
-  return backup;
-};
-
 export async function exportInstalledAppsBackup(t: TFunction): Promise<string | null> {
   const raw = await tauriApi.installedInventoryJson();
   if (!raw) throw new Error(t('backup.apps_empty'));
@@ -116,35 +32,9 @@ export async function exportInstalledAppsBackup(t: TFunction): Promise<string | 
 }
 
 export async function exportUserDataBackup(t: TFunction): Promise<string | null> {
-  const [favorites, watchedEntries, settings, customEntries] = await Promise.all([
-    tauriApi.getFavorites().catch(() => [] as string[]),
-    tauriApi.getWatchedApps().catch(() => [] as { app_id: string }[]),
-    tauriApi.getSettings(),
-    tauriApi.listCustomApps(false).catch(() => [] as { id: string; item: unknown }[]),
-  ]);
-  if (settings.catalog_source_urls === 'null') {
-    throw new Error(t('settings.catalog_corrupt'));
-  }
-  // 备份含草稿：未归档 custom_apps 随备份走（id + item 最小子集）。
-  const customApps: BackupCustomAppItem[] = Array.isArray(customEntries)
-    ? customEntries
-        .filter((e) => e && typeof e.id === 'string' && e.id.trim() && e.item)
-        .map((e) => ({ id: e.id, item: e.item as unknown as Record<string, unknown> }))
-    : [];
-  // 关注备份只取 id（收录标记不进备份文件，恢复后以后端记录为准）。
-  const watched: string[] = (Array.isArray(watchedEntries) ? watchedEntries : [])
-    .map((w) => w?.app_id)
-    .filter((id): id is string => typeof id === 'string' && id.trim() !== '');
-  const backup: UserDataBackupWithCustom = buildUserDataBackup(
-    favorites,
-    watched,
-    settings,
-    customApps,
-  );
-  const fileName = `yezi-backup-${formatLocalStamp(new Date())}.json`;
-  const path = await tauriApi.exportBackupFile(fileName, JSON.stringify(backup, null, 2));
-  if (!path) return null;
-  return t('backup.export_success', { fav: favorites.length, watch: watched.length, path });
+  const result = await tauriApi.exportBackupTo(`yezi-backup-${formatLocalStamp()}.json`);
+  if (!result) return null;
+  return t('backup.export_success', { fav: result.favorites, watch: result.watched, path: result.path });
 }
 
 async function importUserDataBackup(file: File, t: TFunction): Promise<FeedbackEntry> {
@@ -215,6 +105,8 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
         showSuccess(msg);
       } else if (msg) {
         show(msg.text, msg.tone);
+      } else if (key === 'backup_export') {
+        show(t('backup.export_cancelled'), 'info');
       }
     } catch (e) {
       showError(t(failKey, { error: String(e) }));

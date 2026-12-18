@@ -4,133 +4,43 @@ import fixture from '../../../../tests/fixtures/backup-v1.json';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DataBackupRow,
-  buildUserDataBackup,
   exportInstalledAppsBackup,
   exportUserDataBackup,
   exportDiagnosticLogs,
-  BACKUP_EXCLUDED_KEYS,
 } from './DataBackupRow';
-import type { InstalledApp, UserDataBackup } from '../types';
+import type { InstalledApp } from '../types';
 import { tauriApi } from '../services/api';
 import i18n from '../i18n';
 
-// 备份 schema 必须覆盖除 github_token 之外的全部设置项，
-// version 保持为 1，且导出 → JSON → 导入后字段无损往返。
-
-// 与 getSettings() 返回形态一致：值全为字符串。
-// 凭据键一并入样（`github_token` / `github_oauth_token`；
-// `get_settings` 不回传凭据键，此处锁死导出排除保证）。
-const FULL_SETTINGS: Record<string, string> = {
-  theme: 'dark',
-  language: 'zh-CN',
-  ui_scale: '110',
-  font_size: '16',
-  portable_dir: 'D:\\apps',
-  download_dir: 'D:\\dl',
-  custom_scan_dirs: '["D:\\\\PortableApps"]',
-  active_mirror: 'direct',
-  github_token: 'gho_should-never-leak',
-  github_oauth_token: 'gho_oauth-should-never-leak',
-  launch_on_startup: 'true',
-  update_frequency: 'daily',
-  detail_cache_ttl_minutes: '60',
-  catalog_source_urls: '["https://example.com/a.json","https://example.com/b.json"]',
-  watch_notify_frequency: 'startup',
-};
-
-const EXPECTED_SETTINGS = {
-  theme: 'dark',
-  language: 'zh-CN',
-  ui_scale: '110',
-  font_size: '16',
-  portable_dir: 'D:\\apps',
-  download_dir: 'D:\\dl',
-  custom_scan_dirs: '["D:\\\\PortableApps"]',
-  active_mirror: 'direct',
-  launch_on_startup: true,
-  update_frequency: 'daily',
-  detail_cache_ttl_minutes: 60,
-  catalog_source_urls: '["https://example.com/a.json","https://example.com/b.json"]',
-  watch_notify_frequency: 'startup',
-};
-
-describe('DataBackupRow backup schema', () => {
-  it('导出覆盖全部设置项（12 个），version 保持为 1', () => {
-    const backup = buildUserDataBackup(['a/b'], ['c/d'], FULL_SETTINGS);
-    expect(backup.version).toBe(1);
-    expect(backup.favorites).toEqual(['a/b']);
-    expect(backup.watched).toEqual(['c/d']);
-    expect(backup.settings).toEqual(EXPECTED_SETTINGS);
-  });
-
-  it('github_token 被排除且有文档说明（永不写入备份）', () => {
-    expect(BACKUP_EXCLUDED_KEYS).toContain('github_token');
-    const backup = buildUserDataBackup([], [], FULL_SETTINGS);
-    expect('github_token' in backup.settings).toBe(false);
-    expect(JSON.stringify(backup)).not.toContain('gho_should-never-leak');
-  });
-
-  it('OAuth 令牌 github_oauth_token 同样被排除（ADR-0020 备份排除保证）', () => {
-    const backup = buildUserDataBackup([], [], FULL_SETTINGS);
-    expect('github_oauth_token' in backup.settings).toBe(false);
-    expect('github_oauth_user' in backup.settings).toBe(false);
-    expect(JSON.stringify(backup)).not.toContain('gho_oauth-should-never-leak');
-  });
-
-  it('导出 → JSON → 导入往返无损', () => {
-    const backup = buildUserDataBackup(['a/b'], ['c/d'], FULL_SETTINGS);
-    const roundTripped = JSON.parse(JSON.stringify(backup)) as UserDataBackup;
-    expect(roundTripped.version).toBe(1);
-    expect(roundTripped.settings).toEqual(EXPECTED_SETTINGS);
-    expect('github_token' in roundTripped.settings).toBe(false);
-  });
-
-  it('缺失的设置项导出为 undefined（不污染备份）', () => {
-    const backup = buildUserDataBackup([], [], {});
-    expect(backup.version).toBe(1);
-    expect(backup.settings).toEqual({});
-  });
-
-  it('exportUserDataBackup writes via exportBackupFile and returns path in message', async () => {
-    const getFavoritesSpy = vi.spyOn(tauriApi, 'getFavorites').mockResolvedValue(['a/b']);
-    const getWatchedSpy = vi.spyOn(tauriApi, 'getWatchedApps').mockResolvedValue([]);
-    const getSettingsSpy = vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({ theme: 'dark' });
-    const listCustomSpy = vi.spyOn(tauriApi, 'listCustomApps').mockResolvedValue([]);
-    const exportSpy = vi
-      .spyOn(tauriApi, 'exportBackupFile')
-      .mockImplementation(async (fileName) => `C:\\logs\\${fileName}`);
-
+describe('DataBackupRow shared export', () => {
+  it('uses the path and counts returned with the Core export', async () => {
+    const exportFile = vi.spyOn(tauriApi, 'exportBackupTo')
+      .mockResolvedValue({ path: '/tmp/yezi-backup.json', favorites: 3, watched: 2 });
     try {
-      const msg = await exportUserDataBackup(i18n.t.bind(i18n));
-      expect(exportSpy).toHaveBeenCalledTimes(1);
-      const [fileName, content] = exportSpy.mock.calls[0];
-      expect(fileName).toMatch(/^yezi-backup-\d{8}-\d{6}\.json$/);
-      expect(JSON.parse(content)).toMatchObject({ version: 1, favorites: ['a/b'] });
-      expect(msg).toContain(`C:\\logs\\${fileName}`);
+      expect(await exportUserDataBackup(i18n.t.bind(i18n))).toBe(
+        i18n.t('backup.export_success', { path: '/tmp/yezi-backup.json', fav: 3, watch: 2 }),
+      );
+      expect(exportFile).toHaveBeenCalledTimes(1);
     } finally {
-      getFavoritesSpy.mockRestore();
-      getWatchedSpy.mockRestore();
-      getSettingsSpy.mockRestore();
-      listCustomSpy.mockRestore();
-      exportSpy.mockRestore();
+      exportFile.mockRestore();
     }
   });
 
-  it.each(['read error', 'corrupt list'] as const)('refuses export with %s', async (failure) => {
-    const getFavorites = vi.spyOn(tauriApi, 'getFavorites').mockResolvedValue(['a/b']);
-    const getSettings = vi.spyOn(tauriApi, 'getSettings');
-    const t = i18n.t.bind(i18n);
-    const message = failure === 'read error' ? 'settings unavailable' : t('settings.catalog_corrupt');
-    if (failure === 'read error') getSettings.mockRejectedValue(new Error(message));
-    else getSettings.mockResolvedValue({ catalog_source_urls: 'null' });
-    const getWatchedApps = vi.spyOn(tauriApi, 'getWatchedApps').mockResolvedValue([]);
-    const listCustomApps = vi.spyOn(tauriApi, 'listCustomApps').mockResolvedValue([]);
-    const exportFile = vi.spyOn(tauriApi, 'exportBackupFile');
+  it.each([null, new Error('destination is not writable')])('renders feedback for a cancelled or failed user export', async (result) => {
+    const spy = vi.spyOn(tauriApi, 'exportBackupTo').mockImplementation(async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    });
+    const view = render(createElement(DataBackupRow));
     try {
-      await expect(exportUserDataBackup(t)).rejects.toThrow(message);
-      expect(exportFile).not.toHaveBeenCalled();
+      fireEvent.click(view.getByRole('button', { name: i18n.t('settings.export_user_data') }));
+      const notice = await view.findByRole(result ? 'alert' : 'status');
+      expect(notice.textContent).toBe(result
+        ? i18n.t('backup.export_failed', { error: result.toString() })
+        : i18n.t('backup.export_cancelled'));
     } finally {
-      [getFavorites, getSettings, getWatchedApps, listCustomApps, exportFile].forEach((spy) => spy.mockRestore());
+      view.unmount();
+      spy.mockRestore();
     }
   });
 
@@ -161,10 +71,7 @@ describe('DataBackupRow backup schema', () => {
       asset_sha256: 'abc',
     };
     const getInstalledSpy = vi.spyOn(tauriApi, 'installedInventoryJson').mockResolvedValue(JSON.stringify({ apps: [sampleApp] }));
-    const getFavoritesSpy = vi.spyOn(tauriApi, 'getFavorites').mockResolvedValue(['owner/repo']);
-    const getWatchedSpy = vi.spyOn(tauriApi, 'getWatchedApps').mockResolvedValue([]);
-    const getSettingsSpy = vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
-    const listCustomSpy = vi.spyOn(tauriApi, 'listCustomApps').mockResolvedValue([]);
+    const exportUserSpy = vi.spyOn(tauriApi, 'exportBackupTo').mockResolvedValue(null);
     const exportFileSpy = vi.spyOn(tauriApi, 'exportBackupFile').mockResolvedValue(null);
     const exportLogSpy = vi.spyOn(tauriApi, 'exportLogBundle').mockResolvedValue(null);
 
@@ -175,10 +82,7 @@ describe('DataBackupRow backup schema', () => {
       expect(await exportDiagnosticLogs(t)).toBeNull();
     } finally {
       getInstalledSpy.mockRestore();
-      getFavoritesSpy.mockRestore();
-      getWatchedSpy.mockRestore();
-      getSettingsSpy.mockRestore();
-      listCustomSpy.mockRestore();
+      exportUserSpy.mockRestore();
       exportFileSpy.mockRestore();
       exportLogSpy.mockRestore();
     }
@@ -187,13 +91,7 @@ describe('DataBackupRow backup schema', () => {
 
 describe('DataBackupRow shared draft restore', () => {
   it('sends the v1 export to core once and displays its partial result without saving again', async () => {
-    const backup = buildUserDataBackup(
-      fixture.backup.favorites,
-      fixture.backup.watched,
-      { theme: 'dark', detail_cache_ttl_minutes: '60', show_custom: 'false' },
-      fixture.backup.custom_apps,
-    );
-    expect(JSON.parse(JSON.stringify(backup))).toEqual(fixture.backup);
+    const backup = fixture.backup;
     const text = JSON.stringify({
       ...backup,
       custom_apps: [...fixture.backup.custom_apps, ...fixture.invalid_entries, fixture.blocked_entry],

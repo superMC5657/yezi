@@ -542,6 +542,11 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(settings.handleDeepLink('yezi://x'));
     await swallow(settings.importUserData('{}'));
     await swallow(settings.exportBackupFile('backup.json', '{}'));
+    await swallow(settings.exportBackupTo('backup.json'));
+    await swallow(settings.uiPrefsGet('ui.filter.platforms'));
+    await swallow(settings.uiPrefsSet('ui.filter.platforms', '[]', true));
+    await swallow(settings.listHostQuotas());
+    await swallow(catalog.validateCustomDraft({ ...fixture.backup.custom_apps[0].item, install_dirs: [], search_subdirs: [], publishers: [], identifiers: {} }, true));
     await swallow(settings.openUrl('https://example.com/'));
 
     expectAllCamel();

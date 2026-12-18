@@ -2,7 +2,7 @@ import type { AppSummary, DownloadTaskItem, InstalledApp, UpdateItem, UpdateRule
 import { resolveInstalledAppName } from '../../utils/appHelper';
 import type { PlatformId } from '../../lib/platformFilter';
 
-export type InstalledFilterTabId = 'all' | 'updatable' | 'frozen' | 'downloads';
+export type InstalledFilterTabId = 'all' | 'updatable' | 'frozen' | 'hidden' | 'downloads';
 export type InstalledSortOrder = 'recent' | 'name';
 
 const INSTALL_METHOD_LABELS: Readonly<Record<string, string>> = {
@@ -60,6 +60,7 @@ interface InstalledRuleStats {
   allCount: number;
   updatableCount: number;
   frozenCount: number;
+  hiddenCount: number;
 }
 
 /** 选出有已装行、未隐藏且未锁定的可用更新项（保持已装列表顺序）。 */
@@ -87,18 +88,21 @@ export function computeInstalledStats(
 ): InstalledRuleStats {
   let allCount = 0;
   let frozenCount = 0;
+  let hiddenCount = 0;
 
   for (const app of installedApps) {
     const key = app.app_id.toLowerCase();
     const rule = rulesByAppId.get(key);
-    // 已隐藏的应用不计入「我的应用」各筛选签，与 filterAndSortInstalledApps 同口径
-    if (rule?.is_hidden) continue;
+    if (rule?.is_hidden) {
+      hiddenCount++;
+      continue;
+    }
     allCount++;
     if (rule?.is_frozen) frozenCount++;
   }
 
   const updatableCount = selectUpdatableInstalled(installedApps, rulesByAppId, updatesById).length;
-  return { allCount, updatableCount, frozenCount };
+  return { allCount, updatableCount, frozenCount, hiddenCount };
 }
 
 /** 按规则表生成大小写归一的规则查找索引。 */
@@ -144,8 +148,7 @@ export function filterAndSortInstalledApps(
 ): InstalledApp[] {
   const filtered = installedApps.filter((app) => {
     const rule = rulesByAppId.get(app.app_id.toLowerCase());
-    // 已隐藏的应用不在「我的应用」出现，可在规则管理中查看与恢复
-    if (rule?.is_hidden) return false;
+    if (Boolean(rule?.is_hidden) !== (tab === 'hidden')) return false;
     if (tab === 'updatable' && (rule?.is_frozen || !updatesById.has(app.app_id.toLowerCase()))) return false;
     if (tab === 'frozen' && !rule?.is_frozen) return false;
     return matchesInstalledSearch(app, catalogById, searchQuery);

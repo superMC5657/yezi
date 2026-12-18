@@ -23,6 +23,7 @@ import {
   STARRED_L2_MAX_PERSISTED_PAGES,
   loadPersistedStarredOpts,
   persistStarredOpts,
+  hydrateStarredOpts,
   readDbStarredCache,
   saveDbStarredCache,
   type StarredL2Hit,
@@ -168,6 +169,7 @@ export function useStarredFeed({
   const emptyPagesRef = useRef<number[]>(initial?.memory.emptyPages ?? []);
   // 每次新查询（或清空）+1：旧查询在途回包一律丢弃。
   const queryGenRef = useRef(0);
+  const editedInput = useRef(false);
   const prevLoginRef = useRef(login);
   const loginRef = useRef(login);
   loginRef.current = login;
@@ -259,16 +261,18 @@ export function useStarredFeed({
         showQuery(restored.memory, restored.rows);
         return;
       }
-      if (login && !input) setInput(login);
-      const target = initialTarget(login);
-      if (target) {
-        const gen = queryGenRef.current;
-        void readDbStarredCache(target.key, { allowStale: true }).then((hit) => {
-          if (!hit || gen !== queryGenRef.current || targetRef.current) return;
-          setInput(target.input);
-          void hydrateSnapshot(target, hit, gen);
-        });
-      }
+      let active = true;
+      const gen = queryGenRef.current;
+      const untouched = () => active && !editedInput.current && gen === queryGenRef.current && !targetRef.current;
+      void hydrateStarredOpts().then(async () => {
+        if (!untouched()) return;
+        const target = initialTarget(login);
+        if (!target) return;
+        setInput(target.input);
+        const hit = await readDbStarredCache(target.key, { allowStale: true });
+        if (hit && untouched()) await hydrateSnapshot(target, hit, gen);
+      });
+      return () => { active = false; };
     }
     // 只跟随登录名变化；用户已输入的内容不覆盖
   }, [login]);
@@ -440,7 +444,7 @@ export function useStarredFeed({
 
   return {
     input,
-    setInput,
+    setInput: (value: string) => { editedInput.current = true; setInput(value); },
     queryKey,
     rows,
     hasMore,

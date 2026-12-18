@@ -186,6 +186,16 @@ impl Database {
         Ok(())
     }
 
+    /// Insert a migrated preference only if no other shell has populated it.
+    pub fn insert_ui_pref_if_missing(&self, key: &str, value: &str) -> Result<()> {
+        self.exec_write(
+            "INSERT INTO ui_prefs (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO NOTHING",
+            params![clean(key), value, now_secs()],
+        )?;
+        Ok(())
+    }
+
     pub fn remove_ui_pref(&self, key: &str) -> Result<()> {
         self.exec_write("DELETE FROM ui_prefs WHERE key = ?1", params![clean(key)])?;
         Ok(())

@@ -837,7 +837,7 @@ describe('App: high-frequency streams are isolated from directory and search sta
     expect(counts(activity.selectors, activity.sidebar, activity.card)).toEqual(latest);
 
     await expectInstalled(3);
-    fireEvent.click(viewRoot('installed-view').querySelectorAll('.manage-filter-tab')[3]);
+    fireEvent.click(screen.getByRole('tab', { name: /^(下载|Downloads)\b|^下载/ }));
     await screen.findByRole('progressbar');
     let pendingCheck!: Promise<unknown>;
     await act(async () => { pendingCheck = activity.domains!.handleCheckUpdates(); });

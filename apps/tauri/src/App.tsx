@@ -1,3 +1,4 @@
+import { useHostQuotas } from './app/hooks/useHostQuotas';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TitleBar } from './components/TitleBar';
 // ResizeHandles is only loaded in Tauri desktop environment; in test/web environments
@@ -91,6 +92,7 @@ interface InstallAppRequest {
 }
 
 export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ startupSnapshot }) => {
+  const hostQuotas = useHostQuotas(startupSnapshot);
   const [currentView, setCurrentView] = useState<ViewType>('home');
   // 集中导航入口：全部视图切换（Sidebar/搜索回跳/深链 open_view/账号设置/趋势跳转）唯一收口，
   // 合法 ViewType 校验收口于 types（非法视图拒绝，不回落 home）。
@@ -671,6 +673,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
             {currentView === 'settings' && (
               <SettingsView
                 oauthUser={oauthUser}
+                hostQuotas={hostQuotas}
                 catalogSync={catalogSync}
                 onSelectMirror={handleSelectMirror}
                 theme={settings.theme}

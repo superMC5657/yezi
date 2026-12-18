@@ -64,6 +64,10 @@
     "account_login_btn": "Sign In"
   },
   "settings": {
+    "quota_title": "API quota",
+    "quota_remaining": "{{remaining}} / {{limit}} remaining",
+    "quota_reset_in": "Resets in {{minutes}} min",
+    "quota_reset_soon": "Resets shortly",
     "general_preferences": "General & Preferences",
     "search_placeholder": "Search settings...",
     "search_clear": "Clear",
@@ -182,6 +186,7 @@
     "logout_failed": "Sign out failed: {{error}}"
   },
   "backup": {
+    "export_cancelled": "Backup export cancelled.",
     "exporting": "Exporting...",
     "importing": "Importing...",
     "apps_empty": "No installed apps to export",
@@ -314,6 +319,7 @@
     "cat_external_name": "Cross-platform"
   },
   "pending": {
+    "validation_unavailable": "Draft validation is unavailable. Try again.",
     "title": "Pending",
     "new_draft": "New Draft",
     "save": "Save draft",
@@ -491,6 +497,7 @@
     "unlock_version": "Unlock",
     "lock_version_tooltip": "Lock version, mute update alerts",
     "unlock_version_tooltip": "Unlock version to resume update alerts",
+    "hidden_empty_title": "No hidden apps",
     "hidden": "Hidden",
     "hide_app": "Hide App",
     "unhide_app": "Unhide",

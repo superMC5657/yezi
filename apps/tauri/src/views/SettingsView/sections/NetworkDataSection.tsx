@@ -1,3 +1,4 @@
+import type { QuotaStore } from '../../../app/hooks/useHostQuotas';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -7,6 +8,7 @@ import {
   ChevronDown,
   RefreshCw,
 } from 'lucide-react';
+import { HostQuotaRows } from '../../../components/HostQuotaRows';
 import { OAuthAccountCard } from '../../../components/OAuthAccountCard';
 import { InlineNotice } from '../../../components/InlineNotice';
 import type { OAuthUser } from '../../../types';
@@ -25,6 +27,7 @@ const PROXY_TONE_COLOR: Record<ProxyTestResult['tone'], string> = {
 
 interface NetworkDataSectionProps {
   oauthUser?: OAuthUser | null;
+  hostQuotas?: QuotaStore;
   proxyInput: string;
   proxySaved: boolean;
   savingProxy: boolean;
@@ -39,6 +42,7 @@ interface NetworkDataSectionProps {
 
 export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
   oauthUser,
+  hostQuotas,
   proxyInput,
   proxySaved,
   savingProxy,
@@ -57,6 +61,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
     <>
       <div id="settings-account">
         <OAuthAccountCard oauthUser={oauthUser} />
+        <HostQuotaRows store={hostQuotas} />
       </div>
 
       <div className="settings-row">

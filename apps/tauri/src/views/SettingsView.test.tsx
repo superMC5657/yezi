@@ -30,6 +30,11 @@ vi.mock('../services/api', () => {
     getSettings: async () => ({ theme: 'dark' }),
     listCustomApps: async () => [],
     exportBackupFile: async (fileName: string) => `C:\\Users\\Demo\\logs\\${fileName}`,
+    exportBackupTo: async (fileName: string) => ({
+      path: `C:\\Users\\Demo\\logs\\${fileName}`,
+      favorites: 1,
+      watched: 0,
+    }),
     exportLogBundle: async () => 'C:\\Users\\Demo\\logs\\yezi-logs-123.zip',
   };
   return { tauriApi };

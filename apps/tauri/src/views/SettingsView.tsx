@@ -1,3 +1,4 @@
+import type { QuotaStore } from '../app/hooks/useHostQuotas';
 import React, { useState, useEffect } from 'react';
 import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -36,6 +37,7 @@ const SettingsSection: React.FC<SettingsSectionProps> = ({ title, children }) =>
 
 interface SettingsViewProps {
   oauthUser?: OAuthUser | null;
+  hostQuotas?: QuotaStore;
   catalogSync: CatalogSync;
   onSelectMirror: (id: string) => Promise<void>;
   theme: 'light' | 'dark' | 'system';
@@ -49,6 +51,7 @@ interface SettingsViewProps {
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   oauthUser,
+  hostQuotas,
   catalogSync,
   onSelectMirror,
   theme,
@@ -283,6 +286,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <SettingsSection title={t('settings.network_data')}>
           <NetworkDataSection
             oauthUser={oauthUser}
+            hostQuotas={hostQuotas}
             proxyInput={proxyInput}
             setProxyInput={(value) => {
               editingMirror.current = true;

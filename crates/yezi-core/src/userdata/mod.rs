@@ -47,7 +47,7 @@ struct ExportBackupPayload {
 
 /// 组装用户数据备份 JSON（`version: 1`）：仅包含收藏、关注、白名单设置项与未归档自维护条目；
 /// `github_token` / OAuth 凭据与独立 `ui_prefs` 键空间绝不写入备份。
-pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String> {
+pub(crate) fn build_backup(db: &crate::db::Database) -> Result<BuiltBackup, String> {
     let favorites = db.get_favorites().map_err(|e| e.to_string())?;
     let watched: Vec<String> = db
         .get_watched_apps()
@@ -86,7 +86,21 @@ pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String
         settings,
         custom_apps,
     };
-    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+    Ok(BuiltBackup {
+        favorites: payload.favorites.len(),
+        watched: payload.watched.len(),
+        json: serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?,
+    })
+}
+
+pub(crate) struct BuiltBackup {
+    pub json: String,
+    pub favorites: usize,
+    pub watched: usize,
+}
+
+pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String> {
+    build_backup(db).map(|backup| backup.json)
 }
 
 /// 校验应用 ID 形态（纯函数）：非空、仅含常规仓库坐标字符。

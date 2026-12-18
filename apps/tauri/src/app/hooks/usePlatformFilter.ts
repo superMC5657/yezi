@@ -8,13 +8,22 @@ import type { ViewType } from '../../types';
 import {
   PLATFORM_FILTER_STORAGE_KEY,
   PLATFORM_IDS,
-  loadSelectedPlatforms,
+  parseSelectedPlatforms,
   togglePlatformSet,
   type PlatformId,
 } from '../../lib/platformFilter';
 import type { PlatformCounts } from '../selectors';
 import type { CatalogListsStore } from './useCatalogLists';
 import { usePlatformBackfill } from './usePlatformBackfill';
+import { createUiPreference, readLegacyPreference } from '../../services/uiPreferences';
+
+const platformPreference = createUiPreference('ui.filter.platforms', PLATFORM_FILTER_STORAGE_KEY, () => {
+  const raw = readLegacyPreference(PLATFORM_FILTER_STORAGE_KEY);
+  try {
+    if (raw !== null && Array.isArray(JSON.parse(raw))) return JSON.stringify([...parseSelectedPlatforms(raw)]);
+  } catch { /* Invalid legacy values are not migrated. */ }
+  return null;
+});
 
 /** 只统计自身内容的视图：未上报前侧栏沿用上次稳定计数，上报 null 即清槽（回落全库口径）。 */
 const VIEW_SCOPED_PLATFORM_VIEWS: ReadonlySet<ViewType> = new Set<ViewType>([
@@ -103,23 +112,36 @@ interface UsePlatformFilterParams {
 }
 
 export function usePlatformFilter({ currentView, catalogLists }: UsePlatformFilterParams) {
-  // 默认选中全部 PLATFORM_IDS（含虚拟 other）；仅持久化至 localStorage（本地界面偏好，不进备份）。
-  const [selectedPlatforms, setSelectedPlatforms] = useState<Set<PlatformId>>(() => loadSelectedPlatforms());
+  const [selectedPlatforms, setSelectedPlatforms] = useState<Set<PlatformId>>(
+    () => parseSelectedPlatforms(platformPreference.read()),
+  );
+  const selectedRef = useRef(selectedPlatforms);
+  const edited = useRef(false);
   useEffect(() => {
-    try {
-      window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify([...selectedPlatforms]));
-    } catch {
-      // 无痕模式/配额满/存储抛错时保持内存选择状态
-    }
-  }, [selectedPlatforms]);
-
-  // 空选择为有效状态（页面渲染空筛选引导）；函数式 updater 保证连续点击顺序生效。
+    let active = true;
+    void platformPreference.hydrate().then(() => {
+      if (active && !edited.current && platformPreference.isReady()) {
+        const next = parseSelectedPlatforms(platformPreference.read());
+        if ([...next].join(',') !== [...selectedRef.current].join(',')) {
+          selectedRef.current = next;
+          setSelectedPlatforms(next);
+        }
+      }
+    });
+    return () => { active = false; };
+  }, []);
+  const persistPlatforms = useCallback((next: Set<PlatformId>) => {
+    edited.current = true;
+    selectedRef.current = next;
+    platformPreference.write(JSON.stringify([...next]));
+    setSelectedPlatforms(next);
+  }, []);
   const togglePlatform = useCallback((id: PlatformId) => {
-    setSelectedPlatforms((prev) => togglePlatformSet(prev, id));
-  }, []);
+    persistPlatforms(togglePlatformSet(selectedRef.current, id));
+  }, [persistPlatforms]);
   const resetPlatformFilter = useCallback(() => {
-    setSelectedPlatforms(new Set<PlatformId>(PLATFORM_IDS));
-  }, []);
+    persistPlatforms(new Set<PlatformId>(PLATFORM_IDS));
+  }, [persistPlatforms]);
 
   // 搜索世代：搜索链路每次发起自增，平台回填据此丢弃过期批次。
   const searchSeqRef = useRef(0);

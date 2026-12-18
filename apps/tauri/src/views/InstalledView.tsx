@@ -13,6 +13,7 @@ import {
   Copy,
   DownloadCloud,
   FolderOpen,
+  EyeOff,
   Lock,
   MoreHorizontal,
   Package,
@@ -353,10 +354,10 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const displayPlatformCounts = useMemo(() => {
     if (!installedPlatformRows) return null;
     const rows = installedPlatformRows.filter(
-      (row) => !rulesByAppId.get(row.id.toLowerCase())?.is_hidden,
+      (row) => Boolean(rulesByAppId.get(row.id.toLowerCase())?.is_hidden) === (activeTab === 'hidden'),
     );
     return selectPlatformCounts(rows, platformResolvedOtherIds);
-  }, [installedPlatformRows, rulesByAppId, platformResolvedOtherIds]);
+  }, [installedPlatformRows, rulesByAppId, platformResolvedOtherIds, activeTab]);
 
   useReportPlatformCounts(displayPlatformCounts, onDisplayPlatformCounts, {
     view: 'installed',
@@ -445,6 +446,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     { id: 'all', label: t('installed.filter_all'), count: stats.allCount },
     { id: 'updatable', label: t('installed.filter_updatable'), count: stats.updatableCount },
     { id: 'frozen', label: t('installed.filter_frozen'), count: stats.frozenCount },
+    { id: 'hidden', label: t('installed.hidden'), count: stats.hiddenCount },
     { id: 'downloads', label: t('installed.filter_downloads'), count: visibleDownloadTasks.length },
   ];
 
@@ -705,6 +707,11 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             )
           }
         />
+      ) : visibleApps.length === 0 && activeTab === 'hidden' && searchQuery.trim() === '' ? (
+        <EmptyState
+          icon={<EyeOff size={36} strokeWidth={1.5} />}
+          title={t('installed.hidden_empty_title')}
+        />
       ) : visibleApps.length === 0 && activeTab === 'updatable' && searchQuery.trim() === '' ? (
         isChecking ? (
           <EmptyState
@@ -745,7 +752,8 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
           {visibleApps.map((app) => {
             const rule = rulesByAppId.get(app.app_id.toLowerCase());
             const isFrozen = Boolean(rule?.is_frozen);
-            const update = updatesById.get(app.app_id.toLowerCase());
+            const isHidden = Boolean(rule?.is_hidden);
+            const update = isHidden ? undefined : updatesById.get(app.app_id.toLowerCase());
             const isChangelogOpen = Boolean(update) && expandedChangelogId === app.app_id;
             const isMenuOpen = activeMenuId === app.app_id;
             const isCopied = copiedId === app.app_id;
@@ -906,7 +914,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                     <InstalledItemActions
                       app={app}
                       isFrozen={isFrozen}
-                      isHidden={false}
+                      isHidden={isHidden}
                       isMenuOpen={isMenuOpen}
                       isUninstallingLoading={uninstallingAppIds?.has(appKey)}
                       busy={effectiveInstallingIds?.has(appKey) || localUpdatingId === appKey}

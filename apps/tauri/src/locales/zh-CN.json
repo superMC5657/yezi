@@ -64,6 +64,10 @@
     "account_login_btn": "登录"
   },
   "settings": {
+    "quota_title": "API 配额",
+    "quota_remaining": "剩余 {{remaining}} / {{limit}}",
+    "quota_reset_in": "{{minutes}} 分钟后重置",
+    "quota_reset_soon": "即将重置",
     "general_preferences": "通用与偏好",
     "search_placeholder": "查找设置...",
     "search_clear": "清空",
@@ -182,6 +186,7 @@
     "logout_failed": "退出失败: {{error}}"
   },
   "backup": {
+    "export_cancelled": "已取消导出备份。",
     "exporting": "正在导出...",
     "importing": "正在导入...",
     "apps_empty": "没有可导出的已装应用",
@@ -314,6 +319,7 @@
     "cat_external_name": "跨平台开源"
   },
   "pending": {
+    "validation_unavailable": "暂时无法校验草稿，请重试。",
     "title": "收录",
     "new_draft": "新建草稿",
     "save": "保存草稿",
@@ -491,6 +497,7 @@
     "unlock_version": "解除锁定",
     "lock_version_tooltip": "锁定当前版本，不再提示更新",
     "unlock_version_tooltip": "解除锁定，恢复更新提示",
+    "hidden_empty_title": "暂无已隐藏的应用",
     "hidden": "已隐藏",
     "hide_app": "隐藏应用",
     "unhide_app": "恢复显示",

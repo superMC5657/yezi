@@ -11,6 +11,7 @@ import {
 } from '../../services/iconStore';
 import { patchSearchListCacheIcon } from '../../services/search/searchListCache';
 import { forgetPrivateStarredQueries } from '../../services/starred/starredMemory';
+import { hydrateRecentViewsMask } from '../../services/recentViewsMask';
 import { normalizeIdLowerSet } from '../../services/normalizeId';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, restampLocalMarks } from '../selectors';
 import { buildVerifiedCatalogIdSet, stampRecentVerification } from '../selectorsCatalog';
@@ -176,9 +177,8 @@ export function useAppSubscriptions({
         .catch(() => {});
     }
 
-    tauriApi
-      .getRecentlyViewedApps()
-      .then((recents) => {
+    void Promise.all([tauriApi.getRecentlyViewedApps(), hydrateRecentViewsMask()])
+      .then(([recents]) => {
         if (!startupCtx.mounted) return;
         const withLocal = prepareRecentViews(recents, catalogSnapshot, appsRef.current, localAppsRef.current);
         setRecentlyViewedApps(withLocal);

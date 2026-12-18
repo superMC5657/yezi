@@ -1,3 +1,4 @@
+import { validatePendingDraft } from '../../demo/handlers/draftValidation';
 /**
  * 收录页测试装配：挂载真实 `useCustomApps`，在 `tauriApi` 接缝上替换一个内存草稿后端。
  * 只供单测导入（依赖 vitest）。
@@ -17,6 +18,7 @@ type PendingViewProps = React.ComponentProps<typeof PendingView>;
 type PendingViewTestProps = Omit<PendingViewProps, 'customApps'>;
 
 type BackendMethod =
+  | 'validateCustomDraft'
   | 'saveCustomApp'
   | 'deleteCustomApp'
   | 'collectLocalApp'
@@ -122,6 +124,13 @@ function installPendingBackend(
     getCustomAppPrPayload: vi
       .spyOn(tauriApi, 'getCustomAppPrPayload')
       .mockImplementation(async (id: string) => options.prPayload ?? JSON.stringify({ id })),
+    validateCustomDraft: vi.spyOn(tauriApi, 'validateCustomDraft').mockImplementation(async (item, strict) => {
+      const current = strict
+        ? (typeof gate === 'function' ? await gate() : gate ?? { enabled: false, allowed: [] })
+        : undefined;
+      const errors = validatePendingDraft({ ...item, homepage: item.homepage ?? '' }, strict ? 'submit' : 'draft', current);
+      return Object.entries(errors).map(([field, code]) => ({ field, code })) as Awaited<ReturnType<typeof tauriApi.validateCustomDraft>>;
+    }),
     getLicenseAllowlist: vi.spyOn(tauriApi, 'getLicenseAllowlist').mockImplementation(async () => {
       if (typeof gate === 'function') return gate();
       if (gate) return { ...gate, allowed: [...gate.allowed] };

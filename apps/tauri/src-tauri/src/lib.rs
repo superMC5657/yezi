@@ -120,6 +120,9 @@ pub fn run() {
             commands::switch_mirror,
             commands::get_runtime_config,
             commands::get_settings,
+            commands::list_host_quotas,
+            commands::ui_prefs_get,
+            commands::ui_prefs_set,
             commands::save_setting,
             commands::get_favorites,
             commands::get_favorite_entries,
@@ -167,6 +170,7 @@ pub fn run() {
             commands::get_custom_app_pr_url,
             commands::get_custom_app_pr_payload,
             commands::get_license_allowlist,
+            commands::validate_custom_draft,
             commands::select_folder,
             commands::get_or_fetch_icon,
             commands::cycle_app_icon,
@@ -193,6 +197,7 @@ pub fn run() {
             commands::unfollow_github_user,
             commands::import_user_data,
             commands::export_backup_file,
+            commands::export_backup_to,
             z_log::zlog_get_dir,
             z_log::zlog_export_bundle
         ])

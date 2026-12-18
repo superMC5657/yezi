@@ -211,3 +211,33 @@ export function handleZlogGetDir(): string {
 export function handleZlogExportBundle(): string | null {
   return `${DEMO_EXPORT_DIR}\\yezi-logs-demo.zip`;
 }
+
+export function handleExportBackupTo(a: InvokeArgs) {
+  warnUnknownArgs(['fileName'], a, 'handleExportBackupTo');
+  const store = demoStore();
+  return { path: handleExportBackupFile(a), favorites: store.favorites.size, watched: store.watched.size };
+}
+
+function uiPrefKey(a: InvokeArgs): string {
+  const key = argStr(a, 'key').trim();
+  if (!/^ui\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(key)) throw new Error('Invalid preference key');
+  return key;
+}
+
+export function handleUiPrefsGet(a: InvokeArgs): string | null {
+  warnUnknownArgs(['key'], a, 'handleUiPrefsGet');
+  return demoStore().uiPrefs.get(uiPrefKey(a)) ?? null;
+}
+
+export function handleUiPrefsSet(a: InvokeArgs): string {
+  warnUnknownArgs(['key', 'value', 'onlyIfMissing'], a, 'handleUiPrefsSet');
+  const key = uiPrefKey(a);
+  const value = argStr(a, 'value').trim();
+  JSON.parse(value);
+  const prefs = demoStore().uiPrefs;
+  const existing = prefs.get(key);
+  if (a['onlyIfMissing'] === true && existing !== undefined) return existing;
+  prefs.set(key, value);
+  persistDemo('uiPrefs');
+  return value;
+}

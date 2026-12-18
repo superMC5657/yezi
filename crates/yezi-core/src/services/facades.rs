@@ -383,6 +383,14 @@ impl CustomAppsFacade {
         super::catalog_custom::get_custom_app_pr_payload(&self.state, id.to_string())
     }
 
+    pub fn validate_custom_draft(
+        &self,
+        item: &CatalogItem,
+        strict: bool,
+    ) -> Vec<super::DraftValidationIssue> {
+        super::catalog_custom::validate_custom_draft(item, strict)
+    }
+
     pub fn get_license_allowlist(&self) -> LicenseAllowlist {
         super::catalog_custom::get_license_allowlist()
     }
@@ -861,6 +869,10 @@ impl SocialFacade {
         super::history::export_backup_to(&self.state, path)
     }
 
+    pub fn export_backup_with_report(&self, path: &Path) -> AppResult<super::BackupExport> {
+        super::history::export_backup_with_report(&self.state, path)
+    }
+
     pub fn export_raw_backup_to(&self, path: &Path, content: String) -> AppResult<String> {
         super::history::export_backup_file(path, content)
     }
@@ -1294,6 +1306,10 @@ impl SettingsFacade {
 
     pub fn ui_prefs_set(&self, key: &str, value: &str) -> AppResult<()> {
         super::settings::ui_prefs_set(&self.state, key, value)
+    }
+
+    pub fn migrate_ui_pref(&self, key: &str, value: &str) -> AppResult<String> {
+        super::settings::write_ui_pref(&self.state, key, value, true)
     }
 }
 

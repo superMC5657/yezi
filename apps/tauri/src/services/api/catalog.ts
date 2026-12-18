@@ -572,6 +572,18 @@ export interface LicenseAllowlistResult {
   allowed: string[];
 }
 
+export type DraftValidationField =
+  | 'id' | 'name' | 'owner' | 'repo' | 'description' | 'category' | 'homepage' | 'license';
+
+export interface DraftValidationIssue {
+  field: DraftValidationField;
+  code: string;
+}
+
+export function validateCustomDraft(item: DraftItemWire, strict: boolean) {
+  return tauriInvoke<DraftValidationIssue[]>(CMD.validateCustomDraft, { item, strict });
+}
+
 export async function getLicenseAllowlist(): Promise<LicenseAllowlistResult> {
   const raw = await tauriInvoke<{ enabled?: unknown; allowed?: unknown }>(
     CMD.getLicenseAllowlist,

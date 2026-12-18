@@ -26,6 +26,7 @@ import {
   handleGetCustomAppPrPayload,
   handleGetCustomAppPrUrl,
   handleGetLicenseAllowlist,
+  handleValidateCustomDraft,
   handleListCustomApps,
   handleMarkCustomSubmitted,
   handleRevertCollectedApp,
@@ -110,6 +111,9 @@ import {
   handleHandleDeepLink,
   handleImportUserData,
   handleExportBackupFile,
+  handleExportBackupTo,
+  handleUiPrefsGet,
+  handleUiPrefsSet,
   handleListCustomScanDirs,
   handleSaveCustomScanDirs,
   handleZlogGetDir,
@@ -458,6 +462,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetCustomAppPrPayload(a);
     case 'get_license_allowlist':
       return handleGetLicenseAllowlist();
+    case 'validate_custom_draft':
+      return handleValidateCustomDraft(a);
 
     // 设置 / 代理 / 系统
     case 'switch_mirror':
@@ -484,6 +490,14 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleImportUserData();
     case 'export_backup_file':
       return handleExportBackupFile(a);
+    case 'export_backup_to':
+      return handleExportBackupTo(a);
+    case 'ui_prefs_get':
+      return handleUiPrefsGet(a);
+    case 'ui_prefs_set':
+      return handleUiPrefsSet(a);
+    case 'list_host_quotas':
+      return [];
     case 'zlog_get_dir':
       return handleZlogGetDir();
     case 'zlog_export_bundle':

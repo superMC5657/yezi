@@ -1,3 +1,4 @@
+import { validatePendingDraft } from './draftValidation';
 // 只引类型：services/custom 的运行时依赖 services/api，提前求值会抢在 mock 安装前判定 isTauri。
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../../services/custom';
 import type { AppSummary } from '../../types';
@@ -327,4 +328,14 @@ const LICENSE_GATE = PROJECT_CONFIG.licenseGate;
 
 export function handleGetLicenseAllowlist(): { enabled: boolean; allowed: string[] } {
   return { enabled: LICENSE_GATE.enabled, allowed: [...LICENSE_GATE.allowed] };
+}
+
+export function handleValidateCustomDraft(a: InvokeArgs) {
+  warnUnknownArgs(['item', 'strict'], a, 'handleValidateCustomDraft');
+  const item = a['item'] as DraftItemWire;
+  const strict = a['strict'] === true;
+  const errors = validatePendingDraft(
+    { ...item, homepage: item.homepage ?? '' }, strict ? 'submit' : 'draft', handleGetLicenseAllowlist(),
+  );
+  return Object.entries(errors).map(([field, code]) => ({ field, code }));
 }

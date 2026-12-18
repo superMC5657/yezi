@@ -1,4 +1,5 @@
 import type { AppSummary } from '../types';
+import { createUiPreference, readLegacyPreference } from './uiPreferences';
 
 const RECENT_VIEWS_MASK_KEY = 'yezi_recent_views_mask';
 
@@ -14,9 +15,8 @@ function normalizeAppId(id: string): string {
   return id.trim().toLowerCase();
 }
 
-export function loadRecentViewsMask(): RecentViewsMaskState {
+function parseRecentViewsMask(raw: string | null): RecentViewsMaskState {
   try {
-    const raw = window.localStorage.getItem(RECENT_VIEWS_MASK_KEY);
     if (!raw) return EMPTY_MASK;
     const parsed = JSON.parse(raw) as (Partial<RecentViewsMaskState> & { reopenedIds?: unknown }) | null;
     if (!parsed || typeof parsed !== 'object') return EMPTY_MASK;
@@ -48,12 +48,21 @@ export function loadRecentViewsMask(): RecentViewsMaskState {
   }
 }
 
+const recentViewsPreference = createUiPreference(
+  'ui.recent.views_mask', RECENT_VIEWS_MASK_KEY, () => {
+    const mask = parseRecentViewsMask(readLegacyPreference(RECENT_VIEWS_MASK_KEY));
+    return mask === EMPTY_MASK ? null : JSON.stringify(mask);
+  },
+);
+
+export const hydrateRecentViewsMask = recentViewsPreference.hydrate;
+
+export function loadRecentViewsMask(): RecentViewsMaskState {
+  return parseRecentViewsMask(recentViewsPreference.read());
+}
+
 function saveRecentViewsMask(state: RecentViewsMaskState): void {
-  try {
-    window.localStorage.setItem(RECENT_VIEWS_MASK_KEY, JSON.stringify(state));
-  } catch {
-    // 无痕模式或存储配额已满时跳过持久化，仅更新内存展示列表
-  }
+  recentViewsPreference.write(JSON.stringify(state));
 }
 
 /** 清空最近浏览展示：仅记录前端遮罩水位，保留后端 `view_history` 供画像使用。 */

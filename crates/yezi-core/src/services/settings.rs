@@ -271,6 +271,15 @@ pub fn ui_prefs_get(state: &AppState, key: &str) -> crate::AppResult<Option<Stri
 
 /// 写入独立 `ui_prefs` 键值存储（键须符合 `ui.<domain>.<name>`，值须为合法 JSON 字符串；不进入备份导出白名单）。
 pub fn ui_prefs_set(state: &AppState, key: &str, value: &str) -> crate::AppResult<()> {
+    write_ui_pref(state, key, value, false).map(|_| ())
+}
+
+pub(crate) fn write_ui_pref(
+    state: &AppState,
+    key: &str,
+    value: &str,
+    only_if_missing: bool,
+) -> crate::AppResult<String> {
     let valid_key = crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input)?;
     let trimmed = value.trim();
     if trimmed.is_empty() || serde_json::from_str::<serde_json::Value>(trimmed).is_err() {
@@ -279,8 +288,14 @@ pub fn ui_prefs_set(state: &AppState, key: &str, value: &str) -> crate::AppResul
         ));
     }
     let db = state.db()?;
+    if only_if_missing {
+        db.insert_ui_pref_if_missing(valid_key, trimmed)?;
+        return db
+            .get_ui_pref(valid_key)?
+            .ok_or_else(|| crate::AppError::new("UI preference not saved"));
+    }
     db.set_ui_pref(valid_key, trimmed)?;
-    Ok(())
+    Ok(trimmed.to_owned())
 }
 
 #[cfg(test)]
