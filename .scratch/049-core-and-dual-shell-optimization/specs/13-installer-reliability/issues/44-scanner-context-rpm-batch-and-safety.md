@@ -45,3 +45,5 @@ Blocked by: none
 - 回归夹具覆盖十个失效候选、外部目录链接且保留正常候选、2,007 项截断、RPM 混合命中/丢失/冲突及子进程超时。尚未把源码或夹具视作测试通过；本机无 rpm、Windows 或 macOS 原生环境。
 
 - Dot Linux，`cargo test --locked -p yezi-scanner --lib`：78 passed、0 failed、3 个仓库已有 ignored、0 filtered。matcher_eval 全量通过；10 个缺失应用一份 snapshot、256 个 RPM 路径单次调用构造与混合行解析、实际终止超时子进程、2,007 项截断、外部链接与正常候选并存全部通过。单独 Rust 超时夹具 1/1 (30 ms)；未声称 rpm 数据库真机、Windows junction 或 macOS 原生验证。
+
+- 独立实施提交：`4ce7f99a`。

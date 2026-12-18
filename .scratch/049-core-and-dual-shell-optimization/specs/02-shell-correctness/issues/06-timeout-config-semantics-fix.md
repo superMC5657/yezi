@@ -44,3 +44,5 @@ Blocked by: none
 - 快路径、README 图标、D8、分支探测取局部时限与配置的较小值；单 slug 的 HEAD/Range/回退和响应体共享时限。常规 Git Trees、趋势详情和按批估算总时限仍用配置缺省。Forge、镜像测速共用建连时限（默认配置 15 s，显式 0 回退 5 s，最大 120 s）。
 - 已添加默认/低值/零值、建连上界及本地停滞响应体的回归用例。定向 `git diff --check` 通过。初次执行本票两条 Cargo 命令均返回 127（无 cargo）；Rust 测试未计通过，待工具链就绪后按清单复验。
 - 恢复工具链后，rustc 1.100.1，`cargo test --locked -p yezi-net --lib` 131/131；`cargo test --locked -p yezi-catalog --lib` 449/449，其中 `icons::probe` 11/11（含默认时限、停滞 Range 响应体与 404/405 请求回退）。两套均无忽略、无过滤；Rust 格式和本票差异检查通过。
+
+- 独立实施提交：`461e317c`。

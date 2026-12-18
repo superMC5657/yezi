@@ -9,7 +9,7 @@
 | 分规格 | 工单 | 受测提交 | 验证结果与未完成项 |
 |---|---|---|---|
 | [S01 · 共享门面与事件恢复](specs/01-core-entry/spec.md) | 01–03 | — | — |
-| [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | `05020139`（04） | 04 单票干净重放：8 个测试文件 179/179；生产构建通过，26 个 JS 中无开发态 IPC 残留。不含其余工单。 |
+| [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | `05020139`（04）、`461e317c`（06） | 04 单票干净重放：8 个测试文件 179/179；生产构建通过，26 个 JS 中无开发态 IPC 残留。06：Net 131/131，Catalog 449/449，含 11 个图标探测测试；05、07 不在本次结果内。 |
 | [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | `00463397`（08） | 08 在云端 Linux 执行 `cargo test --locked -p yezi-db --lib`：123/123；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5/5。包含旧库重开、回滚和重试，不代表原生桌面验收。 |
 | [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | — | — |
 | [S05 · Tauri 订阅、图标与首屏](specs/05-tauri-render/spec.md) | 15–18 | — | — |
@@ -20,8 +20,14 @@
 | [S10 · HTTP 连接池、重试与请求合并](specs/10-http-requests/spec.md) | 31–33 | — | — |
 | [S11 · 任务关停、实例隔离与缓存维护](specs/11-runtime-lifecycle/spec.md) | 34–37 | — | — |
 | [S12 · 本地资产协议、色调与分页缓存](specs/12-assets-and-caches/spec.md) | 38–41 | — | — |
-| [S13 · 安装恢复、扫描与错误分类](specs/13-installer-reliability/spec.md) | 42–45 | — | — |
+| [S13 · 安装恢复、扫描与错误分类](specs/13-installer-reliability/spec.md) | 42–45 | `4ce7f99a`（44） | Linux scanner 78 通过，3 个既有 ignored，0 filtered。Windows GNU `cargo check --locked -p yezi-scanner --all-targets --target x86_64-pc-windows-gnu` 通过，未在 Windows 上运行。 |
 | [S14 · 按实测启用的核心重构](specs/14-conditional-rollout/spec.md) | 46–48 | — | — |
+
+## 运行环境与基线
+
+- 改动前：Linux / Rust 1.100.1 / pnpm 10.33.0。原始提交 `78bd06c8` 的 Tauri TypeScript 类型检查通过；Vitest 单 worker 170 文件、1,856 个用例全部通过。仓库未定义 `pnpm test` 脚本，实际执行包内 Vitest。
+- 原始 Demo 冷启动：Chromium 156 新配置目录、回环 HTTP，三次均加载 11 个 JS（1,340,065 字节）与 2 个 CSS（147,389 字节）。10 次、每次间隔 200 ms 的下载进度或更新进度均导致 App、Sidebar 各 10 次渲染；抽查的四张 AppCard 合计 0 次。浏览器中的稳定版门禁页不代表原生 WebView。
+- 此云环境的私有 AF_UNIX 监听返回 EPERM；普通/获准隔离运行的 Xorg/dummy 均无法创建监听。尚无原生 GPUI 帧时、滚动或窗口峰值内存实测。GPUI/全工作区测试只应用本地覆盖文件规定的三项 socket 过滤，其他机器和 CI 不修改。
 
 ## 条件实施结论
 
