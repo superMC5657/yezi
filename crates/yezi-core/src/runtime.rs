@@ -5,11 +5,14 @@ use crate::db::Database;
 use crate::events::{CoreEvent, EventHub};
 use crate::github::CatalogService;
 use crate::mirror::MirrorManager;
-use crate::{models, now_secs, z_log, AppState};
+use crate::{models, z_log, AppState};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
+
+#[path = "startup_maintenance.rs"]
+mod startup_maintenance;
 
 pub use yezi_net::{
     resolve_platform_app_data_dir, resolve_platform_app_data_dir_for_os, RuntimePaths,
@@ -30,7 +33,7 @@ pub struct BootstrapOptions {
     pub channel: Option<ReleaseChannel>,
     /// 派生后台工作协程所使用的 Tokio 运行时句柄。
     pub tokio: tokio::runtime::Handle,
-    /// 是否启动联网后台协程（静默清单同步、限额探针与画像同步）。
+    /// 是否启动延迟缓存维护与联网后台协程（静默清单同步、限额探针与画像同步）。
     /// 配额落库与 401 吊销信号协程不受此开关影响，始终随运行时启动，避免信号静默空转。
     pub background_tasks: bool,
     /// 是否在启动期尝试注册 `yezi://` 深链协议（默认仅 `channel == "stable"` 为 `true`）。
@@ -204,6 +207,7 @@ fn saved_download_mirror(
 impl CoreRuntime {
     /// 引导并构造隔离的核心运行时实例。
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
+        let startup_time = std::time::SystemTime::now();
         z_log::install_panic_hook();
 
         let app = effective_app_config(&opts);
@@ -278,23 +282,6 @@ impl CoreRuntime {
                 (mem_db, "memory", Some(open_err.to_string()))
             }
         };
-
-        // 趋势榜与 ETag/详情缓存：启动后 best-effort 清扫过期/超量快照（吞错，不阻塞启动）。
-        {
-            let _ = db.prune_expired_trend_board_cache(now_secs());
-            let _ = db.prune_starred_feed_cache(now_secs());
-            let _ = db.prune_bounded_caches(
-                crate::db::cache::API_ETAG_CACHE_MAX_ROWS,
-                crate::db::cache::APP_DETAILS_CACHE_MAX_ROWS,
-            );
-            let assets_dir = cache_dir.join("assets");
-            crate::github::asset_fetch::prune_static_assets(&assets_dir, |scanned| {
-                db.plan_asset_quota_lru(&assets_dir, scanned).ok()
-            });
-            crate::github::asset_fetch::purge_dynamic_asset_dir_in_cache_dir(&cache_dir);
-            // 运行期图标写入按节流触发淘汰，启动期补一次全量。
-            crate::icons::enforce_icon_quota_lru(Some(&db), &data_dir.join("icons"));
-        }
 
         let saved_token = crate::oauth::resolve_github_token(&db, &Mutex::new(None));
         let saved_mirror = saved_download_mirror(&db, crate::config::legacy_mirror_for_migration);
@@ -437,6 +424,19 @@ impl CoreRuntime {
         }
 
         if opts.background_tasks {
+            let maintenance_db = Arc::downgrade(&db_arc);
+            let maintenance_paths = paths.clone();
+            startup_maintenance::spawn_after_startup(&opts.tokio, shutdown_rx.clone(), move || {
+                if let Some(db) = maintenance_db.upgrade() {
+                    startup_maintenance::run_startup_cache_maintenance(
+                        &db,
+                        &maintenance_paths.data_dir,
+                        &maintenance_paths.cache_dir,
+                        startup_time,
+                    );
+                }
+            });
+
             let sync_hub = Arc::clone(&events);
             let state_for_sync = Arc::clone(&state);
             let signals_for_sync = signals.clone();
@@ -1326,7 +1326,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bootstrap_purges_leftover_dynamic_asset_dir() {
+    async fn bootstrap_without_background_tasks_keeps_leftover_dynamic_assets() {
         let dir = tempfile::tempdir().unwrap();
         let custom_cache = dir.path().join("sandbox-cache");
         let dynamic_dir = custom_cache.join("assets-dynamic");
@@ -1338,9 +1338,6 @@ mod tests {
         opts.cache_dir = Some(custom_cache.clone());
         let rt = CoreRuntime::bootstrap(opts).unwrap();
         assert_eq!(rt.state.cache_dir(), custom_cache);
-        assert!(
-            !leftover.exists() && !dynamic_dir.exists(),
-            "CoreRuntime::bootstrap must purge leftover <cache_dir>/assets-dynamic files"
-        );
+        assert_eq!(std::fs::read(&leftover).unwrap(), b"<svg/>");
     }
 }

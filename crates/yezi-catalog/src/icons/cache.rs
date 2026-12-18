@@ -478,7 +478,7 @@ pub fn enforce_icon_quota_lru(db_opt: Option<&crate::db::Database>, icons_dir: &
 }
 
 /// 扫描 `icons/` 并按 mtime 最旧优先删除，直至文件数与总字节均落回上限内。
-fn prune_icon_dir(icons_dir: &std::path::Path, (max_files, max_bytes): (u64, u64)) {
+pub fn prune_icon_dir(icons_dir: &std::path::Path, (max_files, max_bytes): (u64, u64)) {
     let max_files = max_files as usize;
     let Ok(rd) = std::fs::read_dir(icons_dir) else {
         return;

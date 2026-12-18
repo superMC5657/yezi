@@ -108,6 +108,45 @@ impl DynamicAssetCache {
 static DYNAMIC_ASSET_CACHE: LazyLock<Mutex<DynamicAssetCache>> =
     LazyLock::new(|| Mutex::new(DynamicAssetCache::default()));
 
+// Resource-local publication and startup cleanup are serialized; no DB lock
+// or network request is held while accessing the dynamic directory.
+static DYNAMIC_ASSET_PUBLICATION: Mutex<()> = Mutex::new(());
+
+/// Remove only orphaned files from before startup. By the time deferred
+/// maintenance runs, the shell may already be using newly published badges.
+pub fn prune_startup_dynamic_assets(cache_dir: &Path, startup: std::time::SystemTime) {
+    let dir = cache_dir.join(DYNAMIC_ASSETS_SUBDIR);
+    let _publication = DYNAMIC_ASSET_PUBLICATION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let active = match DYNAMIC_ASSET_CACHE.lock() {
+        Ok(cache) => cache
+            .entries
+            .values()
+            .filter(|entry| entry.path.starts_with(&dir))
+            .map(|entry| entry.path.clone())
+            .collect::<std::collections::HashSet<_>>(),
+        Err(_) => return,
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !active.contains(&path)
+            && std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+                meta.is_file() && meta.modified().is_ok_and(|mtime| mtime < startup)
+            })
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
 /// 动态徽章域名/路径识别：命中后走 5 分钟临时代理，不写 SQLite 也不进 30 天持久缓存。
 pub fn is_dynamic_asset_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
@@ -614,6 +653,9 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
             let final_for_write = final_path.clone();
             let stem_for_write = stem_owned.clone();
             let persisted = blocking(move || {
+                let _publication = DYNAMIC_ASSET_PUBLICATION
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
                 write_bytes_atomic(
                     &dir_for_write,
                     "tmp",
@@ -621,24 +663,25 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
                     &final_for_write,
                     &stem_for_write,
                 )?;
-                Ok::<_, String>(final_for_write)
+                let stale_paths =
+                    DYNAMIC_ASSET_CACHE
+                        .lock()
+                        .ok()
+                        .map_or_else(Vec::new, |mut cache| {
+                            cache.insert(
+                                cache_key_owned,
+                                final_for_write.clone(),
+                                size_bytes,
+                                crate::now_secs(),
+                            )
+                        });
+                Ok::<_, String>((final_for_write, stale_paths))
             })
             .await;
-            let saved_path = match persisted {
-                Some(Ok(path)) => path,
+            let (saved_path, stale_paths) = match persisted {
+                Some(Ok(value)) => value,
                 Some(Err(err)) => return Err(err),
                 None => return Err("动态资产写盘任务失败".to_string()),
-            };
-
-            let stale_paths = if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
-                guard.insert(
-                    cache_key_owned,
-                    saved_path.clone(),
-                    size_bytes,
-                    crate::now_secs(),
-                )
-            } else {
-                Vec::new()
             };
             remove_stale_dynamic_files(stale_paths).await;
             Ok(saved_path)
@@ -1186,6 +1229,47 @@ mod tests {
 
         purge_dynamic_asset_dir(root.path());
         assert!(!first_svg.exists());
+    }
+
+    #[tokio::test]
+    async fn deferred_startup_cleanup_keeps_the_badge_already_served_to_the_first_view() {
+        use crate::test_support::{serve, Reply};
+        use std::time::{Duration, SystemTime};
+        let root = tempfile::tempdir().unwrap();
+        let cache_dir = root.path().join("cache");
+        let server = serve(|_| {
+            Reply::ok(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec())
+                .header("Content-Type", "image/svg+xml")
+        })
+        .await;
+        let startup = SystemTime::now();
+        let url = format!("{}/badge/first-view.svg", server.base);
+        let active = fetch_or_cache_asset_with(&cache_dir, None, &url, "")
+            .await
+            .unwrap();
+        let old = active.with_file_name("old.svg");
+        std::fs::write(&old, b"<svg/>").unwrap();
+        // Even coarse file timestamps must not make the live path look orphaned.
+        for path in [&active, &old] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(startup - Duration::from_secs(60))
+                .unwrap();
+        }
+
+        prune_startup_dynamic_assets(&cache_dir, startup);
+        assert!(!old.exists());
+        assert!(active.exists());
+        assert_eq!(
+            fetch_or_cache_asset_with(&cache_dir, None, &url, "")
+                .await
+                .unwrap(),
+            active
+        );
+        assert_eq!(server.hits(), 1);
+        purge_dynamic_asset_dir_in_cache_dir(&cache_dir);
     }
 
     #[test]
