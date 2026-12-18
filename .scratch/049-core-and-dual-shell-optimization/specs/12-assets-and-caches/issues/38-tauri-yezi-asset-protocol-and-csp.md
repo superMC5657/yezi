@@ -1,6 +1,6 @@
 # Issue 38 · 在 `icon_codec.rs` 注册沙箱 `yezi-asset` 协议与 CSP 更新
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, 13
 
 [S12 · 本地资产协议、色调与分页缓存](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -36,13 +36,23 @@ Blocked by: 01, 13
 
 ## 实施验收清单
 
-- [ ] `icon_codec` 单测覆盖：合法 `icons`/`cache` 图片返回 `200` + 正确 MIME + 原始字节；`../` 路径穿越、符号链接逃逸根目录、非图片文件（如 `.txt`/`.html`）、未知 scope 全部返回 `403`/`404`。
-- [ ] `cargo test --locked -p yezi-core --test architecture_guards` 通过（`src-tauri` 7 文件白名单零变更）。
-- [ ] `cargo test --locked -p yezi-tauri` 全部通过。
-- [ ] 验证同长度图标替换、编码路径绕过、非图片、跨根路径以及三平台 URL 形态。
+- [x] `icon_codec` 单测覆盖：合法 `icons`/`cache` 图片返回 `200` + 正确 MIME + 原始字节；`../` 路径穿越、符号链接逃逸根目录、非图片文件（如 `.txt`/`.html`）、未知 scope 全部返回 `403`/`404`。
+- [x] `cargo test --locked -p yezi-core --test architecture_guards` 通过（`src-tauri` 7 文件白名单零变更）。
+- [x] `cargo test --locked -p yezi-tauri` 全部通过。
+- [x] 验证同长度图标替换、编码路径绕过、非图片、跨根路径以及三平台 URL 形态。
 
 ## 边界与交付
 
 本单先注册协议并可保留旧 `path_to_data_uri_in_dir` 过渡供单测对照，39 完成全量切换后清理无用 Base64 编码路径。
 
 ## Comments
+
+- 38 冻结候选以 `7551b2b296987bb3921143e8f3cabdeccf1975f0` 为基线，只改现有 `icon_codec.rs`、`lib.rs`、Tauri CSP 及本壳依赖。锁文件在独立候选由 Cargo 生成，不覆盖其他工单的未提交依赖。未增加 Tauri Rust 文件，也未提前切换 39 的 IPC 结果。
+- 协议只允许 `<data>/icons`、`<cache>/assets` 中的普通单链接文件；动态临时徽章、通用缓存其他子目录不进入 immutable 协议。根目录句柄惰性重试初始化，后续每级拒绝符号链接，直接在同一已打开文件上检查版本、大小和 MIME，再返回字节。SVG 只接受静态结构白名单，无 DTD、活动/网络引用，且独立响应带 sandbox/CSP/nosniff。应用 CSP 只给图片增加协议与 Windows localhost 源。
+- 平台 URL 形态为代码级模拟：Linux/macOS `yezi-asset://localhost`，Windows `http://yezi-asset.localhost`，锁定 Wry 在调用 Rust handler 前将 Windows 形式还原为自定义 scheme。未启动 Linux、Windows 或 macOS 的真实 WebView；下面的 Linux Tauri crate/IPC 与架构门禁不等于原生 WebView 回环。
+- Dot Linux 的轻量 Rust 夹具从同一 `icon_codec.rs` 抽取实际根/路径/响应逻辑和同一组测试（不包含 Tauri 注册回调），7/7，无忽略或过滤。覆盖双根真实 PNG 原字节和 MIME、同长度且保留 mtime 的原子替换、旧 URL 不误缓存、路径/链接/体积/非图片拒绝及三种 URL 形态。
+- 相同 366 张临时合成 PNG（每张 49,363 B）交替测 31 轮，旧生产 Base64 编码和 JSON 序列化为 24,099,271 B，短 URL JSON 为 23,059 B（减少约 99.90%）；IPC 构造中位 177.305 ms → 1.923 ms。首次打开各 URL 的 18,066,858 B 原始响应单独计量，不含在 IPC 构造时间内。数据为该合成 Linux 夹具，不是原生 WebView 页面或端到端时间。
+- 同一轻量夹具通过 Linux 严格 Clippy，以及 `x86_64-pc-windows-gnu --all-targets` 交叉类型检查。后者不启动 Windows WebView；也未实际运行 macOS。
+
+- 组合冻结树 `b56995f810616c436966c5ea2fdedc42c72afeb4`（02/05/07/42/38）逐字节与文件模式核验 1,919 项；其中 `icon_codec.rs` 与 38 独立候选一致（SHA-256 `f936142d0469233192c64ae2e8c82c59250ec05813486128ea8be1d2909be370`）。Dot Linux、Rust 1.100.1：真实 Tauri `--all-targets` check、严格 Clippy、全树格式均 exit 0；架构 15/15，7 文件白名单不变；真实 Tauri crate 的 38 专项 7/7（焦点运行过滤 7 个非 38 库测试）；完整库套件同样包含这 7 项。
+- 默认宿主的完整 Tauri 测试原跑 exit 101：仅既有 `manual_archive_ipc::linux_portable_ipc_reopens_installs_updates_and_recovers` 遇包管理归属不可验证；协议与其他 IPC 当时均通过。原始失败保留，不改断言。用同一树同四个已核验 SHA 的测试二进制，经 01 验证的私有真实 dpkg runner 整套单线程复跑 exit 0，17 passed / 0 failed / 0 ignored / 0 filtered；隔离库同时证实已注册包正例和独立文件无归属反例。未启动浏览器或宣称 Windows/macOS 原生通过。

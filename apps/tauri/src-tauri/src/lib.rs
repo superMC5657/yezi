@@ -19,6 +19,7 @@ pub fn run() {
     z_log::install_panic_hook();
 
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("yezi-asset", icon_codec::handle_asset_protocol)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(window_size::on_window_event)
         .setup(move |app| {
@@ -45,6 +46,10 @@ pub fn run() {
             let runtime =
                 CoreRuntime::bootstrap(opts).map_err(|e| std::io::Error::other(e.to_string()))?;
 
+            app.manage(std::sync::Arc::new(icon_codec::AssetRoots::new(
+                runtime.paths.data_dir.clone(),
+                runtime.paths.cache_dir.clone(),
+            )));
             window_size::apply_startup_size(app, &runtime);
             event_bridge::spawn(app.handle().clone(), std::sync::Arc::clone(&runtime));
             app.manage(runtime);
