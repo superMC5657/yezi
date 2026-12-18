@@ -560,10 +560,20 @@ fn linux_appimage_atomic_replace_and_deb_manual_handoff_and_windows_args_and_rel
     );
     assert_eq!(std::fs::read(&expected_deb).unwrap(), b"deb-bytes");
 
-    // 3. Windows NSIS 参数集包含被动升级标志 /P。
+    // 3. Both real NSIS templates consume the exact handoff arguments.
     let args = windows_installer_args();
-    assert!(args.iter().any(|a| a == "/P"));
-    assert!(args.iter().any(|a| a == "/R"));
+    assert_eq!(args, ["/P", "/UPDATE", "/R"]);
+    for template in [
+        include_str!("../../../../packaging/windows/installer.nsi"),
+        include_str!("../../../../apps/tauri/src-tauri/nsis/installer.nsi"),
+    ] {
+        for arg in &args {
+            assert!(
+                template.contains(&format!(r#""{arg}""#)),
+                "missing NSIS argument {arg}"
+            );
+        }
+    }
 
     // 4. 三平台重启命令解析。
     let (mac_prog, mac_args) = resolve_relaunch_command(
@@ -657,4 +667,49 @@ fn self_update_download_bypasses_proxy_only_for_mirror_host() {
         "https://github.com/o/r/releases/download/v1/a.exe"
     )
     .is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_restart_launcher_runs_only_a_temporary_inert_fixture_and_reports_spawn_failure() {
+    let work = tempfile::tempdir().unwrap();
+    let marker = work.path().join("relaunched");
+    let args = [
+        "-c".into(),
+        "printf '%s' restarted > \"$1\"".into(),
+        "fixture".into(),
+        marker.display().to_string(),
+    ];
+    let mut child = super::install::spawn_relaunch_command(Path::new("/bin/sh"), &args).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "restarted");
+    assert!(matches!(
+        super::install::spawn_relaunch_command(&work.path().join("missing"), &[]),
+        Err(SelfUpdateError::Install(_))
+    ));
+}
+
+#[tokio::test]
+async fn legacy_stable_fixture_has_the_exact_release_routes_used_by_the_core_candidate() {
+    let fixture = include_str!("fixtures/latest-v0.2.4.json");
+    let server = serve(move |_| Reply::ok(fixture)).await;
+    for target in [
+        TargetPlatform::WindowsX8664,
+        TargetPlatform::DarwinAarch64,
+        TargetPlatform::DarwinX8664,
+        TargetPlatform::LinuxX8664AppImage,
+        TargetPlatform::LinuxX8664Deb,
+    ] {
+        let offer = manifest::check_release_update(
+            std::slice::from_ref(&server.base),
+            "0.2.3",
+            target,
+            Some(yezi_model::ReleaseChannel::Stable),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(offer.version, "0.2.4");
+        assert_eq!(offer.platform_key, target.primary_key());
+    }
 }

@@ -16,7 +16,8 @@ pub use manifest::{
 };
 pub use verify::{
     decode_public_key, decode_signature, download_and_verify, download_and_verify_with_pubkey,
-    self_update_cache_dir, verify_bytes, verify_file, verify_file_async, ClientUpdateProgress,
+    download_release_artifact, self_update_cache_dir, verify_bytes, verify_file, verify_file_async,
+    ClientUpdateProgress,
 };
 
 /// 客户端自更新统一错误类型。
@@ -54,10 +55,21 @@ impl From<SelfUpdateError> for crate::AppError {
 
 /// 返回配置中主仓库的 GitHub Releases 降级页地址（供检查/下载失败时展示手动下载入口）。
 pub fn fallback_releases_url() -> String {
+    fallback_releases_url_for_channel(yezi_net::config::active_process_app_config().channel)
+}
+
+pub fn fallback_releases_url_for_channel(channel: yezi_model::ReleaseChannel) -> String {
     let repo = yezi_net::config::get_project_config()
         .site
         .app_repo
         .trim()
         .trim_matches('/');
-    format!("https://github.com/{repo}/releases/latest")
+    let suffix = match channel {
+        yezi_model::ReleaseChannel::Stable => "latest",
+        yezi_model::ReleaseChannel::Preview => "",
+    };
+    if suffix.is_empty() {
+        return format!("https://github.com/{repo}/releases");
+    }
+    format!("https://github.com/{repo}/releases/{suffix}")
 }

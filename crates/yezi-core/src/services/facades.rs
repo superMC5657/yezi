@@ -1,5 +1,9 @@
 //! 桌面双壳共享的领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
 
+pub use super::client_update::{
+    ClientUpdateCheck, ClientUpdateFacade, ClientUpdateOffer, ClientUpdateProgress, InstallOutcome,
+    SelfUpdateError,
+};
 use crate::db::{CustomAppEntry, FeedbackScope};
 use crate::github::models::CatalogItem;
 use crate::icons::{IconCycleResult, IconHit};

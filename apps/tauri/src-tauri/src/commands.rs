@@ -26,8 +26,9 @@ use yezi_core::runtime::CoreRuntime;
 use yezi_core::scanner::scan_dirs::CustomScanDirEntry;
 use yezi_core::scanner::{AppMatchResult, ImportAppRequest};
 use yezi_core::services::{
-    self, AffinityProfileSummary, FeedPage, LatestWindow, LicenseAllowlist, OnlineSearchResult,
-    ProxyTestResult, ReactionContent, RecentlyViewedApp, RuntimeConfigPayload, SimilarAppsResponse,
+    self, AffinityProfileSummary, ClientUpdateCheck, ClientUpdateProgress, FeedPage,
+    InstallOutcome, LatestWindow, LicenseAllowlist, OnlineSearchResult, ProxyTestResult,
+    ReactionContent, RecentlyViewedApp, RuntimeConfigPayload, SelfUpdateError, SimilarAppsResponse,
     TrendEnrichRequest, TrendEnrichedCard,
 };
 use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse};
@@ -1539,6 +1540,90 @@ pub async fn check_watched_updates(
     rt.social()
         .check_watched_updates(force_refresh.unwrap_or(true))
         .await
+}
+
+// Only the release compatibility switch lives here; network, verified
+// artifacts, cancellation and platform handoff stay behind CoreRuntime.
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClientUpdateCheckResponse {
+    Legacy,
+    Core {
+        result: ClientUpdateCheck,
+        releases_url: String,
+    },
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClientUpdateDownloadResponse {
+    Ready,
+    InstallerLaunched,
+    Manual { path: String },
+    Cancelled,
+}
+
+#[tauri::command]
+pub async fn client_update_check(rt: Rt<'_>) -> AppResult<ClientUpdateCheckResponse> {
+    if !cfg!(feature = "core-client-update") {
+        return Ok(ClientUpdateCheckResponse::Legacy);
+    }
+    let update = rt.client_update();
+    Ok(ClientUpdateCheckResponse::Core {
+        result: update.check().await?,
+        releases_url: update.releases_url(),
+    })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn client_update_download<R: tauri::Runtime>(
+    rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
+    offer_id: u32,
+    on_progress: tauri::ipc::Channel<ClientUpdateProgress>,
+) -> AppResult<ClientUpdateDownloadResponse> {
+    if !cfg!(feature = "core-client-update") {
+        return Err(AppError::new("Core client update is not enabled"));
+    }
+    match rt
+        .client_update()
+        .download_and_install(offer_id, move |progress| {
+            let _ = on_progress.send(progress);
+        })
+        .await
+    {
+        Ok(InstallOutcome::ReadyToRestart) => Ok(ClientUpdateDownloadResponse::Ready),
+        Ok(InstallOutcome::ManualInstallRequired(path)) => {
+            Ok(ClientUpdateDownloadResponse::Manual {
+                path: path.display().to_string(),
+            })
+        }
+        Ok(InstallOutcome::InstallerLaunched) => {
+            app.exit(0);
+            Ok(ClientUpdateDownloadResponse::InstallerLaunched)
+        }
+        Err(SelfUpdateError::Cancelled) => Ok(ClientUpdateDownloadResponse::Cancelled),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn client_update_cancel(rt: Rt<'_>, offer_id: u32) -> bool {
+    cfg!(feature = "core-client-update") && rt.client_update().cancel(offer_id)
+}
+
+#[tauri::command]
+pub async fn client_update_restart<R: tauri::Runtime>(
+    rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
+) -> AppResult<()> {
+    if cfg!(feature = "core-client-update") {
+        rt.client_update().restart().await?;
+        app.exit(0);
+    } else {
+        app.request_restart();
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -121,7 +121,7 @@ pub fn parse_semver(raw: &str) -> Result<semver::Version, SelfUpdateError> {
 pub fn is_newer_version(remote: &str, current: &str) -> Result<bool, SelfUpdateError> {
     let remote_ver = parse_semver(remote)?;
     let current_ver = parse_semver(current)?;
-    Ok(remote_ver > current_ver)
+    Ok(remote_ver.cmp_precedence(&current_ver).is_gt())
 }
 
 /// 从清单中选择当前目标平台对应的更新包条目。
@@ -157,7 +157,7 @@ pub async fn check_for_update_for_channel(
 ) -> Result<Option<PendingClientUpdate>, SelfUpdateError> {
     let endpoints = endpoints_for_channel(channel);
     let target = TargetPlatform::detect()?;
-    check_for_update_with(&endpoints, current_app_version(), target).await
+    check_release_update(&endpoints, current_app_version(), target, Some(channel)).await
 }
 
 /// 使用当前生效通道端点、`CARGO_PKG_VERSION` 与宿主平台检查客户端更新。
@@ -171,6 +171,15 @@ pub async fn check_for_update_with(
     endpoints: &[String],
     current_version: &str,
     target: TargetPlatform,
+) -> Result<Option<PendingClientUpdate>, SelfUpdateError> {
+    check_release_update(endpoints, current_version, target, None).await
+}
+
+pub(super) async fn check_release_update(
+    endpoints: &[String],
+    current_version: &str,
+    target: TargetPlatform,
+    channel: Option<ReleaseChannel>,
 ) -> Result<Option<PendingClientUpdate>, SelfUpdateError> {
     if endpoints.is_empty() {
         return Err(SelfUpdateError::InvalidConfig(
@@ -186,7 +195,8 @@ pub async fn check_for_update_with(
             continue;
         }
         match fetch_manifest_from_endpoint(trimmed).await {
-            Ok(manifest) => {
+            Ok(None) => return Ok(None),
+            Ok(Some(manifest)) => {
                 let remote_ver = match parse_semver(&manifest.version) {
                     Ok(v) => v,
                     Err(e) => {
@@ -195,7 +205,7 @@ pub async fn check_for_update_with(
                         continue;
                     }
                 };
-                if remote_ver <= current_ver {
+                if !remote_ver.cmp_precedence(&current_ver).is_gt() {
                     return Ok(None);
                 }
 
@@ -217,13 +227,30 @@ pub async fn check_for_update_with(
                     continue;
                 }
 
-                let asset_name = asset
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| extract_filename_from_url(&asset.url));
+                if let Some(channel) = channel {
+                    if !matches_release_asset(&asset.url, &remote_ver, channel, target) {
+                        let err = SelfUpdateError::ManifestParse(format!(
+                            "平台 '{platform_key}' 的更新包不属于当前发布通道"
+                        ));
+                        log_endpoint_failure(trimmed, &err.to_string());
+                        last_error = Some(err);
+                        continue;
+                    }
+                }
+
+                let asset_name = if channel.is_some() {
+                    // The verified route also establishes the expected file kind.
+                    // Do not let an unsigned display name change its local extension.
+                    extract_filename_from_url(&asset.url)
+                } else {
+                    asset
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| extract_filename_from_url(&asset.url))
+                };
 
                 return Ok(Some(PendingClientUpdate {
                     version: remote_ver.to_string(),
@@ -249,12 +276,74 @@ pub async fn check_for_update_with(
         .unwrap_or_else(|| SelfUpdateError::ManifestFetch("没有可用的更新清单端点".to_string())))
 }
 
-async fn fetch_manifest_from_endpoint(url: &str) -> Result<UpdateManifest, SelfUpdateError> {
+pub(crate) fn direct_mirrored_asset_url(url: &str, channel: ReleaseChannel) -> Option<&str> {
+    let cfg = yezi_net::config::get_project_config();
+    let prefix = cfg
+        .updater
+        .endpoints_for(channel)
+        .iter()
+        .find_map(|endpoint| {
+            let (mirror, _) = endpoint.split_once("https://github.com/")?;
+            (!mirror.is_empty()).then_some(mirror)
+        })?;
+    let direct = url.trim().strip_prefix(prefix)?;
+    direct.starts_with("https://github.com/").then_some(direct)
+}
+
+fn matches_release_asset(
+    url: &str,
+    version: &semver::Version,
+    channel: ReleaseChannel,
+    target: TargetPlatform,
+) -> bool {
+    let cfg = yezi_net::config::get_project_config();
+    // Both publishers use the same artifact key. Bind selection to the
+    // configured direct repository/tag or its exact configured mirror prefix.
+    let direct = direct_mirrored_asset_url(url, channel).unwrap_or_else(|| url.trim());
+    let Ok(url) = reqwest::Url::parse(direct) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let repo = cfg.site.app_repo.trim().trim_matches('/');
+    let tag_prefix = match channel {
+        ReleaseChannel::Stable => "v",
+        ReleaseChannel::Preview => "gpui-v",
+    };
+    let release_prefix = format!("/{repo}/releases/download/{tag_prefix}{version}/");
+    let Some(file) = url.path().strip_prefix(&release_prefix) else {
+        return false;
+    };
+    file.as_bytes()
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"._-+".contains(byte))
+        && match target {
+            TargetPlatform::WindowsX8664 => file.ends_with(".exe"),
+            TargetPlatform::DarwinAarch64 | TargetPlatform::DarwinX8664 => {
+                file.ends_with(".app.tar.gz")
+            }
+            TargetPlatform::LinuxX8664AppImage => file.ends_with(".AppImage"),
+            TargetPlatform::LinuxX8664Deb => file.ends_with(".deb"),
+        }
+}
+
+async fn fetch_manifest_from_endpoint(
+    url: &str,
+) -> Result<Option<UpdateManifest>, SelfUpdateError> {
     let client = manifest_client();
     let resp = client
         .get(url)
         .header(USER_AGENT, USER_AGENT_VALUE)
         .header(ACCEPT, JSON_ACCEPT_VALUE)
+        .timeout(yezi_net::client_registry::api_request_timeout())
         .send()
         .await
         .map_err(|e| {
@@ -267,6 +356,9 @@ async fn fetch_manifest_from_endpoint(url: &str) -> Result<UpdateManifest, SelfU
         })?;
 
     let status = resp.status();
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(None);
+    }
     if !status.is_success() {
         return Err(SelfUpdateError::ManifestFetch(format!(
             "{} 返回状态码 {}",
@@ -287,6 +379,7 @@ async fn fetch_manifest_from_endpoint(url: &str) -> Result<UpdateManifest, SelfU
         })?;
 
     serde_json::from_slice::<UpdateManifest>(&body)
+        .map(Some)
         .map_err(|e| SelfUpdateError::ManifestParse(format!("JSON 解析失败: {e}")))
 }
 
@@ -304,4 +397,131 @@ fn extract_filename_from_url(url: &str) -> Option<String> {
         .path_segments()?
         .rfind(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    use yezi_net::test_support::{serve, Reply};
+
+    fn release_url(tag: &str, name: &str) -> String {
+        let root = yezi_net::config::get_project_config()
+            .site
+            .app_repo
+            .trim_matches('/');
+        format!("https://github.com/{root}/releases/download/{tag}/{name}")
+    }
+
+    #[tokio::test]
+    async fn failed_wrong_channel_mirror_uses_only_the_proper_channel_direct_manifest() {
+        for (channel, right, wrong, endpoint) in [
+            (
+                ReleaseChannel::Stable,
+                "v99.0.0",
+                "gpui-v99.0.0",
+                "latest.json",
+            ),
+            (
+                ReleaseChannel::Preview,
+                "gpui-v99.0.0",
+                "v99.0.0",
+                "latest-preview.json",
+            ),
+        ] {
+            let body = |tag| {
+                serde_json::json!({
+                    "version":"99.0.0",
+                    "platforms": {"linux-x86_64-deb": {
+                        "url": release_url(tag, "YeZi_99.0.0_amd64.deb"),
+                        "signature":"fixture",
+                        "name":"unsigned.exe"
+                    }}
+                })
+                .to_string()
+            };
+            let crossed = body(wrong);
+            let selected = body(right);
+            let mirror = serve(move |_| Reply::ok(crossed.clone())).await;
+            let direct = serve(move |_| Reply::ok(selected.clone())).await;
+            let urls = [
+                format!("{}/mirror-{endpoint}", mirror.base),
+                format!("{}/{}", direct.base, endpoint),
+            ];
+            assert!(matches!(
+                check_release_update(
+                    &urls[..1],
+                    "0.3.0",
+                    TargetPlatform::LinuxX8664Deb,
+                    Some(channel)
+                )
+                .await,
+                Err(SelfUpdateError::ManifestParse(_))
+            ));
+            let update =
+                check_release_update(&urls, "0.3.0", TargetPlatform::LinuxX8664Deb, Some(channel))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(update.endpoint_used, urls[1]);
+            assert_eq!(update.url, release_url(right, "YeZi_99.0.0_amd64.deb"));
+            assert_eq!(update.asset_name.as_deref(), Some("YeZi_99.0.0_amd64.deb"));
+            assert_eq!(mirror.hits(), 2);
+            assert_eq!(direct.hits(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn no_content_and_metadata_only_are_not_updates() {
+        let first = serve(|_| Reply::status("204 No Content")).await;
+        let second = serve(|_| Reply::ok(br#"{"version":"99.0.0"}"#.as_slice())).await;
+        assert!(check_for_update_with(
+            &[first.base.clone(), second.base.clone()],
+            "0.3.0",
+            TargetPlatform::WindowsX8664
+        )
+        .await
+        .unwrap()
+        .is_none());
+        assert_eq!(second.hits(), 0);
+        assert!(!is_newer_version("v0.3.0+build.2", "0.3.0+build.1").unwrap());
+        assert!(is_newer_version("0.3.0", "0.3.0-rc.1").unwrap());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn release_accelerator_cannot_replace_the_direct_artifact_identity() {
+    let cfg = yezi_net::config::get_project_config();
+    let (prefix, _) = cfg.updater.endpoints_stable[0]
+        .split_once("https://github.com/")
+        .unwrap();
+    let repo = &cfg.site.app_repo;
+    let version = parse_semver("99.0.0").unwrap();
+    let direct = format!("https://github.com/{repo}/releases/download/v99.0.0/YeZi.AppImage");
+    let mirror = format!("{prefix}{direct}");
+    assert_eq!(
+        direct_mirrored_asset_url(&mirror, ReleaseChannel::Stable),
+        Some(direct.as_str())
+    );
+    assert!(matches_release_asset(
+        &mirror,
+        &version,
+        ReleaseChannel::Stable,
+        TargetPlatform::LinuxX8664AppImage
+    ));
+    for bad in [
+        format!(
+            "{prefix}https://not-github.invalid/{repo}/releases/download/v99.0.0/YeZi.AppImage"
+        ),
+        format!("{direct}?unexpected=1"),
+        direct.replace("/v99.0.0/", "/gpui-v99.0.0/"),
+        direct.replace(".AppImage", ".deb"),
+    ] {
+        assert!(!matches_release_asset(
+            &bad,
+            &version,
+            ReleaseChannel::Stable,
+            TargetPlatform::LinuxX8664AppImage
+        ));
+    }
 }

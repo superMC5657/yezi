@@ -51,7 +51,9 @@ pub fn install_verified_update(
 
     #[cfg(target_os = "linux")]
     {
-        if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        if let Some(appimage) =
+            std::env::var_os("APPIMAGE").filter(|v| !v.to_string_lossy().trim().is_empty())
+        {
             install_linux_appimage_to(verified_path, Path::new(&appimage))
         } else {
             let dir = download_dir
@@ -393,10 +395,24 @@ pub fn stage_linux_deb_to(
     let dest_path = download_dir.join(file_name);
 
     if downloaded_path != dest_path && std::fs::rename(downloaded_path, &dest_path).is_err() {
-        let mut src = std::fs::File::open(downloaded_path)?;
-        let mut dst = std::fs::File::create(&dest_path)?;
-        std::io::copy(&mut src, &mut dst)?;
-        dst.sync_all()?;
+        // Cross-filesystem handoff: keep the old destination (if any) and the
+        // verified cache file until a complete copy can be published atomically.
+        let temp_path = sibling_path(download_dir, "yezi-deb-update.tmp");
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)?;
+        let copy_result = (|| {
+            let mut src = std::fs::File::open(downloaded_path)?;
+            std::io::copy(&mut src, &mut dst)?;
+            dst.sync_all()?;
+            drop(dst);
+            std::fs::rename(&temp_path, &dest_path)
+        })();
+        if let Err(error) = copy_result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(error.into());
+        }
         let _ = std::fs::remove_file(downloaded_path);
     }
 
@@ -418,7 +434,7 @@ pub fn resolve_relaunch_command(
         }
     }
     if os == "linux" {
-        if let Some(raw) = appimage.filter(|v| !v.is_empty()) {
+        if let Some(raw) = appimage.filter(|v| !v.to_string_lossy().trim().is_empty()) {
             return (PathBuf::from(raw), Vec::new());
         }
     }
@@ -431,8 +447,16 @@ pub fn relaunch_current_app() -> Result<(), SelfUpdateError> {
     let appimage = std::env::var_os("APPIMAGE");
     let (program, args) = resolve_relaunch_command(&exe, appimage.as_deref(), std::env::consts::OS);
 
-    let mut cmd = std::process::Command::new(&program);
-    cmd.args(&args);
+    spawn_relaunch_command(&program, &args)?;
+    Ok(())
+}
+
+pub(super) fn spawn_relaunch_command(
+    program: &Path,
+    args: &[String],
+) -> Result<std::process::Child, SelfUpdateError> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
 
     #[cfg(target_os = "windows")]
     {
@@ -443,8 +467,7 @@ pub fn relaunch_current_app() -> Result<(), SelfUpdateError> {
     }
 
     cmd.spawn()
-        .map_err(|e| SelfUpdateError::Install(format!("重启应用失败: {e}")))?;
-    Ok(())
+        .map_err(|e| SelfUpdateError::Install(format!("重启应用失败: {e}")))
 }
 
 fn sibling_path(parent: &Path, label: &str) -> PathBuf {

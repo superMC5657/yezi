@@ -4,6 +4,7 @@ pub mod catalog_draft;
 pub mod catalog_feed;
 pub mod catalog_search;
 pub mod catalog_sync;
+pub(crate) mod client_update;
 pub mod facades;
 pub mod forge;
 pub mod history;

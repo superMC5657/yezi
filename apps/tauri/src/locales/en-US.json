@@ -224,7 +224,12 @@
     "ready_toast": "Version {{version}} ready, restart to apply",
     "check_failed": "Failed to check for client updates: {{error}}",
     "download_failed": "Failed to download update: {{error}}",
-    "open_releases_page": "Open releases page"
+    "open_releases_page": "Open releases page",
+    "cancel_btn": "Cancel download",
+    "cancelled": "Download canceled. You can retry.",
+    "retry_btn": "Retry download",
+    "manual_install_deb": "Downloaded to {{path}}. Install it manually with your system package manager.",
+    "relaunch_failed": "Restart failed: {{error}}. Retry or restart manually."
   },
   "app": {
     "get": "Get",

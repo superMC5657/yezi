@@ -15,6 +15,7 @@ import {
   warnOnce,
 } from './demoState';
 import { handleBuildCollectionDeepLink } from './handlers/collection';
+import { handleClientUpdate } from './handlers/clientUpdate';
 import { asRecord } from './handlers/common';
 import {
   handleCollectLocalApp,
@@ -373,6 +374,11 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleProbeAppVersion(a);
     case 'set_app_version':
       return handleSetAppVersion(a);
+    case 'client_update_check':
+    case 'client_update_download':
+    case 'client_update_cancel':
+    case 'client_update_restart':
+      return handleClientUpdate(cmd, a);
     case 'check_for_updates':
       return handleCheckForUpdates();
     case 'get_cached_updates':

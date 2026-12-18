@@ -75,7 +75,7 @@ fn main() -> ExitCode {
 
     // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
     let mut single_instance_warn: Option<String> = None;
-    let (_single_instance_guard, ipc_tx, ipc_rx) = match single_instance::acquire_or_forward(
+    let (single_instance_guard, ipc_tx, ipc_rx) = match single_instance::acquire_or_forward(
         &data_dir,
         effective_app.channel,
         cli_arg_link.as_deref(),
@@ -126,6 +126,7 @@ fn main() -> ExitCode {
     }
 
     let settings_on_exit = core.settings();
+    let update_on_exit = core.client_update();
     let core_for_run = Arc::clone(&core);
     app.run(move |cx| {
         frame_trace::milestone("platform_ready");
@@ -209,6 +210,11 @@ fn main() -> ExitCode {
     writes.flush(&tokio);
     if let Err(error) = settings_on_exit.flush_window_size() {
         log::warn!(target: "app", "flush window size failed: {error}");
+    }
+    drop(single_instance_guard);
+    if let Err(error) = update_on_exit.finish_requested_restart_after_loop() {
+        log::error!(target: "app", "restart after self-update failed: {error}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }

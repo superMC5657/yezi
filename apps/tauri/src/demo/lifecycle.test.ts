@@ -82,3 +82,33 @@ it('requests separate file permissions and never uninstalls when applying a gran
   expect(await preview('bind_file')).toBeNull();
   expect(await preview('allow_removal')).toBeTruthy();
 });
+
+it('demo uses the shared update IPC shape and cancels, retries and restarts without system actions', async () => {
+  installDemoMock();
+  const { checkClientUpdate, cancelClientUpdate, downloadClientUpdate, restartClientUpdate } =
+    await import('../services/clientUpdate');
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  vi.useFakeTimers();
+  try {
+    const reply = await checkClientUpdate();
+    if (reply.kind !== 'core' || reply.result.kind !== 'available') throw new Error('Demo update missing');
+    const id = reply.result.id;
+    const first = downloadClientUpdate(id, () => undefined);
+    expect(await cancelClientUpdate(id + 1)).toBe(false);
+    expect(await cancelClientUpdate(id)).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(await first).toEqual({ kind: 'cancelled' });
+    const progress: number[] = [];
+    const retry = downloadClientUpdate(id, event => progress.push(event.downloaded));
+    await vi.runAllTimersAsync();
+    expect(await retry).toEqual({ kind: 'ready' });
+    expect(progress).toEqual([0, 256, 512, 768, 1024]);
+    await restartClientUpdate();
+    expect(await checkClientUpdate()).toMatchObject({ kind: 'core', result: { kind: 'latest' } });
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

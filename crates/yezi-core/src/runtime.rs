@@ -180,6 +180,7 @@ pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
 pub struct CoreRuntime {
     window_writes: crate::services::window_writes::WindowWrites,
+    client_update_tasks: Arc<crate::services::client_update::ClientUpdateTasks>,
     pub(crate) tokio: tokio::runtime::Handle,
     generation: std::sync::atomic::AtomicU64,
     pub state: Arc<AppState>,
@@ -538,6 +539,7 @@ impl CoreRuntime {
 
         Ok(Arc::new(Self {
             window_writes: Default::default(),
+            client_update_tasks: Arc::default(),
             tokio: opts.tokio,
             generation: 0.into(),
             state,
@@ -635,6 +637,17 @@ impl CoreRuntime {
     pub fn installer(&self) -> crate::services::InstallerFacade {
         crate::services::InstallerFacade {
             state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 客户端二进制自更新（与目录应用更新独立）。
+    pub fn client_update(&self) -> crate::services::ClientUpdateFacade {
+        crate::services::ClientUpdateFacade {
+            state: Arc::clone(&self.state),
+            tasks: Arc::clone(&self.client_update_tasks),
+            channel: self.channel,
+            data_dir: self.paths.data_dir.clone(),
+            tokio: self.tokio.clone(),
         }
     }
 

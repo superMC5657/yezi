@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 /// 客户端更新下载进度快照。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ClientUpdateProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -108,6 +108,29 @@ where
         .pubkey
         .as_str();
     download_and_verify_with_pubkey(update, data_dir, pubkey, cancel_rx, on_progress).await
+}
+
+/// On a mirror transport failure only, try the same signed artifact directly.
+pub async fn download_release_artifact<F>(
+    update: &PendingClientUpdate,
+    channel: yezi_model::ReleaseChannel,
+    data_dir: &Path,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    mut on_progress: F,
+) -> Result<PathBuf, SelfUpdateError>
+where
+    F: FnMut(ClientUpdateProgress) + Send,
+{
+    let first = download_and_verify(update, data_dir, cancel_rx.clone(), &mut on_progress).await;
+    let Some(direct) = super::manifest::direct_mirrored_asset_url(&update.url, channel) else {
+        return first;
+    };
+    if !matches!(first, Err(SelfUpdateError::Download(_))) {
+        return first;
+    }
+    let mut direct_update = update.clone();
+    direct_update.url = direct.into();
+    download_and_verify(&direct_update, data_dir, cancel_rx, on_progress).await
 }
 
 /// 使用指定 base64 minisign 公钥流式下载更新包至 `<data_dir>/cache/self-update/` 并验签；
