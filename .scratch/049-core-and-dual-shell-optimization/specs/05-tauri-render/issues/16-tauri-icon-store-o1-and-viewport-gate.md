@@ -1,6 +1,6 @@
 # Issue 16 · `iconStore` O(1) 按键订阅、可见区门控与并发上限
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15
 
 [S05 · Tauri 订阅、图标与首屏](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -35,13 +35,22 @@ Blocked by: 15
 
 ## 实施验收清单
 
-- [ ] 单测挂载 50 个不同 `appId` 的 `<AppIcon>`，推送 1 个 `appId` 的图标就绪事件，断言仅触发目标 1 个实例的渲染回调（其余 49 个为 0 次）。
-- [ ] 单测验证同时入队 40 个未缓存图标 URL 时，`get_or_fetch_icon` 同时在途调用数不超过 8；`useRowIconBackfill` 同时在途数不超过 4。
-- [ ] 单测验证同一图标按 `url`/`id`/`normalizeId` 写入后只占用 1 个容量槽；`iconTone` 多次测量复用同一 Canvas 且分类结果与既有单测完全一致。
-- [ ] `pnpm --dir apps/tauri check` 全部通过。
+- [x] 单测挂载 50 个不同 `appId` 的 `<AppIcon>`，推送 1 个 `appId` 的图标就绪事件，断言仅触发目标 1 个实例的渲染回调（其余 49 个为 0 次）。
+- [x] 单测验证同时入队 40 个未缓存图标 URL 时，`get_or_fetch_icon` 同时在途调用数不超过 8；`useRowIconBackfill` 同时在途数不超过 4。
+- [x] 单测验证同一图标按 `url`/`id`/`normalizeId` 写入后只占用 1 个容量槽；`iconTone` 多次测量复用同一 Canvas 且分类结果与既有单测完全一致。
+- [x] `pnpm --dir apps/tauri check` 全部通过。
 
 ## 边界与交付
 
 保持 `admitIconHit` 的 L1–L5 与 4 路 `IconLane` 世代门控语义不变；自定义协议改造由 38–39 负责。
 
 ## Comments
+
+- 前置 15 提交 `e877ed7b` 的纯归档与本单候选分别运行同一套 Chromium 156 夹具，各用 3 个新 profile。页面挂载真实 AppIcon、行回填 hook、Tauri JS SDK 与真实浏览器 Canvas；仅替换宿主 IPC 和事件源，禁用外网。以下为可观测结果，不是原生 WebView 帧时或网络性能。
+  - 50 个 AppIcon，一个实际经 SDK 注册链投送的 `yezi://icon-ready`：写通知、数据通知各从 50 次缩到 1 次，无关实例回调各 49 → 0。始终仅目标真正重渲染（3 次含解码加载）；不能把原先的订阅回调次数当成 React 渲染次数。
+  - 40 个未缓存 URL 的真实 JS 生产队列峰值 40 → 8；40 行空图标的实际 hook 峰值 40 → 4；每组含 4 个合成拒绝，全部 40 条仍排空。单张图三个键仍只发 1 次 IPC，缓存容量 3 → 1；真实读会刷新 LRU，逐出主键时同步移除别名。
+  - 40 个已挂载图标，滚动前请求 40 → 10（5 个可见 lazy、5 个远处 eager）；30 个远处 lazy 等到滚动后才请求，所有 40 个最终各发一次。32×32 Canvas 3 个 → 1 个，3 个不同已解码图的结果保持 dark/light/neutral，重复图沿用结果。画布读取异常复位污染状态；有缓存版本的图用 appId/URL 与版本定位，其余内联数据只保留 32 个精确键，不显式逐字符哈希。
+  - L5 不被晚到字节覆盖，失效的 IPC 要实际结束才归还槽位；行池跨视图共用，离开的视图撤销其未开始的任务。独立验证保留 URL 大小写不同路径及 L1–L5/世代回归；未提前切换 38–39 的资产协议。
+  - 原始结果与可重放脚本：`.git/049-local/artifacts/s05/16/` 的 `e877ed7b.result.json`、`candidate.result.json`、`verify.py`、各自归档与源码校验记录。没有运行原生 Windows/macOS/Linux WebView，也没有声称首帧、端到端延迟或堆内存改善。
+- 生产构建及 Demo 构建均 exit 0；独立聚焦的 4 个 Vitest 文件 18/18，覆盖键控投送、飞行上限/失败续补、L5 晚到拒绝、别名 LRU、跨视图取消和共享画布污染恢复。
+- 锁定依赖的同一 e877ed7b 冻结候选，完整 `pnpm --dir apps/tauri check --maxWorkers=1` exit 0（TypeScript；175/175 文件，1898/1898 测试）。只关闭此环境的自动依赖重装，未过滤测试；原始日志 `full-check.log`，生产与 Demo 独立构建日志同目录。

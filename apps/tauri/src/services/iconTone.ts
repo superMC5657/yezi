@@ -36,6 +36,12 @@ const MAX_VISIBLE_SHARE = 0.1;
 const MIN_SOLID_DETAIL_SHARE = 0.01;
 const DETAIL_LUMA_DELTA = 0.12;
 
+const sampleRowFirst = new Int32Array(SAMPLE_SIZE);
+const sampleRowLast = new Int32Array(SAMPLE_SIZE);
+const sampleRowCount = new Int32Array(SAMPLE_SIZE);
+const sampleLumas = new Float32Array(SAMPLE_SIZE ** 2);
+const sampleColorfuls = new Uint8Array(SAMPLE_SIZE ** 2);
+
 /** 按 `width` 宽的 RGBA 像素（`ImageData.data` 排布）判定图标明暗；可见像素按 alpha 加权。 */
 export function classifyIconTone(rgba: ArrayLike<number>, width: number): IconTone {
   const pixelCount = Math.floor(rgba.length / 4);
@@ -43,12 +49,12 @@ export function classifyIconTone(rgba: ArrayLike<number>, width: number): IconTo
   const height = Math.ceil(pixelCount / width);
 
   // 每行不透明像素的首末横坐标与个数：个数等于首末跨度即该行无透明缺口。
-  const rowFirst = new Int32Array(height).fill(-1);
-  const rowLast = new Int32Array(height).fill(-1);
-  const rowCount = new Int32Array(height);
+  const rowFirst = (height <= SAMPLE_SIZE ? sampleRowFirst : new Int32Array(height)).fill(-1, 0, height);
+  const rowLast = (height <= SAMPLE_SIZE ? sampleRowLast : new Int32Array(height)).fill(-1, 0, height);
+  const rowCount = (height <= SAMPLE_SIZE ? sampleRowCount : new Int32Array(height)).fill(0, 0, height);
   // 不透明像素的亮度（透明像素为 -1）与是否饱和色，供实心形状的图案判定复用。
-  const lumas = new Float32Array(pixelCount).fill(-1);
-  const colorfuls = new Uint8Array(pixelCount);
+  const lumas = (pixelCount <= sampleLumas.length ? sampleLumas : new Float32Array(pixelCount)).fill(-1, 0, pixelCount);
+  const colorfuls = pixelCount <= sampleColorfuls.length ? sampleColorfuls : new Uint8Array(pixelCount);
   let minY = -1;
   let maxY = -1;
   let totalWeight = 0;
@@ -114,21 +120,26 @@ function isSolidShape(
   return solidRows / (maxY - minY + 1) >= MIN_SOLID_ROW_SHARE;
 }
 
-/**
- * 明暗缓存的键：`data:` 图标是整段 base64（数十 KB），直接作键会在 iconStore 淘汰后
- * 仍把整串留在内存，故折成「长度 + FNV-1a 散列」；远端 URL 本身就短，原样作键。
- * 调用方应按图片地址记忆结果，避免每次渲染重算散列。
- */
-export function iconToneKey(src: string): string {
+// Inline/override props may have no store revision; retain at most 32 exact strings.
+const inlineKeys = new Map<string, number>();
+let nextInlineKey = 0;
+
+export function iconToneKey(src: string, identity = '', dataRevision?: number): string {
   if (!src.startsWith('data:')) return src;
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < src.length; i += 1) {
-    hash ^= src.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
+  if (identity && dataRevision !== undefined) return `data:store:${dataRevision}:${identity}`;
+  let key = inlineKeys.get(src);
+  if (key === undefined) {
+    key = ++nextInlineKey;
+    inlineKeys.set(src, key);
+    if (inlineKeys.size > 32) {
+      const oldest = inlineKeys.keys().next().value;
+      if (oldest !== undefined) inlineKeys.delete(oldest);
+    }
   }
-  return `data:${src.length}:${(hash >>> 0).toString(36)}`;
+  return `data:inline:${key}`;
 }
 
+let sampleCanvas: HTMLCanvasElement | undefined;
 const toneByKey = new Map<string, IconTone>();
 
 /** 读取需要垫底板的明暗：已测得 `dark`/`light` 时返回之；未测或测得 `neutral` 时为 `undefined`。 */
@@ -146,14 +157,19 @@ export function measureIconTone(key: string, img: HTMLImageElement): void {
   if (toneByKey.has(key)) return;
   let tone: IconTone;
   try {
-    const canvas = document.createElement('canvas');
-    canvas.width = SAMPLE_SIZE;
-    canvas.height = SAMPLE_SIZE;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!sampleCanvas) {
+      sampleCanvas = document.createElement('canvas');
+      sampleCanvas.width = SAMPLE_SIZE;
+      sampleCanvas.height = SAMPLE_SIZE;
+    }
+    const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
+    ctx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
     ctx.drawImage(img, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
     tone = classifyIconTone(ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data, SAMPLE_SIZE);
   } catch {
+    // Reset origin-clean after a tainted image without allocating another canvas.
+    if (sampleCanvas) sampleCanvas.width = SAMPLE_SIZE;
     tone = 'neutral';
   }
   toneByKey.set(key, tone);
@@ -163,4 +179,6 @@ export function measureIconTone(key: string, img: HTMLImageElement): void {
 /** 仅供测试：清空明暗缓存。 */
 export function __resetIconToneForTests(): void {
   toneByKey.clear();
+  inlineKeys.clear();
+  sampleCanvas = undefined;
 }

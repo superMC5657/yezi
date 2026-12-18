@@ -115,52 +115,69 @@ interface IconWriteEvent {
   level?: number;
 }
 type IconWriteSubscriber = (hit: IconWriteEvent) => void;
-const iconWriteSubscribers = new Set<IconWriteSubscriber>();
+// A few catalog/session caches consume every write; AppIcon never uses this broadcast.
+const iconWriteObservers = new Set<IconWriteSubscriber>();
+type IconListener = () => void;
+type IconListeners = Map<string, Set<IconListener>>;
+const iconWriteSubscribers: IconListeners = new Map();
+const iconDataSubscribers: IconListeners = new Map();
 
 export function subscribeIconWrites(fn: IconWriteSubscriber): () => void {
-  iconWriteSubscribers.add(fn);
+  iconWriteObservers.add(fn);
+  return () => { iconWriteObservers.delete(fn); };
+}
+
+function subscribeIconKeys(buckets: IconListeners, keys: readonly string[], fn: IconListener): () => void {
+  const normalized = new Set(keys.map(normalizeIconKey).filter(Boolean));
+  for (const key of normalized) {
+    const bucket = buckets.get(key) ?? new Set<IconListener>();
+    bucket.add(fn);
+    buckets.set(key, bucket);
+  }
   return () => {
-    iconWriteSubscribers.delete(fn);
+    for (const key of normalized) {
+      const bucket = buckets.get(key);
+      if (bucket?.delete(fn) && bucket.size === 0) buckets.delete(key);
+    }
   };
+}
+
+function notifyIconKeys(buckets: IconListeners, keys: readonly string[]): void {
+  if (buckets.size === 0) return;
+  // One component can subscribe to both the URL and canonical app ID.
+  const matched = new Set<IconListener>();
+  for (const key of keys) {
+    for (const listener of buckets.get(normalizeIconKey(key)) ?? []) matched.add(listener);
+  }
+  for (const listener of matched) {
+    try { listener(); } catch { /* 一个订阅不能阻塞其他订阅 */ }
+  }
+}
+
+export function subscribeIconWriteKey(appId: string, fn: IconListener): () => void {
+  // Unlike icon data keys, URL-form repository coordinates here are app IDs.
+  return subscribeIconKeys(iconWriteSubscribers, [normalizeId(appId)], fn);
+}
+
+export function subscribeIconDataReady(keys: readonly string[], fn: IconListener): () => void {
+  return subscribeIconKeys(iconDataSubscribers, keys, fn);
 }
 
 function notifyIconWrites(targets: string[], icon: string, level?: number): void {
-  if (iconWriteSubscribers.size === 0) return;
-  for (const fn of [...iconWriteSubscribers]) {
-    try {
-      fn({ targets, icon, level });
-    } catch {
-      // 单订阅失败不阻塞其余订阅
-    }
+  for (const fn of [...iconWriteObservers]) {
+    try { fn({ targets, icon, level }); } catch { /* 单订阅失败不阻塞其余订阅 */ }
   }
-}
-
-/** 仅供测试：清空读侧订阅（防跨文件泄漏）。 */
-export function __resetIconWriteSubscribersForTests(): void {
-  iconWriteSubscribers.clear();
-  iconDataSubscribers.clear();
-}
-
-type IconDataReadySubscriber = (keys: string[]) => void;
-const iconDataSubscribers = new Set<IconDataReadySubscriber>();
-
-/** 订阅远端图标落盘 `data:` 就绪通知（用于 `<AppIcon>` 切换本地缓存及错误恢复）。 */
-export function subscribeIconDataReady(fn: IconDataReadySubscriber): () => void {
-  iconDataSubscribers.add(fn);
-  return () => {
-    iconDataSubscribers.delete(fn);
-  };
+  notifyIconKeys(iconWriteSubscribers, targets);
 }
 
 function notifyIconDataReady(keys: string[]): void {
-  if (iconDataSubscribers.size === 0 || keys.length === 0) return;
-  for (const fn of [...iconDataSubscribers]) {
-    try {
-      fn(keys);
-    } catch {
-      // 单订阅失败不阻塞其余订阅
-    }
-  }
+  notifyIconKeys(iconDataSubscribers, keys);
+}
+
+export function __resetIconWriteSubscribersForTests(): void {
+  iconWriteObservers.clear();
+  iconWriteSubscribers.clear();
+  iconDataSubscribers.clear();
 }
 
 function resolveIconTargets(hit: Pick<IconHit, 'id'>): string[] {
@@ -251,9 +268,21 @@ export function patchIconMirror(
 const iconLevelById = new Map<string, number>();
 const iconById = new Map<string, string>();
 
-/** 落盘图标的 `data:` 展示缓存（key 为远端 URL 或规范 id）。 */
-const iconDataCache = new Map<string, string>();
-const iconPendingPromises = new Map<string, Promise<string>>();
+/** Primary payloads once per URL, with bounded lightweight ID aliases. */
+interface IconDataEntry {
+  data: string;
+  revision: number;
+  aliases: Set<string>;
+}
+const iconDataCache = new Map<string, IconDataEntry>();
+const aliasToKey = new Map<string, string>();
+let nextIconDataRevision = 0;
+const MAX_ICON_ALIASES = 2400;
+const MAX_ICON_FETCHES = 8;
+type IconFetchJob = { ids: Set<string> };
+const iconFetchJobs = new Map<string, IconFetchJob>();
+// Invalidating a job drops its right to publish, not its actual IPC slot.
+const activeIconFetches = new Set<Promise<void>>();
 
 /** 图标内存容器与预热队列的单表条数上限（FIFO 淘汰，已落盘条目淘汰后由后端重新读取）。 */
 export const ICON_STORE_MAX_ENTRIES = 600;
@@ -277,16 +306,69 @@ function rememberBufferedIcon(key: string, icon: string): void {
   trimBoundedMap(iconById);
 }
 
-function rememberIconData(key: string, dataUri: string): void {
-  iconDataCache.set(key, dataUri);
-  trimBoundedMap(iconDataCache);
+function unlinkIconAlias(alias: string): void {
+  const old = aliasToKey.get(alias);
+  if (old === undefined) return;
+  aliasToKey.delete(alias);
+  iconDataCache.get(old)?.aliases.delete(alias);
 }
 
-/** 同 tick 合并队列：`url → ids`（`queueIconFetches` 只入队，排空时按 URL 单次下载）。 */
+function deleteIconData(key: string): void {
+  const entry = iconDataCache.get(key);
+  if (!entry) return;
+  for (const alias of entry.aliases) aliasToKey.delete(alias);
+  iconDataCache.delete(key);
+}
+
+function rememberIconAliases(key: string, ids: Iterable<string>): void {
+  const entry = iconDataCache.get(key);
+  if (!entry) return;
+  for (const alias of ids) {
+    if (!alias || alias === key) continue;
+    unlinkIconAlias(alias);
+    aliasToKey.set(alias, key);
+    entry.aliases.add(alias);
+    if (aliasToKey.size > MAX_ICON_ALIASES) {
+      const oldest = aliasToKey.keys().next().value;
+      if (oldest !== undefined) unlinkIconAlias(oldest);
+    }
+  }
+}
+
+function rememberIconData(key: string, data: string, ids: Iterable<string> = []): void {
+  const existing = iconDataCache.get(key);
+  if (existing) iconDataCache.delete(key);
+  iconDataCache.set(key, {
+    data,
+    revision: existing?.data === data ? existing.revision : ++nextIconDataRevision,
+    aliases: existing?.aliases ?? new Set(),
+  });
+  rememberIconAliases(key, ids);
+  if (iconDataCache.size > ICON_STORE_MAX_ENTRIES) {
+    const oldest = iconDataCache.keys().next().value;
+    if (oldest !== undefined) deleteIconData(oldest);
+  }
+}
+
+function primaryIconKey(key: string): string | undefined {
+  if (iconDataCache.has(key)) return key;
+  return aliasToKey.get(key);
+}
+
+function readIconData(key: string): IconDataEntry | undefined {
+  if (!key) return undefined;
+  const primary = primaryIconKey(key) ?? primaryIconKey(normalizeIconKey(key));
+  if (primary === undefined) return undefined;
+  const entry = iconDataCache.get(primary);
+  if (entry) { // LRU; only actual reads and writes update recency.
+    iconDataCache.delete(primary);
+    iconDataCache.set(primary, entry);
+  }
+  return entry;
+}
+
 const iconPreloadQueue = new Map<string, Set<string>>();
-/** 在途别名扇出：`url → ids`（同 URL 共用 Promise，成功时一并写 `iconDataCache`）。 */
-const iconPendingAliases = new Map<string, Set<string>>();
-/** 失败退避：`url → 可重试时间戳`（失败即 `delete` pending + 退避 30s，期内跳过）。 */
+
 const iconPreloadBackoffUntil = new Map<string, number>();
 let iconPreloadScheduled = false;
 const ICON_PRELOAD_BACKOFF_MS = 30_000; // Batch preload failure backoff (30s); real-Tauri <AppIcon> switches to the initials badge instead of showing remote URLs.
@@ -464,98 +546,65 @@ export function ensureIconReadySubscription(
   };
 }
 
-/** 失效 `iconDataCache`、在途请求及预热队列中指定键及其关联 URL/id 别名。 */
-function invalidateIconCache(key?: string): void {
-  if (!key) {
-    iconDataCache.clear();
-    iconPendingPromises.clear();
-    iconPendingAliases.clear();
-    iconPreloadQueue.clear();
-    iconPreloadScheduled = false;
-    return;
+/** An ID may have a private data entry or alias a physically shared URL. */
+function invalidateIconCache(id: string): void {
+  const norm = normalizeId(id);
+  for (const key of new Set([id, norm])) {
+    deleteIconData(key);
+    unlinkIconAlias(key);
   }
-  const norm = normalizeIconKey(key);
-  const candidates = new Set<string>([key, norm]);
-  // id→URL 别名经店内 `iconById` 单源回查（无并行 map）。
-  const mappedUrl = norm ? iconById.get(norm) : undefined;
-  if (typeof mappedUrl === 'string' && mappedUrl) {
-    candidates.add(mappedUrl);
-    candidates.add(normalizeIconKey(mappedUrl));
-  }
-  // URL→id 反查：同 URL 的别名 data 态一并失效。
-  if (norm) {
-    for (const [id, url] of iconById.entries()) {
-      if (normalizeIconKey(url) === norm || url === key) {
-        candidates.add(id);
-        candidates.add(normalizeIconKey(id));
-      }
-    }
-  }
-  for (const c of candidates) {
-    if (!c) continue;
-    iconDataCache.delete(c);
-    iconPendingPromises.delete(c);
-    iconPendingAliases.delete(c);
-    iconPreloadQueue.delete(c);
+  const previous = iconById.get(norm);
+  if (previous && isRemoteHttpIconUrl(previous)) {
+    // Evict this exact URL and its aliases, not another case-sensitive asset.
+    deleteIconData(previous);
+    iconFetchJobs.delete(previous);
+    iconPreloadQueue.delete(previous);
   }
 }
 
-/** 读取已落盘缓存的图标 `data:` URI。 */
 export function getCachedIconDataUri(key: string): string | undefined {
-  if (typeof key !== 'string' || key === '') return undefined;
-  const n = normalizeIconKey(key);
-  return iconDataCache.get(key) ?? (n ? iconDataCache.get(n) : undefined);
+  return readIconData(key)?.data;
 }
 
-/** 将远端图标加入同 tick 合并预热队列（跳过 `data:` 与退避期内 URL，失败后退避 30s）。 */
+/** Stable primitive revision for tone measurements; doesn't retain the image string. */
+export function getCachedIconDataRevision(key: string, data: string): number | undefined {
+  const entry = readIconData(key);
+  return entry?.data === data ? entry.revision : undefined;
+}
+
+function appendIdAliases(ids: Set<string>, id: string | undefined): void {
+  if (!id || ids.size >= MAX_ICON_ALIASES) return;
+  ids.add(id);
+  const norm = normalizeId(id);
+  if (norm && ids.size < MAX_ICON_ALIASES) ids.add(norm);
+}
+
+/** Merge requests in one tick. Keep exact URL request keys (paths may be case-sensitive). */
 function queueIconFetches(items: (string | { id?: string; icon: string })[]): void {
-  if (!items || items.length === 0) return;
   for (const item of items) {
     const icon = typeof item === 'string' ? item : item.icon;
     const id = typeof item === 'string' ? undefined : item.id;
-    if (typeof icon !== 'string' || icon === '') continue;
-    if (icon.startsWith('data:')) continue;
+    if (typeof icon !== 'string' || icon === '' || icon.startsWith('data:')) continue;
     if (!isRemoteHttpIconUrl(icon) && !icon.includes('.png') && !icon.includes('.svg') && !icon.includes('.jpg') && !icon.includes('.webp') && !icon.includes('.ico')) continue;
-    // 已落盘：直接扇出 id 别名（同 URL 多别名一次即全），不重复入队。
-    const cached = iconDataCache.get(icon);
-    if (typeof cached === 'string' && cached !== '') {
-      if (typeof id === 'string' && id !== '') {
-        if (!iconDataCache.has(id)) rememberIconData(id, cached);
-        const nid = normalizeId(id);
-        if (nid && !iconDataCache.has(nid)) rememberIconData(nid, cached);
-      }
+    if (iconDataCache.has(icon)) {
+      const aliases = new Set<string>();
+      appendIdAliases(aliases, id);
+      rememberIconAliases(icon, aliases);
       continue;
     }
-    // 退避期内跳过（失败退避，不雪崩）。
-    const backoffUntil = iconPreloadBackoffUntil.get(icon);
-    if (typeof backoffUntil === 'number' && backoffUntil > Date.now()) continue;
-    // 在途单飞：同 URL 共用 Promise，仅合并别名扇出表。
-    if (iconPendingPromises.has(icon)) {
-      if (typeof id === 'string' && id !== '') {
-        let aliases = iconPendingAliases.get(icon);
-        if (!aliases) {
-          aliases = new Set<string>();
-          iconPendingAliases.set(icon, aliases);
-          trimBoundedMap(iconPendingAliases);
-        }
-        aliases.add(id);
-        const nid = normalizeId(id);
-        if (nid) aliases.add(nid);
-      }
+    if ((iconPreloadBackoffUntil.get(icon) ?? 0) > Date.now()) continue;
+    const job = iconFetchJobs.get(icon);
+    if (job) {
+      appendIdAliases(job.ids, id);
       continue;
     }
-    // 同 tick 合并：按 URL 去重键并将关联 id 并入 `Set<string>`。
     let queued = iconPreloadQueue.get(icon);
     if (!queued) {
       queued = new Set<string>();
       iconPreloadQueue.set(icon, queued);
       trimBoundedMap(iconPreloadQueue);
     }
-    if (typeof id === 'string' && id !== '') {
-      queued.add(id);
-      const nid = normalizeId(id);
-      if (nid) queued.add(nid);
-    }
+    appendIdAliases(queued, id);
   }
   schedulePreloadDrain();
 }
@@ -566,19 +615,10 @@ export const ASSEMBLED_ROW_ICON_QUEUE_CAP = 30;
 /** 判断 URL 是否已缓存、在途/已入队或仍处于失败退避期（退避过期后自动清除以允许重试）。 */
 export function isIconPersistedOrQueued(url: unknown): boolean {
   if (typeof url !== 'string' || url === '') return false;
-  const cached = iconDataCache.get(url);
-  if (typeof cached === 'string' && cached !== '') return true;
   const nid = normalizeIconKey(url);
-  if (nid && nid !== url) {
-    const cachedNorm = iconDataCache.get(nid);
-    if (typeof cachedNorm === 'string' && cachedNorm !== '') return true;
-  }
-  if (iconPendingPromises.has(url)) return true;
-  if (iconPreloadQueue.has(url)) return true;
-  if (nid && nid !== url) {
-    if (iconPendingPromises.has(nid)) return true;
-    if (iconPreloadQueue.has(nid)) return true;
-  }
+  if (primaryIconKey(url) || (nid && primaryIconKey(nid))) return true;
+  if (iconFetchJobs.has(url) || iconPreloadQueue.has(url)) return true;
+  if (nid && nid !== url && (iconFetchJobs.has(nid) || iconPreloadQueue.has(nid))) return true;
   const now = Date.now();
   const backoff = iconPreloadBackoffUntil.get(url);
   if (typeof backoff === 'number') {
@@ -659,7 +699,7 @@ function isTauriAvailable(): boolean {
 
 function schedulePreloadDrain(): void {
   if (iconPreloadScheduled) return;
-  if (iconPreloadQueue.size === 0) return;
+  if (iconPreloadQueue.size === 0 || activeIconFetches.size >= MAX_ICON_FETCHES) return;
   iconPreloadScheduled = true;
   const run = (): void => {
     drainIconPreloadQueue();
@@ -684,108 +724,65 @@ function drainIconPreloadQueue(): void {
     iconPreloadQueue.clear();
     return;
   }
-  const batch = [...iconPreloadQueue.entries()];
-  iconPreloadQueue.clear();
-  for (const [url, ids] of batch) {
-    if (!url) continue;
+  while (activeIconFetches.size < MAX_ICON_FETCHES) {
+    const next = iconPreloadQueue.entries().next().value;
+    if (next === undefined) break;
+    const [url, ids] = next;
+    iconPreloadQueue.delete(url);
     if (iconDataCache.has(url)) {
-      // 并发已落盘：仅扇出别名。
-      const cached = iconDataCache.get(url);
-      if (typeof cached === 'string' && cached !== '') {
-        for (const id of ids) {
-          if (id && !iconDataCache.has(id)) rememberIconData(id, cached);
-        }
-      }
+      rememberIconAliases(url, ids);
       continue;
     }
-    if (iconPendingPromises.has(url)) {
-      // 并发已在途：合并别名后共用 Promise。
-      let aliases = iconPendingAliases.get(url);
-      if (!aliases) {
-        aliases = new Set<string>();
-        iconPendingAliases.set(url, aliases);
-        trimBoundedMap(iconPendingAliases);
-      }
-      for (const id of ids) if (id) aliases.add(id);
-      continue;
-    }
-    const backoffUntil = iconPreloadBackoffUntil.get(url);
-    if (typeof backoffUntil === 'number' && backoffUntil > Date.now()) continue;
+    if ((iconPreloadBackoffUntil.get(url) ?? 0) > Date.now()) continue;
     startIconFetch(url, ids);
   }
 }
 
-/** 清理在途 Promise 与别名并返回该 URL 关联的 URL 键与 id 键。 */
-function settleIconFetch(
-  url: string,
-  fallbackAliases: Set<string>,
-): { urlKeys: string[]; idKeys: string[] } {
-  const aliases = iconPendingAliases.get(url) ?? fallbackAliases;
-  iconPendingPromises.delete(url);
-  iconPendingAliases.delete(url);
-  const urlKeys: string[] = [url];
-  const normUrl = normalizeIconKey(url);
-  if (normUrl && normUrl !== url) urlKeys.push(normUrl);
-  const idKeys: string[] = [];
-  for (const id of aliases) {
-    if (!id) continue;
-    idKeys.push(id);
-    const nid = normalizeId(id);
-    if (nid && nid !== id) idKeys.push(nid);
-  }
-  return { urlKeys, idKeys };
+/** Data may publish only from the current request, and may not undo a newer badge/icon. */
+function liveAliases(url: string, ids: Set<string>): string[] {
+  return [...ids].filter(id => {
+    const canonical = normalizeId(id);
+    const selected = iconById.get(canonical);
+    return selected === url || (selected === undefined && iconLevelById.get(canonical) !== 5);
+  });
 }
 
 function startIconFetch(url: string, ids: Set<string>): void {
-  const aliasSet = new Set<string>(ids);
-  iconPendingAliases.set(url, aliasSet);
-  trimBoundedMap(iconPendingAliases);
-  // 多别名同 URL 取首个非空 id 透传后端（其余经成功扇出写缓存）。
-  let firstId: string | null = null;
-  for (const id of aliasSet) {
-    if (id) {
-      firstId = id;
-      break;
-    }
-  }
-  const p = getOrFetchIcon(firstId ?? undefined, url)
-    .then((dataUri) => {
-      // 非 data: 结果视同失败：走退避 + 唤醒，避免等待后端的 <AppIcon> 永远停在占位。
-      if (typeof dataUri !== 'string' || !dataUri.startsWith('data:')) {
-        throw new Error('icon fetch returned no data uri');
-      }
-      const keys = settleIconFetch(url, aliasSet);
-      rememberIconData(url, dataUri);
-      for (const id of keys.idKeys) rememberIconData(id, dataUri);
+  const job: IconFetchJob = { ids };
+  iconFetchJobs.set(url, job);
+  const work = Promise.resolve()
+    .then(() => getOrFetchIcon(ids.values().next().value, url))
+    .then(data => {
+      if (iconFetchJobs.get(url) !== job) return;
+      if (typeof data !== 'string' || !data.startsWith('data:')) throw new Error('icon fetch returned no data uri');
+      const aliases = liveAliases(url, ids);
+      rememberIconData(url, data, aliases);
       iconPreloadBackoffUntil.delete(url);
-      notifyIconDataReady([...keys.urlKeys, ...keys.idKeys]);
-      return dataUri;
+      notifyIconDataReady([url, ...aliases]);
     })
     .catch(() => {
-      // 预热失败静默吞掉（不产生未处理拒绝；退避后可后台重预热）。
-      const keys = settleIconFetch(url, aliasSet);
+      if (iconFetchJobs.get(url) !== job) return;
       iconPreloadBackoffUntil.set(url, Date.now() + ICON_PRELOAD_BACKOFF_MS);
       trimBoundedMap(iconPreloadBackoffUntil);
-      // 唤醒等待后端结果的 <AppIcon>：从占位切换为首字母徽章，不回退 WebView 直连。
-      notifyIconDataReady([...keys.urlKeys, ...keys.idKeys]);
-      return '';
+      notifyIconDataReady([url, ...liveAliases(url, ids)]);
+    })
+    .finally(() => {
+      if (iconFetchJobs.get(url) === job) iconFetchJobs.delete(url);
+      activeIconFetches.delete(work);
+      schedulePreloadDrain();
     });
-  iconPendingPromises.set(url, p);
-  trimBoundedMap(iconPendingPromises);
-  // 挂载空 catch 防未处理拒绝（上已吞错，此处再兜底一次）。
-  void p.catch(() => undefined);
+  activeIconFetches.add(work);
 }
 
-/** 仅供测试：同步排空队列并等待在途（首见 http 即单次下载断言用）。 */
-export function __flushIconPreloadsForTests(): Promise<void> {
-  drainIconPreloadQueue();
-  if (iconPendingPromises.size === 0) return Promise.resolve();
-  return Promise.allSettled([...iconPendingPromises.values()]).then(() => undefined);
+export async function __flushIconPreloadsForTests(): Promise<void> {
+  while (iconPreloadQueue.size > 0 || activeIconFetches.size > 0) {
+    drainIconPreloadQueue();
+    await Promise.allSettled([...activeIconFetches]);
+  }
 }
 
-/** 仅供测试：队列 + 在途总数（同 tick 合并断言用）。 */
 export function __getIconPreloadQueueSizeForTests(): number {
-  return iconPreloadQueue.size + iconPendingPromises.size;
+  return iconPreloadQueue.size + activeIconFetches.size;
 }
 
 /** 仅供测试：模拟落盘写 `iconDataCache`（`queueAssembledRowIcons` 让位断言用；经有界写口）。 */
@@ -812,8 +809,8 @@ export function __getIconStoreSizesForTests(): {
     iconById: iconById.size,
     dataCache: iconDataCache.size,
     preloadQueue: iconPreloadQueue.size,
-    pendingAliases: iconPendingAliases.size,
-    pendingPromises: iconPendingPromises.size,
+    pendingAliases: iconFetchJobs.size,
+    pendingPromises: activeIconFetches.size,
     preloadBackoff: iconPreloadBackoffUntil.size,
   };
 }
@@ -1150,8 +1147,8 @@ export function __resetIconStoreForTests(): void {
   iconLevelById.clear();
   iconById.clear();
   iconDataCache.clear();
-  iconPendingPromises.clear();
-  iconPendingAliases.clear();
+  aliasToKey.clear();
+  iconFetchJobs.clear();
   iconPreloadQueue.clear();
   iconPreloadBackoffUntil.clear();
   iconPreloadScheduled = false;
@@ -1168,6 +1165,11 @@ export function getBufferedIcon(key: string): string | undefined {
   if (!k) return undefined;
   const v = iconById.get(k);
   return typeof v === 'string' && v.trim() !== '' ? v : undefined;
+}
+
+/** Empty string distinguishes an explicit L5 write from no store entry. */
+export function getIconWriteSnapshot(key: string): string | undefined {
+  return getBufferedIcon(key) ?? (iconLevelById.get(normalizeId(key)) === 5 ? '' : undefined);
 }
 
 /** 内部：仅删 M1 图标缓冲（不触 `iconLevelById`，由调用方决定层级记忆）。 */
