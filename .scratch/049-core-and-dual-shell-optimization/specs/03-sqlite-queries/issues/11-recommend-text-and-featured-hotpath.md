@@ -46,3 +46,4 @@ Blocked by: none
 - 追加核验：分别编译基线和候选推荐库（相同 Rust 与模型/数据库依赖）。使用 featured_tests 的 48 款夹具、off/cold/warm/rich 各 30 次；eval_tests 的 366 款内置目录、off/rich 各 30 次原始 visits()；366 个目录种子各选前 8 项。逐项比较货架/应用顺序、种子、分类、理由种类和理由正文，546/546 条 JSONL 逐字一致（SHA-256 `4417dd100f91cc2c45a69719f8fdfe545712d1a6caaacd3bffa3b2d816bcaf81`）。另用当前 CatalogService::find_similar_apps 生产入口逐一查 366 个种子，同一基线输出 366/366 一致。
 - 全量 `cargo test --locked -p yezi-catalog --lib` 449/449，其中名称含 recommend 的 44 项通过，未过滤。首次 `cargo test --locked -p yezi-recommend --lib` 在编译并行变动的 yezi-db 时遇到重复方法定义（E0592），未进入推荐单测；等待数据库变更整合后重跑。
 - 数据库整合后重新执行 `cargo test --locked -p yezi-recommend --lib`：32/32，零失败/忽略/过滤；加上 Catalog 449/449（含 recommend 44 项），本票门禁已关闭。
+- 实施提交：`5c5af0f3`。

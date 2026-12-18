@@ -48,3 +48,4 @@ Blocked by: 08
 - 文件扫描与删除没有移入事务；本票仅线性过滤已移除的磁盘路径。事务内后续失败、两连接切换与快照、实际生产 SQL 的跟踪/查询计划，以及 999 变量上限下 1,201 个讨论和端点的回归均已编写，待 Cargo 验证。
 
 - Dot Linux，Rust 1.100.1：首轮 127 passed / 1 failed，1,201 项夹具遗漏历史必填 `synced_at`，补齐数据不改断言。重跑 `cargo test --locked -p yezi-db --lib` 128 passed / 0 failed / 0 ignored / 0 filtered（3.07 s，exit 0）。跟踪实际执行的五条 DAO SQL 再跑 EXPLAIN：目录/详情主键、历史本地库 NOCASE 和 ETag repo_id 均走 SEARCH，LRU 按时间索引顺序遍历后按 rowid 定位删除，无裸表扫描。实跑上限 999、跨 1,201 输入和竞争访问/快照/回滚通过。
+- 实施提交：`0e303a65`。
