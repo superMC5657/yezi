@@ -439,6 +439,7 @@ pub async fn preflight_submission(
                 &coord.owner,
                 &coord.repo,
                 &repo_info.default_branch,
+                token_ref,
             );
         }
     }

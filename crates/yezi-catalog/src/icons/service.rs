@@ -294,7 +294,13 @@ pub(crate) async fn get_or_fetch_icon_in(
         if fname.is_empty() {
             return Err("缓存图标文件写入失败".into());
         }
-        super::cache::note_icon_write(state.signals(), None, icons_dir, written);
+        super::cache::note_icon_write(
+            state.catalog_ctx(),
+            state.signals(),
+            None,
+            icons_dir,
+            written,
+        );
         return Ok(IconHit {
             path: icons_dir.join(fname),
             level: None,
@@ -337,6 +343,7 @@ pub(crate) async fn get_or_fetch_icon_in(
 
     // 经 ICON_CACHE_FLIGHTS 单飞下载 + 锁外原子写盘（spawn_blocking）。
     let shared_hit = cache_icon_url_shared_hit(
+        state.catalog_ctx(),
         state.db_handle(),
         client,
         icons_dir,
@@ -379,6 +386,7 @@ pub(crate) async fn get_or_fetch_icon_in(
                 if !c.owner.is_empty() && !c.repo.is_empty() {
                     if let Some(probed_url) = probe_anon_simple(client, &c.owner, &c.repo).await {
                         if let Some(h) = cache_icon_url_shared_hit(
+                            state.catalog_ctx(),
                             state.db_handle(),
                             client,
                             icons_dir,
@@ -530,6 +538,7 @@ async fn load_cycle_target_asset(
     }
     // 下载与原子写盘在阻塞线程池完成，DB 锁仅覆盖元数据短写。
     let hit = cache_icon_url_shared_hit(
+        state.catalog_ctx(),
         state.db_handle(),
         client,
         icons_dir,
@@ -698,6 +707,7 @@ async fn restore_existing_cycle(
     if !remote_url.is_empty() {
         let client = new_configured_icon_client();
         if let Some(hit) = cache_icon_url_shared_hit(
+            state.catalog_ctx(),
             state.db_handle(),
             &client,
             &icons_dir,
@@ -749,6 +759,7 @@ async fn restore_cataloged_default(
         if hit_path.is_none() {
             let client = new_configured_icon_client();
             if let Some(hit) = cache_icon_url_shared_hit(
+                state.catalog_ctx(),
                 state.db_handle(),
                 &client,
                 &icons_dir,
@@ -818,9 +829,15 @@ async fn probe_uncataloged_first_cycle(
 
     if !remote_url.is_empty() {
         let client = new_configured_icon_client();
-        if let Some(hit) =
-            cache_icon_url_shared_hit(state.db_handle(), &client, &icons_dir, &remote_url, false)
-                .await
+        if let Some(hit) = cache_icon_url_shared_hit(
+            state.catalog_ctx(),
+            state.db_handle(),
+            &client,
+            &icons_dir,
+            &remote_url,
+            false,
+        )
+        .await
         {
             let fn_non = hit.filename;
             let path = (!fn_non.is_empty()).then(|| icons_dir.join(&fn_non));

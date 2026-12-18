@@ -116,7 +116,6 @@ fn test_should_refetch_oauth_user_predicate() {
 
 #[test]
 fn test_split_github_repo_id_and_session_roundtrip() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     assert_eq!(
         split_github_repo_id("https://github.com/RustDesk/RustDesk").unwrap(),
         ("rustdesk".to_string(), "rustdesk".to_string())
@@ -137,6 +136,7 @@ fn test_split_github_repo_id_and_session_roundtrip() {
     assert!(has_token);
 
     let fallback = revoke_oauth_session(
+        &crate::CatalogContext::default(),
         &db,
         &std::sync::Mutex::new(None),
         RevokeReason::ManualLogout,
@@ -150,7 +150,6 @@ fn test_split_github_repo_id_and_session_roundtrip() {
 
 #[test]
 fn manual_logout_purges_private_starred_snapshots_only() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().expect("in-memory db");
     db.save_starred_feed_cache("@me:alice", "@me:alice", "{\"v\":1}")
         .unwrap();
@@ -164,6 +163,7 @@ fn manual_logout_purges_private_starred_snapshots_only() {
     )
     .unwrap();
     revoke_oauth_session(
+        &crate::CatalogContext::default(),
         &db,
         &std::sync::Mutex::new(None),
         RevokeReason::ManualLogout,
@@ -179,7 +179,6 @@ fn manual_logout_purges_private_starred_snapshots_only() {
 
 #[test]
 fn manual_logout_purges_private_repo_cards_and_search_lists_only() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     use crate::db::RepoCardUpsert;
     use crate::models::{AppCore, AppSummary};
     let db = crate::db::Database::open_in_memory().expect("in-memory db");
@@ -226,6 +225,7 @@ fn manual_logout_purges_private_repo_cards_and_search_lists_only() {
         .unwrap();
 
     revoke_oauth_session(
+        &crate::CatalogContext::default(),
         &db,
         &std::sync::Mutex::new(None),
         RevokeReason::ManualLogout,
@@ -289,12 +289,17 @@ fn viewer_upvoted(db: &crate::db::Database) -> Option<i64> {
 
 #[test]
 fn auth_expired_401_shares_cleanup_kernel_and_marks_user_expired() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     seed_session_fixture(&db, None);
     let cache = std::sync::Mutex::new(Some("gho_live".to_string()));
 
-    let fallback = revoke_oauth_session(&db, &cache, RevokeReason::AuthExpired401).unwrap();
+    let fallback = revoke_oauth_session(
+        &crate::CatalogContext::default(),
+        &db,
+        &cache,
+        RevokeReason::AuthExpired401,
+    )
+    .unwrap();
 
     assert!(fallback.is_none());
     assert!(cache.lock().unwrap().is_none());
@@ -317,12 +322,17 @@ fn auth_expired_401_shares_cleanup_kernel_and_marks_user_expired() {
 
 #[test]
 fn auth_expired_401_with_host_token_keeps_fallback_and_private_caches() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     seed_session_fixture(&db, Some("  ghp_pat  "));
     let cache = std::sync::Mutex::new(Some("gho_live".to_string()));
 
-    let fallback = revoke_oauth_session(&db, &cache, RevokeReason::AuthExpired401).unwrap();
+    let fallback = revoke_oauth_session(
+        &crate::CatalogContext::default(),
+        &db,
+        &cache,
+        RevokeReason::AuthExpired401,
+    )
+    .unwrap();
 
     assert_eq!(fallback.as_deref(), Some("ghp_pat"));
     assert_eq!(cache.lock().unwrap().as_deref(), Some("ghp_pat"));
@@ -340,25 +350,35 @@ fn auth_expired_401_with_host_token_keeps_fallback_and_private_caches() {
 
 #[test]
 fn auth_expired_401_clears_corrupt_user_snapshot() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     db.set_setting(SETTING_OAUTH_TOKEN, "gho_live").unwrap();
     db.set_setting(SETTING_OAUTH_USER, "{not json").unwrap();
     let cache = std::sync::Mutex::new(None);
 
-    revoke_oauth_session(&db, &cache, RevokeReason::AuthExpired401).unwrap();
+    revoke_oauth_session(
+        &crate::CatalogContext::default(),
+        &db,
+        &cache,
+        RevokeReason::AuthExpired401,
+    )
+    .unwrap();
 
     assert!(db.get_setting(SETTING_OAUTH_USER).unwrap().is_none());
 }
 
 #[test]
 fn manual_logout_removes_user_and_account_signals() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = crate::db::Database::open_in_memory().unwrap();
     seed_session_fixture(&db, Some("ghp_pat"));
     let cache = std::sync::Mutex::new(Some("gho_live".to_string()));
 
-    let fallback = revoke_oauth_session(&db, &cache, RevokeReason::ManualLogout).unwrap();
+    let fallback = revoke_oauth_session(
+        &crate::CatalogContext::default(),
+        &db,
+        &cache,
+        RevokeReason::ManualLogout,
+    )
+    .unwrap();
 
     assert_eq!(fallback.as_deref(), Some("ghp_pat"));
     assert_eq!(cache.lock().unwrap().as_deref(), Some("ghp_pat"));

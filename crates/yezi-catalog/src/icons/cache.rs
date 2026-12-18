@@ -1,8 +1,6 @@
 use super::cycle::{hash_icon_filename, is_icon_fresh, owner_repo_for_new_cycle};
 use super::image_sniff::{detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext};
-use super::quota_throttle::QuotaThrottle;
 use std::path::{Path, PathBuf};
-use yezi_net::singleflight::{FlightRegistry, Flights};
 
 /// 落盘扩展名全集（读侧兜底 + 写侧残留清理用）。
 pub(crate) const KNOWN_ICON_EXTS: &[&str] = &[
@@ -435,20 +433,16 @@ pub(crate) fn write_icon_file(
     write.filename
 }
 
-/// 运行期图标配额节流：每 25 次写入或距上次淘汰超过 5 分钟放行一次全目录扫描
-/// （启动期另有一次全量淘汰，见 `yezi-core/src/runtime.rs`）。
-static ICON_QUOTA_THROTTLE: QuotaThrottle =
-    QuotaThrottle::new(25, u64::MAX, Some(std::time::Duration::from_secs(300)));
-
 /// 记一次图标写入。节流放行时只在当前上下文读取配额上限，目录扫描与删除交由阻塞
 /// 线程池执行，不占用调用方可能持有的 DB 锁（无 Tokio 运行时则就地执行）。
 pub(super) fn note_icon_write(
+    context: &crate::CatalogContext,
     signals: &crate::RuntimeSignals,
     db_opt: Option<&crate::db::Database>,
     icons_dir: &std::path::Path,
     written: usize,
 ) {
-    if !ICON_QUOTA_THROTTLE.record(written as u64) {
+    if !context.icon_quota.record(written as u64) {
         return;
     }
     let Some(guard) = signals.tasks().try_icon_prune() else {
@@ -642,10 +636,6 @@ pub(super) struct CachedIconFlight {
     pub(super) filename: String,
 }
 
-/// 图标缓存单飞表：同一远端地址并发只下载、原子落盘一次。
-static UNSCOPED_ICON_FLIGHTS: std::sync::LazyLock<FlightRegistry> =
-    std::sync::LazyLock::new(FlightRegistry::default);
-
 struct IconFileFlight;
 type IconFileKey = (
     usize,
@@ -655,20 +645,10 @@ type IconFileKey = (
     crate::request_scope::CredentialKey,
 );
 
-fn icon_file_flights(
-    signals: Option<&crate::RuntimeSignals>,
-) -> std::sync::Arc<Flights<IconFileKey, Option<CachedIconFlight>>> {
-    signals
-        .map_or(
-            &*UNSCOPED_ICON_FLIGHTS,
-            crate::RuntimeSignals::request_flights,
-        )
-        .get::<IconFileFlight, _, _>()
-}
-
 /// 单飞下载并原子落盘 `url`：同地址并发调用共享一次下载；文件写入在阻塞线程池执行，
 /// DB 锁只覆盖 `icon_cache_meta` 同步。返回缓存产物（失败为 `None`）。
 pub(super) async fn cache_icon_url_shared_hit(
+    context: &crate::CatalogContext,
     db_arc: &std::sync::Mutex<crate::db::Database>,
     client: &reqwest::Client,
     icons_dir: &Path,
@@ -680,13 +660,15 @@ pub(super) async fn cache_icon_url_shared_hit(
         return None;
     }
     let signals = crate::RuntimeSignals::scoped();
-    let table = icon_file_flights(signals.as_ref());
+    let table = context
+        .flights
+        .get::<IconFileFlight, IconFileKey, Option<CachedIconFlight>>();
     let key = (
         std::ptr::from_ref(db_arc) as usize,
         icons_dir.to_path_buf(),
         url.to_owned(),
         is_cataloged,
-        crate::request_scope::CredentialKey::explicit(signals.as_ref(), None),
+        crate::request_scope::CredentialKey::current(None),
     );
     let hit = table
         .run(key, || async {
@@ -729,10 +711,10 @@ pub(super) async fn cache_icon_url_shared_hit(
             if let Ok(db) = db_arc.lock() {
                 apply_icon_write_meta(&db, &write);
                 if let Some(signals) = &signals {
-                    note_icon_write(signals, Some(&db), icons_dir, written);
+                    note_icon_write(context, signals, Some(&db), icons_dir, written);
                 }
             } else if let Some(signals) = &signals {
-                note_icon_write(signals, None, icons_dir, written);
+                note_icon_write(context, signals, None, icons_dir, written);
             }
             Some(CachedIconFlight {
                 filename: write.filename,
@@ -751,13 +733,14 @@ pub(super) async fn cache_icon_url_shared_hit(
 
 /// 单飞下载并落盘 `url`：返回落盘文件名（失败为 `None`）。
 pub(crate) async fn cache_icon_url_shared(
+    context: &crate::CatalogContext,
     db_arc: &std::sync::Mutex<crate::db::Database>,
     client: &reqwest::Client,
     icons_dir: &std::path::Path,
     url: &str,
     is_cataloged: bool,
 ) -> Option<String> {
-    cache_icon_url_shared_hit(db_arc, client, icons_dir, url, is_cataloged)
+    cache_icon_url_shared_hit(context, db_arc, client, icons_dir, url, is_cataloged)
         .await
         .map(|h| h.filename)
 }
@@ -765,19 +748,28 @@ pub(crate) async fn cache_icon_url_shared(
 /// 后台异步拉取选中图标并补齐磁盘 `icons/` 与 `cache_file`（详情落盘后自愈用）。
 /// 同一 `selected_url` 的并发请求只下载一次，各自回写自身 cycle 的 `cache_file`。
 pub(crate) fn spawn_cache_selected_icon(
-    signals: &crate::RuntimeSignals,
-    db_arc: std::sync::Arc<std::sync::Mutex<crate::db::Database>>,
-    icons_dir: std::path::PathBuf,
+    host: &dyn crate::CatalogHost,
     app_id: String,
     level: i32,
     selected_url: String,
     is_cataloged: bool,
 ) {
+    let context = host.catalog_ctx().clone();
+    let db_arc = host.db_handle().clone();
+    let icons_dir = host.icons_dir();
+    let signals = host.signals();
     let work = async move {
         let client = new_configured_icon_client();
         let icons_dir = ensure_icons_dir_async(&icons_dir).await;
-        let Some(fname) =
-            cache_icon_url_shared(&db_arc, &client, &icons_dir, &selected_url, is_cataloged).await
+        let Some(fname) = cache_icon_url_shared(
+            &context,
+            &db_arc,
+            &client,
+            &icons_dir,
+            &selected_url,
+            is_cataloged,
+        )
+        .await
         else {
             return;
         };
@@ -815,15 +807,7 @@ async fn issue34_selected_and_shared_icon_producers_obey_the_instance_body_gate(
     let body = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'></svg>";
     for n in 0..12 {
         let url = format!("http://{addr}/fixture-{n}.svg");
-        spawn_cache_selected_icon(
-            host.signals(),
-            host.db.clone(),
-            host.icons_dir(),
-            format!("fixture/app-{n}"),
-            2,
-            url,
-            false,
-        );
+        spawn_cache_selected_icon(&host, format!("fixture/app-{n}"), 2, url, false);
     }
     let mut open = Vec::new();
     let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());

@@ -116,7 +116,11 @@ impl AppState {
 
     /// 在本实例 [`RuntimeSignals`] 任务局部作用域内执行异步逻辑，确保深层 HTTP 辅助函数把 401/配额路由到此实例。
     pub async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
-        self.signals.scope(fut).await
+        // Box the service future before adding two task-local frames. Some
+        // detail/readme flows carry sizeable network futures in debug builds.
+        self.signals
+            .scope(self.catalog.context.scope(Box::pin(fut)))
+            .await
     }
 
     /// 发射亲和度画像变更事件。

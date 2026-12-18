@@ -245,7 +245,7 @@ async fn search_apps_online_inner(
 ) -> crate::AppResult<OnlineSearchResult> {
     let is_force = force_refresh;
     let search_start = std::time::Instant::now();
-    let current_gen = state.catalog.icon_lanes.advance(IconLane::Search);
+    let current_gen = state.catalog.context.icon_lanes.advance(IconLane::Search);
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
     let eff_page = crate::config::LimitsConfig::normalize_online_search_page(page);
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
@@ -745,7 +745,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
 ) -> crate::AppResult<Vec<Option<TrendEnrichedCard>>> {
     let enrich_start = std::time::Instant::now();
     let board_name = normalize_trend_board_name(board.as_deref());
-    let current_gen = state.catalog.icon_lanes.advance(IconLane::Trend);
+    let current_gen = state.catalog.context.icon_lanes.advance(IconLane::Trend);
     let slots = enrich_targets(repos);
     let requested = slots.len();
     let targets: Vec<RepoCoord> = slots.iter().flatten().cloned().collect();
@@ -1028,6 +1028,7 @@ mod tests {
                     ["acme/late-private", "acme/unverified"]
                 );
                 crate::oauth::revoke_oauth_session(
+                    &state.catalog.context,
                     &state.db().unwrap(),
                     &state.github_token,
                     crate::oauth::RevokeReason::ManualLogout,
@@ -1160,6 +1161,7 @@ mod tests {
                     match change {
                         Some(false) => {
                             crate::oauth::revoke_oauth_session(
+                                &state.catalog.context,
                                 &state.db().unwrap(),
                                 &state.github_token,
                                 crate::oauth::RevokeReason::ManualLogout,

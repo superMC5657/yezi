@@ -1202,7 +1202,7 @@ pub struct IconsFacade {
 
 impl IconsFacade {
     pub fn lane_generation(&self, lane: crate::icons::IconLane) -> u64 {
-        self.state.catalog.icon_lanes.current(lane)
+        self.state.catalog.context.icon_lanes.current(lane)
     }
 
     pub fn icons_dir(&self) -> PathBuf {

@@ -19,6 +19,8 @@ pub(crate) use yezi_net::test_support;
 
 pub use error::{AppError, AppErrorKind, AppResult};
 
+pub mod context;
+pub use context::CatalogContext;
 pub mod github;
 pub mod icons;
 pub mod launchpad;
@@ -38,6 +40,9 @@ use std::sync::{Arc, Mutex};
 pub trait CatalogHost: Sync {
     fn db_handle(&self) -> &Arc<Mutex<Database>>;
     fn catalog(&self) -> &CatalogService;
+    fn catalog_ctx(&self) -> &Arc<CatalogContext> {
+        &self.catalog().context
+    }
     fn mirror(&self) -> &Mutex<crate::mirror::MirrorManager>;
     fn github_token_slot(&self) -> &Mutex<Option<String>>;
     fn icons_dir(&self) -> PathBuf;

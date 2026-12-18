@@ -266,6 +266,7 @@ pub async fn fetch_or_cache_asset(
 ) -> crate::AppResult<std::path::PathBuf> {
     let app = app_id.unwrap_or_default();
     crate::github::asset_fetch::fetch_or_cache_asset_in_cache_dir(
+        &state.catalog.context,
         &state.cache_dir,
         &state.db,
         &url,

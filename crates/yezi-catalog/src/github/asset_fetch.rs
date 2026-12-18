@@ -2,7 +2,7 @@
 
 use crate::icons::is_valid_image;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 /// 磁盘缓存有效期（秒）：30 天，命中且未过期直接复用。
 const ASSET_TTL_SECS: u64 = 30 * 24 * 60 * 60;
@@ -105,24 +105,44 @@ impl DynamicAssetCache {
     }
 }
 
-static DYNAMIC_ASSET_CACHE: LazyLock<Mutex<DynamicAssetCache>> =
-    LazyLock::new(|| Mutex::new(DynamicAssetCache::default()));
+type PendingDeletes = std::collections::HashMap<PathBuf, Vec<crate::db::cache::AssetFile>>;
+pub(crate) struct AssetCacheState {
+    dynamic: Mutex<DynamicAssetCache>,
+    dynamic_publication: Mutex<()>,
+    publication: Mutex<()>,
+    retry: Mutex<PendingDeletes>,
+    quota: crate::icons::QuotaThrottle,
+}
 
-// Resource-local publication and startup cleanup are serialized; no DB lock
-// or network request is held while accessing the dynamic directory.
-static DYNAMIC_ASSET_PUBLICATION: Mutex<()> = Mutex::new(());
+impl Default for AssetCacheState {
+    fn default() -> Self {
+        Self {
+            dynamic: Default::default(),
+            dynamic_publication: Mutex::new(()),
+            publication: Mutex::new(()),
+            retry: Mutex::default(),
+            quota: crate::icons::QuotaThrottle::new(32, 64 * 1024 * 1024, None),
+        }
+    }
+}
 
 /// Remove only orphaned files from before startup. By the time deferred
 /// maintenance runs, the shell may already be using newly published badges.
-pub fn prune_startup_dynamic_assets(cache_dir: &Path, startup: std::time::SystemTime) {
+pub fn prune_startup_dynamic_assets(
+    ctx: &crate::CatalogContext,
+    cache_dir: &Path,
+    startup: std::time::SystemTime,
+) {
     let dir = cache_dir.join(DYNAMIC_ASSETS_SUBDIR);
-    let _publication = DYNAMIC_ASSET_PUBLICATION
+    let _publication = ctx
+        .assets
+        .dynamic_publication
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
         return;
     }
-    let active = match DYNAMIC_ASSET_CACHE.lock() {
+    let active = match ctx.assets.dynamic.lock() {
         Ok(cache) => cache
             .entries
             .values()
@@ -158,9 +178,10 @@ pub fn is_dynamic_asset_url(url: &str) -> bool {
 }
 
 /// 清理动态徽章临时缓存目录（`<cache_dir>/assets-dynamic/`）及对应的内存条目。
-pub fn purge_dynamic_asset_dir_in_cache_dir(cache_dir: &Path) {
+#[cfg(test)]
+fn purge_dynamic_asset_dir_in_cache_dir(ctx: &crate::CatalogContext, cache_dir: &Path) {
     let dynamic_dir = cache_dir.join(DYNAMIC_ASSETS_SUBDIR);
-    if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+    if let Ok(mut guard) = ctx.assets.dynamic.lock() {
         let keys: Vec<String> = guard
             .entries
             .iter()
@@ -175,8 +196,9 @@ pub fn purge_dynamic_asset_dir_in_cache_dir(cache_dir: &Path) {
 }
 
 /// 清理动态徽章临时缓存目录（`<data_dir>/cache/assets-dynamic/`）及对应的内存条目。
-pub fn purge_dynamic_asset_dir(data_dir: &Path) {
-    purge_dynamic_asset_dir_in_cache_dir(&data_dir.join("cache"));
+#[cfg(test)]
+fn purge_dynamic_asset_dir(ctx: &crate::CatalogContext, data_dir: &Path) {
+    purge_dynamic_asset_dir_in_cache_dir(ctx, &data_dir.join("cache"));
 }
 
 /// 规范地址薄委托：同一资源的缓存键来源。
@@ -280,20 +302,11 @@ enum AssetFlightKey {
 
 struct AssetFlight;
 
-fn asset_flights() -> Arc<yezi_net::singleflight::Flights<AssetFlightKey, Result<PathBuf, String>>>
-{
-    use yezi_net::singleflight::FlightRegistry;
-    static UNSCOPED: LazyLock<FlightRegistry> = LazyLock::new(FlightRegistry::default);
-    match crate::RuntimeSignals::scoped() {
-        Some(signals) => signals.request_flights().get::<AssetFlight, _, _>(),
-        None => UNSCOPED.get::<AssetFlight, _, _>(),
-    }
+fn asset_flights(
+    ctx: &crate::CatalogContext,
+) -> Arc<yezi_net::singleflight::Flights<AssetFlightKey, Result<PathBuf, String>>> {
+    ctx.flights.get::<AssetFlight, _, _>()
 }
-
-/// 运行期配额节流：每 32 次落盘或累计 64 MiB 新增字节触发一次后台淘汰
-/// （启动期另有一次全量淘汰，见 `CoreRuntime::bootstrap`）。
-static ASSET_QUOTA_THROTTLE: crate::icons::QuotaThrottle =
-    crate::icons::QuotaThrottle::new(32, 64 * 1024 * 1024, None);
 
 /// 缓存根目录下已有数据库文件时打开连接，不存在返回空（测试注入路径用）。
 #[cfg(test)]
@@ -361,6 +374,7 @@ where
 /// 单次获取的上下文：缓存根、可选数据库与规范化坐标。
 struct AssetJob<'a> {
     root: &'a Path,
+    assets: &'a Arc<AssetCacheState>,
     db: Option<&'a SharedDb>,
     trimmed: &'a str,
     normalized: &'a str,
@@ -413,33 +427,36 @@ impl AssetJob<'_> {
 
 /// 下载网关（生产入口，接受已解析的独立缓存根目录 `cache_dir`）。
 pub async fn fetch_or_cache_asset_in_cache_dir(
+    ctx: &crate::CatalogContext,
     cache_dir: &Path,
     db: &SharedDb,
     url: &str,
     app_id: &str,
 ) -> crate::AppResult<PathBuf> {
-    fetch_or_cache_asset_with(cache_dir, Some(db), url, app_id).await
+    fetch_or_cache_asset_with(ctx, cache_dir, Some(db), url, app_id).await
 }
 
 /// 下载网关（生产入口）：复用共享 `AppState.db`，缓存根为 `<data_dir>/cache`。
 pub async fn fetch_or_cache_asset_inner(
+    ctx: &crate::CatalogContext,
     data_dir: &Path,
     db: &SharedDb,
     url: &str,
     app_id: &str,
 ) -> crate::AppResult<PathBuf> {
-    fetch_or_cache_asset_in_cache_dir(&data_dir.join("cache"), db, url, app_id).await
+    fetch_or_cache_asset_in_cache_dir(ctx, &data_dir.join("cache"), db, url, app_id).await
 }
 
 /// 下载网关（缓存根可注入，测试用）：根目录下已有 `yezi.db` 时本次调用只打开一次并全程复用。
 #[cfg(test)]
 pub(crate) async fn fetch_or_cache_asset_in(
+    ctx: &crate::CatalogContext,
     root: &Path,
     url: &str,
     app_id: &str,
 ) -> crate::AppResult<PathBuf> {
     let db = open_asset_db(root).map(|d| Arc::new(Mutex::new(d)));
-    fetch_or_cache_asset_with(&root.join("cache"), db.as_ref(), url, app_id).await
+    fetch_or_cache_asset_with(ctx, &root.join("cache"), db.as_ref(), url, app_id).await
 }
 
 const DYNAMIC_BLOCKED_EXTS: &[&str] = &[
@@ -475,6 +492,7 @@ fn is_dynamic_proxy_candidate(url: &str) -> bool {
 
 /// 下载网关内核：返回本地缓存绝对路径或错误。
 pub(crate) async fn fetch_or_cache_asset_with(
+    ctx: &crate::CatalogContext,
     root: &Path,
     db: Option<&SharedDb>,
     url: &str,
@@ -482,7 +500,7 @@ pub(crate) async fn fetch_or_cache_asset_with(
 ) -> crate::AppResult<PathBuf> {
     let trimmed = url.trim();
     if is_dynamic_proxy_candidate(trimmed) {
-        return fetch_dynamic_asset_inner(root, trimmed)
+        return fetch_dynamic_asset_inner(ctx, root, trimmed)
             .await
             .map_err(crate::AppError::from);
     }
@@ -496,6 +514,7 @@ pub(crate) async fn fetch_or_cache_asset_with(
     let stem = cache_stem(&normalized);
     let job = AssetJob {
         root,
+        assets: &ctx.assets,
         db,
         trimmed,
         normalized: &normalized,
@@ -508,7 +527,7 @@ pub(crate) async fn fetch_or_cache_asset_with(
         normalized.clone(),
         job.app.to_owned(),
     );
-    asset_flights()
+    asset_flights(ctx)
         .run(key, || fetch_asset_inner(&job))
         .await
         .as_ref()
@@ -605,9 +624,9 @@ async fn remove_stale_dynamic_files(paths: Vec<PathBuf>) {
     .await;
 }
 
-async fn lookup_valid_dynamic_asset(cache_key: &str) -> Option<PathBuf> {
+async fn lookup_valid_dynamic_asset(assets: &AssetCacheState, cache_key: &str) -> Option<PathBuf> {
     let now = crate::now_secs();
-    let (hit, expired_path) = if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+    let (hit, expired_path) = if let Ok(mut guard) = assets.dynamic.lock() {
         guard.get(cache_key, now)
     } else {
         (None, None)
@@ -624,7 +643,7 @@ async fn lookup_valid_dynamic_asset(cache_key: &str) -> Option<PathBuf> {
     {
         return Some(path);
     }
-    if let Ok(mut guard) = DYNAMIC_ASSET_CACHE.lock() {
+    if let Ok(mut guard) = assets.dynamic.lock() {
         guard.remove_entry(cache_key);
     }
     None
@@ -632,10 +651,14 @@ async fn lookup_valid_dynamic_asset(cache_key: &str) -> Option<PathBuf> {
 
 /// 动态徽章短时代理：5 分钟 TTL、256 条 / 8 MiB 有界、同键单飞去重，
 /// 临时写入 `<data_dir>/cache/assets-dynamic/`，绝不写入 `asset_cache` SQLite 表或 30 天持久目录。
-async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, String> {
+async fn fetch_dynamic_asset_inner(
+    ctx: &crate::CatalogContext,
+    root: &Path,
+    url: &str,
+) -> Result<PathBuf, String> {
     let normalized = normalize_asset_url(url);
     let cache_key = dynamic_cache_key(root, &normalized);
-    if let Some(path) = lookup_valid_dynamic_asset(&cache_key).await {
+    if let Some(path) = lookup_valid_dynamic_asset(&ctx.assets, &cache_key).await {
         return Ok(path);
     }
 
@@ -646,9 +669,10 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
     let dynamic_dir = dynamic_cache_dir(root);
     let stem_owned = stem;
 
-    asset_flights()
+    asset_flights(ctx)
         .run(key, || async move {
-            if let Some(path) = lookup_valid_dynamic_asset(&cache_key_owned).await {
+            let assets = ctx.assets.clone();
+            if let Some(path) = lookup_valid_dynamic_asset(&assets, &cache_key_owned).await {
                 return Ok(path);
             }
 
@@ -670,7 +694,8 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
             let final_for_write = final_path.clone();
             let stem_for_write = stem_owned.clone();
             let persisted = blocking(move || {
-                let _publication = DYNAMIC_ASSET_PUBLICATION
+                let _publication = assets
+                    .dynamic_publication
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 write_bytes_atomic(
@@ -680,18 +705,18 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
                     &final_for_write,
                     &stem_for_write,
                 )?;
-                let stale_paths =
-                    DYNAMIC_ASSET_CACHE
-                        .lock()
-                        .ok()
-                        .map_or_else(Vec::new, |mut cache| {
-                            cache.insert(
-                                cache_key_owned,
-                                final_for_write.clone(),
-                                size_bytes,
-                                crate::now_secs(),
-                            )
-                        });
+                let stale_paths = assets
+                    .dynamic
+                    .lock()
+                    .ok()
+                    .map_or_else(Vec::new, |mut cache| {
+                        cache.insert(
+                            cache_key_owned,
+                            final_for_write.clone(),
+                            size_bytes,
+                            crate::now_secs(),
+                        )
+                    });
                 Ok::<_, String>((final_for_write, stale_paths))
             })
             .await;
@@ -735,6 +760,7 @@ async fn store_fresh_asset(
         fresh.content_type
     };
     let size = fresh.bytes.len();
+    let assets = job.assets.clone();
     let persisted = {
         let root = job.root.to_path_buf();
         let stem = job.stem.to_string();
@@ -744,7 +770,7 @@ async fn store_fresh_asset(
         let url = job.normalized.to_owned();
         let app_id = job.app.to_owned();
         blocking(move || {
-            let _publication = lock_asset_publication();
+            let _publication = assets.publication.lock().unwrap_or_else(|e| e.into_inner());
             persist_asset_bytes(&root, &bytes, &final_buf, &stem)?;
             if let Some(old) = existing {
                 if old != final_buf {
@@ -775,29 +801,30 @@ async fn store_fresh_asset(
         Some(Err(e)) => return Err(e),
         None => return Err("资产写盘任务失败".to_string()),
     };
-    if ASSET_QUOTA_THROTTLE.record(size as u64) {
+    if job.assets.quota.record(size as u64) {
         if let Some(db) = job.db {
-            spawn_asset_quota_prune(Arc::clone(db), job.root.join("assets"));
+            spawn_asset_quota_prune(job.assets.clone(), Arc::clone(db), job.root.join("assets"));
         }
     }
     Ok(saved_path)
 }
 
-/// Managed disk publication and eviction must never race at the same path.
-fn lock_asset_publication() -> std::sync::MutexGuard<'static, ()> {
-    static PUBLICATION: Mutex<()> = Mutex::new(());
-    PUBLICATION.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// Three phases: disk scan, one DB transaction, and generation-checked deletion.
 pub fn prune_static_assets(
+    ctx: &crate::CatalogContext,
     assets_dir: &Path,
     plan: impl FnOnce(&[crate::db::cache::AssetFile]) -> Option<crate::db::cache::AssetEviction>,
 ) {
-    prune_static_assets_with(assets_dir, plan, crate::db::cache::remove_evicted_assets);
+    prune_static_assets_with(
+        &ctx.assets,
+        assets_dir,
+        plan,
+        crate::db::cache::remove_evicted_assets,
+    );
 }
 
 fn prune_static_assets_with(
+    assets: &AssetCacheState,
     assets_dir: &Path,
     plan: impl FnOnce(&[crate::db::cache::AssetFile]) -> Option<crate::db::cache::AssetEviction>,
     remove: impl FnOnce(
@@ -805,10 +832,8 @@ fn prune_static_assets_with(
         Vec<crate::db::cache::AssetFile>,
     ) -> (usize, Vec<crate::db::cache::AssetFile>),
 ) {
-    use crate::db::cache::{scan_asset_files, AssetFile};
-    static RETRY: LazyLock<Mutex<std::collections::HashMap<PathBuf, Vec<AssetFile>>>> =
-        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
-    let _publication = lock_asset_publication();
+    use crate::db::cache::scan_asset_files;
+    let _publication = assets.publication.lock().unwrap_or_else(|e| e.into_inner());
     let scanned = scan_asset_files(assets_dir);
     let Some(plan) = plan(&scanned) else {
         return;
@@ -816,7 +841,8 @@ fn prune_static_assets_with(
     let key = assets_dir
         .canonicalize()
         .unwrap_or_else(|_| assets_dir.to_owned());
-    let mut files = RETRY
+    let mut files = assets
+        .retry
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&key)
@@ -826,7 +852,8 @@ fn prune_static_assets_with(
     files.retain(|file| seen.insert(file.clone()));
     let (_, retry) = remove(assets_dir, files);
     if !retry.is_empty() {
-        RETRY
+        assets
+            .retry
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, retry);
@@ -834,15 +861,30 @@ fn prune_static_assets_with(
 }
 
 /// The worker performs blocking disk IO; only the planning phase holds the DB mutex.
-fn spawn_asset_quota_prune(db: SharedDb, assets_dir: std::path::PathBuf) {
-    tokio::task::spawn_blocking(move || {
-        prune_static_assets(&assets_dir, |scanned| {
-            db.lock()
-                .ok()?
-                .plan_asset_quota_lru(&assets_dir, scanned)
-                .ok()
-        });
-    });
+fn spawn_asset_quota_prune(
+    assets: Arc<AssetCacheState>,
+    db: SharedDb,
+    assets_dir: std::path::PathBuf,
+) {
+    let work = move || {
+        prune_static_assets_with(
+            &assets,
+            &assets_dir,
+            |scanned| {
+                db.lock()
+                    .ok()?
+                    .plan_asset_quota_lru(&assets_dir, scanned)
+                    .ok()
+            },
+            crate::db::cache::remove_evicted_assets,
+        );
+    };
+    if let (Some(signals), Ok(handle)) = (
+        crate::RuntimeSignals::scoped(),
+        tokio::runtime::Handle::try_current(),
+    ) {
+        signals.tasks().spawn_blocking_background(&handle, work);
+    }
 }
 
 /// 读取响应头文本值（去空白，空值视为缺失）。
@@ -972,6 +1014,7 @@ mod tests {
 
     #[test]
     fn quota_slow_deletion_does_not_hold_db_and_failed_file_is_retried_below_quota() {
+        let ctx = crate::CatalogContext::default();
         let root = tempfile::tempdir().unwrap();
         let db = Mutex::new(crate::db::Database::open_in_memory().unwrap());
         let url = "https://example.com/old.png";
@@ -998,7 +1041,7 @@ mod tests {
                 .plan_asset_quota_lru(&assets, scanned)
                 .ok()
         };
-        prune_static_assets_with(&assets, decide, |_, files| {
+        prune_static_assets_with(&ctx.assets, &assets, decide, |_, files| {
             // Inject a failed unlink. Other reads must succeed while cleanup is underway.
             assert!(db.try_lock().unwrap().get_asset(url).unwrap().is_none());
             assert!(path.is_file());
@@ -1009,7 +1052,7 @@ mod tests {
         assert!(path.is_file());
         let scanned = crate::db::cache::scan_asset_files(&assets);
         assert!(decide(&scanned).unwrap().files.is_empty());
-        prune_static_assets(&assets, decide);
+        prune_static_assets(&ctx, &assets, decide);
         assert!(!path.is_file());
         assert!(db.lock().unwrap().get_asset(new_url).unwrap().is_some());
     }
@@ -1082,19 +1125,51 @@ mod tests {
         .await
     }
 
+    #[test]
+    fn a_badge_budget_never_evicts_another_catalogs_file() {
+        let left = crate::CatalogContext::default();
+        let right = crate::CatalogContext::default();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("right.svg");
+        std::fs::write(&path, b"<svg/>").unwrap();
+        let now = crate::now_secs();
+        right
+            .assets
+            .dynamic
+            .lock()
+            .unwrap()
+            .insert("same-url".into(), path.clone(), 64, now);
+        let mut a = left.assets.dynamic.lock().unwrap();
+        for i in 0..=DYNAMIC_ASSET_MAX_ENTRIES {
+            let removed = a.insert(
+                format!("fixture-{i}"),
+                root.path().join(format!("left-{i}.svg")),
+                64,
+                now,
+            );
+            assert!(!removed.contains(&path));
+        }
+        assert!(path.is_file());
+        assert_eq!(
+            right.assets.dynamic.lock().unwrap().get("same-url", now).0,
+            Some(path)
+        );
+    }
+
     #[tokio::test]
     async fn fetch_returns_local_path_on_store_and_cache_hit() {
+        let ctx = crate::CatalogContext::default();
         let root = tempfile::tempdir().unwrap();
         let server = serve_images().await;
         let png = format!("{}/demo.png", server.base);
         let gif = format!("{}/demo.gif", server.base);
 
-        let first = fetch_or_cache_asset_in(root.path(), &png, "o/r")
+        let first = fetch_or_cache_asset_in(&ctx, root.path(), &png, "o/r")
             .await
             .unwrap();
         assert!(first.is_file(), "{:?}", first);
         assert_eq!(first.extension().and_then(|e| e.to_str()), Some("png"));
-        let gif_path = fetch_or_cache_asset_in(root.path(), &gif, "o/r")
+        let gif_path = fetch_or_cache_asset_in(&ctx, root.path(), &gif, "o/r")
             .await
             .unwrap();
         assert!(gif_path.is_file(), "{:?}", gif_path);
@@ -1102,7 +1177,7 @@ mod tests {
         let after_store = server.hits();
 
         // 30 天内二次命中：读盘校验并返回同一本地路径，零网络。
-        let second = fetch_or_cache_asset_in(root.path(), &png, "o/r")
+        let second = fetch_or_cache_asset_in(&ctx, root.path(), &png, "o/r")
             .await
             .unwrap();
         assert_eq!(second, first);
@@ -1111,12 +1186,13 @@ mod tests {
 
     #[tokio::test]
     async fn shared_db_records_asset_and_serves_hits_without_network() {
+        let ctx = crate::CatalogContext::default();
         let root = tempfile::tempdir().unwrap();
         let server = serve_images().await;
         let png = format!("{}/shared.png", server.base);
         let db: SharedDb = Arc::new(Mutex::new(crate::db::Database::open_in_memory().unwrap()));
 
-        let first = fetch_or_cache_asset_with(root.path(), Some(&db), &png, "o/r")
+        let first = fetch_or_cache_asset_with(&ctx, root.path(), Some(&db), &png, "o/r")
             .await
             .unwrap();
         assert!(first.is_file(), "{:?}", first);
@@ -1129,7 +1205,7 @@ mod tests {
         assert_eq!(rec.content_type, "image/png");
         let after_store = server.hits();
 
-        let second = fetch_or_cache_asset_with(root.path(), Some(&db), &png, "o/r")
+        let second = fetch_or_cache_asset_with(&ctx, root.path(), Some(&db), &png, "o/r")
             .await
             .unwrap();
         assert_eq!(second, first);
@@ -1143,6 +1219,7 @@ mod tests {
 
     #[tokio::test]
     async fn extensionless_non_image_is_rejected_with_single_get() {
+        let ctx = crate::CatalogContext::default();
         use crate::test_support::{serve, Reply};
         let root = tempfile::tempdir().unwrap();
         let server = serve(|_| {
@@ -1150,7 +1227,7 @@ mod tests {
         })
         .await;
         let url = format!("{}/user-attachments/assets/abc", server.base);
-        assert!(fetch_or_cache_asset_in(root.path(), &url, "")
+        assert!(fetch_or_cache_asset_in(&ctx, root.path(), &url, "")
             .await
             .is_err());
         let reqs = server.requests();
@@ -1160,12 +1237,13 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_requests_share_one_download_and_then_use_cache() {
+        let ctx = crate::CatalogContext::default();
         let root = tempfile::tempdir().unwrap();
         let server = serve_images().await;
         let png = format!("{}/flight.png", server.base);
         let (a, b) = tokio::join!(
-            fetch_or_cache_asset_in(root.path(), &png, ""),
-            fetch_or_cache_asset_in(root.path(), &png, "")
+            fetch_or_cache_asset_in(&ctx, root.path(), &png, ""),
+            fetch_or_cache_asset_in(&ctx, root.path(), &png, "")
         );
         let a = a.unwrap();
         let b = b.unwrap();
@@ -1173,7 +1251,7 @@ mod tests {
         assert!(a.is_file());
         assert_eq!(server.hits(), 1);
         assert_eq!(
-            fetch_or_cache_asset_in(root.path(), &png, "")
+            fetch_or_cache_asset_in(&ctx, root.path(), &png, "")
                 .await
                 .unwrap(),
             a
@@ -1183,6 +1261,7 @@ mod tests {
 
     #[tokio::test]
     async fn dynamic_urls_use_ephemeral_proxy_without_db_or_persistent_cache_and_failed_error() {
+        let ctx = crate::CatalogContext::default();
         use crate::test_support::{serve, Reply};
         let root = tempfile::tempdir().unwrap();
         let db: SharedDb = Arc::new(Mutex::new(crate::db::Database::open_in_memory().unwrap()));
@@ -1199,7 +1278,7 @@ mod tests {
 
         // 1. 无后缀动态徽章（如 img.shields.io/badge/...）返回 SVG 并落入 cache/assets-dynamic/
         let svg_badge = format!("{}/badge/YeZi-demo-111111?style=flat", server.base);
-        let first_svg = fetch_or_cache_asset_inner(root.path(), &db, &svg_badge, "acme/demo")
+        let first_svg = fetch_or_cache_asset_inner(&ctx, root.path(), &db, &svg_badge, "acme/demo")
             .await
             .unwrap();
         assert!(first_svg.is_file(), "{:?}", first_svg);
@@ -1214,8 +1293,8 @@ mod tests {
         // 2. 带 .png 后缀动态徽章并发请求仅触发 1 次上游（单飞去重）
         let png_badge = format!("{}/badge/x-y-green.png", server.base);
         let (p1, p2) = tokio::join!(
-            fetch_or_cache_asset_inner(root.path(), &db, &png_badge, "acme/demo"),
-            fetch_or_cache_asset_inner(root.path(), &db, &png_badge, "acme/demo")
+            fetch_or_cache_asset_inner(&ctx, root.path(), &db, &png_badge, "acme/demo"),
+            fetch_or_cache_asset_inner(&ctx, root.path(), &db, &png_badge, "acme/demo")
         );
         let p1 = p1.unwrap();
         let p2 = p2.unwrap();
@@ -1224,9 +1303,10 @@ mod tests {
         assert_eq!(server.hits(), 2);
 
         // 3. 5 分钟 TTL 内二次请求零上游命中，且绝不写入 cache/assets/ 或 SQLite asset_cache 表
-        let second_svg = fetch_or_cache_asset_inner(root.path(), &db, &svg_badge, "acme/demo")
-            .await
-            .unwrap();
+        let second_svg =
+            fetch_or_cache_asset_inner(&ctx, root.path(), &db, &svg_badge, "acme/demo")
+                .await
+                .unwrap();
         assert_eq!(second_svg, first_svg);
         assert_eq!(server.hits(), 2);
         assert!(!root.path().join("cache").join("assets").exists());
@@ -1236,25 +1316,26 @@ mod tests {
         // 4. 非白名单扩展名的动态 URL、普通死链、动态死链均返回错误
         let bad_ext_badge = format!("{}/badge/video.mp4", server.base);
         assert!(
-            fetch_or_cache_asset_inner(root.path(), &db, &bad_ext_badge, "")
+            fetch_or_cache_asset_inner(&ctx, root.path(), &db, &bad_ext_badge, "")
                 .await
                 .is_err()
         );
         let dead = format!("http://{}/gone.png", crate::test_support::dead_addr());
-        assert!(fetch_or_cache_asset_in(root.path(), &dead, "")
+        assert!(fetch_or_cache_asset_in(&ctx, root.path(), &dead, "")
             .await
             .is_err());
         let dead_badge = format!("http://{}/badge/gone.svg", crate::test_support::dead_addr());
-        assert!(fetch_or_cache_asset_in(root.path(), &dead_badge, "")
+        assert!(fetch_or_cache_asset_in(&ctx, root.path(), &dead_badge, "")
             .await
             .is_err());
 
-        purge_dynamic_asset_dir(root.path());
+        purge_dynamic_asset_dir(&ctx, root.path());
         assert!(!first_svg.exists());
     }
 
     #[tokio::test]
     async fn deferred_startup_cleanup_keeps_the_badge_already_served_to_the_first_view() {
+        let ctx = crate::CatalogContext::default();
         use crate::test_support::{serve, Reply};
         use std::time::{Duration, SystemTime};
         let root = tempfile::tempdir().unwrap();
@@ -1266,7 +1347,7 @@ mod tests {
         .await;
         let startup = SystemTime::now();
         let url = format!("{}/badge/first-view.svg", server.base);
-        let active = fetch_or_cache_asset_with(&cache_dir, None, &url, "")
+        let active = fetch_or_cache_asset_with(&ctx, &cache_dir, None, &url, "")
             .await
             .unwrap();
         let old = active.with_file_name("old.svg");
@@ -1281,17 +1362,17 @@ mod tests {
                 .unwrap();
         }
 
-        prune_startup_dynamic_assets(&cache_dir, startup);
+        prune_startup_dynamic_assets(&ctx, &cache_dir, startup);
         assert!(!old.exists());
         assert!(active.exists());
         assert_eq!(
-            fetch_or_cache_asset_with(&cache_dir, None, &url, "")
+            fetch_or_cache_asset_with(&ctx, &cache_dir, None, &url, "")
                 .await
                 .unwrap(),
             active
         );
         assert_eq!(server.hits(), 1);
-        purge_dynamic_asset_dir_in_cache_dir(&cache_dir);
+        purge_dynamic_asset_dir_in_cache_dir(&ctx, &cache_dir);
     }
 
     #[test]
@@ -1315,6 +1396,7 @@ mod tests {
 
     #[tokio::test]
     async fn dynamic_proxy_supports_dotted_repo_and_version_badges() {
+        let ctx = crate::CatalogContext::default();
         use crate::test_support::{serve, Reply};
         let root = tempfile::tempdir().unwrap();
         let db: SharedDb = Arc::new(Mutex::new(crate::db::Database::open_in_memory().unwrap()));
@@ -1329,7 +1411,7 @@ mod tests {
             "/badge/v-1.0.0-blue",
         ] {
             let url = format!("{}{}", server.base, path);
-            let cached = fetch_or_cache_asset_inner(root.path(), &db, &url, "vercel/next.js")
+            let cached = fetch_or_cache_asset_inner(&ctx, root.path(), &db, &url, "vercel/next.js")
                 .await
                 .unwrap();
             assert!(cached.is_file(), "{:?}", cached);
@@ -1340,7 +1422,7 @@ mod tests {
             );
         }
         assert_eq!(server.hits(), 2);
-        purge_dynamic_asset_dir(root.path());
+        purge_dynamic_asset_dir(&ctx, root.path());
     }
 
     #[test]

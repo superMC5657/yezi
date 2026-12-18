@@ -474,6 +474,7 @@ fn write_icon_file_failure_keeps_old_files_and_meta() {
 
 #[tokio::test]
 async fn cache_icon_url_shared_downloads_once_for_concurrent_requests() {
+    let ctx = crate::CatalogContext::default();
     use crate::test_support::{serve, Reply};
     let server = serve(|_| {
         Reply::ok(&b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"[..]).header("Content-Type", "image/png")
@@ -484,8 +485,8 @@ async fn cache_icon_url_shared_downloads_once_for_concurrent_requests() {
     let root = tempfile::tempdir().unwrap();
     let client = reqwest::Client::new();
     let (a, b) = tokio::join!(
-        cache_icon_url_shared(&db, &client, root.path(), &url, false),
-        cache_icon_url_shared(&db, &client, root.path(), &url, false)
+        cache_icon_url_shared(&ctx, &db, &client, root.path(), &url, false),
+        cache_icon_url_shared(&ctx, &db, &client, root.path(), &url, false)
     );
     let a = a.expect("cached");
     assert_eq!(Some(a.clone()), b);

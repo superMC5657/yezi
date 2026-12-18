@@ -36,6 +36,7 @@ pub(super) fn spawn_after_startup(
 /// Snapshot database policy under a short lock. Directory traversal and
 /// deletion run without SQLite's mutex, including under slow storage.
 pub(super) fn run_startup_cache_maintenance(
+    context: &yezi_catalog::CatalogContext,
     db: &Mutex<Database>,
     data_dir: &Path,
     cache_dir: &Path,
@@ -53,13 +54,13 @@ pub(super) fn run_startup_cache_maintenance(
         db::cache::asset_quota_limits(&db)
     });
     let assets_dir = cache_dir.join("assets");
-    crate::github::asset_fetch::prune_static_assets(&assets_dir, |scanned| {
+    crate::github::asset_fetch::prune_static_assets(context, &assets_dir, |scanned| {
         db.lock()
             .ok()?
             .plan_asset_quota_lru(&assets_dir, scanned)
             .ok()
     });
-    crate::github::asset_fetch::prune_startup_dynamic_assets(cache_dir, startup_time);
+    crate::github::asset_fetch::prune_startup_dynamic_assets(context, cache_dir, startup_time);
     if let (Some(limits), Some(_pruning)) = (icon_limits, tasks.try_icon_prune()) {
         crate::icons::prune_icon_dir(&data_dir.join("icons"), limits);
     }

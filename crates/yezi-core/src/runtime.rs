@@ -365,10 +365,11 @@ impl CoreRuntime {
 
         // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
         let tasks = Arc::<yezi_net::lifecycle::RuntimeTasks>::default();
-        let proxy_summary = crate::proxy::capture_initial_env_proxy(
-            opts.background_tasks
-                .then_some((&opts.tokio, tasks.as_ref())),
-        );
+        let net = Arc::new(yezi_net::context::NetContext::with_runtime(
+            opts.tokio.clone(),
+            tasks.clone(),
+        ));
+        let proxy_summary = net.capture_startup_proxy(opts.background_tasks);
 
         let _ = std::fs::create_dir_all(&data_dir);
         let db_path = data_dir.join("yezi.db");
@@ -410,7 +411,7 @@ impl CoreRuntime {
         let events = Arc::new(EventHub::default());
         let (quota_tx, mut quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
         let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<u64>();
-        let signals = RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx)
+        let signals = RuntimeSignals::with_channels_in(Arc::clone(&events), quota_tx, auth_tx, net)
             .with_runtime_tasks(tasks);
         let saved_oauth = db
             .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)
@@ -422,9 +423,6 @@ impl CoreRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
         );
-        if !cfg!(any(test, feature = "test-isolated-config")) {
-            signals.install_process_default();
-        }
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
@@ -543,6 +541,7 @@ impl CoreRuntime {
                             return;
                         }
                         if crate::oauth::revoke_oauth_session(
+                            &state.catalog.context,
                             &db,
                             &state.github_token,
                             crate::oauth::RevokeReason::AuthExpired401,
@@ -567,9 +566,11 @@ impl CoreRuntime {
             let maintenance_db = Arc::downgrade(&db_arc);
             let maintenance_paths = paths.clone();
             let maintenance_tasks = Arc::clone(signals.tasks());
+            let maintenance_catalog = state.catalog.context.clone();
             startup_maintenance::spawn_after_startup(&opts.tokio, &signals, move || {
                 if let Some(db) = maintenance_db.upgrade() {
                     startup_maintenance::run_startup_cache_maintenance(
+                        &maintenance_catalog,
                         &db,
                         &maintenance_paths.data_dir,
                         &maintenance_paths.cache_dir,
@@ -696,7 +697,7 @@ impl CoreRuntime {
 
     /// 在当前运行时的任务局部信号作用域内执行异步操作。
     pub async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
-        self.signals.scope(fut).await
+        self.state.scope(fut).await
     }
 
     /// 触发 401 会话吊销并广播 `CoreEvent::OAuthExpired`。
@@ -964,56 +965,176 @@ mod tests {
         opts
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn parallel_bootstraps_in_same_process_are_completely_isolated() {
+        use crate::icons::IconLane;
+        use crate::models::{AppDetail, ReadmeVariant};
+        use reqwest::header::{HeaderMap, HeaderValue};
+
+        const PUBLIC_REPO: &str = "fixture/project";
+        const TREND_KEY: &str = "daily||";
+        const QUOTA_HOST: &str = "quota.example.test";
         let dir1 = tempfile::tempdir().unwrap();
         let dir2 = tempfile::tempdir().unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let bootstrap = |dir: &std::path::Path| {
+            let opts = opts_with_dir(dir, false);
+            let barrier = Arc::clone(&barrier);
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                CoreRuntime::bootstrap(opts).unwrap()
+            })
+        };
+        let (rt1, rt2) = tokio::join!(bootstrap(dir1.path()), bootstrap(dir2.path()));
+        let (rt1, rt2) = (rt1.unwrap(), rt2.unwrap());
+        assert!(dir1.path().join("yezi.db").is_file());
+        assert!(dir2.path().join("yezi.db").is_file());
+        assert_ne!(rt1.icons().icons_dir(), rt2.icons().icons_dir());
+        assert_ne!(rt1.signals.instance_id(), rt2.signals.instance_id());
+        assert!(!std::ptr::eq(rt1.signals.net(), rt2.signals.net()));
+        assert!(RuntimeSignals::current().is_none());
 
-        let rt1 = CoreRuntime::bootstrap(opts_with_dir(dir1.path(), false)).unwrap();
-        let rt2 = CoreRuntime::bootstrap(opts_with_dir(dir2.path(), false)).unwrap();
+        let seed = |rt: &CoreRuntime, label: &str| {
+            let db = rt.state.db().unwrap();
+            db.set_setting("detail_cache_ttl_minutes", "60").unwrap();
+            let detail: AppDetail = serde_json::from_value(serde_json::json!({
+                "id": PUBLIC_REPO, "name": "project", "owner": "fixture", "repo": "project",
+                "icon": "", "icon_bg": "", "description": "",
+                "stars": 0, "forks": 0, "license": "MIT", "latest_version": "v1",
+                "category": "external", "category_name": "", "is_verified": false,
+                "platforms": [], "changelog": "", "readme_markdown": label, "releases": []
+            }))
+            .unwrap();
+            db.save_app_detail(PUBLIC_REPO, &detail).unwrap();
+            assert!(db
+                .update_detail_readme_variants(
+                    PUBLIC_REPO,
+                    &[ReadmeVariant {
+                        lang: "en-US".into(),
+                        path: "README.md".into(),
+                        markdown: label.into(),
+                    }],
+                )
+                .unwrap());
+            let board =
+                serde_json::json!({"v": 2, "items": [{"id": PUBLIC_REPO, "stars": label.len()}]});
+            db.save_trend_board_cache(TREND_KEY, "daily", &board.to_string())
+                .unwrap();
+            board
+        };
+        let trend1 = seed(&rt1, "public first");
+        let trend2 = seed(&rt2, "public second");
 
-        assert_eq!(rt1.paths.data_dir, dir1.path());
-        assert_eq!(rt2.paths.data_dir, dir2.path());
-        assert_ne!(rt1.paths.data_dir, rt2.paths.data_dir);
-
-        // 两个运行时各自持有独立的 SQLite 与 EventHub，互不串扰。
-        {
-            let db1 = rt1.state.db().unwrap();
-            db1.set_setting("isolated_key", "val1").unwrap();
-        }
         assert_eq!(
-            rt2.state.db().unwrap().get_setting("isolated_key").unwrap(),
-            None
+            rt1.state
+                .catalog
+                .context
+                .icon_lanes
+                .advance(IconLane::Search),
+            1
+        );
+        assert_eq!(rt1.icons().lane_generation(IconLane::Search), 1);
+        assert_eq!(rt2.icons().lane_generation(IconLane::Search), 0);
+        assert_eq!(
+            rt2.state
+                .catalog
+                .context
+                .icon_lanes
+                .advance(IconLane::Search),
+            1
         );
 
         let mut rec1 = EventRecorder::new(&rt1.events);
         let mut rec2 = EventRecorder::new(&rt2.events);
-
         rt1.notify_affinity_updated();
-        let ev1 = rec1.recv_timeout(Duration::from_millis(200)).await;
-        assert!(matches!(ev1, Some(CoreEvent::AffinityUpdated)));
+        assert!(matches!(
+            rec1.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::AffinityUpdated)
+        ));
         assert!(rec2.drain().is_empty());
 
-        // 经 task-local scope 触发的 401 仅路由到对应运行时。
-        {
-            let db2 = rt2.state.db().unwrap();
-            crate::oauth::save_oauth_session(&db2, "gho_secret_rt2", None);
-        }
-        *rt2.state.github_token.lock().unwrap() = Some("gho_secret_rt2".to_string());
+        // Only opaque local session generations and quota metadata leave
+        // these in-memory calls. A barrier holds both task scopes live.
+        let scoped = tokio::sync::Barrier::new(2);
+        let quota = |remaining| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-ratelimit-remaining", HeaderValue::from_static(remaining));
+            headers.insert("x-ratelimit-limit", HeaderValue::from_static("10"));
+            headers
+        };
+        tokio::join!(
+            rt1.scope(async {
+                scoped.wait().await;
+                assert_eq!(
+                    RuntimeSignals::current().unwrap().instance_id(),
+                    rt1.signals.instance_id()
+                );
+                rt1.notify_rate_limit(QUOTA_HOST, &quota("1"));
+            }),
+            rt2.scope(async {
+                scoped.wait().await;
+                assert_eq!(
+                    RuntimeSignals::current().unwrap().instance_id(),
+                    rt2.signals.instance_id()
+                );
+                rt2.notify_rate_limit(QUOTA_HOST, &quota("9"));
+            })
+        );
+        let (one, two) = tokio::join!(
+            rec1.recv_timeout(Duration::from_secs(2)),
+            rec2.recv_timeout(Duration::from_secs(2))
+        );
+        assert!(
+            matches!(one, Some(CoreEvent::QuotaUpdated(q)) if q.host == QUOTA_HOST && q.rate_limit_remaining == Some(1))
+        );
+        assert!(
+            matches!(two, Some(CoreEvent::QuotaUpdated(q)) if q.host == QUOTA_HOST && q.rate_limit_remaining == Some(9))
+        );
 
+        let gen1 = rt1.signals.auth_generation();
+        let gen2 = rt2.signals.auth_generation();
         rt1.scope(async {
-            crate::check_auth_expired(401, "isolated-rt1");
+            assert!(crate::check_auth_expired(401, "local session fixture"));
         })
         .await;
-
-        let got1 = rec1.recv_timeout(Duration::from_millis(500)).await;
-        assert!(matches!(got1, Some(CoreEvent::OAuthExpired)));
+        assert!(matches!(
+            rec1.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::OAuthExpired)
+        ));
+        assert!(!rt1.signals.is_auth_generation(gen1));
+        assert!(rt2.signals.is_auth_generation(gen2));
         assert!(rec2.drain().is_empty());
-        assert_eq!(
-            rt2.state.github_token.lock().unwrap().as_deref(),
-            Some("gho_secret_rt2"),
-            "rt1 401 must not revoke rt2 token"
-        );
+
+        for (rt, expected) in [(&rt1, 1), (&rt2, 9)] {
+            assert!(rt
+                .resync_snapshot()
+                .host_quotas
+                .unwrap()
+                .iter()
+                .any(|q| q.host == QUOTA_HOST && q.rate_limit_remaining == Some(expected)));
+        }
+        let (stopped1, stopped2) = tokio::join!(rt1.shutdown(), rt2.shutdown());
+        assert!(stopped1 && stopped2);
+        // Reopen the real files after both shutdowns: each stable cache and
+        // persisted quota mark must belong to the same profile.
+        for (dir, markdown, board, expected) in [
+            (dir1, "public first", trend1, 1),
+            (dir2, "public second", trend2, 9),
+        ] {
+            let db = Database::open(dir.path().join("yezi.db")).unwrap();
+            let detail = db.get_app_detail(PUBLIC_REPO, Some(3600)).unwrap().unwrap();
+            assert_eq!(detail.readme_variants.unwrap()[0].markdown, markdown);
+            let (actual, _) = db.get_trend_board_cache(TREND_KEY).unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+                board
+            );
+            assert!(db
+                .list_host_quotas()
+                .unwrap()
+                .iter()
+                .any(|q| q.host == QUOTA_HOST && q.rate_limit_remaining == Some(expected)));
+        }
     }
 
     #[tokio::test]

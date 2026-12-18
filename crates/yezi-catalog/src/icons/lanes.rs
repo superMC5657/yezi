@@ -196,6 +196,7 @@ pub(crate) fn record_stream_hit_with(
 
 /// 解析或下载选中图标到本地磁盘目录并回写 `cache_file`，返回本地绝对路径。
 async fn resolve_local_icon_path(
+    context: &crate::CatalogContext,
     db: &Mutex<Database>,
     icons_dir: &Path,
     job_id: &str,
@@ -217,7 +218,8 @@ async fn resolve_local_icon_path(
 
     let client = super::cache::new_configured_icon_client();
     let cached_fname =
-        super::cache::cache_icon_url_shared(db, &client, &dir, selected_url, false).await?;
+        super::cache::cache_icon_url_shared(context, db, &client, &dir, selected_url, false)
+            .await?;
     if let Ok(guard) = db.lock() {
         if !request_is_current() {
             return None;
@@ -229,6 +231,7 @@ async fn resolve_local_icon_path(
 
 #[derive(Clone)]
 struct LaneSink {
+    context: Arc<crate::CatalogContext>,
     db: Arc<Mutex<Database>>,
     events: EventHub,
     icons_dir: PathBuf,
@@ -244,6 +247,7 @@ async fn emit_stream_hit(sink: LaneSink, job: IconFetchJob, url: String, level: 
         return;
     };
     let local_path = resolve_local_icon_path(
+        &sink.context,
         &sink.db,
         &sink.icons_dir,
         &job.id,
@@ -320,13 +324,15 @@ where
     if coords.is_empty() {
         return false;
     }
-    let lanes = &host.catalog().icon_lanes;
+    let lanes = &host.catalog_ctx().icon_lanes;
     let jobs = coords
         .into_iter()
         .map(|coord| coord.into_job(ctx.clone()))
         .collect();
+    let context = host.catalog_ctx().clone();
     let work = work(
         LaneSink {
+            context: host.catalog_ctx().clone(),
             db: Arc::clone(host.db_handle()),
             events: hub.clone(),
             icons_dir: host.icons_dir(),
@@ -334,7 +340,9 @@ where
         },
         jobs,
     );
-    spawn_for_generation(host.signals(), lanes, &ctx, work)
+    spawn_for_generation(host.signals(), lanes, &ctx, async move {
+        context.scope(work).await
+    })
 }
 
 pub fn spawn_starred_icon_stream(
@@ -344,7 +352,7 @@ pub fn spawn_starred_icon_stream(
     token: Option<String>,
     new_query: bool,
 ) {
-    let lanes = &host.catalog().icon_lanes;
+    let lanes = &host.catalog_ctx().icon_lanes;
     let gen = if new_query {
         lanes.advance(IconLane::Starred)
     } else {
@@ -359,7 +367,7 @@ pub fn spawn_launchpad_icon_stream(
     coords: Vec<RepoCoord>,
     token: Option<String>,
 ) {
-    let gen = host.catalog().icon_lanes.advance(IconLane::Launchpad);
+    let gen = host.catalog_ctx().icon_lanes.advance(IconLane::Launchpad);
     spawn_icon_fetch_lane(host, hub, IconFetchCtx::Launchpad { gen }, coords, token);
 }
 
@@ -400,7 +408,7 @@ async fn issue34_three_icon_generations_cancel_the_actual_slow_response_body() {
     let body = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'></svg>";
     let (mut prior, mut closed) = (None::<tokio::net::TcpStream>, 0);
     for gen in 1..=3 {
-        assert_eq!(host.catalog().icon_lanes.advance(IconLane::Search), gen);
+        assert_eq!(host.catalog_ctx().icon_lanes.advance(IconLane::Search), gen);
         assert!(spawn_icon_fetch_lane_with(
             &host,
             &hub,
@@ -461,7 +469,7 @@ async fn issue34_three_icon_generations_cancel_the_actual_slow_response_body() {
     }
     assert_eq!(closed, 2);
     assert_eq!(succeeded.load(SeqCst), 1);
-    assert_eq!(host.catalog().icon_lanes.current(IconLane::Trend), 0);
+    assert_eq!(host.catalog_ctx().icon_lanes.current(IconLane::Trend), 0);
     host.signals().tasks().drain().await;
     assert!(host.signals().tasks().is_empty());
     println!("YEZI34_LANE real_old_connections_closed=2 surviving_generation_completed=1");

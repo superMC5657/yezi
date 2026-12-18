@@ -1,8 +1,7 @@
 //! 运行时任务局部信号路由（限流配额 / 401 过期 / 画像更新）与共享 HTTP 客户端入口。
 
 use crate::events::{CoreEvent, EventHub};
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use yezi_model::models::HostQuotaEvent;
 
@@ -12,8 +11,6 @@ tokio::task_local! {
 }
 
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-static PROCESS_DEFAULT_SIGNALS: OnceLock<RwLock<Option<RuntimeSignals>>> = OnceLock::new();
 
 #[derive(Default)]
 struct QuotaSnapshot {
@@ -83,7 +80,7 @@ impl AuthAttempt {
         if let Some((signals, generation)) = &self.stamp {
             if signals.is_auth_generation(*generation) {
                 signals.send_auth_expired(*generation);
-                log_auth_expired(ctx);
+                signals.net.warn_auth_expired(ctx);
             }
         }
         true
@@ -94,7 +91,7 @@ impl AuthAttempt {
 /// 经 Tokio task-local 或显式注入传递，同进程内多个运行时实例（含测试）互不串扰。
 #[derive(Clone)]
 pub struct RuntimeSignals {
-    pub(crate) clients: Arc<crate::client_registry::HttpClientRegistry>,
+    pub(crate) net: Arc<crate::context::NetContext>,
     events: Arc<EventHub>,
     latest_quotas: Arc<Mutex<QuotaSnapshot>>,
     quota_tx: Option<mpsc::UnboundedSender<HostQuotaEvent>>,
@@ -110,7 +107,7 @@ impl RuntimeSignals {
     pub fn with_hub(events: Arc<EventHub>) -> Self {
         Self {
             events,
-            clients: Default::default(),
+            net: Default::default(),
             latest_quotas: Default::default(),
             quota_tx: None,
             auth_tx: None,
@@ -126,35 +123,28 @@ impl RuntimeSignals {
         quota_tx: mpsc::UnboundedSender<HostQuotaEvent>,
         auth_tx: mpsc::UnboundedSender<u64>,
     ) -> Self {
-        Self {
-            events,
-            clients: Default::default(),
-            latest_quotas: Default::default(),
-            quota_tx: Some(quota_tx),
-            auth_tx: Some(auth_tx),
-            oauth_session: Default::default(),
-            flights: Default::default(),
-            tasks: Default::default(),
-            instance_id: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        }
+        Self::with_channels_in(events, quota_tx, auth_tx, Arc::default())
     }
 
-    /// 注册进程级兜底信号路由（仅生产运行时调用），避免未包裹 `state.scope(...)` 的路径静默丢失限流信号。
-    /// 任务局部作用域始终优先，因此同进程多实例测试互不串扰。
-    pub fn install_process_default(&self) {
-        let cell = PROCESS_DEFAULT_SIGNALS.get_or_init(|| RwLock::new(None));
-        if let Ok(mut guard) = cell.write() {
-            *guard = Some(self.clone());
-        }
+    pub fn with_channels_in(
+        events: Arc<EventHub>,
+        quota_tx: mpsc::UnboundedSender<HostQuotaEvent>,
+        auth_tx: mpsc::UnboundedSender<u64>,
+        net: Arc<crate::context::NetContext>,
+    ) -> Self {
+        let mut instance = Self::with_hub(events);
+        instance.net = net;
+        instance.quota_tx = Some(quota_tx);
+        instance.auth_tx = Some(auth_tx);
+        instance
+    }
+
+    pub fn net(&self) -> &crate::context::NetContext {
+        &self.net
     }
 
     pub fn current() -> Option<Self> {
-        TASK_SIGNALS.try_with(Clone::clone).ok().or_else(|| {
-            PROCESS_DEFAULT_SIGNALS
-                .get()
-                .and_then(|cell| cell.read().ok())
-                .and_then(|guard| guard.clone())
-        })
+        Self::scoped()
     }
 
     /// Task-local only; never borrow a different instance’s process fallback for identity.
@@ -310,27 +300,11 @@ pub fn check_auth_expired_with(signals: Option<&RuntimeSignals>, status: u16, ct
     if status != 401 {
         return false;
     }
-    if let Some(sig) = signals {
+    if let Some(sig) = signals.cloned().or_else(RuntimeSignals::scoped) {
         sig.notify_auth_expired();
-    } else {
-        notify_auth_expired();
+        sig.net.warn_auth_expired(ctx);
     }
-    log_auth_expired(ctx);
     true
-}
-
-fn log_auth_expired(ctx: &str) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST_401_LOG_MS: AtomicU64 = AtomicU64::new(0);
-    let now = yezi_model::now_ms();
-    let prev = LAST_401_LOG_MS.load(Ordering::Relaxed);
-    if now.saturating_sub(prev) >= 30_000
-        && LAST_401_LOG_MS
-            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok()
-    {
-        log::warn!(target: "oauth", "auth expired status=401 {}", ctx);
-    }
 }
 
 /// 401 统一收敛（经当前 Tokio 任务局部 [`RuntimeSignals`] 路由），返回是否命中过期。
@@ -381,57 +355,18 @@ pub fn notify_rate_limit_with(
             rate_limit_limit: Some(limit),
             rate_limit_reset: reset,
         };
-        if let Some(sig) = signals {
+        if let Some(sig) = signals.cloned().or_else(RuntimeSignals::scoped) {
             sig.notify_rate_limit_event(ev);
-        } else if let Some(sig) = RuntimeSignals::current() {
-            sig.notify_rate_limit_event(ev);
+            sig.net.observe_quota_warning(host, remaining, limit, reset);
+        } else {
+            crate::context::NetContext::current()
+                .observe_quota_warning(host, remaining, limit, reset);
         }
-        log_rate_limit_water_mark(host, remaining, limit);
     }
 }
 
 pub fn notify_rate_limit(host: &str, headers: &reqwest::header::HeaderMap) {
     notify_rate_limit_with(None, host, headers);
-}
-
-fn log_rate_limit_water_mark(host: &str, remaining: u32, limit: u32) {
-    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    if limit == 0 {
-        return;
-    }
-    let kind: Option<&str> = if remaining == 0 {
-        Some("exhausted")
-    } else if remaining.saturating_mul(10) <= limit {
-        Some("low")
-    } else {
-        None
-    };
-    let Some(kind) = kind else { return };
-    let key = format!("{}:{}", host.to_lowercase(), kind);
-    let first = WARNED
-        .get_or_init(|| Mutex::new(HashSet::new()))
-        .lock()
-        .map(|mut g| g.insert(key))
-        .unwrap_or(false);
-    if !first {
-        return;
-    }
-    if kind == "exhausted" {
-        log::error!(
-            target: "network",
-            "rate limit exhausted host={} remaining=0 limit={}",
-            host.to_lowercase(),
-            limit
-        );
-    } else {
-        log::warn!(
-            target: "network",
-            "rate limit low host={} remaining={}/{}",
-            host.to_lowercase(),
-            remaining,
-            limit
-        );
-    }
 }
 
 /// 探针请求头收敛（委托 `forge::http` SSOT，与 `oauth::star::auth_headers` 同值）。
@@ -448,7 +383,15 @@ pub async fn probe_and_announce_rate_limit_with(
     signals: Option<&RuntimeSignals>,
     token: Option<&str>,
 ) -> Option<(u32, u32, Option<i64>)> {
-    let client = shared_http_client();
+    let client = match signals {
+        Some(signals) => crate::client_registry::configured_for(
+            signals.net(),
+            crate::client_registry::PoolKind::Api,
+            &[],
+        )
+        .ok()?,
+        None => shared_http_client(),
+    };
     let headers = probe_headers(token);
     let attempt = AuthAttempt::for_headers(signals, &headers);
     if let Ok(resp) = client

@@ -78,8 +78,6 @@ pub async fn sync_github_affinity_signals_bg(
     api_base: Option<&str>,
 ) -> Result<usize, String> {
     struct AffinityFlight;
-    static STANDALONE: std::sync::LazyLock<yezi_net::singleflight::FlightRegistry> =
-        std::sync::LazyLock::new(yezi_net::singleflight::FlightRegistry::default);
     let signals = crate::RuntimeSignals::scoped();
     let scope = crate::request_scope::CredentialKey::current(Some(token));
     if !scope.is_current() {
@@ -90,13 +88,16 @@ pub async fn sync_github_affinity_signals_bg(
         scope.clone(),
         api_base.map(str::to_owned),
     );
+    let Some(signals) = signals.as_ref() else {
+        // A standalone database helper has no Core instance; do not borrow another owner's flight.
+        return sync_affinity_once(db_mutex, token, api_base, &scope, None).await;
+    };
     let table = signals
-        .as_ref()
-        .map_or(&*STANDALONE, crate::RuntimeSignals::request_flights)
+        .request_flights()
         .get::<AffinityFlight, _, Result<usize, String>>();
     let result = table
         .run(key, || {
-            sync_affinity_once(db_mutex, token, api_base, &scope, signals.as_ref())
+            sync_affinity_once(db_mutex, token, api_base, &scope, Some(signals))
         })
         .await;
     if !scope.is_current() {

@@ -265,9 +265,7 @@ impl CatalogService {
         store.set_remote(items);
         Self {
             store: RwLock::new(store),
-            icon_lanes: Default::default(),
-            flights: Default::default(),
-            doforce_cache: Default::default(),
+            context: std::sync::Arc::default(),
         }
     }
 

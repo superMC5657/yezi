@@ -679,9 +679,12 @@ async fn resolve_github_detail(
         crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
     let req_started_secs = crate::now_secs();
     if is_force {
-        crate::github::readme_fetch::invalidate_readme_cache(&coords.owner, &coords.repo, clean_id);
+        state
+            .catalog_ctx()
+            .readme
+            .invalidate_readme_cache(&coords.owner, &coords.repo, clean_id);
     }
-    let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
+    let start_epoch = state.catalog_ctx().readme.current_readme_epoch(clean_id);
     let (prefetch, cached_detail, release_watch) = {
         let db = state.db()?;
         db.in_read_scope(|| {
@@ -729,14 +732,14 @@ async fn resolve_github_detail(
     if !is_force
         && out.detail.readme_variants.is_none()
         && out.detail.is_stale != Some(true)
-        && crate::github::readme_fetch::current_readme_epoch(clean_id) == start_epoch
+        && state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch
     {
         let ttl_secs = state.db().ok().map(|db| detail_ttl_secs(&db)).unwrap_or(0);
         if ttl_secs > 0 {
             let version_changed =
                 prev_version.as_deref() != Some(out.detail.core.latest_version.as_str());
             let min_written_at = version_changed.then_some(req_started_secs);
-            if let Some(memo) = crate::github::readme_fetch::cached_readme_variants_since(
+            if let Some(memo) = state.catalog_ctx().readme.cached_readme_variants_since(
                 clean_id,
                 ttl_secs,
                 min_written_at,
@@ -1160,9 +1163,7 @@ fn persist_github_detail(
                 && (sel.starts_with("http://") || sel.starts_with("https://"))
             {
                 crate::icons::spawn_cache_selected_icon(
-                    state.signals(),
-                    std::sync::Arc::clone(state.db_handle()),
-                    state.icons_dir(),
+                    state,
                     clean_id.to_string(),
                     c.level,
                     sel,
@@ -1875,7 +1876,7 @@ pub async fn resolve_readme_variants(
         state.signals(),
         crate::request_scope::memo_scope(scope.clone(), async {
             let epoch =
-                (!force_refresh).then(|| crate::github::readme_fetch::current_readme_epoch(&id));
+                (!force_refresh).then(|| state.catalog_ctx().readme.current_readme_epoch(&id));
             let key = (
                 id.clone(),
                 force_refresh,
@@ -1906,13 +1907,16 @@ async fn resolve_readme_once(
     auth.check_current(state)?;
     if force_refresh {
         if let Ok(coords) = state.catalog().get_repo_coordinates(clean_id) {
-            crate::github::readme_fetch::invalidate_readme_cache(
+            state.catalog_ctx().readme.invalidate_readme_cache(
                 &coords.owner,
                 &coords.repo,
                 clean_id,
             );
         } else {
-            crate::github::readme_fetch::invalidate_readme_cache("", "", clean_id);
+            state
+                .catalog_ctx()
+                .readme
+                .invalidate_readme_cache("", "", clean_id);
         }
     }
     let ttl_secs = state.db().ok().map(|db| detail_ttl_secs(&db)).unwrap_or(0);
@@ -1926,8 +1930,10 @@ async fn resolve_readme_once(
                     }
                 }
             }
-            if let Some(variants) =
-                crate::github::readme_fetch::cached_readme_variants_since(clean_id, ttl_secs, None)
+            if let Some(variants) = state
+                .catalog_ctx()
+                .readme
+                .cached_readme_variants_since(clean_id, ttl_secs, None)
             {
                 let _ = db.update_detail_readme_variants(clean_id, &variants);
                 return Ok(variants);
@@ -1935,7 +1941,7 @@ async fn resolve_readme_once(
         }
     }
 
-    let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
+    let start_epoch = state.catalog_ctx().readme.current_readme_epoch(clean_id);
     let token = auth.token();
     let fetch_ttl = if force_refresh { 0 } else { ttl_secs };
     let variants = state
@@ -1943,15 +1949,16 @@ async fn resolve_readme_once(
         .fetch_readme_variants(clean_id, token, sources.github_api_base, Some(fetch_ttl))
         .await?;
 
-    if crate::github::readme_fetch::current_readme_epoch(clean_id) == start_epoch
+    if state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch
         && !variants.is_empty()
     {
         if let Ok(db) = state.db() {
             auth.check(state, &db)?;
             if ttl_secs > 0 {
-                crate::github::readme_fetch::store_readme_variants_memo(
-                    clean_id, &variants, ttl_secs,
-                );
+                state
+                    .catalog_ctx()
+                    .readme
+                    .store_readme_variants_memo(clean_id, &variants, ttl_secs);
             }
             let _ = db.update_detail_readme_variants(clean_id, &variants);
         }

@@ -450,6 +450,7 @@ fn collect_private_repo_ids(db: &crate::db::Database) -> Vec<String> {
 /// 手动登出无论是否存在 `github.com` 主机 PAT 回退，均清除账号 A 的私有快照（`@me:` Star 列表、
 /// 私有富卡、私有搜索列表、`user_repo_signals` 与 `user_stars`）；401 失效在无主机令牌兜底时一并清除。
 pub fn revoke_oauth_session(
+    context: &crate::CatalogContext,
     db: &crate::db::Database,
     token_cache: &std::sync::Mutex<Option<String>>,
     reason: RevokeReason,
@@ -473,7 +474,7 @@ pub fn revoke_oauth_session(
     let private_ids = collect_private_repo_ids(db);
     let _ = db.delete_private_app_details_and_ids(&private_ids);
     let _ = db.delete_repo_etags_for_ids(&private_ids);
-    crate::github::readme_fetch::clear_readme_memo_caches();
+    context.readme.clear_readme_memo_caches();
 
     if reason == RevokeReason::ManualLogout || fallback.is_none() {
         let _ = db.delete_starred_feed_cache_by_scope_prefix("@me:");

@@ -187,6 +187,7 @@ impl CatalogService {
             self.projection_version(),
         );
         let table = self
+            .context
             .flights
             .get::<DeveloperProfile, _, Result<DeveloperProfileFetch, String>>();
         let result = table

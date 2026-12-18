@@ -501,38 +501,47 @@ fn trees_timeout() -> std::time::Duration {
     crate::config::api_timeout_or(std::time::Duration::from_secs(12))
 }
 
-/// 近期从 GitHub API 获取到的仓库默认分支缓存，避免后台 L3 探测重复请求。
-static KNOWN_DEFAULT_BRANCHES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, String>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
 const MAX_KNOWN_DEFAULT_BRANCHES: usize = 512;
 
-pub(crate) fn remember_repo_default_branch(owner: &str, repo: &str, branch: &str) {
-    let b = branch.trim();
-    if b.is_empty() {
+pub(crate) fn remember_repo_default_branch(
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    token: Option<&str>,
+) {
+    let Some(context) = crate::CatalogContext::scoped() else {
+        return;
+    };
+    let scope = crate::request_scope::CredentialKey::current(token);
+    if !scope.is_current() {
         return;
     }
-    let key = crate::forge::canonical_app_id_from_parts(owner, repo);
-    if key.is_empty() || key == "/" {
+    let branch = branch.trim();
+    let id = crate::forge::canonical_app_id_from_parts(owner, repo);
+    if branch.is_empty() || id.is_empty() || id == "/" {
         return;
     }
-    if let Ok(mut map) = KNOWN_DEFAULT_BRANCHES.lock() {
-        if map.len() >= MAX_KNOWN_DEFAULT_BRANCHES && !map.contains_key(&key) {
-            if let Some(first_key) = map.keys().next().cloned() {
-                map.remove(&first_key);
-            }
+    let key = (scope, id);
+    let mut map = context
+        .probe_branches
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() >= MAX_KNOWN_DEFAULT_BRANCHES && !map.contains_key(&key) {
+        if let Some(first) = map.keys().next().cloned() {
+            map.remove(&first);
         }
-        map.insert(key, b.to_string());
     }
+    map.insert(key, branch.to_owned());
 }
 
-pub(crate) fn known_repo_default_branch(owner: &str, repo: &str) -> Option<String> {
-    let key = crate::forge::canonical_app_id_from_parts(owner, repo);
-    KNOWN_DEFAULT_BRANCHES
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&key).cloned())
+fn known_repo_default_branch(owner: &str, repo: &str, token: Option<&str>) -> Option<String> {
+    let context = crate::CatalogContext::scoped()?;
+    let key = (
+        crate::request_scope::CredentialKey::current(token),
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+    );
+    let map = context.probe_branches.lock().ok()?;
+    map.get(&key).cloned()
 }
 
 /// 归一化探测分支列表，缺失或为空时回退 `["HEAD"]`。
@@ -583,7 +592,7 @@ async fn resolve_probe_branches_once(
     owner: &str,
     repo: &str,
 ) -> Vec<String> {
-    if let Some(known) = known_repo_default_branch(owner, repo) {
+    if let Some(known) = known_repo_default_branch(owner, repo, probe_token(Some(headers))) {
         return vec![known];
     }
     let repo_api = crate::github::github_repo_endpoint(owner, repo);
@@ -599,7 +608,7 @@ async fn resolve_probe_branches_once(
             if let Ok(v) = resp.json::<serde_json::Value>() {
                 let branch = v.get("default_branch").and_then(|x| x.as_str());
                 if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
-                    remember_repo_default_branch(owner, repo, b);
+                    remember_repo_default_branch(owner, repo, b, probe_token(Some(headers)));
                     return normalize_probe_branches(Some(b));
                 }
             }
@@ -817,3 +826,39 @@ pub(crate) async fn probe_repo_logo(
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn branch_memos_do_not_cross_catalogs_or_login_generations() {
+    let a = std::sync::Arc::new(crate::CatalogContext::default());
+    let b = std::sync::Arc::new(crate::CatalogContext::default());
+    let sa = crate::RuntimeSignals::with_hub(std::sync::Arc::default());
+    let sb = crate::RuntimeSignals::with_hub(std::sync::Arc::default());
+    sa.replace_oauth_session(Some("fixture-shared"));
+    sb.replace_oauth_session(Some("fixture-shared"));
+    let (left, right) = tokio::join!(
+        sa.scope(a.scope(async {
+            remember_repo_default_branch("acme", "tool", "alpha", Some("fixture-shared"));
+            known_repo_default_branch("acme", "tool", Some("fixture-shared"))
+        })),
+        sb.scope(b.scope(async {
+            assert!(known_repo_default_branch("acme", "tool", Some("fixture-shared")).is_none());
+            remember_repo_default_branch("acme", "tool", "bravo", Some("fixture-shared"));
+            known_repo_default_branch("acme", "tool", Some("fixture-shared"))
+        })),
+    );
+    assert_eq!(left.as_deref(), Some("alpha"));
+    assert_eq!(right.as_deref(), Some("bravo"));
+    sa.replace_oauth_session(Some("fixture-shared"));
+    sa.scope(a.scope(async {
+        assert!(known_repo_default_branch("acme", "tool", Some("fixture-shared")).is_none());
+    }))
+    .await;
+    sb.scope(b.scope(async {
+        assert_eq!(
+            known_repo_default_branch("acme", "tool", Some("fixture-shared")).as_deref(),
+            Some("bravo")
+        );
+    }))
+    .await;
+}

@@ -321,6 +321,7 @@ fn write_doforce_mem_cache(
 ) {
     let mut mem = state
         .catalog()
+        .context
         .doforce_cache
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -388,6 +389,7 @@ async fn fetch_doforce_shared(
                 let cached = {
                     let mut mem = state
                         .catalog()
+                        .context
                         .doforce_cache
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());

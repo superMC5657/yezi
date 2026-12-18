@@ -84,14 +84,19 @@ impl HttpClientRegistry {
 }
 
 pub fn current() -> Arc<HttpClientRegistry> {
-    static FALLBACK: OnceLock<Arc<HttpClientRegistry>> = OnceLock::new();
-    crate::RuntimeSignals::current()
-        .map(|s| s.clients)
-        .unwrap_or_else(|| FALLBACK.get_or_init(Default::default).clone())
+    crate::context::NetContext::current().clients.clone()
 }
 
 pub fn configured(kind: PoolKind, extra: &[String]) -> Result<Client, String> {
-    current().client(kind, &crate::proxy::current_proxy_snapshot(), extra)
+    configured_for(&crate::context::NetContext::current(), kind, extra)
+}
+
+pub(crate) fn configured_for(
+    net: &crate::context::NetContext,
+    kind: PoolKind,
+    extra: &[String],
+) -> Result<Client, String> {
+    net.clients.client(kind, &net.proxy.snapshot(), extra)
 }
 pub fn api_request_timeout() -> Duration {
     crate::config::api_timeout_or(Duration::from_secs(12))
@@ -200,9 +205,9 @@ mod tests {
         let (a, b) = (make(), make());
         a.scope(async {
             let outer = current();
-            assert!(Arc::ptr_eq(&outer, &a.clients));
+            assert!(Arc::ptr_eq(&outer, &a.net.clients));
             b.scope(async {
-                assert!(Arc::ptr_eq(&current(), &b.clients));
+                assert!(Arc::ptr_eq(&current(), &b.net.clients));
                 assert!(!Arc::ptr_eq(&outer, &current()));
             })
             .await;

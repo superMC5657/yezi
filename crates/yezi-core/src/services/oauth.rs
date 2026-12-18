@@ -1,12 +1,9 @@
 use super::{resolve_active_github_token, resolve_oauth_client_id_from_db};
 use crate::models::DevicePollResult;
 use crate::AppState;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 登录/登出 INFO 去重窗口（毫秒）。重复点击与重入调用只产生一行 INFO，
 /// 窗口内重复调用跳过日志记录，行为本身（落盘 token / 清理）不受影响。
-static LAST_LOGIN_INFO_MS: AtomicU64 = AtomicU64::new(0);
-static LAST_LOGOUT_INFO_MS: AtomicU64 = AtomicU64::new(0);
 const LOGIN_DEDUP_WINDOW_MS: u64 = 5000;
 const LOGOUT_DEDUP_WINDOW_MS: u64 = 2000;
 
@@ -59,9 +56,11 @@ async fn oauth_device_poll_inner(
             let clean_token = access_token.trim().to_string();
             let user = crate::oauth::fetch_oauth_user(&clean_token).await.ok();
             // 登录成功：只记 GitHub login 用户名，不记 token/device_code/user_code。
-            let now = crate::now_ms();
-            let last = LAST_LOGIN_INFO_MS.swap(now, Ordering::SeqCst);
-            if now.saturating_sub(last) >= LOGIN_DEDUP_WINDOW_MS {
+            if state
+                .signals
+                .net()
+                .allow_oauth_info(true, crate::now_ms(), LOGIN_DEDUP_WINDOW_MS)
+            {
                 let mut ev = crate::z_log::WideEvent::new("oauth", "login ok");
                 if let Some(ref u) = user {
                     ev.field("user", &u.login);
@@ -141,6 +140,7 @@ pub(crate) fn store_oauth_login(
             // A replacement login can happen without a separate logout. Never
             // expose the outgoing account's persistent private cache to it.
             let _ = crate::oauth::revoke_oauth_session(
+                &state.catalog.context,
                 &db,
                 &state.github_token,
                 crate::oauth::RevokeReason::ManualLogout,
@@ -242,6 +242,7 @@ pub async fn oauth_logout(state: &AppState) -> crate::AppResult<bool> {
             .unwrap_or_else(|e| e.into_inner())
             .reset();
         let fallback = crate::oauth::revoke_oauth_session(
+            &state.catalog.context,
             &db,
             &state.github_token,
             crate::oauth::RevokeReason::ManualLogout,
@@ -249,9 +250,11 @@ pub async fn oauth_logout(state: &AppState) -> crate::AppResult<bool> {
         state.signals.replace_oauth_session(None);
         fallback
     };
-    let now = crate::now_ms();
-    let last = LAST_LOGOUT_INFO_MS.swap(now, Ordering::SeqCst);
-    if now.saturating_sub(last) >= LOGOUT_DEDUP_WINDOW_MS {
+    if state
+        .signals
+        .net()
+        .allow_oauth_info(false, crate::now_ms(), LOGOUT_DEDUP_WINDOW_MS)
+    {
         crate::z_log::WideEvent::new("oauth", "logout ok").info();
     }
     state.notify_affinity_updated();
