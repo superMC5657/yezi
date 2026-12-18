@@ -16,7 +16,7 @@ use crate::stores::{
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::{
     build_app_repo_url, format_bytes, format_cached_time_hhmm, format_homepage_display, host_os,
-    platform_icon, resolve_external_homepage_url,
+    platform_icon,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, Context,
@@ -222,7 +222,12 @@ pub fn render_detail_header(
     );
 
     let repo_url = build_app_repo_url(snap.forge_host.as_deref(), &snap.owner, &snap.repo);
-    let homepage_url = resolve_external_homepage_url(snap.homepage.as_deref(), &repo_url);
+    let homepage_url = yezi_core::models::homepage::external_homepage(
+        snap.homepage.as_deref(),
+        snap.forge_host.as_deref(),
+        &snap.owner,
+        &snap.repo,
+    );
     let homepage_display = homepage_url.as_deref().map(format_homepage_display);
 
     let move_in_state = resolve_move_in_state(&snap.summary, is_custom_existing);

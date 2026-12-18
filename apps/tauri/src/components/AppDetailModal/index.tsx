@@ -196,8 +196,13 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   // 资产抽屉仅展示真实产物：过滤签名（.sig/.asc）、校验和与汇总文件、元数据（latest.json 等），
   // 并按宿主相关度（系统/架构/类型档位）降序，宿主最相关的排最前
   const releases = useMemo(() => {
-    const products = Array.isArray(app.releases) ? app.releases.filter((r) => isProductAssetName(r?.name)) : [];
-    return sortAssetsByRelevance(products, currentOs, currentArch, app.repo);
+    const assets = Array.isArray(app.releases) ? app.releases : [];
+    const products = assets.filter((r) => isProductAssetName(r?.name));
+    // The native facade publishes host order together with the local actions.
+    // Demo and legacy snapshots do not carry that projection.
+    return assets.every(asset => asset?.actions != null)
+      ? products
+      : sortAssetsByRelevance(products, currentOs, currentArch, app.repo);
   }, [app.releases, currentOs, currentArch, app.repo]);
 
   const hasNoReleases = !releases || releases.length === 0;

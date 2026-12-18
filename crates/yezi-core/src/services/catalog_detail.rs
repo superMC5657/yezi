@@ -23,7 +23,8 @@ pub async fn get_app_details(
         )))
         .await?;
     let environment = crate::installer::capabilities::for_host(state).await?;
-    environment.project(&mut detail, crate::installer::local_target_host());
+    let host = crate::installer::local_target_host();
+    environment.project(&mut detail, host);
     if state
         .db()?
         .get_managed_record(&clean_id)?
@@ -31,8 +32,15 @@ pub async fn get_app_details(
     {
         environment.project_bound_rpm(&mut detail);
     }
-    let db = state.db()?;
-    crate::installer::managed::project_observed_package_choice(&db, &clean_id, &mut detail)?;
+    {
+        let db = state.db()?;
+        crate::installer::managed::project_observed_package_choice(&db, &clean_id, &mut detail)?;
+    }
+    crate::release_assets::rank::order_projected_assets(
+        &mut detail.releases,
+        &detail.core.repo,
+        host,
+    );
     Ok(detail)
 }
 

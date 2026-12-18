@@ -114,12 +114,15 @@ pub(crate) fn prepare_sorted_assets_for_host(
         .filter(|a| is_product_asset_name(&a.name))
         .cloned()
         .collect();
-    let base = if products.is_empty() {
-        releases.to_vec()
-    } else {
+    let projected = releases.iter().all(|a| a.actions.is_some());
+    let all_sorted = if projected {
+        // Native get_app_details publishes host order together with capability data.
         products
+    } else if products.is_empty() {
+        sort_assets_by_relevance(releases, os, arch, repo_name)
+    } else {
+        sort_assets_by_relevance(&products, os, arch, repo_name)
     };
-    let all_sorted = sort_assets_by_relevance(&base, os, arch, repo_name);
     let primary = select_primary_asset(&all_sorted, selected_asset_name, os, arch);
 
     SortedAssetsResult {

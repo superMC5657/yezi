@@ -180,8 +180,9 @@ const NON_PRODUCT_NAME_HINTS = [
 
 /** 判断 Release 资产是否为可下载的真实产物（排除签名、校验和与元数据文件）。 */
 export function isProductAssetName(name: string): boolean {
-  if (!name || typeof name !== 'string') return false;
-  const lower = name.toLowerCase();
+  if (typeof name !== 'string') return false;
+  const lower = name.trim().toLowerCase();
+  if (!lower) return false;
   if (NON_PRODUCT_SUFFIXES.some((s) => lower.endsWith(s))) return false;
   if (NON_PRODUCT_NAME_HINTS.some((h) => lower.includes(h))) return false;
   return true;
@@ -399,18 +400,15 @@ function comparableHost(u: URL): string {
   return u.port ? `${host}:${u.port}` : host;
 }
 
-function comparableRepoPath(pathname: string): string {
-  let decoded = pathname;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    // 非法 % 序列按原文比较
+function comparableRepoSegments(pathname: string): string[] {
+  const segments = pathname.split('/').filter(Boolean).map(segment => {
+    try { return decodeURIComponent(segment).toLowerCase(); }
+    catch { return segment.toLowerCase(); }
+  });
+  if (segments.length > 0) {
+    segments[segments.length - 1] = segments[segments.length - 1].replace(/\.git$/, '');
   }
-  return decoded
-    .replace(/\/+/g, '/')
-    .replace(/\/+$/, '')
-    .replace(/\.git$/i, '')
-    .toLowerCase();
+  return segments;
 }
 
 /** 校验并解析「官方主页」外链：拒绝非 http(s)、含凭据或与仓库同址的 URL。 */
@@ -418,9 +416,15 @@ export function resolveExternalHomepageUrl(homepage: unknown, repoUrl: string): 
   if (typeof homepage !== 'string') return null;
   const trimmed = homepage.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
+  let candidate = trimmed.replace(/^https?:\/\//i, head => head.toLowerCase());
+  if (!/^https?:\/\//.test(candidate)) {
+    const host = trimmed.split(/[/?#]/, 1)[0];
+    if (!host.includes('.') || /[:@]/.test(host) || host.startsWith('.') || host.endsWith('.')) return null;
+    candidate = `https://${trimmed}`;
+  }
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(candidate);
   } catch {
     return null;
   }
@@ -441,7 +445,8 @@ export function resolveExternalHomepageUrl(homepage: unknown, repoUrl: string): 
       const repoParsed = new URL(repoTrimmed);
       if (
         comparableHost(parsed) === comparableHost(repoParsed) &&
-        comparableRepoPath(parsed.pathname) === comparableRepoPath(repoParsed.pathname)
+        JSON.stringify(comparableRepoSegments(parsed.pathname)) ===
+          JSON.stringify(comparableRepoSegments(repoParsed.pathname))
       ) {
         return null;
       }
@@ -449,7 +454,7 @@ export function resolveExternalHomepageUrl(homepage: unknown, repoUrl: string): 
       // repoUrl 不可解析时不做判重
     }
   }
-  return trimmed.replace(/^https?:/i, (scheme) => scheme.toLowerCase());
+  return candidate;
 }
 
 /** 格式化主页显示文案（纯文本裁剪，避免草稿输入或非 ASCII 域名被转码）。 */

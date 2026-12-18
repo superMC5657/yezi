@@ -1,147 +1,22 @@
-//! 广场排序与时间解析工具。
+//! Thin GPUI view adapter for the shared Launchpad sort.
 
-use yezi_core::launchpad::LaunchpadEntry;
-
-const DAY_MS: f64 = 86_400_000.0;
+pub use yezi_core::launchpad::{
+    days_since_launch, sort_launchpad_entries as sort_launchpad_items, LaunchpadSortMode,
+};
 
 pub fn normalize_id(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
 
-/// 广场三档确定性排序模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LaunchpadSortMode {
-    #[default]
-    Recommended,
-    Latest,
-    Discussions,
-}
-
-impl LaunchpadSortMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Recommended => "recommended",
-            Self::Latest => "latest",
-            Self::Discussions => "discussions",
-        }
-    }
-}
-
-/// 将 ISO-8601 / RFC-3339 日期字符串（`YYYY-MM-DD...`）解析为 Unix 毫秒时间戳。
-pub fn parse_iso_timestamp_ms(raw: &str) -> Option<f64> {
-    let trimmed = raw.trim();
-    if trimmed.len() < 10 {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
-        return None;
-    }
-    let year: i64 = trimmed[0..4].parse().ok()?;
-    let month: u32 = trimmed[5..7].parse().ok()?;
-    let day: u32 = trimmed[8..10].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let (hour, min, sec) = if trimmed.len() >= 19
-        && (bytes[10] == b'T' || bytes[10] == b't' || bytes[10] == b' ')
-        && bytes[13] == b':'
-        && bytes[16] == b':'
-    {
-        let h: i64 = trimmed[11..13].parse().ok()?;
-        let m: i64 = trimmed[14..16].parse().ok()?;
-        let s: i64 = trimmed[17..19].parse().ok()?;
-        (h, m, s)
-    } else {
-        (0, 0, 0)
-    };
-    let days = crate::utils::time::days_from_civil(year, i64::from(month), i64::from(day));
-    let secs = days * 86_400 + hour * 3600 + min * 60 + sec;
-    Some((secs as f64) * 1000.0)
-}
-/// 当前系统 Unix 毫秒时间戳。
 pub fn current_epoch_ms() -> f64 {
     crate::utils::time::now_epoch_ms() as f64
-}
-
-/// 计算发布距今自然天数。
-pub fn days_since_launch(launched_at: &str, now_ms: f64) -> Option<u64> {
-    let launched = parse_iso_timestamp_ms(launched_at)?;
-    if now_ms <= launched {
-        return Some(0);
-    }
-    Some(((now_ms - launched) / DAY_MS).floor() as u64)
-}
-
-fn launched_ms(entry: &LaunchpadEntry) -> f64 {
-    parse_iso_timestamp_ms(&entry.launched_at).unwrap_or(0.0)
-}
-
-/// 按首发时间衰减的推荐热度分。
-pub fn launchpad_hot_score(entry: &LaunchpadEntry, now_ms: f64) -> f64 {
-    let age_days = ((now_ms - launched_ms(entry)) / DAY_MS).max(0.0);
-    let numerator = 10.0
-        + 3.0 * (entry.discussion_upvotes as f64).ln_1p()
-        + 2.5 * (entry.discussion_comments_count.unwrap_or_default() as f64).ln_1p()
-        + 2.0 * (entry.stars_7d_delta.max(0) as f64).ln_1p()
-        + 0.5 * (entry.summary.core.stars as f64).ln_1p();
-    numerator / (1.0 + age_days / 7.0).powf(1.2)
-}
-
-fn discussion_heat(entry: &LaunchpadEntry) -> u64 {
-    entry
-        .discussion_comments_count
-        .unwrap_or_default()
-        .saturating_mul(2)
-        .saturating_add(entry.discussion_upvotes)
-}
-
-/// 三档确定性排序（不改变集合大小与元素内容）。
-pub fn sort_launchpad_items(
-    items: &[LaunchpadEntry],
-    mode: LaunchpadSortMode,
-    now_ms: f64,
-) -> Vec<LaunchpadEntry> {
-    let mut out = items.to_vec();
-    match mode {
-        LaunchpadSortMode::Latest => {
-            out.sort_by(|a, b| {
-                launched_ms(b)
-                    .total_cmp(&launched_ms(a))
-                    .then_with(|| b.summary.core.stars.cmp(&a.summary.core.stars))
-                    .then_with(|| {
-                        normalize_id(&a.summary.core.id).cmp(&normalize_id(&b.summary.core.id))
-                    })
-            });
-        }
-        LaunchpadSortMode::Discussions => {
-            out.sort_by(|a, b| {
-                discussion_heat(b)
-                    .cmp(&discussion_heat(a))
-                    .then_with(|| launched_ms(b).total_cmp(&launched_ms(a)))
-                    .then_with(|| {
-                        normalize_id(&a.summary.core.id).cmp(&normalize_id(&b.summary.core.id))
-                    })
-            });
-        }
-        LaunchpadSortMode::Recommended => {
-            out.sort_by(|a, b| {
-                launchpad_hot_score(b, now_ms)
-                    .total_cmp(&launchpad_hot_score(a, now_ms))
-                    .then_with(|| launched_ms(b).total_cmp(&launched_ms(a)))
-                    .then_with(|| {
-                        normalize_id(&a.summary.core.id).cmp(&normalize_id(&b.summary.core.id))
-                    })
-            });
-        }
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yezi_core::launchpad::LaunchpadMaker;
+    use yezi_core::date_utils::parse_iso_timestamp_ms;
+    use yezi_core::launchpad::{LaunchpadEntry, LaunchpadMaker};
     use yezi_core::models::{AppCore, AppSummary};
 
     fn make_entry(
@@ -212,7 +87,7 @@ mod tests {
 
     #[test]
     fn sort_launchpad_items_supports_all_three_deterministic_modes() {
-        let now_ms = parse_iso_timestamp_ms("2026-04-10T00:00:00Z").unwrap();
+        let now_ms = parse_iso_timestamp_ms("2026-04-10T00:00:00Z").unwrap() as f64;
         let older_hot = make_entry("a/older-hot", "2026-04-08T00:00:00Z", 500, 120, 40, 20);
         let newer_quiet = make_entry("b/newer-quiet", "2026-04-10T00:00:00Z", 50, 5, 1, 0);
         let chatted = make_entry("c/chatted", "2026-04-01T00:00:00Z", 80, 10, 5, 50);

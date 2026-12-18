@@ -1,7 +1,7 @@
 /** 测试详情弹窗的 README Markdown 渲染与 GitHub 风格警示块转换。 */
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import type { AppDetailViewModel, DownloadProgressPayload } from '../types';
+import type { AppDetailViewModel, DownloadProgressPayload, ReleaseAsset } from '../types';
 // Header 文案经 i18n：渲染 AppDetailModal 须初始化 i18n
 import '../i18n';
 
@@ -37,6 +37,7 @@ vi.mock('../services/api', () => {
 });
 
 import { AppDetailModal } from './AppDetailModal';
+import * as appHelper from '../utils/appHelper';
 import { clearReadmeVariantsCache, useDetailReadme } from './AppDetailModal/useDetailReadme';
 
 import { ReadmeSection } from './AppDetailModal/ReadmeSection';
@@ -441,4 +442,45 @@ describe('ticket 17 Markdown and detail hot paths', () => {
     expect(keySerialization.mock.calls.filter(([value]) =>
       Array.isArray(value) && value[0] === 'testowner/testrepo')).toHaveLength(0);
   });
+});
+
+it('keeps Core wire order without rescoring native draws and retains an explicit asset choice', async () => {
+  const sort = vi.spyOn(appHelper, 'sortAssetsByRelevance');
+  const actions = { install: 'available', update: 'available', download: 'available', uninstall: 'available' } as const;
+  const makeAsset = (name: string, kind: string, recommended = false): ReleaseAsset => ({
+    name, kind, recommended, actions,
+    upstream_id: '9007199254740993',
+    size_bytes: 24 * 1024 ** 2,
+    download_url: `https://assets.example.invalid/${name}`,
+    os: 'all',
+    arch: 'universal',
+  });
+  const first = makeAsset('z-tool-portable.tar.gz', 'portable_tarball');
+  const chosen = makeAsset('a-tool-portable.zip', 'portable_zip', true);
+  const sidecar = makeAsset('SHA256SUMS.txt', 'other');
+  const snapshot = { ...fixtureApp('# Detail'), releases: [first, chosen, sidecar] };
+  const draw = (app: AppDetailViewModel) => (
+    <AppDetailModal app={app} platformLoading={false} isInstalled={false}
+      onClose={() => {}} onInstall={async () => {}} onLaunch={() => {}} />
+  );
+  const view = render(draw(snapshot));
+  fireEvent.click(screen.getByRole('button', { name: /资产|Assets/i }));
+  const rows = () => Array.from(view.container.querySelectorAll<HTMLElement>('.asset-list-scroll .settings-row'));
+  const names = () => rows().map(row => row.querySelector('span')?.textContent);
+  const selected = () => rows().find(row => row.querySelector('.modal-tag-success'))?.querySelector('span')?.textContent;
+  expect(names()).toEqual([first.name, chosen.name]);
+  expect(selected()).toBe(chosen.name);
+  fireEvent.click(rows()[0].querySelector('button')!);
+  expect(selected()).toBe(first.name);
+  for (let i = 0; i < 6; i++) view.rerender(draw({ ...snapshot, stars: i }));
+  view.rerender(draw({ ...snapshot, releases: [chosen, first, sidecar] }));
+  expect(names()).toEqual([chosen.name, first.name]);
+  expect(selected()).toBe(first.name);
+  expect(sort).not.toHaveBeenCalled();
+  const beforeFallback = sort.mock.calls.length;
+  const legacy = { ...snapshot, releases: [first, chosen].map(({ actions: _, ...asset }) => asset) };
+  view.rerender(draw(legacy));
+  expect(sort.mock.calls.length - beforeFallback).toBe(1);
+  expect(names()).toEqual([chosen.name, first.name]);
+  await waitFor(() => expect(hooks.onDownloadProgress).toHaveBeenCalled());
 });

@@ -1861,6 +1861,54 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn projected_assets_keep_service_order_without_sorting_real_modal_draws(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::utils::app_helper::DETAIL_SORT_CALLS;
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        modal.update(&mut vcx, |m, cx| {
+            let detail = m.detail.as_mut().unwrap();
+            detail.releases.reverse();
+            for asset in &mut detail.releases {
+                asset.actions = Some(ReleaseActions {
+                    observed_package_choice: None,
+                    install: A::Available,
+                    update: A::Available,
+                    download: A::Available,
+                    uninstall: A::Available,
+                });
+            }
+            cx.notify();
+        });
+        DETAIL_SORT_CALLS.with(|calls| calls.set(0));
+        for _ in 0..6 {
+            modal.update(&mut vcx, |_, cx| cx.notify());
+            draw_detail(&mut vcx);
+        }
+        let sorts = DETAIL_SORT_CALLS.with(|calls| calls.get());
+        eprintln!("YEZI27_GPUI_MODAL_SORTS draws=6 sorts={sorts}");
+        assert_eq!(
+            sorts, 0,
+            "a native projection should not be re-sorted in the modal"
+        );
+        modal.read_with(&vcx, |m, _| {
+            let releases = &m.detail.as_ref().unwrap().releases;
+            let shown = super::asset_list::prepare_sorted_assets(
+                releases,
+                Some("scrollable"),
+                Some(&releases[0].name),
+            );
+            assert_eq!(shown.all_sorted, *releases);
+            assert_eq!(
+                shown.primary.as_ref().map(|a| a.name.as_str()),
+                Some(releases[0].name.as_str())
+            );
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn portable_install_has_one_button_and_preserves_directory_choices(cx: &mut TestAppContext) {
         let (mut vcx, modal) = portable_detail(cx);
         let store = modal.read_with(&vcx, |m, _| m.app_store().clone());

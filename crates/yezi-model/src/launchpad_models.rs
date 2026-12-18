@@ -496,3 +496,81 @@ pub struct LaunchpadPreflightResult {
     pub already_in_catalog: bool,
     pub checks: Vec<PreflightCheckItem>,
 }
+/// Stable view order, with time supplied by the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchpadSortMode {
+    #[default]
+    Recommended,
+    Latest,
+    Discussions,
+}
+
+impl LaunchpadSortMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Recommended => "recommended",
+            Self::Latest => "latest",
+            Self::Discussions => "discussions",
+        }
+    }
+}
+
+const DAY_MS: f64 = 86_400_000.0;
+
+pub fn days_since_launch(launched_at: &str, now_ms: f64) -> Option<u64> {
+    let launched = crate::date_utils::parse_iso_timestamp_ms(launched_at)? as f64;
+    Some(((now_ms - launched).max(0.0) / DAY_MS).floor() as u64)
+}
+
+fn launch_time(entry: &LaunchpadEntry) -> i64 {
+    crate::date_utils::parse_iso_timestamp_ms(&entry.launched_at).unwrap_or(0)
+}
+
+fn hot_score(entry: &LaunchpadEntry, launched_ms: i64, now_ms: f64) -> f64 {
+    let age_days = ((now_ms - launched_ms as f64) / DAY_MS).max(0.0);
+    let numerator = 10.0
+        + 3.0 * (entry.discussion_upvotes as f64).ln_1p()
+        + 2.5 * (entry.discussion_comments_count.unwrap_or_default() as f64).ln_1p()
+        + 2.0 * (entry.stars_7d_delta.max(0) as f64).ln_1p()
+        + 0.5 * (entry.summary.core.stars as f64).ln_1p();
+    numerator / (1.0 + age_days / 7.0).powf(1.2)
+}
+
+pub fn launchpad_hot_score(entry: &LaunchpadEntry, now_ms: f64) -> f64 {
+    hot_score(entry, launch_time(entry), now_ms)
+}
+
+/// Sort a view without mutating feed metadata or reparsing dates in the comparator.
+pub fn sort_launchpad_entries(
+    items: &[LaunchpadEntry],
+    mode: LaunchpadSortMode,
+    now_ms: f64,
+) -> Vec<LaunchpadEntry> {
+    let mut rows = items
+        .iter()
+        .map(|entry| {
+            let launched = launch_time(entry);
+            let id = entry.summary.core.id.trim().to_ascii_lowercase();
+            let hot = if mode == LaunchpadSortMode::Recommended {
+                hot_score(entry, launched, now_ms)
+            } else {
+                0.0
+            };
+            let discussion = u128::from(entry.discussion_comments_count.unwrap_or_default()) * 2
+                + u128::from(entry.discussion_upvotes);
+            (entry, id, launched, hot, discussion)
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by(|a, b| {
+        let order = match mode {
+            LaunchpadSortMode::Latest => {
+                b.2.cmp(&a.2)
+                    .then_with(|| b.0.summary.core.stars.cmp(&a.0.summary.core.stars))
+            }
+            LaunchpadSortMode::Discussions => b.4.cmp(&a.4).then_with(|| b.2.cmp(&a.2)),
+            LaunchpadSortMode::Recommended => b.3.total_cmp(&a.3).then_with(|| b.2.cmp(&a.2)),
+        };
+        order.then_with(|| a.1.cmp(&b.1))
+    });
+    rows.into_iter().map(|row| row.0.clone()).collect()
+}

@@ -45,6 +45,45 @@ pub struct AnalyzedRelease {
     pub platforms: Vec<String>,
 }
 
+/// Filter presentation sidecars only: release analysis still sees all raw assets.
+pub fn is_product_display_asset(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    !name.is_empty()
+        && ![
+            ".sig",
+            ".asc",
+            ".pem",
+            ".gpg",
+            ".sign",
+            ".signature",
+            ".sha256",
+            ".sha512",
+            ".sha1",
+            ".md5",
+            ".checksum",
+            ".hash",
+            ".sbom",
+            ".blockmap",
+            ".zsync",
+            ".json",
+            ".yml",
+            ".yaml",
+            ".txt",
+            ".md",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+        && ![
+            "checksum",
+            "checksums",
+            "sha256sums",
+            "sha512sums",
+            "md5sums",
+        ]
+        .iter()
+        .any(|hint| name.contains(hint))
+}
+
 /// 平台排序 SSOT（deduce 结果统一经此排序）。
 pub fn sort_platforms(platforms: &mut [String]) {
     const ORDER: &[&str] = &["windows", "macos", "linux", "ios", "android"];

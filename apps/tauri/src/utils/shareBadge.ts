@@ -26,7 +26,7 @@ export function escapeShieldsSegment(raw: string): string {
           .replace(/-/g, '--')
           .replace(/_/g, '__')
           .replace(/\s+/g, '_'),
-      ),
+      ).replace(/[!'()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`),
     )
     .join('%2F');
 }
@@ -36,7 +36,7 @@ export function buildShieldsBadgeUrl(
   id: string,
   style: ShareBadgeStyle = 'dark',
 ): string {
-  const message = escapeShieldsSegment(id || 'open-source');
+  const message = escapeShieldsSegment(id.trim() || 'open-source');
   if (style === 'light') {
     return `https://img.shields.io/badge/YeZi-${message}-f4f4f5?style=flat&labelColor=111111`;
   }

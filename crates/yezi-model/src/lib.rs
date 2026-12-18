@@ -15,12 +15,14 @@ pub mod github_meta;
 pub mod homepage;
 pub mod icon_meta;
 pub mod image_sniff;
+pub mod installed_view;
 pub mod launchpad_models;
 pub mod license;
 pub mod models;
 pub mod path_utils;
 pub mod runtime_policy;
 pub mod scan_dirs;
+pub mod share;
 pub mod version;
 
 pub use asset_kind::AssetKind;
@@ -41,3 +43,6 @@ pub use digest::{sha256_digest_hex, verify_sha256_str};
 pub use github_meta::{is_valid_github_username, validate_github_username};
 pub use license::{normalize_license_token, LicenseGateConfig, DEFAULT_LICENSE_ALLOWLIST};
 pub use version::{is_node_pm_install_method, is_version_newer};
+
+#[cfg(test)]
+mod domain27_shared_tests;

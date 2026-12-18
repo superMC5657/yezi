@@ -562,14 +562,10 @@ pub const fn host_platform() -> PlatformId {
 
 /// 按安装方式推断兜底平台（`msi/setup_exe/winget -> windows` 等），无法判定的回退宿主平台。
 pub fn infer_installed_fallback_platforms(install_method: &str, host: PlatformId) -> Vec<String> {
-    let key = install_method.trim().to_ascii_lowercase();
-    let inferred = match key.as_str() {
-        "msi" | "setup_exe" | "winget" => PlatformId::Windows,
-        "dmg" | "pkg" => PlatformId::Macos,
-        "deb" | "rpm" | "appimage" => PlatformId::Linux,
-        _ => host,
-    };
-    vec![inferred.as_str().to_string()]
+    yezi_core::models::installed_view::infer_installed_fallback_platforms(
+        install_method,
+        host.as_str(),
+    )
 }
 
 /// 已装应用的平台解析结果行。
