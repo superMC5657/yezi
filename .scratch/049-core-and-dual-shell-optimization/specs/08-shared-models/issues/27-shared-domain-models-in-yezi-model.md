@@ -56,3 +56,4 @@ Blocked by: 05, 23, 24
 - 真实 SQLite 旧顺序→Core 门面与 Tauri `MockRuntime` 的 `get_app_details` 夹具共享一套输入；x86-64 Linux 顺序 AppImage、DEB、tar.gz、异平台 ZIP，经过真实 TTL 快径，保留原有扁平结构、超 JS 安全精度的十进制字符串 ID、URL、SHA-256、推荐和本机动作；不联系公网。另有 19 个 URL、14 个时间戳、7 个广场条目三档顺序、已装筛选/统计与格式、2 个徽章和合集 Markdown 的同源 Rust/TS 黄金样例；GPUI 私有断言具体覆盖 `%xx`、`:443`、`:80` 与非默认端口。
 
 - 云端 Linux 冻结源码验收：Model 53 通过；Core 库 223 通过（Cargo 构建的同一 ELF 在 crate cwd、独立可写 HOME 重放） / 11 仓库既有忽略，新增 Core 详情集成 1/1；架构 24/24（含零 I/O 与既有 wire 兼容）；Assets/Catalog 分别 24/24、463/463；GPUI 485 通过 / 3 仓库既有忽略，另仅过滤用户指定的 3 个云端 socket 测试；Tauri Rust 30/30（含真实 Mock IPC 和隔离私有 dpkg 包数据库）。`pnpm --dir apps/tauri check --maxWorkers=1` 通过（184 文件、1971/1971），正式与 Demo 构建通过；`cargo fmt --all -- --check`、严格全工作区全目标 Clippy `-D warnings` 均通过。未运行 Windows/macOS 原生桌面或真实 Tauri WebView。
+- 实现与关联验证提交：`b1269d84`。

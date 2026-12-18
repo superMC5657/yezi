@@ -61,3 +61,4 @@ Blocked by: 07, 12, 33
 - 同一最终生产 Core/Catalog/Net 源的 `cargo test --locked --offline … --lib`：Catalog **462/462**、Core **226 通过 / 0 失败**（11 原 ignored、0 过滤）、Net **143/143**；架构守卫 **24/24**。保留最初从 `/tmp` 启动触发既有 scanner 路径前提、以及 task-local 合成 DEB_API 未随新 worker 继承的红日志；通过非临时工作目录和测试专属 scope 继承重跑，未放宽守卫、fixture 或断言，最终确认原安装→重启→更新→移除通过。
 - 严格 Clippy 初次的重复属性、趋势 helper 8/7 参数均源自 33，已单独在 `6a159dcc` 修复，不夹入本票。额外验证真实 SQLite 趋势 L2：非 force 命中现存数据，force 进入上游加载分支，认证世代改变后的旧响应不覆盖持久缓存；Net 已通过带凭据的实际 HTTP 401 世代回归和 Catalog 的 ETag/304 真实用例。
 - V9b 架构守卫正确拒绝了把 Core 事件流创建移入测试适配 helper 的实现（23/24，保留失败证据）。V10 保持生产 `event_bridge::spawn` 实际创建事件流，Mock 通过同一入口只观察清理，未改守卫；最终架构守卫、`cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、GPUI 和 Tauri 的 `cargo clippy --locked --offline --all-targets -- -D warnings` 均 exit 0。最终 GPUI/Core/Catalog/Net 源与对应全功能 ELF 的受测源一致；仅最终两份 Tauri 文件重新编译与验收。
+- 实现与关联验证提交：`76ea970c`。
