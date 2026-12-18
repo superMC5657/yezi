@@ -1631,7 +1631,9 @@ mod tests {
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         release_body.send(()).unwrap();
         server.await.unwrap();
-        let err = super::download_with_idle_timeout(request(&url2), None, |_, _, _, _, _| {}, idle)
+        // Windows can take several seconds to report a refused loopback connection.
+        // Use the normal connection budget so the short body timer cannot win here.
+        let err = super::download_with_progress_inner(request(&url2), None, |_, _, _, _, _| {})
             .await
             .unwrap_err();
         assert!(
