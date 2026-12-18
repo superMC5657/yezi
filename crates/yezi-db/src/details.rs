@@ -125,6 +125,16 @@ const SELECT_DETAIL_COLS: &str = "app_id, name, owner, repo, description, descri
     forge, forge_host, homepage, platforms_json, changelog, readme_markdown, \
     readme_variants_json, releases_json, cached_at, is_private";
 
+#[derive(PartialEq, Eq)]
+pub struct DetailPlatformInputs {
+    cached_at: i64,
+    version: String,
+    platforms_json: String,
+    releases_json: String,
+    forge: Option<String>,
+    repo: String,
+}
+
 impl Database {
     /// 读取 `app_details` 表中应用详情（`ttl_seconds` 为 `Some` 时执行 TTL 门控）。
     pub fn get_app_detail(
@@ -382,6 +392,23 @@ impl Database {
             ],
         )?;
         Ok(())
+    }
+
+    /// Raw inputs used to derive platforms on a detail-cache hit. Compare the
+    /// complete inputs (not just a seconds-resolution timestamp or release tag).
+    pub fn detail_platform_inputs(&self, app_id: &str) -> Result<Option<DetailPlatformInputs>> {
+        self.query_row_opt_cached(
+            "SELECT cached_at, latest_version, platforms_json, releases_json, forge, repo FROM app_details WHERE app_id = ?1",
+            params![clean(app_id).to_lowercase()],
+            |row| Ok(DetailPlatformInputs {
+                cached_at: row.get(0)?,
+                version: row.get(1)?,
+                platforms_json: row.get(2)?,
+                releases_json: row.get(3)?,
+                forge: row.get(4)?,
+                repo: row.get(5)?,
+            }),
+        )
     }
 
     /// 详情 ETag 预读：单次查询取多个端点的 `(etag, payload_json)`，按端点 URL 建表（缺行即缺键）。

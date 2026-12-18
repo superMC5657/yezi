@@ -218,10 +218,13 @@ fn test_sync_collected_from_db_feeds_merged_catalog_only() {
     db.upsert_custom_app_payload(&local).unwrap();
     db.mark_custom_app_collected("o/local").unwrap();
 
-    let svc = test_service(vec![item("o/remote", "o", "remote")]);
+    let remote = item("o/remote", "o", "remote");
+    db.seed_catalog_apps_if_empty(std::slice::from_ref(&remote))
+        .unwrap();
+    let svc = test_service(vec![remote]);
     // 同步前 overlay 为空：合并目录只有远端行。
     assert!(svc.get_catalog_item("o/local").is_none());
-    svc.sync_collected_from_db(&db);
+    svc.sync_collected_from_db(&db).unwrap();
 
     assert_eq!(
         svc.get_catalog_item("o/local").map(|i| i.name),
@@ -253,7 +256,7 @@ fn test_sync_collected_from_db_includes_submitted() {
     db.add_favorite("o/pending", false).unwrap();
 
     let svc = test_service(Vec::new());
-    svc.sync_collected_from_db(&db);
+    svc.sync_collected_from_db(&db).unwrap();
     assert!(svc.is_cataloged("o/pending"));
     assert_eq!(
         svc.get_catalog_item("o/pending").map(|i| i.name),
@@ -269,7 +272,7 @@ fn test_sync_collected_from_db_includes_submitted() {
     // 归档行退出 overlay：同步后退出本地搜索与安装视图。
     db.retire_custom_apps_on_sync(&["o/pending".to_string()])
         .unwrap();
-    svc.sync_collected_from_db(&db);
+    svc.sync_collected_from_db(&db).unwrap();
     assert!(!svc.is_cataloged("o/pending"));
 }
 

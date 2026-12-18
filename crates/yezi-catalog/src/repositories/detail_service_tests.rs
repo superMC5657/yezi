@@ -594,8 +594,24 @@ fn lite_write_back_confirms_other_for_uncataloged_only() {
         .catalog
         .update_items(vec![catalog_item("acme/curated", &[])]);
     let db = state.db().unwrap();
-    write_back_lite_platforms(&state, &db, "acme/curated", "acme", "curated", &[], None);
-    write_back_lite_platforms(&state, &db, "acme/zero", "acme", "zero", &[], None);
+    db.with_immediate_transaction(|| {
+        assert!(write_back_lite_platforms(
+            &state,
+            &db,
+            "acme/curated",
+            "acme",
+            "curated",
+            &[],
+            None
+        )?
+        .is_none());
+        assert!(
+            write_back_lite_platforms(&state, &db, "acme/zero", "acme", "zero", &[], None)?
+                .is_none()
+        );
+        Ok(())
+    })
+    .unwrap();
     assert!(db
         .get_repo_card_platform_state("acme/curated")
         .unwrap()
@@ -2028,4 +2044,140 @@ fn staged_icon_cache_probe_cannot_overwrite_a_newer_selection() {
     cycle.cache_file = "newer.png".into();
     adopt_detail_icon_probe(&mut cycle, Some(&current));
     assert_eq!(cycle.cache_file, "newer.png");
+}
+
+#[tokio::test]
+async fn cached_projection_only_plans_platforms_atomic_async_backfill_rolls_back_and_retries() {
+    let state = test_state();
+    let id = "acme/ttl-plan";
+    let mut item = catalog_item(id, &[]);
+    item.is_verified = false;
+    item.homepage = Some("https://example.com/ttl-plan".into());
+    {
+        let db = state.db().unwrap();
+        // In this legacy overlap fixture the remote row is genuinely trusted,
+        // so both the remote and unarchived local row remain visible.
+        let official = crate::config::get_project_config()
+            .catalog
+            .default_source_url
+            .as_str();
+        db.with_immediate_transaction(|| {
+            db.save_catalog_snapshot_in_tx(
+                official,
+                &crate::db::catalog::StoredCatalogSnapshot {
+                    items: vec![item.clone()],
+                    etag: None,
+                    trusted: true,
+                },
+            )?;
+            db.upsert_catalog_item_in_tx(&item, official)
+        })
+        .unwrap();
+        db.upsert_custom_app_payload(&item).unwrap();
+        db.mark_custom_app_collected(id).unwrap();
+        state.catalog().sync_from_db(&db).unwrap();
+        db.save_app_detail(id, &detail(id, "acme", "ttl-plan"))
+            .unwrap();
+    }
+    let project = project_from_cache(&state, id, true).unwrap();
+    assert_eq!(project.detail.core.platforms, ["windows"]);
+    assert!(project.platform_backfill.is_some());
+    let check = |revision, platforms: &[String]| {
+        let db = state.db().unwrap();
+        assert_eq!(
+            db.get_catalog_app(id).unwrap().unwrap().platforms,
+            platforms
+        );
+        assert_eq!(
+            db.get_custom_app(id).unwrap().unwrap().item.platforms,
+            platforms
+        );
+        assert_eq!(
+            state.catalog().get_catalog_item(id).unwrap().platforms,
+            platforms
+        );
+        assert_eq!(db.catalog_projection_revision().unwrap(), revision);
+        assert_eq!(state.catalog().projection_version().revision, revision);
+    };
+    let rev = state.catalog().projection_version().revision;
+    check(rev, &[]);
+    state
+        .db()
+        .unwrap()
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_custom_backfill BEFORE UPDATE OF payload_json ON custom_apps
+         BEGIN SELECT RAISE(ABORT, 'injected backfill failure'); END;",
+        )
+        .unwrap();
+    let hit = resolve_app_detail(&state, DetailSources::default(), id, false)
+        .await
+        .unwrap();
+    assert_eq!(hit.core.platforms, ["windows"]);
+    check(rev, &[]);
+    state
+        .db()
+        .unwrap()
+        .conn()
+        .execute_batch("DROP TRIGGER fail_custom_backfill;")
+        .unwrap();
+    let hit = resolve_app_detail(&state, DetailSources::default(), id, false)
+        .await
+        .unwrap();
+    assert_eq!(hit.core.platforms, ["windows"]);
+    check(rev + 1, &["windows".to_string()]);
+}
+
+#[test]
+fn old_cache_hint_cannot_apply_after_same_tag_replaces_platform_inputs_or_library_changes() {
+    let state = test_state();
+    let id = "acme/late-platform";
+    {
+        let db = state.db().unwrap();
+        db.seed_catalog_apps_if_empty(&[catalog_item(id, &[])])
+            .unwrap();
+        state.catalog().sync_from_db(&db).unwrap();
+        db.save_app_detail(id, &detail(id, "acme", "late-platform"))
+            .unwrap();
+    }
+    let hint = project_from_cache(&state, id, true)
+        .unwrap()
+        .platform_backfill
+        .unwrap();
+    let db = state.db().unwrap();
+    db.exec_write(
+        "UPDATE app_details SET releases_json='[]' WHERE app_id=?1",
+        [id],
+    )
+    .unwrap();
+    assert!(commit_cached_platform_backfill(&db, hint)
+        .unwrap()
+        .is_none());
+    assert!(db
+        .get_catalog_app(id)
+        .unwrap()
+        .unwrap()
+        .platforms
+        .is_empty());
+    db.save_app_detail(id, &detail(id, "acme", "late-platform"))
+        .unwrap();
+    drop(db);
+    let hint = project_from_cache(&state, id, true)
+        .unwrap()
+        .platform_backfill
+        .unwrap();
+    let db = state.db().unwrap();
+    state
+        .catalog()
+        .save_custom_draft(&db, catalog_item("acme/other", &[]))
+        .unwrap();
+    assert!(commit_cached_platform_backfill(&db, hint)
+        .unwrap()
+        .is_none());
+    assert!(db
+        .get_catalog_app(id)
+        .unwrap()
+        .unwrap()
+        .platforms
+        .is_empty());
 }

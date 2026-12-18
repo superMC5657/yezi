@@ -193,6 +193,14 @@ impl Database {
         self.write_transaction(f)
     }
 
+    /// Same owning transaction, preserving typed application/validation errors.
+    pub fn with_immediate_app_transaction<T>(
+        &self,
+        f: impl FnOnce() -> AppResult<T>,
+    ) -> AppResult<T> {
+        self.write_transaction(f)
+    }
+
     fn write_transaction<T, E: From<rusqlite::Error>>(
         &self,
         f: impl FnOnce() -> std::result::Result<T, E>,

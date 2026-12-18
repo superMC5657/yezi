@@ -229,47 +229,41 @@ pub(super) fn backfill_cataloged_flags(db: &crate::db::Database) -> rusqlite::Re
     Ok(())
 }
 
-fn log_backfill_failure(reason: &rusqlite::Error) {
-    let mut ev = crate::z_log::WideEvent::new("app", "backfill cataloged flags failed");
-    ev.field(
-        "reason",
-        crate::log_support::short_reason(&reason.to_string()),
-    );
-    ev.warn();
-}
-
-/// 本地库条目进入收录态：图标轮换槽以 L1 目录图标为准并同步详情图标。
-fn mark_icon_cycle_cataloged(db: &crate::db::Database, item: &CatalogItem) {
-    let icon = item.icon.trim();
-    if icon.is_empty() {
-        return;
-    }
-    let clean_id = crate::forge::canonical_lookup_id(&item.id);
-    let mut cycle = db
-        .get_icon_cycle(&clean_id)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| crate::db::AppIconCycle::new(&clean_id, &item.owner, &item.repo));
-    cycle.is_cataloged = true;
-    if cycle.l1_url != icon {
-        cycle.cache_file = String::new();
-    }
-    cycle.l1_url = icon.to_string();
-    cycle.selected_url = icon.to_string();
-    cycle.level = 1;
-    cycle.pinned = false;
-    let _ = db.upsert_icon_cycle(&cycle);
-    let _ = db.sync_detail_icon(&clean_id, icon);
-}
-
-/// 本地库条目离开收录态：清空 L1 槽与磁盘缓存指针，图标回归 L2+ 轮换。
-fn mark_icon_cycle_uncataloged(db: &crate::db::Database, clean_id: &str) {
-    if let Ok(Some(mut cycle)) = db.get_icon_cycle(clean_id) {
+/// Align the icon slot with the surviving merged catalog after a local change.
+fn align_library_icon_cycle(
+    db: &crate::db::Database,
+    key: &str,
+    active_local: Option<&CatalogItem>,
+) -> rusqlite::Result<()> {
+    let remote = db.get_catalog_app(key)?;
+    let catalog_item = remote.as_ref().or(active_local);
+    let existing = db.get_icon_cycle(key)?;
+    if let Some(item) = catalog_item {
+        let icon = item.icon.trim();
+        if icon.is_empty() && existing.is_none() {
+            return Ok(());
+        }
+        let mut cycle =
+            existing.unwrap_or_else(|| crate::db::AppIconCycle::new(key, &item.owner, &item.repo));
+        cycle.is_cataloged = true;
+        if !icon.is_empty() {
+            if cycle.l1_url != icon {
+                cycle.cache_file.clear();
+            }
+            cycle.l1_url = icon.into();
+            cycle.selected_url = icon.into();
+            cycle.level = 1;
+            cycle.pinned = false;
+            db.sync_detail_icon(key, icon)?;
+        }
+        db.upsert_icon_cycle(&cycle)?;
+    } else if let Some(mut cycle) = existing {
         cycle.is_cataloged = false;
-        cycle.l1_url = String::new();
-        cycle.cache_file = String::new();
-        let _ = db.upsert_icon_cycle(&cycle);
+        cycle.l1_url.clear();
+        cycle.cache_file.clear();
+        db.upsert_icon_cycle(&cycle)?;
     }
+    Ok(())
 }
 
 /// 目录持久化权威：`catalog_apps` / `custom_apps` 写入与内存索引、收藏/关注收录标记、
@@ -338,16 +332,16 @@ impl CatalogService {
         let mut normalized = item;
         normalized.id = canonical;
         normalized.is_verified = false;
-        let entry = match intent {
-            Some(intent) => db.write_editor_payload(normalized, intent)?,
-            None => db.upsert_custom_app_payload(&normalized)?,
-        };
-        if crate::db::custom_apps::is_local_library_status(&entry.status) {
-            mark_icon_cycle_cataloged(db, &entry.item);
-            let _ = db.purge_cataloged_repo_cards();
-        }
-        self.after_local_library_change(db);
-        Ok(entry)
+        self.mutate_local_library(db, || {
+            let entry = match intent {
+                Some(intent) => db.write_editor_payload(normalized, intent)?,
+                None => db.upsert_custom_app_payload(&normalized)?,
+            };
+            if !entry.archived && crate::db::custom_apps::is_local_library_status(&entry.status) {
+                align_library_icon_cycle(db, &entry.item.id, Some(&entry.item))?;
+            }
+            Ok((entry, true))
+        })
     }
 
     /// 草稿 → 本地已收录（严格校验，`is_verified` 保持 `false`）。
@@ -357,11 +351,11 @@ impl CatalogService {
         id: &str,
     ) -> crate::AppResult<crate::db::CustomAppEntry> {
         let key = crate::forge::canonical_lookup_id(id);
-        let entry = db.mark_custom_app_collected(&key)?;
-        mark_icon_cycle_cataloged(db, &entry.item);
-        let _ = db.purge_cataloged_repo_cards();
-        self.after_local_library_change(db);
-        Ok(entry)
+        self.mutate_local_library(db, || {
+            let entry = db.mark_custom_app_collected(&key)?;
+            align_library_icon_cycle(db, &key, Some(&entry.item))?;
+            Ok((entry, true))
+        })
     }
 
     /// 本地已收录 → 草稿（仅未归档的已收录行）。
@@ -371,10 +365,11 @@ impl CatalogService {
         id: &str,
     ) -> crate::AppResult<crate::db::CustomAppEntry> {
         let key = crate::forge::canonical_lookup_id(id);
-        let entry = db.revert_collected_to_draft(&key)?;
-        mark_icon_cycle_uncataloged(db, &key);
-        self.after_local_library_change(db);
-        Ok(entry)
+        self.mutate_local_library(db, || {
+            let entry = db.revert_collected_to_draft(&key)?;
+            align_library_icon_cycle(db, &key, None)?;
+            Ok((entry, true))
+        })
     }
 
     /// 撤回已提交标记：`submitted` → `collected` 并清空 `pr_url`（仍在本地库内）。
@@ -384,9 +379,10 @@ impl CatalogService {
         id: &str,
     ) -> crate::AppResult<crate::db::CustomAppEntry> {
         let key = crate::forge::canonical_lookup_id(id);
-        let entry = db.withdraw_submitted(&key)?;
-        self.after_local_library_change(db);
-        Ok(entry)
+        self.mutate_local_library(db, || {
+            let entry = db.withdraw_submitted(&key)?;
+            Ok((entry, true))
+        })
     }
 
     /// 标记为已提交并记录 `pr_url`（仅允许未归档的 `collected` 行）。
@@ -397,31 +393,47 @@ impl CatalogService {
         pr_url: &str,
     ) -> crate::AppResult<crate::db::CustomAppEntry> {
         let key = crate::forge::canonical_lookup_id(id);
-        let entry = db
-            .get_custom_app(&key)?
-            .ok_or_else(|| crate::AppError::new(format!("草稿不存在: {}", key)))?;
-        ensure_collected_for_pr(&entry).map_err(crate::AppError::new)?;
-        let entry = db.mark_custom_app_submitted(&key, pr_url)?;
-        self.after_local_library_change(db);
-        Ok(entry)
+        self.mutate_local_library(db, || {
+            let entry = db
+                .get_custom_app(&key)?
+                .ok_or_else(|| crate::AppError::new(format!("草稿不存在: {}", key)))?;
+            ensure_collected_for_pr(&entry).map_err(crate::AppError::new)?;
+            Ok((db.mark_custom_app_submitted(&key, pr_url)?, true))
+        })
     }
 
     /// 删除草稿或本地库条目（返回是否命中）。
     pub fn delete_custom_app(&self, db: &crate::db::Database, id: &str) -> crate::AppResult<bool> {
         let key = crate::forge::canonical_lookup_id(id);
-        let hit = db.delete_custom_app(&key)?;
-        if hit {
-            mark_icon_cycle_uncataloged(db, &key);
-        }
-        self.after_local_library_change(db);
-        Ok(hit)
+        self.mutate_local_library(db, || {
+            let hit = db.delete_custom_app(&key)?;
+            if hit {
+                align_library_icon_cycle(db, &key, None)?;
+            }
+            Ok((hit, hit))
+        })
     }
 
-    /// 本地库变更收尾：重载内存 overlay 并按数据库口径校准收录标记。
-    fn after_local_library_change(&self, db: &crate::db::Database) {
-        self.sync_collected_from_db(db);
-        if let Err(e) = backfill_cataloged_flags(db) {
-            log_backfill_failure(&e);
+    /// SQLite serializes writers, including separate connections; prepare the
+    /// complete index before commit, and swap it after commit without DB reads.
+    fn mutate_local_library<T>(
+        &self,
+        db: &crate::db::Database,
+        mutate: impl FnOnce() -> crate::AppResult<(T, bool)>,
+    ) -> crate::AppResult<T> {
+        let (value, projection) = db.with_immediate_app_transaction(|| {
+            let (value, changed) = mutate()?;
+            if !changed {
+                return Ok((value, None));
+            }
+            backfill_cataloged_flags(db)?;
+            db.purge_cataloged_repo_cards()?;
+            db.bump_catalog_projection_revision_in_tx()?;
+            Ok((value, Some(self.read_projection(db)?)))
+        })?;
+        if let Some(projection) = projection {
+            self.publish_projection(projection);
         }
+        Ok(value)
     }
 }

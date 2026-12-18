@@ -274,14 +274,14 @@ impl Database {
         mut item: CatalogItem,
         intent: DraftWrite,
     ) -> crate::AppResult<CustomAppEntry> {
-        self.with_immediate_transaction(|| {
+        self.scoped_write_with_error(|| {
             match intent {
                 DraftWrite::Edit => {
                     let Some(existing) = self.get_custom_app(&item.id)? else {
-                        return Ok(Err(crate::AppError::invalid_input(format!(
+                        return Err(crate::AppError::invalid_input(format!(
                             "草稿不存在: {}",
                             item.id
-                        ))));
+                        )));
                     };
                     item.install_dirs = existing.item.install_dirs;
                     item.search_subdirs = existing.item.search_subdirs;
@@ -297,7 +297,7 @@ impl Database {
                         )?
                         .is_some();
                     if exists {
-                        return Ok(Err(crate::AppError::DraftIdConflict(item.id)));
+                        return Err(crate::AppError::DraftIdConflict(item.id));
                     }
                     if matches!(intent, DraftWrite::Create) {
                         item.install_dirs.clear();
@@ -308,8 +308,8 @@ impl Database {
                     }
                 }
             }
-            self.upsert_custom_app_payload(&item).map(Ok)
-        })?
+            Ok(self.upsert_custom_app_payload(&item)?)
+        })
     }
 
     /// 草稿暂存（upsert）：新建行 `status=draft`；已存在行仅刷新 payload + updated_at，

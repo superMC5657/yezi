@@ -9,12 +9,13 @@
 use crate::forge::{
     ForgeProvider, ForgeRegistry, ForgeType, RepositoryUrlParser, UniversalRepoCoord,
 };
-use crate::github::catalog_service::CatalogVersion;
+use crate::github::catalog_service::{CatalogProjection, CatalogVersion};
 use crate::github::http::EtagGetOutcome;
 use crate::github::release_fetch::{
     apply_release_cache_effects, decide_shallow_release, extract_release_tag, ShallowError,
     ShallowMiss, ShallowRelease, ShallowSource,
 };
+use crate::github::CatalogService;
 use crate::log_support::HttpDiag;
 use crate::models::{AppCore, AppDetail, PlatformsLiteResult};
 use crate::repositories::{DetailRepository, EtagWrite};
@@ -124,7 +125,10 @@ async fn resolve_app_detail_inner(
                 .field("via", "cache:db")
                 .dev("cache_why", "ttl_hit");
             ev.info();
-            return Ok(hit);
+            if let Some(hint) = hit.platform_backfill {
+                persist_cached_platform_backfill(state, hint).await;
+            }
+            return Ok(hit.detail);
         }
     }
     if let Some(coord) = non_github_coord(clean_id) {
@@ -220,37 +224,91 @@ fn is_cached_detail_behind_local_truth(
     known_newer_non_node_update(db, clean_id, cached_ver).is_some()
 }
 
-/// 「读 app_details → 叠加目录精校 → 盖章」共享投影；`ttl_gated = false` 时读任意旧行并标 stale。
+struct CachedDetailProjection {
+    detail: AppDetail,
+    platform_backfill: Option<PlatformBackfill>,
+}
+
+struct PlatformBackfill {
+    id: String,
+    revision: u64,
+    platforms: Vec<String>,
+    inputs: crate::db::details::DetailPlatformInputs,
+}
+
+/// Read-only detail projection plus a separate, versioned write hint.
 fn project_from_cache(
     state: &dyn CatalogHost,
     clean_id: &str,
     ttl_gated: bool,
-) -> Option<AppDetail> {
+) -> Option<CachedDetailProjection> {
     let db = state.db().ok()?;
-    let detail = db
-        .in_read_scope(|| {
-            let ttl_seconds = ttl_gated.then(|| detail_ttl_secs(&db));
-            let row = DetailRepository::project_detail(
-                &db,
-                state.catalog(),
-                clean_id,
-                ttl_seconds,
-                !ttl_gated,
-            );
-            // A different SQLite connection may publish after the first SELECT.
-            // Do not combine its new sidecar marker with our old projected SHA.
-            Ok(row.filter(|d| {
-                !ttl_gated || !is_cached_detail_behind_local_truth(state, &db, clean_id, d)
-            }))
-        })
-        .ok()
-        .flatten()?;
-    if ttl_gated && detail.is_stale != Some(true) {
-        state
-            .catalog()
-            .backfill_platforms(&db, clean_id, &detail.core.platforms);
+    db.in_read_scope(|| {
+        let ttl = ttl_gated.then(|| detail_ttl_secs(&db));
+        let before = state.catalog().projection_version();
+        let Some(detail) =
+            DetailRepository::project_detail(&db, state.catalog(), clean_id, ttl, !ttl_gated)
+        else {
+            return Ok(None);
+        };
+        if ttl_gated && is_cached_detail_behind_local_truth(state, &db, clean_id, &detail) {
+            return Ok(None);
+        }
+        let platform_backfill = if ttl_gated
+            && detail.is_stale != Some(true)
+            && !detail.core.platforms.is_empty()
+            && state.catalog().is_cataloged(clean_id)
+            && before == state.catalog().projection_version()
+            && db.catalog_projection_revision().ok() == Some(before.revision)
+        {
+            db.detail_platform_inputs(clean_id)
+                .ok()
+                .flatten()
+                .map(|inputs| PlatformBackfill {
+                    id: clean_id.to_owned(),
+                    revision: before.revision,
+                    platforms: detail.core.platforms.clone(),
+                    inputs,
+                })
+        } else {
+            None
+        };
+        Ok(Some(CachedDetailProjection {
+            detail,
+            platform_backfill,
+        }))
+    })
+    .ok()
+    .flatten()
+}
+
+fn commit_cached_platform_backfill(
+    db: &crate::db::Database,
+    hint: PlatformBackfill,
+) -> rusqlite::Result<Option<CatalogProjection>> {
+    db.with_immediate_transaction(|| {
+        if db.catalog_projection_revision()? != hint.revision
+            || db.detail_platform_inputs(&hint.id)?.as_ref() != Some(&hint.inputs)
+        {
+            return Ok(None);
+        }
+        CatalogService::stage_platform_backfill_in_tx(db, &hint.id, &hint.platforms)
+    })
+}
+
+async fn persist_cached_platform_backfill(state: &dyn CatalogHost, hint: PlatformBackfill) {
+    let db = state.db_handle().clone();
+    match tokio::task::spawn_blocking(move || {
+        let db = db.lock().map_err(|e| e.to_string())?;
+        commit_cached_platform_backfill(&db, hint).map_err(|e| e.to_string())
+    })
+    .await
+    {
+        Ok(Ok(Some(projection))) => state.catalog().publish_projection(projection),
+        Ok(Ok(None)) => {}
+        Ok(Err(err)) => log::warn!(target: "detail", "platform cache backfill failed: {err}"),
+        Err(err) => log::warn!(target: "detail", "platform cache backfill worker failed: {err}"),
     }
-    Some(detail)
 }
 
 /// 详情失败的统一降级：有旧行即返回 stale 投影，否则透传错误。
@@ -273,7 +331,7 @@ fn stale_or_fail(
             ev.dev_url("url", ep);
         }
         ev.warn();
-        return Ok(fallback);
+        return Ok(fallback.detail);
     }
     let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
     ev.field("id", clean_id)
@@ -525,7 +583,7 @@ async fn resolve_github_detail(
                     .field("via", "cache:stale")
                     .field("reason", "unknown_coords");
                 ev.warn();
-                return Ok(fallback);
+                return Ok(fallback.detail);
             }
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
             ev.field("id", clean_id).field("reason", "unknown_coords");
@@ -834,12 +892,15 @@ fn write_if_current<T>(
     state: &dyn CatalogHost,
     db: &crate::db::Database,
     version: CatalogVersion,
-    apply: impl FnOnce() -> T,
+    apply: impl FnOnce() -> rusqlite::Result<T>,
 ) -> Result<T, String> {
     check_catalog_generation(state, version)?;
     let result = db
         .with_immediate_transaction(|| {
-            Ok((db.catalog_projection_revision()? == version.revision).then(apply))
+            if db.catalog_projection_revision()? != version.revision {
+                return Ok(None);
+            }
+            apply().map(Some)
         })
         .map_err(|e| e.to_string())?;
     match result {
@@ -1196,13 +1257,12 @@ fn write_back_lite_platforms(
     repo: &str,
     platforms: &[String],
     tag: Option<&str>,
-) {
-    state.catalog().backfill_platforms(db, clean_id, platforms);
-    if state.catalog().is_cataloged(clean_id) {
-        return;
+) -> rusqlite::Result<Option<CatalogProjection>> {
+    let projection = CatalogService::stage_platform_backfill_in_tx(db, clean_id, platforms)?;
+    if !state.catalog().is_cataloged(clean_id) {
+        db.patch_repo_card_platforms(clean_id, owner, repo, platforms, tag, platforms.is_empty())?;
     }
-    let _ =
-        db.patch_repo_card_platforms(clean_id, owner, repo, platforms, tag, platforms.is_empty());
+    Ok(projection)
 }
 
 /// `platforms-lite failed` 公共告警发射器。
@@ -1269,16 +1329,23 @@ async fn platforms_lite_from_forge(
     let platforms =
         crate::release_assets::platforms_from_assets_with_gate(&release_info.assets, size_gate);
     if let Ok(db) = state.db() {
-        let _ = db.expire_app_detail_if_version_differs(clean_id, &release_info.tag_name);
-        write_back_lite_platforms(
-            state,
-            &db,
-            clean_id,
-            &coord.owner,
-            &coord.repo,
-            &platforms,
-            Some(&release_info.tag_name),
-        );
+        let result = db.with_immediate_transaction(|| {
+            db.expire_app_detail_if_version_differs(clean_id, &release_info.tag_name)?;
+            write_back_lite_platforms(
+                state,
+                &db,
+                clean_id,
+                &coord.owner,
+                &coord.repo,
+                &platforms,
+                Some(&release_info.tag_name),
+            )
+        });
+        match result {
+            Ok(Some(projection)) => state.catalog().publish_projection(projection),
+            Ok(None) => {}
+            Err(err) => log::warn!(target: "detail", "platform cache backfill failed: {err}"),
+        }
     }
     Ok(lite_result(clean_id, platforms, false, None))
 }
@@ -1374,7 +1441,7 @@ async fn platforms_lite_from_github(
             let stale = rel.stale;
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
-                write_if_current(state, &db, version, || {
+                let projection = write_if_current(state, &db, version, || {
                     let resolved_tag =
                         matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
                             .then_some(rel.tag.as_str())
@@ -1390,7 +1457,7 @@ async fn platforms_lite_from_github(
                     );
                     if stale != Some(true) {
                         let tag = probe.release_text().and_then(extract_release_tag);
-                        write_back_lite_platforms(
+                        return write_back_lite_platforms(
                             state,
                             &db,
                             clean_id,
@@ -1400,7 +1467,11 @@ async fn platforms_lite_from_github(
                             tag.as_deref(),
                         );
                     }
+                    Ok(None)
                 })?;
+                if let Some(projection) = projection {
+                    state.catalog().publish_projection(projection);
+                }
             }
             if stale == Some(true) {
                 let reason = probe.diag.err_reason.as_deref().unwrap_or("stale");
@@ -1427,7 +1498,7 @@ async fn platforms_lite_from_github(
                     let exists = write_if_current(state, &db, version, || {
                         let exists = repo_known_to_exist(state, &db, clean_id);
                         if exists {
-                            write_back_lite_platforms(
+                            let _ = write_back_lite_platforms(
                                 state,
                                 &db,
                                 clean_id,
@@ -1435,9 +1506,9 @@ async fn platforms_lite_from_github(
                                 &probe.repo,
                                 &[],
                                 None,
-                            );
+                            )?;
                         }
-                        exists
+                        Ok(exists)
                     })?;
                     if exists {
                         return Ok(lite_result(clean_id, Vec::new(), false, None));
@@ -1628,6 +1699,7 @@ async fn github_latest_release_lightweight(
                         rel.cache_to_save,
                         crate::now_secs(),
                     );
+                    Ok(())
                 })?;
             }
             let published_at = fresh_text

@@ -323,18 +323,28 @@ impl CatalogService {
     }
 
     pub fn read_projection(&self, db: &crate::db::Database) -> rusqlite::Result<CatalogProjection> {
-        Ok(CatalogProjection(CatalogStore {
-            revision: db.catalog_projection_revision()?,
-            remote: CatalogBucket::new(db.list_catalog_apps()?),
-            collected: CatalogBucket::new(db.list_local_library_items()?),
-            untrusted_ids: db.untrusted_catalog_ids(sources::official_url())?,
-            derived: OnceLock::new(),
-            generation: 0,
-        }))
+        Self::read_projection_from_db(db)
+    }
+
+    fn read_projection_from_db(db: &crate::db::Database) -> rusqlite::Result<CatalogProjection> {
+        db.in_read_scope(|| {
+            Ok(CatalogProjection(CatalogStore {
+                revision: db.catalog_projection_revision()?,
+                remote: CatalogBucket::new(db.list_catalog_apps()?),
+                collected: CatalogBucket::new(db.list_local_library_items()?),
+                untrusted_ids: db.untrusted_catalog_ids(sources::official_url())?,
+                derived: OnceLock::new(),
+                generation: 0,
+            }))
+        })
     }
 
     pub fn publish_projection(&self, mut projection: CatalogProjection) {
         let mut store = self.write_store();
+        // A writer may be descheduled between COMMIT and publication.
+        if projection.0.revision < store.revision {
+            return;
+        }
         projection.0.generation = store.generation.wrapping_add(1);
         *store = projection.0;
     }
@@ -347,19 +357,15 @@ impl CatalogService {
         }
     }
 
-    /// 从 SQLite 同步远端目录与本地库到内存热读索引。
+    /// 从 SQLite 同步远端目录与本地库到内存热读索引。读取失败保留上次有效视图并返回错误。
     pub fn sync_from_db(&self, db: &crate::db::Database) -> rusqlite::Result<()> {
         self.publish_projection(self.read_projection(db)?);
         Ok(())
     }
 
     /// 本地库的变化可能让同 ID 额外源条目显示或隐藏，须同时重读远端。
-    pub fn sync_collected_from_db(&self, db: &crate::db::Database) {
-        if !self.read_store().untrusted_ids.is_empty() {
-            let _ = self.sync_from_db(db);
-        } else if let Ok(items) = db.list_local_library_items() {
-            self.set_collected_items(items);
-        }
+    pub fn sync_collected_from_db(&self, db: &crate::db::Database) -> rusqlite::Result<()> {
+        self.sync_from_db(db)
     }
 
     #[cfg(test)]
@@ -609,23 +615,44 @@ impl CatalogService {
         }
     }
 
-    /// 将非空平台补写进目录持久化（精选库与活跃本地库），任一落库成功即同步刷新内存目录。
-    pub fn backfill_platforms(&self, db: &crate::db::Database, id: &str, platforms: &[String]) {
+    /// Prepare a revised directory only when a blank entry was actually backfilled.
+    pub(crate) fn stage_platform_backfill_in_tx(
+        db: &crate::db::Database,
+        id: &str,
+        platforms: &[String],
+    ) -> rusqlite::Result<Option<CatalogProjection>> {
+        db.require_transaction()?;
         if platforms.is_empty() {
-            return;
+            return Ok(None);
         }
         let Some(key) = crate::forge::canonical_app_id(id) else {
-            return;
+            return Ok(None);
         };
-        let cat_updated = db
-            .update_catalog_app_platforms(&key, platforms)
-            .unwrap_or(false);
-        let custom_updated = db
-            .update_custom_app_platforms(&key, platforms)
-            .unwrap_or(false);
-        if cat_updated || custom_updated {
-            self.update_catalog_item_platforms(&key, platforms);
+        let cat_updated = db.update_catalog_app_platforms(&key, platforms)?;
+        let custom_updated = db.update_custom_app_platforms(&key, platforms)?;
+        if !cat_updated && !custom_updated {
+            return Ok(None);
         }
+        db.bump_catalog_projection_revision_in_tx()?;
+        Ok(Some(Self::read_projection_from_db(db)?))
+    }
+
+    /// Persist remote and custom platform changes atomically and only then publish.
+    pub fn backfill_platforms(
+        &self,
+        db: &crate::db::Database,
+        id: &str,
+        platforms: &[String],
+    ) -> rusqlite::Result<()> {
+        if platforms.is_empty() {
+            return Ok(());
+        }
+        if let Some(projection) = db
+            .with_immediate_transaction(|| Self::stage_platform_backfill_in_tx(db, id, platforms))?
+        {
+            self.publish_projection(projection);
+        }
+        Ok(())
     }
 
     /// 轻量 deduce（`get_platforms_lite` 通道 SSOT）：收录库非空平台优先，否则 GitHub release 原始资产 → deduce + 排序。
