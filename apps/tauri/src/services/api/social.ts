@@ -5,6 +5,7 @@ import type {
   OAuthDeviceStartResult,
   OAuthPollResult,
   OAuthUser,
+  UpdateItem,
   StarAppResult,
   StarredFeedCacheEntry,
   StarredPageResult,
@@ -160,10 +161,22 @@ export async function onWatchUpdated(
   });
 }
 
-export async function onOAuthExpired(callback: () => void): Promise<() => void> {
+export interface RecoverySnapshot {
+  pending?: boolean;
+  generation: number;
+  oauth_user?: OAuthUser | null;
+  cached_updates?: UpdateItem[];
+}
+
+export async function onResyncSnapshot(callback: (snapshot: RecoverySnapshot) => void): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen('yezi://oauth-expired', () => {
-    callback();
+  return listen<RecoverySnapshot>('yezi://resync-snapshot', ({ payload }) => callback(payload));
+}
+
+export async function onOAuthExpired(callback: (recovered?: boolean) => void): Promise<() => void> {
+  if (!isTauri) return () => {};
+  return listen<{ recovered?: boolean } | null>('yezi://oauth-expired', ({ payload }) => {
+    callback(payload?.recovered === true);
   });
 }
 
@@ -193,11 +206,7 @@ export async function oauthDevicePoll(deviceCode: string): Promise<OAuthPollResu
 }
 
 export async function getOAuthUser(): Promise<OAuthUser | null> {
-  try {
-    return await tauriInvoke<OAuthUser | null>(CMD.getOAuthUser);
-  } catch {
-    return null;
-  }
+  return tauriInvoke<OAuthUser | null>(CMD.getOAuthUser);
 }
 
 export async function oauthLogout(): Promise<boolean> {

@@ -79,10 +79,13 @@ pub fn effective_app_config(opts: &BootstrapOptions) -> AppConfig {
 /// 滞后重同步权威快照（订阅者收到 `RecvError::Lagged` 后调用 [`CoreRuntime::resync_snapshot`] 获取）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeSnapshot {
+    pub generation: u64,
     pub downloads: Vec<models::DownloadTask>,
-    pub cached_updates: Vec<models::UpdateItem>,
-    pub host_quotas: Vec<models::HostQuotaEvent>,
-    pub oauth_user: Option<crate::oauth::OAuthUser>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_updates: Option<Vec<models::UpdateItem>>,
+    pub host_quotas: Option<Vec<models::HostQuotaEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_user: Option<Option<crate::oauth::OAuthUser>>,
 }
 
 /// [`CoreRuntime::bootstrap`] 初始化失败错误。
@@ -177,6 +180,8 @@ pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
 pub struct CoreRuntime {
     window_writes: crate::services::window_writes::WindowWrites,
+    pub(crate) tokio: tokio::runtime::Handle,
+    generation: std::sync::atomic::AtomicU64,
     pub state: Arc<AppState>,
     pub events: Arc<EventHub>,
     pub paths: RuntimePaths,
@@ -301,8 +306,18 @@ impl CoreRuntime {
 
         let events = Arc::new(EventHub::default());
         let (quota_tx, mut quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
-        let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<()>();
+        let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<u64>();
         let signals = RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx);
+        let saved_oauth = db
+            .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)
+            .ok()
+            .flatten();
+        signals.replace_oauth_session(
+            saved_oauth
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        );
         if !cfg!(any(test, feature = "test-isolated-config")) {
             signals.install_process_default();
         }
@@ -401,24 +416,35 @@ impl CoreRuntime {
             let auth_hub = Arc::clone(&events);
             let weak_state: Weak<AppState> = Arc::downgrade(&state);
             opts.tokio.spawn(async move {
-                while auth_rx.recv().await.is_some() {
+                while let Some(generation) = auth_rx.recv().await {
                     let Some(state) = weak_state.upgrade() else {
                         break;
                     };
-                    if let Ok(db) = state.db.lock() {
+                    let Ok(db) = state.db.lock() else {
+                        continue;
+                    };
+                    // The DB mutex also serializes successful login and logout.
+                    // Check again here: a formerly current 401 may have queued
+                    // immediately before the user replaced their credentials.
+                    if !state.signals.is_auth_generation(generation) {
+                        continue;
+                    }
+                    if crate::oauth::revoke_oauth_session(
+                        &db,
+                        &state.github_token,
+                        crate::oauth::RevokeReason::AuthExpired401,
+                    )
+                    .is_ok()
+                    {
+                        state.signals.replace_oauth_session(None);
                         state
                             .social_clock
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .reset();
-                        let _ = crate::oauth::revoke_oauth_session(
-                            &db,
-                            &state.github_token,
-                            crate::oauth::RevokeReason::AuthExpired401,
-                        );
+                        // Publish before another credential write can supersede it.
+                        auth_hub.emit(CoreEvent::OAuthExpired);
                     }
-                    drop(state);
-                    auth_hub.emit(CoreEvent::OAuthExpired);
                 }
             });
         }
@@ -501,6 +527,8 @@ impl CoreRuntime {
 
         Ok(Arc::new(Self {
             window_writes: Default::default(),
+            tokio: opts.tokio,
+            generation: 0.into(),
             state,
             events,
             paths,
@@ -514,20 +542,31 @@ impl CoreRuntime {
 
     /// 在订阅端收到 `RecvError::Lagged(n)` 后重建权威状态快照。
     pub fn resync_snapshot(&self) -> RuntimeSnapshot {
+        self.read_snapshot(self.next_snapshot_generation())
+    }
+
+    pub(crate) fn next_snapshot_generation(&self) -> u64 {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    pub(crate) fn read_snapshot(&self, generation: u64) -> RuntimeSnapshot {
         let downloads = self.state.downloads.snapshot();
-        let cached_updates =
-            crate::services::updates_check::get_cached_updates(&self.state).unwrap_or_default();
-        let (host_quotas, oauth_user) = self
-            .state
-            .db()
-            .ok()
-            .map(|db| {
-                let quotas = db.list_host_quotas().unwrap_or_default();
-                let (user, _) = crate::oauth::load_oauth_user_snapshot(&db);
-                (quotas, user)
-            })
-            .unwrap_or_default();
+        let cached_updates = crate::services::updates_check::get_cached_updates(&self.state).ok();
+        let host_quotas = self
+            .signals
+            .quota_snapshot(|| self.state.db().ok()?.list_host_quotas().ok());
+        let oauth_user = self.state.db().ok().and_then(|db| {
+            let (user, token) = crate::oauth::read_oauth_user_snapshot(&db).ok()?;
+            if user.is_none() && token {
+                None
+            } else {
+                Some(user)
+            }
+        });
         RuntimeSnapshot {
+            generation,
             downloads,
             cached_updates,
             host_quotas,
@@ -953,14 +992,176 @@ mod tests {
         assert!(done.is_terminal());
         assert_eq!(done.state, "verified");
 
-        assert_eq!(snap.cached_updates.len(), 1);
-        assert_eq!(snap.cached_updates[0].latest_version, "v1.1.0");
-        assert_eq!(snap.host_quotas.len(), 1);
-        assert_eq!(snap.host_quotas[0].rate_limit_remaining, Some(42));
+        assert_eq!(snap.cached_updates.as_ref().unwrap().len(), 1);
         assert_eq!(
-            snap.oauth_user.as_ref().map(|u| u.login.as_str()),
+            snap.cached_updates.as_ref().unwrap()[0].latest_version,
+            "v1.1.0"
+        );
+        assert_eq!(snap.host_quotas.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            snap.host_quotas.as_ref().unwrap()[0].rate_limit_remaining,
+            Some(42)
+        );
+        assert_eq!(
+            snap.oauth_user
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .map(|u| u.login.as_str()),
             Some("octocat")
         );
+    }
+
+    #[tokio::test]
+    async fn late_old_github_http_401_does_not_revoke_the_new_oauth_login() {
+        use tokio::sync::Semaphore;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        let write_session = |token: &str, login: &str| {
+            crate::services::oauth::store_oauth_login(
+                &rt.state,
+                token,
+                Some(&crate::oauth::OAuthUser {
+                    login: login.to_string(),
+                    avatar_url: String::new(),
+                    has_list_scope: true,
+                    has_org_scope: false,
+                    is_expired: false,
+                }),
+            );
+        };
+        write_session("synthetic-session-a", "alice");
+        let requested = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let srv = crate::test_support::serve_concurrent({
+            let requested = Arc::clone(&requested);
+            let release = Arc::clone(&release);
+            move |request| {
+                let requested = Arc::clone(&requested);
+                let release = Arc::clone(&release);
+                async move {
+                    if request
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer synthetic-session-a")
+                    {
+                        requested.add_permits(1);
+                        release.acquire().await.unwrap().forget();
+                    }
+                    crate::test_support::Reply::status("401 Unauthorized")
+                }
+            }
+        })
+        .await;
+        let strict = |token| {
+            rt.scope(rt.state.catalog.fetch_developer_profile_with_cache(
+                "octocat",
+                Some(token),
+                Default::default(),
+                Default::default(),
+                Some(&srv.base),
+            ))
+        };
+        let mut recorded = EventRecorder::new(&rt.events);
+        let identity_started = Semaphore::new(0);
+        let finish_identity = Semaphore::new(0);
+        let refresh = crate::services::oauth::get_oauth_user_with(&rt.state, |token| {
+            let identity_started = &identity_started;
+            let finish_identity = &finish_identity;
+            async move {
+                assert!(
+                    token == "synthetic-session-a",
+                    "must fetch the captured identity"
+                );
+                identity_started.add_permits(1);
+                finish_identity.acquire().await.unwrap().forget();
+                Err("401 Unauthorized".to_string())
+            }
+        });
+        let (old, identity, ()) = tokio::join!(strict("synthetic-session-a"), refresh, async {
+            tokio::time::timeout(Duration::from_secs(3), requested.acquire_many(2))
+                .await
+                .expect("both old requests must be sent")
+                .unwrap()
+                .forget();
+            identity_started.acquire().await.unwrap().forget();
+            write_session("synthetic-session-b", "bob");
+            finish_identity.add_permits(1);
+            release.add_permits(2);
+        });
+        let _ = old;
+        assert!(identity
+            .unwrap()
+            .is_some_and(|u| u.login == "bob" && !u.is_expired));
+        assert!(
+            recorded
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "a stale 401 must not emit an expiry notification"
+        );
+        assert!(rt.state.active_github_token().as_deref() == Some("synthetic-session-b"));
+        assert!(
+            rt.state
+                .db()
+                .unwrap()
+                .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)
+                .unwrap()
+                .as_deref()
+                == Some("synthetic-session-b")
+        );
+        let (user, has_oauth) = crate::oauth::load_oauth_user_snapshot(&rt.state.db().unwrap());
+        assert!(has_oauth);
+        assert!(user.is_some_and(|u| u.login == "bob" && !u.is_expired));
+
+        let _ = strict("synthetic-session-b").await;
+        assert!(matches!(
+            recorded.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::OAuthExpired)
+        ));
+        let (user, has_oauth) = crate::oauth::load_oauth_user_snapshot(&rt.state.db().unwrap());
+        assert!(!has_oauth);
+        assert!(user.is_some_and(|u| u.login == "bob" && u.is_expired));
+    }
+
+    #[tokio::test]
+    async fn queued_401_is_rechecked_after_a_same_token_login() {
+        use yezi_net::signals::AuthAttempt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        let fixture = "synthetic-reused-credential";
+        let user = crate::oauth::OAuthUser {
+            login: "octocat".into(),
+            avatar_url: String::new(),
+            has_list_scope: true,
+            has_org_scope: true,
+            is_expired: false,
+        };
+        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user));
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            "Bearer synthetic-reused-credential".parse().unwrap(),
+        );
+        let mut events = EventRecorder::new(&rt.events);
+        let attempt = AuthAttempt::for_headers(Some(&rt.state.signals), &headers);
+        assert!(attempt.check_401(401, "queued-401-fixture"));
+        // On the current-thread runtime no worker can receive this until the
+        // first await, after the new generation is already committed.
+        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user));
+        assert!(events
+            .recv_timeout(Duration::from_millis(250))
+            .await
+            .is_none());
+        assert!(rt.state.active_github_token().as_deref() == Some(fixture));
+
+        let attempt = AuthAttempt::for_headers(Some(&rt.state.signals), &headers);
+        assert!(attempt.check_401(401, "current-401-fixture"));
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::OAuthExpired)
+        ));
+        assert!(rt.state.active_github_token().is_none());
     }
 
     #[tokio::test]

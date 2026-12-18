@@ -456,6 +456,7 @@ export const App: React.FC = () => {
 
       <div className="app-body">
         <Sidebar
+          oauthUser={oauthUser}
           currentView={currentView}
           onSelectView={navigate}
           updatesCount={myApps.updatableInstalledCount}
@@ -619,6 +620,7 @@ export const App: React.FC = () => {
             {currentView === 'settings' && (
               <React.Suspense fallback={null}>
                 <SettingsView
+                  oauthUser={oauthUser}
                   catalogSync={catalogSync}
                   onSelectMirror={handleSelectMirror}
                   theme={settings.theme}

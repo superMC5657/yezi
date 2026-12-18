@@ -424,7 +424,7 @@ pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>>
         let installed = db.get_installed_apps()?;
         // 规则读取 fail-closed（与 `check_for_updates` 同口径）。
         let rules = db.get_all_rules()?;
-        let rows = db.get_cached_updates().unwrap_or_default();
+        let rows = db.get_cached_updates()?;
         (installed, rules, rows)
     };
     let installed_map: HashMap<_, _> = installed

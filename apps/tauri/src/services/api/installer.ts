@@ -368,8 +368,8 @@ export async function getCachedUpdates(): Promise<UpdateItem[]> {
 
 export async function onUpdateItemFound(callback: (item: UpdateItem) => void): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<UpdateItem>('yezi://update-item-found', (e) => {
-    callback(e.payload);
+  return listen<UpdateItem & { resync_generation?: number }>('yezi://update-item-found', (e) => {
+    if (e.payload.resync_generation === undefined) callback(e.payload);
   });
 }
 

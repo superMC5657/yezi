@@ -51,9 +51,11 @@ fn is_insufficient_scopes(err: &serde_json::Value) -> bool {
 /// 拉取当前令牌对应的 GitHub 用户（`login` + `avatar_url` + `has_list_scope` + `has_org_scope`）。
 pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     let client = authed_client()?;
+    let headers = auth_headers(token)?;
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
     let req = client
         .get(format!("{}/user", GITHUB_API_BASE))
-        .headers(auth_headers(token)?);
+        .headers(headers);
     let resp = super::send_api(req)
         .await
         .map_err(|e| format!("获取 GitHub 用户信息失败: {}", e))?;
@@ -68,7 +70,7 @@ pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     let has_org_scope = scopes
         .iter()
         .any(|part| matches!(part.as_str(), "read:org" | "write:org" | "admin:org"));
-    if crate::check_auth_expired(resp.status().as_u16(), "op=fetch_user") {
+    if auth_attempt.check_401(resp.status().as_u16(), "op=fetch_user") {
         // 401 warn：只记结论与操作，不记 token / body。
         return Err("GitHub 授权已失效 (401)，请重新登录".to_string());
     }

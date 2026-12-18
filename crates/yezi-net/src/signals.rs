@@ -12,14 +12,85 @@ tokio::task_local! {
 
 static PROCESS_DEFAULT_SIGNALS: OnceLock<RwLock<Option<RuntimeSignals>>> = OnceLock::new();
 
+#[derive(Default)]
+struct QuotaSnapshot {
+    complete: bool,
+    latest: std::collections::BTreeMap<String, HostQuotaEvent>,
+}
+
+#[derive(Default)]
+struct OAuthSession {
+    generation: u64,
+    fingerprint: Option<String>,
+}
+
+/// A request's revocation authority, bound before transport to the credential it
+/// really sends and to one runtime. Neither the secret nor its digest leaves
+/// the process or appears in debug output, a header, or an event.
+pub struct AuthAttempt {
+    stamp: Option<(RuntimeSignals, u64)>,
+}
+
+impl AuthAttempt {
+    fn for_token(signals: Option<&RuntimeSignals>, token: Option<&str>) -> Self {
+        let stamp = token.filter(|token| !token.is_empty()).and_then(|token| {
+            let signals = signals
+                .cloned()
+                .or_else(|| TASK_SIGNALS.try_with(Clone::clone).ok())?;
+            let fingerprint = yezi_model::sha256_digest_hex(token.as_bytes());
+            let generation = {
+                let session = signals.oauth_session.lock().ok()?;
+                if session.fingerprint.as_ref() != Some(&fingerprint) {
+                    return None;
+                }
+                session.generation
+            };
+            Some((signals, generation))
+        });
+        Self { stamp }
+    }
+
+    pub fn for_headers(
+        signals: Option<&RuntimeSignals>,
+        headers: &reqwest::header::HeaderMap,
+    ) -> Self {
+        let token = headers
+            .get(reqwest::header::AUTHORIZATION)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|header| header.split_once(' '))
+            .filter(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token")
+            })
+            .map(|(_, token)| token);
+        Self::for_token(signals, token)
+    }
+
+    /// Return the HTTP status classification even if the failed request has no
+    /// authority to change the currently logged-in OAuth account.
+    pub fn check_401(&self, status: u16, ctx: &str) -> bool {
+        if status != 401 {
+            return false;
+        }
+        if let Some((signals, generation)) = &self.stamp {
+            if signals.is_auth_generation(*generation) {
+                signals.send_auth_expired(*generation);
+                log_auth_expired(ctx);
+            }
+        }
+        true
+    }
+}
+
 /// 实例级信号路由：绑定特定 `CoreRuntime` 的事件总线与后台落库/吊销通道，
 /// 经 Tokio task-local 或显式注入传递，同进程内多个运行时实例（含测试）互不串扰。
 #[derive(Clone)]
 pub struct RuntimeSignals {
     pub(crate) clients: Arc<crate::client_registry::HttpClientRegistry>,
     events: Arc<EventHub>,
+    latest_quotas: Arc<Mutex<QuotaSnapshot>>,
     quota_tx: Option<mpsc::UnboundedSender<HostQuotaEvent>>,
-    auth_tx: Option<mpsc::UnboundedSender<()>>,
+    auth_tx: Option<mpsc::UnboundedSender<u64>>,
+    oauth_session: Arc<Mutex<OAuthSession>>,
 }
 
 impl RuntimeSignals {
@@ -28,25 +99,29 @@ impl RuntimeSignals {
         Self {
             events,
             clients: Default::default(),
+            latest_quotas: Default::default(),
             quota_tx: None,
             auth_tx: None,
+            oauth_session: Default::default(),
         }
     }
 
     pub fn with_channels(
         events: Arc<EventHub>,
         quota_tx: mpsc::UnboundedSender<HostQuotaEvent>,
-        auth_tx: mpsc::UnboundedSender<()>,
+        auth_tx: mpsc::UnboundedSender<u64>,
     ) -> Self {
         Self {
             events,
             clients: Default::default(),
+            latest_quotas: Default::default(),
             quota_tx: Some(quota_tx),
             auth_tx: Some(auth_tx),
+            oauth_session: Default::default(),
         }
     }
 
-    /// 注册进程级兜底信号路由（仅生产运行时调用），避免未包裹 `state.scope(...)` 的路径静默丢失 401/限流信号。
+    /// 注册进程级兜底信号路由（仅生产运行时调用），避免未包裹 `state.scope(...)` 的路径静默丢失限流信号。
     /// 任务局部作用域始终优先，因此同进程多实例测试互不串扰。
     pub fn install_process_default(&self) {
         let cell = PROCESS_DEFAULT_SIGNALS.get_or_init(|| RwLock::new(None));
@@ -72,13 +147,66 @@ impl RuntimeSignals {
         self.events.emit(CoreEvent::AffinityUpdated);
     }
 
-    pub fn notify_auth_expired(&self) {
+    /// Call under the Core credential-write lock for every login, revocation or
+    /// logout, including a new login that presents the same token.
+    pub fn replace_oauth_session(&self, oauth_token: Option<&str>) {
+        let mut session = self.oauth_session.lock().unwrap_or_else(|e| e.into_inner());
+        session.generation += 1;
+        session.fingerprint =
+            oauth_token.map(|token| yezi_model::sha256_digest_hex(token.as_bytes()));
+    }
+
+    pub fn is_auth_generation(&self, generation: u64) -> bool {
+        self.oauth_session
+            .lock()
+            .is_ok_and(|session| session.generation == generation)
+    }
+
+    fn send_auth_expired(&self, generation: u64) {
         if let Some(ref tx) = self.auth_tx {
-            let _ = tx.send(());
+            let _ = tx.send(generation);
         }
     }
 
+    /// Explicit runtime notification, not a transport's response classifier.
+    /// HTTP requests must instead retain an AuthAttempt from before sending.
+    pub fn notify_auth_expired(&self) {
+        if let Ok(session) = self.oauth_session.lock() {
+            self.send_auth_expired(session.generation);
+        }
+    }
+
+    /// Read the persisted baseline once; live observations always win, including ones
+    /// received concurrently with the cold read. A failed cold read remains retryable.
+    pub fn quota_snapshot(
+        &self,
+        cold: impl FnOnce() -> Option<Vec<HostQuotaEvent>>,
+    ) -> Option<Vec<HostQuotaEvent>> {
+        let lock = || self.latest_quotas.lock().unwrap_or_else(|e| e.into_inner());
+        let state = lock();
+        if state.complete {
+            return Some(state.latest.values().cloned().collect());
+        }
+        drop(state);
+        let baseline = cold()?;
+        let mut state = lock();
+        if !state.complete {
+            for row in baseline {
+                state
+                    .latest
+                    .entry(row.host.to_ascii_lowercase())
+                    .or_insert(row);
+            }
+            state.complete = true;
+        }
+        Some(state.latest.values().cloned().collect())
+    }
+
     pub fn notify_rate_limit_event(&self, ev: HostQuotaEvent) {
+        let mut latest = self.latest_quotas.lock().unwrap_or_else(|e| e.into_inner());
+        latest
+            .latest
+            .insert(ev.host.to_ascii_lowercase(), ev.clone());
         if let Some(ref tx) = self.quota_tx {
             let _ = tx.send(ev);
         }
@@ -88,26 +216,29 @@ impl RuntimeSignals {
 /// 401 统一收敛（通知 + warn 日志），返回是否命中过期。
 /// 30 秒内并发请求命中 401 仅记录一条日志，避免详情并发子请求重复刷屏。
 pub fn check_auth_expired_with(signals: Option<&RuntimeSignals>, status: u16, ctx: &str) -> bool {
+    if status != 401 {
+        return false;
+    }
+    if let Some(sig) = signals {
+        sig.notify_auth_expired();
+    } else {
+        notify_auth_expired();
+    }
+    log_auth_expired(ctx);
+    true
+}
+
+fn log_auth_expired(ctx: &str) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST_401_LOG_MS: AtomicU64 = AtomicU64::new(0);
-    if status == 401 {
-        if let Some(sig) = signals {
-            sig.notify_auth_expired();
-        } else {
-            notify_auth_expired();
-        }
-        let now = yezi_model::now_ms();
-        let prev = LAST_401_LOG_MS.load(Ordering::Relaxed);
-        if now.saturating_sub(prev) >= 30_000
-            && LAST_401_LOG_MS
-                .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
-                .is_ok()
-        {
-            log::warn!(target: "oauth", "auth expired status=401 {}", ctx);
-        }
-        true
-    } else {
-        false
+    let now = yezi_model::now_ms();
+    let prev = LAST_401_LOG_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) >= 30_000
+        && LAST_401_LOG_MS
+            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+    {
+        log::warn!(target: "oauth", "auth expired status=401 {}", ctx);
     }
 }
 
@@ -228,6 +359,7 @@ pub async fn probe_and_announce_rate_limit_with(
 ) -> Option<(u32, u32, Option<i64>)> {
     let client = shared_http_client();
     let headers = probe_headers(token);
+    let attempt = AuthAttempt::for_headers(signals, &headers);
     if let Ok(resp) = client
         .get("https://api.github.com/rate_limit")
         .headers(headers)
@@ -236,13 +368,7 @@ pub async fn probe_and_announce_rate_limit_with(
     {
         let quotas = extract_rate_limit_headers(resp.headers());
         notify_rate_limit_with(signals, "github.com", resp.headers());
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            if let Some(sig) = signals {
-                sig.notify_auth_expired();
-            } else {
-                notify_auth_expired();
-            }
-        }
+        attempt.check_401(resp.status().as_u16(), "op=rate-limit");
         quotas
     } else {
         None

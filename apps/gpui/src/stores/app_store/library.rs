@@ -221,8 +221,10 @@ impl AppStore {
             async move { core.oauth().get_oauth_user().await },
             move |this, res, cx| {
                 if seq == this.oauth_load_seq {
-                    this.apply_oauth_user(res.ok().flatten(), cx);
-                    cx.notify();
+                    if let Ok(user) = res {
+                        this.apply_oauth_user(user, cx);
+                        cx.notify();
+                    }
                 }
             },
         )

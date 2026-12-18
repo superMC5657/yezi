@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
-import { AppSettings } from '../types';
+import { AppSettings, OAuthUser } from '../types';
 import { tauriApi } from '../services/api';
 import { ViewShell } from './ViewShell';
 import { AppearanceSection } from './SettingsView/sections/AppearanceSection';
@@ -35,6 +35,7 @@ const SettingsSection: React.FC<SettingsSectionProps> = ({ title, children }) =>
 );
 
 interface SettingsViewProps {
+  oauthUser?: OAuthUser | null;
   catalogSync: CatalogSync;
   onSelectMirror: (id: string) => Promise<void>;
   theme: 'light' | 'dark' | 'system';
@@ -47,6 +48,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  oauthUser,
   catalogSync,
   onSelectMirror,
   theme,
@@ -280,6 +282,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {showNetwork && (
         <SettingsSection title={t('settings.network_data')}>
           <NetworkDataSection
+            oauthUser={oauthUser}
             proxyInput={proxyInput}
             setProxyInput={(value) => {
               editingMirror.current = true;

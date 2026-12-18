@@ -6,6 +6,7 @@ pub use yezi_model::date_utils;
 pub use yezi_net::{app_dirs, config, events, forge, log_support, mirror, proxy};
 pub mod models;
 pub use yezi_assets as release_assets;
+pub mod event_stream;
 pub mod runtime;
 pub use yezi_scanner as scanner;
 #[cfg(test)]

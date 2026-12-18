@@ -179,6 +179,7 @@ impl CatalogService {
 
         let headers = super::http::bearer_headers(token);
 
+        let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
         let user_key = Self::dev_user_endpoint(dev);
         let repos_key = Self::dev_repos_endpoint(dev);
         let (user_outcome, repos_outcome) = tokio::join!(
@@ -202,7 +203,7 @@ impl CatalogService {
             && (matches!(user_outcome, EtagGetOutcome::Unauthorized)
                 || matches!(repos_outcome, EtagGetOutcome::Unauthorized))
         {
-            crate::check_auth_expired(401, "developer_profile");
+            auth_attempt.check_401(401, "developer_profile");
         }
         let now = crate::now_secs();
         let mut etag_writes: Vec<EtagWrite> = Vec::new();

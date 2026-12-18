@@ -1,14 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { CountBadge } from './CountBadge';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { OAuthUser, VIEW_TYPES, ViewType } from '../types';
-import { tauriApi } from '../services/api';
 import { GitHubIcon, PlatformIcon } from './icons/PlatformIcons';
 import { PLATFORM_IDS, PLATFORM_META, type PlatformId } from '../lib/platformFilter';
 import { CachedAvatar } from './CachedAvatar';
 
 interface SidebarProps {
+  oauthUser?: OAuthUser | null;
   currentView: ViewType;
   onSelectView: (view: ViewType) => void;
   /** 「我的应用」角标：可用更新数（可操作的数字比已装总数更有用）；缺席/0 时不渲染。 */
@@ -155,27 +155,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onResetPlatforms,
   platformCounts,
   pendingCount = 0,
+  oauthUser = null,
 }) => {
-  const [oauthUser, setOauthUser] = useState<OAuthUser | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      tauriApi.getOAuthUser().then((u) => {
-        if (!cancelled) setOauthUser(u);
-      }).catch(() => {
-        if (!cancelled) setOauthUser(null);
-      });
-    };
-    load();
-    window.addEventListener('yezi:oauth-changed', load);
-    window.addEventListener('yezi:data-imported', load);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('yezi:oauth-changed', load);
-      window.removeEventListener('yezi:data-imported', load);
-    };
-  }, []);
   const { t } = useTranslation();
   const selectedCount = PLATFORM_IDS.filter((id) => selectedPlatforms.has(id)).length;
   const isAllPlatforms = selectedCount === PLATFORM_IDS.length;

@@ -85,6 +85,8 @@ impl AppStore {
         let inventory_seq = self.library.begin_inventory();
         let custom_seq = self.custom_reload_seq;
         let catalog_seq = self.catalog_load_seq;
+        let updates_revision = self.updates_revision;
+        let resync_generation = self.last_resync_generation;
         spawn_core(
             cx,
             async move {
@@ -107,7 +109,7 @@ impl AppStore {
                     social_facade.get_recently_viewed_apps(),
                     oauth_facade.get_oauth_user(),
                 );
-                let cached_updates = core.updates().get_cached_updates().unwrap_or_default();
+                let cached_updates = core.updates().get_cached_updates().ok();
                 let startup_catalog_synced = core.catalog().consume_startup_catalog_synced();
                 let host_quotas = core.network().list_host_quotas().unwrap_or_default();
 
@@ -123,7 +125,7 @@ impl AppStore {
                     catalog_apps: catalog_res.unwrap_or_default(),
                     installed_apps: installed_res.unwrap_or_default(),
                     recent_views: recent_res.unwrap_or_default(),
-                    oauth_user: oauth_res.ok().flatten(),
+                    oauth_user: oauth_res.ok(),
                     host_quotas,
                     startup_catalog_synced,
                 }
@@ -146,7 +148,11 @@ impl AppStore {
                 }
                 if this.library.inventory_current(inventory_seq) {
                     this.library.set_installed_apps(snap.installed_apps);
-                    this.library.replace_updates(snap.cached_updates);
+                    if this.updates_revision == updates_revision {
+                        if let Some(rows) = snap.cached_updates {
+                            this.library.replace_updates(rows);
+                        }
+                    }
                 } else if !this.library.inventory_superseded(inventory_seq) {
                     this.refresh_installed_apps(cx);
                 }
@@ -154,9 +160,12 @@ impl AppStore {
                     this.catalog.set_recently_viewed(snap.recent_views);
                 }
                 if this.oauth_load_seq == 0 {
-                    this.apply_oauth_user(snap.oauth_user, cx);
+                    if let Some(user) = snap.oauth_user {
+                        this.apply_oauth_user(user, cx);
+                    }
                 }
-                if !snap.host_quotas.is_empty() {
+                if this.last_resync_generation == resync_generation && !snap.host_quotas.is_empty()
+                {
                     this.library.replace_host_quotas(snap.host_quotas);
                 }
                 let catalog_ref = &this.catalog;

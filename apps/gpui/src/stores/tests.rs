@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app_runtime::{
-    bootstrap_core, build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_rx,
+    bootstrap_core, build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_stream,
     YeziGlobal,
 };
 use crate::i18n::Locale;
@@ -796,7 +796,8 @@ async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestApp
             total_found: 1,
         }),
     ];
-    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let tx = yezi_core::events::EventHub::new(16);
+    let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
     let (single, batch, single_events, batch_events) = cx.update(|cx| {
         crate::window::init_components(cx);
         Locale::init(cx, Locale::EnUs);
@@ -837,11 +838,11 @@ async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestApp
     });
     for event in events {
         cx.update(|cx| single.update(cx, |s, cx| s.handle_core_event(&event, cx)));
-        tx.send(event).unwrap();
+        tx.emit(event);
     }
     drop(tx);
     frame_trace::enable_for_test();
-    cx.update(|cx| spawn_core_event_pump_with_rx(rx, core, cx))
+    cx.update(|cx| spawn_core_event_pump_with_stream(rx, cx))
         .await;
     assert_eq!(*single_events.borrow(), *batch_events.borrow());
     assert!(matches!(batch_events.borrow().as_slice(), [
@@ -930,7 +931,7 @@ async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &m
     }
 
     let small_hub = EventHub::new(2);
-    let rx = small_hub.subscribe();
+    let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &small_hub);
 
     let (store, _pump) = cx.update(|cx| {
         crate::window::init_components(cx);
@@ -938,7 +939,7 @@ async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &m
         YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
         theme::init(cx);
         let store = AppStore::init(cx);
-        let pump = spawn_core_event_pump_with_rx(rx, Arc::clone(&core), cx);
+        let pump = spawn_core_event_pump_with_stream(rx, cx);
         (store, pump)
     });
 
@@ -2300,4 +2301,42 @@ async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestA
         .filter(|ev| matches!(ev, CoreEvent::UpdateCheckFinished(done) if done.total_checked == 0))
         .count();
     assert_eq!(finishes, 1);
+}
+
+#[gpui::test]
+fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_snapshot(
+    cx: &mut TestAppContext,
+) {
+    use yezi_core::runtime::RuntimeSnapshot;
+    let store = cx.update(AppStore::init);
+    store.update(cx, |s, cx| {
+        let mut snap = RuntimeSnapshot {
+            generation: 1,
+            downloads: vec![],
+            cached_updates: Some(vec![make_update("acme/new")]),
+            oauth_user: Some(Some(OAuthUser {
+                login: "current".into(),
+                avatar_url: String::new(),
+                is_expired: false,
+                has_list_scope: true,
+                has_org_scope: true,
+            })),
+            host_quotas: None,
+        };
+        s.handle_resync_snapshot(&snap, cx);
+        snap.generation = 3;
+        snap.oauth_user = None;
+        snap.cached_updates = None;
+        s.handle_resync_snapshot(&snap, cx);
+        snap.generation = 2;
+        snap.oauth_user = Some(None);
+        snap.cached_updates = Some(vec![]);
+        s.handle_resync_snapshot(&snap, cx);
+        assert_eq!(s.library.active_login(), Some("current"));
+        assert_eq!(s.library.updates.len(), 1);
+        snap.generation = 4;
+        s.handle_resync_snapshot(&snap, cx);
+        assert!(s.library.active_login().is_none());
+        assert!(s.library.updates.is_empty());
+    });
 }

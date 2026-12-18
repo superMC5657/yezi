@@ -135,6 +135,7 @@ async fn fetch_repo_info(
     Option<EtagWrite>,
     crate::log_support::HttpDiag,
 ) {
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, base_headers);
     let (outcome, diag) = crate::github::http::get_with_etag_diag(
         client,
         repo_url,
@@ -159,7 +160,7 @@ async fn fetch_repo_info(
         }
         other => {
             if matches!(other, EtagGetOutcome::Unauthorized) {
-                crate::check_auth_expired(401, &format!("op=detail-repo id={}", id));
+                auth_attempt.check_401(401, &format!("op=detail-repo id={}", id));
             }
             (parse_repo_payload(repo_payload.as_ref()), None, diag)
         }
@@ -314,6 +315,7 @@ async fn fetch_readme_markdown(req: ReadmeFetch<'_>) -> (String, Option<EtagWrit
             return (r.clone(), None, "readme:cached".to_string());
         }
     }
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, req.headers);
     let (outcome, diag) = crate::github::http::get_with_etag_diag(
         req.client,
         req.url,
@@ -352,7 +354,7 @@ async fn fetch_readme_markdown(req: ReadmeFetch<'_>) -> (String, Option<EtagWrit
             }
         }
         EtagGetOutcome::Unauthorized => {
-            crate::check_auth_expired(401, &format!("op=detail-readme id={}", req.log_id));
+            auth_attempt.check_401(401, &format!("op=detail-readme id={}", req.log_id));
             if let Some(r) = req.cached_readme {
                 r.clone()
             } else {
@@ -597,6 +599,7 @@ impl CatalogService {
 
         let release_url = crate::github::github_latest_release_endpoint(&owner, &repo);
         let repo_url = crate::github::github_repo_endpoint(&owner, &repo);
+        let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &base_headers);
         let ((release_outcome, rel_diag), (repo_info, repo_etag_write, repo_diag)) = tokio::join!(
             crate::github::http::get_with_etag_diag(
                 client,
@@ -626,7 +629,7 @@ impl CatalogService {
         // get_with_etag_diag 已做限流上报。
         let is_auth_unauthorized = matches!(release_outcome, EtagGetOutcome::Unauthorized);
         if is_auth_unauthorized {
-            crate::notify_auth_expired();
+            auth_attempt.check_401(401, &format!("op=detail-release id={id}"));
         }
 
         if matches!(release_outcome, EtagGetOutcome::NotModified) {

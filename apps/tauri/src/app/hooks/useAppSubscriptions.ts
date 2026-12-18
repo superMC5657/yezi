@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import type { AppSummary, OAuthUser } from '../../types';
 import { applyRuntimeConfigOverride } from '../../config/projectConfig';
@@ -66,6 +66,7 @@ export function useAppSubscriptions({
   const { currentSearchIdRef, activeQuery, localResultSeqRef } = searchContext;
   const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot } = library;
 
+  const startupAuthRead = useRef<Promise<OAuthUser | null> | undefined>(undefined);
   const captureSettingsSnapshotRef = useLatestRef(captureSettingsSnapshot);
   const showToastRef = useLatestRef(notify.showToast);
   const tRef = useLatestRef(notify.t);
@@ -223,31 +224,56 @@ export function useAppSubscriptions({
   // OAuth 登录态 + 备份导入刷新
   useEffect(() => {
     const ctx = newMountCtx();
-    const loadOAuthUser = () => {
-      tauriApi
-        .getOAuthUser()
-        .then((u) => {
-          if (ctx.mounted) setOAuthUser(u);
-        })
-        .catch(() => {
-          if (ctx.mounted) setOAuthUser(null);
-        });
+    let authRead = 0;
+    let lastGeneration = 0;
+    let pendingAuth: { generation: number; read: number } | undefined;
+    const loadOAuthUser = (startup = false) => {
+      const read = ++authRead;
+      const request = (startup && startupAuthRead.current) || tauriApi.getOAuthUser();
+      if (startup) startupAuthRead.current = request;
+      request.then((user) => {
+        if (ctx.mounted && read === authRead) setOAuthUser(user);
+      }).catch(() => {}).finally(() => {
+        if (startupAuthRead.current === request) startupAuthRead.current = undefined;
+      });
     };
-    loadOAuthUser();
-    const handleOAuthChanged = () => {
-      loadOAuthUser();
+    loadOAuthUser(true);
+    const handleOAuthChanged = (event: Event) => {
+      if (!(event as CustomEvent).detail?.recovered) loadOAuthUser();
     };
     trackSubscription(
       ctx,
-      tauriApi.onOAuthExpired(() => {
+      tauriApi.onOAuthExpired((recovered) => {
+        if (!ctx.mounted) return;
         forgetPrivateStarredQueries();
+        if (recovered) {
+          // Even when the account has logged in again, forget caches from the old session.
+          window.dispatchEvent(new CustomEvent('yezi:oauth-changed', { detail: { recovered: true } }));
+          return;
+        }
         if (ctx.mounted) {
           showToastRef.current(tRef.current('toast.github_auth_expired'), 'warning');
-          loadOAuthUser();
           window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
         }
       }),
     );
+
+    trackSubscription(ctx, tauriApi.onResyncSnapshot((snap) => {
+      if (!ctx.mounted || snap.generation <= lastGeneration || snap.generation < (pendingAuth?.generation ?? 0)) return;
+      if (snap.pending) {
+        pendingAuth = { generation: snap.generation, read: authRead };
+        window.dispatchEvent(new CustomEvent('yezi:recovery-started', { detail: snap.generation }));
+        return;
+      }
+      lastGeneration = snap.generation;
+      if ((pendingAuth?.generation !== snap.generation || pendingAuth.read === authRead) && snap.oauth_user !== undefined) {
+        ++authRead;
+        setOAuthUser(snap.oauth_user);
+      }
+      if (Array.isArray(snap.cached_updates)) {
+        window.dispatchEvent(new CustomEvent('yezi:replace-updates', { detail: { generation: snap.generation, rows: snap.cached_updates } }));
+      }
+    }));
 
     let snapshotRead = 0;
     const reloadLibrary = (source?: 'startup') => {
@@ -263,7 +289,7 @@ export function useAppSubscriptions({
       }).catch(() => {});
     };
     listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);
-    listenWindowEvent(ctx, 'yezi:data-imported', () => reloadLibrary());
+    listenWindowEvent(ctx, 'yezi:data-imported', () => { loadOAuthUser(); reloadLibrary(); });
     reloadLibrary('startup');
     return () => {
       releaseMountCtx(ctx);

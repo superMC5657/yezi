@@ -204,6 +204,8 @@ pub(crate) async fn fetch_trends_text(
             None
         };
         let auth = trends_auth_headers(&host, token.as_deref());
+        let auth_attempt =
+            yezi_net::signals::AuthAttempt::for_headers(Some(state.signals()), &auth);
         let has_auth = auth.contains_key(reqwest::header::AUTHORIZATION);
         let outcome = send_trends_once_with(
             &crate::shared_http_client(),
@@ -216,7 +218,7 @@ pub(crate) async fn fetch_trends_text(
             if let TrendSend::Resp(ref resp) = outcome {
                 state.notify_rate_limit("github.com", resp.headers());
                 if should_notify_trends_auth_expired(is_api, has_auth, resp.status().as_u16()) {
-                    state.check_auth_expired(401, "github.com");
+                    auth_attempt.check_401(401, "github.com");
                 }
             }
         }

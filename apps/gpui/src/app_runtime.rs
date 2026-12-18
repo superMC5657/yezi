@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use yezi_core::event_stream::{BridgedEvent, CoreEventStream};
 use yezi_core::events::CoreEvent;
 use yezi_core::runtime::{BootstrapError, BootstrapOptions, CoreRuntime, RuntimeSnapshot};
 
@@ -227,7 +227,7 @@ where
     on_core_event_with_coverage(cx, move |event, _, cx| handler(event, cx))
 }
 
-/// 第二个回调参数表示本条进度已由恢复快照覆盖。
+/// 第二个参数标识已由快照处理的进度，或恢复时补发的信号。
 pub(crate) fn on_core_event_with_coverage<F>(cx: &mut App, handler: F) -> CoreEventSubscription
 where
     F: Fn(&CoreEvent, bool, &mut App) + 'static,
@@ -311,31 +311,36 @@ fn dispatch_resync_snapshot(snapshot: &RuntimeSnapshot, cx: &mut App) {
     }
 }
 
-/// 启动全局 `CoreEvent` 主线程事件泵：订阅 `core.events.subscribe()` 并在滞后时重拉快照。
+/// Poll the shared core stream on the foreground executor.
 pub fn spawn_core_event_pump(cx: &mut App) -> Task<()> {
-    let core = Arc::clone(&YeziGlobal::global(cx).core);
-    let rx = core.events.subscribe();
-    spawn_core_event_pump_with_rx(rx, core, cx)
+    let stream = CoreEventStream::new(YeziGlobal::global(cx).core.clone());
+    spawn_core_event_pump_with_stream(stream, cx)
 }
 
 const MAX_BATCH_EVENTS: usize = 64;
 const BATCH_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
-/// 使用指定广播接收端启动 `CoreEvent` 事件泵（便于测试注入小容量通道触发 `Lagged`）。
-pub fn spawn_core_event_pump_with_rx(
-    mut rx: tokio::sync::broadcast::Receiver<CoreEvent>,
-    core: Arc<CoreRuntime>,
+pub(crate) fn spawn_core_event_pump_with_stream(
+    mut stream: CoreEventStream,
     cx: &mut App,
 ) -> Task<()> {
     let _ = ensure_registry(cx);
     let mut retained = 0;
     let mut restored = std::collections::HashSet::new();
     cx.spawn(async move |cx: &mut AsyncApp| loop {
-        let error = match rx.recv().await {
-            Ok(mut event) => {
+        let mut ui_fence = None;
+        match stream
+            .next(|_| {
+                ui_fence = cx.update(|cx| {
+                    crate::stores::AppStore::try_global(cx).map(|s| s.read(cx).recovery_versions())
+                });
+            })
+            .await
+        {
+            Some(BridgedEvent::Event(mut event)) => {
                 let deadline = cx.background_executor().now() + BATCH_BUDGET;
                 let mut count = 0;
-                let end = cx.update(|cx| loop {
+                cx.update(|cx| loop {
                     let covered = retained > 0
                         && matches!(&event, CoreEvent::DownloadProgress(p)
                         if restored.contains(&yezi_core::forge::canonical_lookup_id(&p.task_id)));
@@ -348,49 +353,55 @@ pub fn spawn_core_event_pump_with_rx(
                     dispatch_core_event(&event, covered, cx);
                     count += 1;
                     if count >= MAX_BATCH_EVENTS || cx.background_executor().now() >= deadline {
-                        break None;
+                        break;
                     }
-                    match rx.try_recv() {
-                        Ok(next) => event = next,
-                        Err(err) => break Some(err),
+                    match stream.try_event() {
+                        Some(next) => event = next,
+                        None => break,
                     }
                 });
                 if crate::frame_trace::enabled() {
-                    crate::frame_trace::batch(count, rx.len());
+                    crate::frame_trace::batch(count, stream.backlog());
                 }
-                match end {
-                    None => {
-                        tokio::task::yield_now().await;
-                        continue;
-                    }
-                    Some(TryRecvError::Empty) => continue,
-                    Some(TryRecvError::Closed) => RecvError::Closed,
-                    Some(TryRecvError::Lagged(skipped)) => RecvError::Lagged(skipped),
-                }
+                tokio::task::yield_now().await;
             }
-            Err(err) => err,
-        };
-        match error {
-            RecvError::Lagged(skipped) => {
+            Some(BridgedEvent::Resync {
+                skipped,
+                mut snapshot,
+                missed_signals,
+            }) => {
                 crate::frame_trace::count("event.lagged");
                 log::warn!(
                     target: "app",
                     "core event pump lagged by {skipped} events; resyncing snapshot"
                 );
                 // 已入队且已重建的进度只补齐缺失元数据，恢复回调期间新入队的事件仍须消费。
-                retained = rx.len();
-                let snapshot = core.resync_snapshot();
+                retained = stream.retained_len();
                 restored = snapshot
                     .downloads
                     .iter()
                     .map(|task| task.task_id.clone())
                     .collect();
                 cx.update(|cx| {
+                    if let (Some(before), Some(store)) =
+                        (ui_fence, crate::stores::AppStore::try_global(cx))
+                    {
+                        let current = store.read(cx).recovery_versions();
+                        if before.0 != current.0 {
+                            snapshot.oauth_user = None;
+                        }
+                        if before.1 != current.1 {
+                            snapshot.cached_updates = None;
+                        }
+                    }
                     dispatch_resync_snapshot(&snapshot, cx);
+                    for event in missed_signals {
+                        dispatch_core_event(&event, true, cx);
+                    }
                 });
                 tokio::task::yield_now().await;
             }
-            RecvError::Closed => {
+            None => {
                 crate::frame_trace::count("event.closed");
                 log::debug!(target: "app", "core event hub closed; stopping event pump");
                 break;
@@ -556,7 +567,8 @@ mod tests {
 
         let tokio = build_tokio_runtime().unwrap();
         let (_dir, core) = test_runtime(&tokio);
-        let (tx, rx) = tokio::sync::broadcast::channel(512);
+        let tx = yezi_core::events::EventHub::new(512);
+        let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
         let events = Rc::new(RefCell::new(Vec::new()));
         let foreground_at = Rc::new(Cell::new(None));
         let (pump, listener) = cx.update(|cx| {
@@ -574,15 +586,15 @@ mod tests {
                         .detach();
                 }
             });
-            (spawn_core_event_pump_with_rx(rx, core, cx), listener)
+            (spawn_core_event_pump_with_stream(rx, cx), listener)
         });
-        tx.send(progress("acme/a", 0)).unwrap();
+        tx.emit(progress("acme/a", 0));
         cx.run_until_parked();
         assert_eq!(events.take(), [0]);
 
         frame_trace::enable_for_test();
         for n in 1..=256 {
-            tx.send(progress("acme/a", n)).unwrap();
+            tx.emit(progress("acme/a", n));
         }
         cx.run_until_parked();
         assert_eq!(*events.borrow(), (1..=256).collect::<Vec<_>>());
@@ -592,7 +604,7 @@ mod tests {
         assert!((1..256).contains(&foreground_at.get().unwrap()));
 
         drop(listener);
-        tx.send(progress("acme/a", 257)).unwrap();
+        tx.emit(progress("acme/a", 257));
         drop(tx);
         pump.await;
         assert_eq!(events.borrow().len(), 256);
@@ -607,7 +619,8 @@ mod tests {
 
         let tokio = build_tokio_runtime().unwrap();
         let (_dir, core) = test_runtime(&tokio);
-        let (tx, rx) = tokio::sync::broadcast::channel(128);
+        let tx = yezi_core::events::EventHub::new(128);
+        let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
         let (store, pump, _listener) = cx.update(|cx| {
             let store = AppStore::init(cx);
             let listener = on_core_event(cx, |event, cx| {
@@ -621,17 +634,17 @@ mod tests {
                     });
                 }
             });
-            (store, spawn_core_event_pump_with_rx(rx, core, cx), listener)
+            (store, spawn_core_event_pump_with_stream(rx, cx), listener)
         });
         for n in 1..=65 {
-            tx.send(progress("acme/a", n)).unwrap();
+            tx.emit(progress("acme/a", n));
         }
         for state in [DownloadState::Verified, DownloadState::Installing] {
             let CoreEvent::DownloadProgress(mut p) = progress("acme/a", 512) else {
                 unreachable!()
             };
             p.state = state;
-            tx.send(CoreEvent::DownloadProgress(p)).unwrap();
+            tx.emit(CoreEvent::DownloadProgress(p));
         }
         drop(tx);
         pump.await;
@@ -649,10 +662,12 @@ mod tests {
         use crate::stores::{AppStore, DownloadTaskStatus};
         use yezi_core::models::DownloadState;
 
+        cx.executor().allow_parking();
         let tokio = build_tokio_runtime().unwrap();
         let (_dir, core) = test_runtime(&tokio);
-        let (tx, rx) = tokio::sync::broadcast::channel(2);
-        tx.send(CoreEvent::AffinityUpdated).unwrap();
+        let tx = yezi_core::events::EventHub::new(2);
+        let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
+        tx.emit(CoreEvent::AffinityUpdated);
         for state in [DownloadState::Verified, DownloadState::Installing] {
             let CoreEvent::DownloadProgress(mut p) = progress("ACME/A", 512) else {
                 unreachable!()
@@ -667,13 +682,13 @@ mod tests {
                 p.file_name = Some("tool.zip".into());
             }
             core.state.downloads.record_progress(&p);
-            tx.send(CoreEvent::DownloadProgress(p)).unwrap();
+            tx.emit(CoreEvent::DownloadProgress(p));
         }
         drop(tx);
         let (store, pump) = cx.update(|cx| {
             (
                 AppStore::init(cx),
-                spawn_core_event_pump_with_rx(rx, core, cx),
+                spawn_core_event_pump_with_stream(rx, cx),
             )
         });
         pump.await;
@@ -692,9 +707,10 @@ mod tests {
 
         let tokio = build_tokio_runtime().unwrap();
         let (_dir, core) = test_runtime(&tokio);
-        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        let tx = yezi_core::events::EventHub::new(16);
+        let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
         for _ in 0..5 {
-            tx.send(CoreEvent::AffinityUpdated).unwrap();
+            tx.emit(CoreEvent::AffinityUpdated);
         }
         drop(tx);
 
@@ -705,7 +721,7 @@ mod tests {
                 clock.advance_clock(Duration::from_millis(1))
             })
             .detach();
-            spawn_core_event_pump_with_rx(rx, core, cx)
+            spawn_core_event_pump_with_stream(rx, cx)
         });
         pump.await;
         assert_eq!(frame_trace::value("batch.events"), 5);
@@ -719,6 +735,8 @@ mod tests {
         use crate::stores::{AppStore, DownloadTaskStatus};
         use yezi_core::models::DownloadState;
 
+        // Recovery really completes on Tokio's blocking pool, so its wake can cross threads.
+        cx.executor().allow_parking();
         let tokio = build_tokio_runtime().unwrap();
         let (_dir, core) = test_runtime(&tokio);
         let CoreEvent::DownloadProgress(mut terminal) = progress("acme/done", 512) else {
@@ -727,7 +745,8 @@ mod tests {
         terminal.state = DownloadState::Verified;
         core.state.downloads.record_progress(&terminal);
 
-        let (tx, rx) = tokio::sync::broadcast::channel(2);
+        let tx = yezi_core::events::EventHub::new(2);
+        let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
         let order = Rc::new(RefCell::new(Vec::new()));
         let (store, pump, listener, resync) = cx.update(|cx| {
             let store = AppStore::init(cx);
@@ -740,9 +759,9 @@ mod tests {
                 seen.borrow_mut().push(p.downloaded_bytes);
                 if p.downloaded_bytes == 1 {
                     // 在首次 recv 和下一次 try_recv 之间溢出。
-                    tx.send(progress("acme/prefix", 2)).unwrap();
-                    tx.send(progress("ACME/Done", 3)).unwrap();
-                    tx.send(progress("acme/peer", 4)).unwrap();
+                    tx.emit(progress("acme/prefix", 2));
+                    tx.emit(progress("ACME/Done", 3));
+                    tx.emit(progress("acme/peer", 4));
                 }
             });
             let seen = order.clone();
@@ -757,13 +776,13 @@ mod tests {
             });
             (
                 store,
-                spawn_core_event_pump_with_rx(rx, core, cx),
+                spawn_core_event_pump_with_stream(rx, cx),
                 listener,
                 resync,
             )
         });
-        tx.send(progress("acme/prefix", 1)).unwrap();
-        cx.run_until_parked();
+        tx.emit(progress("acme/prefix", 1));
+        crate::test_support::wait_until(cx, |_| order.borrow().len() == 4);
         assert_eq!(*order.borrow(), [1, 0, 3, 4]);
         cx.read(|cx| {
             let downloads = &store.read(cx).downloads;
@@ -773,7 +792,7 @@ mod tests {
             assert_eq!(done.downloaded_bytes, 512);
         });
         drop((listener, resync));
-        tx.send(progress("acme/done", 5)).unwrap();
+        tx.emit(progress("acme/done", 5));
         drop(tx);
         pump.await;
         cx.read(|cx| {
@@ -811,7 +830,7 @@ mod tests {
             });
 
         let small_hub = EventHub::new(2);
-        let rx = small_hub.subscribe();
+        let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &small_hub);
 
         let resync_count = Arc::new(AtomicUsize::new(0));
         let resync_download_count = Arc::new(AtomicUsize::new(0));
@@ -830,6 +849,9 @@ mod tests {
             .detach();
             on_core_event(cx, move |ev, _cx| {
                 let name = match ev {
+                    CoreEvent::UpdateCheckProgress(_) => "AfterCut",
+                    CoreEvent::OAuthExpired => "OAuthExpired",
+                    CoreEvent::UpdateCheckFinished(_) => "UpdateCheckFinished",
                     CoreEvent::CatalogSynced => "CatalogSynced",
                     CoreEvent::AffinityUpdated => "AffinityUpdated",
                     _ => "Other",
@@ -838,24 +860,45 @@ mod tests {
             })
             .detach();
 
-            spawn_core_event_pump_with_rx(rx, Arc::clone(&core), cx)
+            spawn_core_event_pump_with_stream(rx, cx)
         });
 
         // Overflow capacity=2 before the pump polls to force RecvError::Lagged.
+        let (locked, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let db = core.state.db.clone();
+        let blocker = std::thread::spawn(move || {
+            let _lock = db.lock().unwrap();
+            locked.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5))
+                .expect("foreground stalled on snapshot DB lock");
+        });
+        ready.recv().unwrap();
         small_hub.emit(CoreEvent::OAuthExpired);
         small_hub.emit(CoreEvent::OAuthExpired);
         small_hub.emit(CoreEvent::CatalogSynced);
         small_hub.emit(CoreEvent::AffinityUpdated);
 
-        for _ in 0..10 {
-            cx.run_until_parked();
-            if resync_count.load(Ordering::SeqCst) >= 1
-                && received_events.lock().unwrap().len() >= 2
-            {
-                break;
-            }
-            cx.executor().timer(Duration::from_millis(5)).await;
-        }
+        small_hub.emit(CoreEvent::UpdateCheckFinished(
+            yezi_core::events::UpdateCheckFinished {
+                total_checked: 4,
+                total_found: 1,
+            },
+        ));
+        cx.run_until_parked();
+        assert_eq!(resync_count.load(Ordering::SeqCst), 0);
+        // The foreground can process a newer publication before the DB read completes.
+        small_hub.emit(CoreEvent::UpdateCheckProgress(
+            yezi_core::events::UpdateCheckProgress {
+                checked: 1,
+                total: 2,
+                app_id: "fresh/app".into(),
+                app_name: "Fresh".into(),
+            },
+        ));
+        release.send(()).unwrap();
+        blocker.join().unwrap();
+        crate::test_support::wait_until(cx, |_| received_events.lock().unwrap().len() == 5);
 
         assert_eq!(
             resync_count.load(Ordering::SeqCst),
@@ -869,7 +912,13 @@ mod tests {
         );
         assert_eq!(
             *received_events.lock().unwrap(),
-            vec!["CatalogSynced".to_string(), "AffinityUpdated".to_string()]
+            [
+                "OAuthExpired",
+                "AffinityUpdated",
+                "CatalogSynced",
+                "UpdateCheckFinished",
+                "AfterCut"
+            ]
         );
     }
 }

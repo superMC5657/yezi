@@ -326,6 +326,7 @@ export const tauriApi = {
   getDismissedWatchNotifications: socialApi.getDismissedWatchNotifications,
   restoreWatchNotification: socialApi.restoreWatchNotification,
   onWatchUpdated: socialApi.onWatchUpdated,
+  onResyncSnapshot: socialApi.onResyncSnapshot,
   onOAuthExpired: socialApi.onOAuthExpired,
   oauthDeviceStart: socialApi.oauthDeviceStart,
   oauthDevicePoll: socialApi.oauthDevicePoll,

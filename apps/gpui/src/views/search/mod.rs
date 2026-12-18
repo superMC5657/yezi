@@ -499,15 +499,16 @@ mod tests {
         use yezi_core::{oauth::OAuthUser, runtime::RuntimeSnapshot};
         let snapshot = |login: &str| RuntimeSnapshot {
             downloads: vec![],
-            cached_updates: vec![],
-            host_quotas: vec![],
-            oauth_user: Some(OAuthUser {
+            generation: if login == "alice" { 1 } else { 2 },
+            cached_updates: Some(vec![]),
+            host_quotas: Some(vec![]),
+            oauth_user: Some(Some(OAuthUser {
                 login: login.into(),
                 avatar_url: String::new(),
                 has_list_scope: true,
                 has_org_scope: true,
                 is_expired: false,
-            }),
+            })),
         };
         let store = cx.update(AppStore::init);
         let (seq, sid) = store.update(cx, |s, cx| {

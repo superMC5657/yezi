@@ -1118,6 +1118,7 @@ async fn get_release(
 ) -> (EtagGetOutcome, HttpDiag) {
     let token = state.active_github_token();
     let headers = crate::github::http::token_headers(token.as_deref());
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(Some(state.signals()), &headers);
     let (outcome, diag) = crate::github::http::get_with_etag_diag(
         &crate::shared_http_client(),
         endpoint,
@@ -1127,7 +1128,7 @@ async fn get_release(
     )
     .await;
     if matches!(outcome, EtagGetOutcome::Unauthorized) {
-        state.check_auth_expired(401, ctx);
+        auth_attempt.check_401(401, ctx);
     }
     (outcome, diag)
 }

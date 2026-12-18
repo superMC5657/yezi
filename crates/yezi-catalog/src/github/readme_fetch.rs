@@ -31,14 +31,16 @@ const MAX_ROOT_LIST_BYTES: usize = 2 * 1024 * 1024;
 
 async fn readme_api_get(
     request: reqwest::RequestBuilder,
+    headers: &reqwest::header::HeaderMap,
     timeout: std::time::Duration,
     cap: usize,
     ctx: &str,
 ) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
     use yezi_net::executor::{send, success_body};
-    send(request, timeout, cap, |resp| {
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
+    send(request.headers(headers.clone()), timeout, cap, |resp| {
         crate::notify_rate_limit("github.com", resp.headers());
-        crate::check_auth_expired(resp.status().as_u16(), ctx);
+        auth_attempt.check_401(resp.status().as_u16(), ctx);
         success_body(resp)
     })
     .await
@@ -341,7 +343,8 @@ async fn fetch_repo_default_branch(
     let canonical = crate::github::github_repo_endpoint(owner, repo);
     let url = CatalogService::request_url(&canonical, api_base);
     let resp = readme_api_get(
-        client.get(&url).headers(headers.clone()),
+        client.get(&url),
+        headers,
         api_timeout,
         MAX_ROOT_LIST_BYTES,
         &format!("op=readme-repo owner={owner} repo={repo}"),
@@ -376,6 +379,7 @@ async fn list_root_paths(
         urlencoding::encode(branch)
     );
     let contents_url = CatalogService::request_url(&canonical_contents, api_base);
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
     let mut got_success = false;
     let contents = yezi_net::executor::send(
         client.get(&contents_url).headers(headers.clone()),
@@ -384,7 +388,7 @@ async fn list_root_paths(
         |resp| {
             got_success = resp.status().is_success();
             crate::notify_rate_limit("github.com", resp.headers());
-            crate::check_auth_expired(
+            auth_attempt.check_401(
                 resp.status().as_u16(),
                 &format!("op=readme-contents owner={owner} repo={repo}"),
             );
@@ -425,7 +429,8 @@ async fn list_root_paths(
     );
     let tree_url = CatalogService::request_url(&canonical_tree, api_base);
     let resp = readme_api_get(
-        client.get(&tree_url).headers(headers.clone()),
+        client.get(&tree_url),
+        headers,
         api_timeout,
         MAX_ROOT_LIST_BYTES,
         &format!("op=readme-trees owner={owner} repo={repo}"),
@@ -480,7 +485,8 @@ async fn fetch_readme_text(
     );
     use yezi_net::executor::{send, success_body, MAX_TEXT_BYTES};
     if let Ok(resp) = readme_api_get(
-        client.get(&url).headers(raw_headers),
+        client.get(&url),
+        &raw_headers,
         api_timeout,
         MAX_TEXT_BYTES,
         &format!("op=readme-raw owner={owner} repo={repo}"),

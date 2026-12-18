@@ -10,9 +10,8 @@ pub(crate) use yezi_model::date_utils;
 pub(crate) use yezi_model::models;
 pub(crate) use yezi_model::{evict_oldest_by_order, now_secs, sha256_digest_hex};
 pub(crate) use yezi_net::{
-    check_auth_expired, check_auth_expired_with, config, events, forge, log_support, mirror,
-    notify_auth_expired, notify_rate_limit, notify_rate_limit_with, proxy, shared_http_client,
-    z_log, RuntimeSignals,
+    config, events, forge, log_support, mirror, notify_rate_limit, notify_rate_limit_with, proxy,
+    shared_http_client, z_log, RuntimeSignals,
 };
 
 #[cfg(test)]
@@ -65,11 +64,6 @@ pub trait CatalogHost: Sync {
         }
         let db = self.db().ok()?;
         crate::oauth::resolve_github_token(&db, self.github_token_slot())
-    }
-
-    /// 401 统一收敛（通知 + warn 日志），返回是否命中过期。
-    fn check_auth_expired(&self, status: u16, ctx: &str) -> bool {
-        check_auth_expired_with(Some(self.signals()), status, ctx)
     }
 
     /// 上报响应头中的速率限制配额到本实例工作协程。

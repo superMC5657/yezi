@@ -36,6 +36,7 @@ const subs = vi.hoisted(() => {
     updateCheckProgress: makeEmitter(),
     updateCheckFinished: makeEmitter(),
     oauthExpired: makeEmitter(),
+    resync: makeEmitter(),
   };
   const clearAll = (): void => {
     for (const e of Object.values(emitters)) e.clear();
@@ -85,6 +86,7 @@ vi.mock('../../services/api', async () => {
           onUpdateCheckProgress: subs.updateCheckProgress.on,
           onUpdateCheckFinished: subs.updateCheckFinished.on,
           onOAuthExpired: subs.oauthExpired.on,
+          onResyncSnapshot: subs.resync.on,
         };
         if (prop in table) return table[prop as string];
         return (target as Record<string | symbol, unknown>)[prop];
@@ -576,6 +578,15 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 });
 
 describe('useAppSubscriptions：OAuth / 导入刷新', () => {
+  it('StrictMode startup shares the in-flight identity read across its two effect setups', async () => {
+    const user = { login: 'current', has_list_scope: true, is_expired: false };
+    mocks.getOAuthUser.mockResolvedValue(user);
+    const { deps } = renderSubs({}, { strict: true });
+    await flush();
+    expect(mocks.getOAuthUser).toHaveBeenCalledTimes(1);
+    expect(deps.setOAuthUser.mock.calls).toEqual([[user]]);
+  });
+
   it('OAuth：过期 → warning toast + oauth-changed 派发 + 登录态重载', async () => {
     const user: OAuthUser = { login: 'acme', has_list_scope: true, is_expired: false };
     mocks.getOAuthUser.mockResolvedValue(user);
@@ -596,11 +607,55 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
       });
       expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'warning');
       expect(oauthEvents.length).toBeGreaterThanOrEqual(1);
-      // 单实例语义：初始加载 1 次 + 过期事件直调重载 1 次 + oauth-changed 派发回放 1 次。
-      expect(mocks.getOAuthUser).toHaveBeenCalledTimes(3);
+      expect(mocks.getOAuthUser).toHaveBeenCalledTimes(2);
     } finally {
       window.removeEventListener('yezi:oauth-changed', onEvt);
     }
+  });
+
+  it('recovery distinguishes missing and empty fields, rejects late generations and startup reads', async () => {
+    let finish!: (user: OAuthUser | null) => void;
+    mocks.getOAuthUser.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { deps } = renderSubs();
+    const user = { login: 'new', has_list_scope: true, is_expired: false };
+    const updates = vi.fn();
+    window.addEventListener('yezi:replace-updates', updates);
+    try {
+      act(() => {
+        subs.resync.emit({ generation: 1, oauth_user: user });
+        subs.resync.emit({ generation: 2, cached_updates: [] });
+        subs.resync.emit({ generation: 1, oauth_user: null });
+        oauthExpired.emit(true);
+      });
+      finish(null);
+      await flush();
+      expect(deps.setOAuthUser.mock.calls).toEqual([[user]]);
+      expect(updates).toHaveBeenCalledTimes(1);
+      expect((updates.mock.calls[0][0] as CustomEvent).detail.rows).toEqual([]);
+      act(() => subs.resync.emit({ generation: 3, oauth_user: null }));
+      expect(deps.setOAuthUser).toHaveBeenLastCalledWith(null);
+    } finally {
+      window.removeEventListener('yezi:replace-updates', updates);
+    }
+  });
+
+  it('a login refresh issued during a recovery outranks its delayed logout snapshot', async () => {
+    const { deps } = renderSubs();
+    await flush();
+    const user = { login: 'second-account', has_list_scope: true, is_expired: false };
+    mocks.getOAuthUser.mockResolvedValue(user);
+    act(() => {
+      subs.resync.emit({ generation: 4, pending: true });
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+    });
+    await flush();
+    deps.setOAuthUser.mockClear();
+    act(() => {
+      subs.resync.emit({ generation: 4, oauth_user: null });
+      oauthExpired.emit(true);
+    });
+    expect(deps.setOAuthUser).not.toHaveBeenCalled();
+    expect(mocks.getOAuthUser).toHaveBeenCalledTimes(2);
   });
 
   it('OAuth 401 过期立即清除前端私有内存缓存（@me: Star 记忆、私有搜索列表与私有富卡）且保留公开缓存', async () => {

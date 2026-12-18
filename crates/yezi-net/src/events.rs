@@ -120,7 +120,35 @@ pub struct EventHub {
     marks: Arc<Mutex<SignalMarks>>,
 }
 
+pub struct EventFence(Arc<Mutex<SignalMarks>>);
+
+impl EventFence {
+    /// Capture the remaining buffer and a new receiver at the same publication boundary.
+    pub fn cut(
+        &self,
+        rx: &mut tokio::sync::broadcast::Receiver<CoreEvent>,
+    ) -> (SignalMarks, Vec<CoreEvent>) {
+        use tokio::sync::broadcast::error::TryRecvError;
+        let marks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = rx.resubscribe();
+        let mut pending = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(event) => pending.push(event),
+                Err(TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+        *rx = fresh;
+        (marks.clone(), pending)
+    }
+}
+
 impl EventHub {
+    pub fn fence(&self) -> EventFence {
+        EventFence(self.marks.clone())
+    }
+
     /// 默认广播队列容量（512 条事件）。
     pub const DEFAULT_CAPACITY: usize = 512;
 

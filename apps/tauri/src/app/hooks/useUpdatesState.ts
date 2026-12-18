@@ -99,6 +99,7 @@ export function useUpdatesState({
       ctx,
       tauriApi.onUpdateItemFound((item) => {
         if (!ctx.mounted) return;
+        ++snapshotSeq.current;
         invalidateDetailMemoryCache([item.app_id]);
         setUpdates((prev) => {
           const idx = prev.findIndex((u) => u.app_id.toLowerCase() === item.app_id.toLowerCase());
@@ -129,7 +130,19 @@ export function useUpdatesState({
       }),
     );
 
-    listenWindowEvent(ctx, 'yezi:oauth-changed', refreshUpdatesSnapshotFromDb);
+    let recovery: { generation: number; seq: number } | undefined;
+    listenWindowEvent(ctx, 'yezi:recovery-started', (event) => {
+      recovery = { generation: (event as CustomEvent<number>).detail, seq: snapshotSeq.current };
+    });
+    listenWindowEvent(ctx, 'yezi:replace-updates', (event) => {
+      const { generation, rows } = (event as CustomEvent<{ generation: number; rows: UpdateItem[] }>).detail;
+      if (recovery?.generation === generation && recovery.seq !== snapshotSeq.current) return;
+      snapshotSeq.current += 1;
+      setUpdates(rows);
+    });
+    listenWindowEvent(ctx, 'yezi:oauth-changed', (event) => {
+      if (!(event as CustomEvent).detail?.recovered) refreshUpdatesSnapshotFromDb();
+    });
 
     return () => {
       window.removeEventListener('pagehide', close);

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { OAuthAccountCard } from '../../../components/OAuthAccountCard';
 import { InlineNotice } from '../../../components/InlineNotice';
+import type { OAuthUser } from '../../../types';
 import type { useCatalogEditor } from '../useCatalogEditor';
 
 export interface ProxyTestResult {
@@ -23,6 +24,7 @@ const PROXY_TONE_COLOR: Record<ProxyTestResult['tone'], string> = {
 };
 
 interface NetworkDataSectionProps {
+  oauthUser?: OAuthUser | null;
   proxyInput: string;
   proxySaved: boolean;
   savingProxy: boolean;
@@ -36,6 +38,7 @@ interface NetworkDataSectionProps {
 }
 
 export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
+  oauthUser,
   proxyInput,
   proxySaved,
   savingProxy,
@@ -53,7 +56,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
   return (
     <>
       <div id="settings-account">
-        <OAuthAccountCard />
+        <OAuthAccountCard oauthUser={oauthUser} />
       </div>
 
       <div className="settings-row">

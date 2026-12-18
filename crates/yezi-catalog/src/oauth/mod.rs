@@ -188,9 +188,11 @@ pub(crate) async fn authed_req(
     body: Option<serde_json::Value>,
     send_err: &str,
 ) -> Result<yezi_net::executor::HttpResponse, String> {
+    let headers = star::auth_headers(token)?;
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
     let mut req = crate::shared_http_client()
         .request(method.clone(), url)
-        .headers(star::auth_headers(token)?);
+        .headers(headers);
     if method == reqwest::Method::PUT && body.is_none() {
         req = req.header("Content-Length", "0");
     }
@@ -201,6 +203,7 @@ pub(crate) async fn authed_req(
         .await
         .map_err(|e| format!("{send_err}: {e}"))?;
     crate::notify_rate_limit("github.com", resp.headers());
+    auth_attempt.check_401(resp.status().as_u16(), "op=authenticated-github-request");
     Ok(resp)
 }
 
@@ -213,7 +216,6 @@ pub(crate) fn map_auth_status(
     forbidden_msg: &str,
 ) -> Result<(), String> {
     if code == 401 {
-        crate::check_auth_expired(code, op_ctx);
         return Err(unauthorized_msg.to_string());
     }
     if code == 403 {
@@ -315,6 +317,21 @@ pub fn should_refetch_oauth_user(stored: Option<&OAuthUser>) -> bool {
         Some(u) if u.has_list_scope && u.has_org_scope => false,
         _ => true,
     }
+}
+
+/// Preserve lookup and malformed data errors instead of representing them as logout.
+pub fn read_oauth_user_snapshot(
+    db: &crate::db::Database,
+) -> crate::AppResult<(Option<OAuthUser>, bool)> {
+    let stored = db
+        .get_setting(SETTING_OAUTH_USER)?
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?;
+    let has_token = db
+        .get_setting(SETTING_OAUTH_TOKEN)?
+        .is_some_and(|s| !s.trim().is_empty());
+    Ok((stored, has_token))
 }
 
 /// 从本地 DB 读取 OAuth 用户快照及是否持有 OAuth 令牌。

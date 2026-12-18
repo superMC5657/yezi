@@ -325,6 +325,7 @@ where
             (etag, payload)
         };
 
+        let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, ctx.headers);
         let (outcome, has_next) = crate::github::http::get_with_etag_with_link(
             ctx.client,
             &ep,
@@ -336,7 +337,7 @@ where
 
         match outcome {
             EtagGetOutcome::Unauthorized => {
-                crate::notify_auth_expired();
+                auth_attempt.check_401(401, "op=affinity-sync");
                 return Err(PaginatedFetchErr::Unauthorized);
             }
             EtagGetOutcome::Failed => {

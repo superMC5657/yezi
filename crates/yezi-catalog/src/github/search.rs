@@ -230,6 +230,7 @@ impl CatalogService {
             cached_payload.filter(|p| serde_json::from_str::<OnlineSearchResponse>(p).is_ok());
         // 没有可用旧载荷时不发 `If-None-Match`，避免 304 后无物可回。
         let send_etag = cached_ok.and(cached_etag);
+        let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
         let (outcome, diag) =
             super::http::get_with_etag_diag(&client, &url, api_base, &headers, send_etag).await;
         use super::http::EtagGetOutcome;
@@ -269,7 +270,7 @@ impl CatalogService {
             EtagGetOutcome::Unauthorized | EtagGetOutcome::Failed => {
                 let unauthorized = matches!(outcome, EtagGetOutcome::Unauthorized);
                 if unauthorized {
-                    crate::check_auth_expired(401, "op=search_online");
+                    auth_attempt.check_401(401, "op=search_online");
                 }
                 if let Some(mut data) =
                     cached_ok.and_then(|p| serde_json::from_str::<OnlineSearchResponse>(p).ok())

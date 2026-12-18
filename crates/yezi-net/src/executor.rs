@@ -298,6 +298,12 @@ impl HttpExecutor {
                 url = parsed.into();
             }
         }
+        let auth_check = spec.check_401_ctx.map(|ctx| {
+            (
+                ctx,
+                crate::signals::AuthAttempt::for_headers(None, &headers),
+            )
+        });
         let mut retries = 0;
         let mut client = initial.clone();
         let result = loop {
@@ -316,11 +322,8 @@ impl HttpExecutor {
                 if let Some(host) = spec.observe_host_quota {
                     crate::notify_rate_limit(host, resp.headers());
                 }
-                if let Some(ctx) = spec
-                    .check_401_ctx
-                    .filter(|_| headers.contains_key(reqwest::header::AUTHORIZATION))
-                {
-                    crate::check_auth_expired(resp.status().as_u16(), ctx);
+                if let Some((ctx, attempt)) = &auth_check {
+                    attempt.check_401(resp.status().as_u16(), ctx);
                 }
                 observe(&resp);
                 let status = resp.status();
@@ -436,6 +439,92 @@ mod tests {
 
     async fn direct() -> Client {
         Client::builder().no_proxy().build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn executor_401_uses_the_generation_of_the_authorization_header_sent() {
+        use crate::{
+            events::EventHub,
+            test_support::{serve_concurrent, Reply},
+            RuntimeSignals,
+        };
+        use std::sync::Arc;
+        use tokio::sync::{mpsc, Semaphore};
+        let (quota_tx, _quota_rx) = mpsc::unbounded_channel();
+        let (auth_tx, mut auth_rx) = mpsc::unbounded_channel();
+        let signals =
+            RuntimeSignals::with_channels(Arc::new(EventHub::default()), quota_tx, auth_tx);
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let srv = serve_concurrent({
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            move |raw| {
+                let started = Arc::clone(&started);
+                let release = Arc::clone(&release);
+                async move {
+                    if raw
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer fixture-old")
+                    {
+                        started.add_permits(1);
+                        release.acquire().await.unwrap().forget();
+                    }
+                    Reply::status("401 Unauthorized")
+                }
+            }
+        })
+        .await;
+        let client = direct().await;
+        let spec = HttpRequestSpec {
+            check_401_ctx: Some("executor-fixture"),
+            ..HttpRequestSpec::api_get()
+        };
+        let headers = |value| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                reqwest::header::AUTHORIZATION,
+                reqwest::header::HeaderValue::from_static(value),
+            );
+            headers
+        };
+        signals.replace_oauth_session(Some("fixture-old"));
+        let old_headers = headers("Bearer fixture-old");
+        let old_request = signals.scope(HttpExecutor::get_with_client(
+            spec,
+            &client,
+            &srv.base,
+            &old_headers,
+            |_| {},
+        ));
+        let (old, ()) = tokio::join!(old_request, async {
+            tokio::time::timeout(Duration::from_secs(2), started.acquire())
+                .await
+                .expect("old auth header should arrive")
+                .unwrap()
+                .forget();
+            signals.replace_oauth_session(Some("fixture-new"));
+            release.add_permits(1);
+        });
+        assert_eq!(old.result.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert!(auth_rx.try_recv().is_err());
+
+        let new_headers = headers("Bearer fixture-new");
+        let current = signals
+            .scope(HttpExecutor::get_with_client(
+                spec,
+                &client,
+                &srv.base,
+                &new_headers,
+                |_| {},
+            ))
+            .await;
+        assert_eq!(current.result.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let generation = auth_rx
+            .try_recv()
+            .expect("current signed request must emit");
+        assert!(signals.is_auth_generation(generation));
+        assert_eq!(srv.hits(), 2);
     }
 
     #[tokio::test]

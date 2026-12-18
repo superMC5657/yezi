@@ -172,7 +172,8 @@ fn s2_background_progress(cx: &mut TestAppContext) {
         store.update(&mut window, |s, cx| s.navigate(route, cx));
         draw(&mut window);
     }
-    let (tx, rx) = tokio::sync::broadcast::channel(512);
+    let tx = yezi_core::events::EventHub::new(512);
+    let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (_pump, _listener) = cx.update(|cx| {
         let seen = seen.clone();
@@ -181,14 +182,14 @@ fn s2_background_progress(cx: &mut TestAppContext) {
                 seen.borrow_mut().push(p.downloaded_bytes);
             }
         });
-        (spawn_core_event_pump_with_rx(rx, core, cx), listener)
+        (spawn_core_event_pump_with_stream(rx, cx), listener)
     });
 
     window.simulate_keystrokes(SEARCH);
     draw(&mut window);
     frame_trace::reset();
     for i in 1..=256 {
-        tx.send(CoreEvent::DownloadProgress(DownloadProgressPayload {
+        tx.emit(CoreEvent::DownloadProgress(DownloadProgressPayload {
             attempt_id: None,
             task_id: format!("acme/app{}", i % 2),
             downloaded_bytes: i,
@@ -197,8 +198,7 @@ fn s2_background_progress(cx: &mut TestAppContext) {
             state: yezi_core::models::DownloadState::Downloading,
             message: None,
             file_name: Some("test.zip".to_owned()),
-        }))
-        .unwrap();
+        }));
     }
     drop(tx);
     window.simulate_input("abc");

@@ -68,28 +68,7 @@ async fn oauth_device_poll_inner(
                 }
                 ev.info();
             }
-            if let Ok(db) = state.db() {
-                state
-                    .social_clock
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .reset();
-                let _ = db.clear_launchpad_viewer_upvotes();
-                if crate::oauth::load_oauth_user_snapshot(&db)
-                    .0
-                    .map(|u| u.login)
-                    != user.as_ref().map(|u| u.login.clone())
-                {
-                    let _ = db.clear_github_account_signals();
-                }
-                if user.is_none() {
-                    let _ = db.remove_setting(crate::oauth::SETTING_OAUTH_USER);
-                }
-                crate::oauth::save_oauth_session(&db, &clean_token, user.as_ref());
-                if let Ok(mut t) = state.github_token.lock() {
-                    *t = Some(clean_token.clone());
-                }
-            }
+            store_oauth_login(state, &clean_token, user.as_ref());
             crate::probe_and_announce_rate_limit_with(Some(&state.signals), Some(&clean_token))
                 .await;
             crate::recommend::spawn_github_affinity_sync(
@@ -135,14 +114,67 @@ async fn oauth_device_poll_inner(
     }
 }
 
+/// Commit the login and its request generation under the same lock used for
+/// revocation. Publish the generation before exposing the new in-memory token.
+pub(crate) fn store_oauth_login(
+    state: &AppState,
+    clean_token: &str,
+    user: Option<&crate::oauth::OAuthUser>,
+) {
+    if let Ok(db) = state.db() {
+        state
+            .social_clock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset();
+        let _ = db.clear_launchpad_viewer_upvotes();
+        if crate::oauth::load_oauth_user_snapshot(&db)
+            .0
+            .map(|u| u.login)
+            != user.as_ref().map(|u| u.login.clone())
+        {
+            let _ = db.clear_github_account_signals();
+        }
+        if user.is_none() {
+            let _ = db.remove_setting(crate::oauth::SETTING_OAUTH_USER);
+        }
+        crate::oauth::save_oauth_session(&db, clean_token, user);
+        state.signals.replace_oauth_session(Some(clean_token));
+        if let Ok(mut t) = state.github_token.lock() {
+            *t = Some(clean_token.to_owned());
+        }
+    }
+}
+
 /// 当前 OAuth 登录用户；未登录或快照无效返回 null（过期快照原样返回，`is_expired` 供 UI 处理重登）。
 pub async fn get_oauth_user(state: &AppState) -> crate::AppResult<Option<crate::oauth::OAuthUser>> {
-    let (stored, is_oauth) = state
-        .db
-        .lock()
-        .ok()
-        .map(|db| crate::oauth::load_oauth_user_snapshot(&db))
-        .unwrap_or((None, false));
+    get_oauth_user_with(state, |token| async move {
+        crate::oauth::fetch_oauth_user(&token).await
+    })
+    .await
+}
+
+pub(crate) async fn get_oauth_user_with<F, Fut>(
+    state: &AppState,
+    fetch_user: F,
+) -> crate::AppResult<Option<crate::oauth::OAuthUser>>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<crate::oauth::OAuthUser, String>>,
+{
+    let (stored, is_oauth) = {
+        let db = state.db()?;
+        match crate::oauth::read_oauth_user_snapshot(&db) {
+            Err(crate::AppError::Json(_))
+                if db
+                    .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)?
+                    .is_some_and(|token| !token.trim().is_empty()) =>
+            {
+                (None, true)
+            }
+            other => other?,
+        }
+    };
     if !crate::oauth::should_refetch_oauth_user(stored.as_ref()) {
         return Ok(stored);
     }
@@ -151,22 +183,39 @@ pub async fn get_oauth_user(state: &AppState) -> crate::AppResult<Option<crate::
             // 有令牌但缺用户快照或快照未标记权限范围时实时补拉一次
             if is_oauth {
                 let session = state.social_request(false);
-                if let Some(t) = session.token.as_deref() {
-                    match crate::oauth::fetch_oauth_user(t).await {
+                if let Some(token) = session.token.clone() {
+                    let result = fetch_user(token).await;
+                    let db = state.db()?;
+                    let has_oauth = db
+                        .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)?
+                        .is_some_and(|token| !token.trim().is_empty());
+                    if !has_oauth || session.check(&db).is_err() {
+                        let (current, _) = crate::oauth::read_oauth_user_snapshot(&db)?;
+                        return if has_oauth && current.is_none() {
+                            Err(crate::AppError::new("OAuth user snapshot unavailable"))
+                        } else {
+                            Ok(current)
+                        };
+                    }
+                    match result {
                         Ok(user) => {
-                            if let Ok(db) = state.db() {
-                                session.check(&db)?;
-                                crate::oauth::save_oauth_user_snapshot(&db, &user);
-                            }
+                            crate::oauth::save_oauth_user_snapshot(&db, &user);
                             return Ok(Some(user));
                         }
                         Err(e) => {
                             let mut ev = crate::z_log::WideEvent::new("oauth", "refresh failed");
                             ev.field("reason", crate::log_support::short_reason(&e));
                             ev.warn();
+                            let (current, _) = crate::oauth::read_oauth_user_snapshot(&db)?;
+                            return current.map(Some).ok_or_else(|| {
+                                crate::AppError::new("OAuth user snapshot unavailable")
+                            });
                         }
                     }
                 }
+            }
+            if is_oauth && stored.is_none() {
+                return Err(crate::AppError::new("OAuth user snapshot unavailable"));
             }
             Ok(stored)
         })
@@ -181,11 +230,13 @@ pub async fn oauth_logout(state: &AppState) -> crate::AppResult<bool> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .reset();
-        crate::oauth::revoke_oauth_session(
+        let fallback = crate::oauth::revoke_oauth_session(
             &db,
             &state.github_token,
             crate::oauth::RevokeReason::ManualLogout,
-        )?
+        )?;
+        state.signals.replace_oauth_session(None);
+        fallback
     };
     let now = crate::now_ms();
     let last = LAST_LOGOUT_INFO_MS.swap(now, Ordering::SeqCst);

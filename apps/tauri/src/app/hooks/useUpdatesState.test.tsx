@@ -153,6 +153,18 @@ describe('useUpdatesState：状态自有与流式事件', () => {
     expect(rendered.result.current.updates).toEqual(nextSnap);
   });
 
+  it('full recovery clears old rows, while delayed snapshots cannot overwrite live rows', async () => {
+    const { rendered } = renderUpdates([makeUpdate('old/row')]);
+    await flush();
+    const start = (generation: number) => window.dispatchEvent(new CustomEvent('yezi:recovery-started', { detail: generation }));
+    const empty = (generation: number) => window.dispatchEvent(new CustomEvent('yezi:replace-updates', { detail: { generation, rows: [] } }));
+    act(() => { start(1); empty(1); });
+    expect(rendered.result.current.updates).toEqual([]);
+    const next = makeUpdate('new/row');
+    act(() => { start(2); subs.updateItemFound.emit(next); empty(2); });
+    expect(rendered.result.current.updates).toEqual([next]);
+  });
+
   it('更新流：逐条 upsert（大小写不敏感）+ 进度 + 完成复位', async () => {
     const { rendered } = renderUpdates([]);
     await flush();

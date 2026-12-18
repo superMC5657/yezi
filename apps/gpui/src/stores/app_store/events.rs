@@ -10,6 +10,9 @@ pub(super) struct CoreChanges {
 }
 
 impl AppStore {
+    pub(crate) fn recovery_versions(&self) -> (u64, u64) {
+        (self.oauth_load_seq, self.updates_revision)
+    }
     pub(crate) fn track_task(&self, id: &str, window: &mut gpui::Window) {
         self.track(Resource::Task(canonical_lookup_id(id)), window);
     }
@@ -92,6 +95,15 @@ impl AppStore {
                 );
                 self.push_toast_internal(msg, NoticeTone::Info, cx);
             }
+            // Recovery has already applied (or deliberately omitted) the identity.
+            CoreEvent::OAuthExpired if covered => {
+                // The identity snapshot is authoritative. Still evict private data if
+                // the same account logged in again, or its identity was unreadable.
+                self.starred_session.note_login(None);
+                self.starred_session.note_login(self.library.active_login());
+                self.repository_stars.reset();
+                self.clear_private_search_cache(cx);
+            }
             CoreEvent::OAuthExpired => {
                 changes.structural = true;
                 self.library.oauth_user = None;
@@ -154,9 +166,11 @@ impl AppStore {
                 changes.resources.insert(Resource::Updates);
                 self.library.is_checking_updates = false;
                 self.library.update_check_progress = None;
-                if let Some(global) = YeziGlobal::try_global(cx) {
-                    if let Ok(cached) = global.core.updates().get_cached_updates() {
-                        self.library.replace_updates(cached);
+                if !covered {
+                    if let Some(global) = YeziGlobal::try_global(cx) {
+                        if let Ok(cached) = global.core.updates().get_cached_updates() {
+                            self.library.replace_updates(cached);
+                        }
                     }
                 }
             }
@@ -167,17 +181,26 @@ impl AppStore {
 
     /// 消费事件泵 `Lagged` 触发的 `RuntimeSnapshot`：重建下载终态、更新快照、配额与 OAuth 用户态。
     pub fn handle_resync_snapshot(&mut self, snapshot: &RuntimeSnapshot, cx: &mut Context<Self>) {
+        if snapshot.generation <= self.last_resync_generation {
+            return;
+        }
+        self.last_resync_generation = snapshot.generation;
         let catalog_ref = &self.catalog;
         let library_ref = &self.library;
         self.downloads
             .apply_resync_snapshot(&snapshot.downloads, |key| {
                 resolve_download_meta_from(catalog_ref, library_ref, key, key)
             });
-        self.library
-            .replace_updates(snapshot.cached_updates.clone());
-        self.library
-            .replace_host_quotas(snapshot.host_quotas.clone());
-        self.apply_oauth_user(snapshot.oauth_user.clone(), cx);
+        if let Some(updates) = &snapshot.cached_updates {
+            self.updates_revision = self.updates_revision.wrapping_add(1);
+            self.library.replace_updates(updates.clone());
+        }
+        if let Some(quotas) = &snapshot.host_quotas {
+            self.library.replace_host_quotas(quotas.clone());
+        }
+        if let Some(user) = &snapshot.oauth_user {
+            self.apply_oauth_user(user.clone(), cx);
+        }
         crate::frame_trace::count("notify.store");
         cx.notify();
     }

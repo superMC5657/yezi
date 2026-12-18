@@ -1,20 +1,14 @@
-//! 领域事件桥接：单点订阅 `yezi-core` 的 [`EventHub`](yezi_core::events::EventHub)，将 10 类强类型
-//! [`CoreEvent`] 翻译为 Tauri Web 前端约定的 `yezi://*` 事件名与 JSON 载荷。
-//!
-//! 滞后（`Lagged`）时换用新接收端，补发被淘汰的信号类事件（[`SignalMarks::missed_since`]），
-//! 再经 `CoreRuntime::resync_snapshot` 重推下载、配额与更新缓存的权威状态。
-//! 快照读取与图标 `data:` 编码均为同步 IO，在阻塞线程池中执行。
-
+//! Translate the shared recovery stream into backwards-compatible WebView events.
 use crate::icon_codec;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::broadcast::error::RecvError;
-use yezi_core::events::{CoreEvent, SignalMarks};
+use yezi_core::event_stream::{BridgedEvent, CoreEventStream};
+use yezi_core::events::CoreEvent;
 use yezi_core::icons::IconFetchCtx;
 use yezi_core::models::UpdateItem;
-use yezi_core::runtime::CoreRuntime;
+use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
 
 /// 与 Tauri Web 前端 `src/services/iconStore.ts` 对齐的 `yezi://icon-ready` 事件载荷
 /// （`icon` 为远端 URL，前端经 `admitIconHit` 按 level 优先级决定是否采纳）。
@@ -88,60 +82,158 @@ async fn forward(handle: &AppHandle, icons_dir: &std::path::Path, event: CoreEve
     }
 }
 
-/// 在阻塞线程池中读取权威快照并编码更新项图标，然后逐项重推。
-async fn emit_resync_snapshot(handle: &AppHandle, runtime: &Arc<CoreRuntime>) {
-    let runtime = Arc::clone(runtime);
-    let snap = tauri::async_runtime::spawn_blocking(move || {
-        let mut snap = runtime.resync_snapshot();
-        icon_codec::adapt_update_items(&mut snap.cached_updates, &runtime.state.icons_dir());
-        snap
-    })
-    .await;
-    let snap = match snap {
-        Ok(snap) => snap,
-        Err(err) => {
-            log::warn!(target: "app", "tauri event bridge resync snapshot failed err={err}");
-            return;
+#[derive(Clone, Serialize)]
+struct ResyncPayload {
+    pending: bool,
+    generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oauth_user: Option<Option<yezi_core::oauth::OAuthUser>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_updates: Option<Vec<UpdateItem>>,
+}
+
+async fn emit_resync_snapshot(
+    handle: &AppHandle,
+    icons_dir: &std::path::Path,
+    snap: RuntimeSnapshot,
+) {
+    let cached_updates = match snap.cached_updates {
+        Some(rows) if !rows.is_empty() => {
+            let fallback = rows.clone();
+            let dir = icons_dir.to_owned();
+            Some(
+                tauri::async_runtime::spawn_blocking(move || {
+                    let mut rows = rows;
+                    icon_codec::adapt_update_items(&mut rows, &dir);
+                    rows
+                })
+                .await
+                .unwrap_or(fallback),
+            )
         }
+        other => other,
     };
     for task in snap.downloads {
         let _ = handle.emit("yezi://download-progress", task.progress);
     }
-    for quota in snap.host_quotas {
+    for quota in snap.host_quotas.into_iter().flatten() {
         let _ = handle.emit("yezi://quota-updated", quota);
     }
-    for item in snap.cached_updates {
-        let _ = handle.emit("yezi://update-item-found", item);
+    for row in cached_updates.iter().flatten() {
+        #[derive(Clone, Serialize)]
+        struct ReplayItem<'a> {
+            #[serde(flatten)]
+            item: &'a UpdateItem,
+            resync_generation: u64,
+        }
+        let _ = handle.emit(
+            "yezi://update-item-found",
+            ReplayItem {
+                item: row,
+                resync_generation: snap.generation,
+            },
+        );
     }
+    let _ = handle.emit(
+        "yezi://resync-snapshot",
+        ResyncPayload {
+            pending: false,
+            generation: snap.generation,
+            oauth_user: snap.oauth_user,
+            cached_updates,
+        },
+    );
 }
 
-/// 启动后台桥接任务，将 `yezi-core` 广播事件转发到 Tauri WebView。
 pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
     let icons_dir = runtime.state.icons_dir();
-    let (mut rx, mut seen): (_, SignalMarks) = runtime.events.subscribe_with_marks();
+    let mut stream = CoreEventStream::new(runtime);
     tauri::async_runtime::spawn(async move {
-        loop {
-            match rx.recv().await {
-                Ok(event) => {
-                    seen.observe(&event);
+        let mut retained = 0;
+        let mut restored = std::collections::HashSet::new();
+        while let Some(message) = stream
+            .next(|generation| {
+                let _ = handle.emit(
+                    "yezi://resync-snapshot",
+                    ResyncPayload {
+                        pending: true,
+                        generation,
+                        oauth_user: None,
+                        cached_updates: None,
+                    },
+                );
+            })
+            .await
+        {
+            match message {
+                BridgedEvent::Event(event) => {
+                    if retained > 0 {
+                        retained -= 1;
+                        if matches!(&event, CoreEvent::DownloadProgress(p) if restored.contains(
+                            &yezi_core::forge::canonical_lookup_id(&p.task_id)))
+                        {
+                            continue;
+                        }
+                    }
                     forward(&handle, &icons_dir, event).await;
                 }
-                Err(RecvError::Lagged(skipped)) => {
-                    log::warn!(
-                        target: "app",
-                        "tauri event bridge lagged skipped={} events, resyncing snapshot",
-                        skipped
-                    );
-                    let (fresh_rx, current) = runtime.events.subscribe_with_marks();
-                    rx = fresh_rx;
-                    for event in current.missed_since(&seen) {
-                        forward(&handle, &icons_dir, event).await;
+                BridgedEvent::Resync {
+                    skipped,
+                    snapshot,
+                    missed_signals,
+                } => {
+                    log::warn!(target: "app", "event bridge lagged skipped={skipped}");
+                    retained = stream.retained_len();
+                    restored = snapshot
+                        .downloads
+                        .iter()
+                        .map(|d| d.task_id.clone())
+                        .collect();
+                    emit_resync_snapshot(&handle, &icons_dir, snapshot).await;
+                    for ev in missed_signals {
+                        if matches!(ev, CoreEvent::OAuthExpired) {
+                            let _ =
+                                handle.emit("yezi://oauth-expired", Recovered { recovered: true });
+                        } else {
+                            forward(&handle, &icons_dir, ev).await;
+                        }
                     }
-                    seen = current;
-                    emit_resync_snapshot(&handle, &runtime).await;
                 }
-                Err(RecvError::Closed) => break,
             }
         }
     });
+}
+
+#[derive(Clone, Serialize)]
+struct Recovered {
+    recovered: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_snapshot_preserves_unknown_versus_confirmed_empty() {
+        let unknown = ResyncPayload {
+            pending: false,
+            generation: 2,
+            oauth_user: None,
+            cached_updates: None,
+        };
+        let value = serde_json::to_value(&unknown).unwrap();
+        assert!(value.get("oauth_user").is_none());
+        assert!(value.get("cached_updates").is_none());
+        let empty = ResyncPayload {
+            oauth_user: Some(None),
+            cached_updates: Some(Vec::new()),
+            ..unknown
+        };
+        assert_eq!(
+            serde_json::to_value(empty).unwrap(),
+            serde_json::json!({
+                "pending": false, "generation": 2, "oauth_user": null, "cached_updates": []
+            })
+        );
+    }
 }
