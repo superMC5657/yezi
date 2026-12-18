@@ -885,3 +885,30 @@ fn stale_stream_hit_on_pinned_l5_keeps_badge() {
     assert!(c.cache_file.is_empty());
     assert_eq!(c.l4_url, l4);
 }
+
+#[test]
+fn split_icon_probe_releases_db_before_disk_and_conflicting_metadata_wins() {
+    use super::cache::SplitCacheProbe;
+    let db = std::sync::Mutex::new(crate::db::Database::open_in_memory().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let url = "https://example.com/first.png";
+    let filename = hash_icon_filename(url, "png");
+    let probe = {
+        let db = db.lock().unwrap();
+        SplitCacheProbe::prepare(&db, &IconRef::new(url, "png"), true, None)
+    };
+    let png = b"\x89PNG\r\n\x1a\n";
+    std::fs::write(dir.path().join(&filename), png).unwrap();
+    let winner = "https://example.com/winner.png";
+    db.try_lock()
+        .expect("probe must not retain the DB guard")
+        .save_icon_cache_url(&filename, winner)
+        .unwrap();
+    let hit = probe.inspect(dir.path()).unwrap();
+    let db = db.lock().unwrap();
+    assert!(!hit.heal_meta(&db, url, true, None));
+    assert_eq!(
+        db.get_icon_cache_record(&filename).unwrap().unwrap().0,
+        winner
+    );
+}

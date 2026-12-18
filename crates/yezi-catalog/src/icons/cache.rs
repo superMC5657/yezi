@@ -84,13 +84,6 @@ pub(crate) fn read_valid_image_file(path: &std::path::Path) -> Option<Vec<u8>> {
         .filter(|b| !b.is_empty() && is_valid_image(b))
 }
 
-pub(super) async fn read_valid_image_file_async(path: PathBuf) -> Option<PathBuf> {
-    tokio::task::spawn_blocking(move || read_valid_image_file(&path).map(|_| path))
-        .await
-        .ok()
-        .flatten()
-}
-
 /// hash 候选文件名唯一构造：`sha256(url)[0:16].{inferred_ext}` + `KNOWN_ICON_EXTS` 全后缀兜底。
 pub(crate) fn hash_icon_candidate_filenames(icon: &IconRef<'_>) -> Vec<String> {
     let url = icon.url.trim();
@@ -167,76 +160,130 @@ pub(super) fn read_level_cache_path(
     None
 }
 
-/// 两表分流缓存读取唯一落点（hash 双探 + 7 天 TTL + ETag 禁用），返回有效本地路径。
+pub(crate) struct SplitCacheProbe {
+    candidates: Vec<(String, bool)>,
+}
+
+impl SplitCacheProbe {
+    /// Read only SQLite metadata; relative names are validated before entering
+    /// the filesystem pool. bool indicates missing catalog metadata to heal.
+    pub(crate) fn prepare(
+        db: &crate::db::Database,
+        icon: &IconRef<'_>,
+        is_cataloged: bool,
+        cycle: Option<&crate::db::AppIconCycle>,
+    ) -> Self {
+        let url = icon.url.trim();
+        let now = crate::now_secs();
+        let mut candidates = Vec::new();
+        if !is_cataloged {
+            if let Some(cycle) =
+                cycle.filter(|c| c.selected_url.trim() == url && is_icon_fresh(c.updated_at, now))
+            {
+                if !cycle.cache_file.is_empty()
+                    && Path::new(&cycle.cache_file).components().count() == 1
+                    && matches!(
+                        Path::new(&cycle.cache_file).components().next(),
+                        Some(std::path::Component::Normal(_))
+                    )
+                {
+                    candidates.push((cycle.cache_file.clone(), false));
+                }
+            }
+        }
+        for filename in hash_icon_candidate_filenames(icon) {
+            if is_cataloged {
+                match db.get_icon_cache_record(&filename) {
+                    Ok(Some((recorded, at)))
+                        if recorded.trim() == url && is_icon_fresh(at, now) =>
+                    {
+                        candidates.push((filename, false))
+                    }
+                    Ok(None) => candidates.push((filename, true)),
+                    _ => {}
+                }
+            } else if !candidates.iter().any(|(name, _)| name == &filename) {
+                candidates.push((filename, false));
+            }
+        }
+        Self { candidates }
+    }
+
+    pub(crate) fn inspect(self, icons_dir: &Path) -> Option<SplitCacheHit> {
+        self.candidates
+            .into_iter()
+            .find_map(|(filename, missing_meta)| {
+                let path = icons_dir.join(&filename);
+                (is_icon_file_fresh(&path) && read_valid_image_file(&path).is_some()).then_some(
+                    SplitCacheHit {
+                        path,
+                        filename,
+                        missing_meta,
+                    },
+                )
+            })
+    }
+}
+
+pub(crate) struct SplitCacheHit {
+    pub path: PathBuf,
+    pub filename: String,
+    missing_meta: bool,
+}
+
+impl SplitCacheHit {
+    pub(crate) fn heal_meta(
+        &self,
+        db: &crate::db::Database,
+        url: &str,
+        is_cataloged: bool,
+        cycle: Option<&crate::db::AppIconCycle>,
+    ) -> bool {
+        let url = url.trim();
+        if is_cataloged {
+            if self.missing_meta {
+                let _ = db.insert_icon_cache_url_if_absent(&self.filename, url);
+            }
+            return db
+                .get_icon_cache_record(&self.filename)
+                .ok()
+                .flatten()
+                .is_some_and(|(recorded, at)| {
+                    recorded.trim() == url && is_icon_fresh(at, crate::now_secs())
+                });
+        }
+        if let Some(cycle) =
+            cycle.filter(|c| c.selected_url.trim() == url && c.cache_file != self.filename)
+        {
+            // CAS by current snapshot; a manual cycle / cache update during disk IO wins.
+            let _ = db.with_immediate_transaction(|| {
+                if db.get_icon_cycle(&cycle.app_id)?.as_ref() == Some(cycle) {
+                    db.cache_current_icon_selection(
+                        &cycle.app_id,
+                        cycle.level,
+                        url,
+                        &self.filename,
+                        false,
+                    )?;
+                }
+                Ok(())
+            });
+        }
+        true
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn load_split_cached_path(
     icons_dir: &Path,
     db: &crate::db::Database,
     icon: &IconRef<'_>,
     is_cataloged: bool,
-    noncatalog_cycle: Option<&crate::db::AppIconCycle>,
+    cycle: Option<&crate::db::AppIconCycle>,
 ) -> Option<PathBuf> {
-    let url_trimmed = icon.url.trim();
-    let now = crate::now_secs();
-    if is_cataloged {
-        for filename in hash_icon_candidate_filenames(icon) {
-            let cache_file = icons_dir.join(&filename);
-            if !is_icon_file_fresh(&cache_file) {
-                continue;
-            }
-            match db.get_icon_cache_record(&filename) {
-                Ok(Some((recorded_url, at))) => {
-                    if recorded_url.trim() == url_trimmed
-                        && is_icon_fresh(at, now)
-                        && read_valid_image_file(&cache_file).is_some()
-                    {
-                        return Some(cache_file);
-                    }
-                }
-                Ok(None) => {
-                    if read_valid_image_file(&cache_file).is_some() {
-                        let _ = db.save_icon_cache_url(&filename, url_trimmed);
-                        return Some(cache_file);
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        None
-    } else {
-        if let Some(cycle) = noncatalog_cycle {
-            if !cycle.cache_file.is_empty()
-                && cycle.selected_url.trim() == url_trimmed
-                && is_icon_fresh(cycle.updated_at, now)
-            {
-                let p = icons_dir.join(&cycle.cache_file);
-                if is_icon_file_fresh(&p) && read_valid_image_file(&p).is_some() {
-                    return Some(p);
-                }
-            }
-        }
-        for filename in hash_icon_candidate_filenames(icon) {
-            let cache_file = icons_dir.join(&filename);
-            if !is_icon_file_fresh(&cache_file) {
-                continue;
-            }
-            if read_valid_image_file(&cache_file).is_some() {
-                if let Some(cycle) = noncatalog_cycle {
-                    if cycle.selected_url.trim() == url_trimmed
-                        && cycle.cache_file.trim() != filename
-                    {
-                        let _ = db.set_icon_cycle_selected(
-                            &cycle.app_id,
-                            cycle.level,
-                            url_trimmed,
-                            &filename,
-                        );
-                    }
-                }
-                return Some(cache_file);
-            }
-        }
-        None
-    }
+    let hit = SplitCacheProbe::prepare(db, icon, is_cataloged, cycle).inspect(icons_dir)?;
+    hit.heal_meta(db, icon.url, is_cataloged, cycle)
+        .then_some(hit.path)
 }
 
 fn cleanup_stale_cycle_variants(icons_dir: &std::path::Path, keep_filename: &str) {
@@ -550,6 +597,14 @@ pub(super) fn new_configured_api_client() -> reqwest::Client {
     crate::forge::http::new_api_client().unwrap_or_default()
 }
 
+pub(super) async fn ensure_icons_dir_async(icons_dir: &Path) -> PathBuf {
+    let path = icons_dir.to_path_buf();
+    let fallback = path.clone();
+    tokio::task::spawn_blocking(move || ensure_icons_dir(&path))
+        .await
+        .unwrap_or(fallback)
+}
+
 pub(super) fn ensure_icons_dir(icons_dir: &std::path::Path) -> std::path::PathBuf {
     if !icons_dir.exists() {
         let _ = std::fs::create_dir_all(icons_dir);
@@ -667,7 +722,7 @@ pub(crate) fn spawn_cache_selected_icon(
 ) {
     tokio::spawn(async move {
         let client = new_configured_icon_client();
-        let icons_dir = ensure_icons_dir(&icons_dir);
+        let icons_dir = ensure_icons_dir_async(&icons_dir).await;
         let Some(fname) =
             cache_icon_url_shared(&db_arc, &client, &icons_dir, &selected_url, is_cataloged).await
         else {

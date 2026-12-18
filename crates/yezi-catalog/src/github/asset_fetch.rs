@@ -679,11 +679,30 @@ async fn store_fresh_asset(
         let stem = job.stem.to_string();
         let bytes = fresh.bytes;
         let final_buf = final_path.clone();
+        let db = job.db.cloned();
+        let url = job.normalized.to_owned();
+        let app_id = job.app.to_owned();
         blocking(move || {
+            let _publication = lock_asset_publication();
             persist_asset_bytes(&root, &bytes, &final_buf, &stem)?;
             if let Some(old) = existing {
                 if old != final_buf {
                     let _ = std::fs::remove_file(&old);
+                }
+            }
+            if let Some(db) = db.as_ref().and_then(|db| db.lock().ok()) {
+                let expires_at = crate::now_secs() + ASSET_TTL_SECS as i64;
+                if let Ok(saved) = db.save_asset(
+                    &url,
+                    &content_type,
+                    size as i64,
+                    fresh.etag.as_deref(),
+                    fresh.last_modified.as_deref(),
+                    expires_at,
+                ) {
+                    if !app_id.is_empty() {
+                        let _ = db.touch_asset(&saved.hash, &app_id);
+                    }
                 }
             }
             Ok::<_, String>(final_buf)
@@ -695,21 +714,6 @@ async fn store_fresh_asset(
         Some(Err(e)) => return Err(e),
         None => return Err("资产写盘任务失败".to_string()),
     };
-    let expires_at = crate::now_secs() + ASSET_TTL_SECS as i64;
-    job.with_db(|d| {
-        if let Ok(saved) = d.save_asset(
-            job.normalized,
-            &content_type,
-            size as i64,
-            fresh.etag.as_deref(),
-            fresh.last_modified.as_deref(),
-            expires_at,
-        ) {
-            if !job.app.is_empty() {
-                let _ = d.touch_asset(&saved.hash, job.app);
-            }
-        }
-    });
     if ASSET_QUOTA_THROTTLE.record(size as u64) {
         if let Some(db) = job.db {
             spawn_asset_quota_prune(Arc::clone(db), job.root.join("assets"));
@@ -718,13 +722,65 @@ async fn store_fresh_asset(
     Ok(saved_path)
 }
 
-/// 后台配额淘汰：递归扫描在 DB 锁外完成，仅淘汰阶段短暂持锁。
+/// Managed disk publication and eviction must never race at the same path.
+fn lock_asset_publication() -> std::sync::MutexGuard<'static, ()> {
+    static PUBLICATION: Mutex<()> = Mutex::new(());
+    PUBLICATION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Three phases: disk scan, one DB transaction, and generation-checked deletion.
+pub fn prune_static_assets(
+    assets_dir: &Path,
+    plan: impl FnOnce(&[crate::db::cache::AssetFile]) -> Option<crate::db::cache::AssetEviction>,
+) {
+    prune_static_assets_with(assets_dir, plan, crate::db::cache::remove_evicted_assets);
+}
+
+fn prune_static_assets_with(
+    assets_dir: &Path,
+    plan: impl FnOnce(&[crate::db::cache::AssetFile]) -> Option<crate::db::cache::AssetEviction>,
+    remove: impl FnOnce(
+        &Path,
+        Vec<crate::db::cache::AssetFile>,
+    ) -> (usize, Vec<crate::db::cache::AssetFile>),
+) {
+    use crate::db::cache::{scan_asset_files, AssetFile};
+    static RETRY: LazyLock<Mutex<std::collections::HashMap<PathBuf, Vec<AssetFile>>>> =
+        LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let _publication = lock_asset_publication();
+    let scanned = scan_asset_files(assets_dir);
+    let Some(plan) = plan(&scanned) else {
+        return;
+    };
+    let key = assets_dir
+        .canonicalize()
+        .unwrap_or_else(|_| assets_dir.to_owned());
+    let mut files = RETRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key)
+        .unwrap_or_default();
+    files.extend(plan.files);
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|file| seen.insert(file.clone()));
+    let (_, retry) = remove(assets_dir, files);
+    if !retry.is_empty() {
+        RETRY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, retry);
+    }
+}
+
+/// The worker performs blocking disk IO; only the planning phase holds the DB mutex.
 fn spawn_asset_quota_prune(db: SharedDb, assets_dir: std::path::PathBuf) {
     tokio::task::spawn_blocking(move || {
-        let scanned = crate::db::cache::scan_asset_files(&assets_dir);
-        if let Ok(d) = db.lock() {
-            let _ = d.enforce_asset_quota_lru_scanned(&assets_dir, scanned);
-        }
+        prune_static_assets(&assets_dir, |scanned| {
+            db.lock()
+                .ok()?
+                .plan_asset_quota_lru(&assets_dir, scanned)
+                .ok()
+        });
     });
 }
 
@@ -832,6 +888,50 @@ fn persist_asset_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_slow_deletion_does_not_hold_db_and_failed_file_is_retried_below_quota() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Mutex::new(crate::db::Database::open_in_memory().unwrap());
+        let url = "https://example.com/old.png";
+        let new_url = "https://example.com/fresh.png";
+        let old = {
+            let db = db.lock().unwrap();
+            db.set_setting("asset_cache_max_files", "1").unwrap();
+            let old = db
+                .save_asset(url, "image/png", 1, None, None, i64::MAX)
+                .unwrap();
+            db.exec_write("UPDATE asset_cache SET last_used=0", [])
+                .unwrap();
+            db.save_asset(new_url, "image/png", 1, None, None, i64::MAX)
+                .unwrap();
+            old
+        };
+        let path = root.path().join(&old.local_path);
+        let assets = root.path().join("cache/assets");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        let decide = |scanned: &[crate::db::cache::AssetFile]| {
+            db.lock()
+                .unwrap()
+                .plan_asset_quota_lru(&assets, scanned)
+                .ok()
+        };
+        prune_static_assets_with(&assets, decide, |_, files| {
+            // Inject a failed unlink. Other reads must succeed while cleanup is underway.
+            assert!(db.try_lock().unwrap().get_asset(url).unwrap().is_none());
+            assert!(path.is_file());
+            assert_eq!(files.len(), 1);
+            (0, files)
+        });
+
+        assert!(path.is_file());
+        let scanned = crate::db::cache::scan_asset_files(&assets);
+        assert!(decide(&scanned).unwrap().files.is_empty());
+        prune_static_assets(&assets, decide);
+        assert!(!path.is_file());
+        assert!(db.lock().unwrap().get_asset(new_url).unwrap().is_some());
+    }
 
     #[test]
     fn normalize_keeps_direct_url() {

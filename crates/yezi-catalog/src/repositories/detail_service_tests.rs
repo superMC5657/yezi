@@ -1489,6 +1489,7 @@ fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
             version: state.catalog().projection_version(),
             watch: None,
             clear_validators: false,
+            icon_cache_probe: None,
         },
     )
     .unwrap();
@@ -1523,6 +1524,7 @@ fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
             version: state.catalog().projection_version(),
             watch: None,
             clear_validators: false,
+            icon_cache_probe: None,
         },
     )
     .unwrap();
@@ -1914,7 +1916,8 @@ fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change(
             now: 1_000,
             version: generation,
             watch: None,
-            clear_validators: false
+            clear_validators: false,
+            icon_cache_probe: None,
         }
     )
     .is_err());
@@ -1994,7 +1997,8 @@ fn other_connection_cannot_restore_removed_catalog_metadata_from_delayed_detail(
                 now: 1000,
                 version,
                 watch: None,
-                clear_validators: false
+                clear_validators: false,
+                icon_cache_probe: None,
             }
         )
         .unwrap_err(),
@@ -2003,4 +2007,25 @@ fn other_connection_cannot_restore_removed_catalog_metadata_from_delayed_detail(
     assert!(other.get_app_detail("acme/tool", None).unwrap().is_none());
     assert!(other.get_icon_cycle("acme/tool").unwrap().is_none());
     assert!(!state.catalog().is_cataloged("acme/tool"));
+}
+
+#[test]
+fn staged_icon_cache_probe_cannot_overwrite_a_newer_selection() {
+    let mut cycle = crate::db::AppIconCycle::new("o/r", "o", "r");
+    cycle.selected_url = "https://example.com/current.png".into();
+    let old = DetailIconCacheProbe {
+        url: "https://example.com/old.png".into(),
+        filename: "old.png".into(),
+    };
+    adopt_detail_icon_probe(&mut cycle, Some(&old));
+    assert!(cycle.cache_file.is_empty());
+    let current = DetailIconCacheProbe {
+        url: cycle.selected_url.clone(),
+        filename: "current.png".into(),
+    };
+    adopt_detail_icon_probe(&mut cycle, Some(&current));
+    assert_eq!(cycle.cache_file, "current.png");
+    cycle.cache_file = "newer.png".into();
+    adopt_detail_icon_probe(&mut cycle, Some(&current));
+    assert_eq!(cycle.cache_file, "newer.png");
 }

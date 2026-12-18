@@ -287,7 +287,9 @@ impl CoreRuntime {
                 crate::db::cache::APP_DETAILS_CACHE_MAX_ROWS,
             );
             let assets_dir = cache_dir.join("assets");
-            let _ = db.enforce_asset_quota_lru(&assets_dir);
+            crate::github::asset_fetch::prune_static_assets(&assets_dir, |scanned| {
+                db.plan_asset_quota_lru(&assets_dir, scanned).ok()
+            });
             crate::github::asset_fetch::purge_dynamic_asset_dir_in_cache_dir(&cache_dir);
             // 运行期图标写入按节流触发淘汰，启动期补一次全量。
             crate::icons::enforce_icon_quota_lru(Some(&db), &data_dir.join("icons"));

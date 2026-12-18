@@ -603,6 +603,18 @@ async fn resolve_github_detail(
             }
         }
     }
+    let icon_cache_probe = if should_skip_persist(out.detail.is_stale) {
+        None
+    } else {
+        probe_detail_icon_cycle(
+            state,
+            clean_id,
+            &out.detail,
+            out.icon_resolution.as_ref(),
+            now,
+        )
+        .await
+    };
     let (persisted, db_ms) = persist_github_detail(
         state,
         clean_id,
@@ -614,6 +626,7 @@ async fn resolve_github_detail(
             version,
             watch: Some(&release_watch),
             clear_validators: out.release_without_validator,
+            icon_cache_probe,
         },
     )?;
     out.diag.steps.push(if persisted {
@@ -727,13 +740,12 @@ fn stage_detail_icon_cycle(
     state: &dyn CatalogHost,
     db: &crate::db::Database,
     clean_id: &str,
-    detail: &mut AppDetail,
+    detail: &AppDetail,
     icon_resolution: Option<&crate::icons::DetailIconResolution>,
     now: i64,
-) -> Option<crate::db::AppIconCycle> {
+) -> Option<(crate::db::AppIconCycle, bool)> {
     let icon_trimmed = detail.core.icon.trim().to_owned();
     if icon_trimmed.is_empty() || crate::icons::is_body_image_url(&icon_trimmed) {
-        restore_existing_cycle_icon(db, clean_id, detail);
         return None;
     }
     let mut cycle = db
@@ -753,24 +765,57 @@ fn stage_detail_icon_cycle(
         r
     });
     let fallback_level = crate::icons::level_for_detail_icon(&icon_trimmed);
-    if crate::icons::apply_detail_icon_resolution(
+    let retain_pin = crate::icons::apply_detail_icon_resolution(
         &mut cycle,
         &icon_trimmed,
         sanitized_res.as_ref(),
         fallback_level,
         state.catalog().is_cataloged(clean_id),
         now,
-    ) {
-        detail.core.icon = cycle.selected_url.clone();
+    );
+    Some((cycle, retain_pin))
+}
+
+#[derive(Debug)]
+struct DetailIconCacheProbe {
+    url: String,
+    filename: String,
+}
+
+fn adopt_detail_icon_probe(
+    cycle: &mut crate::db::AppIconCycle,
+    probe: Option<&DetailIconCacheProbe>,
+) {
+    if let Some(probe) = probe.filter(|probe| {
+        cycle.selected_url.trim() == probe.url && cycle.cache_file.trim().is_empty()
+    }) {
+        cycle.cache_file.clone_from(&probe.filename);
     }
-    let sel = cycle.selected_url.trim().to_string();
-    if !sel.is_empty() && cycle.cache_file.trim().is_empty() {
-        let icons_dir = state.icons_dir();
-        if let Some((_, fname)) = crate::icons::find_cached_icon_by_url(&icons_dir, &sel) {
-            cycle.cache_file = fname;
-        }
+}
+
+async fn probe_detail_icon_cycle(
+    state: &dyn CatalogHost,
+    clean_id: &str,
+    detail: &AppDetail,
+    icon_resolution: Option<&crate::icons::DetailIconResolution>,
+    now: i64,
+) -> Option<DetailIconCacheProbe> {
+    let (cycle, _) = {
+        let db = state.db().ok()?;
+        stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now)?
+    };
+    let url = cycle.selected_url.trim().to_owned();
+    if url.is_empty() || !cycle.cache_file.trim().is_empty() {
+        return None;
     }
-    Some(cycle)
+    let icons_dir = state.icons_dir();
+    tokio::task::spawn_blocking(move || {
+        let (_, filename) = crate::icons::find_cached_icon_by_url(&icons_dir, &url)?;
+        Some(DetailIconCacheProbe { url, filename })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 const CATALOG_CHANGED: &str = "收录清单已更改，请重新打开应用详情";
@@ -841,6 +886,7 @@ struct GithubPersist<'a> {
     version: CatalogVersion,
     watch: Option<&'a ReleaseCacheWatch>,
     clear_validators: bool,
+    icon_cache_probe: Option<DetailIconCacheProbe>,
 }
 enum PersistGithub {
     Stored,
@@ -864,6 +910,7 @@ fn persist_github_detail(
         version,
         watch,
         clear_validators,
+        icon_cache_probe,
     } = context;
     let start_db = std::time::Instant::now();
     let db = state.db()?;
@@ -910,8 +957,17 @@ fn persist_github_detail(
             if state.catalog().get_catalog_item(clean_id).is_none() {
                 heal_placeholder_descriptions(&db, detail);
             }
-            staged_cycle =
-                stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now);
+            if let Some((mut cycle, retain_pin)) =
+                stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now)
+            {
+                if retain_pin {
+                    detail.core.icon.clone_from(&cycle.selected_url);
+                }
+                adopt_detail_icon_probe(&mut cycle, icon_cache_probe.as_ref());
+                staged_cycle = Some(cycle);
+            } else {
+                restore_existing_cycle_icon(&db, clean_id, detail);
+            }
             let persisted = DetailRepository::persist_detail_bundle_at_revision(
                 &db,
                 clean_id,
