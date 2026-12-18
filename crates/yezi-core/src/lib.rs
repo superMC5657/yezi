@@ -164,6 +164,26 @@ impl AppState {
     }
 }
 
+impl AppState {
+    pub(crate) async fn durable<T, E>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, E>> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<AppError> + Send + 'static,
+    {
+        let handle = tokio::runtime::Handle::current();
+        #[cfg(test)]
+        let work = crate::installer_e2e_tests::retain_installer_fixture_scope(work);
+        self.signals
+            .spawn_durable(&handle, work)
+            .ok_or_else(|| AppError::new("runtime is shutting down"))?
+            .await
+            .map_err(|err| AppError::new(err.to_string()))?
+    }
+}
+
 impl yezi_catalog::CatalogHost for AppState {
     fn asset_target_host(&self) -> yezi_assets::TargetHost {
         #[cfg(test)]

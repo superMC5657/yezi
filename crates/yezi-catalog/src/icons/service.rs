@@ -285,14 +285,16 @@ pub(crate) async fn get_or_fetch_icon_in(
         let bytes = decode_image_data_uri(url_trimmed)?;
         let dir = ensure_icons_dir_async(icons_dir).await;
         let key_url = url_trimmed.to_string();
-        let fname = tokio::task::spawn_blocking(move || {
+        let written = bytes.len();
+        let fname = super::cache::icon_blocking(move || {
             write_icon_file(&dir, None, &IconRef::new(&key_url, "png"), false, &bytes)
         })
         .await
-        .map_err(|e| e.to_string())?;
+        .ok_or("缓存图标任务未完成")?;
         if fname.is_empty() {
             return Err("缓存图标文件写入失败".into());
         }
+        super::cache::note_icon_write(state.signals(), None, icons_dir, written);
         return Ok(IconHit {
             path: icons_dir.join(fname),
             level: None,

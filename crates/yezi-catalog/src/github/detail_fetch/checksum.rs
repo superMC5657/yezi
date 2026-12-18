@@ -208,6 +208,17 @@ async fn fetch_single_checksum_manifest(
     timeout: std::time::Duration,
 ) -> Result<String, (String, String)> {
     use yezi_net::executor::{send, success_body, HttpError};
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(
+            sig.tasks()
+                .checksum_network()
+                .acquire()
+                .await
+                .map_err(|e| ("err".to_owned(), e.to_string()))?,
+        ),
+        None => None,
+    };
     let resp = send(
         client.get(url).headers(headers.clone()),
         timeout,
@@ -341,4 +352,73 @@ pub(crate) async fn extract_checksums_map(
     }
     let step = format!("chk:ok({},{}ms)", map.len(), start.elapsed().as_millis());
     (map, step, None)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn issue34_checksum_manifest_workers_share_the_instance_body_gate() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let signals =
+        crate::RuntimeSignals::with_hub(std::sync::Arc::new(crate::events::EventHub::default()));
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let body = format!("{}  fixture.AppImage\n", "2".repeat(64));
+    let worker = tokio::spawn({
+        let body = body.clone();
+        async move {
+            signals
+                .scope(async {
+                    let jobs = (0..12).map(|n| {
+                        let url = format!("http://{addr}/SHA256SUMS-{n}");
+                        let client = &client;
+                        async move {
+                            fetch_single_checksum_manifest(
+                                &url,
+                                client,
+                                &HeaderMap::new(),
+                                Duration::from_secs(3),
+                            )
+                            .await
+                        }
+                    });
+                    let results = futures_util::future::join_all(jobs).await;
+                    assert!(results
+                        .into_iter()
+                        .all(|verified| verified.unwrap() == body));
+                })
+                .await;
+        }
+    });
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    for _ in 0..2 {
+        let mut pending = Vec::new();
+        for _ in 0..6 {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), server.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            stream.write_all(&body.as_bytes()[..1]).await.unwrap();
+            pending.push(stream);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(60), server.accept())
+                .await
+                .is_err()
+        );
+        for mut stream in pending {
+            stream.write_all(&body.as_bytes()[1..]).await.unwrap();
+        }
+    }
+    worker.await.unwrap();
+    println!("YEZI34_CHECKSUM real_body_peak=6 distinct_completed=12");
 }

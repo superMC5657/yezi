@@ -61,8 +61,9 @@ pub fn spawn_github_affinity_sync(
         return;
     }
     let generation = signals.request_generation();
-    tokio::spawn(async move {
-        signals
+    let scoped = signals.clone();
+    signals.spawn_managed(&tokio::runtime::Handle::current(), async move {
+        scoped
             .scope_request(generation, async move {
                 let _ = sync_github_affinity_signals_bg(&db, &clean, None).await;
             })

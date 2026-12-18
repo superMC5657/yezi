@@ -372,7 +372,7 @@ impl TrendsView {
                         force_refresh,
                     )
                     .await;
-                (res, IconLane::Trend.current())
+                (res, core.icons().lane_generation(IconLane::Trend))
             },
             move |this, (res, lane_gen), cx| {
                 if gen != this.session.board_gen

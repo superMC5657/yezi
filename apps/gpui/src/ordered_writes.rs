@@ -26,6 +26,14 @@ impl OrderedWrites {
         key: String,
         work: impl FnOnce() -> AppResult<T> + Send + 'static,
     ) -> oneshot::Receiver<AppResult<T>> {
+        let (sender, result) = oneshot::channel();
+        let admission = match core.admit_durable() {
+            Ok(admission) => admission,
+            Err(error) => {
+                let _ = sender.send(Err(error));
+                return result;
+            }
+        };
         let (done, tail) = oneshot::channel();
         let previous = {
             let mut tails = self.tails.borrow_mut();
@@ -34,8 +42,7 @@ impl OrderedWrites {
             });
             tails.insert(key, tail)
         };
-        let (sender, result) = oneshot::channel();
-        tokio.spawn(async move {
+        admission.spawn(tokio.handle(), async move {
             if let Some(previous) = previous {
                 let _ = previous.await;
             }
@@ -91,6 +98,7 @@ impl OrderedWrites {
         )
     }
 
+    #[cfg(test)]
     pub fn flush(&self, tokio: &tokio::runtime::Runtime) {
         let pending = std::mem::take(&mut *self.tails.borrow_mut());
         tokio.block_on(async {

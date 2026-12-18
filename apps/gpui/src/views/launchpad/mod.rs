@@ -287,7 +287,7 @@ impl LaunchpadView {
             cx,
             async move {
                 let res = core.launchpad().get_launchpad_feed(force_refresh).await;
-                (res, IconLane::Launchpad.current())
+                (res, core.icons().lane_generation(IconLane::Launchpad))
             },
             move |this, (res, lane_gen), cx| {
                 if gen != this.state.feed_gen

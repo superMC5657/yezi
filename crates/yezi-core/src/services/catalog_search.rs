@@ -51,9 +51,8 @@ fn spawn_search_icon_stream(
     gen: u64,
 ) {
     crate::icons::spawn_icon_fetch_lane(
-        std::sync::Arc::clone(&state.db),
+        state,
         state.events.as_ref(),
-        state.icons_dir(),
         IconFetchCtx::Search {
             search_id: search_id.to_string(),
             gen,
@@ -246,7 +245,7 @@ async fn search_apps_online_inner(
 ) -> crate::AppResult<OnlineSearchResult> {
     let is_force = force_refresh;
     let search_start = std::time::Instant::now();
-    let current_gen = IconLane::Search.advance();
+    let current_gen = state.catalog.icon_lanes.advance(IconLane::Search);
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
     let eff_page = crate::config::LimitsConfig::normalize_online_search_page(page);
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
@@ -714,9 +713,8 @@ pub async fn enrich_trend_repos(
             |token, jobs| fetch_enrich_batch(&state.catalog, token, timeout_each, jobs),
             |board, gen, coords, token| {
                 crate::icons::spawn_icon_fetch_lane(
-                    std::sync::Arc::clone(&state.db),
+                    state,
                     state.events.as_ref(),
-                    state.icons_dir(),
                     IconFetchCtx::Trend { board, gen },
                     coords,
                     token,
@@ -747,7 +745,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
 ) -> crate::AppResult<Vec<Option<TrendEnrichedCard>>> {
     let enrich_start = std::time::Instant::now();
     let board_name = normalize_trend_board_name(board.as_deref());
-    let current_gen = IconLane::Trend.advance();
+    let current_gen = state.catalog.icon_lanes.advance(IconLane::Trend);
     let slots = enrich_targets(repos);
     let requested = slots.len();
     let targets: Vec<RepoCoord> = slots.iter().flatten().cloned().collect();

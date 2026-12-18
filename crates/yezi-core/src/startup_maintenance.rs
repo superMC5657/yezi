@@ -4,7 +4,8 @@ use crate::db::{self, Database};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
-use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
+use tokio::{runtime::Handle, task::JoinHandle};
+use yezi_net::{lifecycle::RuntimeTasks, RuntimeSignals};
 
 const STARTUP_DELAY: Duration = Duration::from_secs(3);
 
@@ -12,24 +13,23 @@ const STARTUP_DELAY: Duration = Duration::from_secs(3);
 /// Check shutdown again on admission, since the blocking pool may be busy.
 pub(super) fn spawn_after_startup(
     handle: &Handle,
-    mut shutdown: watch::Receiver<()>,
+    signals: &RuntimeSignals,
     work: impl FnOnce() + Send + 'static,
-) -> JoinHandle<()> {
-    handle.spawn(async move {
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => return,
-            _ = tokio::time::sleep(STARTUP_DELAY) => {}
-        }
-        let result = tokio::task::spawn_blocking(move || {
-            if !shutdown.has_changed().unwrap_or(true) {
-                work();
-            }
-        })
-        .await;
-        if let Err(error) = result {
-            log::warn!(target: "app", "startup cache maintenance failed: {error}");
-        }
+) -> Option<JoinHandle<()>> {
+    let tasks = signals.tasks().clone();
+    let worker_handle = handle.clone();
+    let worker_signals = signals.clone();
+    tasks.clone().spawn_background(handle, async move {
+        worker_signals
+            .scope(async move {
+                tokio::time::sleep(STARTUP_DELAY).await;
+                if let Some(job) = tasks.spawn_blocking_background(&worker_handle, work) {
+                    if let Err(error) = job.await {
+                        log::warn!(target: "app", "startup cache maintenance failed: {error}");
+                    }
+                }
+            })
+            .await;
     })
 }
 
@@ -40,6 +40,7 @@ pub(super) fn run_startup_cache_maintenance(
     data_dir: &Path,
     cache_dir: &Path,
     startup_time: SystemTime,
+    tasks: &RuntimeTasks,
 ) {
     let icon_limits = db.lock().ok().map(|db| {
         let now = crate::now_secs();
@@ -59,7 +60,7 @@ pub(super) fn run_startup_cache_maintenance(
             .ok()
     });
     crate::github::asset_fetch::prune_startup_dynamic_assets(cache_dir, startup_time);
-    if let Some(limits) = icon_limits {
+    if let (Some(limits), Some(_pruning)) = (icon_limits, tasks.try_icon_prune()) {
         crate::icons::prune_icon_dir(&data_dir.join("icons"), limits);
     }
 }
@@ -179,15 +180,16 @@ mod tests {
     async fn dropping_runtime_cancels_waiting_maintenance() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = CoreRuntime::bootstrap(bootstrap_options(dir.path(), false)).unwrap();
-        let rx = runtime._shutdown.subscribe();
+        let signals = runtime.signals.clone();
         let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let marker = Arc::clone(&ran);
-        let task = spawn_after_startup(&Handle::current(), rx, move || {
+        let task = spawn_after_startup(&Handle::current(), &signals, move || {
             marker.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
+        })
+        .unwrap();
         tokio::task::yield_now().await;
         drop(runtime);
-        // No advance is needed: dropping the sender wakes the timer's select.
+        // No advance is needed: runtime drop cancels the managed timer.
         task.await.unwrap();
         assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
     }
@@ -195,14 +197,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn slow_maintenance_does_not_block_the_async_executor() {
         use tokio::sync::oneshot;
-        let (_shutdown, rx) = watch::channel(());
+        let signals = RuntimeSignals::with_hub(Arc::new(crate::events::EventHub::default()));
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release, wait) = std::sync::mpsc::channel();
         let executor_thread = std::thread::current().id();
-        let task = spawn_after_startup(&Handle::current(), rx, move || {
+        let task = spawn_after_startup(&Handle::current(), &signals, move || {
             entered_tx.send(std::thread::current().id()).unwrap();
             wait.recv_timeout(Duration::from_secs(3)).unwrap();
-        });
+        })
+        .unwrap();
         let worker_thread = entered_rx.await.unwrap();
         assert_ne!(worker_thread, executor_thread);
         assert!(!task.is_finished());

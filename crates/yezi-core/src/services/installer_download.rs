@@ -84,6 +84,110 @@ mod lifecycle_tests {
         })).unwrap()
     }
 
+    #[cfg(all(
+        target_endian = "little",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[tokio::test]
+    async fn issue34_shutdown_keeps_an_accepted_managed_appimage_install_after_the_receipt_is_dropped(
+    ) {
+        use std::time::Duration;
+        let data = tempfile::tempdir().unwrap();
+        let portable = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(data.path().into());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        let rt = CoreRuntime::bootstrap(opts).unwrap();
+        let id = "fixture/tool";
+        let name = format!(
+            "tool-linux-{}.AppImage",
+            yezi_assets::TargetHost::current().arch.as_str()
+        );
+        let mut payload = std::fs::read("/bin/true").unwrap();
+        payload[8..11].copy_from_slice(b"AI\x02");
+        payload.resize(5_000_000, 0x34);
+        let digest = yezi_model::sha256_digest_hex(&payload);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+        let mut detail = cached_release(id, &name, &url);
+        detail.releases[0].size_bytes = payload.len() as u64;
+        detail.releases[0].sha256 = Some(digest.clone());
+        let raw = yezi_assets::RawAsset::from_release_asset(&detail.releases[0]);
+        detail.releases = yezi_assets::analyze_release(
+            &[raw],
+            &std::collections::HashMap::from([(name.clone(), digest.clone())]),
+            "tool",
+            yezi_assets::TargetHost::current(),
+            yezi_assets::SizeGate::Strict,
+        )
+        .assets;
+        rt.state.db().unwrap().save_app_detail(id, &detail).unwrap();
+
+        let (headers_sent, entered) = tokio::sync::oneshot::channel();
+        let (release, held) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn({
+            let payload = payload.clone();
+            async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                socket.write_all(&payload[..20]).await.unwrap();
+                headers_sent.send(()).unwrap();
+                held.await.unwrap();
+                socket.write_all(&payload[20..]).await.unwrap();
+            }
+        });
+        let installer = rt.installer();
+        let command = tokio::spawn({
+            let dir = portable.path().display().to_string();
+            async move {
+                installer
+                    .install_app(InstallRequest {
+                        app_id: id.into(),
+                        asset_name: Some(name),
+                        custom_install_dir: Some(dir),
+                        ..Default::default()
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        command.abort();
+        assert!(command.await.unwrap_err().is_cancelled());
+        assert!(!rt.shutdown_within(Duration::from_millis(25)).await);
+        assert!(rt.has_durable_work());
+        release.send(()).unwrap();
+        server.await.unwrap();
+        assert!(rt.shutdown().await);
+        drop(rt);
+
+        let db = crate::db::Database::open(data.path().join("yezi.db")).unwrap();
+        let installed = db.get_installed_app(id).unwrap().unwrap();
+        assert_eq!(installed.asset_sha256, digest);
+        assert_eq!(std::fs::read(&installed.install_path).unwrap(), payload);
+        assert!(installed
+            .install_path
+            .starts_with(portable.path().to_str().unwrap()));
+        println!("YEZI34_INSTALL lost_receipt=true shutdown_waited=true reopened_installed_bytes=5000000");
+    }
+
     #[tokio::test]
     async fn facade_manual_archives_download_exact_bytes_without_installing() {
         let data = tempfile::tempdir().unwrap();

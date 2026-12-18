@@ -189,8 +189,6 @@ pub struct CoreRuntime {
     pub channel: ReleaseChannel,
     signals: RuntimeSignals,
     protocol_registered: bool,
-    /// 关停信号：随 `CoreRuntime` Drop 关闭，联网后台协程据此提前退出并释放 `AppState`。
-    _shutdown: tokio::sync::watch::Sender<()>,
     _logger_guard: Option<z_log::LoggerGuard>,
 }
 
@@ -210,7 +208,97 @@ fn saved_download_mirror(
     }
 }
 
+impl Drop for CoreRuntime {
+    fn drop(&mut self) {
+        self.signals.tasks().close_on_drop();
+    }
+}
+
+/// No shutdown depends on the last sender disappearing: process fallback
+/// and concurrent requests can keep RuntimeSignals clones alive.
+async fn next_drained<T>(
+    rx: &mut mpsc::UnboundedReceiver<T>,
+    stop: &yezi_net::lifecycle::CancellationToken,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => {
+            rx.close();
+            rx.recv().await
+        }
+        value = rx.recv() => value,
+    }
+}
+
+pub type DurableAdmission = yezi_net::lifecycle::TaskAdmission;
+
 impl CoreRuntime {
+    /// Shell event observers are runtime-owned reads. Cancelling them at exit
+    /// breaks the bridge's AppHandle/CoreRuntime reference cycle.
+    pub fn spawn_observer(
+        &self,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        self.signals.spawn_managed(&self.tokio, work)
+    }
+
+    /// Reserve at the point the UI or a shell accepts a write, before any FIFO wait.
+    pub fn admit_durable(&self) -> crate::AppResult<DurableAdmission> {
+        self.signals
+            .tasks()
+            .admit_durable()
+            .ok_or_else(|| crate::AppError::new("runtime is shutting down"))
+    }
+
+    /// A false result is an incomplete drain, never a successful shutdown.
+    pub async fn shutdown(&self) -> bool {
+        self.shutdown_within(std::time::Duration::from_secs(2))
+            .await
+    }
+
+    pub async fn shutdown_within(&self, maximum: std::time::Duration) -> bool {
+        let tasks = self.signals.tasks();
+        tasks.begin_shutdown();
+        self.window_writes.close();
+        tokio::time::timeout(maximum, tasks.drain()).await.is_ok()
+    }
+
+    /// Short cache/network exit budget. A durable operation that exceeded
+    /// it is allowed to finish off the UI loop, not silently abandoned.
+    pub async fn finish_shell_shutdown(&self) -> bool {
+        if self.shutdown().await {
+            return true;
+        }
+        if self.has_durable_work() {
+            log::warn!(target: "app", "waiting for accepted writes before exit");
+            self.signals.tasks().wait_for_durable_work().await;
+            return self.shutdown().await;
+        }
+        false
+    }
+
+    /// Desktop final-exit paths no longer run a live UI loop. Keep the last
+    /// runtime wait in Core; normal event handling must use the async entry.
+    pub fn finish_after_ui_exit(&self) -> bool {
+        self.tokio.block_on(self.finish_shell_shutdown())
+    }
+
+    pub fn has_durable_work(&self) -> bool {
+        self.signals.tasks().has_durable_work()
+    }
+
+    /// Move a shell's synchronous write off the UI thread without coupling
+    /// its completion to the IPC receipt or to cancellable background reads.
+    pub async fn durable_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> crate::AppResult<T> + Send + 'static,
+    ) -> crate::AppResult<T> {
+        self.admit_durable()?
+            .spawn_blocking(&self.tokio, work)
+            .await
+            .map_err(|err| crate::AppError::new(err.to_string()))?
+    }
+
     /// Run a synchronous facade operation on the runtime's blocking pool.
     pub async fn blocking<T: Send + 'static>(
         &self,
@@ -276,8 +364,11 @@ impl CoreRuntime {
         };
 
         // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
-        let proxy_summary =
-            crate::proxy::capture_initial_env_proxy(opts.background_tasks.then_some(&opts.tokio));
+        let tasks = Arc::<yezi_net::lifecycle::RuntimeTasks>::default();
+        let proxy_summary = crate::proxy::capture_initial_env_proxy(
+            opts.background_tasks
+                .then_some((&opts.tokio, tasks.as_ref())),
+        );
 
         let _ = std::fs::create_dir_all(&data_dir);
         let db_path = data_dir.join("yezi.db");
@@ -319,7 +410,8 @@ impl CoreRuntime {
         let events = Arc::new(EventHub::default());
         let (quota_tx, mut quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
         let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<u64>();
-        let signals = RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx);
+        let signals = RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx)
+            .with_runtime_tasks(tasks);
         let saved_oauth = db
             .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)
             .ok()
@@ -333,7 +425,6 @@ impl CoreRuntime {
         if !cfg!(any(test, feature = "test-isolated-config")) {
             signals.install_process_default();
         }
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
@@ -409,57 +500,65 @@ impl CoreRuntime {
             false
         };
 
-        // 信号工作协程：发送端仅存于 `AppState`/`CoreRuntime` 的 `RuntimeSignals`，
-        // 二者释放后通道关闭、协程退出；吊销协程只持 `Weak<AppState>`，不构成引用环。
+        // Signal processors are drainable, not cancellable: the last
+        // durable operation can still enqueue a quota or OAuth update.
         {
+            let tasks = signals.tasks();
+            let quota_stop = tasks.signal_shutdown();
             let quota_hub = Arc::clone(&events);
             let db_for_quota = Arc::clone(&db_arc);
-            opts.tokio.spawn(async move {
-                while let Some(ev) = quota_rx.recv().await {
-                    if let Ok(db) = db_for_quota.lock() {
-                        let _ = db.update_host_rate_limit(
-                            &ev.host,
-                            ev.rate_limit_remaining,
-                            ev.rate_limit_limit,
-                            ev.rate_limit_reset,
-                        );
-                    }
-                    quota_hub.emit(CoreEvent::QuotaUpdated(ev));
+            tasks.spawn_signal_processor(&opts.tokio, async move {
+                while let Some(ev) = next_drained(&mut quota_rx, &quota_stop).await {
+                    let db = Arc::clone(&db_for_quota);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(db) = db.lock() {
+                            let _ = db.update_host_rate_limit(
+                                &ev.host,
+                                ev.rate_limit_remaining,
+                                ev.rate_limit_limit,
+                                ev.rate_limit_reset,
+                            );
+                        }
+                        ev
+                    })
+                    .await
+                    .map(|ev| quota_hub.emit(CoreEvent::QuotaUpdated(ev)));
                 }
             });
 
+            let auth_stop = tasks.signal_shutdown();
             let auth_hub = Arc::clone(&events);
             let weak_state: Weak<AppState> = Arc::downgrade(&state);
-            opts.tokio.spawn(async move {
-                while let Some(generation) = auth_rx.recv().await {
+            tasks.spawn_signal_processor(&opts.tokio, async move {
+                while let Some(generation) = next_drained(&mut auth_rx, &auth_stop).await {
                     let Some(state) = weak_state.upgrade() else {
                         break;
                     };
-                    let Ok(db) = state.db.lock() else {
-                        continue;
-                    };
-                    // The DB mutex also serializes successful login and logout.
-                    // Check again here: a formerly current 401 may have queued
-                    // immediately before the user replaced their credentials.
-                    if !state.signals.is_auth_generation(generation) {
-                        continue;
-                    }
-                    if crate::oauth::revoke_oauth_session(
-                        &db,
-                        &state.github_token,
-                        crate::oauth::RevokeReason::AuthExpired401,
-                    )
-                    .is_ok()
-                    {
-                        state.signals.replace_oauth_session(None);
-                        state
-                            .social_clock
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .reset();
-                        // Publish before another credential write can supersede it.
-                        auth_hub.emit(CoreEvent::OAuthExpired);
-                    }
+                    let auth_hub = Arc::clone(&auth_hub);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let Ok(db) = state.db.lock() else { return };
+                        // Recheck under the credential-write lock: a queued 401
+                        // may belong to a superseded OAuth session.
+                        if !state.signals.is_auth_generation(generation) {
+                            return;
+                        }
+                        if crate::oauth::revoke_oauth_session(
+                            &db,
+                            &state.github_token,
+                            crate::oauth::RevokeReason::AuthExpired401,
+                        )
+                        .is_ok()
+                        {
+                            state.signals.replace_oauth_session(None);
+                            state
+                                .social_clock
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .reset();
+                            auth_hub.emit(CoreEvent::OAuthExpired);
+                        }
+                    })
+                    .await;
                 }
             });
         }
@@ -467,71 +566,54 @@ impl CoreRuntime {
         if opts.background_tasks {
             let maintenance_db = Arc::downgrade(&db_arc);
             let maintenance_paths = paths.clone();
-            startup_maintenance::spawn_after_startup(&opts.tokio, shutdown_rx.clone(), move || {
+            let maintenance_tasks = Arc::clone(signals.tasks());
+            startup_maintenance::spawn_after_startup(&opts.tokio, &signals, move || {
                 if let Some(db) = maintenance_db.upgrade() {
                     startup_maintenance::run_startup_cache_maintenance(
                         &db,
                         &maintenance_paths.data_dir,
                         &maintenance_paths.cache_dir,
                         startup_time,
+                        &maintenance_tasks,
                     );
                 }
             });
 
             let sync_hub = Arc::clone(&events);
             let state_for_sync = Arc::clone(&state);
-            let signals_for_sync = signals.clone();
-            let mut shutdown_sync = shutdown_rx.clone();
-            opts.tokio.spawn(async move {
-                let work = signals_for_sync.scope(async move {
-                    if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await
-                    {
-                        if res.updated {
-                            state_for_sync.startup_catalog_synced.mark();
-                            sync_hub.emit(CoreEvent::CatalogSynced);
-                        }
+            signals.spawn_managed(&opts.tokio, async move {
+                if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await {
+                    if res.updated {
+                        state_for_sync.startup_catalog_synced.mark();
+                        sync_hub.emit(CoreEvent::CatalogSynced);
                     }
-                });
-                tokio::select! {
-                    _ = work => {}
-                    _ = shutdown_sync.changed() => {}
                 }
             });
 
             let init_token = saved_token;
             let db_for_startup_affinity = Arc::clone(&db_arc);
             let signals_for_probe = signals.clone();
-            let mut shutdown_probe = shutdown_rx;
-            let generation = signals_for_probe.auth_generation();
-            opts.tokio.spawn(async move {
-                let probe_scope = signals_for_probe.clone();
-                let work = probe_scope.scope_request(generation, async move {
-                    crate::probe_and_announce_rate_limit_with(
-                        Some(&signals_for_probe),
-                        init_token.as_deref(),
-                    )
-                    .await;
-                    if let Some(ref tok) = init_token {
-                        let should_sync = db_for_startup_affinity
-                            .lock()
-                            .ok()
-                            .map(|db| {
-                                crate::recommend::should_sync_affinity(&db, crate::now_secs())
-                            })
-                            .unwrap_or(false);
-                        if should_sync {
-                            let _ = crate::recommend::sync_github_affinity_signals_bg(
-                                &db_for_startup_affinity,
-                                tok,
-                                None,
-                            )
-                            .await;
-                        }
+            signals.spawn_managed(&opts.tokio, async move {
+                crate::probe_and_announce_rate_limit_with(
+                    Some(&signals_for_probe),
+                    init_token.as_deref(),
+                )
+                .await;
+                if let Some(ref tok) = init_token {
+                    let should_sync = db_for_startup_affinity.lock().ok().is_some_and(|db| {
+                        crate::recommend::should_sync_affinity(&db, crate::now_secs())
+                    });
+                    if should_sync
+                        && crate::recommend::sync_github_affinity_signals_bg(
+                            &db_for_startup_affinity,
+                            tok,
+                            None,
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        signals_for_probe.notify_affinity_updated();
                     }
-                });
-                tokio::select! {
-                    _ = work => {}
-                    _ = shutdown_probe.changed() => {}
                 }
             });
         }
@@ -547,7 +629,6 @@ impl CoreRuntime {
             channel,
             signals,
             protocol_registered,
-            _shutdown: shutdown_tx,
             _logger_guard: logger_guard,
         }))
     }
@@ -1591,4 +1672,135 @@ mod tests {
         assert_eq!(rt.state.cache_dir(), custom_cache);
         assert_eq!(std::fs::read(&leftover).unwrap(), b"<svg/>");
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn issue34_shutdown_cancels_reads_drains_real_sqlite_and_tracks_running_blocking_work() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+    opts.data_dir = Some(dir.path().into());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    opts.register_protocol = false;
+    let runtime = CoreRuntime::bootstrap(opts).unwrap();
+    runtime
+        .state
+        .db()
+        .unwrap()
+        .set_setting(crate::oauth::SETTING_OAUTH_TOKEN, "fixture-oauth")
+        .unwrap();
+    runtime.signals.replace_oauth_session(Some("fixture-oauth"));
+    let before_oauth = runtime.signals.auth_generation();
+    let task_state = runtime.signals.tasks().clone();
+    let signals = runtime.signals.clone();
+    let db_weak = Arc::downgrade(&runtime.state.db);
+    let (read_started, read_ready) = tokio::sync::oneshot::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    struct Acknowledge(Arc<AtomicBool>);
+    impl Drop for Acknowledge {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+    assert!(signals.spawn_managed(&runtime.tokio, {
+        let cancelled = cancelled.clone();
+        async move {
+            let _drop = Acknowledge(cancelled);
+            read_started.send(()).unwrap();
+            std::future::pending().await
+        }
+    }));
+    read_ready.await.unwrap();
+
+    let (prune_started, prune_ready) = tokio::sync::oneshot::channel();
+    let (release_prune, prune_wait) = std::sync::mpsc::channel();
+    let guard = task_state.try_icon_prune().unwrap();
+    let prune = task_state
+        .spawn_blocking_background(&runtime.tokio, move || {
+            let _guard = guard;
+            prune_started.send(()).unwrap();
+            prune_wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        })
+        .unwrap();
+    prune_ready.await.unwrap();
+    assert!(task_state.try_icon_prune().is_none());
+
+    let (write_started, write_ready) = tokio::sync::oneshot::channel();
+    let (release_write, write_wait) = std::sync::mpsc::channel();
+    let receipt = tokio::spawn({
+        let runtime = runtime.clone();
+        let settings = runtime.settings();
+        let signals = signals.clone();
+        async move {
+            runtime
+                .durable_blocking(move || {
+                    write_started.send(()).unwrap();
+                    write_wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                    settings.ui_prefs_set("ui.trends.opts", r#"{"board":"weekly"}"#)?;
+                    signals.notify_rate_limit_event(models::HostQuotaEvent {
+                        host: "fixture.invalid".into(),
+                        rate_limit_remaining: Some(23),
+                        rate_limit_limit: Some(60),
+                        rate_limit_reset: Some(90),
+                    });
+                    signals.notify_auth_expired();
+                    Ok(())
+                })
+                .await
+        }
+    });
+    write_ready.await.unwrap();
+    receipt.abort();
+    assert!(receipt.await.unwrap_err().is_cancelled());
+    runtime.settings().save_window_size("946x702").unwrap();
+
+    assert!(!runtime.shutdown_within(Duration::from_millis(25)).await);
+    assert!(cancelled.load(SeqCst));
+    assert!(runtime.has_durable_work());
+    assert!(!task_state.is_empty());
+    assert!(runtime.admit_durable().is_err());
+    assert!(!signals.spawn_managed(&runtime.tokio, async {}));
+    release_write.send(()).unwrap();
+    // Completing the write alone must not misreport a still-running prune.
+    task_state.wait_for_durable_work().await;
+    assert!(!runtime.shutdown_within(Duration::from_millis(25)).await);
+    release_prune.send(()).unwrap();
+    prune.await.unwrap().unwrap();
+    assert!(runtime.shutdown().await);
+    assert!(task_state.is_empty());
+    assert!(signals.auth_generation() > before_oauth);
+    drop(runtime);
+    assert!(
+        db_weak.upgrade().is_none(),
+        "the surviving sender cannot pin SQLite"
+    );
+
+    let db = Database::open(dir.path().join("yezi.db")).unwrap();
+    assert_eq!(
+        db.get_ui_pref("ui.trends.opts").unwrap().as_deref(),
+        Some(r#"{"board":"weekly"}"#)
+    );
+    assert_eq!(
+        db.get_setting(crate::window_size::SAVED_SIZE_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("946x702")
+    );
+    assert_eq!(
+        db.get_setting(crate::oauth::SETTING_OAUTH_TOKEN).unwrap(),
+        None
+    );
+    assert_eq!(
+        db.list_host_quotas()
+            .unwrap()
+            .iter()
+            .find(|q| q.host == "fixture.invalid")
+            .unwrap()
+            .rate_limit_remaining,
+        Some(23)
+    );
+    println!("YEZI34_SHUTDOWN timed_out_while_held=true cancelled_read=1 final_empty=true reopened_preference_window_quota_and_revocation=true");
 }

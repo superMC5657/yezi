@@ -1561,7 +1561,9 @@ pub async fn ui_prefs_set(
     only_if_missing: Option<bool>,
 ) -> AppResult<String> {
     let settings = rt.settings();
+    let accepted = settings.admit_write()?;
     blocking(move || {
+        let _accepted = accepted;
         if only_if_missing.unwrap_or(false) {
             settings.migrate_ui_pref(&key, &value)
         } else {
@@ -1580,8 +1582,13 @@ pub async fn get_settings(rt: Rt<'_>) -> AppResult<HashMap<String, String>> {
 
 #[tauri::command]
 pub async fn save_setting(rt: Rt<'_>, key: String, value: String) -> AppResult<bool> {
-    let rt = Arc::clone(rt.inner());
-    blocking(move || rt.settings().save_setting(&key, &value)).await
+    let settings = rt.settings();
+    let accepted = settings.admit_write()?;
+    blocking(move || {
+        let _accepted = accepted;
+        settings.save_setting(&key, &value)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]

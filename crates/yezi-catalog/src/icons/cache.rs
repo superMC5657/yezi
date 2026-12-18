@@ -432,7 +432,6 @@ pub(crate) fn write_icon_file(
     if let Some(db) = db_opt {
         apply_icon_write_meta(db, &write);
     }
-    note_icon_write(db_opt, icons_dir, bytes.len());
     write.filename
 }
 
@@ -443,7 +442,8 @@ static ICON_QUOTA_THROTTLE: QuotaThrottle =
 
 /// 记一次图标写入。节流放行时只在当前上下文读取配额上限，目录扫描与删除交由阻塞
 /// 线程池执行，不占用调用方可能持有的 DB 锁（无 Tokio 运行时则就地执行）。
-fn note_icon_write(
+pub(super) fn note_icon_write(
+    signals: &crate::RuntimeSignals,
     db_opt: Option<&crate::db::Database>,
     icons_dir: &std::path::Path,
     written: usize,
@@ -451,13 +451,35 @@ fn note_icon_write(
     if !ICON_QUOTA_THROTTLE.record(written as u64) {
         return;
     }
+    let Some(guard) = signals.tasks().try_icon_prune() else {
+        return;
+    };
     let limits = icon_quota_limits(db_opt);
     let dir = icons_dir.to_path_buf();
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn_blocking(move || prune_icon_dir(&dir, limits));
-        }
-        Err(_) => prune_icon_dir(&dir, limits),
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    signals.tasks().spawn_blocking_background(&handle, move || {
+        let _guard = guard;
+        prune_icon_dir(&dir, limits);
+    });
+}
+
+/// A blocking icon cache mutation outlives a cancelled network waiter, so its
+/// tracker token is carried by the actual closure, not its join future.
+pub(super) async fn icon_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if let Some(signals) = crate::RuntimeSignals::scoped() {
+        let handle = tokio::runtime::Handle::current();
+        signals
+            .tasks()
+            .spawn_blocking_background(&handle, work)?
+            .await
+            .ok()
+            .flatten()
+    } else {
+        tokio::task::spawn_blocking(work).await.ok()
     }
 }
 
@@ -545,6 +567,17 @@ pub(crate) async fn download_icon_bytes(
         return Err("图标链接不能为空".into());
     }
 
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(
+            sig.tasks()
+                .icon_network()
+                .acquire()
+                .await
+                .map_err(|err| err.to_string())?,
+        ),
+        None => None,
+    };
     use yezi_net::executor::{send, success_body, HttpError};
     let request = client
         .get(url_trimmed)
@@ -664,7 +697,7 @@ pub(super) async fn cache_icon_url_shared_hit(
                 let dir = icons_dir.to_path_buf();
                 let owned_url = url.to_string();
                 let bytes_first = bytes.clone();
-                tokio::task::spawn_blocking(move || {
+                icon_blocking(move || {
                     write_icon_files(
                         &dir,
                         &IconRef::new(&owned_url, ext),
@@ -673,18 +706,16 @@ pub(super) async fn cache_icon_url_shared_hit(
                     )
                 })
                 .await
-                .ok()
                 .flatten()
             };
             if write.is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 let dir = icons_dir.to_path_buf();
                 let owned_url = url.to_string();
-                write = tokio::task::spawn_blocking(move || {
+                write = icon_blocking(move || {
                     write_icon_files(&dir, &IconRef::new(&owned_url, ext), is_cataloged, &bytes)
                 })
                 .await
-                .ok()
                 .flatten();
             }
             let Some(write) = write else {
@@ -697,9 +728,11 @@ pub(super) async fn cache_icon_url_shared_hit(
             };
             if let Ok(db) = db_arc.lock() {
                 apply_icon_write_meta(&db, &write);
-                note_icon_write(Some(&db), icons_dir, written);
-            } else {
-                note_icon_write(None, icons_dir, written);
+                if let Some(signals) = &signals {
+                    note_icon_write(signals, Some(&db), icons_dir, written);
+                }
+            } else if let Some(signals) = &signals {
+                note_icon_write(signals, None, icons_dir, written);
             }
             Some(CachedIconFlight {
                 filename: write.filename,
@@ -732,6 +765,7 @@ pub(crate) async fn cache_icon_url_shared(
 /// 后台异步拉取选中图标并补齐磁盘 `icons/` 与 `cache_file`（详情落盘后自愈用）。
 /// 同一 `selected_url` 的并发请求只下载一次，各自回写自身 cycle 的 `cache_file`。
 pub(crate) fn spawn_cache_selected_icon(
+    signals: &crate::RuntimeSignals,
     db_arc: std::sync::Arc<std::sync::Mutex<crate::db::Database>>,
     icons_dir: std::path::PathBuf,
     app_id: String,
@@ -739,7 +773,6 @@ pub(crate) fn spawn_cache_selected_icon(
     selected_url: String,
     is_cataloged: bool,
 ) {
-    let signals = crate::RuntimeSignals::scoped();
     let work = async move {
         let client = new_configured_icon_client();
         let icons_dir = ensure_icons_dir_async(&icons_dir).await;
@@ -758,11 +791,81 @@ pub(crate) fn spawn_cache_selected_icon(
             );
         }
     };
-    tokio::spawn(async move {
-        if let Some(signals) = signals {
-            signals.scope(work).await;
-        } else {
-            work.await;
-        }
+    let stamp = signals.request_generation();
+    let scoped = signals.clone();
+    signals.spawn_managed(&tokio::runtime::Handle::current(), async move {
+        scoped.scope_request(stamp, work).await;
     });
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn issue34_selected_and_shared_icon_producers_obey_the_instance_body_gate() {
+    use crate::CatalogHost as _;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir().unwrap();
+    let host = crate::TestCatalogHost::test_with_dir(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+        root.path().to_path_buf(),
+    );
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let body = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'></svg>";
+    for n in 0..12 {
+        let url = format!("http://{addr}/fixture-{n}.svg");
+        spawn_cache_selected_icon(
+            host.signals(),
+            host.db.clone(),
+            host.icons_dir(),
+            format!("fixture/app-{n}"),
+            2,
+            url,
+            false,
+        );
+    }
+    let mut open = Vec::new();
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    for expected in [8, 4] {
+        for _ in 0..expected {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), server.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            stream.write_all(&body[..1]).await.unwrap();
+            open.push(stream);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(60), server.accept())
+                .await
+                .is_err()
+        );
+        for mut stream in open.drain(..) {
+            stream.write_all(&body[1..]).await.unwrap();
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let count = host.icons_dir().read_dir().map_or(0, |entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "svg"))
+                    .count()
+            });
+            if count == 12 && host.signals().tasks().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(host.signals().tasks().is_empty());
+    println!("YEZI34_ICON real_body_peak=8 distinct_completed=12");
 }

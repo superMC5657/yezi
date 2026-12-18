@@ -645,9 +645,10 @@ fn icon_lane_maps_ctx_to_lane_and_expected_gen() {
 
 #[test]
 fn icon_lane_advance_is_monotonic_and_observed_by_current() {
-    let a = IconLane::Trend.advance();
-    assert!(IconLane::Trend.current() >= a);
-    let b = IconLane::Trend.advance();
+    let generations = crate::icons::LaneGenerations::new();
+    let a = generations.advance(IconLane::Trend);
+    assert!(generations.current(IconLane::Trend) >= a);
+    let b = generations.advance(IconLane::Trend);
     assert!(b > a, "advance strictly increases");
 }
 

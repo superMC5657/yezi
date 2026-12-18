@@ -240,9 +240,11 @@ fn initial_env_proxy() -> &'static ProxySnapshot {
 }
 
 /// 在 `setup()` 最早期调用：冻结启动 env 代理，返回首个快照的脱敏摘要（启动横幅用）。
-pub fn capture_initial_env_proxy(handle: Option<&tokio::runtime::Handle>) -> String {
+pub fn capture_initial_env_proxy(
+    runtime: Option<(&tokio::runtime::Handle, &crate::lifecycle::RuntimeTasks)>,
+) -> String {
     let env = initial_env_proxy();
-    if let Some(h) = handle {
+    if let Some((h, _)) = runtime {
         *PROBE_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(h.clone());
     }
     if let Some(s) = lock_cache(&PROXY_CACHE).snap.as_ref() {
@@ -253,8 +255,8 @@ pub fn capture_initial_env_proxy(handle: Option<&tokio::runtime::Handle>) -> Str
         return env.summary();
     }
     // No first request may bypass a configured OS proxy while discovery is pending.
-    if let Some(h) = handle {
-        h.spawn_blocking(cold_snapshot);
+    if let Some((h, tasks)) = runtime {
+        tasks.spawn_blocking_background(h, cold_snapshot);
     }
     "pending".into()
 }

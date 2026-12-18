@@ -2,7 +2,7 @@
 use crate::icon_codec::{self, AssetPresenter, AssetScope};
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tauri::{AppHandle, Emitter};
 use yezi_core::event_stream::{BridgedEvent, CoreEventStream};
 use yezi_core::events::CoreEvent;
@@ -61,13 +61,15 @@ struct IconQueue {
 struct IconForwarder {
     presenter: AssetPresenter,
     queue: Arc<Mutex<IconQueue>>,
+    owner: Weak<CoreRuntime>,
 }
 
 impl IconForwarder {
-    fn new(presenter: AssetPresenter) -> Self {
+    fn new(presenter: AssetPresenter, owner: &Arc<CoreRuntime>) -> Self {
         Self {
             presenter,
             queue: Arc::default(),
+            owner: Arc::downgrade(owner),
         }
     }
 
@@ -110,40 +112,47 @@ impl IconForwarder {
         drop(queue);
         let worker = self.clone();
         let handle = handle.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                let next = {
+        let admitted = self.owner.upgrade().is_some_and(|owner| {
+            owner.spawn_observer(async move {
+                loop {
+                    let next = {
+                        let mut queue = worker.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        match queue.pending.front() {
+                            Some((ticket, event)) => Some((*ticket, event.path.clone())),
+                            None => {
+                                queue.running = false;
+                                None
+                            }
+                        }
+                    };
+                    let Some((ticket, path)) = next else {
+                        return;
+                    };
+                    let presenter = worker.presenter.clone();
+                    let url = tauri::async_runtime::spawn_blocking(move || {
+                        presenter.protocol_url(&path, AssetScope::Icons)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
                     let mut queue = worker.queue.lock().unwrap_or_else(|e| e.into_inner());
-                    match queue.pending.front() {
-                        Some((ticket, event)) => Some((*ticket, event.path.clone())),
-                        None => {
-                            queue.running = false;
-                            None
+                    if queue
+                        .pending
+                        .front()
+                        .is_some_and(|(current, _)| *current == ticket)
+                    {
+                        if let Some((_, event)) = queue.pending.pop_front() {
+                            emit_icon(&handle, event, url);
                         }
                     }
-                };
-                let Some((ticket, path)) = next else {
-                    return;
-                };
-                let presenter = worker.presenter.clone();
-                let url = tauri::async_runtime::spawn_blocking(move || {
-                    presenter.protocol_url(&path, AssetScope::Icons)
-                })
-                .await
-                .ok()
-                .flatten();
-                let mut queue = worker.queue.lock().unwrap_or_else(|e| e.into_inner());
-                if queue
-                    .pending
-                    .front()
-                    .is_some_and(|(current, _)| *current == ticket)
-                {
-                    if let Some((_, event)) = queue.pending.pop_front() {
-                        emit_icon(&handle, event, url);
-                    }
                 }
-            }
+            })
         });
+        if !admitted {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            queue.pending.clear();
+            queue.running = false;
+        }
     }
 }
 
@@ -212,8 +221,8 @@ struct ResyncPayload {
     cached_updates: Option<Vec<UpdateItem>>,
 }
 
-async fn emit_resync_snapshot(
-    handle: &AppHandle,
+async fn emit_resync_snapshot<R: tauri::Runtime>(
+    handle: &AppHandle<R>,
     presenter: &AssetPresenter,
     snap: RuntimeSnapshot,
 ) {
@@ -265,10 +274,18 @@ async fn emit_resync_snapshot(
     );
 }
 
-pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
-    let icons = IconForwarder::new(AssetPresenter::for_app(&handle, &runtime));
+/// The optional witness lives inside the real bridge future, not in its
+/// caller or the Tauri manager. Production passes the zero-sized unit.
+pub fn spawn<R: tauri::Runtime>(
+    handle: AppHandle<R>,
+    runtime: Arc<CoreRuntime>,
+    lifetime: impl Send + 'static,
+) -> bool {
+    let icons = IconForwarder::new(AssetPresenter::for_app(&handle, &runtime), &runtime);
     let mut stream = CoreEventStream::new(Arc::clone(&runtime));
-    tauri::async_runtime::spawn(async move {
+    let owner = runtime.clone();
+    owner.spawn_observer(async move {
+        let _lifetime = lifetime;
         let marker_for = |event: &CoreEvent| match event {
             CoreEvent::CatalogSynced => runtime.startup_catalog_sync_token(),
             _ => None,
@@ -328,7 +345,7 @@ pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
                 }
             }
         }
-    });
+    })
 }
 
 #[derive(Clone, Serialize)]
@@ -423,7 +440,7 @@ mod icon_event_tests {
                 send.send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap())
                     .unwrap();
             });
-            let forwarder = IconForwarder::new(AssetPresenter::for_app(app.handle(), &core));
+            let forwarder = IconForwarder::new(AssetPresenter::for_app(app.handle(), &core), &core);
             tauri::async_runtime::block_on(forward(
                 app.handle(),
                 &forwarder,
@@ -453,7 +470,7 @@ mod icon_event_tests {
             if verified {
                 // Simulate a worker waiting for disk. A non-icon event must
                 // progress without waiting and flush older icon frames in order.
-                let waiting = IconForwarder::new(forwarder.presenter.clone());
+                let waiting = IconForwarder::new(forwarder.presenter.clone(), &core);
                 waiting.queue.lock().unwrap().running = true;
                 for id in ["fixture/first", "fixture/second"] {
                     let mut pending = test_event(icons.join("fixture.svg"));

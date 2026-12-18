@@ -112,7 +112,7 @@ fn main() -> ExitCode {
     let startup = prepare_startup(&core);
     let initial_locale = locale_from_settings_map(&startup.settings);
     let writes = ordered_writes::OrderedWrites::default();
-    let writes_for_run = writes.clone();
+    let writes_for_run = writes;
     let tokio_for_run = Arc::clone(&tokio);
     let app = gpui_platform::application().with_assets(assets::YeziAssets);
     if let Some(tx_urls) = ipc_tx {
@@ -125,7 +125,7 @@ fn main() -> ExitCode {
         });
     }
 
-    let settings_on_exit = core.settings();
+    let core_on_exit = Arc::clone(&core);
     let update_on_exit = core.client_update();
     let core_for_run = Arc::clone(&core);
     app.run(move |cx| {
@@ -207,9 +207,10 @@ fn main() -> ExitCode {
         .detach();
     });
 
-    writes.flush(&tokio);
-    if let Err(error) = settings_on_exit.flush_window_size() {
-        log::warn!(target: "app", "flush window size failed: {error}");
+    // The window quit callback has already queued its last sample. All
+    // accepted UI FIFO nodes and window writes are tracked in Core at enqueue.
+    if !core_on_exit.finish_after_ui_exit() {
+        log::warn!(target: "app", "runtime still had background work after the shutdown budget");
     }
     drop(single_instance_guard);
     if let Err(error) = update_on_exit.finish_requested_restart_after_loop() {
@@ -293,3 +294,65 @@ mod tests {
 
 #[cfg(test)]
 mod render_regressions;
+
+#[cfg(test)]
+#[gpui::test]
+fn issue34_gpui_quit_drains_fifo_and_the_actual_window_sample(cx: &mut gpui::TestAppContext) {
+    use std::time::Duration;
+    let data = tempfile::tempdir().unwrap();
+    let tokio = app_runtime::build_tokio_runtime().unwrap();
+    let mut opts = yezi_core::runtime::BootstrapOptions::new(tokio.handle().clone());
+    opts.data_dir = Some(data.path().into());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let writes = ordered_writes::OrderedWrites::default();
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |_, _| gpui::Empty);
+    cx.update(|cx| {
+        let core = core.clone();
+        cx.on_app_quit(move |cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window::persist_main_window_size(window, &core)
+                })
+                .unwrap();
+            std::future::ready(())
+        })
+        .detach();
+    });
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let settings = core.settings();
+    let discard_first = writes.enqueue(
+        &tokio,
+        core.clone(),
+        "pref:ui.trends.opts".into(),
+        move || {
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(5)).unwrap();
+            settings.ui_prefs_set("ui.trends.opts", r#"{"board":"daily"}"#)
+        },
+    );
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    let discard_last = writes.enqueue_ui_pref(
+        &tokio,
+        core.clone(),
+        "ui.trends.opts".into(),
+        r#"{"board":"weekly"}"#.into(),
+        None,
+    );
+    drop((discard_first, discard_last));
+    cx.update(gpui::App::shutdown);
+    release.send(()).unwrap();
+    assert!(core.finish_after_ui_exit());
+    drop(core);
+    let db = yezi_core::db::Database::open(data.path().join("yezi.db")).unwrap();
+    assert_eq!(
+        db.get_ui_pref("ui.trends.opts").unwrap().as_deref(),
+        Some(r#"{"board":"weekly"}"#)
+    );
+    assert!(db
+        .get_setting(yezi_core::window_size::SAVED_SIZE_KEY)
+        .unwrap()
+        .is_some());
+}

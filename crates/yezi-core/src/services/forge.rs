@@ -175,9 +175,8 @@ async fn list_github_starred_inner(
     .await;
     let rows = cards.rows;
     crate::icons::spawn_starred_icon_stream(
-        std::sync::Arc::clone(&state.db),
+        state,
         state.events.as_ref(),
-        state.icons_dir(),
         cards.need_icon,
         token,
         page == 1,

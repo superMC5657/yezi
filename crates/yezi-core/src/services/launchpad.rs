@@ -57,9 +57,8 @@ pub async fn get_launchpad_feed(
     state
         .scope(async {
             crate::icons::spawn_launchpad_icon_stream(
-                std::sync::Arc::clone(&state.db),
+                state,
                 state.events.as_ref(),
-                state.icons_dir(),
                 feed.missing_icons,
                 token,
             );

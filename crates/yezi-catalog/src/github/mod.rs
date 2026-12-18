@@ -36,6 +36,7 @@ pub struct CatalogService {
     /// 远端精选目录与本地收录 overlay（`custom_apps` 中 collected 系/`submitted` 且未归档行）
     /// 的带索引存储；同一把锁保证两侧与派生缓存（IDF、别名）一致。
     pub(crate) store: RwLock<catalog_service::CatalogStore>,
+    pub icon_lanes: std::sync::Arc<crate::icons::LaneGenerations>,
     pub(crate) flights: yezi_net::singleflight::FlightRegistry,
     pub(crate) doforce_cache: crate::trends::service::DoforceCache,
 }

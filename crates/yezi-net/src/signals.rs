@@ -101,6 +101,7 @@ pub struct RuntimeSignals {
     auth_tx: Option<mpsc::UnboundedSender<u64>>,
     oauth_session: Arc<Mutex<OAuthSession>>,
     flights: Arc<crate::singleflight::FlightRegistry>,
+    tasks: Arc<crate::lifecycle::RuntimeTasks>,
     instance_id: u64,
 }
 
@@ -115,6 +116,7 @@ impl RuntimeSignals {
             auth_tx: None,
             oauth_session: Default::default(),
             flights: Default::default(),
+            tasks: Default::default(),
             instance_id: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
@@ -132,6 +134,7 @@ impl RuntimeSignals {
             auth_tx: Some(auth_tx),
             oauth_session: Default::default(),
             flights: Default::default(),
+            tasks: Default::default(),
             instance_id: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
@@ -161,6 +164,38 @@ impl RuntimeSignals {
 
     pub fn request_flights(&self) -> &crate::singleflight::FlightRegistry {
         &self.flights
+    }
+
+    /// Reuse the task group created before bootstrap has a signal channel.
+    pub fn with_runtime_tasks(mut self, tasks: Arc<crate::lifecycle::RuntimeTasks>) -> Self {
+        self.tasks = tasks;
+        self
+    }
+
+    pub fn tasks(&self) -> &Arc<crate::lifecycle::RuntimeTasks> {
+        &self.tasks
+    }
+
+    /// A cancellable worker never inherits a different runtime's signal route.
+    pub fn spawn_managed(
+        &self,
+        handle: &tokio::runtime::Handle,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        let signals = self.clone();
+        self.tasks
+            .spawn_background(handle, async move { signals.scope(work).await })
+            .is_some()
+    }
+
+    pub fn spawn_durable<T: Send + 'static>(
+        &self,
+        handle: &tokio::runtime::Handle,
+        work: impl std::future::Future<Output = T> + Send + 'static,
+    ) -> Option<tokio::task::JoinHandle<T>> {
+        let signals = self.clone();
+        self.tasks
+            .spawn_durable(handle, async move { signals.scope(work).await })
     }
 
     pub fn instance_id(&self) -> u64 {

@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 reqwest.workspace = true
 encoding_rs = "0.8"
 mime = "0.3"

@@ -729,7 +729,9 @@ impl IconStore {
             .starred_gate
             .min_gen_watermark
             .max(self.starred_gate.active_gen.unwrap_or_default())
-            .max(IconLane::Starred.current());
+            .max(YeziGlobal::try_global(cx).map_or(0, |global| {
+                global.core.icons().lane_generation(IconLane::Starred)
+            }));
         self.advance_starred_gate();
         self.set_starred_gate(None);
         self.pending_urls.clear();

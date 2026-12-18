@@ -617,7 +617,7 @@ impl StarredFeed {
                         force_refresh,
                     )
                     .await;
-                (res, IconLane::Starred.current())
+                (res, core.icons().lane_generation(IconLane::Starred))
             },
             move |this, (res, lane_gen), cx| {
                 if this.query_gen != gen

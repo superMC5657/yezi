@@ -433,7 +433,10 @@ impl InstallerFacade {
         &self,
         req: crate::installer::InstallRequest,
     ) -> AppResult<InstalledApp> {
-        super::installer_install::install_app(&self.state, req).await
+        let worker = self.state.clone();
+        self.state
+            .durable(async move { super::installer_install::install_app(&worker, req).await })
+            .await
     }
 
     pub async fn install_app_with_approval(
@@ -441,7 +444,12 @@ impl InstallerFacade {
         req: crate::installer::InstallRequest,
         approval: Option<String>,
     ) -> Result<InstalledApp, crate::installer::InstallFailure> {
-        super::installer_install::install_app_with_approval(&self.state, req, approval).await
+        let worker = self.state.clone();
+        self.state
+            .durable(async move {
+                super::installer_install::install_app_with_approval(&worker, req, approval).await
+            })
+            .await
     }
 
     pub async fn download_asset(
@@ -449,12 +457,13 @@ impl InstallerFacade {
         app_id: &str,
         asset_name: Option<&str>,
     ) -> AppResult<DownloadAssetResult> {
-        super::installer_download::download_asset(
-            &self.state,
-            app_id.to_string(),
-            asset_name.map(str::to_string),
-        )
-        .await
+        let worker = self.state.clone();
+        let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
+        self.state
+            .durable(
+                async move { super::installer_download::download_asset(&worker, id, asset).await },
+            )
+            .await
     }
 
     pub async fn install_app_attempt(
@@ -463,7 +472,13 @@ impl InstallerFacade {
         approval: Option<String>,
         attempt_id: Option<u64>,
     ) -> Result<InstalledApp, crate::installer::InstallFailure> {
-        super::installer_install::install_app_attempt(&self.state, req, approval, attempt_id).await
+        let worker = self.state.clone();
+        self.state
+            .durable(async move {
+                super::installer_install::install_app_attempt(&worker, req, approval, attempt_id)
+                    .await
+            })
+            .await
     }
 
     pub async fn download_asset_attempt(
@@ -472,13 +487,14 @@ impl InstallerFacade {
         asset_name: Option<&str>,
         attempt_id: Option<u64>,
     ) -> AppResult<DownloadAssetResult> {
-        super::installer_download::download_asset_attempt(
-            &self.state,
-            app_id.to_string(),
-            asset_name.map(str::to_string),
-            attempt_id,
-        )
-        .await
+        let worker = self.state.clone();
+        let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
+        self.state
+            .durable(async move {
+                super::installer_download::download_asset_attempt(&worker, id, asset, attempt_id)
+                    .await
+            })
+            .await
     }
 
     pub fn cancel_download_attempt(
@@ -596,11 +612,10 @@ impl InstallerFacade {
     }
 
     pub async fn uninstall_app(&self, app_id: &str) -> AppResult<bool> {
+        let worker = self.state.clone();
+        let id = app_id.to_owned();
         self.state
-            .scope(super::installer_uninstall::uninstall_app(
-                &self.state,
-                app_id.to_string(),
-            ))
+            .durable(async move { super::installer_uninstall::uninstall_app(&worker, id).await })
             .await
     }
 
@@ -1186,6 +1201,10 @@ pub struct IconsFacade {
 }
 
 impl IconsFacade {
+    pub fn lane_generation(&self, lane: crate::icons::IconLane) -> u64 {
+        self.state.catalog.icon_lanes.current(lane)
+    }
+
     pub fn icons_dir(&self) -> PathBuf {
         self.state.icons_dir()
     }
@@ -1264,6 +1283,15 @@ pub struct SettingsFacade {
 }
 
 impl SettingsFacade {
+    /// Reserve a settings write before handing it to a shell's blocking pool.
+    pub fn admit_write(&self) -> AppResult<crate::runtime::DurableAdmission> {
+        self.state
+            .signals
+            .tasks()
+            .admit_durable()
+            .ok_or_else(|| crate::AppError::new("runtime is shutting down"))
+    }
+
     pub fn theme_settings(&self) -> AppResult<[Option<String>; 3]> {
         let db = self.state.db()?;
         Ok(["theme", "ui_scale", "font_size"].map(|key| db.get_setting(key).ok().flatten()))

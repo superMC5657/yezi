@@ -1160,6 +1160,7 @@ fn persist_github_detail(
                 && (sel.starts_with("http://") || sel.starts_with("https://"))
             {
                 crate::icons::spawn_cache_selected_icon(
+                    state.signals(),
                     std::sync::Arc::clone(state.db_handle()),
                     state.icons_dir(),
                     clean_id.to_string(),

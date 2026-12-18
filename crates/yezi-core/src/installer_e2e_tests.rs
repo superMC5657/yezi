@@ -33,6 +33,54 @@ tokio::task_local! { pub(crate) static CHECKSUM_HOST_FIXTURE: TargetHost; }
 tokio::task_local! { static PRIVATE_RPM_TRANSACTIONS: bool; }
 tokio::task_local! { static FIXTURE_APPX_DEPLOYMENT: bool; }
 
+/// The durable worker changes task ownership, not the authority of a test
+/// fixture. In particular a synthetic GitHub base must never fall back to
+/// public networking just because its caller's receipt is dropped.
+pub(crate) fn retain_installer_fixture_scope<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let work = Box::pin(work);
+    let host = CHECKSUM_HOST_FIXTURE.try_with(|value| *value).ok();
+    let rpm = PRIVATE_RPM_TRANSACTIONS.try_with(|value| *value).ok();
+    let appx = FIXTURE_APPX_DEPLOYMENT.try_with(|value| *value).ok();
+    let work = Box::pin(async move {
+        match host {
+            Some(host) => CHECKSUM_HOST_FIXTURE.scope(host, work).await,
+            None => work.await,
+        }
+    });
+    let work = Box::pin(async move {
+        match rpm {
+            Some(rpm) => PRIVATE_RPM_TRANSACTIONS.scope(rpm, work).await,
+            None => work.await,
+        }
+    });
+    let work = Box::pin(async move {
+        match appx {
+            Some(appx) => FIXTURE_APPX_DEPLOYMENT.scope(appx, work).await,
+            None => work.await,
+        }
+    });
+    #[cfg(target_os = "linux")]
+    let work = {
+        let api = DEB_API.try_with(Clone::clone).ok();
+        let sandbox = crate::installer::DebSandbox::current();
+        let work = Box::pin(async move {
+            match api {
+                Some(api) => DEB_API.scope(api, work).await,
+                None => work.await,
+            }
+        });
+        Box::pin(async move {
+            match sandbox {
+                Some(sandbox) => sandbox.scope(work).await,
+                None => work.await,
+            }
+        })
+    };
+    work
+}
+
 struct SourcesHost<'a> {
     state: &'a AppState,
     sources: DetailSources<'a>,

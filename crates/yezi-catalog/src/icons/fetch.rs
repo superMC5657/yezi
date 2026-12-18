@@ -91,6 +91,11 @@ pub(crate) async fn probe_l2_simple(
     owner: &str,
     repo: &str,
 ) -> Option<String> {
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(sig.tasks().icon_network().acquire().await.ok()?),
+        None => None,
+    };
     tokio::time::timeout(
         crate::config::api_timeout_capped(std::time::Duration::from_secs(8)),
         super::probe::probe_simple_icons(client, owner, repo),
@@ -110,6 +115,11 @@ pub(crate) async fn probe_l3_trees(
     repo: &str,
 ) -> Option<String> {
     let hdrs = slow_headers?;
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(sig.tasks().icon_network().acquire().await.ok()?),
+        None => None,
+    };
     let branches = super::probe::resolve_probe_branches(client, hdrs, owner, repo).await;
     for branch in &branches {
         if let Some(h) = super::probe::probe_trees(client, hdrs, owner, repo, branch).await {
