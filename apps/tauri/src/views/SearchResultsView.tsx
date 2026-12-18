@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePaginatedFeed } from './shared/usePaginatedFeed';
+import { VirtualFeed } from './shared/VirtualFeed';
+import React, { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { ChevronsDown, Globe, Package } from 'lucide-react';
@@ -56,6 +58,7 @@ interface SearchResultsViewProps extends ViewAppActions {
   onSearchOnline?: (opts?: { forceRefresh?: boolean }) => void;
 }
 
+const appRowKey = (app: AppSummary) => app.id;
 const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'customIds', 'localApps', 'platformResolvedOtherIds');
 
 export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
@@ -104,51 +107,20 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
   }, [activeOnlineApps, catalogApps, apps, localApps]);
   const annotate = useRowAnnotator(apps, localApps);
 
-  // 本地段分页：首屏 20，按钮或哨兵 +20；换词或结果集变化时回到首屏
-  const [visibleCount, setVisibleCount] = useState(SEARCH_LOCAL_PAGE);
-  const prevQueryRef = useRef(searchQuery);
-  const prevAppsRef = useRef<AppSummary[]>(apps);
-  useEffect(() => {
-    const prev = prevAppsRef.current;
-    const queryChanged = prevQueryRef.current !== searchQuery;
-    const appended = apps.length >= prev.length && prev.every((a, i) => apps[i]?.id === a.id);
-    if (queryChanged || !appended) setVisibleCount(SEARCH_LOCAL_PAGE);
-    prevQueryRef.current = searchQuery;
-    prevAppsRef.current = apps;
-  }, [apps, searchQuery]);
-
+  // 哨兵只续本地段；在线下一页须经 armed 边界条的越界手势或按钮显式触发。
+  const { localVisible, hasMore: localHasMore, loadMore: loadLocalMore, sentinelRef } = usePaginatedFeed({
+    scope: searchQuery, items: apps, pageSize: SEARCH_LOCAL_PAGE, itemKey: appRowKey,
+  });
   const displayedLocal = useMemo(
-    () => apps.slice(0, visibleCount).map(annotate),
-    [apps, visibleCount, annotate],
+    () => apps.slice(0, localVisible).map(annotate),
+    [apps, localVisible, annotate],
   );
-  const localHasMore = visibleCount < apps.length;
   const onlineActive = isOnlineResults && onlineHasMore;
-
-  const loadLocalMore = useCallback(() => setVisibleCount((c) => c + SEARCH_LOCAL_PAGE), []);
-  const loadingRef = useRef(false);
-  loadingRef.current = isLoadingOnlineMore;
-  // 显式续拉（按钮 / 在线段越界手势）：本地 +20 叠加在线下一页。
   const handleLoadMore = useCallback(() => {
-    if (loadingRef.current) return;
+    if (isLoadingOnlineMore) return;
     loadLocalMore();
     if (onlineActive && onOnlineLoadMore) onOnlineLoadMore();
-  }, [loadLocalMore, onlineActive, onOnlineLoadMore]);
-
-  // 哨兵只续本地段；在线下一页须经 armed 边界条的越界手势或按钮显式触发。
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const hasMore = localHasMore || onlineActive;
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined' || !hasMore) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) loadLocalMore();
-      },
-      { rootMargin: '320px 0px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [hasMore, loadLocalMore, displayedLocal.length]);
+  }, [isLoadingOnlineMore, loadLocalMore, onlineActive, onOnlineLoadMore]);
 
   const onlineArmedRef = useOnlinePullToLoadMore({
     enabled: onlineActive,
@@ -191,13 +163,12 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
         </h3>
       </div>
       {displayedLocal.length > 0 ? (
-        <div className="app-grid" data-testid="search-local-grid">
-          {displayedLocal.map((app) =>
-            card(app, {
-              alternativeHint: matchAlternativeHint(app, searchQuery),
-            }),
-          )}
-        </div>
+        <VirtualFeed
+          testId="search-local-grid"
+          items={displayedLocal}
+          rowKey={appRowKey}
+          renderRow={(app) => card(app, { alternativeHint: matchAlternativeHint(app, searchQuery) })}
+        />
       ) : (
         <div className="feed-end" data-testid="search-local-empty">
           {t('search.local_empty')}
@@ -224,15 +195,16 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
         </h3>
       </div>
       {annotatedOnlineApps.length > 0 ? (
-        <div className="app-grid" data-testid="search-online-grid">
-          {annotatedOnlineApps.map((app) =>
-            card(app, {
-              onMoveInApp: handleMoveIn,
-              isMovingIn: isMovingIn(app.id),
-              isCustomExisting: hasIdAliasMatch(app, customIds),
-            }),
-          )}
-        </div>
+        <VirtualFeed
+          testId="search-online-grid"
+          items={annotatedOnlineApps}
+          rowKey={appRowKey}
+          renderRow={(app) => card(app, {
+            onMoveInApp: handleMoveIn,
+            isMovingIn: isMovingIn(app.id),
+            isCustomExisting: hasIdAliasMatch(app, customIds),
+          })}
+        />
       ) : (
         <div className="feed-end" data-testid="search-online-empty">
           <div>

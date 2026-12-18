@@ -1,5 +1,7 @@
+import { usePaginatedFeed } from './shared/usePaginatedFeed';
+import { VirtualFeed } from './shared/VirtualFeed';
 import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { Clock, Calendar } from 'lucide-react';
@@ -34,6 +36,17 @@ import { normalizeId } from '../services/normalizeId';
 
 type LatestTimeWindow = '7d' | '30d' | '90d';
 
+const EMPTY_APPS: readonly AppSummary[] = [];
+const feedRowKey = (app: AppSummary) => app.id.toLowerCase();
+
+function windowRange(win: LatestTimeWindow): LatestAppsWindow {
+  switch (win) {
+    case '7d': return { minDays: 0, maxDays: 7 };
+    case '30d': return { minDays: 7, maxDays: 30 };
+    case '90d': return { minDays: 30, maxDays: 90 };
+  }
+}
+
 interface LatestViewProps extends ViewAppActions {
   onNavigateCategories?: () => void;
   /** 未按平台裁剪的全量合并目录，用于计算时间窗内的全平台分布；缺省回退 `apps`。 */
@@ -42,6 +55,7 @@ interface LatestViewProps extends ViewAppActions {
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
 }
 
+const appRowKey = (app: AppSummary) => app.id;
 const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById', 'selectedPlatforms');
 
 export const LatestView: React.FC<LatestViewProps> = (props) => {
@@ -67,118 +81,19 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
   const { t } = useTranslation();
   const [activeWindow, setActiveWindow] = useState<LatestTimeWindow>('30d');
 
-  const [fetchedApps, setFetchedApps] = useState<AppSummary[]>([]);
-  const [totalCount, setTotalCount] = useState<number | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(false);
-  // 回包 `matched_ids`：该时间窗平台过滤前的全部 ID；旧接口不回传时为 null。
-  const [matchedIds, setMatchedIds] = useState<string[] | null>(null);
-
-  // 平台过滤后的可见目录 ID（小写、排序），交给后端在分页前过滤；`allowedKey` 作为稳定依赖签名。
+  // 平台过滤后的可见目录 ID（小写、排序），交给后端在分页前过滤。
   const { allowedIds, key: allowedKey } = useCatalogFeedFilter(apps, selectedPlatforms);
-
-  const nextPageRef = useRef(2);
-  const hasMoreRef = useRef(false);
-  const loadingRef = useRef(false);
-  const genRef = useRef(0);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const loadMoreRef = useRef(() => {});
-
-  const windowRange = (win: LatestTimeWindow): LatestAppsWindow => {
-    switch (win) {
-      case '7d':
-        return { minDays: 0, maxDays: 7 };
-      case '30d':
-        return { minDays: 7, maxDays: 30 };
-      case '90d':
-      default:
-        return { minDays: 30, maxDays: 90 };
-    }
-  };
-
-  const requestPage = (win: LatestTimeWindow, page: number, gen: number) => {
-    loadingRef.current = true;
-    setLoading(true);
-    setError(false);
-    const range = windowRange(win);
-    getLatestCatalogApps(range, page, LATEST_APPS_PER_PAGE, allowedIds).then(
-      (res) => {
-        if (genRef.current !== gen) return;
-        setFetchedApps((prev) => {
-          if (page === 1) return res.items;
-          const seen = new Set(prev.map((a) => a.id.toLowerCase()));
-          const next = [...prev];
-          for (const item of res.items) {
-            const key = item.id.toLowerCase();
-            if (!seen.has(key)) {
-              seen.add(key);
-              next.push(item);
-            }
-          }
-          return next;
-        });
-
-        if (typeof res.total === 'number') {
-          setTotalCount(res.total);
-        }
-        if (res.matched_ids) setMatchedIds(res.matched_ids);
-        if (page >= nextPageRef.current) nextPageRef.current = page + 1;
-        hasMoreRef.current = res.has_more;
-        setHasMore(res.has_more);
-        loadingRef.current = false;
-        setLoading(false);
-      },
-      () => {
-        if (genRef.current !== gen) return;
-        loadingRef.current = false;
-        setLoading(false);
-        setError(true);
-      },
-    );
-  };
-
-  // 切换时间窗口或平台筛选：重置分页并取第 1 页
-  useEffect(() => {
-    const gen = genRef.current + 1;
-    genRef.current = gen;
-    setFetchedApps([]);
-    setTotalCount(null);
-    setMatchedIds(null);
-    nextPageRef.current = 2;
-    hasMoreRef.current = false;
-    setHasMore(false);
-    requestPage(activeWindow, 1, gen);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWindow, allowedKey]);
-
-  loadMoreRef.current = () => {
-    if (loadingRef.current || !hasMoreRef.current) return;
-    requestPage(activeWindow, nextPageRef.current, genRef.current);
-  };
-
-  const handleRetry = () => {
-    if (loadingRef.current) return;
-    const page = fetchedApps.length === 0 ? 1 : nextPageRef.current;
-    requestPage(activeWindow, page, genRef.current);
-  };
-
-  // 触底续页哨兵（与类别页同口径 rootMargin 320px）；root 绑定 `.content-area` 独立滚动容器，
-  // 否则 rootMargin 只作用于视口。
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    if (!hasMore || error) return;
-    const root = el.closest('.content-area');
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) loadMoreRef.current();
-      },
-      { root: root instanceof Element ? root : null, rootMargin: '320px 0px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [hasMore, error, fetchedApps.length, activeWindow]);
+  const scope = useMemo(() => JSON.stringify([activeWindow, allowedKey]), [activeWindow, allowedKey]);
+  const {
+    items: fetchedApps = EMPTY_APPS, lastPage, hasMore, loading, error, loadMore, retry, sentinelRef,
+  } = usePaginatedFeed({
+    scope,
+    load: (page) => getLatestCatalogApps(windowRange(activeWindow), page, LATEST_APPS_PER_PAGE, allowedIds),
+    itemKey: feedRowKey,
+  });
+  // 回包 matched_ids 是该时间窗平台过滤前的全部 ID；旧接口可能不回传。
+  const totalCount = lastPage?.total ?? null;
+  const matchedIds = lastPage?.matched_ids ?? null;
 
   // 平台预过滤映射
   const appsById = useMemo(() => {
@@ -309,26 +224,33 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
         </div>
       ) : (
         <div className="app-grid">
-          {visibleApps.map((app, index) => {
-            const appKey = normalizeId(app.id);
-            return (
-              <AppCard
-                key={app.id}
-                app={app}
-                eager={index < 6}
-                platformLoading={isPlatformLoading(app, platformResolvedOtherIds)}
-                isInstalled={selectIsInstalled(app.id, installedIds)}
-                isManaged={selectManagedState(app.id, managedIds)}
-                isInstalling={installingIds?.has(appKey)}
-                isFavorite={favoriteIds.has(appKey)}
-                isWatched={watchedIds?.has(appKey)}
-                onOpenDetail={onOpenDetail}
-                onQuickInstall={onQuickInstall}
-                onToggleFavorite={onToggleFavorite}
-                onToggleWatch={onToggleWatch}
-              />
-            );
-          })}
+          {visibleApps.length > 0 && (
+            <VirtualFeed
+              className="latest-feed-rows"
+              items={visibleApps}
+              rowKey={appRowKey}
+              renderRow={(app, index) => {
+                const appKey = normalizeId(app.id);
+                return (
+                  <AppCard
+                    key={app.id}
+                    app={app}
+                    eager={index < 6}
+                    platformLoading={isPlatformLoading(app, platformResolvedOtherIds)}
+                    isInstalled={selectIsInstalled(app.id, installedIds)}
+                    isManaged={selectManagedState(app.id, managedIds)}
+                    isInstalling={installingIds?.has(appKey)}
+                    isFavorite={favoriteIds.has(appKey)}
+                    isWatched={watchedIds?.has(appKey)}
+                    onOpenDetail={onOpenDetail}
+                    onQuickInstall={onQuickInstall}
+                    onToggleFavorite={onToggleFavorite}
+                    onToggleWatch={onToggleWatch}
+                  />
+                );
+              }}
+            />
+          )}
 
           {loading && (
             <div style={{ width: '100%', padding: '16px 0', textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -339,7 +261,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
           {error && !loading && (
             <div style={{ width: '100%', display: 'flex', gap: '8px', alignItems: 'center', justifyContent: 'center', padding: '16px 0' }}>
               <span>{t('latest.list_error')}</span>
-              <button type="button" className="btn-fluent btn-compact btn-secondary" onClick={handleRetry}>
+              <button type="button" className="btn-fluent btn-compact btn-secondary" onClick={retry}>
                 {t('latest.retry')}
               </button>
             </div>
@@ -356,7 +278,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
           <button
             type="button"
             className="btn-fluent btn-secondary"
-            onClick={() => loadMoreRef.current()}
+            onClick={loadMore}
           >
             {t('latest.load_more')}
           </button>

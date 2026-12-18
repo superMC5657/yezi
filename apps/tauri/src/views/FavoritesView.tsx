@@ -1,3 +1,4 @@
+import { VirtualFeed } from './shared/VirtualFeed';
 import '../styles/components-manage.css';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { CountLabel } from '../components/CountBadge';
@@ -40,6 +41,7 @@ interface FavoritesViewProps extends ViewAppActions {
   onEnterWatchedTab?: () => void;
 }
 
+const appRowKey = (app: AppSummary) => app.id;
 const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'customIds', 'localApps', 'platformResolvedOtherIds', 'selectedPlatforms', 'oauthUser');
 
 const NO_NOTIFICATIONS: WatchUpdatedPayload[] = [];
@@ -260,8 +262,10 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
             action={clearSearchAction}
           />
         ) : (
-          <div className="app-grid">
-            {favoriteApps.map((app, index) => (
+          <VirtualFeed
+            items={favoriteApps}
+            rowKey={appRowKey}
+            renderRow={(app, index) => (
               <AppCard
                 key={app.id}
                 app={app}
@@ -277,8 +281,8 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
                 onToggleFavorite={onToggleFavorite}
                 onToggleWatch={onToggleWatch}
               />
-            ))}
-          </div>
+            )}
+          />
         )
       ) : activeTab === 'watched' ? (
         <>
@@ -310,8 +314,10 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
               action={clearSearchAction}
             />
           ) : (
-            <div className="app-grid">
-              {watchedApps.map((app, index) => (
+            <VirtualFeed
+              items={watchedApps}
+              rowKey={appRowKey}
+              renderRow={(app, index) => (
                 <AppCard
                   key={app.id}
                   app={app}
@@ -327,8 +333,8 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
                   onToggleFavorite={onToggleFavorite}
                   onToggleWatch={onToggleWatch}
                 />
-              ))}
-            </div>
+              )}
+            />
           )}
         </>
       ) : (

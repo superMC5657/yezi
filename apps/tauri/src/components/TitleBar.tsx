@@ -7,6 +7,7 @@ import { closeWindow, minimizeWindow, toggleMaximizeWindow, watchWindowMaximized
 
 interface TitleBarProps {
   searchQuery: string;
+  onSearchFocus?: () => void;
   onSearchDraft?: (q: string) => void;
   onSearchChange: (q: string) => void;
   theme: 'light' | 'dark';
@@ -19,6 +20,7 @@ interface TitleBarProps {
 
 export const TitleBar = React.memo(function TitleBar({
   searchQuery,
+  onSearchFocus,
   onSearchDraft,
   onSearchChange,
   theme,
@@ -279,6 +281,7 @@ export const TitleBar = React.memo(function TitleBar({
             onCompositionEnd={handleCompositionEnd}
             onKeyDown={handleKeyDown}
             onFocus={() => {
+              onSearchFocus?.();
               loadSearchHistory();
               setIsDropdownOpen(true);
             }}

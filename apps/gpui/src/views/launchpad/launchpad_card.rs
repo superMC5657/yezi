@@ -124,6 +124,7 @@ pub fn render_launchpad_card(
     handlers: &LaunchpadCardHandlers,
     cx: &App,
 ) -> AnyElement {
+    crate::frame_trace::count("28.launchpad.card");
     let LaunchpadCardProps {
         entry,
         section,

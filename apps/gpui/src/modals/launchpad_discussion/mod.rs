@@ -92,6 +92,7 @@ pub struct LaunchpadDiscussionModal {
     image_alt_input: Entity<InputState>,
     image_url_error: Option<String>,
     composer_preview: bool,
+    composer_preview_doc: Option<crate::components::markdown_view::MarkdownDocument>,
     composer_popover: Option<ComposerPopover>,
     draft_text: String,
     focus_handle: FocusHandle,
@@ -151,6 +152,7 @@ impl LaunchpadDiscussionModal {
                     this.error = None;
                     this.reply_to = None;
                     this.composer_preview = false;
+                    this.composer_preview_doc = None;
                     this.composer_popover = None;
                     this.image_url_error = None;
                     this.draft_text.clear();
@@ -215,6 +217,7 @@ impl LaunchpadDiscussionModal {
             image_alt_input,
             image_url_error: None,
             composer_preview: false,
+            composer_preview_doc: None,
             composer_popover: None,
             draft_text: String::new(),
             focus_handle: cx.focus_handle(),
@@ -234,6 +237,24 @@ impl LaunchpadDiscussionModal {
                 .source
                 .update(cx, |view, cx| view.handle_toggle_star(id, cx));
         }
+    }
+
+    fn preview_document(&mut self) -> Option<crate::components::markdown_view::MarkdownDocument> {
+        if !self.composer_preview {
+            return None;
+        }
+        if self.draft_text.trim().is_empty() {
+            self.composer_preview_doc = None;
+            return None;
+        }
+        if !self
+            .composer_preview_doc
+            .as_ref()
+            .is_some_and(|doc| doc.matches(&self.draft_text))
+        {
+            self.composer_preview_doc = Some(self.draft_text.clone().into());
+        }
+        self.composer_preview_doc.clone()
     }
 
     fn edit_composer(
@@ -845,6 +866,7 @@ impl LaunchpadDiscussionModal {
                             this.publish_summary(None, Some(d.comments_total), cx);
                         }
                         this.draft_text.clear();
+                        this.composer_preview_doc = None;
                         this.reply_to = None;
                         let input = this.composer_input.clone();
                         let _ = wh.update(cx, |_, window, cx| {

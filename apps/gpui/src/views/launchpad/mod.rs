@@ -5,7 +5,7 @@ pub mod launchpad_card;
 pub mod sort;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable as _, Icon};
 use yezi_core::icons::IconLane;
-use yezi_core::launchpad::LaunchpadFeedResponse;
+use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse};
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
@@ -28,11 +28,12 @@ use crate::i18n::{t, t_args, Locale};
 use crate::modals::LaunchpadDiscussionModal;
 use crate::stores::app_store::AppStore;
 use crate::stores::navigation::{OpenModal, ViewFocus, ViewType};
-use crate::stores::platform_filter::PlatformCounts;
+use crate::stores::platform_filter::{PlatformCounts, PlatformId};
 use crate::stores::AppEvent;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::trends::queue_summary_icons;
 use crate::views::view_shell::ViewShell;
+use crate::views::viewport::Viewport;
 
 use feed_state::LaunchpadFeedState;
 use launchpad_card::{render_launchpad_card, LaunchpadCardHandlers, LaunchpadCardProps};
@@ -124,6 +125,22 @@ fn adaptive_card_grid(
         .children(rows)
         .into_any_element()
 }
+#[derive(Default)]
+struct FeedProjection {
+    spotlight: Vec<LaunchpadEntry>,
+    recent: Vec<LaunchpadEntry>,
+    unfiltered: usize,
+    revision: u64,
+}
+
+struct FeedProjectionKey {
+    feed_gen: u64,
+    content_revision: u64,
+    sort: LaunchpadSortMode,
+    selected: BTreeSet<PlatformId>,
+    resolved: HashSet<String>,
+}
+
 /// 广场视图组件。
 pub struct LaunchpadView {
     feed_read: TaskSlot,
@@ -132,6 +149,8 @@ pub struct LaunchpadView {
     pending_pulse_force: Option<bool>,
     app_store: Entity<AppStore>,
     state: LaunchpadFeedState,
+    projection_key: Option<FeedProjectionKey>,
+    projection: Rc<FeedProjection>,
     // ModalHost drops closed views. Hold only the controllers with outstanding writes;
     // their source is weak, so a close cannot cancel the receipt or create a cycle.
     writing: HashMap<(String, u64, Option<String>), Entity<LaunchpadDiscussionModal>>,
@@ -160,7 +179,7 @@ impl LaunchpadView {
         let store_sub = cx.observe(&app_store, |this, _, cx| {
             this.sync_route(cx);
             if this.was_active {
-                this.report_counts_if_needed(cx);
+                this.sync_active_feed(cx);
                 cx.notify();
             }
         });
@@ -173,11 +192,13 @@ impl LaunchpadView {
             } = event
             {
                 this.state.apply_star(app_id, *starred, *stars);
+                this.refresh_projection(cx);
                 cx.notify();
             }
             if matches!(event, AppEvent::OAuthChanged) {
                 this.writing.clear();
                 this.state.reset_viewer();
+                this.refresh_projection(cx);
                 this.cancel_reads();
                 this.pending_pulse_force = None;
                 if this.was_active {
@@ -189,12 +210,21 @@ impl LaunchpadView {
             }
         });
         let was_active = app_store.read(cx).current_view() == ViewType::Launchpad;
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.sync_route(cx);
+                this.sync_active_feed(cx);
+            });
+        });
         Self {
             feed_read: TaskSlot::default(),
             pulse_read: TaskSlot::default(),
             pending_pulse_force: None,
             app_store,
             state: LaunchpadFeedState::default(),
+            projection_key: None,
+            projection: Rc::default(),
             writing: HashMap::new(),
             initial_load_started: false,
             highlighted_id: None,
@@ -228,7 +258,7 @@ impl LaunchpadView {
         let gen = self.state.begin_load(false);
         self.state.apply_feed_response(gen, feed);
         self.consume_focus_id_if_ready(cx);
-        self.report_counts_if_needed(cx);
+        self.refresh_projection(cx);
         cx.notify();
     }
 
@@ -301,7 +331,7 @@ impl LaunchpadView {
                         this.state.apply_feed_response(gen, feed);
                         this.consume_focus_id_if_ready(cx);
                         this.preheat_and_backfill(cx);
-                        this.report_counts_if_needed(cx);
+                        this.refresh_projection(cx);
                         this.sync_discussions_pulse(gen, force_refresh, cx);
                     }
                     Err(err) => {
@@ -366,6 +396,7 @@ impl LaunchpadView {
                 })
         });
         if changed {
+            self.refresh_projection(cx);
             cx.notify();
         }
     }
@@ -385,7 +416,7 @@ impl LaunchpadView {
                 cx.defer(move |cx| {
                     let _ = weak_view.update(cx, |view, cx| {
                         if view.state.apply_platform_backfill(gen, &patched) {
-                            view.report_counts_if_needed(cx);
+                            view.refresh_projection(cx);
                             cx.notify();
                         }
                     });
@@ -474,6 +505,7 @@ impl LaunchpadView {
         cx: &mut Context<Self>,
     ) {
         self.state.apply_discussion(repo, number, votes, comments);
+        self.refresh_projection(cx);
         cx.notify();
     }
 
@@ -603,6 +635,7 @@ impl LaunchpadView {
                             Some((result.viewer_has_upvoted, result.upvote_count)),
                             None,
                         );
+                        this.refresh_projection(cx);
                     }
                     Err(err) => {
                         let msg = t_args(
@@ -621,40 +654,57 @@ impl LaunchpadView {
         .detach();
     }
 
-    fn report_counts_if_needed(&mut self, cx: &mut Context<Self>) {
-        if self.app_store.read(cx).current_view() != ViewType::Launchpad {
+    fn refresh_projection(&mut self, cx: &mut Context<Self>) {
+        let store = self.app_store.read(cx);
+        if store.current_view() != ViewType::Launchpad {
             return;
         }
-        let (selected, resolved) = {
-            let store = self.app_store.read(cx);
-            (
-                store.platform_filter.selected_platforms.clone(),
-                store.platform_filter.resolved_other_ids.clone(),
-            )
-        };
-        let (_, _, counts, _) =
+        let selected = &store.platform_filter.selected_platforms;
+        let resolved = &store.platform_filter.resolved_other_ids;
+        if self.projection_key.as_ref().is_some_and(|key| {
+            key.feed_gen == self.state.feed_gen
+                && key.content_revision == self.state.content_revision
+                && key.sort == self.state.sort_mode
+                && &key.selected == selected
+                && &key.resolved == resolved
+                && self.last_reported_counts.is_some()
+        }) {
+            return;
+        }
+        // Sample the recommendation clock when this projection changes, not on every paint.
+        let (spotlight, recent, counts, unfiltered) =
             self.state
-                .partitioned_views(&selected, &resolved, current_epoch_ms());
-        if self.last_reported_counts.as_ref() == Some(&counts) {
-            return;
-        }
-        self.last_reported_counts = Some(counts);
-        self.app_store.update(cx, |s, cx| {
-            s.report_view_platform_counts(ViewType::Launchpad, Some(counts), cx);
+                .partitioned_views(selected, resolved, current_epoch_ms());
+        self.projection_key = Some(FeedProjectionKey {
+            feed_gen: self.state.feed_gen,
+            content_revision: self.state.content_revision,
+            sort: self.state.sort_mode,
+            selected: selected.clone(),
+            resolved: resolved.clone(),
         });
+        self.projection = Rc::new(FeedProjection {
+            spotlight,
+            recent,
+            unfiltered,
+            revision: self.projection.revision.wrapping_add(1),
+        });
+        if self.last_reported_counts.as_ref() != Some(&counts) {
+            self.last_reported_counts = Some(counts);
+            self.app_store.update(cx, |s, cx| {
+                s.report_view_platform_counts(ViewType::Launchpad, Some(counts), cx);
+            });
+        }
     }
 
-    fn ensure_active_load(&mut self, cx: &mut Context<Self>) {
-        let is_active = self.app_store.read(cx).current_view() == ViewType::Launchpad;
-        if !is_active {
+    fn sync_active_feed(&mut self, cx: &mut Context<Self>) {
+        if !self.was_active {
             return;
         }
         if !self.initial_load_started {
             self.load_feed(false, cx);
-        } else {
-            self.consume_focus_id_if_ready(cx);
-            self.report_counts_if_needed(cx);
         }
+        self.refresh_projection(cx);
+        self.consume_focus_id_if_ready(cx);
     }
 
     fn render_submit_menu(
@@ -750,23 +800,15 @@ fn with_focus_anchor(
 
 impl Render for LaunchpadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_active_load(cx);
-
         let locale = self.app_store.read(cx).library.settings.language;
         let submit_menu = self.render_submit_menu("launchpad-submit-trigger", false, locale, cx);
         let empty_submit_menu = self.render_submit_menu("launchpad-empty-submit", true, locale, cx);
 
-        let (selected_platforms, resolved_other_ids) = {
-            let store = self.app_store.read(cx);
-            (
-                store.platform_filter.selected_platforms.clone(),
-                store.platform_filter.resolved_other_ids.clone(),
-            )
-        };
         let now_ms = current_epoch_ms();
-        let (spotlight, recent_items, _, total_unfiltered) =
-            self.state
-                .partitioned_views(&selected_platforms, &resolved_other_ids, now_ms);
+        let projection = self.projection.clone();
+        let spotlight = &projection.spotlight;
+        let recent_items = &projection.recent;
+        let total_unfiltered = projection.unfiltered;
 
         let entity_star = cx.entity().clone();
         let entity_upvote = cx.entity().clone();
@@ -804,6 +846,7 @@ impl Render for LaunchpadView {
             cx.listener(|this, mode: &LaunchpadSortMode, _, cx| {
                 if this.state.sort_mode != *mode {
                     this.state.sort_mode = *mode;
+                    this.refresh_projection(cx);
                     cx.notify();
                 }
             }),
@@ -977,40 +1020,89 @@ impl Render for LaunchpadView {
                 })
                 .collect();
 
-            let recent_cards: Vec<AnyElement> = recent_items
-                .iter()
-                .map(|entry| {
-                    let focused = self
-                        .highlighted_id
-                        .as_deref()
-                        .is_some_and(|h| h == normalize_id(&entry.summary.core.id));
-                    let card = render_launchpad_card(
-                        LaunchpadCardProps {
-                            entry,
-                            section: "recent",
-                            focused,
-                            star_busy: self.star_busy(&entry.summary.core.id, cx),
-                            upvote_busy: self.upvote_busy(&entry.summary.core.id),
-                            now_ms,
-                            locale,
-                        },
-                        store_ref,
-                        &handlers,
-                        cx,
-                    );
-                    with_focus_anchor(card, focused, &self.focus_anchor_top)
-                })
-                .collect();
-
             let text_primary = palette.text_primary;
             let section_title_size = theme.typography.base;
+            let row_pitch = theme.space(180.0);
             let spotlight_count = spotlight_cards.len();
-            let recent_count = recent_cards.len();
+            let recent_count = recent_items.len();
             let spotlight_grid = (!spotlight_cards.is_empty()).then(|| {
                 adaptive_card_grid("launchpad-spotlight-grid", spotlight_cards, window, cx)
             });
-            let recent_grid = (!recent_cards.is_empty())
-                .then(|| adaptive_card_grid("launchpad-recent-grid", recent_cards, window, cx));
+            let recent_grid = (recent_count != 0).then(|| {
+                let highlighted = self.highlighted_id.clone();
+                let in_spotlight = highlighted.as_ref().is_some_and(|key| {
+                    spotlight
+                        .iter()
+                        .any(|e| normalize_id(&e.summary.core.id) == *key)
+                });
+                let target = highlighted
+                    .as_ref()
+                    .filter(|_| !in_spotlight)
+                    .and_then(|key| {
+                        recent_items
+                            .iter()
+                            .position(|e| normalize_id(&e.summary.core.id) == *key)
+                    })
+                    .map(|index| (index, self.focus_anchor_top.clone()));
+                let view = cx.weak_entity();
+                let items = projection.clone();
+                let key_items = projection.clone();
+                let anchor = self.focus_anchor_top.clone();
+                Viewport::new(
+                    "launchpad-recent-grid",
+                    recent_count,
+                    row_pitch,
+                    move |start, columns, _, cx| {
+                        let Some(view) = view.upgrade() else {
+                            return div().into_any_element();
+                        };
+                        let view = view.read(cx);
+                        let mut row = div()
+                            .w_full()
+                            .flex()
+                            .items_stretch()
+                            .gap(px(LAUNCHPAD_GRID_GAP));
+                        for i in start..start + columns {
+                            let mut cell = div().flex_1().min_w_0();
+                            if let Some(entry) = items.recent.get(i) {
+                                let key = normalize_id(&entry.summary.core.id);
+                                let focused = highlighted.as_ref() == Some(&key);
+                                let card = render_launchpad_card(
+                                    LaunchpadCardProps {
+                                        entry,
+                                        section: "recent",
+                                        focused,
+                                        star_busy: view.star_busy(&entry.summary.core.id, cx),
+                                        upvote_busy: view.upvote_busy(&entry.summary.core.id),
+                                        now_ms,
+                                        locale,
+                                    },
+                                    &view.app_store,
+                                    &handlers,
+                                    cx,
+                                );
+                                cell = cell.child(with_focus_anchor(
+                                    card,
+                                    focused && !in_spotlight,
+                                    &anchor,
+                                ));
+                            }
+                            row = row.child(cell);
+                        }
+                        row.when(start + columns < recent_count, |row| {
+                            row.pb(px(LAUNCHPAD_GRID_GAP))
+                        })
+                        .into_any_element()
+                    },
+                )
+                .grid(launchpad_grid_columns)
+                .keyed(move |idx| normalize_id(&key_items.recent[idx].summary.core.id))
+                .revision(projection.revision)
+                .target_top(target)
+                .variable_height()
+                .keyboard_overscan()
+                .reveal_focused_row()
+            });
 
             div()
                 .w_full()
@@ -1107,6 +1199,176 @@ pub(crate) mod tests {
     use crate::theme;
     use yezi_core::launchpad::{LaunchpadEntry, LaunchpadMaker};
     use yezi_core::models::{AppCore, AppSummary};
+
+    #[gpui::test]
+    fn issue28_launchpad_visible_work_and_route_write(cx: &mut gpui::TestAppContext) {
+        use crate::frame_trace as trace;
+        use gpui::{size, VisualTestContext};
+        use gpui_component::Root;
+        const N: usize = 200;
+        let ((store, view, shell), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| s.navigate(ViewType::Launchpad, cx));
+                let view = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+                view.update(cx, |v, cx| {
+                    v.set_test_feed(
+                        LaunchpadFeedResponse {
+                            spotlight: vec![],
+                            items: (0..N)
+                                .map(|i| {
+                                    make_entry(
+                                        &format!("alice/issue28-{i:03}"),
+                                        false,
+                                        &["windows"],
+                                    )
+                                })
+                                .collect(),
+                            discussions_repo: "yezi/discussions".to_owned(),
+                            submit_issue_url: String::new(),
+                            submit_web_url: String::new(),
+                            generated_at: None,
+                            cached_at: None,
+                            is_stale: false,
+                        },
+                        cx,
+                    )
+                });
+                let shown = view.clone();
+                let shell = cx.new(|cx| {
+                    ViewShell::new(
+                        store.clone(),
+                        move |_, _, _| shown.clone().into_any_element(),
+                        cx,
+                    )
+                });
+                ViewShell::install_global(cx, &shell);
+                ((store, view, shell.clone()), Root::new(shell, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1120.), px(635.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        };
+        for _ in 0..3 {
+            draw(&mut vcx);
+            vcx.run_until_parked();
+        }
+        trace::enable_for_test();
+        for _ in 0..6 {
+            draw(&mut vcx);
+        }
+        let parts = trace::value("28.launchpad.partition");
+        let cards = trace::value("28.launchpad.card");
+        // Only keyboard input: overscan must expose the next row to the existing
+        // scrollbar's focus-reveal, instead of wrapping at the visible slice.
+        use crate::components::app_card::press_card_key;
+        let mut keyboard_y = 0.0_f32;
+        for _ in 0..240 {
+            press_card_key(&mut vcx, "tab");
+            vcx.run_until_parked();
+            keyboard_y = shell.read_with(&vcx, |s, _| s.current_scroll_y());
+            if keyboard_y > 630.0 {
+                break;
+            }
+        }
+        assert!(
+            (630.0..1100.0).contains(&keyboard_y),
+            "Tab must advance beyond the first viewport: {keyboard_y}"
+        );
+        let mut backward_y = keyboard_y;
+        for _ in 0..240 {
+            press_card_key(&mut vcx, "shift-tab");
+            vcx.run_until_parked();
+            backward_y = shell.read_with(&vcx, |s, _| s.current_scroll_y());
+            if backward_y + 300.0 < keyboard_y {
+                break;
+            }
+        }
+        assert!(
+            (300.0..560.0).contains(&(keyboard_y - backward_y)) && backward_y > 0.0,
+            "Shift+Tab must reveal the previous virtual rows: {backward_y}"
+        );
+        let focus_rows = trace::value("28.viewport.keyboard_row");
+        let focus_scrolls = trace::value("28.viewport.keyboard_scroll");
+        assert!(focus_rows > 8 && focus_scrolls > 3);
+        eprintln!("28 launchpad keyboard scroll forward={keyboard_y:.1} backward={backward_y:.1}, card-row focuses={focus_rows}, real reveals={focus_scrolls}");
+        store.update(&mut vcx, |s, _| {
+            s.navigation.launchpad_focus_id = Some("alice/issue28-186".into())
+        });
+        draw(&mut vcx);
+        let render_wrote = store.read_with(&vcx, |s, _| s.navigation.launchpad_focus_id.is_none());
+        store.update(&mut vcx, |s, cx| {
+            s.open_launchpad_item("alice/issue28-186", cx)
+        });
+        for _ in 0..12 {
+            draw(&mut vcx);
+            vcx.run_until_parked();
+        }
+        let y = shell.read_with(&vcx, |s, _| s.current_scroll_y());
+        assert_eq!(
+            view.read_with(&vcx, |v, _| v.highlighted_id.clone())
+                .as_deref(),
+            Some("alice/issue28-186")
+        );
+        assert!(y > 2000., "far deep link must actually scroll, got {y}");
+        eprintln!("28 launchpad frames=6 entries={N} partition={parts} cards={cards} draw_wrote_store={render_wrote} anchor_scroll_y={y:.1}");
+        assert!(cards > 0);
+        assert_eq!(parts, 0, "same visible input must reuse the partition");
+        assert!(cards < 120, "build only visible+overscan cards: {cards}");
+        assert!(!render_wrote, "render consumed an unnotified Store focus");
+        let bounds = vcx
+            .debug_bounds("lp-card-recent-alice/issue28-186")
+            .expect("a far deep link must bring the target into the virtual draw");
+        let clip = shell.read_with(&vcx, |s, _| s.scroll_handle().bounds());
+        assert!(bounds.top() < clip.bottom() && bounds.bottom() > clip.top());
+        let anchor_offset = f32::from(bounds.top() - clip.top());
+        assert!(
+            (-4.0..48.0).contains(&anchor_offset),
+            "far deep link must align near the top, got {anchor_offset:.1}"
+        );
+        eprintln!("28 launchpad resolved visual anchor offset={anchor_offset:.1}");
+        vcx.simulate_resize(size(px(615.), px(635.)));
+        for _ in 0..6 {
+            draw(&mut vcx);
+            vcx.run_until_parked();
+        }
+        let grid = crate::views::viewport::record(|| draw(&mut vcx));
+        assert!(grid.iter().any(|row| row.count == N && row.cols == 1));
+        assert!(
+            grid.iter().any(|row| row.start.abs_diff(186) <= 3),
+            "keep the anchor across grid reflow: {grid:?}"
+        );
+        // Live same-generation state and filter changes must invalidate the cached projection.
+        let gen = view.read_with(&vcx, |v, _| v.state.feed_gen);
+        let calls = trace::value("28.launchpad.partition");
+        view.update(&mut vcx, |v, cx| {
+            v.update_discussion("yezi/discussions", 5, Some((true, 99)), None, cx)
+        });
+        view.read_with(&vcx, |v, _| {
+            assert_eq!(v.state.feed_gen, gen);
+            assert!(v
+                .projection
+                .recent
+                .iter()
+                .all(|entry| entry.discussion_upvotes == 99));
+        });
+        assert_eq!(trace::value("28.launchpad.partition"), calls + 1);
+        store.update(&mut vcx, |st, cx| {
+            st.set_selected_platforms(BTreeSet::new(), cx)
+        });
+        vcx.run_until_parked();
+        view.read_with(&vcx, |v, _| {
+            assert!(v.projection.recent.is_empty());
+            assert_eq!(v.projection.unfiltered, N);
+        });
+    }
 
     pub(crate) fn make_entry(id: &str, pinned: bool, platforms: &[&str]) -> LaunchpadEntry {
         let mut parts = id.split('/');

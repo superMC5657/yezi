@@ -6,6 +6,76 @@ use gpui_component::Root;
 use yezi_core::launchpad::LaunchpadDiscussionAuthor;
 use yezi_core::oauth::OAuthUser;
 
+#[gpui::test]
+fn issue28_composer_preparation_reuses_same_draft(cx: &mut TestAppContext) {
+    use crate::frame_trace as trace;
+    let (modal, handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            init_keybindings(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, _| {
+                s.library.oauth_user = Some(OAuthUser {
+                    login: "alice".into(),
+                    avatar_url: String::new(),
+                    has_list_scope: false,
+                    has_org_scope: true,
+                    is_expired: false,
+                })
+            });
+            let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+            let modal = cx.new(|cx| {
+                LaunchpadDiscussionModal::new(
+                    store,
+                    source.downgrade(),
+                    "org/lp".into(),
+                    12,
+                    Some("acme/demo".into()),
+                    window,
+                    cx,
+                )
+            });
+            modal.update(cx, |m, cx| m.apply_detail(sample_discussion(false), cx));
+            ((modal.clone(), source), Root::new(modal, window, cx))
+        });
+    let (modal, _source) = modal;
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(gpui::size(gpui::px(1050.), gpui::px(820.)));
+    let draw = |v: &mut VisualTestContext| {
+        v.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+    };
+    for _ in 0..3 {
+        draw(&mut vcx);
+        vcx.run_until_parked();
+    }
+    trace::enable_for_test();
+    modal.update(&mut vcx, |m, cx| {
+        m.draft_text = "> [!NOTE]\n> First **draft**".into();
+        m.composer_preview = true;
+        cx.notify();
+    });
+    for _ in 0..6 {
+        draw(&mut vcx);
+    }
+    let same = trace::value("28.markdown.prepare");
+    modal.update(&mut vcx, |m, cx| {
+        m.draft_text.push_str("\nSecond line");
+        cx.notify();
+    });
+    for _ in 0..3 {
+        draw(&mut vcx);
+    }
+    let changed = trace::value("28.markdown.prepare") - same;
+    eprintln!("28 discussion same_draft_draws=6 prep={same} edited_draws=3 prep={changed}");
+    assert!(same > 0 && changed > 0);
+    assert_eq!((same, changed), (1, 1));
+}
+
 pub(crate) fn sample_discussion(auth_required: bool) -> LaunchpadDiscussionDetail {
     LaunchpadDiscussionDetail {
         id: "D_1".into(),

@@ -147,6 +147,7 @@ pub struct DetailHeaderState<'a> {
     pub is_starred: bool,
     pub is_starring: bool,
     pub star_unknown: bool,
+    pub stars: u64,
     pub is_loading: bool,
     pub is_refreshing: bool,
     pub refresh_success_notice: bool,
@@ -166,6 +167,7 @@ pub fn render_detail_header(
         is_starred,
         is_starring,
         star_unknown,
+        stars,
         is_loading,
         is_refreshing,
         refresh_success_notice,
@@ -465,10 +467,7 @@ pub fn render_detail_header(
                                         theme,
                                     )
                                     .debug_selector(|| {
-                                        format!(
-                                            "detail-star-{is_starring}-{is_starred}-{}",
-                                            snap.stars
-                                        )
+                                        format!("detail-star-{is_starring}-{is_starred}-{}", stars)
                                     })
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(star_tip.clone()).build(window, cx)
@@ -533,10 +532,10 @@ pub fn render_detail_header(
                                                     return;
                                                 }
                                                 store_move.update(cx, |s, cx| {
-                                                    s.move_in_to_draft(
-                                                        summary_for_move.clone(),
-                                                        cx,
-                                                    );
+                                                    let mut summary =
+                                                        summary_for_move.as_ref().clone();
+                                                    summary.core.stars = stars;
+                                                    s.move_in_to_draft(summary, cx);
                                                 });
                                             },
                                         ),
@@ -810,7 +809,7 @@ pub fn render_detail_header(
                         .items_center()
                         .gap(px(4.0))
                         .flex_wrap()
-                        .child(modal_tag().child(StarTag::new(snap.stars)))
+                        .child(modal_tag().child(StarTag::new(stars)))
                         .when(
                             !snap.license.trim().is_empty() && snap.license != "...",
                             |row| row.child(modal_tag().child(snap.license.clone())),

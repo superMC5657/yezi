@@ -1,3 +1,4 @@
+import { VirtualFeed } from './shared/VirtualFeed';
 import '../styles/components-manage.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CountBadge } from '../components/CountBadge';
@@ -143,6 +144,8 @@ interface InstalledViewProps extends AppContextProps {
 }
 
 const viewFields = libraryFields('installingIds', 'platformResolvedOtherIds', 'visibleAppsById');
+
+const installedRowKey = (app: InstalledApp) => app.app_id;
 
 export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const {
@@ -748,8 +751,14 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
           }
         />
       ) : (
-        <div className="installed-list-container manage-panel">
-          {visibleApps.map((app) => {
+        <VirtualFeed
+          className="installed-list-container manage-panel"
+          items={visibleApps}
+          rowKey={installedRowKey}
+          estimateSize={56}
+          gap={0}
+          keepMountedKeys={[activeMenuId, editingVersionId, pendingConfirm?.id, expandedChangelogId]}
+          renderRow={(app) => {
             const rule = rulesByAppId.get(app.app_id.toLowerCase());
             const isFrozen = Boolean(rule?.is_frozen);
             const isHidden = Boolean(rule?.is_hidden);
@@ -952,8 +961,8 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                 )}
               </div>
             );
-          })}
-        </div>
+          }}
+        />
       )}
 
       {isShareModalOpen && (

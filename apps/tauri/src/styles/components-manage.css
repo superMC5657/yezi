@@ -303,14 +303,16 @@
   contain-intrinsic-block-size: auto 54px;
 }
 
-.manage-row:first-child,
-.manage-view .installed-list-row.manage-row:first-child {
+.manage-row:first-child:not(.virtual-feed-row > *),
+.manage-view .installed-list-row.manage-row:first-child:not(.virtual-feed-row > *),
+.manage-view .virtual-feed-row[data-first] > .installed-list-row.manage-row {
   border-top-left-radius: var(--radius-lg) !important;
   border-top-right-radius: var(--radius-lg) !important;
 }
 
-.manage-row:last-child,
-.manage-view .installed-list-row.manage-row:last-child {
+.manage-row:last-child:not(.virtual-feed-row > *),
+.manage-view .installed-list-row.manage-row:last-child:not(.virtual-feed-row > *),
+.manage-view .virtual-feed-row[data-last] > .installed-list-row.manage-row {
   border-bottom: none !important;
   border-bottom-left-radius: var(--radius-lg) !important;
   border-bottom-right-radius: var(--radius-lg) !important;

@@ -10,7 +10,9 @@ pub mod similar_apps;
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::i18n::{t_args, Locale};
-use crate::modals::app_detail::asset_list::{prepare_sorted_assets, render_asset_list};
+use crate::modals::app_detail::asset_list::{
+    prepare_sorted_assets, render_asset_list, SortedAssetsResult,
+};
 use crate::modals::app_detail::header::{render_detail_header, DetailHeaderState};
 use crate::modals::app_detail::install_actions::{render_install_actions, InstallActionsProps};
 use crate::modals::app_detail::readme_section::{
@@ -30,6 +32,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::v_flex;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::{ops::Deref, rc::Rc};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::icons::IconCycleResult;
 use yezi_core::models::{AppCore, AppDetail, AppSummary, ReadmeVariant};
@@ -39,32 +42,16 @@ use yezi_core::services::{SimilarAppItem, SimilarAppsQuery};
 #[derive(Clone)]
 pub struct DetailSnapshot {
     pub app_store: Entity<AppStore>,
-    pub summary: AppSummary,
-    pub id: String,
-    pub name: String,
-    pub owner: String,
-    pub repo: String,
-    pub icon: String,
-    pub icon_bg: String,
-    pub description: String,
-    pub description_en: Option<String>,
-    pub stars: u64,
-    pub forks: u64,
-    pub license: String,
-    pub latest_version: String,
-    pub is_verified: bool,
-    pub category: String,
-    pub category_name: String,
-    pub forge: Option<String>,
-    pub forge_host: Option<String>,
-    pub homepage: Option<String>,
-    pub platforms: Vec<String>,
-    pub is_cataloged: Option<bool>,
-    pub source: Option<String>,
-    pub status: Option<String>,
-    pub alternatives: Vec<String>,
+    pub summary: Rc<AppSummary>,
     pub cached_at: Option<i64>,
     pub is_stale: Option<bool>,
+}
+
+impl Deref for DetailSnapshot {
+    type Target = AppCore;
+    fn deref(&self) -> &Self::Target {
+        &self.summary.core
+    }
 }
 
 impl DetailSnapshot {
@@ -74,7 +61,7 @@ impl DetailSnapshot {
         detail: Option<&AppDetail>,
         cx: &App,
     ) -> Self {
-        let store_summary = app_store.read(cx).catalog.find_by_id(app_id).cloned();
+        crate::frame_trace::count("28.detail.snapshot");
         let (owner_fb, repo_fb) = app_id
             .split_once('/')
             .map(|(o, r)| (o.to_string(), r.to_string()))
@@ -82,7 +69,13 @@ impl DetailSnapshot {
 
         let core = detail
             .map(|d| d.core.clone())
-            .or_else(|| store_summary.as_ref().map(|s| s.core.clone()))
+            .or_else(|| {
+                app_store
+                    .read(cx)
+                    .catalog
+                    .find_by_id(app_id)
+                    .map(|s| s.core.clone())
+            })
             .unwrap_or_else(|| AppCore {
                 id: app_id.to_string(),
                 name: repo_fb.clone(),
@@ -110,33 +103,9 @@ impl DetailSnapshot {
                 alternatives: Vec::new(),
             });
 
-        let summary = AppSummary { core: core.clone() };
         Self {
             app_store,
-            summary,
-            id: core.id,
-            name: core.name,
-            owner: core.owner,
-            repo: core.repo,
-            icon: core.icon,
-            icon_bg: core.icon_bg,
-            description: core.description,
-            description_en: core.description_en,
-            stars: core.stars,
-            forks: core.forks,
-            license: core.license,
-            latest_version: core.latest_version,
-            is_verified: core.is_verified,
-            category: core.category,
-            category_name: core.category_name,
-            forge: core.forge,
-            forge_host: core.forge_host,
-            homepage: core.homepage,
-            platforms: core.platforms,
-            is_cataloged: core.is_cataloged,
-            source: core.source,
-            status: core.status,
-            alternatives: core.alternatives,
+            summary: Rc::new(AppSummary { core }),
             cached_at: detail.and_then(|d| d.cached_at),
             is_stale: detail.and_then(|d| d.is_stale),
         }
@@ -154,6 +123,8 @@ pub struct AppDetailModal {
     reads_closed: bool,
     req_seq: u64,
     detail: Option<AppDetail>,
+    snapshot: Option<Rc<DetailSnapshot>>,
+    asset_projection: Option<(Option<String>, Rc<SortedAssetsResult>)>,
     is_loading: bool,
     is_refreshing: bool,
     refresh_success_notice: bool,
@@ -195,7 +166,10 @@ impl AppDetailModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let asset_cache = AssetImageCache::try_global(cx);
-        let sub_store = cx.observe(&app_store, |_, _, cx| {
+        let sub_store = cx.observe(&app_store, |this, _, cx| {
+            if this.detail.is_none() {
+                this.snapshot = None;
+            }
             cx.notify();
         });
         let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| match event {
@@ -211,6 +185,7 @@ impl AppDetailModal {
                 this.variants_loading = false;
                 if this.detail.as_ref().is_some_and(|d| d.is_private) {
                     this.detail = None;
+                    this.invalidate_detail_projection();
                 }
                 this.begin_load_for_current(false, cx);
             }
@@ -228,6 +203,8 @@ impl AppDetailModal {
             reads_closed: false,
             req_seq: 0,
             detail: None,
+            snapshot: None,
+            asset_projection: None,
             is_loading: true,
             is_refreshing: force_refresh,
             refresh_success_notice: false,
@@ -349,6 +326,7 @@ impl AppDetailModal {
     ) {
         self.app_id = next_app_id;
         self.detail = None;
+        self.invalidate_detail_projection();
         self.refresh_success_notice = false;
         self.refresh_notice_seq = self.refresh_notice_seq.wrapping_add(1);
         self.load_error = None;
@@ -415,6 +393,7 @@ impl AppDetailModal {
             self.readme_variants.clear();
         }
         self.detail = Some(detail.clone());
+        self.invalidate_detail_projection();
         self.sync_readme();
         self.app_store.update(cx, |store, cx| {
             store.apply_detail_write_through(&detail, cx);
@@ -821,21 +800,16 @@ impl AppDetailModal {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let snap = DetailSnapshot::from_parts(
-            self.app_store.clone(),
-            &self.app_id,
-            self.detail.as_ref(),
-            cx,
-        );
         let core = Arc::clone(&global.core);
+        let snap = self.snapshot(cx);
         let seq = self.req_seq;
         let query = SimilarAppsQuery {
             app_id: snap.id.clone(),
-            name: (!snap.name.is_empty()).then_some(snap.name),
-            owner: (!snap.owner.is_empty()).then_some(snap.owner),
-            category: (!snap.category.is_empty()).then_some(snap.category),
-            description: (!snap.description.is_empty()).then_some(snap.description),
-            description_en: snap.description_en,
+            name: (!snap.name.is_empty()).then(|| snap.name.clone()),
+            owner: (!snap.owner.is_empty()).then(|| snap.owner.clone()),
+            category: (!snap.category.is_empty()).then(|| snap.category.clone()),
+            description: (!snap.description.is_empty()).then(|| snap.description.clone()),
+            description_en: snap.description_en.clone(),
             limit: Some(4),
         };
 
@@ -917,31 +891,51 @@ impl AppDetailModal {
     }
 }
 
+impl AppDetailModal {
+    fn invalidate_detail_projection(&mut self) {
+        self.snapshot = None;
+        self.asset_projection = None;
+    }
+
+    fn snapshot(&mut self, cx: &App) -> Rc<DetailSnapshot> {
+        self.snapshot
+            .get_or_insert_with(|| {
+                Rc::new(DetailSnapshot::from_parts(
+                    self.app_store.clone(),
+                    &self.app_id,
+                    self.detail.as_ref(),
+                    cx,
+                ))
+            })
+            .clone()
+    }
+
+    fn sorted_assets(&mut self, repo: &str) -> Rc<SortedAssetsResult> {
+        if let Some((_, result)) = self
+            .asset_projection
+            .as_ref()
+            .filter(|(name, _)| name == &self.selected_asset_name)
+        {
+            return result.clone();
+        }
+        let releases = self.detail.as_ref().map_or(&[][..], |d| &d.releases);
+        crate::frame_trace::count("28.detail.assets");
+        let result = Rc::new(prepare_sorted_assets(
+            releases,
+            (!repo.is_empty()).then_some(repo),
+            self.selected_asset_name.as_deref(),
+        ));
+        self.asset_projection = Some((self.selected_asset_name.clone(), result.clone()));
+        result
+    }
+}
+
 impl Render for AppDetailModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.app_store.read(cx).track_task(&self.app_id, window);
-        let mut snap = DetailSnapshot::from_parts(
-            self.app_store.clone(),
-            &self.app_id,
-            self.detail.as_ref(),
-            cx,
-        );
+        let snap = self.snapshot(cx);
         let star = self.app_store.read(cx).repository_star(&self.app_id);
-        if let Some(stars) = star.stars {
-            snap.stars = stars;
-            snap.summary.core.stars = stars;
-        }
-
-        let releases = self
-            .detail
-            .as_ref()
-            .map(|d| d.releases.as_slice())
-            .unwrap_or(&[]);
-        let sorted_assets = prepare_sorted_assets(
-            releases,
-            (!snap.repo.is_empty()).then_some(snap.repo.as_str()),
-            self.selected_asset_name.as_deref(),
-        );
+        let sorted_assets = self.sorted_assets(&snap.repo);
 
         let header = render_detail_header(
             &snap,
@@ -952,6 +946,7 @@ impl Render for AppDetailModal {
                 is_starred: star.starred.unwrap_or(false),
                 is_starring: star.pending,
                 star_unknown: star.starred.is_none(),
+                stars: star.stars.unwrap_or(snap.stars),
                 is_loading: self.is_loading,
                 is_refreshing: self.is_refreshing,
                 refresh_success_notice: self.refresh_success_notice,
@@ -1177,6 +1172,86 @@ mod tests {
             assert!(m.icon_cycle().is_none());
             assert!(!m.apply_icon_cycle_result(seq, Ok(cycle(4)), cx));
         });
+    }
+
+    #[gpui::test]
+    fn issue28_detail_progress_uses_same_snapshot(cx: &mut TestAppContext) {
+        use crate::frame_trace as trace;
+        use yezi_core::events::CoreEvent;
+        use yezi_core::models::{DownloadProgressPayload, DownloadState};
+        let ((store, modal), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                let modal = cx
+                    .new(|cx| AppDetailModal::new(store.clone(), "acme/issue28".into(), false, cx));
+                modal.update(cx, |m, cx| {
+                    assert!(m.apply_loaded_detail(
+                        m.req_seq(),
+                        make_detail("acme/issue28", false, None),
+                        cx
+                    ));
+                });
+                ((store, modal.clone()), Root::new(modal, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        let draw = |v: &mut VisualTestContext| {
+            v.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        };
+        for _ in 0..3 {
+            draw(&mut vcx);
+            vcx.run_until_parked();
+        }
+        trace::enable_for_test();
+        for downloaded_bytes in 1..=20 {
+            store.update(&mut vcx, |s, cx| {
+                s.handle_core_event(
+                    &CoreEvent::DownloadProgress(DownloadProgressPayload {
+                        attempt_id: None,
+                        task_id: "acme/issue28".into(),
+                        downloaded_bytes,
+                        total_bytes: 100,
+                        speed_bytes_per_sec: 1,
+                        state: DownloadState::Downloading,
+                        message: None,
+                        file_name: Some("fixture.zip".into()),
+                    }),
+                    cx,
+                )
+            });
+            vcx.run_until_parked();
+            draw(&mut vcx);
+        }
+        assert_eq!(
+            store.read_with(&vcx, |s, _| s
+                .downloads
+                .get("acme/issue28")
+                .map(|t| t.downloaded_bytes)),
+            Some(20)
+        );
+        let repeat = trace::value("28.detail.snapshot");
+        assert_eq!(trace::value("28.detail.assets"), 0);
+        modal.update(&mut vcx, |m, cx| {
+            let mut d = make_detail("acme/issue28", false, None);
+            d.core.name = "New metadata".into();
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+        });
+        for _ in 0..3 {
+            draw(&mut vcx);
+        }
+        let update = trace::value("28.detail.snapshot") - repeat;
+        assert_eq!(
+            modal.read_with(&vcx, |m, _| m.detail().unwrap().core.name.clone()),
+            "New metadata"
+        );
+        eprintln!("28 detail events=20 stable_build={repeat} changed_metadata_build={update}");
+        assert!(update > 0);
+        assert_eq!((repeat, update), (0, 1));
     }
 
     fn make_detail(id: &str, is_private: bool, variants: Option<Vec<ReadmeVariant>>) -> AppDetail {
@@ -1868,7 +1943,7 @@ mod tests {
         use yezi_core::models::{ActionAvailability as A, ReleaseActions};
         let (mut vcx, modal) = portable_detail(cx);
         modal.update(&mut vcx, |m, cx| {
-            let detail = m.detail.as_mut().unwrap();
+            let mut detail = m.detail().unwrap().clone();
             detail.releases.reverse();
             for asset in &mut detail.releases {
                 asset.actions = Some(ReleaseActions {
@@ -1879,7 +1954,7 @@ mod tests {
                     uninstall: A::Available,
                 });
             }
-            cx.notify();
+            assert!(m.apply_loaded_detail(m.req_seq(), detail, cx));
         });
         DETAIL_SORT_CALLS.with(|calls| calls.set(0));
         for _ in 0..6 {
@@ -1892,19 +1967,21 @@ mod tests {
             sorts, 0,
             "a native projection should not be re-sorted in the modal"
         );
-        modal.read_with(&vcx, |m, _| {
+        let manual = modal.read_with(&vcx, |m, _| {
             let releases = &m.detail.as_ref().unwrap().releases;
-            let shown = super::asset_list::prepare_sorted_assets(
-                releases,
-                Some("scrollable"),
-                Some(&releases[0].name),
-            );
+            let shown = &m.asset_projection.as_ref().unwrap().1;
             assert_eq!(shown.all_sorted, *releases);
-            assert_eq!(
-                shown.primary.as_ref().map(|a| a.name.as_str()),
-                Some(releases[0].name.as_str())
-            );
+            assert_ne!(shown.primary.as_ref().unwrap().name, releases[0].name);
+            releases[0].name.clone()
         });
+        modal.update(&mut vcx, |m, cx| m.select_asset(manual.clone(), cx));
+        draw_detail(&mut vcx);
+        modal.read_with(&vcx, |m, _| {
+            let shown = &m.asset_projection.as_ref().unwrap().1;
+            assert_eq!(shown.all_sorted, m.detail().unwrap().releases);
+            assert_eq!(shown.primary.as_ref().unwrap().name, manual);
+        });
+        assert_eq!(DETAIL_SORT_CALLS.with(|calls| calls.get()), 0);
     }
 
     #[cfg(debug_assertions)]

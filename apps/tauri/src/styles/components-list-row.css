@@ -93,3 +93,22 @@
   width: 100%;
   align-self: stretch;
 }
+
+/* Virtual rows keep their normal layout and share the same scroll container as the page. */
+.virtual-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.virtual-feed-row {
+  min-width: 0;
+  flex-shrink: 0;
+}
+.virtual-feed .virtual-feed-row > .app-card {
+  width: 100%;
+}
+.virtual-feed[data-windowed] .virtual-feed-row > .app-card:not(.launchpad-card):not(.category-bento-card),
+.manage-view .virtual-feed[data-windowed] .virtual-feed-row > .installed-list-row {
+  content-visibility: visible;
+  contain: none;
+}

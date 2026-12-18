@@ -10,7 +10,6 @@ const ResizeHandles = isTauriEnv
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/Toast';
 import { FeaturedView } from './views/FeaturedView';
-import { SearchResultsView } from './views/SearchResultsView';
 import { EmptyState } from './components/EmptyState';
 import { FilterEmptyState } from './views/ViewShell';
 import { Search } from 'lucide-react';
@@ -49,6 +48,7 @@ import { scrollBehavior } from './lib/motion';
 import './i18n';
 
 // 非首屏页面与弹窗按需分块：设置、收录页与各类弹窗不参与冷启动解析。
+const SearchResultsView = lazyNamed(() => import('./views/SearchResultsView'), 'SearchResultsView');
 const LatestView = lazyNamed(() => import('./views/LatestView'), 'LatestView');
 const TrendsView = lazyNamed(() => import('./views/TrendsView'), 'TrendsView');
 const LaunchpadView = lazyNamed(() => import('./views/LaunchpadView'), 'LaunchpadView');
@@ -76,6 +76,10 @@ const routePreloads: Partial<Record<ViewType, () => Promise<unknown>>> = {
 
 function preloadRoute(view: ViewType) {
   void routePreloads[view]?.().catch(() => undefined);
+}
+
+function preloadSearchResults() {
+  void SearchResultsView.preload().catch(() => undefined);
 }
 
 function preloadCardDetail(event: React.SyntheticEvent<HTMLElement>) {
@@ -500,6 +504,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
       </React.Suspense>
       <TitleBar
         searchQuery={searchQuery}
+        onSearchFocus={preloadSearchResults}
         onSearchDraft={handleSearchDraft}
         onSearchChange={handleSearchChange}
         theme={theme}

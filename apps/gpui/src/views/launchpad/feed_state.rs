@@ -21,6 +21,7 @@ pub struct LaunchpadFeedState {
     pub sort_mode: LaunchpadSortMode,
     /// 单调代际计数：用于图标加载门禁与废弃过时 Feed 响应。
     pub feed_gen: u64,
+    pub content_revision: u64,
     /// 按小写 `summary.core.id` 维护每条目的乐观操作代际，阻止在途脉冲覆盖本地 Star/顶帖结果。
     pub mutation_ver: HashMap<String, u64>,
     /// 独立记录 Star 请求，避免同时顶帖使 Star 失败回滚失效。
@@ -75,6 +76,7 @@ impl LaunchpadFeedState {
             }
         }
         self.feed = Some(response);
+        self.invalidate_projection();
         true
     }
 
@@ -157,6 +159,9 @@ impl LaunchpadFeedState {
                 changed = true;
             }
         }
+        if changed {
+            self.invalidate_projection();
+        }
         changed
     }
 
@@ -184,7 +189,14 @@ impl LaunchpadFeedState {
                 changed = true;
             }
         }
+        if changed {
+            self.invalidate_projection();
+        }
         changed
+    }
+
+    fn invalidate_projection(&mut self) {
+        self.content_revision = self.content_revision.wrapping_add(1);
     }
 
     fn bump(&mut self, key: &str) -> u64 {
@@ -227,6 +239,7 @@ impl LaunchpadFeedState {
             return;
         }
         self.bump(&key);
+        self.invalidate_projection();
         if let Some(feed) = &mut self.feed {
             for e in feed
                 .spotlight
@@ -243,6 +256,7 @@ impl LaunchpadFeedState {
     }
 
     pub fn reset_viewer(&mut self) {
+        self.invalidate_projection();
         self.pending_stars.clear();
         self.pending_votes.clear();
         self.mutation_ver
@@ -308,6 +322,7 @@ impl LaunchpadFeedState {
                 e.discussion_comments_count = total;
             }
         }
+        self.invalidate_projection();
     }
 
     /// 从当前 Feed 收集去重 `spotlight ∪ items` 摘要用于侧栏平台分布计数。
@@ -338,6 +353,7 @@ impl LaunchpadFeedState {
         PlatformCounts,
         usize,
     ) {
+        crate::frame_trace::count("28.launchpad.partition");
         let dedup = self.deduplicated_summaries();
         let counts = select_platform_counts(&dedup, resolved_other_ids);
         let Some(feed) = self.feed.as_ref() else {
