@@ -74,3 +74,4 @@ Blocked by: 19
 - 正常打开、关闭各走一次 Settings 观察、Settings notify、ViewShell 观察；压掉 Settings notify 后无绘制变化，仅通知 ModalHost 后三项均为 0，打开、Tab、Escape 仍是每段 Settings/内容各 Render 1 次、paint 2 次。Tab 本来没有 Store 通知，仍同样重画；同版 GPUI 的焦点切换会 `Window::refresh`，刷新帧不复用视图缓存。窄通知和旧槽都没有显示可重复的分段收益，因此不把诊断分支或改变事件语义的改动带进生产；保留原有功能与经验证的四路离屏、resize、设置全局和图标改善。以上仍不是原生显示帧测量。
 
 - 可复测夹具：[单 ELF 诊断](../benchmarks/21-modal/README.md)。它只给一次性 Git 归档加测试，不编入产品，也不随交付附带任何 ELF。
+- 实现与关联验证提交：`1ef6c691`。
