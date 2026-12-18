@@ -89,3 +89,4 @@ Blocked by: 02, 11, 14, 15, 19
 证据：目录 ELF `810addb23f844e3930a929881f43360bb28d0734159a59cd57d668ab2fa78790`；小/大原始时序分别 `2e5e9bf07244038521abd2d89ea699a32f12a3611d5782a6127653d22d59afc3` 与 `6db1a49a0d624f82babeaca58859480f9d145b3c18c547ec9f69cac103726d29`；合并逐轮 TSV `35be62038d1734e40e9e0752ff89262f2158a269aac84d279ca2b2108042d431`。
 
 **Catalog: keep**。保留现有目录锁、相似 Top-K 和 19 已交付的 GPUI 索引，47 不触发。搜索局部确有改善，但同一实际目录组的相似/混合读和同步不满足预算；不从单个子项推导整体采用。复现命令和指标定义见 [benchmark README](../benchmarks/30/README.md)。
+- 评估证据提交：`f6af5594`。
