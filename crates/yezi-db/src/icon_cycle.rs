@@ -1,7 +1,7 @@
 use super::{clean, dedup_clean_refs, now_secs, Database};
 use rusqlite::{params, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppIconCycle {
@@ -104,7 +104,117 @@ fn row_to_cycle(row: &rusqlite::Row<'_>) -> Result<AppIconCycle> {
     })
 }
 
+pub const APP_ICON_CYCLES_MAX_ROWS: usize = 2_000;
+
 impl Database {
+    fn user_icon_cycle_ids(&self) -> Result<HashSet<String>> {
+        let ids = self.query_vec(
+            "SELECT app_id FROM installed_apps UNION SELECT app_id FROM user_favorites
+             UNION SELECT app_id FROM watched_apps
+             UNION SELECT id FROM custom_apps
+                WHERE archived=0 AND status IN ('collected','local_collected','submitted')",
+            [],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut keys: HashSet<_> = ids
+            .into_iter()
+            .map(|id| yezi_model::canonical_lookup_id(&id))
+            .collect();
+        let stars = self.query_vec("SELECT owner, repo FROM user_stars", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        keys.extend(
+            stars
+                .into_iter()
+                .map(|(owner, repo)| yezi_model::canonical_app_id_from_parts(&owner, &repo)),
+        );
+        Ok(keys)
+    }
+
+    /// Keep manual choices and application records backed by a live user or
+    /// catalog reference. Protected rows may exceed the soft capacity.
+    pub fn prune_app_icon_cycles(&self, max_rows: usize) -> Result<usize> {
+        self.with_immediate_transaction(|| {
+            let count = self
+                .query_scalar_opt::<i64, _>("SELECT COUNT(*) FROM app_icon_cycles", [])?
+                .unwrap_or_default();
+            let excess = usize::try_from(count)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(max_rows);
+            if excess == 0 {
+                return Ok(0);
+            }
+            let mut protected = self.user_icon_cycle_ids()?;
+            protected.extend(self.list_cataloged_ids()?);
+            let views = self.query_vec(
+                "SELECT app_id, MAX(viewed_at) FROM view_history GROUP BY app_id",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )?;
+            let mut seen = HashMap::<_, i64>::new();
+            for (id, at) in views {
+                seen.entry(yezi_model::canonical_lookup_id(&id))
+                    .and_modify(|last| *last = (*last).max(at))
+                    .or_insert(at);
+            }
+            let cycles = self.query_vec(
+                "SELECT app_id, updated_at, pinned FROM app_icon_cycles",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )?;
+            let mut candidates: Vec<_> = cycles
+                .into_iter()
+                .filter_map(|(id, updated_at, pinned)| {
+                    let key = yezi_model::canonical_lookup_id(&id);
+                    (!pinned && !protected.contains(&key)).then(|| {
+                        (
+                            updated_at.max(seen.get(&key).copied().unwrap_or(updated_at)),
+                            id,
+                        )
+                    })
+                })
+                .collect();
+            // A user read contributes recency without modifying the freshness
+            // timestamp used to decide whether an icon needs a download.
+            candidates.sort_unstable();
+            let mut n = 0;
+            for (_, id) in candidates.into_iter().take(excess) {
+                n += self.exec_write("DELETE FROM app_icon_cycles WHERE app_id=?1", [id])?;
+            }
+            Ok(n)
+        })
+    }
+
+    /// Exact filenames for user-chosen/installed/saved cycle icons. Catalog-only
+    /// cache files remain quota-managed; their cycle records stay in SQLite.
+    pub fn protected_icon_cycle_files(&self) -> Result<HashSet<String>> {
+        let protected = self.user_icon_cycle_ids()?;
+        let cycles = self.query_vec(
+            "SELECT app_id, cache_file, pinned FROM app_icon_cycles WHERE cache_file<>''",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
+        )?;
+        Ok(cycles
+            .into_iter()
+            .filter_map(|(id, file, pinned)| {
+                (pinned || protected.contains(&yezi_model::canonical_lookup_id(&id)))
+                    .then_some(file)
+            })
+            .collect())
+    }
+
     /// 查询指定 `app_id` 的图标轮换记录。
     pub fn get_icon_cycle(&self, app_id: &str) -> Result<Option<AppIconCycle>> {
         let cleaned = clean(app_id);

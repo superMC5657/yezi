@@ -1,6 +1,7 @@
 use super::cycle::{hash_icon_filename, is_icon_fresh, owner_repo_for_new_cycle};
 use super::image_sniff::{detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// 落盘扩展名全集（读侧兜底 + 写侧残留清理用）。
 pub(crate) const KNOWN_ICON_EXTS: &[&str] = &[
@@ -433,13 +434,13 @@ pub(crate) fn write_icon_file(
     write.filename
 }
 
-/// 记一次图标写入。节流放行时只在当前上下文读取配额上限，目录扫描与删除交由阻塞
-/// 线程池执行，不占用调用方可能持有的 DB 锁（无 Tokio 运行时则就地执行）。
+/// Debounced quota sweep. Acquire the publication gate before sampling
+/// protections; both the scan and eviction run outside the SQLite lock.
 pub(super) fn note_icon_write(
     context: &crate::CatalogContext,
     signals: &crate::RuntimeSignals,
-    db_opt: Option<&crate::db::Database>,
-    icons_dir: &std::path::Path,
+    db: &Arc<Mutex<crate::db::Database>>,
+    icons_dir: &Path,
     written: usize,
 ) {
     if !context.icon_quota.record(written as u64) {
@@ -448,14 +449,29 @@ pub(super) fn note_icon_write(
     let Some(guard) = signals.tasks().try_icon_prune() else {
         return;
     };
-    let limits = icon_quota_limits(db_opt);
+    let gate = context.icon_publication_gate();
+    let db = Arc::downgrade(db);
     let dir = icons_dir.to_path_buf();
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
     signals.tasks().spawn_blocking_background(&handle, move || {
         let _guard = guard;
-        prune_icon_dir(&dir, limits);
+        let Ok(_sweep) = gate.try_write_owned() else {
+            return;
+        };
+        let Some(db) = db.upgrade() else {
+            return;
+        };
+        let Some((limits, protected)) = db.lock().ok().and_then(|db| {
+            Some((
+                icon_quota_limits(Some(&db)),
+                db.protected_icon_cycle_files().ok()?,
+            ))
+        }) else {
+            return;
+        };
+        let _ = prune_icon_dir_with_inventory(&dir, limits, &protected);
     });
 }
 
@@ -488,47 +504,102 @@ fn icon_quota_limits(db_opt: Option<&crate::db::Database>) -> (u64, u64) {
     }
 }
 
-/// 配额 LRU 全量淘汰（只清文件不删 DB URL，保持缺失后重下自愈能力）。
-pub fn enforce_icon_quota_lru(db_opt: Option<&crate::db::Database>, icons_dir: &std::path::Path) {
-    prune_icon_dir(icons_dir, icon_quota_limits(db_opt));
+fn icon_quota_protection(
+    db: Option<&crate::db::Database>,
+) -> Option<std::collections::HashSet<String>> {
+    db.map_or_else(
+        || Some(Default::default()),
+        |db| db.protected_icon_cycle_files().ok(),
+    )
 }
 
-/// 扫描 `icons/` 并按 mtime 最旧优先删除，直至文件数与总字节均落回上限内。
-pub fn prune_icon_dir(icons_dir: &std::path::Path, (max_files, max_bytes): (u64, u64)) {
-    let max_files = max_files as usize;
-    let Ok(rd) = std::fs::read_dir(icons_dir) else {
-        return;
-    };
-    let mut entries: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = Vec::new();
-    let mut total_bytes: u64 = 0;
-    for ent in rd.flatten() {
-        let p = ent.path();
-        if !p.is_file() {
+/// Apply quota LRU without doing SQLite work in the filesystem pass.
+pub fn enforce_icon_quota_lru(db_opt: Option<&crate::db::Database>, icons_dir: &Path) {
+    if let Some(protected) = icon_quota_protection(db_opt) {
+        let _ = prune_icon_dir_with_inventory(icons_dir, icon_quota_limits(db_opt), &protected);
+    }
+}
+
+pub fn prune_icon_dir(icons_dir: &Path, limits: (u64, u64)) {
+    let _ = prune_icon_dir_with_inventory(icons_dir, limits, &Default::default());
+}
+
+/// Return the complete inventory after eviction. An unreadable entry returns
+/// an error rather than letting the caller mistake a partial scan for absence.
+/// Unknown files, in-progress writes and user-owned icons never enter the
+/// eviction list.
+pub fn prune_icon_dir_with_inventory(
+    icons_dir: &Path,
+    (max_files, max_bytes): (u64, u64),
+    protected: &std::collections::HashSet<String>,
+) -> std::io::Result<std::collections::HashSet<String>> {
+    use std::io::{Error, ErrorKind};
+    if !std::fs::symlink_metadata(icons_dir)?.is_dir() {
+        return Err(Error::from(ErrorKind::NotADirectory));
+    }
+    prune_icon_entries(
+        std::fs::read_dir(icons_dir)?,
+        icons_dir,
+        (max_files, max_bytes),
+        protected,
+    )
+}
+
+fn prune_icon_entries(
+    entries: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
+    icons_dir: &Path,
+    (max_files, max_bytes): (u64, u64),
+    protected: &std::collections::HashSet<String>,
+) -> std::io::Result<std::collections::HashSet<String>> {
+    use std::time::UNIX_EPOCH;
+    let mut present = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    let mut files = 0_u64;
+    let mut bytes = 0_u64;
+    for entry in entries {
+        let entry = entry?;
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        if !meta.is_file() {
             continue;
         }
-        let Ok(meta) = std::fs::metadata(&p) else {
+        let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let len = meta.len();
-        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        total_bytes = total_bytes.saturating_add(len);
-        entries.push((p, len, mtime));
+        let owned = name.split_once('.').is_some_and(|(stem, ext)| {
+            stem.len() == 16
+                && stem.bytes().all(|b| b.is_ascii_hexdigit())
+                && KNOWN_ICON_EXTS.contains(&ext)
+        });
+        if owned {
+            files = files.saturating_add(1);
+            bytes = bytes.saturating_add(meta.len());
+            if !protected.contains(&name) {
+                candidates.push((
+                    meta.modified().unwrap_or(UNIX_EPOCH),
+                    name.clone(),
+                    meta.len(),
+                ));
+            }
+        }
+        present.insert(name);
     }
-    if entries.len() <= max_files && total_bytes <= max_bytes {
-        return;
-    }
-    entries.sort_by_key(|e| e.2);
-    let mut files = entries.len();
-    let mut bytes = total_bytes;
-    for (p, len, _) in entries {
+    candidates.sort_unstable();
+    for (mtime, name, len) in candidates {
         if files <= max_files && bytes <= max_bytes {
             break;
         }
-        if std::fs::remove_file(&p).is_ok() {
+        let path = icons_dir.join(&name);
+        // A browser/worker may refresh a cache file while the scan is open.
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+            meta.is_file() && meta.len() == len && meta.modified().ok() == Some(mtime)
+        }) && std::fs::remove_file(&path).is_ok()
+        {
+            present.remove(&name);
             files = files.saturating_sub(1);
             bytes = bytes.saturating_sub(len);
         }
     }
+    Ok(present)
 }
 
 /// 非收录 cycle 行加载或新建唯一落点（按 `canonical_lookup_id` 归一主键）。
@@ -649,7 +720,7 @@ type IconFileKey = (
 /// DB 锁只覆盖 `icon_cache_meta` 同步。返回缓存产物（失败为 `None`）。
 pub(super) async fn cache_icon_url_shared_hit(
     context: &crate::CatalogContext,
-    db_arc: &std::sync::Mutex<crate::db::Database>,
+    db_arc: &Arc<Mutex<crate::db::Database>>,
     client: &reqwest::Client,
     icons_dir: &Path,
     url: &str,
@@ -664,7 +735,7 @@ pub(super) async fn cache_icon_url_shared_hit(
         .flights
         .get::<IconFileFlight, IconFileKey, Option<CachedIconFlight>>();
     let key = (
-        std::ptr::from_ref(db_arc) as usize,
+        Arc::as_ptr(db_arc) as usize,
         icons_dir.to_path_buf(),
         url.to_owned(),
         is_cataloged,
@@ -674,12 +745,15 @@ pub(super) async fn cache_icon_url_shared_hit(
         .run(key, || async {
             let bytes = download_icon_bytes(client, url).await.ok()?;
             let written = bytes.len();
+            let publish = context.icon_publication().await;
             let ext = infer_ext_from_url(url).unwrap_or("png");
             let mut write = {
                 let dir = icons_dir.to_path_buf();
                 let owned_url = url.to_string();
                 let bytes_first = bytes.clone();
+                let publish = Arc::clone(&publish);
                 icon_blocking(move || {
+                    let _publish = publish;
                     write_icon_files(
                         &dir,
                         &IconRef::new(&owned_url, ext),
@@ -694,7 +768,9 @@ pub(super) async fn cache_icon_url_shared_hit(
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 let dir = icons_dir.to_path_buf();
                 let owned_url = url.to_string();
+                let publish = Arc::clone(&publish);
                 write = icon_blocking(move || {
+                    let _publish = publish;
                     write_icon_files(&dir, &IconRef::new(&owned_url, ext), is_cataloged, &bytes)
                 })
                 .await
@@ -710,11 +786,10 @@ pub(super) async fn cache_icon_url_shared_hit(
             };
             if let Ok(db) = db_arc.lock() {
                 apply_icon_write_meta(&db, &write);
-                if let Some(signals) = &signals {
-                    note_icon_write(context, signals, Some(&db), icons_dir, written);
-                }
-            } else if let Some(signals) = &signals {
-                note_icon_write(context, signals, None, icons_dir, written);
+            }
+            drop(publish);
+            if let Some(signals) = &signals {
+                note_icon_write(context, signals, db_arc, icons_dir, written);
             }
             Some(CachedIconFlight {
                 filename: write.filename,
@@ -734,7 +809,7 @@ pub(super) async fn cache_icon_url_shared_hit(
 /// 单飞下载并落盘 `url`：返回落盘文件名（失败为 `None`）。
 pub(crate) async fn cache_icon_url_shared(
     context: &crate::CatalogContext,
-    db_arc: &std::sync::Mutex<crate::db::Database>,
+    db_arc: &Arc<Mutex<crate::db::Database>>,
     client: &reqwest::Client,
     icons_dir: &std::path::Path,
     url: &str,
@@ -852,4 +927,28 @@ async fn issue34_selected_and_shared_icon_producers_obey_the_instance_body_gate(
     .unwrap();
     assert!(host.signals().tasks().is_empty());
     println!("YEZI34_ICON real_body_peak=8 distinct_completed=12");
+}
+
+#[test]
+fn issue37_partial_inventory_never_evicts_a_file_from_the_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = "aaaaaaaaaaaaaaaa.svg";
+    let departed = "bbbbbbbbbbbbbbbb.svg";
+    for filename in [first, departed] {
+        std::fs::write(dir.path().join(filename), b"fixture").unwrap();
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    entries.sort_by_key(|entry| entry.file_name());
+    std::fs::remove_file(dir.path().join(departed)).unwrap();
+    let result = prune_icon_entries(
+        entries.into_iter().map(Ok),
+        dir.path(),
+        (0, 0),
+        &Default::default(),
+    );
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(std::fs::read(dir.path().join(first)).unwrap(), b"fixture");
 }

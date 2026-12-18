@@ -15,6 +15,7 @@ pub struct CatalogContext {
     pub(crate) readme: ReadmeMemo,
     pub(crate) assets: Arc<AssetCacheState>,
     pub(crate) icon_quota: QuotaThrottle,
+    icon_publications: Arc<tokio::sync::RwLock<()>>,
     pub(crate) probe_branches: Mutex<HashMap<(CredentialKey, String), String>>,
 }
 
@@ -27,12 +28,29 @@ impl Default for CatalogContext {
             readme: ReadmeMemo::default(),
             assets: Arc::default(),
             icon_quota: QuotaThrottle::new(25, u64::MAX, Some(std::time::Duration::from_secs(300))),
+            icon_publications: Arc::default(),
             probe_branches: Mutex::default(),
         }
     }
 }
 
 impl CatalogContext {
+    /// Keep the guard from cache lookup or disk publication through the
+    /// selection/metadata commit. A clone can follow already-started I/O.
+    pub(crate) async fn icon_publication(&self) -> Arc<tokio::sync::OwnedRwLockReadGuard<()>> {
+        Arc::new(self.icon_publications.clone().read_owned().await)
+    }
+
+    pub(crate) fn icon_publication_gate(&self) -> Arc<tokio::sync::RwLock<()>> {
+        Arc::clone(&self.icon_publications)
+    }
+
+    /// Prune only when no file write or manual selection is in progress.
+    /// Never queue an exclusive waiter ahead of a writer's nested publish.
+    pub fn try_begin_icon_sweep(&self) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+        self.icon_publication_gate().try_write_owned().ok()
+    }
+
     pub async fn scope<F: std::future::Future>(self: &Arc<Self>, future: F) -> F::Output {
         CATALOG.scope(self.clone(), future).await
     }

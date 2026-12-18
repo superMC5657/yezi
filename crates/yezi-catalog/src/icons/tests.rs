@@ -2,6 +2,7 @@ use super::*;
 use crate::db::{AppIconCycle, Database};
 use crate::CatalogHost;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// 单坐标确认图标解析，经生产批量路径（`plan_pending_icons` → 磁盘阶段 → 自愈回写）。
 fn resolve_confirmed_icon_from_db(
@@ -481,7 +482,7 @@ async fn cache_icon_url_shared_downloads_once_for_concurrent_requests() {
     })
     .await;
     let url = format!("{}/shared-icon.png", server.base);
-    let db = std::sync::Mutex::new(Database::open_in_memory().unwrap());
+    let db = Arc::new(std::sync::Mutex::new(Database::open_in_memory().unwrap()));
     let root = tempfile::tempdir().unwrap();
     let client = reqwest::Client::new();
     let (a, b) = tokio::join!(
@@ -912,5 +913,110 @@ fn split_icon_probe_releases_db_before_disk_and_conflicting_metadata_wins() {
     assert_eq!(
         db.get_icon_cache_record(&filename).unwrap().unwrap().0,
         winner
+    );
+}
+
+#[tokio::test]
+async fn issue37_manual_icon_lookup_waits_for_sweep_then_its_file_is_protected() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::TestCatalogHost::test_with_dir(
+        Database::open(root.path().join("test.db")).unwrap(),
+        crate::github::CatalogService::new_empty(),
+        root.path().to_path_buf(),
+    );
+    let dir = state.icons_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = "https://fixture.invalid/selected.png";
+    let name = hash_icon_filename(target, "png");
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+    std::fs::write(dir.join(&name), png).unwrap();
+    let mut cycle = AppIconCycle::new("fixture/app", "fixture", "app");
+    cycle.level = 2;
+    cycle.l2_url = "https://fixture.invalid/original.png".into();
+    cycle.l3_url = target.into();
+    cycle.l4_url = "https://fixture.invalid/alternate.png".into();
+    state.db().unwrap().upsert_icon_cycle(&cycle).unwrap();
+    let active_sweep = state.catalog_ctx().try_begin_icon_sweep().unwrap();
+    let selection = cycle_app_icon(&state, "fixture/app".into());
+    tokio::pin!(selection);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut selection)
+            .await
+            .is_err()
+    );
+    assert!(
+        !state
+            .db()
+            .unwrap()
+            .get_icon_cycle("fixture/app")
+            .unwrap()
+            .unwrap()
+            .pinned
+    );
+    drop(active_sweep);
+    selection.await.unwrap();
+    let sweep = state.catalog_ctx().try_begin_icon_sweep().unwrap();
+    let files = state.db().unwrap().protected_icon_cycle_files().unwrap();
+    assert!(files.contains(&name));
+    prune_icon_dir_with_inventory(&dir, (0, 0), &files).unwrap();
+    assert_eq!(std::fs::read(dir.join(&name)).unwrap(), png);
+    drop(sweep);
+}
+
+#[tokio::test]
+async fn issue37_loopback_rewrite_cannot_publish_until_older_sweep_finishes() {
+    use crate::test_support::{serve, Reply};
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+    let server = serve(|_| Reply::ok(&png[..]).header("Content-Type", "image/png")).await;
+    let url = format!("{}/replacement.png", server.base);
+    let root = tempfile::tempdir().unwrap();
+    let context = crate::CatalogContext::default();
+    let db = Arc::new(std::sync::Mutex::new(
+        Database::open(root.path().join("test.db")).unwrap(),
+    ));
+    let name = hash_icon_filename(&url, "png");
+    std::fs::write(root.path().join(&name), b"old bytes").unwrap();
+    db.lock()
+        .unwrap()
+        .save_icon_cache_url(&name, "https://fixture.invalid/old.png")
+        .unwrap();
+    let exclusive = context.try_begin_icon_sweep().unwrap();
+    let client = reqwest::Client::new();
+    let write = cache_icon_url_shared(&context, &db, &client, root.path(), &url, true);
+    tokio::pin!(write);
+    tokio::select! {
+        _ = &mut write => panic!("publication overtook the active sweep"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while server.hits() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }) => result.unwrap(),
+    }
+    assert_eq!(server.hits(), 1);
+    assert_eq!(
+        std::fs::read(root.path().join(&name)).unwrap(),
+        b"old bytes"
+    );
+    assert_eq!(
+        db.lock()
+            .unwrap()
+            .get_icon_cache_record(&name)
+            .unwrap()
+            .unwrap()
+            .0,
+        "https://fixture.invalid/old.png"
+    );
+    drop(exclusive);
+    assert_eq!(write.await.as_deref(), Some(name.as_str()));
+    assert_eq!(std::fs::read(root.path().join(&name)).unwrap(), png);
+    assert_eq!(
+        db.lock()
+            .unwrap()
+            .get_icon_cache_record(&name)
+            .unwrap()
+            .unwrap()
+            .0,
+        url
     );
 }

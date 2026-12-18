@@ -197,7 +197,7 @@ pub(crate) fn record_stream_hit_with(
 /// 解析或下载选中图标到本地磁盘目录并回写 `cache_file`，返回本地绝对路径。
 async fn resolve_local_icon_path(
     context: &crate::CatalogContext,
-    db: &Mutex<Database>,
+    db: &Arc<Mutex<Database>>,
     icons_dir: &Path,
     job_id: &str,
     selected_url: &str,

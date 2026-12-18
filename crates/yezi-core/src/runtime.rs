@@ -554,21 +554,17 @@ impl CoreRuntime {
         }
 
         if opts.background_tasks {
-            let maintenance_db = Arc::downgrade(&db_arc);
-            let maintenance_paths = paths.clone();
-            let maintenance_tasks = Arc::clone(signals.tasks());
-            let maintenance_catalog = state.catalog.context.clone();
-            startup_maintenance::spawn_after_startup(&opts.tokio, &signals, move || {
-                if let Some(db) = maintenance_db.upgrade() {
-                    startup_maintenance::run_startup_cache_maintenance(
-                        &maintenance_catalog,
-                        &db,
-                        &maintenance_paths.data_dir,
-                        &maintenance_paths.cache_dir,
-                        startup_time,
-                        &maintenance_tasks,
-                    );
-                }
+            let maintenance = startup_maintenance::CacheMaintenance {
+                db: Arc::downgrade(&db_arc),
+                data_dir: paths.data_dir.clone(),
+                cache_dir: paths.cache_dir.clone(),
+                startup_time,
+                context: Arc::clone(&state.catalog.context),
+                tasks: Arc::clone(signals.tasks()),
+                cancel: signals.tasks().cancellation(),
+            };
+            startup_maintenance::spawn_periodic_maintenance(&opts.tokio, &signals, move |first| {
+                maintenance.run(first);
             });
 
             let sync_hub = Arc::clone(&events);

@@ -298,7 +298,7 @@ impl Database {
     pub fn get_active_feed_feedback(&self, now: i64) -> Result<Vec<FeedFeedback>> {
         let rows: Vec<(String, String, i64)> = self.query_vec(
             "SELECT target, scope, created_at FROM user_feed_feedback WHERE created_at > ?1 ORDER BY created_at DESC",
-            params![now - FEED_FEEDBACK_TTL_SECS],
+            params![now.saturating_sub(FEED_FEEDBACK_TTL_SECS)],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         Ok(rows
@@ -311,6 +311,19 @@ impl Database {
                 })
             })
             .collect())
+    }
+
+    /// Delete records no longer visible to the same TTL predicate as reads.
+    pub fn prune_expired_feed_feedback(&self, now_secs: i64, ttl_secs: i64) -> Result<usize> {
+        if ttl_secs <= 0 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.with_immediate_transaction(|| {
+            self.exec_write(
+                "DELETE FROM user_feed_feedback WHERE created_at<=?1",
+                [now_secs.saturating_sub(ttl_secs)],
+            )
+        })
     }
 
     /// 清空全部推荐负反馈，返回删除行数。

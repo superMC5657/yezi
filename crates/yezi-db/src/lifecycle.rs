@@ -204,3 +204,100 @@ impl Database {
         )
     }
 }
+
+pub const UNINSTALL_HISTORY_MAX_ROWS: usize = 500;
+pub const TERMINAL_LIFECYCLE_MAX_ROWS: usize = 500;
+
+// Explicit terminal producer states only. In particular, 'committed'
+// still drives interrupted single-file publication, and shortcut recovery
+// can carry its only evidence inside the snapshot before history exists.
+const TERMINAL_HISTORY_POLICY: &str = r#"
+    WITH terminal_ops AS MATERIALIZED (
+        SELECT o.id,o.created,o.installation_id,o.app_id,o.generation
+        FROM lifecycle_operations o
+        WHERE CASE WHEN json_valid(o.snapshot) THEN
+              (o.kind='uninstall' AND (o.status IN ('cancelled','restored') OR
+                  (o.status='removed' AND json_type(o.snapshot,'$[2]')='null')))
+           OR (o.kind IN ('single_install','single_upgrade') AND o.status IN ('done','rolled_back'))
+           OR (o.kind='install_publication' AND (
+                   o.status='publication_rolled_back' OR
+                   (o.status='published' AND COALESCE(json_type(o.snapshot,'$.backup'),'null')='null')))
+           OR (o.kind='deb_install' AND o.status IN ('deb_done','deb_superseded'))
+           OR (o.kind='rpm_deploy' AND o.status='rpm_done')
+           OR (o.kind='appx_deploy' AND o.status='appx_done')
+           OR (o.kind IN ('rpm_observation','appx_observation') AND o.status='observed')
+        ELSE 0 END
+    ), scanned_operations AS MATERIALIZED (
+        SELECT CASE WHEN json_valid(payload) THEN json_extract(payload,'$.operation') END AS id
+        FROM (
+            SELECT CASE WHEN json_valid(detail) THEN json_extract(detail,'$.digest') END AS payload
+            FROM uninstall_history WHERE kind='scan'
+        )
+    ), protected_ops AS MATERIALIZED (
+        SELECT t.id FROM terminal_ops t
+        WHERE EXISTS(SELECT 1 FROM installation_instances i
+                         WHERE i.app_id=t.app_id AND i.installation_id=t.installation_id AND i.generation=t.generation)
+           OR EXISTS(SELECT 1 FROM receipt_bindings r
+                         WHERE r.app_id=t.app_id AND r.installation_id=t.installation_id AND r.generation=t.generation)
+           OR EXISTS(SELECT 1 FROM backup_bindings b
+                         WHERE b.installation_id=t.installation_id OR b.backup_id=t.id OR b.scan_id=t.id)
+           OR t.id IN (SELECT id FROM scanned_operations WHERE id IS NOT NULL)
+    )
+"#;
+
+impl Database {
+    /// Trim only history outside the newest window with no remaining recovery
+    /// consumer. Keep related rows together in one SQLite write transaction.
+    pub fn prune_terminal_history_tables(
+        &self,
+        max_uninstall_rows: usize,
+        max_lifecycle_ops: usize,
+    ) -> Result<(usize, usize)> {
+        let history_cap = i64::try_from(max_uninstall_rows).unwrap_or(i64::MAX);
+        let operation_cap = i64::try_from(max_lifecycle_ops).unwrap_or(i64::MAX);
+        self.with_immediate_transaction(|| {
+            let history = self.exec_write(
+                &format!(r#"{TERMINAL_HISTORY_POLICY}
+                    DELETE FROM uninstall_history WHERE id IN (
+                        SELECT id FROM uninstall_history ORDER BY created DESC,id DESC
+                        LIMIT -1 OFFSET ?1
+                    )
+                    AND CASE WHEN json_valid(detail) THEN
+                        COALESCE(json_type(detail,'$.backup'),'null')='null'
+                        AND (
+                            (kind='operation' AND (
+                                json_extract(detail,'$.status') IN ('cancelled','restored','completed','failed','deleted')
+                                OR (json_extract(detail,'$.status')='removed'
+                                    AND COALESCE(json_type(detail,'$.digest'),'null')='null')))
+                            OR (kind='external_install_check' AND json_extract(detail,'$.status')
+                                 IN ('cancelled','failed'))
+                            OR (kind='scan' AND json_extract(detail,'$.status')='scan'
+                                AND NOT EXISTS(
+                                    SELECT 1 FROM uninstall_history h WHERE h.kind='operation'
+                                    AND CASE WHEN json_valid(h.detail) THEN json_extract(h.detail,'$.digest') END
+                                        =uninstall_history.id))
+                            OR (kind='backup' AND json_extract(detail,'$.status')='deleted')
+                        )
+                    ELSE 0 END
+                    AND NOT EXISTS (SELECT 1 FROM backup_bindings b
+                        WHERE b.backup_id=uninstall_history.id OR b.scan_id=uninstall_history.id)
+                    AND NOT EXISTS (SELECT 1 FROM lifecycle_operations o
+                        WHERE o.id=uninstall_history.id AND (
+                            NOT EXISTS(SELECT 1 FROM terminal_ops t WHERE t.id=o.id)
+                            OR EXISTS(SELECT 1 FROM protected_ops p WHERE p.id=o.id)
+                        ))"#),
+                [history_cap],
+            )?;
+            let operations = self.exec_write(
+                &format!(r#"{TERMINAL_HISTORY_POLICY}
+                    DELETE FROM lifecycle_operations WHERE id IN (
+                        SELECT id FROM terminal_ops ORDER BY created DESC,id DESC LIMIT -1 OFFSET ?1
+                    )
+                    AND NOT EXISTS (SELECT 1 FROM protected_ops p WHERE p.id=lifecycle_operations.id)
+                    AND NOT EXISTS (SELECT 1 FROM uninstall_history h WHERE h.id=lifecycle_operations.id)"#),
+                [operation_cap],
+            )?;
+            Ok((history, operations))
+        })
+    }
+}

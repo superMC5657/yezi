@@ -286,7 +286,9 @@ pub(crate) async fn get_or_fetch_icon_in(
         let dir = ensure_icons_dir_async(icons_dir).await;
         let key_url = url_trimmed.to_string();
         let written = bytes.len();
+        let publish = state.catalog_ctx().icon_publication().await;
         let fname = super::cache::icon_blocking(move || {
+            let _publish = publish;
             write_icon_file(&dir, None, &IconRef::new(&key_url, "png"), false, &bytes)
         })
         .await
@@ -297,7 +299,7 @@ pub(crate) async fn get_or_fetch_icon_in(
         super::cache::note_icon_write(
             state.catalog_ctx(),
             state.signals(),
-            None,
+            state.db_handle(),
             icons_dir,
             written,
         );
@@ -632,6 +634,7 @@ async fn cycle_app_icon_inner(
     }
 
     let client = new_configured_icon_client();
+    let _selection = state.catalog_ctx().icon_publication().await;
     let asset = load_cycle_target_asset(state, &icons_dir, &target_url, false, &client).await?;
 
     Ok(persist_manual_selection(

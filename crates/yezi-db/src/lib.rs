@@ -39,6 +39,8 @@ pub use update_results::UpdateCheckRow;
 #[cfg(test)]
 mod dao_scope_tests;
 #[cfg(test)]
+mod maintenance_tests;
+#[cfg(test)]
 mod tests;
 
 use rusqlite::{Connection, Result};

@@ -1,8 +1,44 @@
 use super::{clean, now_secs, Database};
 use rusqlite::{params, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 impl Database {
+    /// The filenames must come from a complete directory inventory made without
+    /// the SQLite lock. No filesystem access is performed here.
+    pub fn prune_orphan_icon_cache_meta(&self, existing_files: &HashSet<String>) -> Result<usize> {
+        self.prune_icon_cache_meta_missing(existing_files, None)
+    }
+
+    /// Metadata written after (or in the same second as) the start of a scan
+    /// may not be represented in its inventory. Leave it for a later pass.
+    pub fn prune_orphan_icon_cache_meta_before(
+        &self,
+        existing_files: &HashSet<String>,
+        scan_started_at: i64,
+    ) -> Result<usize> {
+        self.prune_icon_cache_meta_missing(existing_files, Some(scan_started_at))
+    }
+
+    fn prune_icon_cache_meta_missing(
+        &self,
+        existing_files: &HashSet<String>,
+        before: Option<i64>,
+    ) -> Result<usize> {
+        self.with_immediate_transaction(|| {
+            let keys = self.query_vec(
+                "SELECT cache_key FROM icon_cache_meta WHERE ?1 IS NULL OR cached_at<?1",
+                [before],
+                |row| row.get::<_, String>(0),
+            )?;
+            let mut n = 0;
+            for key in keys.into_iter().filter(|key| !existing_files.contains(key)) {
+                n += self.exec_write("DELETE FROM icon_cache_meta WHERE cache_key=?1", [key])?;
+            }
+            Ok(n)
+        })
+    }
+
     pub fn save_icon_cache_url(&self, cache_key: &str, remote_url: &str) -> Result<()> {
         let clean_key = clean(cache_key);
         let clean_url = clean(remote_url);
