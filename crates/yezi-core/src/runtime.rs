@@ -254,7 +254,8 @@ impl CoreRuntime {
         };
 
         // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
-        let proxy_summary = crate::proxy::capture_initial_env_proxy();
+        let proxy_summary =
+            crate::proxy::capture_initial_env_proxy(opts.background_tasks.then_some(&opts.tokio));
 
         let _ = std::fs::create_dir_all(&data_dir);
         let db_path = data_dir.join("yezi.db");

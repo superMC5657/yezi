@@ -543,21 +543,11 @@ pub(crate) async fn download_icon_bytes(
 }
 
 pub(super) fn new_configured_icon_client() -> reqwest::Client {
-    crate::forge::http::new_icon_client(
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-    )
-    .unwrap_or_default()
+    crate::forge::http::new_icon_client().unwrap_or_default()
 }
 
 pub(super) fn new_configured_api_client() -> reqwest::Client {
-    crate::forge::http::new_api_client(
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-    )
-    .unwrap_or_default()
+    crate::forge::http::new_api_client().unwrap_or_default()
 }
 
 pub(super) fn ensure_icons_dir(icons_dir: &std::path::Path) -> std::path::PathBuf {

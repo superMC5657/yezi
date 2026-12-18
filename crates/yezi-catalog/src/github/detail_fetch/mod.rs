@@ -383,12 +383,7 @@ async fn probe_repo_icon(
     branch: &str,
     has_token: bool,
 ) -> Option<crate::icons::ProbedIcon> {
-    let icon_client = crate::forge::http::new_icon_client(
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-    )
-    .unwrap_or_default();
+    let icon_client = crate::forge::http::new_icon_client().unwrap_or_default();
     if !has_token {
         return crate::icons::probe_l2_simple(&icon_client, owner, repo)
             .await
@@ -599,7 +594,7 @@ impl CatalogService {
         } = resolve_detail_identity(self, id)?;
 
         // 详情请求可能携带 Token，固定使用 API 连接池。
-        let client = &crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
+        let client = &crate::forge::http::api_client();
 
         let base_headers = crate::github::http::token_headers(token);
 

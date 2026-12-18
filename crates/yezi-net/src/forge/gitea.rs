@@ -32,10 +32,7 @@ impl ForgeProvider for GiteaProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
+            let client = new_api_client()?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
             // owner/repo 统一 percent-encoding，防止非 coord 来源的特殊字符污染路径。
@@ -112,10 +109,7 @@ impl ForgeProvider for GiteaProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
+            let client = new_api_client()?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
             let url = format!(

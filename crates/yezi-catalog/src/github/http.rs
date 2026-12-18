@@ -165,7 +165,7 @@ pub(crate) fn api_timeout() -> std::time::Duration {
 
 /// 统一 API 客户端构造（委托 `forge::http` SSOT）。
 pub(crate) fn build_api_client() -> Result<reqwest::Client, String> {
-    crate::forge::http::new_api_client(api_timeout().as_secs())
+    crate::forge::http::new_api_client()
 }
 
 /// `token {}` 方案（含 ACCEPT）。
@@ -378,8 +378,7 @@ pub(crate) async fn fallback_summary(
         let hdrs_opt = token
             .filter(|t| !t.trim().is_empty())
             .map(|tok| token_headers(Some(tok)));
-        let icon_client =
-            crate::forge::http::new_icon_client(api_timeout().as_secs()).unwrap_or_default();
+        let icon_client = crate::forge::http::new_icon_client().unwrap_or_default();
         crate::icons::probe_single_live(&icon_client, client, hdrs_opt.as_ref(), &owner, &repo)
             .await
             .map(|(url, _level)| url)

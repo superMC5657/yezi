@@ -178,11 +178,8 @@ pub async fn fetch_icons_stream<C, F, Fut>(
         return;
     }
     // SimpleIcons 走无鉴权 icon_client，Trees 走带 Token 的 api_client。
-    let timeout_secs = crate::config::get_project_config()
-        .network
-        .api_timeout_seconds;
-    let icon_client = crate::forge::http::new_icon_client(timeout_secs).unwrap_or_default();
-    let api_client = crate::forge::http::new_api_client(timeout_secs).unwrap_or_default();
+    let icon_client = crate::forge::http::new_icon_client().unwrap_or_default();
+    let api_client = crate::forge::http::new_api_client().unwrap_or_default();
     let slow_headers = token.as_deref().filter(|t| !t.trim().is_empty()).map(|t| {
         crate::forge::http::preset_headers(
             crate::forge::http::ApiPreset::GithubApi,

@@ -43,10 +43,7 @@ impl ForgeProvider for GitHubProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
+            let client = new_api_client()?;
             let headers = api_headers(GITHUB_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
             // owner/repo 段统一 percent-encoding（对齐 gitlab.rs）：解析出口已校验，
@@ -108,10 +105,7 @@ impl ForgeProvider for GitHubProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
+            let client = new_api_client()?;
             let headers = api_headers(GITHUB_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
             let url = yezi_model::github_meta::github_latest_release_endpoint(owner, repo);

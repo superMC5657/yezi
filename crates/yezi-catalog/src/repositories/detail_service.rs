@@ -355,7 +355,7 @@ async fn resolve_forge_detail(
             version_changed,
             now,
         );
-    let client = crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
+    let client = crate::forge::http::api_client();
     let (chk_step, chk_why) = crate::github::detail_fetch::fill_release_checksums(
         &mut release_info.assets,
         &client,

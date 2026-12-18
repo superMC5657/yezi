@@ -6,8 +6,8 @@ pub mod macos;
 pub mod windows;
 
 use reqwest::{ClientBuilder, NoProxy, Proxy};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 镜像默认 host 基线常量（直连豁免，见 `mirror::DEFAULT_GH_PROXY`）。
@@ -240,9 +240,23 @@ fn initial_env_proxy() -> &'static ProxySnapshot {
 }
 
 /// 在 `setup()` 最早期调用：冻结启动 env 代理，返回首个快照的脱敏摘要（启动横幅用）。
-pub fn capture_initial_env_proxy() -> String {
-    let _ = initial_env_proxy();
-    current_proxy_snapshot().summary()
+pub fn capture_initial_env_proxy(handle: Option<&tokio::runtime::Handle>) -> String {
+    let env = initial_env_proxy();
+    if let Some(h) = handle {
+        *PROBE_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(h.clone());
+    }
+    if let Some(s) = lock_cache(&PROXY_CACHE).snap.as_ref() {
+        return s.summary();
+    }
+    if env.has_proxy() {
+        store_probe(&PROXY_CACHE, env.clone());
+        return env.summary();
+    }
+    // No first request may bypass a configured OS proxy while discovery is pending.
+    if let Some(h) = handle {
+        h.spawn_blocking(cold_snapshot);
+    }
+    "pending".into()
 }
 
 /// OS 实时系统代理读取（不含 env）。
@@ -351,23 +365,50 @@ fn store_probe(cache: &Mutex<ProxyCache>, fresh: ProxySnapshot) -> bool {
     changed
 }
 
-/// 后台线程重探（注册表 / `gsettings` / `scutil` 均为同步阻塞调用，不占 async 工作线程）。
+static PROBE_IO: Mutex<()> = Mutex::new(());
+static PROBE_HANDLE: Mutex<Option<tokio::runtime::Handle>> = Mutex::new(None);
+
+fn cold_snapshot() -> ProxySnapshot {
+    let _io = PROBE_IO.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = lock_cache(&PROXY_CACHE).snap.clone() {
+        return s;
+    }
+    let fresh = probe_system_proxy();
+    store_probe(&PROXY_CACHE, fresh.clone());
+    fresh
+}
+
 fn spawn_background_probe() {
-    let spawned = std::thread::Builder::new()
-        .name("yezi-proxy-probe".to_string())
-        .spawn(|| match std::panic::catch_unwind(probe_system_proxy) {
-            Ok(fresh) => {
-                store_probe(&PROXY_CACHE, fresh);
+    let handle = tokio::runtime::Handle::try_current().ok().or_else(|| {
+        PROBE_HANDLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    });
+    if let Some(handle) = handle {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                lock_cache(&PROXY_CACHE).refreshing = false;
             }
-            Err(_) => lock_cache(&PROXY_CACHE).refreshing = false,
+        }
+        let reset = Reset;
+        handle.spawn_blocking(move || {
+            let _reset = reset;
+            let _io = PROBE_IO.lock().unwrap_or_else(|e| e.into_inner());
+            let needs_refresh = lock_cache(&PROXY_CACHE)
+                .probed_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(PROXY_CACHE_TTL_MS));
+            if needs_refresh {
+                store_probe(&PROXY_CACHE, probe_system_proxy());
+            }
         });
-    if spawned.is_err() {
+    } else {
         lock_cache(&PROXY_CACHE).refreshing = false;
     }
 }
 
-/// 当前生效的系统代理快照（5 秒采样冷却，过期即返回旧快照并后台重探）。
-/// 仅进程内首次调用（`setup()` 内 `capture_initial_env_proxy`）同步探测；签名变化记 `network/proxy changed`。
+/// 读取首个可信快照；过期时返回缓存并在阻塞线程池更新。
 pub fn current_proxy_snapshot() -> ProxySnapshot {
     match read_cache(&PROXY_CACHE, Instant::now()) {
         CacheRead::Fresh(snap) => snap,
@@ -380,11 +421,7 @@ pub fn current_proxy_snapshot() -> ProxySnapshot {
             }
             snap
         }
-        CacheRead::Empty => {
-            let fresh = probe_system_proxy();
-            store_probe(&PROXY_CACHE, fresh.clone());
-            fresh
-        }
+        CacheRead::Empty => cold_snapshot(),
     }
 }
 
@@ -393,13 +430,65 @@ pub fn invalidate_proxy_snapshot() {
     lock_cache(&PROXY_CACHE).probed_at = None;
 }
 
-/// 传输层连接失败/超时后调用：经 `spawn_blocking` 立即重探并写回，返回代理签名是否变化
-/// （变化时调用方应改用同一连接池的新 Client 重试，以感知用户刚开启/关闭的系统代理）。
-pub async fn refresh_after_transport_error() -> bool {
-    match tokio::task::spawn_blocking(probe_system_proxy).await {
-        Ok(fresh) => store_probe(&PROXY_CACHE, fresh),
-        Err(_) => false,
+#[derive(Default)]
+struct ErrorFlight {
+    busy: AtomicBool,
+    result: Mutex<Option<(Instant, bool)>>,
+    done: tokio::sync::Notify,
+}
+impl ErrorFlight {
+    async fn run(self: &Arc<Self>, probe: impl FnOnce() -> bool + Send + 'static) -> bool {
+        loop {
+            let done = self.done.notified();
+            tokio::pin!(done);
+            done.as_mut().enable();
+            {
+                let last = self.result.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((_, changed)) =
+                    last.filter(|(at, _)| at.elapsed() < Duration::from_secs(2))
+                {
+                    return changed;
+                }
+                if self
+                    .busy
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+            done.await;
+        }
+        struct Finish(Arc<ErrorFlight>);
+        impl Drop for Finish {
+            fn drop(&mut self) {
+                self.0.busy.store(false, Ordering::Release);
+                self.0.done.notify_waiters();
+            }
+        }
+        let guard = Finish(self.clone());
+        tokio::task::spawn_blocking(move || {
+            let changed = probe();
+            *guard.0.result.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((Instant::now(), changed));
+            drop(guard);
+            changed
+        })
+        .await
+        .unwrap_or(false)
     }
+}
+
+static ERROR_FLIGHT: LazyLock<Arc<ErrorFlight>> = LazyLock::new(Default::default);
+
+/// 并发失败共享一次系统探测和一次结果；不会把 TLS 或 OS 探测放在客户端 LRU 锁内。
+pub async fn refresh_after_transport_error() -> bool {
+    ERROR_FLIGHT
+        .run(|| {
+            let _io = PROBE_IO.lock().unwrap_or_else(|e| e.into_inner());
+            store_probe(&PROXY_CACHE, probe_system_proxy())
+        })
+        .await
 }
 
 /// 合并 `no_proxy`：启动 env `NO_PROXY` + 快照绕过列表 + 默认豁免 + `extra_hosts`，
@@ -469,7 +558,7 @@ pub fn apply_proxy_snapshot(
     builder
 }
 
-/// 以当前快照挂载代理（一次性 Client 构建用；长生命周期连接池请用 [`ClientSlot`]）。
+/// 以当前快照挂载代理（一次性 Client 构建用；长生命周期连接池请用 [`crate::client_registry::HttpClientRegistry`]）。
 pub fn apply_proxy(builder: ClientBuilder, extra_hosts: &[String]) -> ClientBuilder {
     apply_proxy_snapshot(builder, &current_proxy_snapshot(), extra_hosts)
 }
@@ -486,49 +575,15 @@ pub fn fallback_client(snap: &ProxySnapshot, extra_hosts: &[String]) -> reqwest:
 /// 传输层错误记账：连接失败或超时即失效快照，下一次取池时重探系统代理。
 pub fn note_transport_error(e: &reqwest::Error) {
     if e.is_connect() || e.is_timeout() {
-        invalidate_proxy_snapshot();
-    }
-}
-
-/// 按键缓存的单 Client 槽位：键（代理签名 + 构建参数）不变时复用连接池，变化时重建。
-#[derive(Default)]
-pub struct ClientSlot {
-    inner: Mutex<Option<(String, reqwest::Client)>>,
-    builds: AtomicU64,
-}
-
-impl ClientSlot {
-    pub const fn new() -> Self {
-        Self {
-            inner: Mutex::new(None),
-            builds: AtomicU64::new(0),
+        let last = ERROR_FLIGHT
+            .result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !ERROR_FLIGHT.busy.load(Ordering::Acquire)
+            && !last.is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(2))
+        {
+            invalidate_proxy_snapshot();
         }
-    }
-
-    /// 键命中即返回缓存 Client；否则调用 `build` 构建并替换。构建失败不污染槽位。
-    pub fn get_or_build<F>(&self, key: &str, build: F) -> Result<reqwest::Client, String>
-    where
-        F: FnOnce() -> Result<reqwest::Client, String>,
-    {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some((k, c)) = guard.as_ref() {
-            if k == key {
-                return Ok(c.clone());
-            }
-        }
-        let client = build()?;
-        self.builds.fetch_add(1, Ordering::Relaxed);
-        *guard = Some((key.to_string(), client.clone()));
-        Ok(client)
-    }
-
-    /// 累计构建次数（复用/重建可观测性）。
-    #[cfg(test)]
-    pub fn build_count(&self) -> u64 {
-        self.builds.load(Ordering::Relaxed)
     }
 }
 
@@ -696,21 +751,30 @@ mod tests {
         assert_eq!(body, "via-proxy");
     }
 
-    #[test]
-    fn test_client_slot_reuses_on_same_key_and_rebuilds_on_change() {
-        let slot = ClientSlot::new();
-        let build = || Ok(reqwest::Client::new());
-        slot.get_or_build("a", build).unwrap();
-        slot.get_or_build("a", build).unwrap();
-        assert_eq!(slot.build_count(), 1);
-        slot.get_or_build("b", build).unwrap();
-        assert_eq!(slot.build_count(), 2);
-        slot.get_or_build("b", build).unwrap();
-        assert_eq!(slot.build_count(), 2);
-        // 构建失败不污染槽位。
-        assert!(slot.get_or_build("c", || Err("x".to_string())).is_err());
-        slot.get_or_build("b", build).unwrap();
-        assert_eq!(slot.build_count(), 2);
+    #[tokio::test]
+    async fn twenty_transport_errors_share_one_probe_and_cooldown() {
+        let flight = Arc::new(ErrorFlight::default());
+        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(20));
+        let mut jobs = Vec::new();
+        for _ in 0..20 {
+            let (f, n, b) = (flight.clone(), probes.clone(), barrier.clone());
+            jobs.push(tokio::spawn(async move {
+                b.wait().await;
+                f.run(move || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    true
+                })
+                .await
+            }));
+        }
+        for j in jobs {
+            assert!(j.await.unwrap());
+        }
+        assert!(flight.run(|| panic!("cooldown")).await);
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        *flight.result.lock().unwrap() = Some((Instant::now() - Duration::from_secs(3), true));
+        assert!(!flight.run(|| false).await);
     }
 
     #[tokio::test]

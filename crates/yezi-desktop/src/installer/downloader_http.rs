@@ -4,7 +4,7 @@ use super::downloader_progress::{
 };
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Instant;
 use yezi_model::models::{DownloadProgressPayload, DownloadTask};
 use yezi_net::events::DownloadProgressEventExt;
@@ -283,98 +283,8 @@ impl Drop for TempFileGuard {
     }
 }
 
-const DOWNLOAD_CLIENT_POOL_CAP: usize = 8;
-static DOWNLOAD_CLIENTS: OnceLock<Mutex<LruPool<reqwest::Client>>> = OnceLock::new();
-
-/// 有界键值池：满容量插入新键时只驱逐最久未访问的一条，其余活跃条目保留。
-struct LruPool<V> {
-    cap: usize,
-    tick: u64,
-    entries: HashMap<String, (V, u64)>,
-}
-
-impl<V: Clone> LruPool<V> {
-    fn new(cap: usize) -> Self {
-        Self {
-            cap: cap.max(1),
-            tick: 0,
-            entries: HashMap::new(),
-        }
-    }
-
-    fn next_tick(&mut self) -> u64 {
-        self.tick = self.tick.wrapping_add(1);
-        self.tick
-    }
-
-    /// 命中即刷新访问序并返回克隆。
-    fn get(&mut self, key: &str) -> Option<V> {
-        let tick = self.next_tick();
-        let (value, last) = self.entries.get_mut(key)?;
-        *last = tick;
-        Some(value.clone())
-    }
-
-    fn insert(&mut self, key: String, value: V) {
-        if self.entries.len() >= self.cap && !self.entries.contains_key(&key) {
-            yezi_model::evict_oldest_by_order(&mut self.entries);
-        }
-        let tick = self.next_tick();
-        self.entries.insert(key, (value, tick));
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-fn build_download_client(
-    snap: &yezi_net::proxy::ProxySnapshot,
-    dl_extra: &[String],
-) -> Result<reqwest::Client, String> {
-    download_client_builder(snap, dl_extra)
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-fn download_client_builder(
-    snap: &yezi_net::proxy::ProxySnapshot,
-    dl_extra: &[String],
-) -> reqwest::ClientBuilder {
-    let net_conf = &yezi_net::config::get_project_config().network;
-    // 仅保留建连超时与 tcp keepalive，不设整包总超时（防慢速大文件在持续出块时被误杀；
-    // 流卡死由 `chunk_timeout_seconds` 检测，用户主动中止由 `cancel_download` 触发）。
-    let dl_builder = reqwest::Client::builder()
-        .user_agent(concat!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) YeZi/",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .connect_timeout(std::time::Duration::from_secs(net_conf.connect_timeout_seconds))
-        .tcp_keepalive(std::time::Duration::from_secs(15));
-    yezi_net::proxy::apply_proxy_snapshot(dl_builder, snap, dl_extra)
-}
-
-/// 下载池键：含直连豁免 host 的代理签名；系统代理变化即换键重建，上限 8 条，超限驱逐最久未用一条。
-fn download_pool_key(snap: &yezi_net::proxy::ProxySnapshot, dl_extra: &[String]) -> String {
-    // 签名已合并 `dl_extra`（`np=` 段），无需另拼。
-    snap.signature(dl_extra)
-}
-
 fn resolve_download_client(dl_extra: &[String]) -> Result<reqwest::Client, String> {
-    let snap = yezi_net::proxy::current_proxy_snapshot();
-    let key = download_pool_key(&snap, dl_extra);
-    let pool = DOWNLOAD_CLIENTS.get_or_init(|| Mutex::new(LruPool::new(DOWNLOAD_CLIENT_POOL_CAP)));
-    if let Ok(mut guard) = pool.lock() {
-        if let Some(existing) = guard.get(&key) {
-            return Ok(existing);
-        }
-    }
-    let client = build_download_client(&snap, dl_extra)?;
-    if let Ok(mut guard) = pool.lock() {
-        guard.insert(key, client.clone());
-    }
-    Ok(client)
+    yezi_net::client_registry::configured(yezi_net::client_registry::PoolKind::Download, dl_extra)
 }
 
 fn log_download_fail(meta: DownloadTraceMeta<'_>, reason: &str) {
@@ -391,16 +301,12 @@ fn log_download_fail(meta: DownloadTraceMeta<'_>, reason: &str) {
 pub(super) fn use_local_tls_fixture(host: &str, address: std::net::SocketAddr, ca: &[u8]) {
     let snap = yezi_net::proxy::current_proxy_snapshot();
     let bypass = [host.to_string()];
-    let client = download_client_builder(&snap, &bypass)
+    let client = yezi_net::client_registry::download_fixture_builder(&snap, &bypass)
         .resolve(host, address)
         .add_root_certificate(reqwest::Certificate::from_pem(ca).unwrap())
         .build()
         .unwrap();
-    DOWNLOAD_CLIENTS
-        .get_or_init(|| Mutex::new(LruPool::new(DOWNLOAD_CLIENT_POOL_CAP)))
-        .lock()
-        .unwrap()
-        .insert(download_pool_key(&snap, &bypass), client);
+    yezi_net::client_registry::current().install_download_fixture(&snap, &bypass, client);
 }
 
 /// 单次安装包下载请求参数包。
@@ -948,27 +854,7 @@ async fn download_with_idle_timeout(
 
 #[cfg(test)]
 mod tests {
-    use super::{download_pool_key, LruPool, TempFileGuard};
-
-    #[test]
-    fn lru_pool_evicts_only_least_recently_used_entry_when_full() {
-        let mut pool = LruPool::new(3);
-        pool.insert("a".to_string(), 1);
-        pool.insert("b".to_string(), 2);
-        pool.insert("c".to_string(), 3);
-        // 访问 a：b 成为最久未用。
-        assert_eq!(pool.get("a"), Some(1));
-        pool.insert("d".to_string(), 4);
-        assert_eq!(pool.len(), 3);
-        assert_eq!(pool.get("b"), None, "least recently used entry is evicted");
-        assert_eq!(pool.get("a"), Some(1));
-        assert_eq!(pool.get("c"), Some(3));
-        assert_eq!(pool.get("d"), Some(4));
-        // 已存在键覆盖不驱逐其他条目。
-        pool.insert("a".to_string(), 10);
-        assert_eq!(pool.len(), 3);
-        assert_eq!(pool.get("a"), Some(10));
-    }
+    use super::TempFileGuard;
 
     #[test]
     fn temp_file_guard_removes_file_unless_disarmed() {
@@ -1017,24 +903,12 @@ mod tests {
         // 自定义镜像 host 才改变豁免集合（默认镜像 host 已在默认豁免中，同池复用）。
         let mirror = vec!["mirror.example.com".to_string()];
         let default_mirror = vec![yezi_net::proxy::default_mirror_host()];
-        assert_eq!(
-            download_pool_key(&direct, &none),
-            download_pool_key(&direct, &none)
-        );
-        assert_ne!(
-            download_pool_key(&direct, &none),
-            download_pool_key(&proxied, &none)
-        );
-        assert_ne!(
-            download_pool_key(&proxied, &none),
-            download_pool_key(&proxied, &mirror)
-        );
-        assert_eq!(
-            download_pool_key(&proxied, &none),
-            download_pool_key(&proxied, &default_mirror)
-        );
+        assert_eq!(direct.signature(&none), direct.signature(&none));
+        assert_ne!(direct.signature(&none), proxied.signature(&none));
+        assert_ne!(proxied.signature(&none), proxied.signature(&mirror));
+        assert_eq!(proxied.signature(&none), proxied.signature(&default_mirror));
         // 官方直连（无豁免）的键不含上游 forge host。
-        assert!(!download_pool_key(&proxied, &none).contains("github.com"));
+        assert!(!proxied.signature(&none).contains("github.com"));
     }
 
     #[tokio::test]
@@ -1057,10 +931,13 @@ mod tests {
                 .unwrap()
                 .parse()
                 .unwrap();
-            let client = super::download_client_builder(&snap, &resolved.bypass_hosts())
-                .resolve("mirror.example.org", mirror_addr)
-                .build()
-                .unwrap();
+            let client = yezi_net::client_registry::download_fixture_builder(
+                &snap,
+                &resolved.bypass_hosts(),
+            )
+            .resolve("mirror.example.org", mirror_addr)
+            .build()
+            .unwrap();
             // 只在本地回环夹具中用 HTTP 代替 TLS，保留真实的域名和重写路径。
             let request = client.get(resolved.url.replacen("https://", "http://", 1));
             async move { request.send().await.unwrap().text().await.unwrap() }

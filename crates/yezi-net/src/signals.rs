@@ -16,6 +16,7 @@ static PROCESS_DEFAULT_SIGNALS: OnceLock<RwLock<Option<RuntimeSignals>>> = OnceL
 /// 经 Tokio task-local 或显式注入传递，同进程内多个运行时实例（含测试）互不串扰。
 #[derive(Clone)]
 pub struct RuntimeSignals {
+    pub(crate) clients: Arc<crate::client_registry::HttpClientRegistry>,
     events: Arc<EventHub>,
     quota_tx: Option<mpsc::UnboundedSender<HostQuotaEvent>>,
     auth_tx: Option<mpsc::UnboundedSender<()>>,
@@ -26,6 +27,7 @@ impl RuntimeSignals {
     pub fn with_hub(events: Arc<EventHub>) -> Self {
         Self {
             events,
+            clients: Default::default(),
             quota_tx: None,
             auth_tx: None,
         }
@@ -38,6 +40,7 @@ impl RuntimeSignals {
     ) -> Self {
         Self {
             events,
+            clients: Default::default(),
             quota_tx: Some(quota_tx),
             auth_tx: Some(auth_tx),
         }
@@ -123,11 +126,7 @@ pub fn notify_auth_expired() {
 /// 共享 API 连接池（与 `forge::http::new_api_client` 同一池，跟随当前系统代理快照热重建）。
 /// 命令层每次调用即取当前池，不持有启动期 Client。
 pub fn shared_http_client() -> reqwest::Client {
-    crate::forge::http::api_client(
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-    )
+    crate::forge::http::api_client()
 }
 
 pub fn extract_rate_limit_headers(

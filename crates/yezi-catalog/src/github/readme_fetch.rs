@@ -551,7 +551,7 @@ impl CatalogService {
         let use_cache = list_ttl > 0;
 
         let api_timeout = crate::github::http::api_timeout();
-        let client = crate::forge::http::api_client(api_timeout.as_secs());
+        let client = crate::forge::http::api_client();
         let headers = crate::github::http::token_headers(token);
 
         // default_branch 在 TTL 内复用，key 按 repo（大小写收敛）。

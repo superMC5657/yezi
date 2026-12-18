@@ -50,25 +50,11 @@ pub(crate) fn decode_truncated_utf8(buf: Vec<u8>) -> String {
 
 /// doforce 直连 Client：将 `[trends].doforce_url` 对应 host 纳入 per-client `no_proxy`，无任何认证头。
 fn trend_direct_client() -> reqwest::Client {
-    static SLOT: crate::proxy::ClientSlot = crate::proxy::ClientSlot::new();
-    let snap = crate::proxy::current_proxy_snapshot();
     let extra = [crate::proxy::trend_host()];
-    SLOT.get_or_build(&snap.signature(&extra), || {
-        let builder = reqwest::Client::builder()
-            .connect_timeout(TREND_DIRECT_TIMEOUT)
-            .timeout(TREND_DIRECT_TIMEOUT)
-            .user_agent(crate::forge::http::BROWSER_UA_VALUE);
-        crate::proxy::apply_proxy_snapshot(builder, &snap, &extra)
-            .build()
-            .map_err(|e| e.to_string())
-    })
-    .unwrap_or_else(|_| {
-        reqwest::Client::builder()
-            .no_proxy()
-            .timeout(TREND_DIRECT_TIMEOUT)
-            .build()
-            .unwrap_or_default()
-    })
+    yezi_net::client_registry::configured(yezi_net::client_registry::PoolKind::TrendDirect, &extra)
+        .unwrap_or_else(|_| {
+            crate::proxy::fallback_client(&crate::proxy::ProxySnapshot::direct(), &extra)
+        })
 }
 
 /// 趋势抓取实际走的通道（日志 `via` 字段）。
@@ -140,6 +126,7 @@ async fn send_trends_once_with(
 ) -> TrendSend {
     let send_fut = client
         .get(url.clone())
+        .timeout(timeout)
         .headers(extra_headers.clone())
         .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
         .send();

@@ -746,11 +746,7 @@ async fn fetch_remote_asset(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<ConditionalResult, String> {
-    let secs = crate::config::get_project_config()
-        .network
-        .api_timeout_seconds;
-    let client =
-        crate::forge::http::new_icon_client(secs).unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::forge::http::new_icon_client().unwrap_or_else(|_| reqwest::Client::new());
     let mut request = client
         .get(download_url)
         .headers(crate::forge::http::icon_headers());

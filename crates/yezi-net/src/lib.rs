@@ -2,6 +2,7 @@
 //! 零数据库（`rusqlite`）、零 UI 依赖，供桌面端与未来移动端（iOS / Android）共用。
 
 pub mod app_dirs;
+pub mod client_registry;
 pub mod config;
 pub mod events;
 pub mod forge;

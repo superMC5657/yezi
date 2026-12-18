@@ -247,32 +247,11 @@ pub(crate) fn self_update_bypass_hosts(url: &str) -> Vec<String> {
 
 /// 按代理签名（含镜像 `no_proxy` 豁免）池化复用的自更新下载 Client；系统代理变化即换键重建。
 fn self_update_download_client(url: &str) -> Result<reqwest::Client, SelfUpdateError> {
-    static SLOT: yezi_net::proxy::ClientSlot = yezi_net::proxy::ClientSlot::new();
-    let snap = yezi_net::proxy::current_proxy_snapshot();
-    let extra = self_update_bypass_hosts(url);
-    SLOT.get_or_build(&snap.signature(&extra), || {
-        build_self_update_download_client(&snap, &extra)
-    })
+    yezi_net::client_registry::configured(
+        yezi_net::client_registry::PoolKind::SelfUpdate,
+        &self_update_bypass_hosts(url),
+    )
     .map_err(|e| SelfUpdateError::Download(format!("构建下载客户端失败: {e}")))
-}
-
-fn build_self_update_download_client(
-    snap: &yezi_net::proxy::ProxySnapshot,
-    extra: &[String],
-) -> Result<reqwest::Client, String> {
-    let net_conf = &yezi_net::config::get_project_config().network;
-    let connect_secs = if net_conf.connect_timeout_seconds > 0 {
-        net_conf.connect_timeout_seconds
-    } else {
-        15
-    };
-    let builder = reqwest::Client::builder()
-        .user_agent(yezi_net::forge::http::USER_AGENT_VALUE)
-        .connect_timeout(Duration::from_secs(connect_secs))
-        .tcp_keepalive(Duration::from_secs(15));
-    yezi_net::proxy::apply_proxy_snapshot(builder, snap, extra)
-        .build()
-        .map_err(|e| e.to_string())
 }
 
 fn sanitize_asset_filename(asset_name: Option<&str>, url: &str) -> String {

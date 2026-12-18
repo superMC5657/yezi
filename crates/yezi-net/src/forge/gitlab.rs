@@ -24,10 +24,7 @@ impl ForgeProvider for GitLabProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
+            let client = new_api_client()?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
             let encoded_path = format!(
@@ -100,10 +97,7 @@ impl ForgeProvider for GitLabProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
+            let client = new_api_client()?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
             #[derive(Deserialize)]
