@@ -94,7 +94,7 @@ mod tests {
     }
 
     fn seed_trends(root: &Path) {
-        let db = Database::open(&root.join("yezi.db")).unwrap();
+        let db = Database::open(root.join("yezi.db")).unwrap();
         db.save_trend_board_cache("expired-fixture", "weekly", "{}")
             .unwrap();
         db.exec_write(
