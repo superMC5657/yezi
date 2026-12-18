@@ -7,7 +7,8 @@ use crate::components::{
     AppCard, AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
 };
 use crate::i18n::{t, Locale};
-use crate::stores::{select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType};
+use crate::stores::selectors::count_platform_rows;
+use crate::stores::{AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
@@ -58,18 +59,19 @@ pub fn compute_window_platform_counts(
         .map(|id| canonical_lookup_id(id))
         .filter(|id| !id.is_empty())
         .collect();
-    let rows: Vec<AppSummary> = full_merged
+    let rows = full_merged
         .iter()
-        .filter(|a| matched_set.contains(&canonical_lookup_id(&a.core.id)))
-        .cloned()
-        .collect();
-    select_platform_counts(&rows, resolved_other_ids)
+        .filter(|a| matched_set.contains(&canonical_lookup_id(&a.core.id)));
+    count_platform_rows(
+        rows.map(|row| (row.core.id.as_str(), row.core.platforms.as_slice())),
+        resolved_other_ids,
+    )
 }
 
 pub struct LatestView {
     app_store: Entity<AppStore>,
     active_window: LatestTimeWindow,
-    fetched_apps: Vec<AppSummary>,
+    fetched_apps: Rc<Vec<Rc<AppSummary>>>,
     total_count: Option<usize>,
     has_more: bool,
     loading: bool,
@@ -98,7 +100,7 @@ impl LatestView {
         let mut view = Self {
             app_store,
             active_window: LatestTimeWindow::Days30,
-            fetched_apps: Vec::new(),
+            fetched_apps: Rc::new(Vec::new()),
             total_count: None,
             has_more: false,
             loading: false,
@@ -118,7 +120,7 @@ impl LatestView {
     #[cfg(test)]
     pub(crate) fn seed_rows(&mut self, rows: Vec<AppSummary>) {
         self.total_count = Some(rows.len());
-        self.fetched_apps = rows;
+        self.fetched_apps = Rc::new(rows.into_iter().map(Rc::new).collect());
         self.loading = false;
         self.error = false;
     }
@@ -168,7 +170,7 @@ impl LatestView {
     fn reset_and_fetch(&mut self, cx: &mut Context<Self>) {
         self.gen_seq = self.gen_seq.wrapping_add(1);
         let gen = self.gen_seq;
-        self.fetched_apps.clear();
+        self.fetched_apps = Rc::new(Vec::new());
         self.total_count = None;
         self.matched_ids = None;
         self.next_page = 2;
@@ -217,7 +219,8 @@ impl LatestView {
                 match res {
                     Ok(feed) => {
                         if page == 1 {
-                            this.fetched_apps = feed.items;
+                            this.fetched_apps =
+                                Rc::new(feed.items.into_iter().map(Rc::new).collect());
                         } else {
                             let mut seen: HashSet<String> = this
                                 .fetched_apps
@@ -227,7 +230,7 @@ impl LatestView {
                             for item in feed.items {
                                 let k = canonical_lookup_id(&item.core.id);
                                 if seen.insert(k) {
-                                    this.fetched_apps.push(item);
+                                    Rc::make_mut(&mut this.fetched_apps).push(Rc::new(item));
                                 }
                             }
                         }
@@ -313,16 +316,16 @@ impl Render for LatestView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let (platform_empty, visible_apps) = {
+        let (platform_empty, visible_rows) = {
             let s = self.app_store.read(cx);
-            let rows: Vec<AppSummary> = self
+            let rows: Vec<_> = self
                 .fetched_apps
                 .iter()
-                .filter_map(|row| {
-                    self.candidates
-                        .lookup(s, &canonical_lookup_id(&row.core.id))
-                        .or_else(|| self.matched_ids.is_some().then_some(row))
-                        .cloned()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    let key = canonical_lookup_id(&row.core.id);
+                    let use_live = self.candidates.lookup(s, &key).is_some();
+                    (use_live || self.matched_ids.is_some()).then_some((key, index, use_live))
                 })
                 .collect();
             (s.platform_filter.is_empty(), rows)
@@ -331,7 +334,7 @@ impl Render for LatestView {
         let settled = !self.loading && !self.error;
         let window_empty = settled && self.matched_ids.as_ref().is_some_and(|ids| ids.is_empty());
         let filter_empty =
-            !window_empty && (platform_empty || (settled && visible_apps.is_empty()));
+            !window_empty && (platform_empty || (settled && visible_rows.is_empty()));
 
         let show_count_badge = settled && self.total_count.is_some();
         let badge_val = self.total_count.unwrap_or(0);
@@ -359,7 +362,7 @@ impl Render for LatestView {
         let view_retry = cx.entity().downgrade();
         let view_more = cx.entity().downgrade();
 
-        let visible_rc = Rc::new(visible_apps);
+        let visible_rc = Rc::new(visible_rows);
         let row_count = visible_rc.len();
 
         v_flex()
@@ -526,16 +529,22 @@ impl Render for LatestView {
                 let apps_clone = Rc::clone(&visible_rc);
                 let store_clone = self.app_store.clone();
                 let keys = visible_rc.clone();
+                let fetched = self.fetched_apps.clone();
                 this.child(
                     AppRowList::new("latest-app-row-list", row_count, move |ix, _, cx| {
-                        let app = apps_clone[ix].clone();
+                        let (key, index, use_live) = &apps_clone[ix];
+                        let app = use_live
+                            .then(|| store_clone.read(cx).catalog.merged_by_key(key))
+                            .flatten()
+                            .unwrap_or_else(|| fetched[*index].as_ref())
+                            .clone();
                         AppCard::new(
                             SharedString::from(format!("latest-row-{ix}-{}", app.core.id)),
                             app,
                         )
                         .bind_app_store(store_clone.clone(), cx)
                     })
-                    .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
+                    .row_key(move |ix| keys[ix].0.clone())
                     .sizing_behavior(ListSizingBehavior::Infer),
                 )
             })

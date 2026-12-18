@@ -5,10 +5,10 @@ use crate::assets::YeziIcon;
 use crate::components::{EmptyState, FilterEmptyState};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{
-    annotate_online_cataloged, is_private_starred_key, is_remote_http_url,
-    match_platform_set_with_loading, select_platform_counts, AppEvent, AppStore, PlatformCounts,
-    StarredCacheEnvelope, StarredOpts, StarredPageIds, StarredQueryMemory, StarredTarget, ViewType,
-    STARRED_L2_TTL_MS, STARRED_OPTS_PREF_KEY, STARRED_PER_PAGE,
+    is_private_starred_key, is_remote_http_url, match_platform_set_with_loading,
+    select_platform_counts, AppEvent, AppStore, PlatformCounts, StarredCacheEnvelope, StarredOpts,
+    StarredPageIds, StarredQueryMemory, StarredTarget, ViewType, STARRED_L2_TTL_MS,
+    STARRED_OPTS_PREF_KEY, STARRED_PER_PAGE,
 };
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::time::now_epoch_ms;
@@ -277,11 +277,7 @@ impl StarredFeed {
     }
 
     fn annotated_rows(&self, store: &AppStore) -> Vec<AppSummary> {
-        annotate_online_cataloged(
-            &self.rows,
-            &store.catalog.full_merged_catalog_apps,
-            &store.catalog.local_library_summaries,
-        )
+        store.catalog.annotate_online(&self.rows)
     }
 
     pub fn filtered_rows(&self, cx: &gpui::App) -> Vec<AppSummary> {

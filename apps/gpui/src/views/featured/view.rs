@@ -9,25 +9,37 @@ impl Render for FeaturedView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let (platform_empty, recent_rows, apps_by_id, catalog_ids, local_lookup) = {
+        let (platform_empty, recent_rows) = {
             let store = self.app_store.read(cx);
-            let filtered = store.catalog_platform_filtered_apps();
             let plat_empty = store.platform_filter.is_empty()
-                || (store.is_startup_loaded() && filtered.is_empty());
-            let by_id = build_apps_by_id(&filtered);
-            let cat_ids = build_catalog_id_set(&store.catalog.full_catalog_apps);
-            let locals = store.catalog.local_library_summaries.clone();
+                || (store.is_startup_loaded() && store.allowed_catalog_ids().is_empty());
+            let filter = &store.platform_filter;
             let recents: Vec<AppSummary> = store
-                .platform_filtered_recent_apps()
-                .into_iter()
+                .catalog
+                .recently_viewed
+                .iter()
+                .map(|entry| &entry.summary)
+                .filter(|row| {
+                    !filter.is_empty()
+                        && match_platform_set_with_loading(
+                            Some(&row.core.id),
+                            &row.core.platforms,
+                            &filter.selected_platforms,
+                            &filter.resolved_other_ids,
+                        )
+                })
                 .take(RECENT_SECTION_MAX)
-                .map(|r| {
-                    let key = canonical_lookup_id(&r.core.id);
-                    let base = by_id.get(&key).cloned().unwrap_or(r);
-                    annotate_is_cataloged(&base, &cat_ids, &locals)
+                .map(|row| {
+                    let key = canonical_lookup_id(&row.core.id);
+                    let base = Self::filtered_row(store, &key).unwrap_or(row);
+                    annotate_is_cataloged(
+                        base,
+                        store.catalog.catalog_id_set(),
+                        store.catalog.local_alias_status(),
+                    )
                 })
                 .collect();
-            (plat_empty, recents, by_id, cat_ids, locals)
+            (plat_empty, recents)
         };
 
         if platform_empty {
@@ -221,8 +233,7 @@ impl Render for FeaturedView {
         });
 
         let main_hero_el = main_hero.map(|pick| {
-            let row = Self::resolve_row(pick, &apps_by_id, &catalog_ids, &local_lookup);
-            let reason = format_reasons(locale, &pick.reasons, &apps_by_id);
+            let (row, reason) = self.pick_display(pick, locale, cx);
             let view_dismiss = cx.entity().downgrade();
             HeroBanner::new(
                 SharedString::from(format!("featured-hero-{}", row.core.id)),
@@ -243,8 +254,7 @@ impl Render for FeaturedView {
                 .iter()
                 .enumerate()
                 .map(|(ix, pick)| {
-                    let row = Self::resolve_row(pick, &apps_by_id, &catalog_ids, &local_lookup);
-                    let reason = format_reasons(locale, &pick.reasons, &apps_by_id);
+                    let (row, reason) = self.pick_display(pick, locale, cx);
                     let view_dismiss = cx.entity().downgrade();
                     ShelfCard::new(
                         SharedString::from(format!("hero-side-{ix}-{}", row.core.id)),
@@ -275,8 +285,7 @@ impl Render for FeaturedView {
                     .take(SHELF_CARD_MAX)
                     .enumerate()
                     .map(|(c_idx, pick)| {
-                        let row = Self::resolve_row(pick, &apps_by_id, &catalog_ids, &local_lookup);
-                        let reason = format_reasons(locale, &pick.reasons, &apps_by_id);
+                        let (row, reason) = self.pick_display(pick, locale, cx);
                         let view_dismiss = cx.entity().downgrade();
                         ShelfCard::new(
                             SharedString::from(format!("shelf-{s_idx}-{c_idx}-{}", row.core.id)),
@@ -297,7 +306,7 @@ impl Render for FeaturedView {
                 }
 
                 let (icon, title, subtitle, action_opt) =
-                    Self::shelf_header(shelf, personalized, locale, &apps_by_id);
+                    Self::shelf_header(shelf, personalized, locale, self.app_store.read(cx));
                 let store_action = self.app_store.clone();
                 let action_btn = action_opt.map(|(label, cat_opt)| {
                     h_flex()

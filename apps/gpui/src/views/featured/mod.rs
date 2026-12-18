@@ -22,9 +22,7 @@ use crate::components::{
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::selectors::annotate_is_cataloged;
-use crate::stores::{
-    build_apps_by_id, build_catalog_id_set, AppEvent, AppStore, ViewFocus, ViewType,
-};
+use crate::stores::{match_platform_set_with_loading, AppEvent, AppStore, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
@@ -34,7 +32,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -402,27 +400,48 @@ impl FeaturedView {
         shelf.items.iter().any(|p| self.is_pick_visible(p))
     }
 
-    fn resolve_row(
+    fn filtered_row<'a>(store: &'a AppStore, key: &str) -> Option<&'a AppSummary> {
+        let row = store.catalog.merged_by_key(key)?;
+        let filter = &store.platform_filter;
+        (!filter.is_empty()
+            && match_platform_set_with_loading(
+                Some(&row.core.id),
+                &row.core.platforms,
+                &filter.selected_platforms,
+                &filter.resolved_other_ids,
+            ))
+        .then_some(row)
+    }
+
+    fn pick_display(
+        &self,
         pick: &FeaturedPick,
-        apps_by_id: &HashMap<String, AppSummary>,
-        catalog_ids: &HashSet<String>,
-        local_lookup: &[AppSummary],
-    ) -> AppSummary {
+        locale: Locale,
+        cx: &App,
+    ) -> (AppSummary, Option<String>) {
+        let store = self.app_store.read(cx);
         let key = canonical_lookup_id(&pick.app.core.id);
-        let base = apps_by_id.get(&key).unwrap_or(&pick.app);
-        annotate_is_cataloged(base, catalog_ids, local_lookup)
+        let base = Self::filtered_row(store, &key).unwrap_or(&pick.app);
+        let row = annotate_is_cataloged(
+            base,
+            store.catalog.catalog_id_set(),
+            store.catalog.local_alias_status(),
+        );
+        let reason = format_reasons(locale, &pick.reasons, &|key| Self::filtered_row(store, key));
+        (row, reason)
     }
 
     fn shelf_header(
         shelf: &FeaturedShelf,
         personalized: bool,
         locale: Locale,
-        apps_by_id: &HashMap<String, AppSummary>,
+        store: &AppStore,
     ) -> ShelfHeaderTuple {
         match shelf.kind {
             ShelfKind::BecauseYou => {
-                let seed_name =
-                    seed_display_name(shelf.seed_id.as_deref().unwrap_or(""), apps_by_id);
+                let seed_name = seed_display_name(shelf.seed_id.as_deref().unwrap_or(""), &|key| {
+                    Self::filtered_row(store, key)
+                });
                 let rel = shelf.seed_relation.unwrap_or(SeedRelation::Favorite);
                 (
                     YeziIcon::History,

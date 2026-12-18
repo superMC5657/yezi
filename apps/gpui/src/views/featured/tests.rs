@@ -6,6 +6,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use yezi_core::events::CoreEvent;
 use yezi_core::models::AppCore;
@@ -73,7 +74,7 @@ fn six_featured_reasons_format_in_both_locales() {
         },
     ];
 
-    let zh = format_reasons(Locale::ZhCn, &reasons, &by_id).unwrap();
+    let zh = format_reasons(Locale::ZhCn, &reasons, &|key| by_id.get(key)).unwrap();
     assert!(zh.contains("因为你收藏了 Zed"));
     assert!(zh.contains("开发工具"));
     assert!(zh.contains("astral-sh"));
@@ -81,7 +82,7 @@ fn six_featured_reasons_format_in_both_locales() {
     assert!(zh.contains("图形设计"));
     assert!(!zh.contains("2026-12-01"));
 
-    let en = format_reasons(Locale::EnUs, &reasons, &by_id).unwrap();
+    let en = format_reasons(Locale::EnUs, &reasons, &|key| by_id.get(key)).unwrap();
     assert!(en.contains("Because you saved Zed"));
     assert!(en.contains("Development"));
     assert!(en.contains("astral-sh"));
@@ -95,7 +96,7 @@ fn six_featured_reasons_format_in_both_locales() {
             &[Reason::Fresh {
                 added_at: "2026-12-01".to_string()
             }],
-            &by_id
+            &|key| by_id.get(key)
         ),
         None
     );

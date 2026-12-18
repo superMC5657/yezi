@@ -182,7 +182,7 @@ impl AppStore {
     }
 
     pub fn set_uncataloged_extra_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {
-        self.catalog.uncataloged_extra_apps = apps;
+        self.catalog.set_uncataloged_extras(apps);
         cx.notify();
     }
 
@@ -370,16 +370,15 @@ impl AppStore {
     /// 冷启动即水合不在目录内的收藏 / 关注条目，使侧栏收藏计数无需先进入收藏页。
     pub fn hydrate_uncataloged_favorites(&mut self, cx: &mut Context<Self>) {
         use crate::views::favorites::uncataloged_join::{
-            find_missing_uncataloged_ids, hydrate_uncataloged_union,
+            fetch_uncataloged_union, find_missing_uncataloged_ids,
         };
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let catalog_apps = self.catalog.full_merged_catalog_apps.clone();
         let missing = find_missing_uncataloged_ids(
             &self.library.favorite_ids,
             &self.library.watched_ids,
-            &catalog_apps,
+            self.catalog.merged_catalog_id_set(),
         );
         if missing.is_empty() {
             return;
@@ -387,8 +386,9 @@ impl AppStore {
         let core = Arc::clone(&global.core);
         spawn_core(
             cx,
-            async move { hydrate_uncataloged_union(&core, missing, catalog_apps).await },
-            |this, rows, cx| {
+            async move { fetch_uncataloged_union(&core, missing).await },
+            |this, pending, cx| {
+                let rows = pending.apply(&this.catalog);
                 if rows.is_empty() {
                     return;
                 }

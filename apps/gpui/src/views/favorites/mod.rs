@@ -14,9 +14,12 @@ use crate::components::{
     SegmentedOption, SegmentedSize,
 };
 use crate::i18n::{t, Locale};
+use crate::stores::selectors::count_platform_rows;
+#[cfg(test)]
+use crate::stores::{build_apps_by_id, select_platform_counts};
 use crate::stores::{
-    build_apps_by_id, match_platform_set_with_loading, select_platform_counts, AppEvent, AppStore,
-    OpenModal, PlatformCounts, ViewType,
+    match_platform_set_with_loading, AppEvent, AppStore, OpenModal, PlatformCounts, PlatformId,
+    ViewType,
 };
 use crate::theme::YeziTheme;
 use gpui::{
@@ -28,12 +31,13 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use starred_feed::StarredFeed;
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use uncataloged_join::{
-    find_missing_uncataloged_ids, hydrate_uncataloged_union, make_favorite_placeholder_summary,
+    fetch_uncataloged_union, find_missing_uncataloged_ids, make_favorite_placeholder_summary,
 };
-use watch_releases_panel::{filter_visible_watch_notifications, render_watch_releases_panel};
+use watch_releases_panel::{filter_watch_notifications_by, render_watch_releases_panel};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 
@@ -63,6 +67,7 @@ impl FavoritesTab {
 }
 
 /// 按收藏/关注 ID 列表与目录/未收录水合池组装完整应用摘要（兜底创建占位卡）。
+#[cfg(test)]
 pub fn build_favorite_pool_apps(
     ids: &[String],
     catalog_apps: &[AppSummary],
@@ -159,6 +164,7 @@ pub fn should_auto_open_watched(
 }
 
 /// 计算当前星标视图各子页签应向侧边栏汇报的平台统计。
+#[cfg(test)]
 pub fn compute_tab_platform_counts(
     tab: FavoritesTab,
     fav_pool: &[AppSummary],
@@ -175,12 +181,77 @@ pub fn compute_tab_platform_counts(
 
 use std::rc::Rc;
 
+struct FavoriteRow {
+    key: String,
+    app_id: String,
+}
+
+struct FavoritePool {
+    ids: HashMap<String, String>,
+    visible_ids: HashSet<String>,
+    visible: Rc<Vec<FavoriteRow>>,
+    counts: PlatformCounts,
+}
+impl FavoritePool {
+    fn new(ids: &BTreeSet<String>, store: &AppStore, query: &str) -> Self {
+        let filter = &store.platform_filter;
+        let mut seen = HashSet::with_capacity(ids.len());
+        let mut pool_ids = HashMap::with_capacity(ids.len());
+        let mut visible_ids = HashSet::new();
+        let mut visible = Vec::new();
+        let counts = count_platform_rows(
+            ids.iter().filter_map(|raw_id| {
+                let key = canonical_lookup_id(raw_id);
+                if key.is_empty() || !seen.insert(key.clone()) {
+                    return None;
+                }
+                let summary = store.catalog.favorite_by_key(&key);
+                let placeholder;
+                let row = if let Some(row) = summary {
+                    row
+                } else {
+                    placeholder = make_favorite_placeholder_summary(raw_id, false);
+                    &placeholder
+                };
+                let row_id = row.core.id.clone();
+                pool_ids.insert(key.clone(), row_id.clone());
+                if matches_favorites_search(row, query)
+                    && match_platform_set_with_loading(
+                        Some(&row_id),
+                        &row.core.platforms,
+                        &filter.selected_platforms,
+                        &filter.resolved_other_ids,
+                    )
+                {
+                    visible_ids.insert(key.clone());
+                    visible.push(FavoriteRow {
+                        key,
+                        app_id: row_id,
+                    });
+                }
+                Some(summary.map_or((raw_id.as_str(), &[][..]), |app| {
+                    (app.core.id.as_str(), app.core.platforms.as_slice())
+                }))
+            }),
+            &filter.resolved_other_ids,
+        );
+        Self {
+            ids: pool_ids,
+            visible_ids,
+            visible: Rc::new(visible),
+            counts,
+        }
+    }
+}
+
 struct Pools {
     query: String,
-    favorites: Vec<AppSummary>,
-    watched: Vec<AppSummary>,
-    visible_favs: Rc<Vec<AppSummary>>,
-    visible_watched: Rc<Vec<AppSummary>>,
+    revisions: (u64, u64, u64, u64),
+    selected: BTreeSet<PlatformId>,
+    favorite_input: BTreeSet<String>,
+    watched_input: BTreeSet<String>,
+    favorites: FavoritePool,
+    watched: FavoritePool,
 }
 
 pub struct FavoritesView {
@@ -190,7 +261,7 @@ pub struct FavoritesView {
     active_tab: FavoritesTab,
     search_query: String,
     search_input: Entity<InputState>,
-    hydrated_sig: String,
+    hydrated_sig: Option<(u64, Vec<String>)>,
     /// 本次进入视图内用户是否手动切过页签（离页复位）；手动选签后不再自动落「关注」签。
     user_picked_tab: bool,
     last_reported_counts: Option<PlatformCounts>,
@@ -222,14 +293,13 @@ impl FavoritesView {
                     this.clear_search(window, cx);
                 }
                 AppEvent::DataImported | AppEvent::CustomAppsChanged { .. } => {
-                    this.hydrated_sig.clear();
+                    this.hydrated_sig = None;
                     cx.notify();
                 }
                 _ => {}
             },
         );
         let sub_store = cx.observe(&app_store, |this, _, cx| {
-            this.pools = None;
             this.sync_route_and_hydration(cx);
             cx.notify();
         });
@@ -245,7 +315,7 @@ impl FavoritesView {
             active_tab: FavoritesTab::Local,
             search_query: String::new(),
             search_input,
-            hydrated_sig: String::new(),
+            hydrated_sig: None,
             user_picked_tab: false,
             last_reported_counts: None,
             _subscriptions: vec![sub_input, sub_events, sub_store, sub_starred],
@@ -292,46 +362,29 @@ impl FavoritesView {
     }
 
     fn pools(&mut self, cx: &App) -> Rc<Pools> {
-        if let Some(p) = self.pools.as_ref().filter(|p| p.query == self.search_query) {
+        let store = self.app_store.read(cx);
+        let revisions = store.catalog.favorite_revisions();
+        let selected = &store.platform_filter.selected_platforms;
+        let favorite_ids = &store.library.favorite_ids;
+        let watched_ids = &store.library.watched_ids;
+        if let Some(p) = self.pools.as_ref().filter(|p| {
+            p.revisions == revisions
+                && p.query == self.search_query
+                && &p.selected == selected
+                && &p.favorite_input == favorite_ids
+                && &p.watched_input == watched_ids
+        }) {
             return p.clone();
         }
-
-        let store = self.app_store.read(cx);
-        let fav_ids: Vec<String> = store.library.favorite_ids.iter().cloned().collect();
-        let watch_ids: Vec<String> = store.library.watched_ids.iter().cloned().collect();
-        let fav_pool = build_favorite_pool_apps(
-            &fav_ids,
-            &store.catalog.full_merged_catalog_apps,
-            &store.catalog.uncataloged_extra_apps,
-        );
-        let watch_pool = build_favorite_pool_apps(
-            &watch_ids,
-            &store.catalog.full_merged_catalog_apps,
-            &store.catalog.uncataloged_extra_apps,
-        );
-        let filter = &store.platform_filter;
-        let visible = |pool: &[AppSummary]| {
-            Rc::new(
-                pool.iter()
-                    .filter(|app| {
-                        matches_favorites_search(app, &self.search_query)
-                            && match_platform_set_with_loading(
-                                Some(&app.core.id),
-                                &app.core.platforms,
-                                &filter.selected_platforms,
-                                &filter.resolved_other_ids,
-                            )
-                    })
-                    .cloned()
-                    .collect(),
-            )
-        };
+        crate::frame_trace::count("19.favorite_pool_builds");
         let pools = Rc::new(Pools {
             query: self.search_query.clone(),
-            visible_favs: visible(&fav_pool),
-            visible_watched: visible(&watch_pool),
-            favorites: fav_pool,
-            watched: watch_pool,
+            revisions,
+            selected: selected.clone(),
+            favorite_input: favorite_ids.clone(),
+            watched_input: watched_ids.clone(),
+            favorites: FavoritePool::new(favorite_ids, store, &self.search_query),
+            watched: FavoritePool::new(watched_ids, store, &self.search_query),
         });
         self.pools = Some(pools.clone());
         pools
@@ -341,6 +394,7 @@ impl FavoritesView {
         let current_view = self.app_store.read(cx).navigation.current_view;
         if current_view != ViewType::Favorites {
             self.user_picked_tab = false;
+            self.pools = None;
             self.sync_tab_activity(cx);
             if self.last_reported_counts.is_some() {
                 self.last_reported_counts = None;
@@ -365,32 +419,38 @@ impl FavoritesView {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let core = Arc::clone(&global.core);
-        let (fav_ids, watch_ids, catalog_apps) = {
-            let store = self.app_store.read(cx);
-            (
-                store.library.favorite_ids.clone(),
-                store.library.watched_ids.clone(),
-                store.catalog.full_merged_catalog_apps.clone(),
-            )
-        };
-        let missing_ids = find_missing_uncataloged_ids(&fav_ids, &watch_ids, &catalog_apps);
-        let mut sorted_missing = missing_ids.clone();
-        sorted_missing.sort();
-        let sig = format!("{}:{}", catalog_apps.len(), sorted_missing.join(","));
-        if self.hydrated_sig == sig {
+        let store = self.app_store.read(cx);
+        if store.current_view() != ViewType::Favorites {
             return;
         }
-        self.hydrated_sig = sig;
+        let missing_ids = find_missing_uncataloged_ids(
+            &store.library.favorite_ids,
+            &store.library.watched_ids,
+            store.catalog.merged_catalog_id_set(),
+        );
+        let mut sorted_missing: Vec<_> = missing_ids
+            .iter()
+            .map(|id| canonical_lookup_id(id))
+            .collect();
+        sorted_missing.sort_unstable();
+        let sig = (store.catalog.favorite_revisions().0, sorted_missing);
+        if self.hydrated_sig.as_ref() == Some(&sig) {
+            return;
+        }
+        self.hydrated_sig = Some(sig);
         if missing_ids.is_empty() {
             return;
         }
-
+        let core = Arc::clone(&global.core);
         spawn_core(
             cx,
-            async move { hydrate_uncataloged_union(&core, missing_ids, catalog_apps).await },
-            |this, rows, cx| {
+            async move { fetch_uncataloged_union(&core, missing_ids).await },
+            |this, pending, cx| {
                 this.app_store.update(cx, |s, cx| {
+                    let rows = pending.apply(&s.catalog);
+                    if rows.is_empty() {
+                        return;
+                    }
                     let mut by_id: HashMap<String, AppSummary> = HashMap::new();
                     for item in s.catalog.uncataloged_extra_apps.iter().cloned() {
                         by_id.insert(canonical_lookup_id(&item.core.id), item);
@@ -412,16 +472,11 @@ impl FavoritesView {
             return;
         }
         let pools = self.pools(cx);
-        let (fav_pool, watch_pool) = (&pools.favorites, &pools.watched);
-        let starred_counts = self.starred_feed.read(cx).platform_counts(cx);
-        let resolved_other = &self.app_store.read(cx).platform_filter.resolved_other_ids;
-        let next = compute_tab_platform_counts(
-            self.active_tab,
-            fav_pool,
-            watch_pool,
-            starred_counts,
-            resolved_other,
-        );
+        let next = match self.active_tab {
+            FavoritesTab::Local => Some(pools.favorites.counts),
+            FavoritesTab::Watched => Some(pools.watched.counts),
+            FavoritesTab::Starred => self.starred_feed.read(cx).platform_counts(cx),
+        };
         if self.last_reported_counts != next {
             self.last_reported_counts = next;
             self.app_store.update(cx, |s, cx| {
@@ -429,6 +484,35 @@ impl FavoritesView {
             });
         }
     }
+}
+
+fn favorite_grid(
+    apps: Rc<Vec<FavoriteRow>>,
+    prefix: &'static str,
+    store: Entity<AppStore>,
+    cx: &App,
+) -> AnyElement {
+    let keys = apps.clone();
+    let lookup = store.clone();
+    summary_grid(
+        prefix,
+        apps.len(),
+        store,
+        false,
+        cx,
+        move |ix, cx| {
+            let app = apps.get(ix)?;
+            Some(
+                lookup
+                    .read(cx)
+                    .catalog
+                    .favorite_by_key(&app.key)
+                    .cloned()
+                    .unwrap_or_else(|| make_favorite_placeholder_summary(&app.app_id, false)),
+            )
+        },
+        move |ix| keys[ix].key.clone(),
+    )
 }
 
 fn card_grid(
@@ -439,8 +523,27 @@ fn card_grid(
     cx: &App,
 ) -> AnyElement {
     let keys = apps.clone();
+    summary_grid(
+        prefix,
+        apps.len(),
+        store,
+        starred,
+        cx,
+        move |ix, _| apps.get(ix).cloned(),
+        move |ix| canonical_lookup_id(&keys[ix].core.id),
+    )
+}
+
+fn summary_grid(
+    prefix: &'static str,
+    len: usize,
+    store: Entity<AppStore>,
+    starred: bool,
+    cx: &App,
+    resolve: impl Fn(usize, &App) -> Option<AppSummary> + 'static,
+    key: impl Fn(usize) -> String + 'static,
+) -> AnyElement {
     let theme = YeziTheme::global(cx);
-    let len = apps.len();
     div()
         .w_full()
         .mb(px(20.0))
@@ -450,18 +553,13 @@ fn card_grid(
                 len,
                 theme.space(50.),
                 move |ix, _, _, cx| {
-                    let Some(app) = apps.get(ix) else {
+                    let Some(app) = resolve(ix, cx) else {
                         return div().into_any_element();
                     };
-                    let mut card = AppCard::new(
-                        SharedString::from(format!(
-                            "{prefix}-{}",
-                            canonical_lookup_id(&app.core.id)
-                        )),
-                        app.clone(),
-                    )
-                    .variant(AppCardVariant::CompactRow)
-                    .bind_app_store(store.clone(), cx);
+                    let id = canonical_lookup_id(&app.core.id);
+                    let mut card = AppCard::new(SharedString::from(format!("{prefix}-{id}")), app)
+                        .variant(AppCardVariant::CompactRow)
+                        .bind_app_store(store.clone(), cx);
                     if starred {
                         let store = store.clone();
                         card = card.on_move_in(move |summary, _, cx| {
@@ -475,7 +573,7 @@ fn card_grid(
                         .into_any_element()
                 },
             )
-            .keyed(move |ix| canonical_lookup_id(&keys[ix].core.id)),
+            .keyed(key),
         )
         .into_any_element()
 }
@@ -491,14 +589,18 @@ impl Render for FavoritesView {
         let store = self.app_store.read(cx);
         let selected_platforms = store.platform_filter.selected_platforms.clone();
         let watch_notifications = &store.library.watch_notifications;
-        let visible_favs = pools.visible_favs.clone();
-        let visible_watched = pools.visible_watched.clone();
-        let visible_watch_notifications = filter_visible_watch_notifications(
-            watch_notifications,
-            watch_pool,
-            &visible_watched,
-            &self.search_query,
-        );
+        let visible_favs = fav_pool.visible.clone();
+        let visible_watched = watch_pool.visible.clone();
+        let visible_watch_notifications = if self.active_tab == FavoritesTab::Watched {
+            filter_watch_notifications_by(
+                watch_notifications,
+                |key| watch_pool.ids.contains_key(key),
+                &watch_pool.visible_ids,
+                &self.search_query,
+            )
+        } else {
+            Vec::new()
+        };
         let tabs = vec![
             SegmentedOption::new("local", t(locale, "favorites.tab_local"))
                 .icon(YeziIcon::Bookmark)
@@ -515,21 +617,21 @@ impl Render for FavoritesView {
         let store_share = self.app_store.clone();
         let store_reset_fav = self.app_store.clone();
         let store_reset_watch = self.app_store.clone();
-        let share_ids: Vec<String> = match self.active_tab {
-            FavoritesTab::Local => visible_favs.iter().map(|a| a.core.id.clone()).collect(),
-            FavoritesTab::Watched => visible_watched.iter().map(|a| a.core.id.clone()).collect(),
-            FavoritesTab::Starred => Vec::new(),
+        let share_rows = match self.active_tab {
+            FavoritesTab::Local => visible_favs.clone(),
+            FavoritesTab::Watched => visible_watched.clone(),
+            FavoritesTab::Starred => Rc::new(Vec::new()),
         };
 
         let body: AnyElement = match self.active_tab {
             FavoritesTab::Local => match resolve_pool_empty_kind(
                 visible_favs.len(),
-                fav_pool.len(),
+                fav_pool.ids.len(),
                 platform_empty,
                 has_query,
             ) {
                 PoolEmptyKind::None => {
-                    card_grid(visible_favs, "fav-card", self.app_store.clone(), false, cx)
+                    favorite_grid(visible_favs, "fav-card", self.app_store.clone(), cx)
                 }
                 PoolEmptyKind::PoolEmpty => EmptyState::new()
                     .icon(YeziIcon::Bookmark)
@@ -568,7 +670,17 @@ impl Render for FavoritesView {
                 let mut children: Vec<AnyElement> = Vec::new();
                 if let Some(panel) = render_watch_releases_panel(
                     &visible_watch_notifications,
-                    watch_pool,
+                    |key| {
+                        watch_pool.ids.get(key).map(|raw| {
+                            store
+                                .catalog
+                                .favorite_by_key(key)
+                                .map(Cow::Borrowed)
+                                .unwrap_or_else(|| {
+                                    Cow::Owned(make_favorite_placeholder_summary(raw, false))
+                                })
+                        })
+                    },
                     self.app_store.clone(),
                     locale,
                     theme,
@@ -577,17 +689,16 @@ impl Render for FavoritesView {
                 }
                 let kind = resolve_pool_empty_kind(
                     visible_watched.len(),
-                    watch_pool.len(),
+                    watch_pool.ids.len(),
                     platform_empty,
                     has_query,
                 );
                 match kind {
                     PoolEmptyKind::None => {
-                        children.push(card_grid(
+                        children.push(favorite_grid(
                             visible_watched,
                             "watch-card",
                             self.app_store.clone(),
-                            false,
                             cx,
                         ));
                     }
@@ -665,7 +776,7 @@ impl Render for FavoritesView {
                         h_flex()
                             .items_center()
                             .gap(px(8.0))
-                            .when(!share_ids.is_empty(), |this| {
+                            .when(!share_rows.is_empty(), |this| {
                                 this.child(
                                     Button::new("fav-share-collection")
                                         .secondary()
@@ -675,9 +786,12 @@ impl Render for FavoritesView {
                                         .label(t(locale, "favorites.share_collection"))
                                         .tooltip(t(locale, "favorites.share_collection_tooltip"))
                                         .on_click({
-                                            let share_ids = share_ids.clone();
+                                            let share_rows = share_rows.clone();
                                             move |_, _, cx| {
-                                                let ids = share_ids.clone();
+                                                let ids = share_rows
+                                                    .iter()
+                                                    .map(|app| app.app_id.clone())
+                                                    .collect();
                                                 store_share.update(cx, |s, cx| {
                                                     s.open_modal(
                                                         OpenModal::CollectionShare { app_ids: ids },

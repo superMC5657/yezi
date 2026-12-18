@@ -277,11 +277,18 @@ pub fn build_catalog_id_set(catalog_apps: &[AppSummary]) -> HashSet<String> {
     set
 }
 
-fn find_local_hit_status(row: &AppSummary, local_lookup: &[AppSummary]) -> Option<String> {
-    let mut status_by_alias: HashMap<String, String> = HashMap::new();
-    for item in local_lookup {
-        let st = item.core.status.as_deref().unwrap_or("collected");
-        if !is_local_library_status(Some(st)) {
+pub type LocalAliasStatus = HashMap<String, String>;
+
+/// First matching local row wins, including when an earlier catalog row
+/// supplies the alias and an explicit library entry repeats it.
+pub fn build_local_alias_status<'a>(
+    local_rows: impl IntoIterator<Item = &'a AppSummary>,
+) -> LocalAliasStatus {
+    crate::frame_trace::count("19.local_index_builds");
+    let mut status_by_alias = HashMap::new();
+    for item in local_rows {
+        let status = item.core.status.as_deref().unwrap_or("collected");
+        if !is_local_library_status(Some(status)) {
             continue;
         }
         for alias in row_alias_keys(
@@ -292,8 +299,15 @@ fn find_local_hit_status(row: &AppSummary, local_lookup: &[AppSummary]) -> Optio
         ) {
             status_by_alias
                 .entry(alias)
-                .or_insert_with(|| st.to_string());
+                .or_insert_with(|| status.to_string());
         }
+    }
+    status_by_alias
+}
+
+fn local_hit_status<'a>(row: &AppSummary, index: &'a LocalAliasStatus) -> Option<&'a str> {
+    if index.is_empty() {
+        return None;
     }
     row_alias_keys(
         &row.core.id,
@@ -302,14 +316,14 @@ fn find_local_hit_status(row: &AppSummary, local_lookup: &[AppSummary]) -> Optio
         row.core.forge.as_deref(),
     )
     .into_iter()
-    .find_map(|k| status_by_alias.get(&k).cloned())
+    .find_map(|key| index.get(&key).map(String::as_str))
 }
 
 /// 为单行标注 `is_cataloged` 与未验证本地收录 `source="local"` 标记（蓝标 `is_verified` 优先）。
 pub fn annotate_is_cataloged(
     row: &AppSummary,
     catalog_ids: &HashSet<String>,
-    local_lookup: &[AppSummary],
+    local_lookup: &LocalAliasStatus,
 ) -> AppSummary {
     if row.core.source.as_deref() == Some("custom") {
         return row.clone();
@@ -328,8 +342,8 @@ pub fn annotate_is_cataloged(
         return next;
     }
 
-    if let Some(status) = find_local_hit_status(row, local_lookup) {
-        return mark_local_source(row, Some(&status));
+    if let Some(status) = local_hit_status(row, local_lookup) {
+        return mark_local_source(row, Some(status));
     }
 
     let in_catalog = has_id_alias_match(
@@ -347,23 +361,12 @@ pub fn annotate_is_cataloged(
 /// 为在线搜索结果批量标注 `is_cataloged` 与本地收录 `source="local"`。
 pub fn annotate_online_cataloged(
     online_apps: &[AppSummary],
-    catalog_apps: &[AppSummary],
-    explicit_local: &[AppSummary],
+    catalog_ids: &HashSet<String>,
+    local_lookup: &LocalAliasStatus,
 ) -> Vec<AppSummary> {
-    if online_apps.is_empty() {
-        return Vec::new();
-    }
-    let catalog_ids = build_catalog_id_set(catalog_apps);
-    let mut combined_local: Vec<AppSummary> = catalog_apps
-        .iter()
-        .filter(|a| a.core.source.as_deref() == Some("local"))
-        .cloned()
-        .collect();
-    combined_local.extend_from_slice(explicit_local);
-
     online_apps
         .iter()
-        .map(|row| annotate_is_cataloged(row, &catalog_ids, &combined_local))
+        .map(|row| annotate_is_cataloged(row, catalog_ids, local_lookup))
         .collect()
 }
 
@@ -371,7 +374,7 @@ pub fn annotate_online_cataloged(
 pub fn restamp_local_marks(
     rows: &[AppSummary],
     catalog_ids: &HashSet<String>,
-    local_apps: Option<&[AppSummary]>,
+    local_apps: Option<&LocalAliasStatus>,
 ) -> Vec<AppSummary> {
     let Some(locals) = local_apps else {
         return rows.to_vec();
@@ -381,8 +384,8 @@ pub fn restamp_local_marks(
             if row.core.is_verified || row.core.source.as_deref() == Some("custom") {
                 return row.clone();
             }
-            if let Some(status) = find_local_hit_status(row, locals) {
-                return mark_local_source(row, Some(&status));
+            if let Some(status) = local_hit_status(row, locals) {
+                return mark_local_source(row, Some(status));
             }
             let in_catalog = has_id_alias_match(
                 &row.core.id,
@@ -436,7 +439,7 @@ pub fn select_platform_counts(
     )
 }
 
-pub(super) fn count_platform_rows<'a>(
+pub(crate) fn count_platform_rows<'a>(
     rows: impl IntoIterator<Item = (&'a str, &'a [String])>,
     resolved_other_ids: &HashSet<String>,
 ) -> PlatformCounts {

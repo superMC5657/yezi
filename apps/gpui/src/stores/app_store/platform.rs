@@ -47,11 +47,7 @@ impl AppStore {
             return false;
         }
         self.catalog.search_revision = self.catalog.search_revision.wrapping_add(1);
-        if self
-            .catalog
-            .merged_by_key(key)
-            .is_some_and(|row| row.core.platforms.is_empty())
-        {
+        if self.catalog.merged_platform_pending(key) {
             self.catalog.platform_revision = self.catalog.platform_revision.wrapping_add(1);
         }
         true

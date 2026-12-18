@@ -12,7 +12,8 @@ use yezi_core::trends::models::{
 
 use crate::stores::platform_filter::{match_platform_set_with_loading, PlatformCounts, PlatformId};
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
-use crate::stores::selectors::{row_alias_keys, select_platform_counts};
+#[cfg(test)]
+use crate::stores::selectors::row_alias_keys;
 
 /// 异步充实每次最多送检的未收录仓库上限（对齐 `TrendsView` 40 条批量限制）。
 pub const MAX_ENRICH_REPOS: usize = 40;
@@ -194,17 +195,31 @@ impl TrendSessionState {
     }
 
     /// 从共享 [`RepoEnrichCache`] 预填充当前榜单已有的充实摘要，返回待送去 L2 `get_repo_cards_batch` 的 id 列表。
+    #[cfg(test)]
     pub fn collect_uncached_ids(
         &mut self,
         cache: &RepoEnrichCache,
         matching_base: &[AppSummary],
         now_ms: u64,
     ) -> Vec<String> {
+        self.collect_uncached_indexed(
+            cache,
+            |key| match_catalog_app(key, matching_base).is_some(),
+            now_ms,
+        )
+    }
+
+    pub fn collect_uncached_indexed(
+        &mut self,
+        cache: &RepoEnrichCache,
+        has_catalog: impl Fn(&str) -> bool,
+        now_ms: u64,
+    ) -> Vec<String> {
         let mut need_batch = Vec::new();
         let mut seen = HashSet::new();
         for item in &self.repos {
             let lower = normalize_id(&item.id);
-            if !seen.insert(lower.clone()) || match_catalog_app(&item.id, matching_base).is_some() {
+            if !seen.insert(lower.clone()) || has_catalog(&lower) {
                 continue;
             }
             if let Some(summary) = cache.fresh_card(&lower, now_ms) {
@@ -289,27 +304,21 @@ impl TrendSessionState {
     }
 
     /// 构造未按平台筛选的完整展示列表（1-based 榜单名次）。
+    #[cfg(test)]
     pub fn build_display_items(&self, matching_base: &[AppSummary]) -> Vec<DisplayTrendItem> {
-        // 保留顺序查找的首个匹配，避免每个榜单项都扫描全库。
-        let mut by_id = HashMap::new();
-        for app in matching_base {
-            for key in std::iter::once(normalize_id(&app.core.id)).chain(row_alias_keys(
-                &app.core.id,
-                Some(&app.core.owner),
-                Some(&app.core.repo),
-                app.core.forge.as_deref(),
-            )) {
-                if !key.is_empty() {
-                    by_id.entry(key).or_insert(app);
-                }
-            }
-        }
+        self.build_display_indexed(|key| match_catalog_app(key, matching_base))
+    }
+
+    pub fn build_display_indexed<'a>(
+        &self,
+        lookup: impl Fn(&str) -> Option<&'a AppSummary>,
+    ) -> Vec<DisplayTrendItem> {
         self.repos
             .iter()
             .enumerate()
             .map(|(idx, item)| {
                 let lower_id = normalize_id(&item.id);
-                let catalog_app = by_id.get(&lower_id).copied().cloned();
+                let catalog_app = lookup(&lower_id).cloned();
                 let enriched_app = if catalog_app.is_none() {
                     self.enriched_by_id.get(&lower_id).cloned()
                 } else {
@@ -330,18 +339,33 @@ impl TrendSessionState {
     }
 
     /// 展示副本不代表新鲜，按 L1 的实际时间判定是否需要充实。
+    #[cfg(test)]
     pub fn build_enrich_requests(
         &self,
         cache: &RepoEnrichCache,
         matching_base: &[AppSummary],
         now_ms: u64,
     ) -> Vec<TrendEnrichRequest> {
+        self.build_enrich_indexed(
+            cache,
+            |key| match_catalog_app(key, matching_base).is_some(),
+            now_ms,
+        )
+    }
+
+    pub fn build_enrich_indexed(
+        &self,
+        cache: &RepoEnrichCache,
+        has_catalog: impl Fn(&str) -> bool,
+        now_ms: u64,
+    ) -> Vec<TrendEnrichRequest> {
         let mut seen = HashSet::new();
         self.repos
             .iter()
             .filter(|item| {
-                seen.insert(normalize_id(&item.id))
-                    && match_catalog_app(&item.id, matching_base).is_none()
+                let key = normalize_id(&item.id);
+                !has_catalog(&key)
+                    && seen.insert(key)
                     && !cache.is_private_repo(&item.id)
                     && cache.fresh_card(&item.id, now_ms).is_none()
             })
@@ -355,6 +379,7 @@ impl TrendSessionState {
 }
 
 /// 按小写 id 与别名键从全量目录 + 本地收录集合匹配应用。
+#[cfg(test)]
 pub fn match_catalog_app<'a>(
     repo_id: &str,
     matching_base: &'a [AppSummary],
@@ -378,17 +403,37 @@ pub fn match_catalog_app<'a>(
     })
 }
 
+pub fn trend_row_visible(
+    summary: Option<&AppSummary>,
+    is_loading: bool,
+    selected_platforms: &BTreeSet<PlatformId>,
+    resolved_other_ids: &HashSet<String>,
+) -> bool {
+    !selected_platforms.is_empty()
+        && match summary {
+            Some(app) => match_platform_set_with_loading(
+                Some(&app.core.id),
+                &app.core.platforms,
+                selected_platforms,
+                resolved_other_ids,
+            ),
+            None => is_loading || selected_platforms.contains(&PlatformId::Other),
+        }
+}
+
 /// 按全局平台选择过滤展示列表，同时计算未过滤集合的各平台数量分布供侧栏展示。
 pub fn partition_trend_display(
     display_items: Vec<DisplayTrendItem>,
     selected_platforms: &BTreeSet<PlatformId>,
     resolved_other_ids: &HashSet<String>,
 ) -> (Vec<DisplayTrendItem>, PlatformCounts) {
-    let summaries: Vec<AppSummary> = display_items
-        .iter()
-        .filter_map(|row| row.best_summary().cloned())
-        .collect();
-    let counts = select_platform_counts(&summaries, resolved_other_ids);
+    let counts = crate::stores::selectors::count_platform_rows(
+        display_items
+            .iter()
+            .filter_map(|row| row.best_summary())
+            .map(|row| (row.core.id.as_str(), row.core.platforms.as_slice())),
+        resolved_other_ids,
+    );
 
     if selected_platforms.is_empty() {
         return (Vec::new(), counts);
@@ -396,14 +441,13 @@ pub fn partition_trend_display(
 
     let filtered = display_items
         .into_iter()
-        .filter(|row| match row.best_summary() {
-            Some(app) => match_platform_set_with_loading(
-                Some(&app.core.id),
-                &app.core.platforms,
+        .filter(|row| {
+            trend_row_visible(
+                row.best_summary(),
+                row.enrichment_loading,
                 selected_platforms,
                 resolved_other_ids,
-            ),
-            None => row.enrichment_loading || selected_platforms.contains(&PlatformId::Other),
+            )
         })
         .collect();
 

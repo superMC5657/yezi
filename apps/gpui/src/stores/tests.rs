@@ -507,7 +507,7 @@ fn catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation() {
     let mut codeberg_row = make_summary("codeberg:foo/bar", &["linux"]);
     codeberg_row.core.forge = Some("codeberg".to_string());
     codeberg_row.core.is_cataloged = None;
-    let annotated = annotate_is_cataloged(&codeberg_row, &catalog_ids, &[]);
+    let annotated = annotate_is_cataloged(&codeberg_row, &catalog_ids, &HashMap::new());
     assert_eq!(annotated.core.is_cataloged, Some(false));
 }
 
@@ -1129,6 +1129,56 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
             .is_some_and(|list| list.iter().any(|e| e.id == "acme/custom-demo"))
     });
 
+    // A genuine SQLite rollback must not leak a local alias into already-read
+    // view indexes. The draft edit itself is a separate successful operation.
+    cx.read(|cx| {
+        let catalog = &store.read(cx).catalog;
+        assert!(!catalog
+            .local_alias_status()
+            .contains_key("acme/custom-demo"));
+        assert!(!catalog.merged_catalog_id_set().contains("acme/custom-demo"));
+    });
+    core.state
+        .db()
+        .unwrap()
+        .exec_write(
+            "CREATE TRIGGER fail_catalog19_collect BEFORE UPDATE OF status ON custom_apps
+         WHEN NEW.id = 'acme/custom-demo' AND NEW.status = 'collected'
+         BEGIN SELECT RAISE(ABORT, 'no partial collect in fixture'); END",
+            [],
+        )
+        .unwrap();
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let callback = failed.clone();
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.write_draft(
+                item.clone(),
+                yezi_core::services::DraftWrite::Edit,
+                true,
+                move |_, tone, _, _| {
+                    assert!(matches!(tone, NoticeTone::Error));
+                    callback.set(true);
+                    true
+                },
+                cx,
+            );
+        });
+    });
+    wait_until(cx, |_| failed.get());
+    cx.read(|cx| {
+        let catalog = &store.read(cx).catalog;
+        assert!(!catalog
+            .local_alias_status()
+            .contains_key("acme/custom-demo"));
+        assert!(!catalog.merged_catalog_id_set().contains("acme/custom-demo"));
+    });
+    core.state
+        .db()
+        .unwrap()
+        .exec_write("DROP TRIGGER fail_catalog19_collect", [])
+        .unwrap();
+
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             s.write_draft(
@@ -1147,6 +1197,18 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
             .full_merged_catalog_apps()
             .iter()
             .any(|a| a.core.id == "acme/custom-demo" && a.core.source.as_deref() == Some("local"))
+    });
+
+    cx.read(|cx| {
+        let catalog = &store.read(cx).catalog;
+        assert_eq!(
+            catalog
+                .local_alias_status()
+                .get("acme/custom-demo")
+                .map(String::as_str),
+            Some("collected")
+        );
+        assert!(catalog.merged_catalog_id_set().contains("acme/custom-demo"));
     });
 
     // 隐藏一个内置目录应用，验证 `full_catalog_apps` 自动剔除该项
@@ -2351,4 +2413,230 @@ fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_sna
         assert!(s.library.active_login().is_none());
         assert!(s.library.updates.is_empty());
     });
+}
+
+#[gpui::test]
+fn catalog19_index_rebuilds_only_the_changed_projection(cx: &mut TestAppContext) {
+    use crate::frame_trace;
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, cx| {
+            frame_trace::enable_for_test();
+            s.catalog.set_full_catalog_apps(vec![
+                make_summary("acme/a", &["windows"]),
+                make_summary("acme/b", &[]),
+            ]);
+            let categories = ["dev"];
+            let selected = BTreeSet::from([PlatformId::Windows]);
+            let f = |s: &AppStore| {
+                s.catalog.category_stats(
+                    &categories,
+                    &selected,
+                    &s.platform_filter.resolved_other_ids,
+                )
+            };
+            assert!(s.catalog.catalog_id_set().contains("acme/b"));
+            assert!(s.catalog.local_alias_status().is_empty());
+            assert_eq!(
+                s.catalog.category_count(
+                    &categories,
+                    &selected,
+                    &s.platform_filter.resolved_other_ids,
+                    0
+                ),
+                2
+            );
+            assert_eq!(frame_trace::value("19.category_previews"), 0);
+            let first = f(s);
+            assert_eq!(first.preview(0), [0, 1]);
+            for _ in 0..12 {
+                assert!(s.catalog.catalog_id_set().contains("acme/b"));
+                assert!(s.catalog.local_alias_status().is_empty());
+                assert!(std::rc::Rc::ptr_eq(&first, &f(s)));
+                assert_eq!(s.sidebar_platform_counts().other, 0);
+            }
+            assert_eq!(frame_trace::value("19.catalog_alias_builds"), 1);
+            assert_eq!(frame_trace::value("19.local_index_builds"), 1);
+            assert_eq!(frame_trace::value("19.category_members"), 1);
+            assert_eq!(frame_trace::value("19.category_previews"), 1);
+            assert_eq!(frame_trace::value("19.platform_counts"), 1);
+
+            s.mark_platform_other_ids(&["acme/b".into()]);
+            assert_eq!(f(s).count(0), 1);
+            assert_eq!(s.sidebar_platform_counts().other, 1);
+            assert_eq!(frame_trace::value("19.catalog_alias_builds"), 1);
+
+            let detail = yezi_core::models::AppDetail {
+                core: make_summary("acme/b", &["windows"]).core,
+                readme_markdown: String::new(),
+                readme_variants: None,
+                changelog: String::new(),
+                releases: vec![],
+                cached_at: None,
+                is_stale: None,
+                is_private: false,
+            };
+            s.apply_detail_write_through(&detail, cx);
+            assert_eq!(f(s).count(0), 2);
+            assert_eq!(s.sidebar_platform_counts().windows, 2);
+            assert_eq!(s.sidebar_platform_counts().other, 0);
+            // Stars can change previews even when the platform revision stays unchanged.
+            let mut detail = detail;
+            detail.core.stars += 7;
+            s.apply_detail_write_through(&detail, cx);
+            assert_eq!(f(s).preview(0), [1, 0]);
+            assert_eq!(s.sidebar_platform_counts().windows, 2);
+
+            assert_eq!(
+                s.catalog
+                    .category_stats(
+                        &categories,
+                        &BTreeSet::new(),
+                        &s.platform_filter.resolved_other_ids
+                    )
+                    .total_count,
+                0
+            );
+            s.catalog
+                .sync_local_library_from_entries(&[make_custom_entry(
+                    "acme/local",
+                    "submitted",
+                    false,
+                    &["windows"],
+                )]);
+            assert_eq!(
+                s.catalog
+                    .local_alias_status()
+                    .get("acme/local")
+                    .map(String::as_str),
+                Some("submitted")
+            );
+            assert!(s.catalog.merged_catalog_id_set().contains("acme/local"));
+            assert!(!s.catalog.catalog_id_set().contains("acme/local"));
+            assert_eq!(f(s).count(0), 3);
+            s.catalog.set_show_custom(false);
+            assert_eq!(f(s).count(0), 2);
+            assert_eq!(
+                s.catalog.trend_by_key("acme/local").unwrap().core.id,
+                "acme/local"
+            );
+
+            s.catalog
+                .set_full_catalog_apps(vec![make_summary("acme/replaced", &["linux"])]);
+            assert!(!s.catalog.catalog_id_set().contains("acme/a"));
+            assert!(s.catalog.catalog_id_set().contains("acme/replaced"));
+            assert!(s.catalog.merged_by_key("acme/a").is_none());
+            assert_eq!(s.sidebar_platform_counts().linux, 1);
+            assert_eq!(f(s).count(0), 0);
+        });
+    });
+}
+
+#[gpui::test]
+fn catalog19_other_confirmation_invalidates_a_duplicate_row(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            s.catalog.set_full_catalog_apps(vec![
+                make_summary("acme/same", &["windows"]),
+                make_summary("ACME/SAME", &[]),
+            ]);
+            let select = BTreeSet::from([PlatformId::Windows]);
+            let counts = |s: &AppStore| {
+                s.catalog.category_count(
+                    &["dev"],
+                    &select,
+                    &s.platform_filter.resolved_other_ids,
+                    0,
+                )
+            };
+            assert_eq!(counts(s), 2);
+            assert_eq!(s.sidebar_platform_counts().other, 0);
+            assert!(s.mark_platform_other_ids(&["acme/same".into()]));
+            assert_eq!(counts(s), 1);
+            assert_eq!(s.sidebar_platform_counts().other, 1);
+        });
+    });
+}
+
+#[test]
+fn catalog19_shared_online_index_preserves_signature_precedence() {
+    let mut catalog = CatalogStore::new();
+    let mut marked = make_summary("acme/target", &["windows"]);
+    marked.core.source = Some("local".into());
+    marked.core.status = Some("submitted".into());
+    let verified = make_summary("acme/verified", &[]);
+    let mut codeberg = make_summary("codeberg:acme/target", &["linux"]);
+    codeberg.core.forge = Some("codeberg".into());
+    catalog.set_full_catalog_apps(vec![marked, codeberg.clone()]);
+    catalog.sync_local_library_from_entries(&[make_custom_entry(
+        "acme/target",
+        "collected",
+        false,
+        &["windows"],
+    )]);
+    let mut github = make_summary("https://github.com/acme/target.git", &[]);
+    github.core.forge = Some("github".into());
+    let mut draft = github.clone();
+    draft.core.source = Some("custom".into());
+    draft.core.status = Some("draft".into());
+    let annotate = catalog.annotate_online(&[github, codeberg, draft, verified]);
+    assert_eq!(annotate[0].core.status.as_deref(), Some("collected"));
+    assert_eq!(annotate[1].core.source, None);
+    assert_eq!(annotate[2].core.source.as_deref(), Some("custom"));
+    assert_eq!(annotate[3].core.is_cataloged, Some(false));
+
+    // Hidden local additions still participate in the online alias rules.
+    catalog.set_show_custom(false);
+    let remote_only = catalog.annotate_online(&[make_summary("acme/target", &[])]);
+    assert_eq!(remote_only[0].core.status.as_deref(), Some("submitted"));
+}
+
+#[test]
+fn category19_preview_projection_matches_the_old_stable_sort_and_count() {
+    let specs = [
+        ("acme/zed", 40, "dev", "media"),
+        ("acme/atlas", 41, "DEV", "dev"),
+        ("acme/beta", 41, "dev", "media"),
+        ("acme/classic", 50, "dev", "开发工具"),
+        ("acme/caption", 50, "media", "dev"),
+    ];
+    let rows: Vec<_> = specs
+        .into_iter()
+        .map(|(id, stars, category, name)| {
+            let mut app = make_summary(id, &["windows"]);
+            app.core.stars = stars;
+            app.core.category = category.into();
+            app.core.category_name = name.into();
+            app
+        })
+        .collect();
+    use crate::views::categories::{compute_category_stats, CATEGORY_DEFINITIONS};
+    let category_keys = CATEGORY_DEFINITIONS.map(|meta| meta.id);
+    let (reference, max, total) = compute_category_stats(&rows);
+    let mut catalog = crate::stores::CatalogStore::new();
+    catalog.set_full_catalog_apps(rows);
+    let stats = catalog.category_stats(
+        &category_keys,
+        &std::collections::BTreeSet::from([crate::stores::PlatformId::Windows]),
+        &HashSet::new(),
+    );
+    assert_eq!((stats.max_count, stats.total_count), (max, total));
+    for (idx, expected) in reference.iter().enumerate() {
+        assert_eq!(category_keys[idx], expected.meta.id);
+        assert_eq!(stats.count(idx), expected.count);
+        let ids: Vec<_> = stats
+            .preview(idx)
+            .iter()
+            .map(|&pos| catalog.full_merged_catalog_apps[pos].core.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            expected
+                .preview_apps
+                .iter()
+                .map(|app| app.core.id.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
 }

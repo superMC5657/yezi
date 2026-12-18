@@ -24,13 +24,13 @@ use crate::i18n::{t, Locale};
 use crate::stores::app_store::{AppStore, PlatformBackfillOutcome};
 use crate::stores::navigation::ViewType;
 use crate::stores::platform_filter::PlatformCounts;
-use crate::stores::{build_catalog_id_set, AppEvent};
+use crate::stores::AppEvent;
 use crate::theme::{NoticeTone, YeziTheme};
 use crate::utils::time::now_epoch_ms;
 
 use trend_card::build_trend_card;
 use trend_session::{
-    classify_trend_error, parse_trend_opts, partition_trend_display, serialize_trend_opts,
+    classify_trend_error, normalize_id, parse_trend_opts, serialize_trend_opts, trend_row_visible,
     DisplayTrendItem, TrendSessionState, ALL_TREND_BOARDS, TRENDS_PREFS_KEY,
 };
 
@@ -223,16 +223,6 @@ impl TrendsView {
         }
     }
 
-    fn matching_base(&self, cx: &App) -> Vec<AppSummary> {
-        let store = self.app_store.read(cx);
-        let mut base = Vec::with_capacity(
-            store.catalog.full_catalog_apps.len() + store.catalog.local_library_summaries.len(),
-        );
-        base.extend(store.catalog.full_catalog_apps.iter().cloned());
-        base.extend(store.catalog.local_library_summaries.iter().cloned());
-        base
-    }
-
     fn fetch_board(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         self.initial_load_started = true;
         let (gen, cache_key) = self.session.begin_fetch(force_refresh);
@@ -281,10 +271,10 @@ impl TrendsView {
     }
 
     fn hydrate_from_cache(&mut self, cx: &App) -> Vec<String> {
-        let matching_base = self.matching_base(cx);
-        self.session.collect_uncached_ids(
-            self.app_store.read(cx).enrich_cache(),
-            &matching_base,
+        let store = self.app_store.read(cx);
+        self.session.collect_uncached_indexed(
+            store.enrich_cache(),
+            |key| store.catalog.trend_by_key(key).is_some(),
             now_epoch_ms(),
         )
     }
@@ -338,10 +328,10 @@ impl TrendsView {
         if gen != self.session.board_gen {
             return;
         }
-        let matching_base = self.matching_base(cx);
-        let requests = self.session.build_enrich_requests(
-            self.app_store.read(cx).enrich_cache(),
-            &matching_base,
+        let store = self.app_store.read(cx);
+        let requests = self.session.build_enrich_indexed(
+            store.enrich_cache(),
+            |key| store.catalog.trend_by_key(key).is_some(),
             now_epoch_ms(),
         );
         if requests.is_empty() {
@@ -396,9 +386,11 @@ impl TrendsView {
     }
 
     fn schedule_backfill_and_icons(&self, cx: &mut Context<Self>) {
-        let matching_base = self.matching_base(cx);
-        let items = self.session.build_display_items(&matching_base);
-        let cache = self.app_store.read(cx).enrich_cache();
+        let store = self.app_store.read(cx);
+        let items = self
+            .session
+            .build_display_indexed(|key| store.catalog.trend_by_key(key));
+        let cache = store.enrich_cache();
         let now = now_epoch_ms();
         let summaries: Vec<AppSummary> = items
             .iter()
@@ -451,20 +443,43 @@ impl TrendsView {
     fn compute_visible_and_counts(
         &self,
         cx: &App,
-    ) -> (Vec<DisplayTrendItem>, PlatformCounts, Vec<DisplayTrendItem>) {
-        let matching_base = self.matching_base(cx);
-        let all_rows = self.session.build_display_items(&matching_base);
+    ) -> (Vec<DisplayTrendItem>, PlatformCounts, usize) {
         let store = self.app_store.read(cx);
         let mut resolved = store.platform_filter.resolved_other_ids.clone();
-        for id in &self.session.confirmed_other_ids {
-            resolved.insert(id.clone());
-        }
-        let (filtered, counts) = partition_trend_display(
-            all_rows.clone(),
-            &store.platform_filter.selected_platforms,
-            &resolved,
-        );
-        (filtered, counts, all_rows)
+        resolved.extend(self.session.confirmed_other_ids.iter().cloned());
+        let mut visible = Vec::new();
+        let summaries = self
+            .session
+            .repos
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let lower_id = normalize_id(&item.id);
+                let summary = store
+                    .catalog
+                    .trend_by_key(&lower_id)
+                    .or_else(|| self.session.enriched_by_id.get(&lower_id));
+                let enrichment_loading = summary.is_none() && self.session.enriching;
+                if trend_row_visible(
+                    summary,
+                    enrichment_loading,
+                    &store.platform_filter.selected_platforms,
+                    &resolved,
+                ) {
+                    // Plan stable viewport keys, then borrow live summaries in the builder.
+                    visible.push(DisplayTrendItem {
+                        rank: idx + 1,
+                        item: item.clone(),
+                        lower_id,
+                        catalog_app: None,
+                        enriched_app: None,
+                        enrichment_loading,
+                    });
+                }
+                summary.map(|app| (app.core.id.as_str(), app.core.platforms.as_slice()))
+            });
+        let counts = crate::stores::selectors::count_platform_rows(summaries, &resolved);
+        (visible, counts, self.session.repos.len())
     }
 
     fn report_counts_if_needed(&mut self, cx: &mut Context<Self>) {
@@ -612,9 +627,9 @@ impl Render for TrendsView {
                     .child(Icon::new(YeziIcon::RefreshCw).size(px(14.0))),
             );
 
-        let show_cached = !unfiltered_rows.is_empty()
-            && (self.session.stale || self.session.error_kind.is_some());
-        let content = if self.session.loading && unfiltered_rows.is_empty() && !platform_empty {
+        let show_cached =
+            unfiltered_rows != 0 && (self.session.stale || self.session.error_kind.is_some());
+        let content = if self.session.loading && unfiltered_rows == 0 && !platform_empty {
             div().into_any_element()
         } else if let Some(kind) = self.session.error_kind.filter(|_| !show_cached) {
             FilterEmptyState::new(
@@ -644,26 +659,27 @@ impl Render for TrendsView {
             .description(t(locale, "trends.empty_desc"))
             .into_any_element()
         } else {
-            let (catalog_ids, local_lookup) = {
-                let store = self.app_store.read(cx);
-                (
-                    Rc::new(build_catalog_id_set(&store.catalog.full_catalog_apps)),
-                    Rc::new(store.catalog.local_library_summaries.clone()),
-                )
-            };
             let rows = Rc::new(visible_rows);
             let keys = rows.clone();
             let store_rows = self.app_store.clone();
+            let view = cx.entity().downgrade();
             AppRowList::new("trends-row-list", rows.len(), move |ix, _, cx| {
-                build_trend_card(
-                    &rows[ix],
-                    board,
-                    locale,
-                    &catalog_ids,
-                    &local_lookup,
-                    &store_rows,
-                    cx,
-                )
+                let mut row = rows[ix].clone();
+                row.catalog_app = store_rows
+                    .read(cx)
+                    .catalog
+                    .trend_by_key(&row.lower_id)
+                    .cloned();
+                if row.catalog_app.is_none() {
+                    row.enriched_app = view.upgrade().and_then(|view| {
+                        view.read(cx)
+                            .session
+                            .enriched_by_id
+                            .get(&row.lower_id)
+                            .cloned()
+                    });
+                }
+                build_trend_card(&row, board, locale, &store_rows, cx)
             })
             .row_key(move |ix| keys[ix].lower_id.clone())
             .sizing_behavior(ListSizingBehavior::Infer)
@@ -776,7 +792,7 @@ mod tests {
         });
         view.read_with(cx, |v, cx| {
             let (visible, _counts, unfiltered) = v.compute_visible_and_counts(cx);
-            assert_eq!(unfiltered.len(), 1);
+            assert_eq!(unfiltered, 1);
             assert!(visible.is_empty());
         });
     }
