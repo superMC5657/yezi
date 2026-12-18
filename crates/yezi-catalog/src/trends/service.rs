@@ -437,20 +437,25 @@ async fn fetch_doforce_shared(
         .clone()
 }
 
+struct DirectBoardContext<'a> {
+    started: std::time::Instant,
+    auth: &'a RequestCredential,
+}
+
 async fn fetch_direct_board_with_l2<F, Fut>(
     state: &dyn CatalogHost,
     board: TrendBoardId,
     language: Option<&str>,
     category: Option<&str>,
     force_refresh: bool,
-    started: std::time::Instant,
-    auth: &RequestCredential,
+    context: DirectBoardContext<'_>,
     load: F,
 ) -> TrendBoardResponse
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Vec<TrendRepoItem>, TrendFetchError>>,
 {
+    let DirectBoardContext { started, auth } = context;
     let target = TrendCacheTarget::Board(board);
     let key = build_trends_cache_key(board, language, category);
     // Legacy New responses may contain private search results. Only reuse the
@@ -559,8 +564,7 @@ async fn get_trend_board_once(
                 language,
                 category,
                 force_refresh,
-                started,
-                auth,
+                DirectBoardContext { started, auth },
                 || fetch_trending_repos(state, board_id, language),
             )
             .await
@@ -572,8 +576,7 @@ async fn get_trend_board_once(
                 language,
                 category,
                 force_refresh,
-                started,
-                auth,
+                DirectBoardContext { started, auth },
                 || fetch_github_new_repos(state, auth),
             )
             .await

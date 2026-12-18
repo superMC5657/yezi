@@ -204,7 +204,6 @@ pub struct RepoEtagFetchOutcome {
 impl CatalogService {
     /// 关键词在线搜索（GitHub Search API，支持 ETag 条件请求；失败时若存在可用缓存则降级返回旧载荷）。
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub async fn search_github_online(
         &self,
         query: &str,
