@@ -188,6 +188,23 @@ impl Database {
         Ok(out)
     }
 
+    /// Take a consistent local read without acquiring a writer reservation.
+    pub fn with_read_snapshot<T>(&self, read: impl FnOnce() -> T) -> Result<T> {
+        let transaction = self.conn.unchecked_transaction()?;
+        let result = read();
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// A conservative connection-local version for reusing a prepared read.
+    /// Own changes and commits by other connections both invalidate the seed.
+    pub fn read_revision(&self) -> Result<(u64, i64)> {
+        let external = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        Ok((self.conn.total_changes(), external))
+    }
+
     /// 以 `BEGIN IMMEDIATE` 包裹一组写操作，失败时回滚并返回错误。
     pub fn with_immediate_transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         self.write_transaction(f)

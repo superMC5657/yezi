@@ -97,7 +97,8 @@ pub async fn sync_catalog(state: &AppState, force: bool) -> crate::AppResult<Syn
 pub fn consume_startup_catalog_synced(state: &AppState) -> bool {
     state
         .startup_catalog_synced
-        .swap(false, std::sync::atomic::Ordering::AcqRel)
+        .pending()
+        .is_some_and(|token| state.startup_catalog_synced.acknowledge(token))
 }
 
 /// 初次装载、修改来源及网络同步都经过同一套投影，不从已合并的目录推断来源。
@@ -553,15 +554,6 @@ mod tests {
             "https://other.example.com/catalog.json",
             "2026-11-12"
         ));
-    }
-
-    #[test]
-    fn startup_catalog_synced_flag_is_consumed_once() {
-        let flag = std::sync::atomic::AtomicBool::new(false);
-        assert!(!flag.swap(false, std::sync::atomic::Ordering::AcqRel));
-        flag.store(true, std::sync::atomic::Ordering::Release);
-        assert!(flag.swap(false, std::sync::atomic::Ordering::AcqRel));
-        assert!(!flag.swap(false, std::sync::atomic::Ordering::AcqRel));
     }
 }
 

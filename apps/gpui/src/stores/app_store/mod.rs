@@ -37,8 +37,7 @@ use crate::stores::navigation::{
 };
 use crate::stores::platform_filter::{
     pick_platform_filter_pref, select_list_lite_targets, PlatformCounts, PlatformFilterStore,
-    PlatformId, LEGACY_UI_PREF_PLATFORM_FILTER_KEY, LITE_BATCH_SIZE, LITE_TARGET_CAP,
-    UI_PREF_PLATFORM_FILTER_KEY,
+    PlatformId, LEGACY_UI_PREF_PLATFORM_FILTER_KEY, LITE_TARGET_CAP, UI_PREF_PLATFORM_FILTER_KEY,
 };
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
 use crate::stores::search_store::SearchStore;
@@ -57,34 +56,14 @@ use yezi_core::db::{CustomAppEntry, UI_PREF_RECENT_VIEWS_MASK};
 use yezi_core::events::CoreEvent;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::github::models::CatalogItem;
-use yezi_core::models::{
-    AppSummary, InstalledApp, UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp,
-};
+use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, WatchUpdatedPayload};
 use yezi_core::oauth::OAuthUser;
 use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
-use yezi_core::services::RecentlyViewedApp;
 
 #[derive(Clone)]
 struct GlobalAppStore(Entity<AppStore>);
 
 impl Global for GlobalAppStore {}
-
-/// 启动期一次性快照批次（后台线程装配，主线程一次性合入）。
-struct StartupSyncSnapshot {
-    favorites: Vec<String>,
-    watched: Vec<WatchedApp>,
-    watch_notifications: Vec<WatchUpdatedPayload>,
-    cached_updates: Option<Vec<UpdateItem>>,
-    update_rules: Vec<UpdateRule>,
-    custom_entries: Vec<CustomAppEntry>,
-    downloads: Vec<yezi_core::models::DownloadTask>,
-    catalog_apps: Vec<AppSummary>,
-    installed_apps: Vec<InstalledApp>,
-    recent_views: Vec<RecentlyViewedApp>,
-    oauth_user: Option<Option<OAuthUser>>,
-    host_quotas: Vec<yezi_core::models::HostQuotaEvent>,
-    startup_catalog_synced: bool,
-}
 
 /// 下载任务元数据解析（分离借用以兼容 `self.downloads` 可变更新）。
 fn resolve_download_meta_from(
@@ -137,13 +116,18 @@ pub struct AppStore {
     pending_changes: Option<events::CoreChanges>,
     views: super::view_dependencies::ViewDependencies,
     startup_loaded: bool,
+    startup_request: u64,
+    startup_lanes: u8,
+    download_events_revision: u64,
+    download_events_by_id: HashMap<String, u64>,
+    quota_events_revision: u64,
     persisted_settings: HashMap<String, String>,
     pending_settings: HashMap<String, (u64, String)>,
     settings_serial: u64,
     last_setting_edits: HashMap<String, u64>,
     settings_reload_serial: u64,
     social_write_serials: HashMap<String, u64>,
-    live_catalog_sync_received: bool,
+    delivered_startup_catalog_token: Option<u64>,
     oauth_load_seq: u64,
     catalog_load_seq: u64,
     recent_views_dirty: bool,
@@ -208,13 +192,18 @@ impl AppStore {
             pending_changes: None,
             views: Default::default(),
             startup_loaded: false,
+            startup_request: 0,
+            startup_lanes: 0,
+            download_events_revision: 0,
+            download_events_by_id: HashMap::new(),
+            quota_events_revision: 0,
             persisted_settings: HashMap::new(),
             pending_settings: HashMap::new(),
             settings_serial: 0,
             last_setting_edits: HashMap::new(),
             settings_reload_serial: 0,
             social_write_serials: HashMap::new(),
-            live_catalog_sync_received: false,
+            delivered_startup_catalog_token: None,
             oauth_load_seq: 0,
             catalog_load_seq: 0,
             recent_views_dirty: false,

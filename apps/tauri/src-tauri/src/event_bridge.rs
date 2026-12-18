@@ -164,6 +164,7 @@ async fn forward<R: tauri::Runtime>(
     handle: &AppHandle<R>,
     icons: &IconForwarder,
     event: CoreEvent,
+    startup_catalog_token: Option<u64>,
 ) {
     if !matches!(&event, CoreEvent::IconReady(_)) {
         icons.flush(handle);
@@ -182,7 +183,7 @@ async fn forward<R: tauri::Runtime>(
             let _ = handle.emit("yezi://affinity-updated", ());
         }
         CoreEvent::CatalogSynced => {
-            let _ = handle.emit("yezi://catalog-synced", ());
+            let _ = handle.emit("yezi://catalog-synced", startup_catalog_token);
         }
         CoreEvent::IconReady(payload) => icons.push(handle, payload),
         CoreEvent::DownloadProgress(payload) => {
@@ -266,8 +267,12 @@ async fn emit_resync_snapshot(
 
 pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
     let icons = IconForwarder::new(AssetPresenter::for_app(&handle, &runtime));
-    let mut stream = CoreEventStream::new(runtime);
+    let mut stream = CoreEventStream::new(Arc::clone(&runtime));
     tauri::async_runtime::spawn(async move {
+        let marker_for = |event: &CoreEvent| match event {
+            CoreEvent::CatalogSynced => runtime.startup_catalog_sync_token(),
+            _ => None,
+        };
         let mut retained = 0;
         let mut restored = std::collections::HashSet::new();
         while let Some(message) = stream
@@ -295,7 +300,8 @@ pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
                             continue;
                         }
                     }
-                    forward(&handle, &icons, event).await;
+                    let marker = marker_for(&event);
+                    forward(&handle, &icons, event, marker).await;
                 }
                 BridgedEvent::Resync {
                     skipped,
@@ -315,7 +321,8 @@ pub fn spawn(handle: AppHandle, runtime: Arc<CoreRuntime>) {
                             let _ =
                                 handle.emit("yezi://oauth-expired", Recovered { recovered: true });
                         } else {
-                            forward(&handle, &icons, ev).await;
+                            let marker = marker_for(&ev);
+                            forward(&handle, &icons, ev, marker).await;
                         }
                     }
                 }
@@ -421,6 +428,7 @@ mod icon_event_tests {
                 app.handle(),
                 &forwarder,
                 CoreEvent::IconReady(test_event(path)),
+                None,
             ));
             let event = receive
                 .recv_timeout(std::time::Duration::from_secs(3))
@@ -456,6 +464,7 @@ mod icon_event_tests {
                     app.handle(),
                     &waiting,
                     CoreEvent::AffinityUpdated,
+                    None,
                 ));
                 for id in ["fixture/first", "fixture/second"] {
                     let event = receive

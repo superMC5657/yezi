@@ -2,17 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { WatchDismissedEntry, WatchUpdatedPayload } from '../../types';
 import { tauriApi } from '../../services/api';
+import type { StartupSnapshot } from '../../services/api/settings';
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestRef } from './mountCtx';
 
 interface UseWatchStateParams {
   isRulesModalOpen: boolean;
+  startupSnapshot?: Promise<StartupSnapshot>;
   showToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   t: TFunction;
 }
 
 /** 关注订阅状态管理：维护关注集合、待处理/已读提醒列表及事件订阅。 */
-export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateParams) {
+export function useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot }: UseWatchStateParams) {
   const [watchedIds, setWatchedIds] = useState<Set<string>>(new Set());
   const [watchNotifications, setWatchNotifications] = useState<WatchUpdatedPayload[]>([]);
   const [dismissedWatches, setDismissedWatches] = useState<WatchDismissedEntry[]>([]);
@@ -24,6 +26,8 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
   const removedWatches = useRef(new Set<string>());
   const dismissedVersions = useRef(new Map<string, Set<string>>());
   const session = useRef(0);
+  const watchedReload = useRef(0);
+  const watchedWrites = useRef(new Map<string, number>());
   const commitPending = useCallback((rows: WatchUpdatedPayload[]) => {
     pendingRef.current = rows;
     setWatchNotifications(rows);
@@ -56,7 +60,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
   }, []);
 
   const readPending = useCallback(async (
-    read: () => Promise<WatchUpdatedPayload[]>,
+    read: () => Promise<WatchUpdatedPayload[] | undefined>,
     source: 'initial' | 'check' | { restore: string } | { refresh: string },
   ) => {
     const changed = new Set<string>();
@@ -111,17 +115,31 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
     watchAutoCheckedRef.current = false;
   }, []);
 
+  const mergeWatched = useCallback((ids: string[], before: Map<string, number>) => {
+    setWatchedIds(previous => {
+      const next = normalizeIdLowerSet(ids);
+      for (const [key, serial] of watchedWrites.current) {
+        if (before.get(key) === serial) continue;
+        if (previous.has(key)) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     const ctx = newMountCtx();
-    tauriApi
-      .getWatchedApps()
-      .then((entries) => {
-        if (!ctx.mounted) return;
-        const ids = (Array.isArray(entries) ? entries : []).map((e) => e.app_id);
-        setWatchedIds(normalizeIdLowerSet(ids));
-      })
-      .catch(() => {});
-    void readPending(() => tauriApi.getWatchNotifications(), 'initial').catch(() => {});
+    const reload = watchedReload.current;
+    const before = new Map(watchedWrites.current);
+    const watched = startupSnapshot ? startupSnapshot.then(snapshot => snapshot.watched) : tauriApi.getWatchedApps();
+    void watched.then(entries => {
+      if (!ctx.mounted || reload !== watchedReload.current || !Array.isArray(entries)) return;
+      mergeWatched(entries.map(entry => entry.app_id), before);
+    }).catch(() => {});
+    void readPending(
+      () => startupSnapshot ? startupSnapshot.then(snapshot => snapshot.watch_notifications) : tauriApi.getWatchNotifications(),
+      'initial',
+    ).catch(() => {});
     trackSubscription(
       ctx,
       tauriApi.onWatchUpdated((payload) => {
@@ -138,11 +156,13 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
     );
 
     const handleDataImported = async () => {
+      const read = ++watchedReload.current;
+      const before = new Map(watchedWrites.current);
       try {
         const entries = await tauriApi.getWatchedApps().catch(() => [] as { app_id: string }[]);
-        if (!ctx.mounted) return;
+        if (!ctx.mounted || watchedReload.current !== read) return;
         const ids = (Array.isArray(entries) ? entries : []).map((w) => w.app_id);
-        setWatchedIds(normalizeIdLowerSet(ids));
+        mergeWatched(ids, before);
       } catch {
         // 忽略：后端未就绪时保持现状
       }
@@ -155,7 +175,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
       invalidateReads();
       releaseMountCtx(ctx);
     };
-  }, [commitPending, invalidateReads, isSuppressed, noteChange, readPending, refreshDismissedWatches]);
+  }, [commitPending, invalidateReads, isSuppressed, mergeWatched, noteChange, readPending, refreshDismissedWatches, startupSnapshot]);
 
   useEffect(() => {
     if (isRulesModalOpen) void refreshDismissedWatches();
@@ -176,10 +196,11 @@ export function useWatchState({ isRulesModalOpen, showToast, t }: UseWatchStateP
         showToastRef.current(tRef.current('toast.watch_failed', { error: String(e) }), 'error');
         return;
       }
+      watchedWrites.current.set(key, (watchedWrites.current.get(key) ?? 0) + 1);
       noteChange(key);
       setWatchedIds((prev) => {
         const next = new Set(prev);
-        if (next.has(key)) next.delete(key);
+        if (isWatched) next.delete(key);
         else next.add(key);
         return next;
       });

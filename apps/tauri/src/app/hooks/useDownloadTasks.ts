@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { StartupSnapshot } from '../../services/api/settings';
 import type { TFunction } from 'i18next';
 import type {
   AppSummary,
@@ -17,6 +18,7 @@ import { useLatestRef } from './mountCtx';
 import { createDownloadTasksStore } from '../../services/downloadTasksStore';
 
 interface UseDownloadTasksParams {
+  startupSnapshot?: Promise<StartupSnapshot>;
   apps: AppSummary[];
   appsById?: ReadonlyMap<string, AppSummary>;
   installedApps: InstalledApp[];
@@ -26,6 +28,7 @@ interface UseDownloadTasksParams {
 
 /** 全局下载任务状态域：单一进度事件订阅源，统一驱动「我的应用 → 下载」与「应用详情」。 */
 export function useDownloadTasks({
+  startupSnapshot,
   apps,
   appsById,
   installedApps,
@@ -281,7 +284,7 @@ export function useDownloadTasks({
     void tauriApi
       .onDownloadProgress((payload) => {
         if (active) applyPayload(payload);
-      })
+      }, startupSnapshot?.then(snapshot => snapshot.downloads))
       .then((unlisten) => {
         if (!active) {
           unlisten();
@@ -294,7 +297,7 @@ export function useDownloadTasks({
       active = false;
       cleanup?.();
     };
-  }, [upsertTask]);
+  }, [upsertTask, startupSnapshot]);
 
   const handleCancelDownload = useCallback(
     async (id: string): Promise<void> => {

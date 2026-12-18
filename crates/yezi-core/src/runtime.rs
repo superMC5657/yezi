@@ -347,7 +347,10 @@ impl CoreRuntime {
             social_clock: Mutex::default(),
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
-            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
+            startup_catalog_synced: Default::default(),
+            platform_lite_slots: tokio::sync::Semaphore::new(
+                crate::services::PLATFORM_LITE_CONCURRENCY,
+            ),
             downloads: crate::installer::DownloadRegistry::new(),
             // Stable, preview and custom databases operate on the same OS resources.
             // Do not silently fall back to process-local locking on filesystem errors.
@@ -484,9 +487,7 @@ impl CoreRuntime {
                     if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await
                     {
                         if res.updated {
-                            state_for_sync
-                                .startup_catalog_synced
-                                .store(true, std::sync::atomic::Ordering::Release);
+                            state_for_sync.startup_catalog_synced.mark();
                             sync_hub.emit(CoreEvent::CatalogSynced);
                         }
                     }
@@ -551,6 +552,33 @@ impl CoreRuntime {
             _shutdown: shutdown_tx,
             _logger_guard: logger_guard,
         }))
+    }
+
+    /// Aggregate local startup data off the shell thread; inventory and catalog are independent.
+    pub async fn startup_snapshot(
+        &self,
+        prepared_settings: Option<Arc<crate::services::ShellStartupSettings>>,
+    ) -> crate::AppResult<crate::services::StartupSnapshot> {
+        let state = Arc::clone(&self.state);
+        let generation = self.next_snapshot_generation();
+        self.blocking(move || {
+            Ok(crate::services::startup::read(
+                &state,
+                generation,
+                prepared_settings.as_deref(),
+            ))
+        })
+        .await
+    }
+
+    /// Recheck after the shell listener is registered; the initial read can precede that listener.
+    pub fn startup_catalog_sync_token(&self) -> Option<u64> {
+        self.state.startup_catalog_synced.pending()
+    }
+
+    /// Clear only the marker successfully delivered to a live shell.
+    pub fn acknowledge_startup_catalog_sync(&self, token: u64) -> bool {
+        self.state.startup_catalog_synced.acknowledge(token)
     }
 
     /// 在订阅端收到 `RecvError::Lagged(n)` 后重建权威状态快照。

@@ -236,6 +236,7 @@ impl AppStore {
             .is_some_and(|prev| current.is_none_or(|login| !prev.eq_ignore_ascii_case(login)));
         self.starred_session.note_login(current);
         if changed {
+            self.platform_filter.advance_backfill_seq();
             self.repository_stars.reset();
             self.clear_private_search_cache(cx);
             cx.emit(AppEvent::OAuthChanged);

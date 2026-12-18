@@ -2,6 +2,9 @@
  * Live-demo 浏览器端 Tauri IPC mock：在 `App` 挂载前安装使 `isTauri === true`，
  * 仅模拟视图层涉及的命令，其余命令返回安全默认值并记录单次告警。
  */
+import { canonicalAppId } from '../services/normalizeId';
+import type { StartupSnapshot } from '../services/api/settings';
+import type { PlatformLiteBatchItem } from '../services/api';
 import type { AppSettings } from '../types';
 import {
   demoCallbacks,
@@ -249,6 +252,8 @@ export function resolveDemoDisplayDefaults(): {
 
 // Invoke 路由分发器（视图层涉及的命令，逐字对齐 CMD）
 
+let startupGeneration = 0;
+
 async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
   const a = asRecord(args);
   const plugin = handlePluginCommand(cmd, a);
@@ -318,6 +323,42 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetRecentlyViewedApps();
     case 'sync_catalog':
       return handleSyncCatalog();
+    case 'get_startup_snapshot':
+      return {
+        generation: ++startupGeneration,
+        settings: handleGetSettings(resolveDemoDisplayDefaults()),
+        favorites: handleGetFavorites(),
+        watched: handleGetWatchedApps(),
+        watch_notifications: handleGetWatchNotifications(),
+        update_rules: handleGetUpdateRules(),
+        custom_apps: handleListCustomApps({ includeArchived: true }),
+        cached_updates: handleGetCachedUpdates(),
+        oauth_user: handleGetOAuthUser(),
+        downloads: [],
+        host_quotas: [],
+      } satisfies StartupSnapshot;
+    case 'get_startup_catalog_sync_token':
+      return null;
+    case 'acknowledge_startup_catalog_sync':
+      return false;
+    case 'get_platforms_lite_batch': {
+      const grouped = new Map<string, PlatformLiteBatchItem>();
+      for (const raw of Array.isArray(a.ids) ? a.ids : []) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        const input = raw.trim();
+        const canonical = canonicalAppId(input);
+        const id = canonical ?? input.toLowerCase();
+        const previous = grouped.get(id);
+        if (previous) {
+          if (!previous.input_ids.includes(input)) previous.input_ids.push(input);
+          continue;
+        }
+        grouped.set(id, canonical
+          ? { id, input_ids: [input], result: handleGetPlatformsLite({ id }) }
+          : { id, input_ids: [input], error: 'invalid repository id' });
+      }
+      return [...grouped.values()];
+    }
     case 'consume_startup_catalog_synced':
       return false;
     case 'get_or_fetch_icon':

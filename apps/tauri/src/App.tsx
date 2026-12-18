@@ -15,6 +15,7 @@ import { FilterEmptyState } from './views/ViewShell';
 import { Search } from 'lucide-react';
 import { AppDetailViewModel, CollectionModalData, OAuthUser, ViewType, createNavigate } from './types';
 import { maskRecentViews } from './services/recentViewsMask';
+import type { StartupSnapshot } from './services/api/settings';
 import { tauriApi } from './services/api';
 import { isPlatformLoading } from './lib/platformFilter';
 import { normalizeId } from './services/normalizeId';
@@ -89,7 +90,7 @@ interface InstallAppRequest {
   customInstallDir?: string;
 }
 
-export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }> = ({ startupSettings }) => {
+export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ startupSnapshot }) => {
   const [currentView, setCurrentView] = useState<ViewType>('home');
   // 集中导航入口：全部视图切换（Sidebar/搜索回跳/深链 open_view/账号设置/趋势跳转）唯一收口，
   // 合法 ViewType 校验收口于 types（非法视图拒绝，不回落 home）。
@@ -110,6 +111,7 @@ export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }
     setUncatalogedExtraApps,
   } = catalogLists;
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
+  const favoriteWrites = useRef(new Map<string, number>());
   const [selectedApp, setSelectedApp] = useState<AppDetailViewModel | null>(null);
   const [selectedDeveloper, setSelectedDeveloper] = useState<string | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -151,9 +153,9 @@ export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }
     handleEnterWatchedTab,
     handleDismissWatchNotification,
     handleRestoreWatchNotification,
-  } = useWatchState({ isRulesModalOpen, showToast, t });
+  } = useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot });
 
-  const customAppsStore = useCustomApps();
+  const customAppsStore = useCustomApps({ startupSnapshot });
   const { customApps, customAppEntries, customIds, localLibrarySummaries } = customAppsStore;
   const { isMovingIn: isDetailMovingIn, handleMoveIn: handleDetailMoveIn } = useMoveInToDraft();
 
@@ -259,7 +261,8 @@ export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }
       setFavoriteIds,
       setOAuthUser,
       captureSettingsSnapshot,
-      startupSettings,
+      startupSnapshot,
+      favoriteWrites,
     },
     notify: { showToast, t },
   });
@@ -309,6 +312,7 @@ export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }
 
   // 「我的应用」状态域：已装、安装/卸载、更新与规则、检查进度、无校验确认与平台过滤后的已装/更新视图
   const myApps = useMyAppsState({
+    startupSnapshot,
     currentView,
     catalogLists,
     searchQuery,
@@ -368,18 +372,20 @@ export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }
   const handleToggleFavorite = useCallback(async (id: string, options?: { silent?: boolean }): Promise<boolean> => {
     const key = normalizeId(id);
     if (!key) return false;
+    let favorite: boolean;
     try {
-      await tauriApi.toggleFavorite(key);
+      favorite = await tauriApi.toggleFavorite(key);
     } catch (e) {
       if (!options?.silent) {
         showToast(t('toast.favorite_failed', { error: String(e) }), 'error');
       }
       return false;
     }
+    favoriteWrites.current.set(key, (favoriteWrites.current.get(key) ?? 0) + 1);
     setFavoriteIds((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (typeof favorite === 'boolean' ? favorite : !next.has(key)) next.add(key);
+      else next.delete(key);
       return next;
     });
     return true;
@@ -388,6 +394,7 @@ export const App: React.FC<{ startupSettings?: Promise<Record<string, string>> }
   const handleAddCollectionFavorite = useCallback(async (id: string): Promise<boolean> => {
     const key = normalizeId(id);
     const added = await tauriApi.addFavorite(key);
+    favoriteWrites.current.set(key, (favoriteWrites.current.get(key) ?? 0) + 1);
     setFavoriteIds((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
     return added;
   }, []);

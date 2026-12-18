@@ -67,3 +67,37 @@ export async function openUrl(url: string): Promise<void> {
   if (!/^https?:\/\//i.test(trimmed)) throw new Error(`unsupported url scheme: ${trimmed}`);
   await tauriInvoke(CMD.openUrl, { url: trimmed });
 }
+
+/** Local snapshot with independent optional slices; omitted does not mean empty. */
+export interface StartupSnapshot {
+  generation: number;
+  settings?: Record<string, string>;
+  favorites?: string[];
+  watched?: { app_id: string }[];
+  watch_notifications?: import('../../types').WatchUpdatedPayload[];
+  update_rules?: import('../../types').UpdateRule[];
+  custom_apps?: import('../custom').DraftEntryWire[];
+  cached_updates?: import('../../types').UpdateItem[];
+  oauth_user?: import('../../types').OAuthUser | null;
+  oauth_refresh_needed?: boolean;
+  downloads: (import('../../types').DownloadProgressPayload & { updated_at: number })[];
+  host_quotas?: {
+    host: string;
+    rate_limit_remaining: number | null;
+    rate_limit_limit: number | null;
+    rate_limit_reset: number | null;
+  }[];
+  startup_catalog_sync_token?: number;
+}
+
+export function getStartupSnapshot() {
+  return tauriInvoke<StartupSnapshot>(CMD.getStartupSnapshot);
+}
+
+export function getStartupCatalogSyncToken() {
+  return tauriInvoke<number | null>(CMD.getStartupCatalogSyncToken);
+}
+
+export function acknowledgeStartupCatalogSync(token: number) {
+  return tauriInvoke<boolean>(CMD.acknowledgeStartupCatalogSync, { token });
+}

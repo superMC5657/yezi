@@ -427,12 +427,20 @@ pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>>
         let rows = db.get_cached_updates()?;
         (installed, rules, rows)
     };
+    Ok(filter_cached_updates(installed, &rules, rows))
+}
+
+pub(super) fn filter_cached_updates(
+    installed: Vec<crate::models::InstalledApp>,
+    rules: &[UpdateRule],
+    rows: Vec<UpdateItem>,
+) -> Vec<UpdateItem> {
     let installed_map: HashMap<_, _> = installed
         .into_iter()
         .map(|a| (a.app_id, (a.version, a.install_method)))
         .collect();
-    let rules_map: HashMap<String, UpdateRule> =
-        rules.into_iter().map(|r| (r.app_id.clone(), r)).collect();
+    let rules_map: HashMap<&str, &UpdateRule> =
+        rules.iter().map(|r| (r.app_id.as_str(), r)).collect();
     let mut out: Vec<UpdateItem> = Vec::with_capacity(rows.len());
     for mut item in rows {
         // 已卸载/幽灵不行。
@@ -443,7 +451,7 @@ pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>>
         if current.trim() != item.current_version.trim() {
             continue;
         }
-        let rule_opt = rules_map.get(&item.app_id);
+        let rule_opt = rules_map.get(item.app_id.as_str()).copied();
         if !allowed(&item.latest_version, rule_opt)
             || (method != "deb" && !is_version_newer(current, &item.latest_version))
         {
@@ -453,7 +461,7 @@ pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>>
         item.current_version = current.clone();
         out.push(item);
     }
-    Ok(out)
+    out
 }
 
 #[derive(Default)]

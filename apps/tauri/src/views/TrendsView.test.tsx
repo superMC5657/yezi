@@ -1,3 +1,4 @@
+import { controlledPlatformBatch } from '../test/controlledPlatformBatch';
 /** 测试趋势榜前端调度、L1 缓存契约与视图交互。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
@@ -54,6 +55,9 @@ let boardCalls: TrendCall[];
 let nextBoardResponse: TrendBoardResponse | Error;
 
 beforeEach(() => {
+  vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
   clearTrendsCache();
   boardCalls = [];
   nextBoardResponse = trendBoardResponseFixture();
@@ -675,6 +679,9 @@ describe('TrendsView L2可信分档：具平台免验，loading后台补验', ()
     clearTrendsCache();
     clearTrendEnrichCache();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     trendSpy = vi.spyOn(tauriApi, 'getTrendBoard').mockImplementation(async (board, opts) => {
       boardCalls.push({ board, opts });
       if (nextBoardResponse instanceof Error) throw nextBoardResponse;
@@ -798,6 +805,9 @@ describe('图标唯一通道：icon-ready → admitIconHit（无窗口总线）'
     clearTrendsCache();
     clearTrendEnrichCache();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     trendSpy = vi.spyOn(tauriApi, 'getTrendBoard').mockImplementation(async (board, opts) => {
       boardCalls.push({ board, opts });
       if (nextBoardResponse instanceof Error) throw nextBoardResponse;

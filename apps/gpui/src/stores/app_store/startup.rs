@@ -1,6 +1,37 @@
 //! 启动期装载：同步 UI 偏好、一次性启动快照合入、持久化设置回放与图标/平台预热。
 
 use super::*;
+use crate::stores::Resource;
+
+struct StartupVersions {
+    settings: u64,
+    settings_reload: u64,
+    social: HashMap<String, u64>,
+    rules: u64,
+    custom: u64,
+    resync: u64,
+    updates: u64,
+    oauth: u64,
+    quotas: u64,
+    downloads: u64,
+}
+
+impl StartupVersions {
+    fn capture(store: &AppStore) -> Self {
+        Self {
+            settings: store.settings_serial,
+            settings_reload: store.settings_reload_serial,
+            social: store.social_write_serials.clone(),
+            rules: store.update_rules_revision,
+            custom: store.custom_reload_seq,
+            resync: store.last_resync_generation,
+            updates: store.updates_revision,
+            oauth: store.oauth_load_seq,
+            quotas: store.quota_events_revision,
+            downloads: store.download_events_revision,
+        }
+    }
+}
 
 impl AppStore {
     pub(super) fn load_initial_preferences(&mut self, global: &YeziGlobal, cx: &App) {
@@ -65,164 +96,248 @@ impl AppStore {
         .detach();
     }
 
-    /// 启动快照装载：`search_apps("")` + `consume_startup_catalog_synced` + `get_favorites` +
-    /// `get_watched_apps` + `get_watch_notifications` + `get_installed_apps` + `get_cached_updates` +
-    /// `get_update_rules` + `list_custom_apps` + `get_recently_viewed_apps` + `get_oauth_user` + Top 30 图标预热。
+    /// Apply the Core projection independently of catalog, inventory and recent views.
     pub fn load_startup_snapshot(&mut self, cx: &mut Context<Self>) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
         let core = Arc::clone(&global.core);
+        let settings = Arc::clone(&global.startup);
+        self.startup_request = self.startup_request.wrapping_add(1);
+        self.startup_lanes = 4;
+        self.download_events_by_id.clear();
+        let request = self.startup_request;
+        let before = StartupVersions::capture(self);
 
-        let inventory_seq = self.library.begin_inventory();
-        let custom_seq = self.custom_reload_seq;
-        let social_serials = self.social_write_serials.clone();
-        let catalog_seq = self.catalog_load_seq;
-        let updates_revision = self.updates_revision;
-        let update_rules_revision = self.update_rules_revision;
-        let resync_generation = self.last_resync_generation;
+        let reader = Arc::clone(&core);
+        let marker_owner = Arc::clone(&core);
         spawn_core(
             cx,
-            async move {
-                let db_core = Arc::clone(&core);
-                let (favorites, watched, watch_notifications, update_rules, custom_entries) = core
-                    .blocking(move || {
-                        Ok((
-                            db_core.social().get_favorites().unwrap_or_default(),
-                            db_core.social().get_watched_apps().unwrap_or_default(),
-                            db_core
-                                .social()
-                                .get_watch_notifications()
-                                .unwrap_or_default(),
-                            db_core.updates().get_update_rules().unwrap_or_default(),
-                            db_core.custom().list_custom_apps(true).unwrap_or_default(),
-                        ))
-                    })
-                    .await
-                    .unwrap_or_default();
-                let downloads = core.installer().downloads_snapshot();
-
-                let catalog_facade = core.catalog();
-                let installer_facade = core.installer();
-                let social_facade = core.social();
-                let oauth_facade = core.oauth();
-                let (catalog_res, installed_res, recent_res, oauth_res) = tokio::join!(
-                    catalog_facade.search_apps("", None, None),
-                    installer_facade.get_installed_apps(),
-                    social_facade.get_recently_viewed_apps(),
-                    oauth_facade.get_oauth_user(),
-                );
-                let db_core = Arc::clone(&core);
-                let (cached_updates, host_quotas) = core
-                    .blocking(move || {
-                        Ok((
-                            db_core.updates().get_cached_updates().ok(),
-                            db_core.network().list_host_quotas().unwrap_or_default(),
-                        ))
-                    })
-                    .await
-                    .unwrap_or_default();
-                let startup_catalog_synced = core.catalog().consume_startup_catalog_synced();
-
-                StartupSyncSnapshot {
-                    favorites,
-                    watched,
-                    watch_notifications,
-                    cached_updates,
-                    update_rules,
-                    custom_entries,
-                    downloads,
-                    catalog_apps: catalog_res.unwrap_or_default(),
-                    installed_apps: installed_res.unwrap_or_default(),
-                    recent_views: recent_res.unwrap_or_default(),
-                    oauth_user: oauth_res.ok(),
-                    host_quotas,
-                    startup_catalog_synced,
+            async move { reader.startup_snapshot(Some(settings)).await },
+            move |this, result, cx| {
+                if this.startup_request != request {
+                    return;
                 }
+                if let Ok(snap) = result {
+                    let token = snap
+                        .startup_catalog_sync_token
+                        .or_else(|| marker_owner.startup_catalog_sync_token());
+                    this.apply_startup_projection(snap, &before, cx);
+                    if let Some(token) = token {
+                        if this.delivered_startup_catalog_token != Some(token) {
+                            this.deliver_catalog_sync(Some(token), cx);
+                            marker_owner.acknowledge_startup_catalog_sync(token);
+                        }
+                    }
+                }
+                this.finish_startup_lane(request, cx);
             },
-            move |this, snap, cx| {
-                let favorites_before = this.library.favorite_ids.clone();
-                let watched_before = this.library.watched_ids.clone();
-                this.library.set_favorites_from_raw(&snap.favorites);
-                this.library.set_watched_from_entries(&snap.watched);
-                for (key, serial) in &this.social_write_serials {
-                    if social_serials.get(key) == Some(serial) {
-                        continue;
-                    }
-                    if let Some(key) = key.strip_prefix("favorite:") {
-                        if favorites_before.contains(key) {
-                            this.library.favorite_ids.insert(key.to_owned());
-                        } else {
-                            this.library.favorite_ids.remove(key);
-                        }
-                    }
-                    if let Some(key) = key.strip_prefix("watch:") {
-                        if watched_before.contains(key) {
-                            this.library.watched_ids.insert(key.to_owned());
-                        } else {
-                            this.library.watched_ids.remove(key);
-                        }
-                    }
-                }
-                this.library
-                    .merge_watch_notifications(snap.watch_notifications);
-                if this.update_rules_revision == update_rules_revision {
-                    this.library.update_rules = snap.update_rules;
-                }
-                if custom_seq == this.custom_reload_seq {
-                    this.library
-                        .set_custom_app_entries(snap.custom_entries.clone());
-                    this.catalog
-                        .sync_local_library_from_entries(&snap.custom_entries);
+        )
+        .detach();
+
+        let reader = Arc::clone(&core);
+        let catalog_seq = self.catalog_load_seq;
+        spawn_core(
+            cx,
+            async move { reader.catalog().search_apps("", None, None).await },
+            move |this, rows, cx| {
+                if this.startup_request != request {
+                    return;
                 }
                 if this.catalog_load_seq == catalog_seq {
-                    this.catalog.set_full_catalog_apps(snap.catalog_apps);
+                    if let Ok(rows) = rows {
+                        this.catalog.set_full_catalog_apps(rows);
+                        this.preheat_top_30_icons(cx);
+                        this.hydrate_missing_installed_platforms(cx);
+                    }
+                }
+                this.finish_startup_lane(request, cx);
+            },
+        )
+        .detach();
+
+        let reader = Arc::clone(&core);
+        let inventory_seq = self.library.begin_inventory();
+        spawn_core(
+            cx,
+            async move { reader.installer().get_installed_apps().await },
+            move |this, result, cx| {
+                if this.startup_request != request {
+                    return;
                 }
                 if this.library.inventory_current(inventory_seq) {
-                    this.library.set_installed_apps(snap.installed_apps);
-                    if this.updates_revision == updates_revision {
-                        if let Some(rows) = snap.cached_updates {
-                            this.library.replace_updates(rows);
+                    match result {
+                        Ok(rows) => {
+                            this.library.set_installed_apps(rows);
+                            this.hydrate_missing_installed_platforms(cx);
+                        }
+                        Err(error) => {
+                            this.library.installed_loaded = true;
+                            this.library.install_load_error = Some(error.to_string());
                         }
                     }
                 } else if !this.library.inventory_superseded(inventory_seq) {
                     this.refresh_installed_apps(cx);
                 }
-                if this.recent_views_revision == 0 {
-                    this.catalog.set_recently_viewed(snap.recent_views);
-                }
-                if this.oauth_load_seq == 0 {
-                    if let Some(user) = snap.oauth_user {
-                        this.apply_oauth_user(user, cx);
-                    }
-                }
-                if this.last_resync_generation == resync_generation && !snap.host_quotas.is_empty()
-                {
-                    this.library.replace_host_quotas(snap.host_quotas);
-                }
-                let catalog_ref = &this.catalog;
-                let library_ref = &this.library;
-                this.downloads
-                    .apply_resync_snapshot(&snap.downloads, |key| {
-                        resolve_download_meta_from(catalog_ref, library_ref, key, key)
-                    });
-                this.startup_loaded = true;
-                crate::frame_trace::milestone("snapshot_ready");
-
-                this.preheat_top_30_icons(cx);
-                this.hydrate_missing_installed_platforms(cx);
-                this.hydrate_uncataloged_favorites(cx);
-
-                if snap.startup_catalog_synced && !this.live_catalog_sync_received {
-                    this.reload_catalog_and_custom(cx);
-                    cx.emit(AppEvent::CatalogSynced);
-                    cx.emit(AppEvent::CustomAppsChanged { app_id: None });
-                }
-
-                cx.notify();
+                this.finish_startup_lane(request, cx);
             },
         )
         .detach();
+
+        let revision = self.recent_views_revision;
+        spawn_core(
+            cx,
+            async move { core.social().get_recently_viewed_apps().await },
+            move |this, result, cx| {
+                if this.startup_request != request {
+                    return;
+                }
+                if this.recent_views_revision == revision {
+                    if let Ok(rows) = result {
+                        this.catalog.set_recently_viewed(rows);
+                    }
+                }
+                this.finish_startup_lane(request, cx);
+            },
+        )
+        .detach();
+    }
+
+    fn finish_startup_lane(&mut self, request: u64, cx: &mut Context<Self>) {
+        if self.startup_request == request {
+            self.startup_lanes -= 1;
+            if self.startup_lanes == 0 {
+                self.download_events_by_id.clear();
+                self.startup_loaded = true;
+                crate::frame_trace::milestone("snapshot_ready");
+            }
+            cx.notify();
+        }
+    }
+
+    fn apply_startup_projection(
+        &mut self,
+        snap: yezi_core::services::StartupSnapshot,
+        before: &StartupVersions,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_reload_serial == before.settings_reload {
+            if let Some(settings) = snap.settings {
+                let mut changed = false;
+                for (key, value) in settings {
+                    if !self.pending_settings.contains_key(&key)
+                        && self
+                            .last_setting_edits
+                            .get(&key)
+                            .is_none_or(|serial| *serial <= before.settings)
+                        && self.persisted_settings.get(&key) != Some(&value)
+                    {
+                        self.persisted_settings.insert(key, value);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.render_effective_settings(None, cx);
+                }
+            }
+        }
+        let with_favorites = snap.favorites.is_some();
+        let with_watched = snap.watched.is_some();
+        let favorites_before = with_favorites.then(|| self.library.favorite_ids.clone());
+        let watched_before = with_watched.then(|| self.library.watched_ids.clone());
+        if let Some(favorites) = snap.favorites {
+            self.library.set_favorites_from_raw(&favorites);
+        }
+        if let Some(watched) = snap.watched {
+            self.library.set_watched_from_entries(&watched);
+        }
+        for (key, serial) in &self.social_write_serials {
+            if before.social.get(key) == Some(serial) {
+                continue;
+            }
+            if let (Some(id), Some(old)) = (key.strip_prefix("favorite:"), &favorites_before) {
+                if old.contains(id) {
+                    self.library.favorite_ids.insert(id.into());
+                } else {
+                    self.library.favorite_ids.remove(id);
+                }
+            }
+            if let (Some(id), Some(old)) = (key.strip_prefix("watch:"), &watched_before) {
+                if old.contains(id) {
+                    self.library.watched_ids.insert(id.into());
+                } else {
+                    self.library.watched_ids.remove(id);
+                }
+            }
+        }
+        if let Some(notifications) = snap.watch_notifications {
+            let safe = notifications
+                .into_iter()
+                .filter(|item| self.library.accepts_watch_update(item))
+                .collect();
+            self.library.merge_watch_notifications(safe);
+        }
+        if self.update_rules_revision == before.rules {
+            if let Some(rules) = snap.update_rules {
+                self.library.update_rules = rules;
+            }
+        }
+        if self.custom_reload_seq == before.custom {
+            if let Some(custom) = snap.custom_apps {
+                self.catalog.sync_local_library_from_entries(&custom);
+                self.library.set_custom_app_entries(custom);
+            }
+        }
+        if self.last_resync_generation == before.resync {
+            let mut changed = HashSet::new();
+            if self.updates_revision == before.updates {
+                if let Some(rows) = snap.cached_updates {
+                    self.library.replace_updates(rows);
+                    changed.insert(Resource::Updates);
+                }
+            }
+            if self.oauth_load_seq == before.oauth {
+                if let Some(user) = snap.oauth_user {
+                    self.apply_oauth_user(user, cx);
+                }
+                if snap.oauth_refresh_needed {
+                    self.refresh_oauth_user(cx);
+                }
+            }
+            if self.quota_events_revision == before.quotas {
+                if let Some(quotas) = snap.host_quotas {
+                    self.library.replace_host_quotas(quotas);
+                    changed.insert(Resource::Quotas);
+                }
+            }
+            let safe_downloads = snap
+                .downloads
+                .into_iter()
+                .filter(|task| {
+                    let key = canonical_lookup_id(&task.task_id);
+                    self.download_events_by_id
+                        .get(&key)
+                        .is_none_or(|rev| *rev <= before.downloads)
+                })
+                .collect::<Vec<_>>();
+            if !safe_downloads.is_empty() {
+                let catalog = &self.catalog;
+                let library = &self.library;
+                self.downloads
+                    .apply_resync_snapshot(&safe_downloads, |key| {
+                        resolve_download_meta_from(catalog, library, key, key)
+                    });
+                self.downloads_revision = self.downloads_revision.wrapping_add(1);
+                changed.insert(Resource::DownloadList);
+                changed.extend(
+                    safe_downloads
+                        .iter()
+                        .map(|task| Resource::Task(canonical_lookup_id(&task.task_id))),
+                );
+            }
+            self.views.notify(&changed, cx);
+        }
+        self.hydrate_uncataloged_favorites(cx);
     }
 
     /// 预热权威目录前 30 个远端/本地图标至 `IconStore`。
@@ -310,6 +425,94 @@ impl AppStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn late_grouped_startup_preserves_new_login_setting_download_and_favorite(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let user = |login: &str| OAuthUser {
+            login: login.into(),
+            avatar_url: String::new(),
+            has_list_scope: false,
+            has_org_scope: false,
+            is_expired: false,
+        };
+        cx.update(|cx| {
+            let store = AppStore::init(cx);
+            store.update(cx, |store, cx| {
+                store.apply_oauth_user(Some(user("first")), cx);
+                let before = StartupVersions::capture(store);
+                store.apply_oauth_user(None, cx);
+                store.apply_oauth_user(Some(user("second")), cx);
+                store.settings_serial += 1;
+                store
+                    .last_setting_edits
+                    .insert("theme".into(), store.settings_serial);
+                store
+                    .persisted_settings
+                    .insert("theme".into(), "light".into());
+                let progress = |id: &str, bytes| yezi_core::models::DownloadProgressPayload {
+                    task_id: id.into(),
+                    attempt_id: None,
+                    downloaded_bytes: bytes,
+                    total_bytes: 100,
+                    speed_bytes_per_sec: 0,
+                    state: yezi_core::models::DownloadState::Downloading,
+                    message: None,
+                    file_name: None,
+                };
+                store.startup_lanes = 1;
+                store.handle_core_event(
+                    &CoreEvent::DownloadProgress(progress("live/download", 90)),
+                    cx,
+                );
+                store.library.favorite_ids.insert("latest/edit".into());
+                store
+                    .social_write_serials
+                    .insert("favorite:latest/edit".into(), 4);
+                store.apply_startup_projection(
+                    yezi_core::services::StartupSnapshot {
+                        oauth_user: Some(Some(user("first"))),
+                        favorites: Some(vec!["previous/row".into()]),
+                        settings: Some(HashMap::from([("theme".into(), "dark".into())])),
+                        downloads: vec![
+                            yezi_core::models::DownloadTask::from_progress(
+                                progress("live/download", 10),
+                                1,
+                            ),
+                            yezi_core::models::DownloadTask::from_progress(
+                                progress("untouched/download", 37),
+                                1,
+                            ),
+                        ],
+                        ..Default::default()
+                    },
+                    &before,
+                    cx,
+                );
+                assert_eq!(store.library.active_login(), Some("second"));
+                assert!(store.library.favorite_ids.contains("latest/edit"));
+                assert!(store.library.favorite_ids.contains("previous/row"));
+                assert_eq!(store.persisted_settings["theme"], "light");
+                assert_eq!(
+                    store
+                        .downloads
+                        .get("live/download")
+                        .unwrap()
+                        .downloaded_bytes,
+                    90
+                );
+                assert_eq!(
+                    store
+                        .downloads
+                        .get("untouched/download")
+                        .unwrap()
+                        .downloaded_bytes,
+                    37
+                );
+            });
+        });
+    }
 
     #[gpui::test]
     fn corrupt_catalog_sources_can_be_repaired_without_stale_snapshots_reverting_them(

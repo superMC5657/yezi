@@ -95,7 +95,7 @@ pub fn get_settings(state: &AppState) -> crate::AppResult<HashMap<String, String
     effective_settings(db_settings)
 }
 
-fn effective_settings(
+pub(super) fn effective_settings(
     mut db_settings: HashMap<String, String>,
 ) -> crate::AppResult<HashMap<String, String>> {
     let catalog_sources = catalog_extras_from_settings(&db_settings);
@@ -127,14 +127,17 @@ pub struct ShellStartupSettings {
     pub settings: HashMap<String, String>,
     pub saved_window_size: Option<String>,
     pub ui_prefs: HashMap<String, String>,
+    pub(super) revision: Option<(u64, i64)>,
+    pub(super) database: std::sync::Weak<std::sync::Mutex<crate::db::Database>>,
 }
 
 pub(crate) fn shell_startup_settings(
     state: &AppState,
     pref_keys: &[&str],
 ) -> crate::AppResult<ShellStartupSettings> {
-    let (stored, saved_window_size, ui_prefs) = {
+    let (stored, saved_window_size, ui_prefs, revision) = {
         let db = state.db()?;
+        let revision = db.read_revision().ok();
         let mut stored = db.get_all_settings()?;
         let saved_window_size = stored.remove(crate::window_size::SAVED_SIZE_KEY);
         let pref_keys = pref_keys
@@ -142,12 +145,14 @@ pub(crate) fn shell_startup_settings(
             .map(|key| crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input))
             .collect::<crate::AppResult<Vec<_>>>()?;
         let ui_prefs = db.get_ui_prefs(&pref_keys)?;
-        (stored, saved_window_size, ui_prefs)
+        (stored, saved_window_size, ui_prefs, revision)
     };
     Ok(ShellStartupSettings {
         settings: effective_settings(stored)?,
         saved_window_size,
         ui_prefs,
+        revision,
+        database: std::sync::Arc::downgrade(&state.db),
     })
 }
 

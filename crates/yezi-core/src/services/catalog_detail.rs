@@ -54,6 +54,131 @@ pub async fn get_platforms_lite(
         .await
 }
 
+pub(crate) const PLATFORM_LITE_CONCURRENCY: usize = 5;
+
+/// Association is in first-input order. Aliases share one resolution and one write-back.
+#[derive(Debug, serde::Serialize)]
+pub struct PlatformLiteBatchItem {
+    pub id: String,
+    pub input_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<PlatformsLiteResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub async fn get_platforms_lite_batch(
+    state: &AppState,
+    ids: Vec<String>,
+    force_refresh: bool,
+) -> Vec<PlatformLiteBatchItem> {
+    platforms_lite_batch_in_session(
+        ids,
+        &state.platform_lite_slots,
+        &state.signals,
+        |id| async move {
+            state
+                .scope(Box::pin(detail_service::resolve_platforms_lite(
+                    state,
+                    DetailSources::default(),
+                    &id,
+                    force_refresh,
+                )))
+                .await
+        },
+    )
+    .await
+}
+
+const PLATFORM_BATCH_ACCOUNT_CHANGED: &str = "平台回填期间账号状态已切换";
+
+async fn platforms_lite_batch_in_session<F, Fut>(
+    input: Vec<String>,
+    capacity: &tokio::sync::Semaphore,
+    signals: &yezi_net::signals::RuntimeSignals,
+    resolve: F,
+) -> Vec<PlatformLiteBatchItem>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = crate::AppResult<PlatformsLiteResult>>,
+{
+    let generation = signals.auth_generation();
+    let resolve = &resolve;
+    let mut results = platforms_lite_batch_with(input, capacity, |id| async move {
+        if !signals.is_auth_generation(generation) {
+            return Err(crate::AppError::new(PLATFORM_BATCH_ACCOUNT_CHANGED));
+        }
+        resolve(id).await
+    })
+    .await;
+    if !signals.is_auth_generation(generation) {
+        for item in &mut results {
+            if item.result.take().is_some() {
+                item.error = Some(PLATFORM_BATCH_ACCOUNT_CHANGED.into());
+            }
+        }
+    }
+    results
+}
+
+async fn platforms_lite_batch_with<F, Fut>(
+    input: Vec<String>,
+    capacity: &tokio::sync::Semaphore,
+    resolve: F,
+) -> Vec<PlatformLiteBatchItem>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = crate::AppResult<PlatformsLiteResult>>,
+{
+    use futures_util::{stream, StreamExt};
+    use std::collections::HashMap;
+    let mut slots: HashMap<String, usize> = HashMap::new();
+    let mut items: Vec<PlatformLiteBatchItem> = Vec::new();
+    for raw in input {
+        let text = raw.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let canonical = super::require_app_id(text);
+        let id = canonical.clone().unwrap_or_else(|_| text.to_lowercase());
+        if let Some(&slot) = slots.get(&id) {
+            let aliases = &mut items[slot].input_ids;
+            if !aliases.iter().any(|raw| raw == text) {
+                aliases.push(text.into());
+            }
+        } else {
+            slots.insert(id.clone(), items.len());
+            items.push(PlatformLiteBatchItem {
+                id,
+                input_ids: vec![text.into()],
+                result: None,
+                error: canonical.err(),
+            });
+        }
+    }
+    let mut results = stream::iter(items.into_iter().enumerate())
+        .map(|(pos, mut item)| {
+            let resolve = &resolve;
+            async move {
+                if item.error.is_none() {
+                    match capacity.acquire().await {
+                        Ok(_permit) => match resolve(item.id.clone()).await {
+                            Ok(result) => item.result = Some(result),
+                            Err(error) => item.error = Some(error.to_string()),
+                        },
+                        Err(error) => item.error = Some(error.to_string()),
+                    }
+                }
+                (pos, item)
+            }
+        })
+        .buffer_unordered(PLATFORM_LITE_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    results.sort_unstable_by_key(|(pos, _)| *pos);
+    results.into_iter().map(|(_, item)| item).collect()
+}
+
 /// 批量读取本地缓存的应用详情摘要（无网络、只读）：优先读详情与富卡缓存，缺失时回退收录目录。
 pub async fn get_cached_app_details_batch(
     state: &AppState,
@@ -653,5 +778,147 @@ mod confirmed_icon_tests {
         let json =
             serde_json::to_value(ConfirmedIcon::RemoteUrl("https://x/y.png".into())).unwrap();
         assert_eq!(json["kind"], "remote_url");
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn twenty_distinct_batch_entries_are_bounded_deduped_and_independent() {
+        let total = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let mut input = (0..20)
+            .map(|index| format!("example/app-{index}"))
+            .collect::<Vec<_>>();
+        input.extend([
+            "  EXAMPLE/APP-0  ".into(),
+            " ".into(),
+            "not-a-coordinate".into(),
+        ]);
+        let capacity = tokio::sync::Semaphore::new(PLATFORM_LITE_CONCURRENCY);
+        let rows = platforms_lite_batch_with(input, &capacity, |id| {
+            let (total, active, peak) = (&total, &active, &peak);
+            async move {
+                total.fetch_add(1, Ordering::SeqCst);
+                peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(if id.ends_with("-0") {
+                    15
+                } else {
+                    3
+                }))
+                .await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                if id.ends_with("-7") {
+                    return Err(crate::AppError::new("offline fixture"));
+                }
+                Ok(PlatformsLiteResult {
+                    platforms: if id.ends_with("-0") {
+                        vec![]
+                    } else {
+                        vec!["linux".into()]
+                    },
+                    is_stale: Some(id.ends_with("-4")),
+                    id,
+                    from_cache: false,
+                })
+            }
+        })
+        .await;
+        assert_eq!(total.load(Ordering::SeqCst), 20);
+        assert_eq!(peak.load(Ordering::SeqCst), 5);
+        assert_eq!(rows.len(), 21);
+        assert_eq!(rows[0].input_ids, ["example/app-0", "EXAMPLE/APP-0"]);
+        assert!(rows[0].result.as_ref().unwrap().platforms.is_empty());
+        assert_eq!(rows[4].result.as_ref().unwrap().is_stale, Some(true));
+        assert!(rows[7]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("offline fixture"));
+        assert_eq!(rows[19].result.as_ref().unwrap().platforms, ["linux"]);
+        assert!(rows[20].error.is_some());
+        assert!(rows[20].result.is_none());
+    }
+
+    #[tokio::test]
+    async fn overlapping_batches_share_the_same_five_slots() {
+        let capacity = tokio::sync::Semaphore::new(PLATFORM_LITE_CONCURRENCY);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let (active, peak) = (&active, &peak);
+        let resolve = |id| async move {
+            peak.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            active.fetch_sub(1, Ordering::SeqCst);
+            Ok(PlatformsLiteResult {
+                id,
+                platforms: vec![],
+                from_cache: false,
+                is_stale: None,
+            })
+        };
+        let inputs = |owner| (0..10).map(|i| format!("{owner}/app-{i}")).collect();
+        let (first, second) = tokio::join!(
+            platforms_lite_batch_with(inputs("first"), &capacity, resolve),
+            platforms_lite_batch_with(inputs("second"), &capacity, resolve),
+        );
+        assert_eq!(first.len() + second.len(), 20);
+        assert_eq!(peak.load(Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test]
+    async fn batch_rejects_results_after_logout_and_login_with_the_same_token() {
+        use std::sync::Arc;
+        use yezi_net::signals::RuntimeSignals;
+        let signals = RuntimeSignals::with_hub(Arc::new(yezi_net::events::EventHub::default()));
+        let capacity = tokio::sync::Semaphore::new(1);
+        signals.replace_oauth_session(Some("synthetic-only"));
+        let fixture = |id: String| async move {
+            Ok(PlatformsLiteResult {
+                id,
+                platforms: vec!["linux".into()],
+                from_cache: true,
+                is_stale: None,
+            })
+        };
+        let old = platforms_lite_batch_in_session(
+            vec!["fixture/first".into(), "fixture/second".into()],
+            &capacity,
+            &signals,
+            |id| {
+                if id == "fixture/second" {
+                    signals.replace_oauth_session(None);
+                    signals.replace_oauth_session(Some("synthetic-only"));
+                }
+                fixture(id)
+            },
+        )
+        .await;
+        assert!(old.iter().all(|item| item.result.is_none()
+            && item.error.as_deref() == Some(PLATFORM_BATCH_ACCOUNT_CHANGED)));
+        let fresh = platforms_lite_batch_in_session(
+            vec!["fixture/first".into()],
+            &capacity,
+            &signals,
+            fixture,
+        )
+        .await;
+        assert_eq!(fresh[0].result.as_ref().unwrap().platforms, ["linux"]);
+    }
+
+    #[tokio::test]
+    async fn blank_batch_never_hits_the_resolver() {
+        let capacity = tokio::sync::Semaphore::new(PLATFORM_LITE_CONCURRENCY);
+        let rows =
+            platforms_lite_batch_with(vec![" ".into(), String::new()], &capacity, |_| async {
+                panic!("blank entries must not trigger an underlying fetch")
+            })
+            .await;
+        assert!(rows.is_empty());
     }
 }

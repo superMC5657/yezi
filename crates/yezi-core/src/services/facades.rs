@@ -247,6 +247,14 @@ impl DetailFacade {
             .await
     }
 
+    pub async fn get_platforms_lite_batch(
+        &self,
+        ids: Vec<String>,
+        force_refresh: bool,
+    ) -> Vec<super::PlatformLiteBatchItem> {
+        super::catalog_detail::get_platforms_lite_batch(&self.state, ids, force_refresh).await
+    }
+
     pub async fn get_cached_app_details_batch(
         &self,
         ids: Vec<String>,

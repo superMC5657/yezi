@@ -96,7 +96,7 @@ export function useAppSettings() {
   const applyPersistedSettings = useLatestCallback((
     persisted: Record<string, string>,
     source?: 'startup',
-    catalogWriteAtRead = latestWriteSeq.current.catalog_source_urls ?? 0,
+    writesAtRead: Partial<Record<keyof AppSettings, number>> = { ...latestWriteSeq.current },
   ) => {
     const merged: AppSettings = { ...DEFAULT_SETTINGS };
     for (const [k, v] of Object.entries(persisted)) {
@@ -118,33 +118,33 @@ export function useAppSettings() {
       merged.download_dir = DEFAULT_SETTINGS.download_dir;
     }
     merged.language = resolveLanguage(persisted.language);
-    const keepMirror = source === 'startup' && latestWriteSeq.current.active_mirror;
-    const keepSources = catalogWriteAtRead !== (latestWriteSeq.current.catalog_source_urls ?? 0)
-      || (source === 'startup' && !!latestWriteSeq.current.catalog_source_urls);
-    setSettings((prev) => ({
-      ...merged,
-      active_mirror: keepMirror ? prev.active_mirror : merged.active_mirror,
-      catalog_source_urls: keepSources ? prev.catalog_source_urls : merged.catalog_source_urls,
+    const preserve = new Set((Object.keys(merged) as (keyof AppSettings)[]).filter(key => {
+      const live = latestWriteSeq.current[key] ?? 0;
+      return live !== (writesAtRead[key] ?? 0) || (source === 'startup' && live !== 0);
     }));
-    if (!keepSources) {
+    setSettings(prev => {
+      const next = { ...merged };
+      for (const key of preserve) Object.assign(next, { [key]: prev[key] });
+      return next;
+    });
+    if (!preserve.has('catalog_source_urls')) {
       setSourcesLoaded(typeof persisted.catalog_source_urls === 'string');
       if (sourcesValue.current !== merged.catalog_source_urls) {
         sourcesValue.current = merged.catalog_source_urls;
         catalogSync.invalidateFeedback();
       }
     }
-    void changeUiLanguage(merged.language).catch(() => undefined);
-
-    applyTheme(merged.theme);
-    applyFontSize(merged.font_size);
-    applyUiZoom(merged.ui_scale);
+    if (!preserve.has('language')) void changeUiLanguage(merged.language).catch(() => undefined);
+    if (!preserve.has('theme')) applyTheme(merged.theme);
+    if (!preserve.has('font_size')) applyFontSize(merged.font_size);
+    if (!preserve.has('ui_scale')) applyUiZoom(merged.ui_scale);
   });
 
-  // 在读取 IPC 发出前捕获写入世代；迟到的导入快照不覆盖已经保存的源。
+  // Guard all keys, including DOM/i18n side effects. Startup IPC starts before App mounts.
   const captureSettingsSnapshot = useLatestCallback((source?: 'startup') => {
     if (source !== 'startup') catalogSync.noteImport();
-    const generation = latestWriteSeq.current.catalog_source_urls ?? 0;
-    return (persisted: Record<string, string>) => applyPersistedSettings(persisted, source, generation);
+    const writes = { ...latestWriteSeq.current };
+    return (persisted: Record<string, string>) => applyPersistedSettings(persisted, source, writes);
   });
 
   const handleSelectMirror = useLatestCallback(async (mirrorId: string) => {

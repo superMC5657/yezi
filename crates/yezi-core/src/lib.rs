@@ -40,8 +40,8 @@ pub struct AppState {
     pub sync_lock: tokio::sync::Mutex<()>,
     /// 盘点串行化，不在文件探测或网络检查期间持有数据库锁。
     pub(crate) inventory_scan: tokio::sync::Mutex<()>,
-    /// 启动后台静默同步是否已完成并产生更新（前端订阅就绪后一次性消费清零，防漏接事件）。
-    pub startup_catalog_synced: std::sync::atomic::AtomicBool,
+    /// Unacknowledged startup catalog synchronization for this runtime.
+    pub(crate) startup_catalog_synced: services::startup::StartupCatalogSync,
     /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
     pub downloads: crate::installer::DownloadRegistry,
     /// 按 canonical `app_id` 的安装/更新/卸载并发互斥锁。
@@ -55,6 +55,8 @@ pub struct AppState {
     /// 实例级强类型领域事件总线。
     pub events: Arc<EventHub>,
     /// 实例级信号路由（配额落库、401 吊销与事件广播）。
+    /// Shared across simultaneous shell batch calls for this runtime.
+    pub(crate) platform_lite_slots: tokio::sync::Semaphore,
     pub(crate) signals: RuntimeSignals,
 }
 
@@ -76,7 +78,8 @@ impl AppState {
             social_clock: Mutex::default(),
             github_token: Mutex::new(None),
             sync_lock: tokio::sync::Mutex::new(()),
-            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
+            startup_catalog_synced: Default::default(),
+            platform_lite_slots: tokio::sync::Semaphore::new(services::PLATFORM_LITE_CONCURRENCY),
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
             inventory_scan: tokio::sync::Mutex::new(()),

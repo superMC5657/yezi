@@ -71,6 +71,7 @@ impl AppStore {
         });
         match event {
             CoreEvent::QuotaUpdated(ev) => {
+                self.quota_events_revision = self.quota_events_revision.wrapping_add(1);
                 changes.resources.insert(Resource::Quotas);
                 self.library.upsert_host_quota(ev.clone());
             }
@@ -97,6 +98,8 @@ impl AppStore {
             }
             // Recovery has already applied (or deliberately omitted) the identity.
             CoreEvent::OAuthExpired if covered => {
+                self.platform_filter.advance_backfill_seq();
+                self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
                 // The identity snapshot is authoritative. Still evict private data if
                 // the same account logged in again, or its identity was unreadable.
                 self.starred_session.note_login(None);
@@ -105,6 +108,7 @@ impl AppStore {
                 self.clear_private_search_cache(cx);
             }
             CoreEvent::OAuthExpired => {
+                self.platform_filter.advance_backfill_seq();
                 changes.structural = true;
                 self.library.oauth_user = None;
                 self.starred_session.note_login(None);
@@ -121,10 +125,14 @@ impl AppStore {
             }
             CoreEvent::CatalogSynced => {
                 changes.structural = true;
-                self.live_catalog_sync_received = true;
-                self.reload_catalog_and_custom(cx);
-                cx.emit(AppEvent::CatalogSynced);
-                cx.emit(AppEvent::CustomAppsChanged { app_id: None });
+                let core = YeziGlobal::try_global(cx).map(|global| Arc::clone(&global.core));
+                let token = core
+                    .as_ref()
+                    .and_then(|core| core.startup_catalog_sync_token());
+                self.deliver_catalog_sync(token, cx);
+                if let (Some(core), Some(token)) = (core, token) {
+                    core.acknowledge_startup_catalog_sync(token);
+                }
             }
             CoreEvent::IconReady(payload) => {
                 self.bind_icon_writes(cx);
@@ -143,6 +151,11 @@ impl AppStore {
                         )
                     })
                 {
+                    self.download_events_revision = self.download_events_revision.wrapping_add(1);
+                    if self.startup_lanes != 0 {
+                        self.download_events_by_id
+                            .insert(key.clone(), self.download_events_revision);
+                    }
                     changes.resources.insert(Resource::Task(key));
                     if list_changed {
                         self.downloads_revision = self.downloads_revision.wrapping_add(1);
@@ -173,6 +186,18 @@ impl AppStore {
         }
 
         self.pending_changes = Some(changes);
+    }
+
+    pub(super) fn deliver_catalog_sync(&mut self, token: Option<u64>, cx: &mut Context<Self>) {
+        if token.is_some() && self.delivered_startup_catalog_token == token {
+            return;
+        }
+        if token.is_some() {
+            self.delivered_startup_catalog_token = token;
+        }
+        self.reload_catalog_and_custom(cx);
+        cx.emit(AppEvent::CatalogSynced);
+        cx.emit(AppEvent::CustomAppsChanged { app_id: None });
     }
 
     /// 消费事件泵 `Lagged` 触发的 `RuntimeSnapshot`：重建下载终态、更新快照、配额与 OAuth 用户态。
@@ -214,6 +239,7 @@ impl AppStore {
                 self.reload_after_data_import(cx);
             }
             AppEvent::OAuthChanged => {
+                self.platform_filter.advance_backfill_seq();
                 self.repository_stars.reset();
                 if self.library.oauth_user.is_none() {
                     self.clear_private_search_cache(cx);

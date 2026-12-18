@@ -132,8 +132,6 @@ export function parseSelectedPlatformArray(input: readonly string[] | null | und
 /** loading 落定超时：超时后仍未获平台信息则降级为已确认 Other，避免无限 shimmer。 */
 export const LOADING_SETTLE_MS = 15_000;
 
-/** lite 通道分批大小（与 `resolveLoadingPlatformsLite` 内步长同源）。 */
-export const LITE_BATCH_SIZE = 5;
 /** lite 单次目标上限（App 列表与趋势榜单同值，调用方切片前 20）。 */
 export const LITE_TARGET_CAP = 20;
 
@@ -141,47 +139,6 @@ export const LITE_TARGET_CAP = 20;
 export interface LoadingLiteTarget {
   key: string;
   liteId: string;
-}
-
-/** lite 通道返回（与 `getPlatformsLite` 对齐：stale 即无权威，空非 stale 即已确认）。 */
-interface LoadingLiteResult {
-  platforms?: readonly string[] | null;
-  is_stale?: boolean | null;
-}
-
-/** 分批调用 `fetchLite` 解析平台；stale 或失败保持 loading（交由 settle 超时兜底）。 */
-async function resolveLoadingPlatformsLite(
-  targets: readonly LoadingLiteTarget[],
-  fetchLite: (liteId: string) => Promise<LoadingLiteResult | null | undefined>,
-  shouldAbort?: () => boolean,
-): Promise<{ patched: Map<string, string[]>; confirmedEmpty: string[] }> {
-  const patched = new Map<string, string[]>();
-  const confirmedEmpty: string[] = [];
-  for (let i = 0; i < targets.length; i += 5) {
-    if (shouldAbort?.()) return { patched: new Map(), confirmedEmpty: [] };
-    const batch = targets.slice(i, i + 5);
-    const settled = await Promise.all(
-      batch.map(async (t) => {
-        try {
-          const d = await fetchLite(t.liteId);
-          if (!d || d.is_stale) {
-            return { key: t.key, platforms: undefined as string[] | undefined, empty: false };
-          }
-          if (d.platforms && d.platforms.length > 0) {
-            return { key: t.key, platforms: [...d.platforms], empty: false };
-          }
-          return { key: t.key, platforms: undefined as string[] | undefined, empty: true };
-        } catch {
-          return { key: t.key, platforms: undefined as string[] | undefined, empty: false };
-        }
-      }),
-    );
-    for (const r of settled) {
-      if (r.platforms && r.platforms.length > 0) patched.set(r.key, r.platforms);
-      else if (r.empty) confirmedEmpty.push(r.key);
-    }
-  }
-  return { patched, confirmedEmpty };
 }
 
 /* loading 生命周期：inflight/seq 守卫、lite 批量、settle 定时 */
@@ -272,18 +229,45 @@ export function createSeqGuard(readCurrent: () => number): SeqGuard {
   };
 }
 
-/* lite 批量：分批 5、上限 20（cap 由目标选择处切片，本处再守一次） */
+/** 请求归一、去重、并发和写回由 Core 负责，前端只整理当前视图的结果。 */
+export type LiteBatchFetch = (ids: string[]) => Promise<import('../services/api').PlatformLiteBatchItem[]>;
 
-/** lite 通道取数形态（与 `getPlatformsLite` 回包对齐）。 */
-export type LiteFetch = (liteId: string) => Promise<LoadingLiteResult | null | undefined>;
-
-/** 执行 lite 批量确认（截断至 `LITE_TARGET_CAP`）；stale 或失败保持 loading。 */
 export async function runLiteBatch(
   targets: readonly LoadingLiteTarget[],
-  fetchLite: LiteFetch,
+  fetchBatch: LiteBatchFetch,
   shouldAbort?: () => boolean,
 ): Promise<{ patched: Map<string, string[]>; confirmedEmpty: string[] }> {
-  return resolveLoadingPlatformsLite(targets.slice(0, LITE_TARGET_CAP), fetchLite, shouldAbort);
+  const patched = new Map<string, string[]>();
+  const confirmedEmpty: string[] = [];
+  if (!targets.length || shouldAbort?.()) return { patched, confirmedEmpty };
+  const visible = targets.slice(0, LITE_TARGET_CAP);
+  // Use the credential lifecycle event, not the login label: a same-name
+  // re-login or recovered revocation makes an earlier IPC reply obsolete.
+  let sessionChanged = false;
+  const invalidateSession = () => { sessionChanged = true; };
+  const owner = typeof window === 'undefined' ? undefined : window;
+  owner?.addEventListener('yezi:oauth-changed', invalidateSession, { once: true });
+  try {
+    const results = await fetchBatch(visible.map(target => target.liteId));
+    if (!Array.isArray(results) || sessionChanged || shouldAbort?.()) return { patched, confirmedEmpty };
+    const lookup = new Map<string, string[]>();
+    for (const item of results) {
+      if (!item.result || item.error || item.result.is_stale || !Array.isArray(item.result.platforms)) continue;
+      for (const id of item.input_ids) lookup.set(normalizeLoadingKey(id), item.result.platforms);
+    }
+    const emptied = new Set<string>();
+    for (const target of visible) {
+      const item = lookup.get(normalizeLoadingKey(target.liteId));
+      if (!item) continue;
+      if (item.length) patched.set(target.key, item);
+      else if (!emptied.has(target.key)) { emptied.add(target.key); confirmedEmpty.push(target.key); }
+    }
+  } catch {
+    // A failed transport does not turn unresolved platform rows into authoritative Other.
+  } finally {
+    owner?.removeEventListener('yezi:oauth-changed', invalidateSession);
+  }
+  return { patched, confirmedEmpty };
 }
 
 /** 主列表 lite 目标选择：空平台 + 未确认 + 非在途，取前 `cap`（默认 20）。 */
@@ -292,11 +276,13 @@ export function selectListLiteTargets(
   opts: { resolved: ReadonlySet<string>; inflight: Pick<InflightGuard, 'has'>; cap?: number },
 ): { key: string; liteId: string }[] {
   const cap = opts.cap ?? LITE_TARGET_CAP;
+  const seen = new Set<string>();
   const out: { key: string; liteId: string }[] = [];
   for (const s of summaries) {
     if (s.platforms && s.platforms.length > 0) continue;
     const key = normalizeLoadingKey((s as { id?: unknown }).id);
-    if (!key || opts.resolved.has(key) || opts.inflight.has(key)) continue;
+    if (!key || opts.resolved.has(key) || opts.inflight.has(key) || seen.has(key)) continue;
+    seen.add(key);
     out.push({ key, liteId: typeof (s as { id?: unknown }).id === 'string' ? String((s as { id?: string }).id) : key });
     if (out.length >= cap) break;
   }

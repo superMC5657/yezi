@@ -28,7 +28,7 @@ import {
   runLiteBatch,
   scheduleSettleConfirm,
   unionConfirmedSets,
-  type LiteFetch,
+  type LiteBatchFetch,
 } from '../../lib/platformFilter';
 import { normalizeId } from '../normalizeId';
 import { isPersistableIcon } from './cache';
@@ -94,7 +94,7 @@ export interface TrendBoardSession {
     rawItems: ReadonlyArray<DisplayTrendItem>;
     activeBoard: TrendBoardId;
     globalConfirmed?: ReadonlySet<string>;
-    fetchLite: LiteFetch;
+    fetchBatch: LiteBatchFetch;
   }): void;
   scheduleSettle(params: {
     trendResult: TrendsResult | null;
@@ -505,7 +505,7 @@ export function createTrendBoardSession(
       });
     },
 
-    syncLiteVerify({ trendResult, rawItems, globalConfirmed, fetchLite }) {
+    syncLiteVerify({ trendResult, rawItems, globalConfirmed, fetchBatch }) {
       if (trendResult?.status !== 'ok' || globalConfirmed === undefined) return;
       const combinedConfirmed = unionConfirmedSets(globalConfirmed, confirmedOtherIds);
       const seq = liteSeqGuard.capture();
@@ -526,7 +526,7 @@ export function createTrendBoardSession(
         try {
           const { patched, confirmedEmpty } = await runLiteBatch(
             runTargets,
-            fetchLite,
+            fetchBatch,
             () => epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq),
           );
           if (epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq)) return;

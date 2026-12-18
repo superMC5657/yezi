@@ -193,6 +193,46 @@ pub async fn get_platforms_lite(
         .await
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_platforms_lite_batch(
+    rt: Rt<'_>,
+    ids: Vec<String>,
+    force_refresh: Option<bool>,
+) -> AppResult<Vec<services::PlatformLiteBatchItem>> {
+    Ok(rt
+        .detail()
+        .get_platforms_lite_batch(ids, force_refresh.unwrap_or(false))
+        .await)
+}
+
+#[tauri::command]
+pub async fn get_startup_snapshot<R: tauri::Runtime>(
+    rt: Rt<'_>,
+    app: tauri::AppHandle<R>,
+) -> AppResult<services::StartupSnapshot> {
+    let snapshot = rt.startup_snapshot(None).await?;
+    with_icons(
+        AssetPresenter::for_app(&app, &rt),
+        snapshot,
+        |snapshot, presenter| {
+            if let Some(items) = &mut snapshot.cached_updates {
+                icon_codec::adapt_update_items(items, presenter);
+            }
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn get_startup_catalog_sync_token(rt: Rt<'_>) -> Option<u64> {
+    rt.startup_catalog_sync_token()
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn acknowledge_startup_catalog_sync(rt: Rt<'_>, token: u64) -> bool {
+    rt.acknowledge_startup_catalog_sync(token)
+}
+
 #[tauri::command]
 pub async fn cached_card_actions(
     rt: Rt<'_>,

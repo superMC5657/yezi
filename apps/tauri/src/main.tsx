@@ -61,14 +61,15 @@ async function bootstrap(): Promise<void> {
       </div>
     );
   } else {
-    // Start both lanes together and give App the same authoritative settings promise.
-    const startupSettings = tauriApi.getSettings();
-    const localeReady = chooseStartupLanguage(startupSettings).then(language => initializeI18n(language));
+    // One local IPC; locale still has its own deadline and cannot block the App indefinitely.
+    const startupSnapshot = tauriApi.getStartupSnapshot();
+    const settings = startupSnapshot.then(snapshot => snapshot.settings ?? {});
+    const localeReady = chooseStartupLanguage(settings).then(language => initializeI18n(language));
     const [{ App }] = await Promise.all([import('./App'), localeReady]);
     ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
       <React.StrictMode>
         <ErrorBoundary>
-          <App startupSettings={startupSettings} />
+          <App startupSnapshot={startupSnapshot} />
         </ErrorBoundary>
       </React.StrictMode>
     );

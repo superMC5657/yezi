@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import type { AppSummary, OAuthUser } from '../../types';
 import { applyRuntimeConfigOverride } from '../../config/projectConfig';
 import { tauriApi } from '../../services/api';
+import type { StartupSnapshot } from '../../services/api/settings';
 import {
   ensureIconReadySubscription,
   preloadTop30Icons,
@@ -37,7 +38,8 @@ interface UseAppSubscriptionsParams {
   library: {
     setFavoriteIds: React.Dispatch<React.SetStateAction<Set<string>>>;
     setOAuthUser: React.Dispatch<React.SetStateAction<OAuthUser | null>>;
-    startupSettings?: Promise<Record<string, string>>;
+    startupSnapshot?: Promise<StartupSnapshot>;
+    favoriteWrites?: React.RefObject<Map<string, number>>;
     captureSettingsSnapshot: (source?: 'startup') => (persisted: Record<string, string>) => void;
   };
   notify: {
@@ -63,7 +65,7 @@ export function useAppSubscriptions({
     findById,
   } = catalogLists;
   const { currentSearchIdRef, activeQuery, localResultSeqRef } = searchContext;
-  const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot, startupSettings } = library;
+  const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot, startupSnapshot, favoriteWrites } = library;
 
   const startupAuthRead = useRef<Promise<OAuthUser | null> | undefined>(undefined);
   const captureSettingsSnapshotRef = useLatestRef(captureSettingsSnapshot);
@@ -134,26 +136,45 @@ export function useAppSubscriptions({
     };
 
     let liveSyncReceived = false;
+    let deliveredStartupToken: number | undefined;
     const dispatchCatalogSynced = () => {
       window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
       window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
     };
 
     reloadCatalogApps(true);
-    const catalogSyncedReady = tauriApi.onCatalogSynced(() => {
+    const deliverStartup = (token: number) => {
+      if (deliveredStartupToken !== token) {
+        deliveredStartupToken = token;
+        dispatchCatalogSynced();
+      }
+      void tauriApi.acknowledgeStartupCatalogSync(token).catch(() => {});
+    };
+
+    const catalogSyncedReady = tauriApi.onCatalogSynced((token) => {
       if (!startupCtx.mounted) return;
       liveSyncReceived = true;
-      dispatchCatalogSynced();
+      if (startupSnapshot && token !== undefined) deliverStartup(token);
+      else dispatchCatalogSynced();
     });
     trackSubscription(startupCtx, catalogSyncedReady);
-    catalogSyncedReady
-      .then(() => (startupCtx.mounted ? tauriApi.consumeStartupCatalogSynced() : false))
-      .then((pending) => {
-        if (pending && startupCtx.mounted && !liveSyncReceived) {
-          dispatchCatalogSynced();
-        }
-      })
-      .catch(() => {});
+    if (startupSnapshot) {
+      void Promise.all([catalogSyncedReady, startupSnapshot]).then(async ([, snapshot]) => {
+        if (!startupCtx.mounted) return;
+        // Sync can finish after the early bootstrap read but before the listener is ready.
+        const token = snapshot.startup_catalog_sync_token ?? await tauriApi.getStartupCatalogSyncToken();
+        if (token == null || !startupCtx.mounted) return;
+        if (token > (deliveredStartupToken ?? 0)) deliverStartup(token);
+      }).catch(() => {});
+    } else {
+      // Independently mounted consumers without a bootstrap promise retain the old API.
+      catalogSyncedReady
+        .then(() => (startupCtx.mounted ? tauriApi.consumeStartupCatalogSynced() : false))
+        .then((pending) => {
+          if (pending && startupCtx.mounted && !liveSyncReceived) dispatchCatalogSynced();
+        })
+        .catch(() => {});
+    }
 
     tauriApi
       .getRecentlyViewedApps()
@@ -235,7 +256,17 @@ export function useAppSubscriptions({
         if (startupAuthRead.current === request) startupAuthRead.current = undefined;
       });
     };
-    loadOAuthUser(true);
+    if (startupSnapshot) {
+      const read = ++authRead;
+      void startupSnapshot.then(snapshot => {
+        if (!ctx.mounted || authRead !== read
+          || snapshot.generation < Math.max(lastGeneration, pendingAuth?.generation ?? 0)) return;
+        if (snapshot.oauth_user !== undefined) setOAuthUser(snapshot.oauth_user);
+        if (snapshot.oauth_refresh_needed) loadOAuthUser();
+      }).catch(() => {});
+    } else {
+      loadOAuthUser(true);
+    }
     const handleOAuthChanged = (event: Event) => {
       if (!(event as CustomEvent).detail?.recovered) loadOAuthUser();
     };
@@ -278,13 +309,28 @@ export function useAppSubscriptions({
       const read = ++snapshotRead;
       const current = () => ctx.mounted && read === snapshotRead;
       const applySettings = captureSettingsSnapshotRef.current(source);
-      // 收藏和设置独立落位：慢收藏不能延迟或回放已经读取的设置。
-      const settingsRead = source === 'startup' && startupSettings ? startupSettings : tauriApi.getSettings();
-      settingsRead.then((persisted) => {
-        if (current()) applySettings(persisted);
+      const startup = source === 'startup' ? startupSnapshot : undefined;
+      const before = new Map(favoriteWrites?.current);
+      const settingsRead = startup ? startup.then(snapshot => snapshot.settings) : tauriApi.getSettings();
+      void settingsRead.then(persisted => {
+        if (current() && persisted !== undefined) applySettings(persisted);
       }).catch(() => {});
-      tauriApi.getFavorites().then((favs) => {
-        if (current()) setFavoriteIds(normalizeIdLowerSet(favs));
+      const favoritesRead = startup ? startup.then(snapshot => snapshot.favorites) : tauriApi.getFavorites();
+      void favoritesRead.then(favs => {
+        if (!current() || !Array.isArray(favs)) return;
+        if (!favoriteWrites) {
+          setFavoriteIds(normalizeIdLowerSet(favs));
+          return;
+        }
+        setFavoriteIds(prev => {
+          const next = normalizeIdLowerSet(favs);
+          for (const [key, serial] of favoriteWrites.current) {
+            if (before.get(key) === serial) continue;
+            if (prev.has(key)) next.add(key);
+            else next.delete(key);
+          }
+          return next;
+        });
       }).catch(() => {});
     };
     listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);

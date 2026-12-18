@@ -7,6 +7,7 @@ import type {
   OAuthUser,
 } from '../../types';
 import { DEFAULT_SETTINGS } from '../../services/api';
+import type { StartupSnapshot } from '../../services/api/settings';
 
 // 订阅事件发射器：on 注册 / emit 触发 / size 观测解绑 / clear 跨测试复位。
 const subs = vi.hoisted(() => {
@@ -58,6 +59,8 @@ const mocks = vi.hoisted(() => ({
   getFavoriteEntries: vi.fn(),
   syncCatalog: vi.fn(),
   consumeStartupCatalogSynced: vi.fn(),
+  getStartupCatalogSyncToken: vi.fn(),
+  acknowledgeStartupCatalogSync: vi.fn(),
 }));
 
 vi.mock('../../services/api', async () => {
@@ -79,6 +82,8 @@ vi.mock('../../services/api', async () => {
           getOAuthUser: mocks.getOAuthUser,
           syncCatalog: mocks.syncCatalog,
           consumeStartupCatalogSynced: mocks.consumeStartupCatalogSynced,
+          getStartupCatalogSyncToken: mocks.getStartupCatalogSyncToken,
+          acknowledgeStartupCatalogSync: mocks.acknowledgeStartupCatalogSync,
           onCatalogSynced: subs.catalogSynced.on,
           onIconReady: subs.searchIconUpgraded.on,
           onWatchUpdated: subs.watchUpdated.on,
@@ -159,6 +164,9 @@ function renderSubs(
     fullCatalogAppsRef?: { current: AppSummary[] };
     localApps?: readonly AppSummary[];
     currentView?: 'home' | 'installed';
+    startupSnapshot?: Promise<StartupSnapshot>;
+    captureSettingsSnapshot?: () => (settings: Record<string, string>) => void;
+    favoriteWrites?: { current: Map<string, number> };
   } = {},
   options: { strict?: boolean } = {},
 ) {
@@ -206,7 +214,9 @@ function renderSubs(
       setInstalledApps: spies.setInstalledApps,
       setFavoriteIds: spies.setFavoriteIds,
       setOAuthUser: spies.setOAuthUser,
-      captureSettingsSnapshot: () => spies.applyPersistedSettings,
+      captureSettingsSnapshot: overrides.captureSettingsSnapshot ?? (() => spies.applyPersistedSettings),
+      startupSnapshot: overrides.startupSnapshot,
+      favoriteWrites: overrides.favoriteWrites,
     },
     notify: {
       showToast: spies.showToast,
@@ -274,6 +284,8 @@ beforeEach(() => {
   mocks.checkForUpdates.mockResolvedValue([]);
   mocks.syncCatalog.mockResolvedValue({ updated: false, count: 0, message: '' });
   mocks.consumeStartupCatalogSynced.mockResolvedValue(false);
+  mocks.getStartupCatalogSyncToken.mockResolvedValue(null);
+  mocks.acknowledgeStartupCatalogSync.mockResolvedValue(true);
 });
 
 describe('useAppSubscriptions：初始加载扇出', () => {
@@ -833,5 +845,96 @@ describe('useAppSubscriptions：迟到订阅守卫', () => {
     expect(typeof updater).toBe('function');
     const restamped = updater([{ ...recentRow, is_cataloged: false }]);
     expect(restamped[0].is_cataloged).toBe(true);
+  });
+});
+
+function deferredStartup() {
+  let resolve!: (value: StartupSnapshot) => void;
+  const promise = new Promise<StartupSnapshot>(settle => { resolve = settle; });
+  return { promise, resolve };
+}
+
+describe('grouped startup through real shell subscription code', () => {
+  it('does not apply logged-out A after sign-out/new B, preserves new favorite, and acknowledges only after replay', async () => {
+    const startup = deferredStartup();
+    const favoriteWrites = { current: new Map<string, number>() };
+    const original: OAuthUser = { login: 'account-a', avatar_url: '', has_list_scope: false, is_expired: false };
+    const current = { ...original, login: 'account-b' };
+    const { deps } = renderSubs({ startupSnapshot: startup.promise, favoriteWrites });
+    await flush();
+    expect(mocks.getOAuthUser).not.toHaveBeenCalled();
+    expect(mocks.getSettings).not.toHaveBeenCalled();
+    expect(mocks.getFavorites).not.toHaveBeenCalled();
+    expect(mocks.getRecentlyViewedApps).toHaveBeenCalledOnce();
+    expect(mocks.searchApps).toHaveBeenCalledOnce();
+
+    mocks.getOAuthUser.mockResolvedValueOnce(null).mockResolvedValueOnce(current);
+    act(() => window.dispatchEvent(new CustomEvent('yezi:oauth-changed')));
+    await flush();
+    act(() => window.dispatchEvent(new CustomEvent('yezi:oauth-changed')));
+    await flush();
+    favoriteWrites.current.set('new/favorite', 1);
+    const catalogEvents = vi.fn();
+    window.addEventListener('yezi:catalog-synced', catalogEvents);
+    try {
+      mocks.acknowledgeStartupCatalogSync.mockImplementationOnce(async () => {
+        expect(catalogEvents).toHaveBeenCalledOnce();
+        return true;
+      });
+      startup.resolve({
+        generation: 5, downloads: [], oauth_user: original, favorites: ['old/favorite'],
+        startup_catalog_sync_token: 3,
+      });
+      await flush();
+      expect(deps.setOAuthUser.mock.calls.map(([user]) => user)).toEqual([null, current]);
+      const favorites = applySetter(deps.setFavoriteIds, new Set(['new/favorite']));
+      expect(favorites).toEqual(new Set(['new/favorite', 'old/favorite']));
+      expect(deps.applyPersistedSettings).not.toHaveBeenCalled();
+      expect(mocks.acknowledgeStartupCatalogSync).toHaveBeenCalledExactlyOnceWith(3);
+      expect(mocks.consumeStartupCatalogSynced).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('yezi:catalog-synced', catalogEvents);
+    }
+  });
+
+  it('replays a pending startup notice after an unrelated event, but not after its live token', async () => {
+    const listener = vi.fn();
+    window.addEventListener('yezi:catalog-synced', listener);
+    try {
+      const first = deferredStartup();
+      const subscription = renderSubs({ startupSnapshot: first.promise });
+      await flush();
+      act(() => catalogSynced.emit(undefined));
+      first.resolve({ generation: 1, downloads: [], startup_catalog_sync_token: 3 });
+      await flush();
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(mocks.acknowledgeStartupCatalogSync).toHaveBeenCalledExactlyOnceWith(3);
+      subscription.rendered.unmount();
+
+      listener.mockClear();
+      mocks.acknowledgeStartupCatalogSync.mockClear();
+      const second = deferredStartup();
+      renderSubs({ startupSnapshot: second.promise });
+      await flush();
+      act(() => catalogSynced.emit(5));
+      second.resolve({ generation: 2, downloads: [], startup_catalog_sync_token: 5 });
+      await flush();
+      expect(listener).toHaveBeenCalledOnce();
+      expect(mocks.acknowledgeStartupCatalogSync).toHaveBeenCalledExactlyOnceWith(5);
+    } finally {
+      window.removeEventListener('yezi:catalog-synced', listener);
+    }
+  });
+
+  it('does not acknowledge or overwrite after unmount, and missing fields do not manufacture empty state', async () => {
+    const startup = deferredStartup();
+    const { deps, rendered } = renderSubs({ startupSnapshot: startup.promise });
+    await flush();
+    rendered.unmount();
+    startup.resolve({ generation: 1, downloads: [], startup_catalog_sync_token: 3 });
+    await flush();
+    expect(deps.setFavoriteIds).not.toHaveBeenCalled();
+    expect(deps.setOAuthUser).not.toHaveBeenCalled();
+    expect(mocks.acknowledgeStartupCatalogSync).not.toHaveBeenCalled();
   });
 });

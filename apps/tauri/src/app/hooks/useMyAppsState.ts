@@ -5,6 +5,7 @@
  * 安装域与更新域共享同一份已装列表状态，卸载即清残留更新项，无需跨 Hook 桥接。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { StartupSnapshot } from '../../services/api/settings';
 import type { TFunction } from 'i18next';
 import type { AppSummary, InstalledApp, UpdateItem, UpdateRule, ViewType } from '../../types';
 import { hydrateCardsByIds } from '../../services/repoEnrichCache';
@@ -27,6 +28,7 @@ import { useLatestRef } from './mountCtx';
 const MANAGED_LOAD_TIMEOUT_MS = 8000;
 
 interface UseMyAppsStateParams {
+  startupSnapshot?: Promise<StartupSnapshot>;
   currentView: ViewType;
   catalogLists: Pick<CatalogListsStore, 'apps' | 'setApps' | 'setFullCatalogApps'>;
   searchQuery: string;
@@ -39,6 +41,7 @@ interface UseMyAppsStateParams {
 }
 
 export function useMyAppsState({
+  startupSnapshot,
   currentView,
   catalogLists,
   searchQuery,
@@ -61,7 +64,14 @@ export function useMyAppsState({
     onVersionDetectedRef.current();
   }, []);
 
+  const firstInventory = useRef(true);
+  const onInventoryReady = useCallback(() => {
+    const initial = firstInventory.current;
+    firstInventory.current = false;
+    if (!initial || !startupSnapshot) notifyVersionDetected();
+  }, [notifyVersionDetected, startupSnapshot]);
   const installDomain = useInstallState({
+    startupSnapshot,
     currentView,
     apps: catalogLists.apps,
     appsById,
@@ -70,7 +80,7 @@ export function useMyAppsState({
     onAppRemoved: notifyUpdateRemoved,
     onAppInstalled: notifyUpdateRemoved,
     onVersionDetected: notifyVersionDetected,
-    onInventoryReady: notifyVersionDetected,
+    onInventoryReady,
     installedState,
   });
   const installExecutor = useMemo(
@@ -81,6 +91,7 @@ export function useMyAppsState({
     [installDomain.handleUpdateApp, installDomain.handleBatchUpdateApp],
   );
   const updatesDomain = useUpdatesState({
+    startupSnapshot,
     catalogLists,
     setInstalledApps: installDomain.setInstalledApps,
     inventory: installedApps,

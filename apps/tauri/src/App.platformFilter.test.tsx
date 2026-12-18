@@ -502,8 +502,10 @@ vi.mock('./services/api', () => {
             is_stale: false,
           });
         }
-        if (prop === 'getPlatformsLite') {
-          return async (id: string) => ({ id, platforms: [], is_stale: id === 'acme/win-tool' });
+        if (prop === 'getPlatformsLiteBatch') {
+          return async (ids: string[]) => ids.map(id => ({
+            id, input_ids: [id], result: { id, platforms: [], is_stale: id === 'acme/win-tool' },
+          }));
         }
         if (prop === 'recordSearchQuery') return async () => undefined;
         if (prop === 'searchAppsOnline') return async (query: string) => {

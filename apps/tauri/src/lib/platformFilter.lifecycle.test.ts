@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as lib from './platformFilter';
 import {
   LOADING_SETTLE_MS,
-  LITE_BATCH_SIZE,
   LITE_TARGET_CAP,
   collectListLoadingKeys,
   createInflightGuard,
@@ -23,9 +22,8 @@ afterEach(() => {
 });
 
 describe('platformFilter 深模块：常量与主列表/榜单同口径', () => {
-  it('settle 15s、lite 分批 5、上限 20', () => {
+  it('settle 15s、lite 上限 20', () => {
     expect(LOADING_SETTLE_MS).toBe(15_000);
-    expect(LITE_BATCH_SIZE).toBe(5);
     expect(LITE_TARGET_CAP).toBe(20);
   });
 });
@@ -126,12 +124,13 @@ describe('platformFilter 深模块：lite 批量 + settle 定时', () => {
         { key: 's/stale', liteId: 's/stale' },
         { key: 'f/fail', liteId: 'f/fail' },
       ],
-      async (liteId) => {
-        if (liteId === 'c/ok') return { platforms: ['windows'], is_stale: false };
-        if (liteId === 'e/empty') return { platforms: [], is_stale: false };
-        if (liteId === 's/stale') return { platforms: [], is_stale: true };
-        throw new Error('offline');
-      },
+      async (ids) => ids.map(id => ({
+        id,
+        input_ids: [id],
+        ...(id === 'f/fail' ? { error: 'offline' } : {
+          result: { id, platforms: id === 'c/ok' ? ['windows'] : [], is_stale: id === 's/stale' },
+        }),
+      })),
     );
     expect(patched.get('c/ok')).toEqual(['windows']);
     expect(confirmedEmpty).toEqual(['e/empty']);
@@ -142,7 +141,7 @@ describe('platformFilter 深模块：lite 批量 + settle 定时', () => {
   it('runLiteBatch：shouldAbort 即整批丢弃', async () => {
     const { patched, confirmedEmpty } = await runLiteBatch(
       [{ key: 'c/ok', liteId: 'c/ok' }],
-      async () => ({ platforms: ['windows'], is_stale: false }),
+      async () => [{ id: 'c/ok', input_ids: ['c/ok'], result: { id: 'c/ok', platforms: ['windows'] } }],
       () => true,
     );
     expect(patched.size).toBe(0);

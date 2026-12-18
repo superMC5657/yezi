@@ -41,7 +41,7 @@ pub use platform_filter::{
     match_platform_set_with_loading, normalize_loading_key, parse_selected_platforms_json,
     platform_load_state, select_list_lite_targets, serialize_selected_platforms_json,
     toggle_platform_set, PlatformCounts, PlatformFilterStore, PlatformId, PlatformLiteTarget,
-    PlatformLoadState, LITE_BATCH_SIZE, LITE_TARGET_CAP, LOADING_SETTLE_MS, PLATFORM_IDS,
+    PlatformLoadState, LITE_TARGET_CAP, LOADING_SETTLE_MS, PLATFORM_IDS,
     UI_PREF_PLATFORM_FILTER_KEY,
 };
 pub use repo_enrich_cache::{

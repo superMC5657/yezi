@@ -39,6 +39,13 @@ export interface PlatformsLiteResult {
   is_stale?: boolean | null;
 }
 
+export interface PlatformLiteBatchItem {
+  id: string;
+  input_ids: string[];
+  result?: PlatformsLiteResult;
+  error?: string;
+}
+
 export interface AppIconCycleResult {
   url: string;
   level: number;
@@ -66,6 +73,10 @@ export const CMD = {
   getSearchListCache: 'get_search_list_cache',
   saveSearchListCache: 'save_search_list_cache',
   getPlatformsLite: 'get_platforms_lite',
+  getPlatformsLiteBatch: 'get_platforms_lite_batch',
+  getStartupSnapshot: 'get_startup_snapshot',
+  getStartupCatalogSyncToken: 'get_startup_catalog_sync_token',
+  acknowledgeStartupCatalogSync: 'acknowledge_startup_catalog_sync',
   installedInventoryJson: 'installed_inventory_json',
   getInstalledApps: 'get_installed_apps',
   installApp: 'install_app',
@@ -231,6 +242,10 @@ export const tauriApi = {
   getSearchListCache: catalogApi.getSearchListCache,
   saveSearchListCache: catalogApi.saveSearchListCache,
   getPlatformsLite: catalogApi.getPlatformsLite,
+  getPlatformsLiteBatch: catalogApi.getPlatformsLiteBatch,
+  getStartupSnapshot: settingsApi.getStartupSnapshot,
+  getStartupCatalogSyncToken: settingsApi.getStartupCatalogSyncToken,
+  acknowledgeStartupCatalogSync: settingsApi.acknowledgeStartupCatalogSync,
   getReadmeVariants: catalogApi.getReadmeVariants,
   fetchOrCacheAssetUrl: catalogApi.fetchOrCacheAssetUrl,
   getCategoryApps: catalogApi.getCategoryApps,

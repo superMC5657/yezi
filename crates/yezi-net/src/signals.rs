@@ -156,6 +156,14 @@ impl RuntimeSignals {
             oauth_token.map(|token| yezi_model::sha256_digest_hex(token.as_bytes()));
     }
 
+    /// Opaque credential session, distinct even if a new login has the same name or token.
+    pub fn auth_generation(&self) -> u64 {
+        self.oauth_session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .generation
+    }
+
     pub fn is_auth_generation(&self, generation: u64) -> bool {
         self.oauth_session
             .lock()

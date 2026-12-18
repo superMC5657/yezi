@@ -1,5 +1,6 @@
 import { useLatestCallback } from './mountCtx';
 import { useMemo, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import type { StartupSnapshot } from '../../services/api/settings';
 import type { TFunction } from 'i18next';
 import type {
   AppSummary,
@@ -26,6 +27,7 @@ export type BatchInstallOutcome = 'pending' | 'installed' | 'cancelled' | 'skipp
 export { isCancelledDownloadError };
 
 interface UseInstallStateParams {
+  startupSnapshot?: Promise<StartupSnapshot>;
   currentView: ViewType;
   apps: AppSummary[];
   /** 可选全量目录索引（小写规范 id → 摘要），用于补全下载任务展示名与图标。 */
@@ -66,6 +68,7 @@ type InstallRunResult =
   | { status: 'failed' };
 
 export function useInstallState({
+  startupSnapshot,
   currentView,
   apps,
   appsById,
@@ -113,7 +116,7 @@ export function useInstallState({
     handleDismissDownloadTask,
     handleClearFinishedDownloads,
     handleRevealDownloadFile,
-  } = useDownloadTasks({ apps, appsById, installedApps, showToast, t });
+  } = useDownloadTasks({ apps, appsById, installedApps, showToast, t, startupSnapshot });
 
   // 安装集合经 ref 同步维护，回调引用稳定且同 tick 连续重试不读到陈旧集合
   const installingRef = useRef<Set<string>>(new Set());

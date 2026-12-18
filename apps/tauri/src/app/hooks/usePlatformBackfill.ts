@@ -103,7 +103,7 @@ async function executeLiteBackfillBatch(opts: {
   try {
     const { patched, confirmedEmpty } = await runLiteBatch(
       runTargets,
-      (liteId) => tauriApi.getPlatformsLite(liteId, opts.forceRefresh),
+      (ids) => tauriApi.getPlatformsLiteBatch(ids, opts.forceRefresh),
       () => opts.seqGuard.isStale(opts.seq),
     );
     if (opts.seqGuard.isStale(opts.seq)) return;

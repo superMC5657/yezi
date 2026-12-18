@@ -1,3 +1,4 @@
+import { controlledPlatformBatch } from '../../test/controlledPlatformBatch';
 /** 测试 `StarredFeed` 的分页拉取、登录态归属隔离与缓存恢复。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -47,6 +48,9 @@ const baseProps = {
 };
 
 beforeEach(async () => {
+  vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
   await i18n.changeLanguage('zh-CN');
   resetStarredFeedMemory();
   clearSearchListCache();
