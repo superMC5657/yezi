@@ -37,6 +37,8 @@ pub use settings::*;
 pub use update_results::UpdateCheckRow;
 
 #[cfg(test)]
+mod dao_scope_tests;
+#[cfg(test)]
 mod tests;
 
 use rusqlite::{Connection, Result};
@@ -116,6 +118,30 @@ impl Database {
         &self.conn
     }
 
+    pub(crate) fn query_row_opt_cached<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        use rusqlite::OptionalExtension;
+        self.conn
+            .prepare_cached(sql)?
+            .query_row(params, read)
+            .optional()
+    }
+
+    pub(crate) fn scoped_write_with_error<T, E: From<rusqlite::Error>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        if self.conn.is_autocommit() {
+            self.write_transaction(f)
+        } else {
+            f()
+        }
+    }
+
     /// 静态 SQL 查询：语句经 `prepare_cached` 复用（LRU 容量见 [`STATEMENT_CACHE_CAPACITY`]）。
     pub(crate) fn query_vec<T, P, F>(&self, sql: &str, params: P, f: F) -> Result<Vec<T>>
     where
@@ -164,6 +190,13 @@ impl Database {
 
     /// 以 `BEGIN IMMEDIATE` 包裹一组写操作，失败时回滚并返回错误。
     pub fn with_immediate_transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.write_transaction(f)
+    }
+
+    fn write_transaction<T, E: From<rusqlite::Error>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let inventory = self.inventory.clone();
         let restore = || self.inventory.restore(&inventory);
@@ -175,7 +208,7 @@ impl Database {
                 if let Err(e) = self.conn.execute_batch("COMMIT") {
                     restore();
                     let _ = self.conn.execute_batch("ROLLBACK");
-                    return Err(e);
+                    return Err(e.into());
                 }
                 Ok(v)
             }

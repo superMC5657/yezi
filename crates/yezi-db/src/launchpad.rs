@@ -1,5 +1,5 @@
 use super::{clean, now_secs, Database};
-use rusqlite::{params, OptionalExtension, Result};
+use rusqlite::{params, Result};
 use std::collections::HashMap;
 
 /// 广场清单快照单条至多 512 KiB，超限拒绝落盘。
@@ -131,15 +131,7 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT payload_json, cached_at FROM launchpad_feed_cache WHERE source_url = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some((row.get(0)?, row.get(1)?)))
-        } else {
-            Ok(None)
-        }
+        self.query_row_opt_cached("SELECT payload_json, cached_at FROM launchpad_feed_cache WHERE source_url = ?1 LIMIT 1", params![key], |r|Ok((r.get(0)?,r.get(1)?)))
     }
 
     /// 写入（覆盖）某清单源快照；载荷超过 `LAUNCHPAD_FEED_CACHE_MAX_BYTES` 时拒绝。
@@ -192,19 +184,17 @@ impl Database {
         let Some((repo_key, num)) = norm_discussion_key(discussion_repo, discussion_number) else {
             return Ok(None);
         };
-        self.conn
-            .query_row(
-                r#"
+        self.query_row_opt_cached(
+            r#"
                 SELECT discussion_repo, discussion_number, node_id, upvote_count, comments_count,
                        viewer_has_upvoted, stars, forks, latest_version, synced_at, repo_synced_at
                 FROM launchpad_discussion_cache
                 WHERE discussion_repo = ?1 AND discussion_number = ?2
                 LIMIT 1
                 "#,
-                params![repo_key, num],
-                row_to_discussion_state,
-            )
-            .optional()
+            params![repo_key, num],
+            row_to_discussion_state,
+        )
     }
 
     /// 批量读取讨论脉冲缓存，键为 `(小写 discussion_repo, discussion_number)`。
@@ -219,27 +209,24 @@ impl Database {
         if normalized.is_empty() {
             return Ok(HashMap::new());
         }
-        let mut repos: Vec<&str> = normalized.iter().map(|(r, _)| r.as_str()).collect();
-        repos.sort_unstable();
-        repos.dedup();
-        let placeholders = std::iter::repeat_n("?", repos.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT discussion_repo, discussion_number, node_id, upvote_count, comments_count, \
-                    viewer_has_upvoted, stars, forks, latest_version, synced_at, repo_synced_at \
-             FROM launchpad_discussion_cache WHERE discussion_repo IN ({placeholders})"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(repos), row_to_discussion_state)?;
-        let wanted: std::collections::HashSet<(String, u64)> =
-            normalized.into_iter().map(|(r, n)| (r, n as u64)).collect();
-        let mut out = HashMap::with_capacity(wanted.len());
-        for row in rows {
-            let st = row?;
-            let key = (st.discussion_repo.clone(), st.discussion_number);
-            if wanted.contains(&key) {
-                out.insert(key, st);
+        let mut out = HashMap::with_capacity(normalized.len());
+        for chunk in normalized.chunks(super::BATCH_CHUNK / 2) {
+            let pairs = vec!["(?,?)"; chunk.len()].join(",");
+            let sql = format!("SELECT discussion_repo, discussion_number, node_id, upvote_count, comments_count,
+                    viewer_has_upvoted, stars, forks, latest_version, synced_at, repo_synced_at
+                FROM launchpad_discussion_cache WHERE (discussion_repo,discussion_number) IN (VALUES {pairs})");
+            let args = chunk.iter().flat_map(|(repo, num)| {
+                [repo as &dyn rusqlite::ToSql, num as &dyn rusqlite::ToSql]
+            });
+            for state in self.query_vec_uncached(
+                &sql,
+                rusqlite::params_from_iter(args),
+                row_to_discussion_state,
+            )? {
+                out.insert(
+                    (state.discussion_repo.clone(), state.discussion_number),
+                    state,
+                );
             }
         }
         Ok(out)

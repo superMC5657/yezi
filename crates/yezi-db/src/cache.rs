@@ -64,17 +64,11 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
+        self.query_row_opt_cached(
             "SELECT payload_json, cached_at FROM trend_board_cache WHERE cache_key = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            let payload: String = row.get(0)?;
-            let cached_at: i64 = row.get(1)?;
-            Ok(Some((payload, cached_at)))
-        } else {
-            Ok(None)
-        }
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// 榜缓存二级落盘写。
@@ -149,15 +143,11 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
+        self.query_row_opt_cached(
             "SELECT payload_json, cached_at FROM starred_feed_cache WHERE cache_key = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some((row.get(0)?, row.get(1)?)))
-        } else {
-            Ok(None)
-        }
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// 写入 Star 同步快照（键/范围/载荷 trim 后为空即跳过，超 64 KiB 拒绝）。
@@ -243,15 +233,7 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT payload_json, cached_at, has_private FROM search_list_cache WHERE cache_key = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)))
-        } else {
-            Ok(None)
-        }
+        self.query_row_opt_cached("SELECT payload_json, cached_at, has_private FROM search_list_cache WHERE cache_key = ?1 LIMIT 1", params![key], |r|Ok((r.get(0)?,r.get(1)?,r.get::<_, i64>(2)? != 0)))
     }
 
     /// 写入在线搜索列表快照（键/查询/载荷 trim 后为空即跳过，超 64 KiB 拒绝），写后裁剪超量行。
@@ -431,14 +413,11 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {ASSET_CACHE_COLUMNS} FROM asset_cache WHERE url = ?1 LIMIT 1"
-        ))?;
-        let mut rows = stmt.query(params![key])?;
-        match rows.next()? {
-            Some(row) => Ok(Some(asset_record_from_row(row)?)),
-            None => Ok(None),
-        }
+        self.query_row_opt_cached(
+            &format!("SELECT {ASSET_CACHE_COLUMNS} FROM asset_cache WHERE url = ?1 LIMIT 1"),
+            params![key],
+            asset_record_from_row,
+        )
     }
 
     /// 写入或更新缓存记录，经 `RETURNING` 一次返回落库后的完整行（含冲突更新保留的 `hits`）。
@@ -485,8 +464,7 @@ impl Database {
             RETURNING {ASSET_CACHE_COLUMNS}
             "#
         );
-        self.conn.query_row(
-            &sql,
+        self.conn.prepare_cached(&sql)?.query_row(
             params![
                 raw,
                 hash,
@@ -584,6 +562,7 @@ impl Database {
             return Ok(0);
         }
         let mut removed: usize = 0;
+        let mut removed_paths = std::collections::HashSet::new();
         let mut remaining_hashes: std::collections::HashSet<String> =
             rows.iter().map(|(h, _, _, _)| h.clone()).collect();
         for (hash, local_path, size, _) in &rows {
@@ -601,7 +580,7 @@ impl Database {
                         let len = meta.len();
                         if std::fs::remove_file(&cand).is_ok() {
                             freed_fs = freed_fs.saturating_add(len);
-                            scanned.retain(|(p, _, _)| p != &cand);
+                            removed_paths.insert(cand);
                         }
                     }
                 }
@@ -622,6 +601,7 @@ impl Database {
         if fs_count <= max_files && fs_bytes <= max_bytes {
             return Ok(removed);
         }
+        scanned.retain(|(p, _, _)| !removed_paths.contains(p));
         scanned.sort_by_key(|e| e.2);
         for (path, len, _) in scanned {
             if fs_count <= max_files && fs_bytes <= max_bytes {

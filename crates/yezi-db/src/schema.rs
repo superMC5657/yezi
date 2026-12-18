@@ -398,6 +398,8 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_custom_apps_archived ON custom_apps(archived);
 
+            CREATE INDEX IF NOT EXISTS idx_custom_apps_library_id_nocase ON custom_apps(id COLLATE NOCASE) WHERE archived=0 AND status IN ('collected', 'local_collected', 'submitted');
+
             CREATE INDEX IF NOT EXISTS idx_custom_apps_status ON custom_apps(status);
 
             -- 更新中心持久化（update-results cache）：一次手动刷新对每个已安装应用的判定快照。

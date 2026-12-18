@@ -15,7 +15,7 @@ pub struct Installation {
 
 impl Database {
     pub fn deb_pending_intents(&self) -> Result<Vec<(String, String, String, String)>> {
-        let mut stmt=self.conn.prepare("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed') ORDER BY rowid")?;
+        let mut stmt=self.conn.prepare_cached("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed') ORDER BY rowid")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect()
     }
@@ -25,12 +25,10 @@ impl Database {
     /// A scanner selection may resolve a finished-but-unattributed install;
     /// it must never replace an operation whose producer still owns recovery.
     pub fn deb_entry_intent(&self, app: &str) -> Result<Option<(String, String)>> {
-        use rusqlite::OptionalExtension;
-        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations o WHERE kind='deb_install' AND app_id=?1 AND (status IN ('deb_wait','deb_observed','deb_partial','deb_unattributed') OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE i.app_id=?1 AND i.installation_id=o.installation_id AND i.generation=o.generation))) ORDER BY rowid DESC LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+        self.query_row_opt_cached("SELECT snapshot,status FROM lifecycle_operations o WHERE kind='deb_install' AND app_id=?1 AND (status IN ('deb_wait','deb_observed','deb_partial','deb_unattributed') OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE i.app_id=?1 AND i.installation_id=o.installation_id AND i.generation=o.generation))) ORDER BY rowid DESC LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?)))
     }
     pub fn deb_repair_intent(&self, app: &str) -> Result<Option<(String, String)>> {
-        use rusqlite::OptionalExtension;
-        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status IN ('deb_partial','deb_unattributed') ORDER BY rowid LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+        self.query_row_opt_cached("SELECT snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status IN ('deb_partial','deb_unattributed') ORDER BY rowid LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?)))
     }
     /// A release build belongs to the exact active instance, not the catalog id.
     pub fn deployed_deb_release(
@@ -60,9 +58,9 @@ impl Database {
         .flatten())
     }
     pub fn installation(&self, id: &str) -> Result<Installation> {
-        self.conn.query_row(
+        self.conn.prepare_cached(
             "SELECT installation_id,generation,preview_epoch,layout,ownership,file_proof,removal_grant
-             FROM installation_instances WHERE app_id=?1", [id],
+             FROM installation_instances WHERE app_id=?1")?.query_row([id],
             |r| Ok(Installation {
                 installation_id: r.get(0)?, generation: r.get(1)?, preview_epoch: r.get(2)?,
                 layout: r.get(3)?, ownership: r.get(4)?, file_proof: r.get(5)?, removal_grant: r.get(6)?,
@@ -140,17 +138,13 @@ impl Database {
     }
 
     pub fn in_write_scope<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        if self.conn.is_autocommit() {
-            self.with_immediate_transaction(f)
-        } else {
-            f()
-        }
+        self.scoped_write_with_error(f)
     }
 }
 
 impl Database {
     pub fn next_action_epoch(&self, resource: &str) -> Result<i64> {
-        self.conn.query_row("INSERT INTO lifecycle_previews VALUES(?1,1) ON CONFLICT(resource) DO UPDATE SET epoch=epoch+1 RETURNING epoch",[resource],|r|r.get(0))
+        self.conn.prepare_cached("INSERT INTO lifecycle_previews VALUES(?1,1) ON CONFLICT(resource) DO UPDATE SET epoch=epoch+1 RETURNING epoch")?.query_row([resource],|r|r.get(0))
     }
     pub fn claim_action_epoch(&self, resource: &str, epoch: i64) -> Result<bool> {
         Ok(self.exec_write(

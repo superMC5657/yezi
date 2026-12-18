@@ -16,4 +16,5 @@ thiserror.workspace = true
 log = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["limits","trace"] }
 tempfile.workspace = true

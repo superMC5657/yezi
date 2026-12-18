@@ -402,13 +402,7 @@ impl Database {
             "SELECT {} FROM catalog_apps WHERE id = ?1 AND ({VISIBLE_REMOTE}) LIMIT 1",
             SELECT_CATALOG_COLS
         );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut rows = stmt.query(params![cleaned])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some(row_to_catalog_item(row)?))
-        } else {
-            Ok(None)
-        }
+        self.query_row_opt_cached(&sql, params![cleaned], row_to_catalog_item)
     }
 
     /// 从应用详情回写更新 `catalog_apps` 对应行（stale 跳过；仅更新表内已存在行，不插入未收录应用）。

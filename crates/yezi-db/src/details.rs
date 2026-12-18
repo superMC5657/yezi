@@ -111,7 +111,7 @@ impl Database {
         app_id: &str,
         ttl_seconds: Option<i64>,
     ) -> Result<Option<AppDetail>> {
-        let cleaned = clean(app_id);
+        let cleaned = clean(app_id).to_lowercase();
         if cleaned.is_empty() {
             return Ok(None);
         }
@@ -120,10 +120,9 @@ impl Database {
             "SELECT {} FROM app_details WHERE app_id = ?1 LIMIT 1",
             SELECT_DETAIL_COLS
         );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut rows = stmt.query(params![cleaned])?;
-        if let Some(row) = rows.next()? {
-            let detail = row_to_app_detail(row)?;
+        if let Some(detail) =
+            self.query_row_opt_cached(&sql, params![cleaned], row_to_app_detail)?
+        {
             let cached_at = detail.cached_at.unwrap_or(0);
             if let Some(ttl) = ttl_seconds {
                 if ttl > 0 {
@@ -148,7 +147,10 @@ impl Database {
         app_ids: &[String],
         with_releases: bool,
     ) -> Result<HashMap<String, AppDetail>> {
-        let keys = dedup_clean_refs(app_ids);
+        let keys: Vec<_> = dedup_clean_refs(app_ids)
+            .into_iter()
+            .map(str::to_lowercase)
+            .collect();
         let releases_col = if with_releases { "releases_json" } else { "''" };
         let rows = self.query_in_chunks(
             &keys,
@@ -169,7 +171,7 @@ impl Database {
     pub fn touch_app_detail(&self, app_id: &str, new_cached_at: i64) -> Result<()> {
         self.exec_write(
             "UPDATE app_details SET cached_at = ?1 WHERE app_id = ?2",
-            params![new_cached_at, clean(app_id)],
+            params![new_cached_at, clean(app_id).to_lowercase()],
         )?;
         Ok(())
     }
@@ -181,7 +183,7 @@ impl Database {
         app_id: &str,
         latest_version: &str,
     ) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         let ver = latest_version.trim();
         if clean_id.is_empty() || ver.is_empty() {
             return Ok(false);
@@ -200,7 +202,7 @@ impl Database {
         latest_version: &str,
         new_cached_at: i64,
     ) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         let ver = latest_version.trim();
         if clean_id.is_empty() || ver.is_empty() {
             return Ok(false);
@@ -214,7 +216,7 @@ impl Database {
 
     /// 写入或更新 `app_details` 行。
     pub fn save_app_detail(&self, app_id: &str, detail: &AppDetail) -> Result<()> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         if clean_id.is_empty() {
             return Ok(());
         }
@@ -303,24 +305,15 @@ impl Database {
         &self,
         endpoint_urls: &[&str],
     ) -> Result<HashMap<String, (String, String)>> {
-        if endpoint_urls.is_empty() {
-            return Ok(Default::default());
-        }
-        let placeholders = vec!["?"; endpoint_urls.len()].join(",");
-        let sql = format!(
-            "SELECT endpoint_url, etag, payload_json FROM api_etag_cache WHERE endpoint_url IN ({placeholders})"
-        );
-        let rows = self.query_vec_uncached(
-            &sql,
-            rusqlite::params_from_iter(endpoint_urls.iter()),
-            |row| Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?))),
-        )?;
+        let rows = self.query_in_chunks(endpoint_urls, |p| format!(
+            "SELECT endpoint_url, etag, payload_json FROM api_etag_cache WHERE endpoint_url IN ({p})"
+        ), |r| Ok((r.get::<_,String>(0)?,(r.get(1)?,r.get(2)?))))?;
         Ok(rows.into_iter().collect())
     }
 
     /// 图标轮换写侧补齐：同步更新 `app_details.icon`，`cached_at` 保持不动。
     pub fn sync_detail_icon(&self, app_id: &str, new_icon: &str) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         if clean_id.is_empty() {
             return Ok(false);
         }
@@ -337,7 +330,7 @@ impl Database {
         app_id: &str,
         variants: &[ReadmeVariant],
     ) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         if clean_id.is_empty() || variants.is_empty() {
             return Ok(false);
         }
@@ -364,10 +357,10 @@ impl Database {
                 ORDER BY cached_at DESC, app_id ASC
                 LIMIT ?1
             )
-            AND app_id NOT IN (SELECT app_id FROM installed_apps)
-            AND app_id NOT IN (SELECT app_id FROM user_favorites)
-            AND app_id NOT IN (SELECT app_id FROM watched_apps)
-            AND app_id NOT IN (SELECT app_id FROM view_history)
+            AND app_id NOT IN (SELECT lower(app_id) FROM installed_apps)
+            AND app_id NOT IN (SELECT lower(app_id) FROM user_favorites)
+            AND app_id NOT IN (SELECT lower(app_id) FROM watched_apps)
+            AND app_id NOT IN (SELECT lower(app_id) FROM view_history)
             "#,
             params![max_rows as i64],
         )?;
@@ -392,7 +385,7 @@ impl Database {
             .collect();
         for chunk in keys.chunks(super::BATCH_CHUNK) {
             let ph = vec!["?"; chunk.len()].join(",");
-            let sql = format!("DELETE FROM app_details WHERE LOWER(app_id) IN ({ph})");
+            let sql = format!("DELETE FROM app_details WHERE app_id IN ({ph})");
             deleted += self.exec_write_uncached(&sql, rusqlite::params_from_iter(chunk.iter()))?;
         }
         Ok(deleted)
@@ -448,12 +441,12 @@ mod tests {
             is_stale: None,
             is_private: false,
         };
-        db.save_app_detail("acme/tool", &detail).unwrap();
+        db.save_app_detail("AcMe/Tool", &detail).unwrap();
 
         let hits = db
             .get_app_detail_summaries_batch(
                 &[
-                    " acme/tool ".to_string(),
+                    " AcME/tOOl ".to_string(),
                     "acme/tool".to_string(),
                     "nobody/here".to_string(),
                 ],

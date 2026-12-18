@@ -294,16 +294,10 @@ impl Database {
         if cleaned.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
+        self.query_row_opt_cached(
             "SELECT remote_url, cached_at FROM icon_cache_meta WHERE cache_key = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![cleaned])?;
-        if let Some(row) = rows.next()? {
-            let url: String = row.get(0)?;
-            let at: i64 = row.get(1)?;
-            Ok(Some((url, at)))
-        } else {
-            Ok(None)
-        }
+            params![cleaned],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 }

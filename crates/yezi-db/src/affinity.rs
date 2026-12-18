@@ -315,11 +315,7 @@ impl Database {
 
     /// 清空全部推荐负反馈，返回删除行数。
     pub fn clear_feed_feedback(&self) -> Result<usize> {
-        let count: i64 = self
-            .query_scalar_opt("SELECT COUNT(1) FROM user_feed_feedback", [])?
-            .unwrap_or(0);
-        self.exec_write("DELETE FROM user_feed_feedback", [])?;
-        Ok(count.max(0) as usize)
+        self.exec_write("DELETE FROM user_feed_feedback", [])
     }
 
     /// 判断本地是否已存在指定 `relations` 集合中的任意仓库特征信号。
@@ -376,14 +372,13 @@ impl Database {
         let mut rows: Vec<(String, UncatalogedSignalBrief)> = Vec::new();
         for chunk in app_ids.chunks(UNCATALOGED_BRIEF_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(",");
-            // `app_details.app_id` 写入时不统一大小写，按小写比对
             let sql = format!(
-                "SELECT LOWER(app_id), name, owner, repo, description, description_en, category \
-                 FROM app_details WHERE LOWER(app_id) IN ({placeholders})"
+                "SELECT app_id, name, owner, repo, description, description_en, category \
+                 FROM app_details WHERE app_id IN ({placeholders})"
             );
             rows.extend(self.query_vec_uncached(
                 &sql,
-                rusqlite::params_from_iter(chunk.iter()),
+                rusqlite::params_from_iter(chunk.iter().map(|s| s.trim().to_lowercase())),
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -413,6 +408,7 @@ impl Database {
 
     /// 一次性加载画像所需的全部本地信号。
     pub fn load_raw_affinity_signals(&self) -> Result<RawAffinitySignals> {
+        self.in_read_scope(|| {
         let repo_signals = self.get_user_repo_signals()?;
         let user_stars = self.query_vec(
             "SELECT owner, repo, starred_at FROM user_stars ORDER BY starred_at DESC",
@@ -502,6 +498,7 @@ impl Database {
             interest_seeds,
             feedback,
             uncataloged_briefs,
+        })
         })
     }
 }
@@ -662,6 +659,9 @@ mod tests {
             [],
         )
         .unwrap();
+        // Simulate a mixed-case legacy row, then perform the actual normalizing migration.
+        db.conn.pragma_update(None, "user_version", 12).unwrap();
+        db.init_schema().unwrap();
         db.add_favorite("acme/player", true).unwrap();
         db.record_app_view_at("acme/viewed", 1_700_000_000).unwrap();
 

@@ -264,15 +264,7 @@ impl Database {
         if cleaned.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived FROM custom_apps WHERE id = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![cleaned])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some(row_to_entry(row)?))
-        } else {
-            Ok(None)
-        }
+        self.query_row_opt_cached("SELECT id, payload_json, status, pr_url, created_at, updated_at, archived FROM custom_apps WHERE id = ?1 LIMIT 1", params![cleaned], row_to_entry)
     }
 
     /// 在同一个写事务内核对身份并落盘。创建不覆盖任何状态的条目；
@@ -357,6 +349,7 @@ impl Database {
         id: &str,
         pr_url: &str,
     ) -> Result<CustomAppEntry, MarkSubmittedError> {
+        self.scoped_write_with_error(|| {
         let clean_url = validate_pr_url(pr_url).map_err(MarkSubmittedError::Invalid)?;
         let cleaned = clean(id);
         if cleaned.is_empty() {
@@ -405,6 +398,7 @@ impl Database {
             .map_err(MarkSubmittedError::Db)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
             .map_err(MarkSubmittedError::Db)
+        })
     }
 
     /// 标记为本地收录（`status=collected`），执行严格收录校验并保持 `is_verified=false`。
@@ -412,6 +406,7 @@ impl Database {
         &self,
         id: &str,
     ) -> Result<CustomAppEntry, MarkCollectedError> {
+        self.scoped_write_with_error(|| {
         let cleaned = clean(id);
         if cleaned.is_empty() {
             return Err(MarkCollectedError::Invalid("应用标识不可为空".to_string()));
@@ -458,6 +453,7 @@ impl Database {
             .map_err(MarkCollectedError::Db)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
             .map_err(MarkCollectedError::Db)
+        })
     }
 
     /// 退回草稿：`status=collected` → `draft`（未归档限定；已提交/已归档不退回，只读）。
@@ -466,6 +462,7 @@ impl Database {
         &self,
         id: &str,
     ) -> Result<CustomAppEntry, RevertCollectedError> {
+        self.scoped_write_with_error(|| {
         let cleaned = clean(id);
         if cleaned.is_empty() {
             return Err(RevertCollectedError::Invalid(
@@ -510,11 +507,13 @@ impl Database {
             .map_err(RevertCollectedError::Db)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
             .map_err(RevertCollectedError::Db)
+        })
     }
 
     /// 标记为未提交：`submitted` → `collected`（未归档限定），`pr_url` 清空，payload 原样保留。
     /// Issue 需在 GitHub 侧自行关闭（后端零网络）；撤下后可重新走收录/提交链路。
     pub fn withdraw_submitted(&self, id: &str) -> Result<CustomAppEntry, WithdrawSubmittedError> {
+        self.scoped_write_with_error(|| {
         let cleaned = clean(id);
         if cleaned.is_empty() {
             return Err(WithdrawSubmittedError::Invalid(
@@ -548,6 +547,7 @@ impl Database {
             .map_err(WithdrawSubmittedError::Db)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
             .map_err(WithdrawSubmittedError::Db)
+        })
     }
 
     /// 本地库列表：未归档的 collected 系 + `submitted`（overlay/发现页/搜索唯一口径，
@@ -692,6 +692,12 @@ pub enum MarkSubmittedError {
     Db(rusqlite::Error),
 }
 
+impl From<rusqlite::Error> for MarkSubmittedError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
 impl std::fmt::Display for MarkSubmittedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -715,6 +721,12 @@ impl From<MarkSubmittedError> for crate::AppError {
 pub enum MarkCollectedError {
     Invalid(String),
     Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for MarkCollectedError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
 }
 
 impl std::fmt::Display for MarkCollectedError {
@@ -742,6 +754,12 @@ pub enum RevertCollectedError {
     Db(rusqlite::Error),
 }
 
+impl From<rusqlite::Error> for RevertCollectedError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
 impl std::fmt::Display for RevertCollectedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -765,6 +783,12 @@ impl From<RevertCollectedError> for crate::AppError {
 pub enum WithdrawSubmittedError {
     Invalid(String),
     Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for WithdrawSubmittedError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
 }
 
 impl std::fmt::Display for WithdrawSubmittedError {
