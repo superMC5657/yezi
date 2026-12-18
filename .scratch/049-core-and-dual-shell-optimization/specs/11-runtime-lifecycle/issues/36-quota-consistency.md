@@ -40,3 +40,5 @@ Blocked by: 02, 22, 34
 - 02 事件 fence 后已包含于快照的旧配额帧通过运行内 revision 截断；不改变旧配额事件 JSON。Tauri 已有 recovery envelope 追加可选 `host_quotas`，缺失保留、真正空清除，初始迟到、旧代及重复终帧不回滚。对旧 React 真设置行，同一滞后空快照用例如预期失败；候选原 React 行、注册 Tauri IPC 与 MockRuntime 事件桥、GPUI 实际事件泵/设置行各自验证。
 - 宽回归发现候选初版深 README 查询在默认栈溢出；正式 35 对照同名绿。将观测序号存入共享状态、只在 HTTP future 中持有轻量 quota stamp 后，同名加相邻三条默认栈 4/4；未扩大运行/测试栈。最终 strict 修正仅去掉一个测试路径多余引用，并复跑配额组。原先假定下一帧就是 OAuthExpired 的五条宽回归也保留红记录。修后逐条匹配两条配额清除、一次原有过期事件和零重复，旧代仍不得发任何额外事件或吊销新账号。GPUI 对配额只通知对应资源，门禁通过推进真实前台调度和计数实际 Lagged 验证，未加全局重绘。
 - 正式 35 之上冻结候选，实际 Linux 回归：Core 单元 234（11 个既有 ignored）、DB 134、Net 145、Catalog 465、架构 24、GPUI 491（3 个既有 ignored；3 个本云固定 socket 过滤）、Tauri Linux MockRuntime 与 IPC 33；Tauri 前端类型检查与 186 文件 / 1980 测试、正式和 Demo 产物均通过。Rust 格式与全工作区全目标 Clippy -D warnings 均通过。仅 GPUI 在本云按约定跳过三个单实例 Unix socket 用例；未验实际 WebView 或原生 Windows/macOS。
+
+- 合并后的实现与回归提交：`439e87d5`。
