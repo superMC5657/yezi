@@ -522,7 +522,15 @@ fn place_appimage_with(
             .tempdir_in(parent)
             .map_err(failure)?;
         let backup = root.path().join("previous.AppImage");
-        journal.prepare(&backup)?;
+        journal
+            .prepare_switch(
+                crate::installer::publication::Object::AppImage,
+                dst,
+                &staged,
+                Some(&backup),
+                dst,
+            )
+            .map_err(|e| e.to_string())?;
         // Keep recovery storage even if relocation reports an uncertain result
         // after its filesystem write.
         let _ = root.keep();
@@ -530,9 +538,21 @@ fn place_appimage_with(
             .map_err(|e| format!("无法保全原 AppImage：{e}；恢复位置 {}", backup.display()))?;
         Some(backup)
     } else {
+        journal
+            .prepare_switch(
+                crate::installer::publication::Object::AppImage,
+                dst,
+                &staged,
+                None,
+                dst,
+            )
+            .map_err(|e| e.to_string())?;
         None
     };
     if let Err(err) = relocate(&staged, dst, &proof) {
+        if journal.publication.is_some() {
+            return Err(err.to_string());
+        }
         if let (Some(backup), Some(prior)) = (&backup, expected) {
             if let Err(restore) = relocate(backup, dst, prior) {
                 return Err(format!(

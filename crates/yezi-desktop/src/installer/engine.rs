@@ -176,6 +176,7 @@ impl InstallEngine {
         purge: bool,
     ) -> AppResult<super::leftovers::Outcome> {
         let _lock = state.install_locks().try_acquire(app_id)?;
+        super::publication::reconcile_app(state, &_lock, app_id)?;
         state.install_locks().approvals.invalidate(app_id);
         let started = std::time::Instant::now();
         let trace = yezi_net::z_log::new_trace_id();
@@ -272,6 +273,7 @@ impl InstallEngine {
         let _lock = locks
             .try_acquire(&req.app_id)
             .map_err(crate::AppError::from)?;
+        super::publication::reconcile_app(state, &_lock, &req.app_id)?;
         let mut req = req;
         if let Some(token) = req.binding_token.clone().filter(|t| {
             !t.starts_with(super::appx_receipt::CHOICE_PREFIX)
@@ -306,6 +308,13 @@ impl InstallEngine {
                 &mut attempt,
             )))
             .await;
+        let res = match res {
+            Err(error) => match super::publication::reconcile_app(state, &_lock, &req.app_id) {
+                Ok(()) => Err(error),
+                Err(recovery) => Err(format!("{error}；安装切换尚未恢复：{recovery}").into()),
+            },
+            success => success,
+        };
         match &res {
             Ok(installed) => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "install done")
@@ -894,7 +903,35 @@ impl InstallEngine {
         } else {
             None
         };
-        let journal = super::review::Previous::new(state, existing)?;
+        let journal = if install_plan.strategy.reversible_publication() {
+            #[cfg(windows)]
+            let shortcut = if existing.is_none()
+                && matches!(
+                    &install_plan.strategy,
+                    InstallStrategy::YeziPortableDir {
+                        create_shortcut: true,
+                        ..
+                    }
+                ) {
+                state
+                    .desktop_dir()
+                    .map(|dir| (dir, detail.core.name.clone()))
+            } else {
+                None
+            };
+            #[cfg(not(windows))]
+            let shortcut = None;
+            super::review::Previous::for_publication(
+                state,
+                &detail.core.id,
+                existing,
+                revision,
+                !(existing.is_some() && install_plan.mode == InstallMode::Update),
+                shortcut,
+            )?
+        } else {
+            super::review::Previous::new(state, existing)?
+        };
         #[cfg(target_os = "linux")]
         let (deb_result, receipt) = if matches!(
             &install_plan.strategy,
@@ -965,6 +1002,9 @@ impl InstallEngine {
             )
             .await?
         };
+
+        #[cfg(test)]
+        state.after_install_publication(&detail.core.id, Path::new(&exec_res.install_path));
 
         let final_scope = exec_res.override_scope.unwrap_or(install_plan.target_scope);
         let appx = super::capabilities::is_windows_app_package(Path::new(&asset.name));
@@ -1110,7 +1150,17 @@ impl InstallEngine {
             } else {
                 None
             };
-        {
+        #[cfg(windows)]
+        let linked = if let Some(publication) = &journal.publication {
+            let publication = publication.clone();
+            let name = installed_app.app_name.clone();
+            super::run_blocking(move || publication.publish_shortcut(&name)).await??
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let linked: Option<(PathBuf, String)> = None;
+        let committed = {
             let db = state.db()?;
             db.durable(|| {
                 if db.installation_revision(&installed_app.app_id)?!=revision { return Err(rusqlite::Error::InvalidQuery); }
@@ -1144,41 +1194,25 @@ impl InstallEngine {
                     managed::save_receipt(&db, &installed_app, &receipt)?;
                     intent.finish(&db)?;
                 }
-                Ok(())
-            })?;
-        }
-
-        #[cfg(windows)]
-        if existing.is_none()
-            && portable_proof.is_some()
-            && matches!(
-                install_plan.strategy,
-                InstallStrategy::YeziPortableDir {
-                    create_shortcut: true,
-                    ..
+                if let Some(publication) = &journal.publication {
+                    publication.finish(&db, &installed_app, linked.as_ref().map(|(path, proof)| (path.as_path(), proof.as_str())))?;
                 }
-            )
-        {
-            if let Some(desktop) = state.desktop_dir() {
-                let app = installed_app.clone();
-                let created = super::run_blocking(move || {
-                    paths::create_desktop_shortcut(
-                        &desktop,
-                        &app.app_name,
-                        Path::new(&app.install_path),
-                    )
-                })
-                .await?;
-                if let Some((link, proof)) = created {
-                    let db = state.db()?;
-                    if db.durable(||{
-                        if db.installation_revision(&installed_app.app_id)?!=revision+1{return Err(rusqlite::Error::InvalidQuery)}
-                        let instance=db.installation(&installed_app.app_id)?;
-                        db.exec_write("INSERT INTO desktop_shortcuts(installation_id,path,target,proof) VALUES(?1,?2,?3,?4)",
-                            rusqlite::params![instance.installation_id,link.to_string_lossy(),installed_app.install_path,proof])
-                    }).is_err(){log::warn!("快捷方式未登记，将保留该链接")}
+                Ok(())
+            })
+        };
+        #[cfg(all(test, target_os = "linux"))]
+        if committed.is_ok() {
+            super::publication::test_crash_at("after-commit");
+        }
+        if let Err(error) = committed {
+            // An I/O error at COMMIT does not by itself tell us whether
+            // SQLite persisted it. Never infer rollback from that error.
+            if let Some(publication) = &journal.publication {
+                if publication.committed(&installed_app)? {
+                    return Ok(installed_app);
                 }
             }
+            return Err(error.into());
         }
 
         Ok(installed_app)
@@ -2190,3 +2224,7 @@ mod tests {
         drop(guard_a2);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "publication_engine_tests.rs"]
+mod publication_engine_tests;

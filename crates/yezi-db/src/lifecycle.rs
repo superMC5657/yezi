@@ -177,3 +177,30 @@ impl Database {
             }))
     }
 }
+
+impl Database {
+    pub fn install_publication_state(
+        &self,
+        id: &str,
+        app: &str,
+    ) -> Result<Option<(String, String)>> {
+        self.query_row_opt_cached(
+            "SELECT status,snapshot FROM lifecycle_operations WHERE id=?1 AND app_id=?2 AND kind='install_publication'",
+            params![id, app], |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
+    pub fn pending_install_publications(&self, app: &str) -> Result<Vec<String>> {
+        self.query_vec(
+            "SELECT id FROM lifecycle_operations WHERE kind='install_publication' AND status='publishing' AND app_id=?1 ORDER BY rowid",
+            [app], |r| r.get(0),
+        )
+    }
+
+    pub fn apps_with_pending_publications(&self) -> Result<Vec<String>> {
+        self.query_vec(
+            "SELECT DISTINCT app_id FROM lifecycle_operations WHERE kind='install_publication' AND status='publishing'",
+            [], |r| r.get(0),
+        )
+    }
+}

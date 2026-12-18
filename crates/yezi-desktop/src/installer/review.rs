@@ -284,7 +284,12 @@ pub(super) fn removed_evidence(
 /// before moving the old object, and make the receipt final only together
 /// with the installation it belongs to. Uncertain entries stay read-only.
 #[derive(Clone, Default)]
-pub(super) struct Previous(Option<std::sync::Arc<PreviousIntent>>, #[cfg(test)] bool);
+pub(super) struct Previous {
+    intent: Option<std::sync::Arc<PreviousIntent>>,
+    #[cfg(test)]
+    fixture: bool,
+    pub(super) publication: Option<super::publication::Publication>,
+}
 struct PreviousIntent {
     db: std::sync::Arc<Mutex<yezi_db::Database>>,
     row: History,
@@ -315,52 +320,110 @@ impl Previous {
             can_rescan: false,
             can_delete: false,
         };
-        Ok(Self(
-            Some(std::sync::Arc::new(PreviousIntent {
+        Ok(Self {
+            intent: Some(std::sync::Arc::new(PreviousIntent {
                 db: state.history_db().ok_or("缺少恢复数据库")?,
                 row,
                 instance,
             })),
-            #[cfg(test)]
-            false,
-        ))
+            ..Self::default()
+        })
     }
 
     #[cfg(test)]
     pub(super) fn fixture() -> Self {
-        Self(None, true)
+        Self {
+            fixture: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn for_publication(
+        state: &dyn InstallerHost,
+        app_id: &str,
+        existing: Option<&InstalledApp>,
+        revision: i64,
+        replaces_instance: bool,
+        shortcut: Option<(std::path::PathBuf, String)>,
+    ) -> AppResult<Self> {
+        let mut previous = Self::new(state, existing)?;
+        previous.publication = Some(super::publication::Publication::new(
+            state,
+            app_id,
+            revision,
+            replaces_instance,
+            shortcut,
+        )?);
+        Ok(previous)
+    }
+
+    pub(super) fn prepare_switch(
+        &self,
+        kind: super::publication::Object,
+        target: &std::path::Path,
+        staged: &std::path::Path,
+        backup: Option<&std::path::Path>,
+        program: &std::path::Path,
+    ) -> AppResult<()> {
+        let Some(publication) = &self.publication else {
+            return match backup {
+                Some(path) => self.prepare(path).map_err(Into::into),
+                None => Ok(()),
+            };
+        };
+        let proven = super::publication::Proven {
+            kind,
+            target,
+            new: kind.prepare(staged)?,
+            backup: backup
+                .map(|path| {
+                    let old = self.intent.as_ref().ok_or("缺少原安装及恢复凭据")?;
+                    Ok::<_, crate::AppError>((path, kind.proof(target)?, old.row.id.clone()))
+                })
+                .transpose()?,
+            shortcut: publication.shortcut_for(program),
+        };
+        publication.begin(proven, |db| {
+            if let Some(path) = backup {
+                self.prepare_in(db, path)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn prepare(&self, path: &std::path::Path) -> Result<(), String> {
-        let Some(intent) = &self.0 else {
+        let Some(intent) = &self.intent else {
             #[cfg(test)]
-            if self.1 {
+            if self.fixture {
                 return Ok(());
             }
             return Err("缺少原安装及恢复凭据".into());
         };
-        let mut row = intent.row.clone();
-        row.backup = Some(path.to_str().ok_or("恢复路径不可记录")?.into());
-        let raw = serde_json::to_string(&row).map_err(|e| e.to_string())?;
         let db = intent.db.lock().map_err(|_| "恢复数据库不可用")?;
-        db.durable(|| {
-            if db.installation(&row.app_id)? != intent.instance {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            db.exec_write(
-                "INSERT INTO uninstall_history VALUES(?1,'previous',?2,unixepoch())",
-                params![row.id, raw],
-            )?;
-            Ok(())
-        })
-        .map_err(|e| format!("无法保全恢复记录，未替换：{e}"))
+        db.durable(|| self.prepare_in(&db, path))
+            .map_err(|e| format!("无法保全恢复记录，未替换：{e}"))
+    }
+
+    fn prepare_in(&self, db: &yezi_db::Database, path: &std::path::Path) -> rusqlite::Result<()> {
+        let intent = self.intent.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        let mut row = intent.row.clone();
+        row.backup = Some(path.to_str().ok_or(rusqlite::Error::InvalidQuery)?.into());
+        let raw = serde_json::to_string(&row).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if db.installation(&row.app_id)? != intent.instance {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        db.exec_write(
+            "INSERT INTO uninstall_history VALUES(?1,'previous',?2,unixepoch())",
+            params![row.id, raw],
+        )?;
+        Ok(())
     }
     pub(super) fn finish(
         &self,
         db: &yezi_db::Database,
         path: &std::path::Path,
     ) -> rusqlite::Result<()> {
-        let intent = self.0.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        let intent = self.intent.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
         let mut row = intent.row.clone();
         row.backup = Some(path.to_str().ok_or(rusqlite::Error::InvalidQuery)?.into());
         let json =

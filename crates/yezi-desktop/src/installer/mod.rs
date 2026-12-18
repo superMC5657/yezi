@@ -33,6 +33,7 @@ pub mod plan;
 pub mod platform;
 pub mod portable;
 mod protected;
+mod publication;
 mod recovery;
 mod review;
 pub mod rpm_deployment;
@@ -65,6 +66,9 @@ pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    #[cfg(test)]
+    fn after_install_publication(&self, _app: &str, _path: &std::path::Path) {}
+
     #[cfg(all(test, unix))]
     fn bundle_test_root(&self) -> Option<&std::path::Path> {
         None
@@ -140,6 +144,7 @@ pub trait InstallerHost: Sync {
 
 #[cfg(test)]
 pub(crate) struct TestInstallerHost {
+    pub after_publication: fn(&TestInstallerHost, &str, &std::path::Path),
     #[cfg(unix)]
     pub bundle_root: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
@@ -159,6 +164,7 @@ pub(crate) struct TestInstallerHost {
 impl TestInstallerHost {
     pub(crate) fn new(db: yezi_db::Database) -> Self {
         Self {
+            after_publication: |_, _, _| (),
             #[cfg(unix)]
             bundle_root: None,
             #[cfg(target_os = "linux")]
@@ -178,6 +184,10 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    fn after_install_publication(&self, app: &str, path: &std::path::Path) {
+        (self.after_publication)(self, app, path);
+    }
+
     #[cfg(unix)]
     fn bundle_test_root(&self) -> Option<&std::path::Path> {
         self.bundle_root.as_deref()
@@ -210,7 +220,6 @@ impl InstallerHost for TestInstallerHost {
     fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
         Some(self.db.clone())
     }
-    #[cfg(windows)]
     fn desktop_dir(&self) -> Option<std::path::PathBuf> {
         self.data_dir.as_ref().map(|p| p.join("Desktop"))
     }

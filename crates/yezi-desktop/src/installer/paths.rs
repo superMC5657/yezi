@@ -1,4 +1,3 @@
-#[cfg(any(target_os = "windows", test))]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -186,24 +185,48 @@ fn shortcut_powershell_invocation(
     (argv, envs)
 }
 
-#[cfg(target_os = "windows")]
-pub(super) fn create_desktop_shortcut(
+pub(super) fn desktop_shortcut_path(
     desktop: &Path,
     app_name: &str,
     exe_path: &Path,
-) -> Option<(PathBuf, String)> {
-    use std::os::windows::process::CommandExt;
+) -> Option<PathBuf> {
     if !exe_path.extension()?.eq_ignore_ascii_case("exe") {
         return None;
     }
     let name = format!("{}.lnk", sanitize_shortcut_name(app_name));
-    if !super::single_file::safe_component(&name) {
+    super::single_file::safe_component(&name).then(|| desktop.join(name))
+}
+
+#[cfg(windows)]
+pub(super) struct PreparedShortcut {
+    _stage: tempfile::TempDir,
+    staged: PathBuf,
+    link: PathBuf,
+    pub proof: String,
+}
+
+#[cfg(windows)]
+impl PreparedShortcut {
+    pub(super) fn publish(self) -> crate::AppResult<()> {
+        super::leftovers::quarantine_file(&self.staged, &self.link, &self.proof)?;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn prepare_desktop_shortcut(
+    link: &Path,
+    app_name: &str,
+    exe_path: &Path,
+) -> Option<PreparedShortcut> {
+    use std::os::windows::process::CommandExt;
+    let desktop = link.parent()?;
+    if desktop_shortcut_path(desktop, app_name, exe_path)?.as_path() != link
+        || !std::fs::symlink_metadata(link).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
         return None;
     }
-    let link = desktop.join(&name);
-    if !std::fs::symlink_metadata(&link).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-        return None;
-    }
+    let name = link.file_name()?;
     let stage = tempfile::tempdir_in(desktop).ok()?;
     let (argv, envs) = shortcut_powershell_invocation(app_name, exe_path);
     let shell = super::platform::windows::system_dir()
@@ -228,7 +251,24 @@ pub(super) fn create_desktop_shortcut(
     {
         return None;
     }
-    super::leftovers::quarantine_file(&generated, &link, &proof).ok()?;
+    Some(PreparedShortcut {
+        _stage: stage,
+        staged: generated,
+        link: link.to_owned(),
+        proof,
+    })
+}
+
+#[cfg(all(windows, test))]
+pub(super) fn create_desktop_shortcut(
+    desktop: &Path,
+    app_name: &str,
+    exe_path: &Path,
+) -> Option<(PathBuf, String)> {
+    let link = desktop_shortcut_path(desktop, app_name, exe_path)?;
+    let staged = prepare_desktop_shortcut(&link, app_name, exe_path)?;
+    let proof = staged.proof.clone();
+    staged.publish().ok()?;
     Some((link, proof))
 }
 

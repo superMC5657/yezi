@@ -218,6 +218,24 @@ pub enum InstallStrategy {
     },
 }
 
+impl InstallStrategy {
+    /// Switches with staged, reversible objects and an engine-owned commit.
+    /// Single-file deployments own their separate journal; native installers,
+    /// package managers and legacy external overlays are not ours to reverse.
+    pub(super) fn reversible_publication(&self) -> bool {
+        match self {
+            Self::YeziPortableDir { .. }
+            | Self::MacAppBundleSwap { .. }
+            | Self::LinuxAppImagePlace { .. } => true,
+            Self::NodePmUpgrade
+            | Self::ExternalInstaller { .. }
+            | Self::InPlaceSingleBinary { .. }
+            | Self::InPlaceSingleBinaryFromArchive { .. }
+            | Self::OverlayExternalDedicatedDir { .. } => false,
+        }
+    }
+}
+
 /// 完整的安装/更新执行计划。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallPlan {
