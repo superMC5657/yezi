@@ -58,6 +58,51 @@ impl ShortcutRoots {
     }
 }
 
+/// A scan owns its snapshots; no cross-scan cache can go stale.
+#[derive(Default)]
+pub(crate) struct ScanContext {
+    #[cfg(windows)]
+    registry: std::cell::OnceCell<crate::registry::RegistrySnapshot>,
+    #[cfg(windows)]
+    shortcuts: std::cell::OnceCell<ShortcutRoots>,
+    #[cfg(windows)]
+    drive_roots: std::cell::OnceCell<Vec<PathBuf>>,
+    #[cfg(target_os = "linux")]
+    desktops: std::cell::OnceCell<Vec<crate::linux::DesktopRecord>>,
+    #[cfg(all(test, target_os = "linux"))]
+    builds: std::cell::Cell<usize>,
+}
+
+impl ScanContext {
+    #[cfg(target_os = "linux")]
+    pub(super) fn desktops(&self) -> &[crate::linux::DesktopRecord] {
+        self.desktops.get_or_init(|| {
+            #[cfg(test)]
+            self.builds.set(self.builds.get() + 1);
+            crate::linux::read_desktop_records()
+        })
+    }
+    #[cfg(windows)]
+    pub(super) fn registry(&self) -> &crate::registry::RegistrySnapshot {
+        self.registry
+            .get_or_init(AppScanner::scan_uninstall_registry)
+    }
+    #[cfg(windows)]
+    fn shortcuts(&self) -> &ShortcutRoots {
+        self.shortcuts.get_or_init(ShortcutRoots::enumerate)
+    }
+    #[cfg(windows)]
+    pub(super) fn start_links(&self) -> impl Iterator<Item = &PathBuf> {
+        let links = self.shortcuts();
+        links
+            .user_start_menu
+            .0
+            .iter()
+            .chain(&links.common_start_menu.0)
+            .map(|(p, _)| p)
+    }
+}
+
 /// 候选名通用停用词，避免 `app` / `tool` / `test` 等通用词误命中系统命令。
 pub(crate) const CANDIDATE_STOP_WORDS: &[&str] = &[
     "microsoft",
@@ -241,20 +286,20 @@ impl AppScanner {
     #[cfg(target_os = "windows")]
     fn list_lnk_dir(root: &Path) -> LnkListing {
         let mut out = Vec::new();
-        if !root.is_dir() {
+        if !crate::scan_io::plain_dir(root) {
             return LnkListing(out);
         }
         let mut scan_dirs = vec![root.to_path_buf()];
-        if let Ok(entries) = std::fs::read_dir(root) {
+        if let Ok(entries) = crate::scan_io::read_dir(root) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_dir() {
+                if crate::scan_io::plain_dir(&p) {
                     scan_dirs.push(p);
                 }
             }
         }
         for sdir in scan_dirs {
-            if let Ok(entries) = std::fs::read_dir(&sdir) {
+            if let Ok(entries) = crate::scan_io::read_dir(&sdir) {
                 for entry in entries.flatten() {
                     let p = entry.path();
                     if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
@@ -295,90 +340,53 @@ impl AppScanner {
     /// 1. Windows 注册表深度检索 (HKLM, Wow6432Node, HKCU)：DisplayName/key 名与
     ///    token 命中后依次试 DisplayIcon / InstallLocation / UninstallString 同目录。
     #[cfg(target_os = "windows")]
-    fn registry_scan(tokens: &[String], config: &ScanConfig) -> Option<String> {
-        use winreg::enums::*;
-        use winreg::RegKey;
+    fn registry_scan(tokens: &[String], config: &ScanConfig, ctx: &ScanContext) -> Option<String> {
+        for app in &ctx.registry().raw {
+            if Self::registry_entry_matches_tokens(
+                &app.display_name,
+                app.registry_key.as_deref().unwrap_or_default(),
+                tokens,
+            ) {
+                // A. 检查 DisplayIcon
+                if let Some(icon) = &app.display_icon {
+                    if let Some(icon_path) = Self::clean_display_icon(icon) {
+                        if !Self::is_installer_or_cache_path(&icon_path) && icon_path.is_file() {
+                            return Some(icon_path.to_string_lossy().to_string());
+                        }
+                    }
+                }
 
-        let targets = [
-            (
-                HKEY_LOCAL_MACHINE,
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-            (
-                HKEY_LOCAL_MACHINE,
-                r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-            (
-                HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
-            ),
-        ];
-
-        for (hive, subpath) in targets {
-            let root = RegKey::predef(hive);
-            if let Ok(uninstall_key) = root.open_subkey(subpath) {
-                for key_name in uninstall_key.enum_keys().map_while(Result::ok) {
-                    if let Ok(app_key) = uninstall_key.open_subkey(&key_name) {
-                        let disp_name: String = app_key
-                            .get_value::<String, _>("DisplayName")
-                            .unwrap_or_default()
-                            .trim()
-                            .to_string();
-
-                        let is_match =
-                            Self::registry_entry_matches_tokens(&disp_name, &key_name, tokens);
-
-                        if is_match {
-                            // A. 检查 DisplayIcon
-                            if let Ok(icon) = app_key.get_value::<String, _>("DisplayIcon") {
-                                if let Some(icon_path) = Self::clean_display_icon(&icon) {
-                                    if !Self::is_installer_or_cache_path(&icon_path)
-                                        && icon_path.is_file()
-                                    {
-                                        return Some(icon_path.to_string_lossy().to_string());
-                                    }
-                                }
+                // B. 检查 InstallLocation
+                if let Some(loc) = &app.install_location {
+                    let clean_loc = loc.trim().trim_matches('"');
+                    let p = Path::new(clean_loc);
+                    if !clean_loc.is_empty() && !Self::is_installer_or_cache_path(p) {
+                        if p.is_file()
+                            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                        {
+                            return Some(p.to_string_lossy().to_string());
+                        }
+                        if p.is_dir() {
+                            if let Some(exe) = Self::find_exe_in_directory(p, config) {
+                                return Some(exe);
                             }
+                        }
+                    }
+                }
 
-                            // B. 检查 InstallLocation
-                            if let Ok(loc) = app_key.get_value::<String, _>("InstallLocation") {
-                                let clean_loc = loc.trim().trim_matches('"');
-                                let p = Path::new(clean_loc);
-                                if !clean_loc.is_empty() && !Self::is_installer_or_cache_path(p) {
-                                    if p.is_file()
-                                        && p.extension()
-                                            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                                    {
-                                        return Some(p.to_string_lossy().to_string());
-                                    }
-                                    if p.is_dir() {
-                                        if let Some(exe) = Self::find_exe_in_directory(p, config) {
-                                            return Some(exe);
-                                        }
-                                    }
-                                }
-                            }
-
-                            // C. 检查 UninstallString (若主程序同目录存在 uninstall.exe 等)
-                            if let Ok(uninst) = app_key.get_value::<String, _>("UninstallString") {
-                                let clean_un = uninst.trim().trim_matches('"');
-                                if let Some(first_arg) = clean_un
-                                    .split(" -")
-                                    .next()
-                                    .and_then(|s| s.split(" /").next())
-                                {
-                                    let p = Path::new(first_arg.trim_matches('"'));
-                                    if let Some(parent) = p.parent() {
-                                        if parent.is_dir()
-                                            && !Self::is_installer_or_cache_path(parent)
-                                        {
-                                            if let Some(exe) =
-                                                Self::find_exe_in_directory(parent, config)
-                                            {
-                                                return Some(exe);
-                                            }
-                                        }
-                                    }
+                // C. 检查 UninstallString (若主程序同目录存在 uninstall.exe 等)
+                if let Some(uninst) = &app.uninstall_string {
+                    let clean_un = uninst.trim().trim_matches('"');
+                    if let Some(first_arg) = clean_un
+                        .split(" -")
+                        .next()
+                        .and_then(|s| s.split(" /").next())
+                    {
+                        let p = Path::new(first_arg.trim_matches('"'));
+                        if let Some(parent) = p.parent() {
+                            if parent.is_dir() && !Self::is_installer_or_cache_path(parent) {
+                                if let Some(exe) = Self::find_exe_in_directory(parent, config) {
+                                    return Some(exe);
                                 }
                             }
                         }
@@ -391,26 +399,31 @@ impl AppScanner {
 
     /// 2. 跨驱动器常用软件根目录广度检索 (C:, D:, E:, F:, G: + LOCALAPPDATA/APPDATA)。
     #[cfg(target_os = "windows")]
-    fn drive_scan(tokens: &[String], config: &ScanConfig) -> Option<String> {
-        let mut search_dirs = Vec::new();
-        let drive_letters = ['C', 'D', 'E', 'F', 'G'];
-        for drive in drive_letters {
-            let p1 = format!("{}:\\Program Files", drive);
-            let p2 = format!("{}:\\Program Files (x86)", drive);
-            let p3 = format!("{}:\\Programs", drive);
-            let p4 = format!("{}:\\tools", drive);
-            let p5 = format!("{}:\\", drive);
+    fn drive_scan(tokens: &[String], config: &ScanConfig, ctx: &ScanContext) -> Option<String> {
+        let roots = ctx.drive_roots.get_or_init(|| {
+            let mut roots = Vec::new();
+            let drive_letters = ['C', 'D', 'E', 'F', 'G'];
+            for drive in drive_letters {
+                let p1 = format!("{}:\\Program Files", drive);
+                let p2 = format!("{}:\\Program Files (x86)", drive);
+                let p3 = format!("{}:\\Programs", drive);
+                let p4 = format!("{}:\\tools", drive);
+                let p5 = format!("{}:\\", drive);
 
-            for root_str in [p1, p2, p3, p4, p5] {
-                let root_path = PathBuf::from(root_str);
-                if root_path.is_dir() {
-                    for t in tokens {
-                        search_dirs.push(root_path.join(t));
+                for root_str in [p1, p2, p3, p4, p5] {
+                    let root_path = PathBuf::from(root_str);
+                    if root_path.is_dir() {
+                        roots.push(root_path);
                     }
                 }
             }
-        }
 
+            roots
+        });
+        let mut search_dirs: Vec<_> = roots
+            .iter()
+            .flat_map(|r| tokens.iter().map(move |t| r.join(t)))
+            .collect();
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             let local_path = PathBuf::from(local);
             for t in tokens {
@@ -458,19 +471,19 @@ impl AppScanner {
             install_location,
             display_icon,
             config_source.into(),
-            None,
+            &ScanContext::default(),
         )
     }
 
-    /// `resolve_executable_path` 本体；`shortcuts` 为调用方已枚举的快捷方式根（缺省时按需枚举）。
-    fn resolve_executable_path_with(
+    /// `resolve_executable_path` 本体；系统目录通过本轮上下文按需枚举。
+    pub(super) fn resolve_executable_path_with(
         install_location: Option<&str>,
         display_icon: Option<&str>,
         config: ScanConfig,
-        shortcuts: Option<&ShortcutRoots>,
+        ctx: &ScanContext,
     ) -> Option<String> {
-        #[cfg(not(target_os = "windows"))]
-        let _ = shortcuts;
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let _ = ctx;
 
         // 优先从 DisplayIcon 提取；指向 `.lnk` 时先解析目标主程序。
         if let Some(raw_icon) = display_icon {
@@ -526,7 +539,7 @@ impl AppScanner {
         // Linux 系统级嗅探（PATH、/usr/bin、/opt、desktop Exec）。
         #[cfg(target_os = "linux")]
         {
-            if let Some(found) = Self::resolve_linux_system_binary(&config) {
+            if let Some(found) = Self::linux_system_with(&config, ctx).map(|(p, _)| p) {
                 return Some(found);
             }
         }
@@ -559,14 +572,7 @@ impl AppScanner {
         // 4. 检查桌面或开始菜单中的快捷方式 (.lnk)（支持深入子目录）
         #[cfg(target_os = "windows")]
         {
-            let owned;
-            let roots = match shortcuts {
-                Some(roots) => roots,
-                None => {
-                    owned = ShortcutRoots::enumerate();
-                    &owned
-                }
-            };
+            let roots = ctx.shortcuts();
             let base_names: Vec<String> = config
                 .target_executables
                 .iter()
@@ -594,6 +600,15 @@ impl AppScanner {
         app_id: &str,
         repo: Option<&str>,
     ) -> Option<String> {
+        Self::resolve_installed_app_path_with_ctx(app_name, app_id, repo, &ScanContext::default())
+    }
+
+    pub(super) fn resolve_installed_app_path_with_ctx(
+        app_name: &str,
+        app_id: &str,
+        repo: Option<&str>,
+        ctx: &ScanContext,
+    ) -> Option<String> {
         let repo_str = repo.unwrap_or(app_id);
         // canonical id 形如 owner/repo，取 repo 段作为扫描候选基础
         let repo_base = repo_str.rsplit('/').next().unwrap_or(repo_str);
@@ -608,7 +623,7 @@ impl AppScanner {
         // 1. Windows 注册表深度检索 (HKLM, Wow6432Node, HKCU)
         #[cfg(target_os = "windows")]
         {
-            if let Some(found) = Self::registry_scan(&tokens, &config) {
+            if let Some(found) = Self::registry_scan(&tokens, &config, ctx) {
                 return Some(found);
             }
         }
@@ -616,7 +631,7 @@ impl AppScanner {
         // 2. 跨驱动器常用软件根目录广度检索 (C:, D:, E:, F:, G:)
         #[cfg(target_os = "windows")]
         {
-            if let Some(found) = Self::drive_scan(&tokens, &config) {
+            if let Some(found) = Self::drive_scan(&tokens, &config, ctx) {
                 return Some(found);
             }
         }
@@ -624,12 +639,8 @@ impl AppScanner {
         // 3. 开始菜单与桌面快捷方式探测与智能目标解构 (.lnk -> Target exe)；
         // 枚举结果留给第 5 步复用，不重复遍历同一批快捷方式目录。
         #[cfg(target_os = "windows")]
-        let shortcuts = ShortcutRoots::enumerate();
-        #[cfg(not(target_os = "windows"))]
-        let shortcuts = ShortcutRoots::default();
-        #[cfg(target_os = "windows")]
         {
-            if let Some(found) = Self::shortcut_scan(&tokens, &shortcuts) {
+            if let Some(found) = Self::shortcut_scan(&tokens, ctx.shortcuts()) {
                 return Some(found);
             }
         }
@@ -646,16 +657,14 @@ impl AppScanner {
         // Linux 系统级嗅探与 dpkg -L 回退。
         #[cfg(target_os = "linux")]
         {
-            if let Some(found) = Self::resolve_linux_system_binary(&config) {
+            if let Some(found) = Self::linux_system_with(&config, ctx).map(|(p, _)| p) {
                 return Some(found);
             }
-            if let Some(found) = Self::resolve_linux_via_dpkg(&tokens, &config) {
-                return Some(found);
-            }
+            Self::resolve_linux_via_dpkg(&tokens, &config)
         }
 
-        // 5. 解析可执行路径（复用第 3 步的快捷方式枚举）
-        Self::resolve_executable_path_with(None, None, config, Some(&shortcuts))
+        #[cfg(not(target_os = "linux"))]
+        Self::resolve_executable_path_with(None, None, config, ctx)
     }
 
     // Linux 桌面文件 / PATH / dpkg 解析
@@ -1145,6 +1154,11 @@ impl AppScanner {
     pub fn resolve_linux_system_binary_with_source(
         config: &ScanConfig,
     ) -> Option<(String, &'static str)> {
+        Self::linux_system_with(config, &ScanContext::default())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_system_with(config: &ScanConfig, ctx: &ScanContext) -> Option<(String, &'static str)> {
         // 候选裸名共享派生（与 installer_install / installer_query / via_dpkg 共用 helper）：
         // `target_executables`（原生大小写 + 小写 + `.exe` 退化裸名）+ `install_dirs` 切分 token。
         let (_, bare) =
@@ -1205,7 +1219,7 @@ impl AppScanner {
             return Some((found, "appimage"));
         }
         // 4. desktop Exec 解析（搜索目录见 `linux_desktop_dirs`）
-        if let Some(found) = Self::resolve_linux_via_desktop(&bare) {
+        if let Some(found) = Self::desktop_with(&bare, ctx) {
             return Some((found, "desktop"));
         }
         None
@@ -1225,7 +1239,7 @@ impl AppScanner {
             norm_tokens.push((t.clone(), Self::normalize_fs_token(last)));
         }
         // 枚举 /opt 一级子目录做归一化匹配。
-        if let Ok(entries) = std::fs::read_dir("/opt") {
+        if let Ok(entries) = crate::scan_io::read_dir("/opt") {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if !p.is_dir() || Self::is_installer_or_cache_path(&p) {
@@ -1318,7 +1332,7 @@ impl AppScanner {
         dirs.push(PathBuf::from("/opt/appimages"));
         dirs.push(PathBuf::from("/opt/AppImages"));
         for dir in dirs {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            let Ok(entries) = crate::scan_io::read_dir(&dir) else {
                 continue;
             };
             for entry in entries.flatten() {
@@ -1356,83 +1370,24 @@ impl AppScanner {
     /// 扫描 Linux `.desktop` 文件（仅精确匹配文件 stem 或 `Exec` 二进制名）并解析落盘路径。
     #[cfg(target_os = "linux")]
     pub fn resolve_linux_via_desktop(bare_tokens: &[String]) -> Option<String> {
-        let desktop_dirs = Self::linux_desktop_dirs();
-        // 收集候选 desktop 文件：stem 归一化精确 == token，或 Exec basename 精确 == token。
-        let mut candidate_files: Vec<PathBuf> = Vec::new();
-        for dir in &desktop_dirs {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if !p.is_file() {
-                    continue;
-                }
-                if p.extension()
-                    .is_none_or(|e| !e.eq_ignore_ascii_case("desktop"))
+        Self::desktop_with(bare_tokens, &ScanContext::default())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop_with(bare_tokens: &[String], ctx: &ScanContext) -> Option<String> {
+        for record in ctx.desktops() {
+            if Self::desktop_stem_matches_exact(&record.stem, bare_tokens)
+                || record
+                    .execs
+                    .iter()
+                    .any(|bin| Self::exec_basename_matches_exact(bin, bare_tokens))
+            {
+                if let Some(path) = record
+                    .execs
+                    .iter()
+                    .find_map(|bin| Self::resolve_binary_via_path(bin))
                 {
-                    continue;
-                }
-                let fname = p
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase();
-                let stem = fname.strip_suffix(".desktop").unwrap_or(&fname).to_string();
-                // ① filename stem 归一化 == token（精确，无 contains）。
-                if Self::desktop_stem_matches_exact(&stem, bare_tokens) {
-                    candidate_files.push(p);
-                    continue;
-                }
-                // ② Exec 二进制 basename == token（需读文件解析 Exec；flatpak 包装器
-                // 经 `parse_desktop_exec_binary` 返回 None 自动排除）。
-                if let Ok(content) = std::fs::read_to_string(&p) {
-                    let mut exec_hit = false;
-                    for line in content.lines() {
-                        let trimmed = line.trim();
-                        if !trimmed.starts_with("Exec=") {
-                            continue;
-                        }
-                        if let Some(bin) = Self::parse_desktop_exec_binary(trimmed) {
-                            if Self::exec_basename_matches_exact(&bin, bare_tokens) {
-                                exec_hit = true;
-                                break;
-                            }
-                        }
-                    }
-                    if exec_hit {
-                        candidate_files.push(p);
-                    }
-                }
-            }
-        }
-        // 同步检查裸名对应的 desktop 名（如 vlc → vlc.desktop，由 `linux_candidate_names` 并入 bare，此处按 bare 补齐精确文件名）
-        for base in bare_tokens {
-            let b = base.to_lowercase();
-            let stem = b.strip_suffix(".exe").unwrap_or(&b);
-            if stem.is_empty() || stem.contains(' ') || stem.contains('/') {
-                continue;
-            }
-            for dir in &desktop_dirs {
-                let p = dir.join(format!("{}.desktop", stem));
-                if p.is_file() && !candidate_files.contains(&p) {
-                    candidate_files.push(p);
-                }
-            }
-        }
-        for desktop in candidate_files {
-            let Ok(content) = std::fs::read_to_string(&desktop) else {
-                continue;
-            };
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if !trimmed.starts_with("Exec=") {
-                    continue;
-                }
-                if let Some(bin) = Self::parse_desktop_exec_binary(trimmed) {
-                    if let Some(resolved) = Self::resolve_binary_via_path(&bin) {
-                        return Some(resolved);
-                    }
+                    return Some(path);
                 }
             }
         }
@@ -1452,17 +1407,23 @@ impl AppScanner {
         config: &ScanConfig,
     ) -> Option<(String, &'static str)> {
         let (pkgs, cands) = Self::linux_candidate_names(&config.target_executables, tokens);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         for pkg in pkgs {
-            let out = std::process::Command::new("dpkg")
-                .args(["-L", &pkg])
-                .output();
-            let Ok(output) = out else {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let out = crate::package_query::output(
+                crate::package_query::command("/usr/bin/dpkg").args(["-L", "--", &pkg]),
+                remaining,
+            );
+            let Ok((status, stdout)) = out else {
                 continue;
             };
-            if !output.status.success() {
+            if !status.success() {
                 continue;
             }
-            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            let text = String::from_utf8_lossy(&stdout).to_string();
             if let Some(picked) = Self::pick_and_canonicalize_package_path(&text, &cands) {
                 return Some((picked, "dpkg"));
             }
@@ -1769,4 +1730,17 @@ mod path_resolution_tests {
             "short unrelated DisplayName must not reverse-match longer token"
         );
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn ten_missing_apps_build_one_desktop_snapshot() {
+    let ctx = ScanContext::default();
+    for i in 0..10 {
+        let id = format!("yezimissingfixture{i:02}");
+        assert!(
+            AppScanner::resolve_installed_app_path_with_ctx(&id, &id, Some(&id), &ctx).is_none()
+        );
+    }
+    assert_eq!(ctx.builds.get(), 1);
 }

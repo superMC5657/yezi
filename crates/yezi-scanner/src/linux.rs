@@ -157,70 +157,166 @@ pub fn parse_appimage_stem(stem: &str) -> (String, String) {
 }
 
 #[cfg(target_os = "linux")]
+fn rpm_batch(paths: &[String]) -> std::process::Command {
+    let mut command = crate::package_query::command("/usr/bin/rpm");
+    command
+        .args(["-qf", "--qf", "[%{FILENAMES}\t%{=VERSION}\n]", "--"])
+        .args(paths);
+    command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rpm_256_paths_form_one_process_request() {
+    let paths: Vec<_> = (0..256).map(|i| format!("/usr/bin/app-{i}")).collect();
+    let cmd = rpm_batch(&paths);
+    assert_eq!(cmd.get_program(), "/usr/bin/rpm");
+    let args: Vec<_> = cmd
+        .get_args()
+        .skip_while(|arg| *arg != "--")
+        .skip(1)
+        .collect();
+    assert_eq!(args.len(), paths.len());
+    assert!(args
+        .iter()
+        .zip(paths)
+        .all(|(arg, path)| *arg == std::ffi::OsStr::new(&path)));
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn rpm_versions<'a>(
+    output: &'a str,
+    paths: &[String],
+) -> std::collections::HashMap<&'a str, &'a str> {
+    let wanted: std::collections::HashSet<_> = paths.iter().map(String::as_str).collect();
+    let mut owners = std::collections::HashMap::new();
+    for (path, ver) in output.lines().filter_map(|l| l.split_once('\t')) {
+        if wanted.contains(path) && !ver.is_empty() && !ver.chars().any(char::is_whitespace) {
+            owners
+                .entry(path)
+                .and_modify(|current| {
+                    if *current != Some(ver) {
+                        *current = None;
+                    }
+                })
+                .or_insert(Some(ver));
+        }
+    }
+    owners
+        .into_iter()
+        .filter_map(|(p, v)| Some((p, v?)))
+        .collect()
+}
+
+#[test]
+fn rpm_batch_does_not_shift_versions_after_misses_or_ambiguous_owners() {
+    let paths = ["/a", "/b", "/c"].map(String::from);
+    let got = rpm_versions(
+        "file /a is not owned\n/c\t3\n/b\t2\n/no\t5\n/b\t9\n",
+        &paths,
+    );
+    assert_eq!(got, std::collections::HashMap::from([("/c", "3")]));
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct DesktopRecord {
+    pub(super) stem: String,
+    pub(super) parsed: Option<ParsedDesktopEntry>,
+    pub(super) execs: Vec<String>,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn read_desktop_records() -> Vec<DesktopRecord> {
+    let mut out = Vec::new();
+    // 单次扫描内复用同一目录列表（跨调用不缓存，桌面文件随用户操作变动）。
+    for dir in AppScanner::linux_desktop_dirs() {
+        let Ok(entries) = crate::scan_io::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file()
+                || p.extension()
+                    .is_none_or(|e| !e.eq_ignore_ascii_case("desktop"))
+            {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let stem = p
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let parsed = parse_desktop_entry_content(&stem, &content);
+            let execs = content
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("Exec="))
+                .filter_map(AppScanner::parse_desktop_exec_binary)
+                .collect();
+            out.push(DesktopRecord {
+                stem,
+                parsed,
+                execs,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
 impl AppScanner {
     /// 扫描 Linux 桌面文件与裸 AppImage，并按 dpkg/rpm 回填系统包版本。
     pub fn scan_linux_desktop() -> Vec<super::ScannedRawApp> {
+        Self::scan_linux_with(&crate::executable::ScanContext::default())
+    }
+
+    pub(super) fn scan_linux_with(
+        ctx: &crate::executable::ScanContext,
+    ) -> Vec<super::ScannedRawApp> {
         use std::collections::HashSet;
         let mut out: Vec<super::ScannedRawApp> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        // 单次扫描内复用同一目录列表（跨调用不缓存，桌面文件随用户操作变动）。
-        for dir in Self::linux_desktop_dirs() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+        for record in ctx.desktops() {
+            let stem = record.stem.clone();
+            let Some(parsed) = record.parsed.clone() else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if !p.is_file()
-                    || p.extension()
-                        .is_none_or(|e| !e.eq_ignore_ascii_case("desktop"))
-                {
-                    continue;
-                }
-                let Ok(content) = std::fs::read_to_string(&p) else {
-                    continue;
-                };
-                let stem = p
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                let Some(parsed) = parse_desktop_entry_content(&stem, &content) else {
-                    continue;
-                };
-                // Exec/TryExec 落盘解析（flatpak 包装器已在 parse 层拒识）。
-                let install_location = parsed
-                    .exec_bin
-                    .as_deref()
-                    .and_then(Self::resolve_binary_via_path)
-                    .or_else(|| {
-                        parsed
-                            .try_exec
-                            .as_deref()
-                            .and_then(Self::resolve_binary_via_path)
-                    });
-                let dedup_key = format!(
-                    "{}::{}",
-                    parsed.name.to_lowercase(),
-                    install_location.clone().unwrap_or_default().to_lowercase()
-                );
-                if !seen.insert(dedup_key) {
-                    continue;
-                }
-                // Icon 仅保留绝对路径形态（图标主题名不充当可执行路径）。
-                let display_icon = match parsed.icon {
-                    Some(ic) if ic.starts_with('/') => Some(ic),
-                    _ => install_location.clone(),
-                };
-                out.push(super::ScannedRawApp {
-                    display_name: parsed.name,
-                    display_version: parsed.version,
-                    install_location,
-                    display_icon,
-                    registry_key: Some(stem),
-                    source_kind: Some(SourceKind::Desktop),
-                    ..Default::default()
+            // Exec/TryExec 落盘解析（flatpak 包装器已在 parse 层拒识）。
+            let install_location = parsed
+                .exec_bin
+                .as_deref()
+                .and_then(Self::resolve_binary_via_path)
+                .or_else(|| {
+                    parsed
+                        .try_exec
+                        .as_deref()
+                        .and_then(Self::resolve_binary_via_path)
                 });
+            let dedup_key = format!(
+                "{}::{}",
+                parsed.name.to_lowercase(),
+                install_location.clone().unwrap_or_default().to_lowercase()
+            );
+            if !seen.insert(dedup_key) {
+                continue;
             }
+            // Icon 仅保留绝对路径形态（图标主题名不充当可执行路径）。
+            let display_icon = match parsed.icon {
+                Some(ic) if ic.starts_with('/') => Some(ic),
+                _ => install_location.clone(),
+            };
+            out.push(super::ScannedRawApp {
+                display_name: parsed.name,
+                display_version: parsed.version,
+                install_location,
+                display_icon,
+                registry_key: Some(stem),
+                source_kind: Some(SourceKind::Desktop),
+                ..Default::default()
+            });
         }
         Self::fill_linux_package_versions(&mut out);
         Self::append_loose_appimages(&mut out);
@@ -229,18 +325,7 @@ impl AppScanner {
 
     /// 版本缺失且主程序位于系统目录的条目，按所属 dpkg（或 rpm）包反查上游版本。
     fn fill_linux_package_versions(apps: &mut [super::ScannedRawApp]) {
-        // Only discovery hints. Do not load a caller-selected database or tool.
-        let query = |tool: &str| {
-            let mut command = std::process::Command::new(tool);
-            command
-                .current_dir("/")
-                .env_clear()
-                .env("LC_ALL", "C")
-                .env("HOME", "/nonexistent")
-                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-                .stdin(std::process::Stdio::null());
-            command
-        };
+        use crate::package_query::{command, run};
         const MAX_BATCH: usize = 256;
         let pending: Vec<usize> = apps
             .iter()
@@ -262,24 +347,22 @@ impl AppScanner {
             .filter_map(|&i| apps[i].install_location.clone())
             .collect();
 
-        if let Ok(search) = query("/usr/bin/dpkg-query")
+        if let Ok((_, search)) = run(command("/usr/bin/dpkg-query")
             .args(["--admindir=/var/lib/dpkg", "-S", "--"])
-            .args(&paths)
-            .output()
+            .args(&paths))
         {
-            let owners = parse_dpkg_search_output(&String::from_utf8_lossy(&search.stdout));
+            let owners = parse_dpkg_search_output(&String::from_utf8_lossy(&search));
             let mut pkgs: Vec<String> = owners.values().cloned().collect();
             pkgs.sort();
             pkgs.dedup();
             if !pkgs.is_empty() {
-                if let Ok(listed) = query("/usr/bin/dpkg-query")
+                if let Ok((_, listed)) = run(command("/usr/bin/dpkg-query")
                     .args(["--admindir=/var/lib/dpkg", "-W"])
                     .arg("-f=${Package}\t${Version}\n")
                     .arg("--")
-                    .args(&pkgs)
-                    .output()
+                    .args(&pkgs))
                 {
-                    let versions = parse_dpkg_versions(&String::from_utf8_lossy(&listed.stdout));
+                    let versions = parse_dpkg_versions(&String::from_utf8_lossy(&listed));
                     for &i in &pending {
                         let ver = apps[i]
                             .install_location
@@ -295,19 +378,18 @@ impl AppScanner {
             return;
         }
 
-        for &i in &pending {
-            let Some(path) = apps[i].install_location.clone() else {
-                continue;
-            };
-            if let Ok(o) = query("/usr/bin/rpm")
-                .args(["-qf", "--qf", "%{VERSION}\n", "--"])
-                .arg(&path)
-                .output()
-            {
-                let v = String::from_utf8_lossy(&o.stdout);
-                let v = v.lines().next().unwrap_or("").trim();
-                if o.status.success() && !v.is_empty() && !v.contains(' ') {
-                    apps[i].display_version = clean_distro_package_version(v);
+        // Emit actual filenames, not one positional line per argument. Mixed misses or
+        // multiple owners must never shift the reported version onto another executable.
+        if let Ok((_, result)) = run(&mut rpm_batch(&paths)) {
+            let output = String::from_utf8_lossy(&result);
+            let versions = rpm_versions(&output, &paths);
+            for i in pending {
+                if let Some(version) = apps[i]
+                    .install_location
+                    .as_ref()
+                    .and_then(|p| versions.get(p.as_str()))
+                {
+                    apps[i].display_version = clean_distro_package_version(version);
                 }
             }
         }
@@ -319,7 +401,7 @@ impl AppScanner {
             return;
         };
         for dir in ["Applications", "AppImages"] {
-            let Ok(entries) = std::fs::read_dir(PathBuf::from(&home).join(dir)) else {
+            let Ok(entries) = crate::scan_io::read_dir(PathBuf::from(&home).join(dir)) else {
                 continue;
             };
             for entry in entries.flatten() {
