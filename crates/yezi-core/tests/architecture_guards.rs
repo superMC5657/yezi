@@ -12,6 +12,9 @@
 //!    或绕过 `yezi-core` 直连下层内部 Crate，且 `apps/tauri/src-tauri/src/` 文件树受白名单锁死；
 //! 4. 跨端核心 DTO 与 `CoreEvent` 线缆契约保持向后兼容（含穷举变体校验）。
 
+#[path = "architecture_guards/shell_boundaries.rs"]
+mod shell_boundaries;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
