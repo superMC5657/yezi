@@ -9,6 +9,11 @@ use std::collections::HashSet;
 use std::future::Future;
 use yezi_core::models::{CatalogSourceFailureReason, SyncCatalogResult};
 
+type CatalogDraftReceipt = (
+    tokio::sync::oneshot::Receiver<Result<(), String>>,
+    Vec<String>,
+);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CatalogAction {
     Sync,
@@ -169,10 +174,7 @@ impl NetworkAccountSection {
         &mut self,
         action: CatalogAction,
         cx: &mut Context<Self>,
-    ) -> Option<(
-        tokio::sync::oneshot::Receiver<Result<(), String>>,
-        Vec<String>,
-    )> {
+    ) -> Option<CatalogDraftReceipt> {
         let draft = if action == CatalogAction::Recover {
             let settings = &self.app_store.read(cx).library.settings;
             if !settings.catalog_sources_invalid || settings.catalog_source_urls.is_some() {

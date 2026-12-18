@@ -461,7 +461,6 @@ impl RulesManagerModal {
             ManualRuleType::Hidden => {
                 // 隐藏需异步重拉目录：表单在成功回调中再收起，避免失败时输入已被清空
                 self.set_rule_hidden_with(&target, true, Some(window.window_handle()), cx);
-                return;
             }
             ManualRuleType::Skip => {
                 let already_frozen = self
