@@ -50,3 +50,4 @@ Blocked by: 06
 - 改后同机同桩三轮：6 个 GET 均只用 **1** 个 TCP 连接；模式读取均为 **2**（包含冷启动，20 路错误仅 1 次探测）。注册表按运行时、传输用途和实际代理/豁免签名取池；收录清单不跟随重定向，单独保留 CatalogManifest 安全策略；大文件下载没有整包超时。短期传输失败的等待者共享探测结果，冷启动在快照确认前不会按猜测发送直连请求。
 - 定向单测覆盖 1500 ms/12 s 请求覆盖、不同用途/代理/镜像/实例、失败不污染槽位、容量与锁外建池、20 路并发与冷却、作用域恢复。
 - Dot 云 Linux 最终回归：`cargo test --locked -p yezi-net --lib`：132 通过；`cargo test --locked -p yezi-desktop --lib`：376 通过、4 个仓库原有 ignored；`cargo test --locked -p yezi-catalog --lib -- trends`：18 通过、438 个按名称过滤。三项均 0 失败，无新增 skip。trends 首次构建碰到并行工单 13 测试夹具字段暂缺；夹具补齐后上述 18 项实际重跑通过。仅 Linux 回环和代理桩，未据此宣称 Windows/macOS 原生验证。
+- 实施提交：`1095f2c3`。

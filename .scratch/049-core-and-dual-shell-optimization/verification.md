@@ -10,14 +10,14 @@
 |---|---|---|---|
 | [S01 · 共享门面与事件恢复](specs/01-core-entry/spec.md) | 01–03 | — | — |
 | [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | `05020139`（04）、`461e317c`（06） | 04 单票干净重放：8 个测试文件 179/179；生产构建通过，26 个 JS 中无开发态 IPC 残留。06：Net 131/131，Catalog 449/449，含 11 个图标探测测试；05、07 不在本次结果内。 |
-| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | `00463397`（08）、`0e303a65`（09）、`5c5af0f3`（11） | 08 在云端 Linux 执行 `cargo test --locked -p yezi-db --lib`：123/123；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5/5。包含旧库重开、回滚和重试，不代表原生桌面验收。09：DB 128/128，包括 SQLite 实际绑定上限 999 下处理 1,201 项。11：推荐 32/32、Catalog 449/449；366 款目录测试的 546 份排序及理由快照逐字一致；30 遍分词与中文链分配 1,642,830→827,970，9 轮中位 237.6→140.8 ms。10 尚未签收。 |
+| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | `00463397`（08）、`0e303a65`（09）、`0fe2c7b9`（10）、`5c5af0f3`（11） | 08 在云端 Linux 执行 `cargo test --locked -p yezi-db --lib`：123/123；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5/5。包含旧库重开、回滚和重试，不代表原生桌面验收。09：DB 128/128，包括 SQLite 实际绑定上限 999 下处理 1,201 项。11：推荐 32/32、Catalog 449/449；366 款目录测试的 546 份排序及理由快照逐字一致；30 遍分词与中文链分配 1,642,830→827,970，9 轮中位 237.6→140.8 ms。10：同样 20 条未收录记录使用的真实 SQLite 语句数 63→5；隔离候选 Catalog 453/453、旧库升级 5/5、Core 多清单 HTTP 9/9，覆盖缓存损坏后不发条件请求、修复后恢复。S03 整阶段门禁另计。 |
 | [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | — | — |
 | [S05 · Tauri 订阅、图标与首屏](specs/05-tauri-render/spec.md) | 15–18 | — | — |
 | [S06 · GPUI 目录索引、图像与离屏视图](specs/06-gpui-render/spec.md) | 19–21 | — | — |
 | [S07 · 启动聚合、视图取消与稳定版自更新](specs/07-shared-capabilities/spec.md) | 22–25 | — | — |
 | [S08 · 共享资源、领域规则与长列表](specs/08-shared-models/spec.md) | 26–28 | — | — |
 | [S09 · 数据库、目录与事件性能评估](specs/09-performance-evaluation/spec.md) | 29–30 | — | — |
-| [S10 · HTTP 连接池、重试与请求合并](specs/10-http-requests/spec.md) | 31–33 | — | — |
+| [S10 · HTTP 连接池、重试与请求合并](specs/10-http-requests/spec.md) | 31–33 | `1095f2c3`（31） | 31：六次交替超时请求的 TCP 连接 6→1；20 个并发传输错误，系统代理探测 20→1，三轮一致。Net 132 通过，Desktop 376 通过（4 已有 ignored），趋势 18 通过。32、33 尚未签收。 |
 | [S11 · 任务关停、实例隔离与缓存维护](specs/11-runtime-lifecycle/spec.md) | 34–37 | — | — |
 | [S12 · 本地资产协议、色调与分页缓存](specs/12-assets-and-caches/spec.md) | 38–41 | — | — |
 | [S13 · 安装恢复、扫描与错误分类](specs/13-installer-reliability/spec.md) | 42–45 | `4ce7f99a`（44） | Linux scanner 78 通过，3 个既有 ignored，0 filtered。Windows GNU `cargo check --locked -p yezi-scanner --all-targets --target x86_64-pc-windows-gnu` 通过，未在 Windows 上运行。 |

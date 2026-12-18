@@ -52,3 +52,4 @@ Blocked by: 09
 - Launchpad 测试覆盖三源优先级、304 touch 改变首选源、坏正文仍以预建索引计数、更新与索引写失败整体回滚、容量裁剪级联。v14 注入命名冲突时 v13 数据、索引与戳完整保留，去除阻塞后跨两次开库重试并验证平台投影与历史基线。
 - 门禁（均 exit 0）：共享树含 13 的 `cargo test --locked -p yezi-db --lib` 133/133；隔离 10 树 `cargo test --locked -p yezi-catalog --lib` 453/453、`cargo test --locked -p yezi-core --test tauri_upgrade_bridge` 5/5；这些套件无忽略或过滤。隔离树以 5c5af0f3 同一基线导出，只叠 10 变更，不包含并行 HTTP 客户端替换；共享集成仍独立验证。格式与 diff 检查通过。本票未运行 Windows/macOS 原生验收。
 - 同一隔离树 `cargo test --locked -p yezi-core --lib multisource_tests` 9/9，exit 0（205 项是包内焦点筛选，不是平台豁免）。真实本地 HTTP 捕获确认，损坏前后两个请求无 `If-None-Match`，修复后的第三个请求恢复条件头，收到 304 并保留投影。
+- 实施提交：`0fe2c7b9`。
