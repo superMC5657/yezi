@@ -1,4 +1,4 @@
-//! 时间辅助：Unix 时间戳读取与 Howard Hinnant 民用历算法（UTC，零外部依赖）。
+//! 时间辅助：Unix 时间戳读取与 Howard Hinnant 民用历算法与系统时区。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -60,9 +60,46 @@ pub fn format_utc_datetime(epoch_secs: i64) -> String {
     )
 }
 
+/// History uses the system offset at the recorded instant (including DST).
+/// If the system cannot supply an offset, label the unshifted time explicitly.
+pub fn format_local_datetime(epoch_secs: i64) -> String {
+    let offset = time::OffsetDateTime::from_unix_timestamp(epoch_secs)
+        .ok()
+        .and_then(|instant| time::UtcOffset::local_offset_at(instant).ok());
+    match offset {
+        Some(offset) => format_utc_datetime(epoch_secs + i64::from(offset.whole_seconds())),
+        None => format!("{} UTC", format_utc_datetime(epoch_secs)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn history_local_time_uses_timezone_at_the_recorded_instant() {
+        const CHILD: &str = "YEZI_HISTORY_TZ_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(format_local_datetime(1_700_000_000), "2023-11-14 17:13");
+            assert_eq!(format_local_datetime(1_721_065_600), "2024-07-15 13:46");
+            return;
+        }
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "utils::time::tests::history_local_time_uses_timezone_at_the_recorded_instant",
+            ])
+            .env(CHILD, "1")
+            .env("TZ", "EST5EDT")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
+    }
 
     #[test]
     fn civil_round_trips_across_eras_and_leap_days() {

@@ -1,6 +1,6 @@
 # Issue 05 · 对齐 GPUI 卸载审阅/历史交互与广场预览时间戳
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 [S02 · 交互对齐、短超时与启动维护](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -36,13 +36,21 @@ Blocked by: 01
 
 ## 实施验收清单
 
-- [ ] GPUI 单测覆盖 `NeedsReview { message }` 展示、`open_leftover_directory` 返回 `Ok(false)` 提示、`Restore`/`DeleteBackup` 差异文案。
-- [ ] GPUI 卸载历史单测覆盖 `backup.is_some() && can_rescan` 同时展示操作入口，以及总条数恰好为页长倍数时禁用下一页。
-- [ ] Tauri `UninstallHistoryRow` 单测验证存在备份路径时可点击复制备份路径并反馈成功。
-- [ ] GPUI `launchpad_submit` 单测验证 `launched_at` 为合法动态 ISO-8601 时间戳而非常量 `2026-01-01`。
+- [x] GPUI 单测覆盖 `NeedsReview { message }` 展示、`open_leftover_directory` 返回 `Ok(false)` 提示、`Restore`/`DeleteBackup` 差异文案。
+- [x] GPUI 卸载历史单测覆盖 `backup.is_some() && can_rescan` 同时展示操作入口，以及总条数恰好为页长倍数时禁用下一页。
+- [x] Tauri `UninstallHistoryRow` 单测验证存在备份路径时可点击复制备份路径并反馈成功。
+- [x] GPUI `launchpad_submit` 单测验证 `launched_at` 为合法动态 ISO-8601 时间戳而非常量 `2026-01-01`。
 
 ## 边界与交付
 
 保持卸载核心状态机与权限边界不变，仅对齐 UI 表现与交互完整度。
 
 ## Comments
+
+- 改前 7551b2b2：Tauri 卸载历史原有 5 测通过；在未改组件的情况下加入「复制原样 Unicode 路径并反馈」用例，真实挂载后因没有按钮而失败。源码复核确认 GPUI 已通过 `removal_notice()` 显示 NeedsReview 原文（不可把原文缺失标为复现），但警告与详情未分层；`Ok(false)` 被 `.err()` 吞掉、恢复/删备份共用通用确认、历史重扫与备份按钮互斥、25 条整页误判及 UTC、预览固定时间均可定位。
+- 保留 GPUI 页长 25、Tauri 页长 20；两边统一多读 1 条并截掉探针。恢复、删除与重扫只读取已有 DTO 权限；现平台生产后端通常不会同时发备份和可重扫标记，组合项使用同一生产渲染路径喂入两项获准的 DTO，不代表在 Linux 获得 Windows 原生权限。
+- Tauri 挂载回归：历史 7/7、卸载审阅 13/13；包括复制路径、剪贴板拒绝、无权限/损坏记录和保留二次确认。单工单冻结树 TypeScript 检查、生产及 Demo 构建通过。整套首次 1860 通过、3 个 App 用例未通过；其中 late backup snapshot 在未改动 7551b2b2 对照树也失败，另外两个在原树两 worker 定向复跑通过。随后 05 冻结树 `vitest run --maxWorkers=2` 完整复跑 171 文件、1863/1863 全绿，不跳过或放宽用例。
+- Rust 接同一既有 Core 库执行实际 GPUI 预览构造测试：旧树 0/1（明确报固定时间），05 树 1/1；同一历史时间函数的直接 Rust 测试 2/2（含 EST5EDT 两日期实际地区偏移）。这三项未替代 GPUI 整壳构建和测试；后者仍待联合窗口。未触发原生 Windows 残留目录打开或 macOS 恢复。
+- 02+05 冻结树 d86ea3541a：Tauri TypeScript、生产和 Demo 均成功；完整两 worker Vitest 172 文件、1868/1868，均退出 0。未将 Web 构建算作原生 Tauri/Linux WebView 测试。
+
+- 最终集成验证：02、05、07 冻结树 `63eb9a8391137987ca65ba2d5f59deefc4309917`，重新编译、校验来源与测试二进制。Linux GPUI 454 通过，0 失败，3 原有手工忽略，仅按云端规则过滤 3 个 Unix socket。实际运行并通过卸载不确定/目录打不开、恢复与删备份不同文案、组合历史操作与末页、动态 UTC、本地夏令时等用例。没有把真实 Windows/macOS 文件操作列为通过。

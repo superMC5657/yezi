@@ -8,6 +8,7 @@ const PAGE: u32 = 25;
 pub(super) struct Panel {
     rows: Option<Vec<UninstallHistory>>,
     offset: u32,
+    has_next: bool,
     busy: bool,
     error: Option<String>,
     revision: u64,
@@ -52,7 +53,7 @@ impl StorageSection {
                 } else {
                     None
                 };
-                Ok::<_, yezi_core::AppError>((api.uninstall_history_page(offset, PAGE), review))
+                Ok::<_, yezi_core::AppError>((api.uninstall_history_page(offset, PAGE + 1), review))
             },
             move |this, result, cx| {
                 this.history.busy = false;
@@ -86,7 +87,9 @@ impl StorageSection {
             });
         }
         match rows {
-            Ok(rows) => {
+            Ok(mut rows) => {
+                self.history.has_next = rows.len() > PAGE as usize;
+                rows.truncate(PAGE as usize);
                 self.history.rows = Some(rows);
                 self.history.offset = offset;
             }
@@ -115,7 +118,7 @@ impl StorageSection {
                     cx.notify()
                 })),
         );
-        if let Some(rows) = &self.history.rows {
+        if self.history.rows.is_some() {
             for (id, label, page, disabled) in [
                 ("history-refresh", "uninstall_review.refresh", offset, false),
                 (
@@ -128,11 +131,12 @@ impl StorageSection {
                     "history-next",
                     "uninstall_review.next",
                     offset.saturating_add(PAGE),
-                    rows.len() < PAGE as usize,
+                    !self.history.has_next,
                 ),
             ] {
                 bar = bar.child(
                     Button::new(id)
+                        .debug_selector(move || id.into())
                         .label(t(l, label))
                         .disabled(busy || disabled)
                         .on_click(
@@ -178,7 +182,7 @@ impl StorageSection {
                         "{} {} · {}",
                         r.name,
                         r.version.as_deref().unwrap_or_default(),
-                        crate::utils::time::format_utc_datetime(r.created)
+                        crate::utils::time::format_local_datetime(r.created)
                     ))
                     .child(div().text_sm().child(r.target.clone()))
                     .child(div().text_sm().child(format!("{} {size}", t(l, status))))
@@ -242,10 +246,12 @@ impl StorageSection {
                                 })),
                         );
                     }
-                } else if r.can_rescan {
+                }
+                if r.can_rescan {
                     let row = r.clone();
                     buttons = buttons.child(
                         Button::new(("history-action", i))
+                            .debug_selector(move || format!("history-rescan-{i}"))
                             .small()
                             .disabled(busy)
                             .label(t(l, "uninstall_review.rescan"))
@@ -302,7 +308,7 @@ mod tests {
                 size_bytes: Some(10),
                 can_restore: false,
                 can_delete: true,
-                can_rescan: false,
+                can_rescan: true,
             };
             // The same readback records exercise Tauri and GPUI. They are
             // established review actions, not a claim that Linux ran Mach-O.
@@ -311,6 +317,18 @@ mod tests {
                 "/../../tests/fixtures/macos_portable_shell_history.json"
             )))
             .unwrap();
+            // Use the exact completion callback fed by the production page query.
+            let page_fixture = vec![row.clone(); (PAGE + 1) as usize];
+            section.finish_history(0, 0, Ok(page_fixture), None, cx);
+            assert!(section.history.has_next);
+            assert_eq!(section.history.rows.as_ref().unwrap().len(), PAGE as usize);
+            section.finish_history(PAGE, 0, Ok(vec![row.clone(); PAGE as usize]), None, cx);
+            assert_eq!(section.history.offset, PAGE);
+            assert!(
+                !section.history.has_next,
+                "a full final page is not evidence of another page"
+            );
+
             let mut rows = vec![row];
             rows.extend(mac_rows);
             section.finish_history(0, 0, Ok(rows), None, cx);
@@ -334,6 +352,8 @@ mod tests {
         });
         assert!(vcx.debug_bounds("history-trigger").is_some());
         assert!(vcx.debug_bounds("history-delete-backup-0").is_some());
+        assert!(vcx.debug_bounds("history-rescan-0").is_some());
+        assert!(vcx.debug_bounds("history-rescan-2").is_none());
         assert!(vcx.debug_bounds("history-restore-0").is_none());
         assert!(vcx.debug_bounds("history-restore-1").is_some());
         assert!(vcx.debug_bounds("history-delete-backup-1").is_none());

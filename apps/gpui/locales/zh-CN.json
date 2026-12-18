@@ -1181,7 +1181,12 @@
     "shared_hint": "仅适用于可独立运行的程序。遇到同名文件请更名、选择其他目录，或在「我的应用」中单独纳管。",
     "filename": "程序文件名（含扩展名）",
     "preview": "预览路径",
-    "confirm_install": "确认安装"
+    "confirm_install": "确认安装",
+    "uninstall_needs_review": "卸载结果待核对。请先查看卸载记录，再决定是否重试。",
+    "open_failed": "无法打开此残留目录。",
+    "impact_restore": "仅恢复至原位置，不会覆盖现有文件或注册表项。",
+    "impact_delete_backup": "此操作无法撤销。删除后无法再从此备份恢复。",
+    "confirm_delete_backup": "永久删除备份"
   },
   "toast": {
     "watch_update_released": "你关注的 {{name}} 发布了 {{version}}",

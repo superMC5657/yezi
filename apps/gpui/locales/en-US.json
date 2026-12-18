@@ -1181,7 +1181,12 @@
     "shared_hint": "Only for standalone programs. If a file already exists, rename it, choose another folder, or import it separately in My Apps.",
     "filename": "Program filename (include extension)",
     "preview": "Preview path",
-    "confirm_install": "Confirm install"
+    "confirm_install": "Confirm install",
+    "uninstall_needs_review": "The uninstall result needs verification. Check Uninstall history before trying again.",
+    "open_failed": "Could not open this leftover folder.",
+    "impact_restore": "Restore to the original location only. Existing files and registry keys will not be overwritten.",
+    "impact_delete_backup": "This permanently deletes the backup. It cannot be used for recovery afterwards.",
+    "confirm_delete_backup": "Delete backup permanently"
   },
   "toast": {
     "watch_update_released": "Watched app {{name}} released {{version}}",
