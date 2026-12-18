@@ -207,11 +207,20 @@ impl CatalogService {
         let seed_tokens =
             crate::recommend::similarity_tokens(&seed_summary, Some(&*derived.aliases));
 
+        let prepared_seed = seed_tokens.prepare(&derived.idf);
+
         let cap = limit
             .unwrap_or(SIMILAR_DEFAULT_LIMIT)
             .clamp(SIMILAR_MIN_LIMIT, SIMILAR_MAX_LIMIT);
 
-        let mut scored: Vec<(f64, u64, f64, AppSummary)> = Vec::new();
+        struct Candidate {
+            rank: f64,
+            stars: u64,
+            similarity: f64,
+            app: AppSummary,
+            tokens: crate::recommend::similarity::SimilarityTokens,
+        }
+        let mut scored: Vec<Candidate> = Vec::with_capacity(cap);
         for (item, origin) in store.merged() {
             let item_lower = item.id.to_lowercase();
             if item_lower == clean_lower || hidden_ids.contains(&item_lower) {
@@ -220,36 +229,49 @@ impl CatalogService {
             let cand_summary = Self::project_merged_summary(item, origin);
             let cand_tokens =
                 crate::recommend::similarity_tokens(&cand_summary, Some(&*derived.aliases));
-            let sim =
-                crate::recommend::similarity_from_tokens(&seed_tokens, &cand_tokens, &derived.idf);
+            let sim = prepared_seed.score(&cand_tokens.prepare(&derived.idf));
             if sim < SIMILAR_MIN_SIMILARITY {
                 continue;
             }
             let rank =
                 sim + SIMILAR_POPULARITY_TIEBREAK * feed_stars_forks_base(item.stars, item.forks);
-            scored.push((rank, item.stars, sim, cand_summary));
+            // 只保留前 cap 项的全文词元供解释使用。相等时排在已有项之后，与稳定排序一致。
+            let pos = scored.partition_point(|kept| {
+                rank.partial_cmp(&kept.rank)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| item.stars.cmp(&kept.stars))
+                    .then_with(|| kept.app.core.id.cmp(&cand_summary.core.id))
+                    .is_le()
+            });
+            if pos < cap {
+                if scored.len() == cap {
+                    scored.pop();
+                }
+                scored.insert(
+                    pos,
+                    Candidate {
+                        rank,
+                        stars: item.stars,
+                        similarity: sim,
+                        app: cand_summary,
+                        tokens: cand_tokens,
+                    },
+                );
+            }
         }
-
-        scored.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| a.3.core.id.cmp(&b.3.core.id))
-        });
-        scored.truncate(cap);
 
         let items = scored
             .into_iter()
-            .map(|(_, _, sim, app)| {
-                let reasons = crate::recommend::explain_similarity_reasons(
+            .map(|candidate| {
+                let reasons = crate::recommend::similarity::explain_similarity_from_tokens(
                     &seed_tokens,
-                    &app,
+                    &candidate.app,
                     &derived.idf,
-                    Some(&*derived.aliases),
+                    &candidate.tokens,
                 );
                 SimilarAppMatch {
-                    app,
-                    similarity: sim,
+                    app: candidate.app,
+                    similarity: candidate.similarity,
                     reasons,
                 }
             })

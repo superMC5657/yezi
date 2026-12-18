@@ -127,6 +127,9 @@ pub fn resolve_profile_state(enabled: bool, profile: Option<&UserAffinityProfile
 
 struct Scored<'a> {
     app: &'a AppSummary,
+    id: String,
+    category: String,
+    affinity: Option<super::profile::AffinityBreakdown>,
     score: f64,
     /// 纯星数 + Fork 质量分（无抖动）。
     base: f64,
@@ -175,13 +178,7 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
     let empty: HashSet<String> = HashSet::new();
     let dismissed_cats = profile.map(|p| &p.dismissed_categories).unwrap_or(&empty);
     let is_dismissed_category = |cat: &str| dismissed_cats.contains(cat);
-    let in_dismissed_category =
-        |app: &AppSummary| is_dismissed_category(&app.core.category.trim().to_lowercase());
-
     let mut by_id: HashMap<String, &AppSummary> = HashMap::with_capacity(input.all.len());
-    for app in &input.all {
-        by_id.entry(app.core.id.to_lowercase()).or_insert(app);
-    }
 
     // 已安装 / 已收藏 / 已关注与「不感兴趣」的应用都不进推荐货架（仍可作为种子被查找）
     let excluded = |id: &str| -> bool {
@@ -193,21 +190,28 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
             })
             .unwrap_or(false)
     };
-    let mut seen: HashSet<String> = HashSet::new();
     let mut ranked: Vec<Scored> = Vec::new();
     for app in &input.all {
         let id = app.core.id.to_lowercase();
-        if !seen.insert(id.clone())
-            || input.hidden_ids.contains(&id)
+        if let std::collections::hash_map::Entry::Vacant(e) = by_id.entry(id.clone()) {
+            e.insert(app);
+        } else {
+            continue;
+        }
+        if input.hidden_ids.contains(&id)
             || input.allowed_ids.map(|s| !s.contains(&id)).unwrap_or(false)
             || excluded(&id)
         {
             continue;
         }
         let quality = shelf_quality(app, &id, visit_seed);
-        let boost = personal.map(|p| p.affinity_boost(app)).unwrap_or(0.0);
+        let category = app.core.category.trim().to_lowercase();
+        let affinity = personal.map(|p| p.breakdown_with_keys(app, &id, &category));
         ranked.push(Scored {
-            score: quality.sampled + boost,
+            score: quality.sampled + affinity.as_ref().map(|b| b.boost()).unwrap_or(0.0),
+            affinity,
+            category,
+            id,
             base: quality.base,
             app,
         });
@@ -219,10 +223,11 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
             .then_with(|| a.app.core.id.cmp(&b.app.core.id))
     });
 
-    let mut used: HashSet<String> = HashSet::new();
-    let explain = |app: &AppSummary| -> Vec<Reason> {
+    let mut used: HashSet<&str> = HashSet::new();
+    let explain = |s: &Scored| -> Vec<Reason> {
         personal
-            .map(|p| p.affinity_explain(app))
+            .zip(s.affinity.as_ref())
+            .map(|(p, b)| p.explain_breakdown(s.app, &s.category, b))
             .unwrap_or_default()
     };
 
@@ -237,15 +242,18 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
     };
     let cand_tokens: Vec<OnceCell<SimilarityTokens>> =
         ranked.iter().map(|_| OnceCell::new()).collect();
-    let similarity = |p: &UserAffinityProfile, seed_id: &str, seed_app: &AppSummary, i: usize| {
-        let cand = ranked[i].app;
-        match seed_tokens.get(seed_id) {
-            Some(st) => {
-                let ct = cand_tokens[i].get_or_init(|| p.similarity_tokens(cand));
-                p.seed_similarity_with_tokens(st, ct)
-            }
-            None => p.seed_similarity(seed_app, cand),
-        }
+    let seed_prepared: HashMap<_, _> = seed_tokens
+        .iter()
+        .filter_map(|(id, tokens)| Some((*id, tokens.prepare(&personal?.idf))))
+        .collect();
+    let prepared: Vec<OnceCell<_>> = ranked.iter().map(|_| OnceCell::new()).collect();
+    let candidate = |p: &UserAffinityProfile, i: usize| {
+        cand_tokens[i].get_or_init(|| p.similarity_tokens(ranked[i].app))
+    };
+    let similarity = |p: &UserAffinityProfile, seed_id: &str, i: usize| {
+        let seed = seed_prepared.get(seed_id)?;
+        let cand = prepared[i].get_or_init(|| candidate(p, i).prepare(&p.idf));
+        Some(seed.score(cand))
     };
 
     // hero：分类互斥，分类先后由该分类最高分决定；分类内从前 HERO_POOL 名里按访问种子挑一款。
@@ -257,11 +265,11 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
             if hero.len() >= HERO_SIZE {
                 break;
             }
-            let cat = leader.app.core.category.trim().to_lowercase();
-            if (!allow_dismissed && is_dismissed_category(&cat)) || hero_cats.contains(&cat) {
+            let cat = &leader.category;
+            if (!allow_dismissed && is_dismissed_category(cat)) || hero_cats.contains(cat) {
                 continue;
             }
-            let pool = category_pool(&ranked, &cat, HERO_POOL, |_| true);
+            let pool = category_pool(&ranked, cat, HERO_POOL, |_| true);
             let Some(idx) = sample_indices(&ranked, &pool, 1, visit_seed ^ HERO_PICK_SALT)
                 .into_iter()
                 .next()
@@ -269,14 +277,13 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
                 continue;
             };
             let s = &ranked[idx];
-            hero_cats.insert(cat);
+            hero_cats.insert(cat.clone());
             let mut reasons = Vec::new();
             if let Some(p) = personal {
                 if let Some((seed_ref, _)) = seeds
                     .iter()
                     .filter_map(|sr| {
-                        let seed_app = by_id.get(&sr.id)?;
-                        let sim = similarity(p, &sr.id, seed_app, idx);
+                        let sim = similarity(p, &sr.id, idx)?;
                         (sim >= HERO_SEED_REASON_MIN).then_some((sr, sim))
                     })
                     .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
@@ -287,9 +294,9 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
                     });
                 }
             }
-            reasons.extend(explain(s.app));
+            reasons.extend(explain(s));
             reasons.truncate(MAX_REASONS);
-            used.insert(s.app.core.id.to_lowercase());
+            used.insert(s.id.as_str());
             hero.push(FeaturedPick {
                 app: s.app.clone(),
                 reasons,
@@ -320,24 +327,25 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
             if because_count >= want {
                 break;
             }
-            let Some(&seed_app) = by_id.get(&seed_ref.id) else {
+            let Some(seed) = seed_tokens.get(seed_ref.id.as_str()) else {
                 continue;
             };
-            let mut cands: Vec<(f64, &Scored)> = ranked
+            let mut cands: Vec<(f64, usize)> = ranked
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| !in_dismissed_category(s.app))
-                .filter(|(_, s)| !used.contains(&s.app.core.id.to_lowercase()))
+                .filter(|(_, s)| !is_dismissed_category(&s.category))
+                .filter(|(_, s)| !used.contains(s.id.as_str()))
                 .filter(|(_, s)| !s.app.core.id.eq_ignore_ascii_case(&seed_ref.id))
                 .filter_map(|(idx, s)| {
-                    let sim = similarity(p, &seed_ref.id, seed_app, idx);
-                    (sim >= SEED_SIMILARITY_MIN).then(|| (0.6 * sim + 0.4 * s.score / max_score, s))
+                    let sim = similarity(p, &seed_ref.id, idx)?;
+                    (sim >= SEED_SIMILARITY_MIN)
+                        .then(|| (0.6 * sim + 0.4 * s.score / max_score, idx))
                 })
                 .collect();
             cands.sort_by(|a, b| {
                 b.0.partial_cmp(&a.0)
                     .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.1.app.core.id.cmp(&b.1.app.core.id))
+                    .then_with(|| ranked[a.1].app.core.id.cmp(&ranked[b.1].app.core.id))
             });
             if cands.len() < SHELF_MIN {
                 continue;
@@ -345,14 +353,19 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
             let items: Vec<FeaturedPick> = cands
                 .into_iter()
                 .take(SHELF_SIZE)
-                .map(|(_, s)| FeaturedPick {
-                    app: s.app.clone(),
-                    reasons: vec![p.seed_shelf_reason(seed_app, s.app)],
+                .map(|(_, i)| {
+                    let s = &ranked[i];
+                    used.insert(s.id.as_str());
+                    let reason = explain(s)
+                        .into_iter()
+                        .find(|r| matches!(r, Reason::Owner { .. } | Reason::Keywords { .. }))
+                        .unwrap_or_else(|| p.shared_seed_reason(seed, candidate(p, i)));
+                    FeaturedPick {
+                        app: s.app.clone(),
+                        reasons: vec![reason],
+                    }
                 })
                 .collect();
-            for it in &items {
-                used.insert(it.app.core.id.to_lowercase());
-            }
             seed_cats.insert(seed_ref.category.clone());
             because_count += 1;
             shelves.push(FeaturedShelf {
@@ -370,8 +383,8 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         let cutoff = date_string_days_ago(input.now_secs, FRESH_WINDOW_DAYS);
         let mut fresh: Vec<&Scored> = ranked
             .iter()
-            .filter(|s| !in_dismissed_category(s.app))
-            .filter(|s| !used.contains(&s.app.core.id.to_lowercase()))
+            .filter(|s| !is_dismissed_category(&s.category))
+            .filter(|s| !used.contains(s.id.as_str()))
             .filter(|s| {
                 s.app
                     .core
@@ -392,16 +405,16 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
             let items: Vec<FeaturedPick> = fresh
                 .into_iter()
                 .take(SHELF_SIZE)
-                .map(|s| FeaturedPick {
-                    app: s.app.clone(),
-                    reasons: vec![Reason::Fresh {
-                        added_at: s.app.core.added_at.clone().unwrap_or_default(),
-                    }],
+                .map(|s| {
+                    used.insert(s.id.as_str());
+                    FeaturedPick {
+                        app: s.app.clone(),
+                        reasons: vec![Reason::Fresh {
+                            added_at: s.app.core.added_at.clone().unwrap_or_default(),
+                        }],
+                    }
                 })
                 .collect();
-            for it in &items {
-                used.insert(it.app.core.id.to_lowercase());
-            }
             shelves.push(FeaturedShelf {
                 kind: ShelfKind::Fresh,
                 seed_id: None,
@@ -446,28 +459,26 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
         }
         // 分类内前 CATEGORY_PICK_POOL 名按访问种子抽 SHELF_SIZE 个，展示仍按得分先后
         let pool = category_pool(&ranked, cat, CATEGORY_PICK_POOL, |s| {
-            !used.contains(&s.app.core.id.to_lowercase())
+            !used.contains(s.id.as_str())
         });
-        let items: Vec<FeaturedPick> =
-            sample_indices(&ranked, &pool, SHELF_SIZE, visit_seed ^ CATEGORY_PICK_SALT)
-                .into_iter()
-                .map(|i| &ranked[i])
-                .map(|s| {
-                    let mut reasons = explain(s.app);
-                    reasons.retain(|r| !matches!(r, Reason::Category { .. }));
-                    reasons.truncate(1);
-                    FeaturedPick {
-                        app: s.app.clone(),
-                        reasons,
-                    }
-                })
-                .collect();
-        if items.len() < SHELF_MIN {
+        let picked = sample_indices(&ranked, &pool, SHELF_SIZE, visit_seed ^ CATEGORY_PICK_SALT);
+        if picked.len() < SHELF_MIN {
             continue;
         }
-        for it in &items {
-            used.insert(it.app.core.id.to_lowercase());
-        }
+        let items: Vec<FeaturedPick> = picked
+            .into_iter()
+            .map(|i| &ranked[i])
+            .map(|s| {
+                used.insert(s.id.as_str());
+                let mut reasons = explain(s);
+                reasons.retain(|r| !matches!(r, Reason::Category { .. }));
+                reasons.truncate(1);
+                FeaturedPick {
+                    app: s.app.clone(),
+                    reasons,
+                }
+            })
+            .collect();
         picked_cats += 1;
         shelves.push(FeaturedShelf {
             kind: ShelfKind::CategoryPick,
@@ -480,19 +491,15 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
 
     // explore（仅 rich）：SHELF_SIZE 个不同分类各出 1 款代表作（分类质量前 N 的精品池里按访问种子挑）。
     // 分类先取少接触分类（按访问种子轮换先后）；不足 SHELF_SIZE 个时，按画像权重从低到高补其余分类
-    if state == ProfileState::Rich {
-        let p = profile.expect("rich implies profile");
+    if let (ProfileState::Rich, Some(p)) = (state, profile) {
         let weight = |cat: &str| p.category_weights.get(cat).copied().unwrap_or(0.0);
         let mut pools: HashMap<String, Vec<&Scored>> = HashMap::new();
         for s in &ranked {
-            let cat = s.app.core.category.trim().to_lowercase();
-            if cat.is_empty()
-                || is_dismissed_category(&cat)
-                || used.contains(&s.app.core.id.to_lowercase())
-            {
+            let cat = &s.category;
+            if cat.is_empty() || is_dismissed_category(cat) || used.contains(s.id.as_str()) {
                 continue;
             }
-            pools.entry(cat).or_default().push(s);
+            pools.entry(cat.clone()).or_default().push(s);
         }
         let (mut unexplored, mut familiar): (Vec<String>, Vec<String>) = pools
             .keys()
@@ -533,9 +540,6 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
             })
             .collect();
         if items.len() >= SHELF_MIN {
-            for it in &items {
-                used.insert(it.app.core.id.to_lowercase());
-            }
             shelves.push(FeaturedShelf {
                 kind: ShelfKind::Explore,
                 seed_id: None,
@@ -594,10 +598,11 @@ fn sample_indices(ranked: &[Scored<'_>], pool: &[usize], n: usize, seed: u64) ->
 fn rotated_categories(ranked: &[Scored<'_>], visit_seed: u64) -> Vec<String> {
     let mut cats: Vec<String> = ranked
         .iter()
-        .map(|s| s.app.core.category.trim().to_lowercase())
+        .map(|s| &s.category)
         .filter(|c| !c.is_empty())
         .collect::<HashSet<_>>()
         .into_iter()
+        .cloned()
         .collect();
     cats.sort_by(|a, b| jitter_order(a, b, visit_seed).then_with(|| a.cmp(b)));
     cats

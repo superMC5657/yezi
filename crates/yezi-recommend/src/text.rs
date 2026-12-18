@@ -11,199 +11,199 @@ pub fn is_standard_category(key: &str) -> bool {
 
 /// 长度不足 3 但有区分度的技术词。
 const SHORT_TECH_TOKENS: &[&str] = &[
-    "ai", "ui", "2d", "3d", "db", "os", "vm", "go", "qt", "ip", "ci", "cd", "md", "tv",
+    "2d", "3d", "ai", "cd", "ci", "db", "go", "ip", "md", "os", "qt", "tv", "ui", "vm",
 ];
 
 /// 英文停用词：虚词、平台名与开源项目描述里的泛化套话。
 const ASCII_STOPWORDS: &[&str] = &[
-    "the",
-    "and",
-    "for",
-    "with",
-    "from",
-    "that",
-    "this",
-    "these",
-    "those",
-    "into",
-    "onto",
-    "via",
-    "also",
-    "any",
+    "about",
     "all",
+    "allow",
+    "allows",
+    "also",
+    "alternative",
+    "and",
+    "android",
+    "any",
+    "app",
+    "application",
+    "applications",
+    "apps",
     "are",
-    "was",
-    "were",
+    "available",
+    "awesome",
+    "based",
     "been",
     "being",
+    "best",
+    "better",
+    "built",
+    "can",
+    "client",
+    "code",
+    "codeberg",
+    "com",
+    "community",
+    "cross",
+    "designed",
+    "desktop",
+    "each",
+    "easy",
+    "etc",
+    "every",
+    "fast",
+    "faster",
+    "feature",
+    "featured",
+    "features",
+    "first",
+    "focused",
+    "for",
+    "free",
+    "from",
+    "full",
+    "fully",
+    "gen",
+    "generation",
+    "get",
+    "gets",
+    "github",
+    "gitlab",
+    "great",
+    "had",
     "has",
     "have",
-    "had",
-    "not",
-    "can",
-    "will",
-    "just",
-    "only",
-    "own",
-    "our",
-    "out",
-    "over",
-    "under",
-    "about",
-    "than",
-    "then",
-    "them",
-    "they",
-    "their",
-    "there",
-    "very",
-    "you",
-    "your",
-    "yours",
-    "its",
-    "who",
-    "what",
-    "which",
-    "when",
-    "where",
-    "while",
-    "why",
+    "help",
+    "high",
+    "highly",
+    "home",
     "how",
+    "http",
+    "https",
+    "includes",
+    "including",
+    "into",
+    "io",
+    "ios",
+    "its",
+    "just",
+    "lets",
+    "lightweight",
+    "like",
+    "linux",
+    "mac",
+    "macos",
+    "made",
+    "make",
+    "makes",
+    "many",
+    "mirror",
+    "mirrored",
+    "modern",
     "more",
     "most",
     "much",
-    "many",
-    "some",
-    "such",
-    "other",
-    "each",
-    "every",
-    "etc",
-    "one",
-    "new",
-    "best",
-    "easy",
-    "like",
-    "way",
-    "use",
-    "used",
-    "uses",
-    "using",
-    "make",
-    "makes",
-    "made",
-    "allows",
-    "allow",
-    "lets",
-    "get",
-    "gets",
-    "app",
-    "apps",
-    "application",
-    "applications",
-    "software",
-    "program",
-    "programs",
-    "tool",
-    "tools",
-    "utility",
-    "open",
-    "source",
-    "opensource",
-    "free",
-    "cross",
-    "platform",
-    "platforms",
     "multi",
     "multiplatform",
-    "windows",
-    "linux",
-    "macos",
-    "mac",
-    "android",
-    "ios",
-    "desktop",
-    "client",
-    "server",
-    "based",
-    "written",
-    "fast",
-    "faster",
-    "modern",
-    "simple",
-    "lightweight",
-    "powerful",
-    "built",
-    "support",
-    "supports",
-    "supported",
+    "native",
+    "net",
+    "new",
+    "next",
+    "not",
     "official",
-    "repository",
-    "repo",
+    "one",
+    "only",
+    "onto",
+    "open",
+    "opensource",
+    "org",
+    "other",
+    "our",
+    "out",
+    "over",
+    "own",
+    "page",
+    "performance",
+    "platform",
+    "platforms",
+    "powerful",
+    "program",
+    "programs",
     "project",
     "projects",
-    "github",
-    "gitlab",
-    "codeberg",
-    "code",
-    "http",
-    "https",
-    "www",
-    "com",
-    "org",
-    "net",
-    "io",
-    "version",
-    "release",
-    "releases",
-    "feature",
-    "features",
-    "full",
-    "featured",
-    "alternative",
-    "fully",
-    "highly",
-    "high",
-    "performance",
-    "native",
-    "small",
-    "great",
-    "better",
-    "awesome",
-    "community",
-    "mirror",
-    "read",
-    "mirrored",
-    "home",
-    "page",
-    "welcome",
-    "users",
-    "user",
-    "help",
     "provides",
     "providing",
-    "designed",
-    "focused",
-    "available",
-    "including",
-    "includes",
-    "first",
-    "next",
-    "gen",
-    "generation",
+    "read",
+    "release",
+    "releases",
+    "repo",
+    "repository",
+    "server",
+    "simple",
+    "small",
+    "software",
+    "some",
+    "source",
+    "such",
+    "support",
+    "supported",
+    "supports",
+    "than",
+    "that",
+    "the",
+    "their",
+    "them",
+    "then",
+    "there",
+    "these",
+    "they",
+    "this",
+    "those",
+    "tool",
+    "tools",
+    "under",
+    "use",
+    "used",
+    "user",
+    "users",
+    "uses",
+    "using",
+    "utility",
+    "version",
+    "very",
+    "via",
+    "was",
+    "way",
+    "welcome",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "who",
+    "why",
+    "will",
+    "windows",
+    "with",
+    "written",
+    "www",
+    "you",
+    "your",
+    "yours",
 ];
 
 /// 中文泛化双字词。
 const CJK_STOP_BIGRAMS: &[&str] = &[
-    "开源", "软件", "工具", "应用", "支持", "平台", "跨平", "客户", "户端", "免费", "一个", "基于",
-    "管理", "系统", "器与", "的跨", "程序", "项目", "功能", "使用", "提供", "可以", "简单", "强大",
-    "轻量", "现代", "全平", "多平", "官方", "替代",
+    "一个", "使用", "免费", "全平", "功能", "可以", "器与", "基于", "多平", "官方", "客户", "工具",
+    "平台", "应用", "开源", "强大", "户端", "提供", "支持", "替代", "现代", "的跨", "程序", "简单",
+    "管理", "系统", "跨平", "软件", "轻量", "项目",
 ];
 
 /// 含有这些功能字的中文双字片段多为跨词拼接，不作为词元。
 const CJK_FUNCTION_CHARS: &[char] = &[
-    '的', '了', '和', '与', '及', '或', '是', '在', '为', '等', '也', '让', '将', '把', '被', '并',
-    '更', '最', '从', '之', '其', '你', '我', '它', '这', '那', '个', '款', '用',
+    '与', '个', '为', '之', '也', '了', '从', '你', '其', '及', '和', '在', '它', '将', '并', '我',
+    '或', '把', '是', '更', '最', '款', '用', '的', '等', '被', '让', '这', '那',
 ];
 
 fn is_cjk(c: char) -> bool {
@@ -239,10 +239,10 @@ fn keep_ascii_token(tok: &str) -> bool {
     if tok.is_empty() || tok.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
-    if tok.len() < 3 && !SHORT_TECH_TOKENS.contains(&tok) {
+    if tok.len() < 3 && SHORT_TECH_TOKENS.binary_search(&tok).is_err() {
         return false;
     }
-    !ASCII_STOPWORDS.contains(&tok)
+    ASCII_STOPWORDS.binary_search(&tok).is_err()
 }
 
 /// 连续汉字里不参与双字滑窗的位置。功能字与泛化双字词（自左向右贪心匹配）都充当分隔，
@@ -251,14 +251,15 @@ fn cjk_blocked(run: &[char]) -> Vec<bool> {
     let mut blocked = vec![false; run.len()];
     let mut i = 0;
     while i < run.len() {
-        if CJK_FUNCTION_CHARS.contains(&run[i]) {
+        if CJK_FUNCTION_CHARS.binary_search(&run[i]).is_ok() {
             blocked[i] = true;
             i += 1;
             continue;
         }
-        if i + 1 < run.len() && !CJK_FUNCTION_CHARS.contains(&run[i + 1]) {
-            let pair: String = run[i..i + 2].iter().collect();
-            if CJK_STOP_BIGRAMS.contains(&pair.as_str()) {
+        if i + 1 < run.len() && CJK_FUNCTION_CHARS.binary_search(&run[i + 1]).is_err() {
+            let mut bytes = [0; 8];
+            let pair = encode_pair(&run[i..i + 2], &mut bytes);
+            if CJK_STOP_BIGRAMS.binary_search(&pair).is_ok() {
                 blocked[i] = true;
                 blocked[i + 1] = true;
                 i += 2;
@@ -271,34 +272,64 @@ fn cjk_blocked(run: &[char]) -> Vec<bool> {
 }
 
 /// 连续汉字的双字滑窗（分隔规则见 [`cjk_blocked`]），按首次出现去重写入 `out`。
-fn push_cjk_bigrams(run: &[char], out: &mut Vec<String>, seen: &mut HashSet<String>) {
-    for chain in cjk_run_chains(run) {
-        for bigram in chain {
-            if seen.insert(bigram.clone()) {
-                out.push(bigram);
+fn push_cjk_bigrams(
+    run: &[char],
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    mut chains: Option<&mut Vec<Vec<String>>>,
+) {
+    for_cjk_chain(run, |chars| {
+        let mut chain = chains.as_ref().map(|_| Vec::with_capacity(chars.len() - 1));
+        for pair in chars.windows(2) {
+            let mut buf = [0; 8];
+            let bigram = encode_pair(pair, &mut buf);
+            if !seen.contains(bigram) {
+                seen.insert(bigram.to_string());
+                out.push(bigram.to_string());
             }
+            if let Some(chain) = &mut chain {
+                chain.push(bigram.to_string());
+            }
+        }
+        if let (Some(chains), Some(chain)) = (&mut chains, chain) {
+            chains.push(chain);
+        }
+    });
+}
+
+fn encode_pair<'a>(pair: &[char], buf: &'a mut [u8; 8]) -> &'a str {
+    let n = pair[0].encode_utf8(buf).len();
+    let n = n + pair[1].encode_utf8(&mut buf[n..]).len();
+    std::str::from_utf8(&buf[..n]).expect("two UTF-8 encoded chars")
+}
+
+/// 只访问含至少一组双字的连续片段。
+fn for_cjk_chain(run: &[char], mut emit: impl FnMut(&[char])) {
+    if run.len() < 2 {
+        return;
+    }
+    let blocked = cjk_blocked(run);
+    let mut start = 0;
+    for (i, blocked) in blocked.into_iter().chain(std::iter::once(true)).enumerate() {
+        if blocked {
+            if i >= start + 2 {
+                emit(&run[start..i]);
+            }
+            start = i + 1;
         }
     }
 }
 
-/// 一段连续汉字切出的双字词元链：链内相邻两项首尾相接（`编程` → `程智` → `智能`），
-/// 遇到分隔位置断开成新链。不去重。
 fn cjk_run_chains(run: &[char]) -> Vec<Vec<String>> {
-    let blocked = cjk_blocked(run);
-    let mut chains: Vec<Vec<String>> = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-    for start in 0..run.len().saturating_sub(1) {
-        if blocked[start] || blocked[start + 1] {
-            if !current.is_empty() {
-                chains.push(std::mem::take(&mut current));
-            }
-            continue;
-        }
-        current.push(run[start..start + 2].iter().collect());
-    }
-    if !current.is_empty() {
-        chains.push(current);
-    }
+    let mut chains = Vec::new();
+    for_cjk_chain(run, |chars| {
+        chains.push(
+            chars
+                .windows(2)
+                .map(|pair| encode_pair(pair, &mut [0; 8]).to_string())
+                .collect(),
+        );
+    });
     chains
 }
 
@@ -332,11 +363,13 @@ fn flush_ascii(buf: &mut String, out: &mut Vec<String>, seen: &mut HashSet<Strin
     if buf.is_empty() {
         return;
     }
-    let tok = buf.trim_start_matches('+').to_ascii_lowercase();
-    buf.clear();
-    if keep_ascii_token(&tok) && seen.insert(tok.clone()) {
-        out.push(tok);
+    buf.make_ascii_lowercase();
+    let tok = buf.trim_start_matches('+');
+    if keep_ascii_token(tok) && !seen.contains(tok) {
+        seen.insert(tok.to_string());
+        out.push(tok.to_string());
     }
+    buf.clear();
 }
 
 fn feed_chunk_tokens(
@@ -345,11 +378,12 @@ fn feed_chunk_tokens(
     seen: &mut HashSet<String>,
     ascii: &mut String,
     cjk: &mut Vec<char>,
+    mut chains: Option<&mut Vec<Vec<String>>>,
 ) {
     for c in strip_url_in_chunk(chunk).chars() {
         if c.is_ascii_alphanumeric() || c == '+' {
             if !cjk.is_empty() {
-                push_cjk_bigrams(cjk, out, seen);
+                push_cjk_bigrams(cjk, out, seen, chains.as_deref_mut());
                 cjk.clear();
             }
             ascii.push(c);
@@ -359,20 +393,27 @@ fn feed_chunk_tokens(
         } else {
             flush_ascii(ascii, out, seen);
             if !cjk.is_empty() {
-                push_cjk_bigrams(cjk, out, seen);
+                push_cjk_bigrams(cjk, out, seen, chains.as_deref_mut());
                 cjk.clear();
             }
         }
     }
     flush_ascii(ascii, out, seen);
     if !cjk.is_empty() {
-        push_cjk_bigrams(cjk, out, seen);
+        push_cjk_bigrams(cjk, out, seen, chains.as_deref_mut());
         cjk.clear();
     }
 }
 
 /// 分段提取去重词元（等价于以空格拼接各段后再调用 `extract_tokens`，但不分配拼接串）。
 pub fn extract_tokens_from_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    scan_parts(parts, None)
+}
+
+fn scan_parts<'a>(
+    parts: impl IntoIterator<Item = &'a str>,
+    mut chains: Option<&mut Vec<Vec<String>>>,
+) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut ascii = String::new();
@@ -380,7 +421,14 @@ pub fn extract_tokens_from_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -
 
     for part in parts {
         for chunk in part.split_whitespace() {
-            feed_chunk_tokens(chunk, &mut out, &mut seen, &mut ascii, &mut cjk);
+            feed_chunk_tokens(
+                chunk,
+                &mut out,
+                &mut seen,
+                &mut ascii,
+                &mut cjk,
+                chains.as_deref_mut(),
+            );
         }
     }
     out
@@ -438,6 +486,24 @@ pub fn extract_summary_tokens(app: &AppSummary, aliases: &[String]) -> Vec<Strin
         app.core.description_en.as_deref(),
         aliases,
     )
+}
+
+pub(crate) fn summary_tokens_and_chains(
+    app: &AppSummary,
+    aliases: &[String],
+) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut chains = Vec::new();
+    let tokens = scan_parts(
+        app_parts(
+            &app.core.name,
+            &app.core.repo,
+            &app.core.description,
+            app.core.description_en.as_deref(),
+            aliases,
+        ),
+        Some(&mut chains),
+    );
+    (tokens, chains)
 }
 
 /// 精选候选全文（同 [`extract_summary_tokens`] 的文本段）里的汉字双字词元链。
@@ -527,21 +593,49 @@ impl CatalogIdf {
 
     /// 两个词元集合按 IDF 加权的余弦相似度，范围 `[0, 1]`；任一为空返回 `0`。
     pub fn cosine_similarity(&self, a_tokens: &[String], b_tokens: &[String]) -> f64 {
-        let a: HashSet<&str> = a_tokens.iter().map(String::as_str).collect();
-        let b: HashSet<&str> = b_tokens.iter().map(String::as_str).collect();
-        if a.is_empty() || b.is_empty() {
-            return 0.0;
+        self.prepare(a_tokens).cosine(&self.prepare(b_tokens))
+    }
+
+    pub fn prepare<'a>(&self, tokens: &'a [String]) -> PreparedTokens<'a> {
+        let mut squares: Vec<_> = tokens.iter().map(|t| (t.as_str(), 0.0)).collect();
+        squares.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        squares.dedup_by(|a, b| a.0 == b.0);
+        let mut sum = 0.0;
+        for (token, square) in &mut squares {
+            *square = self.weight(token).powi(2);
+            sum += *square;
         }
-        let norm = |set: &HashSet<&str>| -> f64 {
-            set.iter()
-                .map(|t| self.weight(t).powi(2))
-                .sum::<f64>()
-                .sqrt()
-        };
-        let dot: f64 = a.intersection(&b).map(|t| self.weight(t).powi(2)).sum();
-        let denom = norm(&a) * norm(&b);
+        PreparedTokens {
+            squares,
+            norm: sum.sqrt(),
+        }
+    }
+}
+
+/// 用同一目录的 IDF 准备一次；按词序归并求交，浮点累加与散列表的随机迭代顺序无关。
+pub struct PreparedTokens<'a> {
+    squares: Vec<(&'a str, f64)>,
+    norm: f64,
+}
+
+impl PreparedTokens<'_> {
+    pub fn cosine(&self, other: &Self) -> f64 {
+        let denom = self.norm * other.norm;
         if denom <= 1e-12 {
             return 0.0;
+        }
+        let (mut i, mut j, mut dot) = (0, 0, 0.0);
+        while i < self.squares.len() && j < other.squares.len() {
+            let (a, square) = self.squares[i];
+            match a.cmp(other.squares[j].0) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    dot += square;
+                    i += 1;
+                    j += 1;
+                }
+            }
         }
         (dot / denom).clamp(0.0, 1.0)
     }
@@ -1223,6 +1317,25 @@ pub fn infer_categories(
 mod tests {
     use super::*;
 
+    #[test]
+    fn lookup_tables_are_strictly_sorted() {
+        for words in [ASCII_STOPWORDS, CJK_STOP_BIGRAMS, SHORT_TECH_TOKENS] {
+            assert!(words.windows(2).all(|w| w[0] < w[1]));
+        }
+        assert!(CJK_FUNCTION_CHARS.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn combined_scan_preserves_order_and_duplicate_chains() {
+        let parts = ["远程桌面 c++ 开源远程桌面", "https://ignore/语言 视频播放"];
+        let mut chains = Vec::new();
+        assert_eq!(
+            scan_parts(parts, Some(&mut chains)),
+            extract_tokens_from_parts(parts)
+        );
+        assert_eq!(chains, cjk_bigram_chains_from_parts(parts));
+    }
+
     fn toks(s: &str) -> Vec<String> {
         extract_tokens(s)
     }
@@ -1283,6 +1396,25 @@ mod tests {
         assert!(idf.weight("editor") >= 0.15);
         let empty = CatalogIdf::default();
         assert!((empty.weight("editor") - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn prepared_cosine_deduplicates_and_is_order_independent() {
+        let idf = sample_idf();
+        let a = toks("editor mpv markdown video");
+        let b = toks("editor video markdown");
+        let mut repeated = b.clone();
+        repeated.extend(b.iter().rev().cloned());
+        repeated.reverse();
+        let seed = idf.prepare(&a);
+        let score = seed.cosine(&idf.prepare(&b));
+        assert_eq!(
+            score.to_bits(),
+            seed.cosine(&idf.prepare(&repeated)).to_bits()
+        );
+        let sum_squares = |xs: &[String]| xs.iter().map(|t| idf.weight(t).powi(2)).sum::<f64>();
+        let expected = sum_squares(&b) / (sum_squares(&a) * sum_squares(&b)).sqrt();
+        assert!((score - expected).abs() < 1e-12);
     }
 
     #[test]
