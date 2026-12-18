@@ -47,3 +47,4 @@ Blocked by: 09, 13
 - TTL 命中只读：投影返回 `Option<PlatformBackfill>`，带目录 revision 和产生平台的原始详情输入；外层交给 Tokio 阻塞线程，在写前核对 revision、版本、基础平台、派生资产、forge/仓库及缓存时间，同一事务补齐远端/本地空平台、推进 revision 并准备视图。实际写入失败回滚但不影响缓存详情回包；Lite 原确定性 Other 及不在读侧写库的契约不变。
 - 初轮现有 Lite 测试直接调用分阶段写助手，其调用更新为与生产相同的显式事务，原平台断言保留。现有跨连接删除测试保护已知同源 ownership 修订行为，没有修改其断言。新增 TTL 回归的本地收录夹具已补必填主页后重跑。独立冻结 DB 全量已 133/133；Catalog 最终整套正在重跑。
 - 最终独立冻结：`c36c0d8e + 14`、单独 Cargo target，Linux `cargo test --locked -p yezi-catalog --lib` 462/462、`-p yezi-db --lib` 133/133、`-p yezi-core --lib` 203 通过、0 失败、11 原有 ignored，全部退出 0。在真实 TTL 读取中先确认没有回填；注入本地库 UPDATE 失败后远端行及修订均回滚，移除故障后双方同版落库；另测同标签换输入、较新本地库修订导致旧提示失效。原 Lite Other/跨连接删除功能断言保持并通过。六条新回归含两个独立 SQLite 连接并发、晚发布拒绝、读坏数据重载失败并重试。未运行原生 Windows/macOS；不报告性能数字。
+- 实施提交：`7da5e47e`。

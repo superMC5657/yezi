@@ -55,3 +55,4 @@ Blocked by: 09
 - 直接运行同树、`9:50:11` Cargo 构建产出的 Catalog 测试二进制（SHA-256 `b7caa5c3403e03f143f3f02e79eb808cfc0660acfecb22e5b36badea511247df`）：455 通过、1 失败，含 13 的全部三个 Catalog 回归通过。唯一失败是同步实现中的工单 10 损坏目录快照仍输出旧 ETag；以该二进制单例复现，待 10 修复后全量复测。未将这一次当整套通过。
 - 工单 10 修复受影响夹具后，同一工作树实际 `cargo test --locked -p yezi-db --lib` 复测 133/133，三个 quota 新测试及原 LRU 都通过。之前共享 Catalog Cargo 复跑被正在编辑的 32 Net executor 缺少 Future 导入阻断；并行独立验证树基于 `1095f2c3` 只叠 13 源与测试，已进入受控 Catalog 构建队列。
 - 最终组合（10 + 13，Linux 云端）：实际 `cargo test --locked -p yezi-db --lib` 133/133，`cargo test --locked -p yezi-catalog --lib` 456/456，两条命令退出 0。此前的 affinity 旧迁移夹具与失效目录 ETag 测试都已修复并通过，13 的六个新增 DB/Catalog 回归均通过。1095f2c3 的旧冻结目录尝试共用 target 时编译器读到不含 AssetFile 的 DB 依赖，未算通过；采用更新的实际组合结果。未做 Windows/macOS 原生或独立磁盘耗时实测。
+- 实施提交：`c36c0d8e`。另在专用 Cargo 目录独立复验：DB 133/133、Catalog 456/456。

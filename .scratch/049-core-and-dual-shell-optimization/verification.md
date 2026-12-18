@@ -10,8 +10,8 @@
 |---|---|---|---|
 | [S01 · 共享门面与事件恢复](specs/01-core-entry/spec.md) | 01–03 | — | — |
 | [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | `05020139`（04）、`461e317c`（06） | 04 单票干净重放：8 个测试文件 179/179；生产构建通过，26 个 JS 中无开发态 IPC 残留。06：Net 131/131，Catalog 449/449，含 11 个图标探测测试；05、07 不在本次结果内。 |
-| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | `00463397`（08）、`0e303a65`（09）、`0fe2c7b9`（10）、`5c5af0f3`（11） | 08 在云端 Linux 执行 `cargo test --locked -p yezi-db --lib`：123/123；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5/5。包含旧库重开、回滚和重试，不代表原生桌面验收。09：DB 128/128，包括 SQLite 实际绑定上限 999 下处理 1,201 项。11：推荐 32/32、Catalog 449/449；366 款目录测试的 546 份排序及理由快照逐字一致；30 遍分词与中文链分配 1,642,830→827,970，9 轮中位 237.6→140.8 ms。10：同样 20 条未收录记录使用的真实 SQLite 语句数 63→5；隔离候选 Catalog 453/453、旧库升级 5/5、Core 多清单 HTTP 9/9，覆盖缓存损坏后不发条件请求、修复后恢复。S03 整阶段门禁另计。 |
-| [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | — | — |
+| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | `00463397`（08）、`0e303a65`（09）、`0fe2c7b9`（10）、`5c5af0f3`（11） | 08 在云端 Linux 执行 `cargo test --locked -p yezi-db --lib`：123/123；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5/5。包含旧库重开、回滚和重试，不代表原生桌面验收。09：DB 128/128，包括 SQLite 实际绑定上限 999 下处理 1,201 项。11：推荐 32/32、Catalog 449/449；366 款目录测试的 546 份排序及理由快照逐字一致；30 遍分词与中文链分配 1,642,830→827,970，9 轮中位 237.6→140.8 ms。10：同样 20 条未收录记录使用的真实 SQLite 语句数 63→5；隔离候选 Catalog 453/453、旧库升级 5/5、Core 多清单 HTTP 9/9，覆盖缓存损坏后不发条件请求、修复后恢复。冻结 0fe2c7b9 工作区 all-targets 检查与前端 1861/1861、两种构建通过；Clippy 与工作区全量另计。 |
+| [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | `c36c0d8e`（13）、`7da5e47e`（14） | 13 独立 Linux：DB 133/133、Catalog 456/456；文件删除时可获取数据库锁，事务回滚不删盘。14 独立：Catalog 462/462、DB 133/133、Core 203 通过（11 原有 ignored）。六个本地库入口的事务、回滚、跨连接修订、重启加载错误与重试均有生产路径测试。12 未签收。 |
 | [S05 · Tauri 订阅、图标与首屏](specs/05-tauri-render/spec.md) | 15–18 | — | — |
 | [S06 · GPUI 目录索引、图像与离屏视图](specs/06-gpui-render/spec.md) | 19–21 | — | — |
 | [S07 · 启动聚合、视图取消与稳定版自更新](specs/07-shared-capabilities/spec.md) | 22–25 | — | — |
