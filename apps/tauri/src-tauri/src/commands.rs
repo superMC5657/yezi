@@ -363,7 +363,6 @@ pub async fn get_category_apps<R: tauri::Runtime>(
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn get_latest_catalog_apps<R: tauri::Runtime>(
-    rt: Rt<'_>,
     app: tauri::AppHandle<R>,
     since_days: Option<u32>,
     min_days: Option<u32>,
@@ -372,12 +371,16 @@ pub async fn get_latest_catalog_apps<R: tauri::Runtime>(
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
 ) -> AppResult<FeedPage> {
+    use tauri::Manager as _;
+    let rt = app
+        .try_state::<Arc<CoreRuntime>>()
+        .map(|state| Arc::clone(state.inner()))
+        .ok_or_else(|| AppError::new("核心运行时尚未初始化"))?;
     let window = LatestWindow::Range {
         min_days,
         max_days: max_days.or(since_days),
     };
     let presenter = AssetPresenter::for_app(&app, &rt);
-    let rt = Arc::clone(rt.inner());
     blocking(move || {
         let mut page_res =
             rt.catalog()
