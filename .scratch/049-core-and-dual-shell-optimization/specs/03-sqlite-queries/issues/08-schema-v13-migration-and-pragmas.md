@@ -56,3 +56,5 @@ Blocked by: none
 - Dot Linux，Rust 1.100.1，`cargo test --locked -p yezi-db --lib`：123 passed / 0 failed / 0 ignored / 0 filtered。真实 Database::open 跑通 v10/v11→13、重复打开、最后索引失败留在 v12 再重试成功；内存与磁盘连接 PRAGMA、独立级联、库存回滚和无关事务不复制 HashSet 均通过。另候 `tauri_upgrade_bridge`。
 
 - 同一工作树 `cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5 passed / 0 failed / 0 ignored / 0 filtered。核心运行时从脱敏 Tauri v9、两种 v10 布局启动并保留数据；检查终点 v13。08 定向门禁齐，下一张 09 可开始。
+
+- 独立实施提交：`00463397`。

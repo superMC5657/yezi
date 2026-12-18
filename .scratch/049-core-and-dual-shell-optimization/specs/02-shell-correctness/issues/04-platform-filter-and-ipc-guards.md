@@ -40,3 +40,5 @@ Blocked by: none
 - 在 `78bd06c8` 的前端源码导出上仅叠加本票，使用仓库锁定的依赖。通用行、裸趋势行、缺匹配平台行的已装项在 0/6 选择时均不显示；趋势未确认行仍可补齐侧栏计数。非空选择下 loading 行仍可见，确认后按平台归类。未修改 GPUI、DTO、计数规则或命名规范。
 - 复验：直接导入 TS，空选择、仅 Linux、待确认与已确认 Other 的 5 条断言通过。云端 Linux / Vitest 3.2.7：`vitest run --maxWorkers=1` 定向 8 文件 179/179 通过（platformFilter 22、lifecycle 13、App.platformFilter 27、InstalledView 44、LaunchpadView 25、TrendsView 30、ipcArgsNaming 17、client 1）；覆盖搜索、目录、广场、收藏、我的应用、趋势与空选后全榜计数，DEV 对非法键报告、对 camelCase 不报。
 - 同一独立切片 `pnpm --dir apps/tauri build`（tsc + Vite 6.4.3）通过，逐一扫描 dist/assets 中 26 个 JS，`[ipc-args]` 零命中。以上为 jsdom 与生产打包检查，未在原生 WebView 或 GPUI 窗口中手测；跨票集成门禁另计。
+
+- 独立实施提交：`05020139`。

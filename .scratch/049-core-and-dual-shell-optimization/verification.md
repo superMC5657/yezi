@@ -2,15 +2,15 @@
 
 [执行计划](executor.md) · [测量方法](executor.md#measure) · [验证命令](executor.md#test-commands) · [结束条件](executor.md#release)
 
-尚未实施。下表仅汇总受测提交与证据，`—` 表示尚无记录。工单中的 `Status`、验收清单和 `## Comments` 是进度依据。每轮复验保留前次结论，注明受测环境和未覆盖平台。
+实施基线为 `78bd06c87d54540b2165e88e027f20af736dbdb8`（在规格所述 `712eed82` 之后，已包含 048）。只核验 049 增量。下表仅汇总受测提交与证据，`—` 表示尚无记录。工单中的 `Status`、验收清单和 `## Comments` 是进度依据。每轮复验保留前次结论，注明受测环境和未覆盖平台。
 
 ## 分规格验收
 
 | 分规格 | 工单 | 受测提交 | 验证结果与未完成项 |
 |---|---|---|---|
 | [S01 · 共享门面与事件恢复](specs/01-core-entry/spec.md) | 01–03 | — | — |
-| [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | — | — |
-| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | — | — |
+| [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | `05020139`（04） | 04 单票干净重放：8 个测试文件 179/179；生产构建通过，26 个 JS 中无开发态 IPC 残留。不含其余工单。 |
+| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | `00463397`（08） | 08 在云端 Linux 执行 `cargo test --locked -p yezi-db --lib`：123/123；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5/5。包含旧库重开、回滚和重试，不代表原生桌面验收。 |
 | [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | — | — |
 | [S05 · Tauri 订阅、图标与首屏](specs/05-tauri-render/spec.md) | 15–18 | — | — |
 | [S06 · GPUI 目录索引、图像与离屏视图](specs/06-gpui-render/spec.md) | 19–21 | — | — |
