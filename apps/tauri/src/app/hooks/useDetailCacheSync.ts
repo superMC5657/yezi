@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppDetail, AppDetailViewModel, AppSummary, ReadmeVariant } from '../../types';
 import { tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
@@ -109,38 +109,73 @@ export function invalidateDetailMemoryCache(ids: readonly string[]): void {
   window.dispatchEvent(new CustomEvent(DETAIL_CACHE_INVALIDATE_EVENT, { detail: { ids: deduped } }));
 }
 
-/** 按给定应用 ID（含别名与 owner/repo 键）驱逐详情内存缓存；`rawIds` 缺省清空全表，空数组空操作。 */
-function evictDetailMemoryCache(cache: Map<string, AppDetail>, rawIds?: readonly string[]): void {
-  if (rawIds === undefined) {
-    cache.clear();
-    return;
+const DETAIL_SNAPSHOT_LIMIT = 48;
+const DETAIL_ALIAS_LIMIT = 4;
+const DETAIL_INFLIGHT_LIMIT = 48;
+
+/** One full payload per canonical repo; bounded aliases back-reference only the key. */
+class DetailMemoryCache {
+  private entries = new Map<string, { detail: AppDetail; aliases: Set<string> }>();
+  private aliases = new Map<string, string>();
+
+  get size() { return this.entries.size; }
+
+  private keyFor(id: string): string {
+    const raw = id.trim().toLowerCase();
+    const canonical = normalizeId(raw);
+    if (this.entries.has(canonical)) return canonical;
+    return this.aliases.get(raw) ?? canonical;
   }
-  if (rawIds.length === 0) return;
-  const targets = new Set<string>();
-  for (const raw of rawIds) {
-    const trimmed = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-    const norm = normalizeId(raw);
-    if (trimmed) targets.add(trimmed);
-    if (norm) {
-      targets.add(norm);
-      if (!norm.includes(':')) {
-        targets.add(`github.com/${norm}`);
+
+  has(id: string) { return this.entries.has(this.keyFor(id)); }
+
+  get(id: string): AppDetail | undefined {
+    const key = this.keyFor(id);
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.detail;
+  }
+
+  set(id: string, detail: AppDetail) {
+    const key = normalizeId(detail.id) || normalizeId(id);
+    if (!key) return;
+    const aliases = this.entries.get(key)?.aliases ?? new Set<string>();
+    const rememberAlias = (value: string) => {
+      const alias = value.trim().toLowerCase();
+      if (!alias || normalizeId(alias) === key) return;
+      aliases.delete(alias);
+      aliases.add(alias);
+      this.aliases.set(alias, key);
+      if (aliases.size > DETAIL_ALIAS_LIMIT) {
+        const oldest = aliases.values().next().value!;
+        aliases.delete(oldest);
+        if (this.aliases.get(oldest) === key) this.aliases.delete(oldest);
       }
-    }
+    };
+    rememberAlias(id);
+    // Legacy github.com/owner/repo is local to GitHub; assigning bare GitHub
+    // aliases to an external forge could shadow a different repository.
+    if (!key.includes(':') && key.includes('/')) rememberAlias(`github.com/${key}`);
+    this.entries.delete(key);
+    this.entries.set(key, { detail, aliases });
+    if (this.entries.size > DETAIL_SNAPSHOT_LIMIT) this.delete(this.entries.keys().next().value!);
   }
-  if (targets.size === 0) return;
-  for (const [k, val] of cache.entries()) {
-    const keyLower = k.toLowerCase();
-    const idNorm = normalizeId(val.id);
-    const repoLower = val.owner && val.repo ? `${val.owner}/${val.repo}`.toLowerCase() : '';
-    if (
-      targets.has(keyLower) ||
-      targets.has(val.id.toLowerCase()) ||
-      (idNorm && targets.has(idNorm)) ||
-      (repoLower && targets.has(repoLower))
-    ) {
-      cache.delete(k);
+
+  delete(id: string) {
+    const key = this.keyFor(id);
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    for (const alias of entry.aliases) {
+      if (this.aliases.get(alias) === key) this.aliases.delete(alias);
     }
+    this.entries.delete(key);
+  }
+
+  clear() {
+    this.entries.clear();
+    this.aliases.clear();
   }
 }
 
@@ -162,7 +197,7 @@ export function useDetailCacheSync({
     patchIcons,
     findById,
   } = catalogLists;
-  const appDetailMemoryCache = useRef<Map<string, AppDetail>>(new Map());
+  const [appDetailMemoryCache] = useState(() => ({ current: new DetailMemoryCache() }));
   const activeDetailIdRef = useRef<string | null>(null);
   const detailReqSeqRef = useRef(0);
   const detailReqSeqByIdRef = useRef<Map<string, number>>(new Map());
@@ -177,16 +212,18 @@ export function useDetailCacheSync({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const clearCache = () => {
-      evictDetailMemoryCache(appDetailMemoryCache.current);
+      appDetailMemoryCache.current.clear();
       clearReadmeVariantsCache();
     };
     const handleInvalidate = (evt: Event) => {
       const detail = (evt as CustomEvent<{ ids?: unknown }>).detail;
       if (!Array.isArray(detail?.ids)) return;
-      evictDetailMemoryCache(appDetailMemoryCache.current, detail.ids);
       for (const id of detail.ids) {
         if (typeof id === 'string' && id.trim()) {
+          const cached = appDetailMemoryCache.current.get(id);
+          appDetailMemoryCache.current.delete(id);
           clearReadmeVariantsCache(id);
+          if (cached && normalizeId(cached.id) !== normalizeId(id)) clearReadmeVariantsCache(cached.id);
         }
       }
     };
@@ -200,7 +237,7 @@ export function useDetailCacheSync({
       window.removeEventListener('yezi:oauth-changed', clearCache);
       window.removeEventListener(DETAIL_CACHE_INVALIDATE_EVENT, handleInvalidate);
     };
-  }, []);
+  }, [appDetailMemoryCache]);
 
   // 按当前目录与本地收录集合标注 `is_cataloged` 与本地标记
   const annotateEntry = useCallback(
@@ -293,14 +330,6 @@ export function useDetailCacheSync({
           : undefined;
 
     appDetailMemoryCache.current.set(idClean, detailForCache);
-    if (detail.id.toLowerCase() !== idClean) {
-      appDetailMemoryCache.current.set(detail.id.toLowerCase(), detailForCache);
-    }
-    if (detail.owner && detail.repo) {
-      const repoLower = `${detail.owner}/${detail.repo}`.toLowerCase();
-      appDetailMemoryCache.current.set(repoLower, detailForCache);
-      appDetailMemoryCache.current.set(`github.com/${repoLower}`, detailForCache);
-    }
 
     if (isSelectedTarget) {
       setSelectedApp((prev) => {
@@ -504,14 +533,20 @@ export function useDetailCacheSync({
           // 取不到轮换图标则保持占位，不阻塞
         });
     }
-  }, [annotateEntry, findById, patchAllLists, patchIcons, setPlatformResolvedOtherIds, setSelectedApp]);
+  }, [annotateEntry, appDetailMemoryCache, findById, patchAllLists, patchIcons, setPlatformResolvedOtherIds, setSelectedApp]);
 
   // 打开应用详情弹窗（命中内存快照时零延迟展示并后台条件探查）
   const handleOpenDetail = useCallback(async (id: string, forceRefresh = false) => {
     const idClean = id.trim().toLowerCase();
     activeDetailIdRef.current = id;
     const reqSeq = ++detailReqSeqRef.current;
-    detailReqSeqByIdRef.current.set(idClean, reqSeq);
+    const requestKey = normalizeId(idClean);
+    const inflight = detailReqSeqByIdRef.current;
+    inflight.delete(requestKey);
+    inflight.set(requestKey, reqSeq);
+    if (inflight.size > DETAIL_INFLIGHT_LIMIT) inflight.delete(inflight.keys().next().value!);
+    const isCurrent = () => inflight.get(requestKey) === reqSeq;
+    const finish = () => { if (isCurrent()) inflight.delete(requestKey); };
 
     if (!forceRefresh) {
       const cached = appDetailMemoryCache.current.get(idClean);
@@ -607,23 +642,22 @@ export function useDetailCacheSync({
 
         // 后台静默发起 ETag 条件探查：版本未变（304）后端毫秒级短路，版本变化则静默平滑更新
         tauriApi.getAppDetails(id, false).then((updatedDetail) => {
-          if (detailReqSeqByIdRef.current.get(idClean) !== reqSeq) return;
+          if (!isCurrent()) return;
           patchDetailMemoryAndLists(idClean, updatedDetail, true);
         }).catch(() => {
           // 静默忽略后台探查异常，保留已展示的快照
-        });
+        }).finally(finish);
         return;
       }
     } else {
       // 强制刷新：清理内存快照与 README 变体缓存中的旧引用，确保直接穿透（即使中途切走/关闭弹窗）
+      const cached = appDetailMemoryCache.current.get(idClean);
       appDetailMemoryCache.current.delete(idClean);
       clearReadmeVariantsCache(idClean);
+      if (cached && normalizeId(cached.id) !== normalizeId(idClean)) clearReadmeVariantsCache(cached.id);
       const selectedSnapshot = selectedAppRef.current;
-      if (selectedSnapshot && selectedSnapshot.owner && selectedSnapshot.repo) {
-        const repoLower = `${selectedSnapshot.owner}/${selectedSnapshot.repo}`.toLowerCase();
-        appDetailMemoryCache.current.delete(repoLower);
-        appDetailMemoryCache.current.delete(`github.com/${repoLower}`);
-        clearReadmeVariantsCache(repoLower);
+      if (selectedSnapshot?.owner && selectedSnapshot.repo && normalizeId(selectedSnapshot.id) === requestKey) {
+        clearReadmeVariantsCache(`${selectedSnapshot.owner}/${selectedSnapshot.repo}`.toLowerCase());
       }
     }
 
@@ -707,7 +741,7 @@ export function useDetailCacheSync({
 
     try {
       const fullDetail = await tauriApi.getAppDetails(id, forceRefresh);
-      if (detailReqSeqByIdRef.current.get(idClean) !== reqSeq) return;
+      if (!isCurrent()) return;
       patchDetailMemoryAndLists(
         idClean,
         fullDetail,
@@ -715,7 +749,7 @@ export function useDetailCacheSync({
         forceRefresh && !fullDetail.is_stale ? ++readmeRefreshSeqRef.current : undefined,
       );
     } catch (e) {
-      if (reqSeq !== detailReqSeqRef.current) return;
+      if (!isCurrent() || reqSeq !== detailReqSeqRef.current) return;
       if (activeDetailIdRef.current === id) {
         setSelectedApp((prev) =>
           prev
@@ -723,10 +757,12 @@ export function useDetailCacheSync({
             : null
         );
       }
+    } finally {
+      finish();
     }
     if (reqSeq !== detailReqSeqRef.current) return;
     await loadRecentViews();
-  }, [annotateEntry, appsRef, loadRecentViews, onlineAppsRef, recentsRef, setSelectedApp, patchDetailMemoryAndLists]);
+  }, [annotateEntry, appDetailMemoryCache, appsRef, loadRecentViews, onlineAppsRef, recentsRef, setSelectedApp, patchDetailMemoryAndLists]);
 
   return {
     appDetailMemoryCache,

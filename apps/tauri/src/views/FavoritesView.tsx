@@ -41,6 +41,18 @@ interface FavoritesViewProps extends ViewAppActions {
 
 const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'customIds', 'localApps', 'platformResolvedOtherIds', 'selectedPlatforms', 'oauthUser');
 
+const NO_NOTIFICATIONS: WatchUpdatedPayload[] = [];
+
+function useQueueSearchIcons(rows: readonly AppSummary[]) {
+  const previous = useRef<readonly AppSummary[] | undefined>(undefined);
+  useEffect(() => {
+    const last = previous.current;
+    if (last && last.length === rows.length && last.every((row, i) => row.id === rows[i].id && row.icon === rows[i].icon)) return;
+    previous.current = rows;
+    queueAssembledRowIcons(rows);
+  }, [rows]);
+}
+
 export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   const {
     apps,
@@ -63,7 +75,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
     onQuickInstall = noopAction,
     onToggleFavorite = noopAction,
     onToggleWatch,
-    watchNotifications = [],
+    watchNotifications = NO_NOTIFICATIONS,
     onDismissWatch,
     onEnterWatchedTab,
   } = useAppContextProps(props, viewFields);
@@ -81,7 +93,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   useEffect(() => {
     if (watchNotifications.length > 0 && !userPickedTabRef.current) setActiveTab('watched');
   }, [watchNotifications.length]);
-  const watchedSet = watchedIds || new Set<string>();
+  const watchedSet = watchedIds ?? EMPTY_IDS;
   const hasWatched = watchedSet.size > 0;
   const onEnterWatchedTabRef = useRef(onEnterWatchedTab);
   onEnterWatchedTabRef.current = onEnterWatchedTab;
@@ -90,14 +102,13 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   }, [activeTab, hasWatched]);
   const [searchText, setSearchText] = useState('');
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
-  const trimmedSearch = searchText.trim();
+  const trimmedSearch = searchText.trim().toLowerCase();
 
   // 收藏 / 关注搜索过滤（按名称 / 别名 / 仓库坐标匹配，见 app/selectors.matchesAppText）
-  const matchesSearch = (a: AppSummary) => matchesAppText(a, searchText);
 
   // `apps` 已含未收录补位行并经过平台过滤，此处按小写 id 过滤并计算各签数量
   const favoriteIdsLower = useMemo(() => normalizeIdLowerSet(favoriteIds), [favoriteIds]);
-  const watchedIdsLower = useMemo(() => normalizeIdLowerSet(watchedIds || new Set<string>()), [watchedIds]);
+  const watchedIdsLower = useMemo(() => normalizeIdLowerSet(watchedIds ?? EMPTY_IDS), [watchedIds]);
   const poolApps = allApps ?? apps;
   const allFavRows = useMemo(
     () => poolApps.filter((a) => favoriteIdsLower.has(normalizeId(a.id))),
@@ -107,10 +118,22 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
     () => poolApps.filter((a) => watchedIdsLower.has(normalizeId(a.id))),
     [poolApps, watchedIdsLower],
   );
-  const platformFavRows = apps.filter((a) => favoriteIdsLower.has(normalizeId(a.id)));
-  const platformWatchRows = apps.filter((a) => watchedIdsLower.has(normalizeId(a.id)));
-  const favoriteApps = platformFavRows.filter(matchesSearch);
-  const watchedApps = platformWatchRows.filter(matchesSearch);
+  const platformFavRows = useMemo(
+    () => apps.filter((a) => favoriteIdsLower.has(normalizeId(a.id))),
+    [apps, favoriteIdsLower],
+  );
+  const platformWatchRows = useMemo(
+    () => apps.filter((a) => watchedIdsLower.has(normalizeId(a.id))),
+    [apps, watchedIdsLower],
+  );
+  const favoriteApps = useMemo(
+    () => trimmedSearch ? platformFavRows.filter((a) => matchesAppText(a, trimmedSearch)) : platformFavRows,
+    [platformFavRows, trimmedSearch],
+  );
+  const watchedApps = useMemo(
+    () => trimmedSearch ? platformWatchRows.filter((a) => matchesAppText(a, trimmedSearch)) : platformWatchRows,
+    [platformWatchRows, trimmedSearch],
+  );
   const activeShareApps =
     activeTab === 'local' ? favoriteApps : activeTab === 'watched' ? watchedApps : [];
 
@@ -128,14 +151,13 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   // 「有新版本」面板与下方关注列表同一可见作用域：已在池内的应用须出现在当前关注网格，
   // 不在池内的提醒（无平台信息）仅按页内搜索词匹配名称 / ID。
   const poolIds = useMemo(() => new Set(poolApps.map((a) => normalizeId(a.id))), [poolApps]);
-  const visibleWatchIds = new Set(watchedApps.map((a) => normalizeId(a.id)));
-  const visibleNotifications = watchNotifications.filter((n) => {
+  const visibleWatchIds = useMemo(() => new Set(watchedApps.map((a) => normalizeId(a.id))), [watchedApps]);
+  const visibleNotifications = useMemo(() => watchNotifications.filter((n) => {
     const key = normalizeId(n.app_id);
     if (poolIds.has(key)) return visibleWatchIds.has(key);
     if (!trimmedSearch) return true;
-    const q = trimmedSearch.toLowerCase();
-    return (n.app_name || '').toLowerCase().includes(q) || n.app_id.toLowerCase().includes(q);
-  });
+    return (n.app_name || '').toLowerCase().includes(trimmedSearch) || n.app_id.toLowerCase().includes(trimmedSearch);
+  }), [watchNotifications, poolIds, visibleWatchIds, trimmedSearch]);
   const platformReset = resolvePlatformReset(onResetPlatformFilter);
   const clearSearchAction = (
     <button type="button" className="btn-fluent btn-secondary btn-compact" onClick={() => setSearchText('')}>
@@ -144,10 +166,8 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   );
 
   // 组装落盘补齐：收藏/关注列表 http 远端图标入队（优先命中本地磁盘缓存，未命中/过期时后台拉取落盘，前 30 上限，`data:`/空跳过）。
-  useEffect(() => {
-    queueAssembledRowIcons(favoriteApps);
-    queueAssembledRowIcons(watchedApps);
-  }, [favoriteApps, watchedApps]);
+  useQueueSearchIcons(favoriteApps);
+  useQueueSearchIcons(watchedApps);
   return (
     <ViewShell viewClass="favorites-view">
       {/* 标签导航栏（Linear Segmented Control） */}

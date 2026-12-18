@@ -153,7 +153,7 @@ function sanitizeImgUrl(rawVal: string, rawBaseUrl?: string): string | null {
 }
 
 /** 按 srcset 语法切分候选条目，正确保留 `data:image/...;base64,...` 内部的逗号。 */
-function splitSrcsetCandidates(raw: string): string[] {
+export function splitSrcsetCandidates(raw: string): string[] {
   const candidates: string[] = [];
   let i = 0;
   const len = raw.length;

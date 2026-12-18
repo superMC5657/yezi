@@ -4,7 +4,7 @@
  */
 import { useMemo, useRef } from 'react';
 import type { AppSummary, TrendBoardId, TrendRepo } from '../../types';
-import { matchCatalogApp } from '../../services/trends';
+import { buildTrendCatalogLookup, matchCatalogApp } from '../../services/trends';
 import { isEnrichedRowLoading } from '../../app/selectors';
 import { matchPlatformSet, matchPlatformSetWithLoading } from '../../lib/platformFilter';
 import { useTrendBoard } from './useTrendBoard';
@@ -40,13 +40,15 @@ export function useTrendSession({
   const board = useTrendBoard(initialBoard);
   const { trendResult, activeBoard, boardReady, refreshEnrichForceRef } = board;
 
+  const matchingIndex = useMemo(() => buildTrendCatalogLookup(matchingBase), [matchingBase]);
+
   // 与本地收录交叉匹配：有则完整卡片，无则名 + 星数。
   const rawDisplayItems = useMemo<DisplayTrendItem[]>(() => {
     if (trendResult === null || trendResult.status === 'error') return [];
     const matchedAppIds = new Set<string>();
     const items: DisplayTrendItem[] = [];
     for (const trend of trendResult.repos) {
-      const matched = matchCatalogApp(trend, matchingBase);
+      const matched = matchCatalogApp(trend, matchingIndex);
       const gain = getStarsGained(trend);
       if (matched && !matchedAppIds.has(matched.id)) {
         matchedAppIds.add(matched.id);
@@ -56,7 +58,7 @@ export function useTrendSession({
       }
     }
     return items;
-  }, [trendResult, matchingBase]);
+  }, [trendResult, matchingIndex]);
 
   // enrich 队列依赖上轮补齐的平台；经 ref 让会话读取最新候选。
   const enrichmentItemsRef = useRef<DisplayTrendItem[]>([]);

@@ -2,8 +2,10 @@
  * 远端图片收敛与内存缓存（仅真实 Tauri 运行时生效；jsdom 与 Demo 预览直出原链）。
  * Markdown HTML 未命中的图片先置透明占位，再由后端代理获取并渐进回填 `data:` URI。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { splitSrcsetCandidates } from '../utils/sanitize';
 import { tauriApi } from './api';
+import { markdownScrollAnchor } from './markdownScrollAnchor';
 import { isRealTauriRuntime } from './tauriRuntime';
 
 /** 1×1 透明 GIF：未解析图片的首屏占位，不触发任何网络请求。 */
@@ -15,8 +17,6 @@ const MAX_ENTRIES = 120;
 const MAX_TOTAL_CHARS = 48 * 1024 * 1024;
 /** README / 更新日志图片解析并发上限。 */
 const ASSET_RESOLVE_CONCURRENCY = 4;
-/** 渐进回填节流：避免每张图都整块重设 innerHTML。 */
-const FLUSH_THROTTLE_MS = 200;
 
 const PENDING_SRC_ATTR = 'data-yezi-src';
 const PENDING_SRCSET_ATTR = 'data-yezi-srcset';
@@ -108,8 +108,7 @@ interface SrcsetCandidate {
 }
 
 function parseSrcset(srcset: string): SrcsetCandidate[] {
-  return srcset
-    .split(',')
+  return splitSrcsetCandidates(srcset)
     .map((c) => c.trim().split(/\s+/))
     .filter((parts) => parts.length > 0 && parts[0])
     .map((parts) => ({ url: parts[0], descriptor: parts.slice(1).join(' ') }));
@@ -123,18 +122,22 @@ function buildSrcset(cands: SrcsetCandidate[], map: (url: string) => string): st
 
 interface PreparedMarkdownHtml {
   html: string;
-  /** 待后端解析的唯一远端 URL（首屏未命中内存缓存者）。 */
+  /** 待后端解析的唯一远端 URL（含与未命中项同组的 srcset 候选）。 */
   pending: string[];
+  /** 与净化后的 DOM 图片顺序一致；供讨论中的图片点击还原原链。 */
+  originalImageSources: string[];
 }
 
 /** 首屏同步处理 Markdown HTML：命中缓存直接替换，未命中置透明占位以防 WebView 直连。 */
 export function prepareInitialHtml(baseHtml: string): PreparedMarkdownHtml {
-  if (!baseHtml || !baseHtml.includes('<img')) return { html: baseHtml, pending: [] };
+  if (!baseHtml || !baseHtml.includes('<img')) return { html: baseHtml, pending: [], originalImageSources: [] };
   const doc = new DOMParser().parseFromString(baseHtml, 'text/html');
   const pending = new Set<string>();
+  const originalImageSources: string[] = [];
   let changed = false;
   for (const img of Array.from(doc.querySelectorAll('img'))) {
     const src = (img.getAttribute('src') || '').trim();
+    originalImageSources.push(src);
     if (src && isCacheableAssetUrl(src)) {
       const hit = getSyncCachedAssetUri(src);
       if (hit) {
@@ -158,43 +161,69 @@ export function prepareInitialHtml(baseHtml: string): PreparedMarkdownHtml {
           // srcset 优先于 src：未解析前整体摘除，避免浏览器挑中远端候选直连。
           img.setAttribute(PENDING_SRCSET_ATTR, srcset);
           img.removeAttribute('srcset');
-          for (const c of misses) pending.add(c.url);
+          for (const c of remote) pending.add(c.url);
         }
         changed = true;
       }
     }
   }
-  return { html: changed ? doc.body.innerHTML : baseHtml, pending: Array.from(pending) };
+  return { html: changed ? doc.body.innerHTML : baseHtml, pending: Array.from(pending), originalImageSources };
 }
 
-/** 以已解析映射回填占位（解析失败时保持透明占位，不回填远端 URL）。 */
-function applyResolved(html: string, resolved: Map<string, string>): string {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  for (const img of Array.from(doc.querySelectorAll(`img[${PENDING_SRC_ATTR}]`))) {
-    const orig = img.getAttribute(PENDING_SRC_ATTR) || '';
-    const out = resolved.get(orig);
-    if (out !== undefined) {
+/** DOM 中每张图片只索引一次；下载落定仅触碰引用此 URL 的节点。 */
+function bindPendingImages(container: HTMLDivElement) {
+  const scrollAnchor = markdownScrollAnchor(container);
+  const sourceTargets = new Map<string, HTMLImageElement[]>();
+  const srcsetTargets = new Map<string, Array<{ image: HTMLImageElement; candidates: SrcsetCandidate[] }>>();
+  const push = <T,>(targets: Map<string, T[]>, key: string, value: T) => {
+    const rows = targets.get(key);
+    if (rows) rows.push(value);
+    else targets.set(key, [value]);
+  };
+
+  for (const image of container.querySelectorAll<HTMLImageElement>(`img[${PENDING_SRC_ATTR}], img[${PENDING_SRCSET_ATTR}]`)) {
+    const src = image.getAttribute(PENDING_SRC_ATTR);
+    if (src) push(sourceTargets, src, image);
+    const rawSrcset = image.getAttribute(PENDING_SRCSET_ATTR);
+    if (rawSrcset) {
+      const candidates = parseSrcset(rawSrcset);
+      const target = { image, candidates };
+      for (const url of new Set(candidates.map(c => c.url).filter(isCacheableAssetUrl))) {
+        push(srcsetTargets, url, target);
+      }
+    }
+  }
+  const resolved = new Map<string, string>();
+  // Snapshot cached members once; another document filling the LRU must not
+  // evict part of this srcset before its last member finishes.
+  for (const url of srcsetTargets.keys()) {
+    const hit = getSyncCachedAssetUri(url);
+    if (hit !== undefined) resolved.set(url, hit);
+  }
+
+  const patch = (url: string, out: string) => {
+    resolved.set(url, out);
+    for (const image of sourceTargets.get(url) ?? []) {
       if (out.startsWith('data:')) {
-        img.setAttribute('src', out);
+        scrollAnchor.beforeUpdate(image);
+        image.src = out;
       }
-      img.removeAttribute(PENDING_SRC_ATTR);
+      image.removeAttribute(PENDING_SRC_ATTR);
     }
-  }
-  const lookup = (u: string): string | undefined => resolved.get(u) ?? getSyncCachedAssetUri(u);
-  for (const img of Array.from(doc.querySelectorAll(`img[${PENDING_SRCSET_ATTR}]`))) {
-    const cands = parseSrcset(img.getAttribute(PENDING_SRCSET_ATTR) || '');
-    const ready = cands.every((c) => !isCacheableAssetUrl(c.url) || lookup(c.url) !== undefined);
-    if (ready) {
-      const allResolved = cands.every(
-        (c) => !isCacheableAssetUrl(c.url) || (lookup(c.url) ?? '').startsWith('data:'),
-      );
-      if (allResolved) {
-        img.setAttribute('srcset', buildSrcset(cands, (u) => lookup(u) ?? u));
+    for (const { image, candidates } of srcsetTargets.get(url) ?? []) {
+      if (!image.hasAttribute(PENDING_SRCSET_ATTR)) continue;
+      const remote = candidates.filter(c => isCacheableAssetUrl(c.url));
+      if (!remote.every(c => resolved.has(c.url))) continue;
+      // Fail closed on any unresolved/failed remote candidate. No source ever
+      // falls back to its original HTTP(S) value in the desktop runtime.
+      if (remote.every(c => resolved.get(c.url)?.startsWith('data:'))) {
+        scrollAnchor.beforeUpdate(image);
+        image.srcset = buildSrcset(candidates, u => resolved.get(u) ?? u);
       }
-      img.removeAttribute(PENDING_SRCSET_ATTR);
+      image.removeAttribute(PENDING_SRCSET_ATTR);
     }
-  }
-  return doc.body.innerHTML;
+  };
+  return { patch, dispose: scrollAnchor.dispose };
 }
 
 /** 有界并发解析 `urls`，每完成一项经 `onResolved` 回调；全部完成（或取消）后 resolve。 */
@@ -218,47 +247,27 @@ async function resolveWithPool(
   await Promise.all(Array.from({ length: n }, () => worker()));
 }
 
-/** 解析 Markdown HTML 中的远端图片并渐进回填；非真实 Tauri 运行时原样返回。 */
-export function useResolvedMarkdownImages(baseHtml: string, appId?: string): string {
+/** 基准 HTML 只挂载一次；渐进更新已净化的图片属性，不替换文本或链接节点。 */
+export function useResolvedMarkdownImages(baseHtml: string, appId?: string) {
   const real = isRealTauriRuntime();
-  const prepared = useMemo(
-    () => (real ? prepareInitialHtml(baseHtml) : null),
-    [real, baseHtml],
-  );
-  const [state, setState] = useState<{ base: string; html: string } | null>(null);
+  const prepared = useMemo(() => real ? prepareInitialHtml(baseHtml) : null, [real, baseHtml]);
+  const html = prepared?.html ?? baseHtml;
+  const htmlProps = useMemo(() => ({ __html: html }), [html]);
+  const mounted = useRef<HTMLDivElement | null>(null);
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const containerRef = useCallback((node: HTMLDivElement | null) => {
+    mounted.current = node;
+    setContainer(node);
+  }, []);
 
-  useEffect(() => {
-    if (!prepared || prepared.pending.length === 0) return;
+  useLayoutEffect(() => {
+    if (!container || mounted.current !== container || !prepared?.pending.length) return;
     let cancelled = false;
-    const resolved = new Map<string, string>();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const flush = (): void => {
-      timer = null;
-      if (cancelled) return;
-      setState({ base: baseHtml, html: applyResolved(prepared.html, resolved) });
-    };
-    void resolveWithPool(
-      prepared.pending,
-      appId,
-      ASSET_RESOLVE_CONCURRENCY,
-      (url, out) => {
-        resolved.set(url, out);
-        if (resolved.size === prepared.pending.length) {
-          if (timer) clearTimeout(timer);
-          flush();
-        } else if (!timer) {
-          timer = setTimeout(flush, FLUSH_THROTTLE_MS);
-        }
-      },
-      () => cancelled,
-    );
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [prepared, baseHtml, appId]);
+    const isCancelled = () => cancelled || mounted.current !== container;
+    const { patch, dispose } = bindPendingImages(container);
+    void resolveWithPool(prepared.pending, appId, ASSET_RESOLVE_CONCURRENCY, patch, isCancelled);
+    return () => { cancelled = true; dispose(); };
+  }, [container, prepared, appId]);
 
-  if (!prepared) return baseHtml;
-  if (state && state.base === baseHtml) return state.html;
-  return prepared.html;
+  return { htmlProps, containerRef, originalImageSources: prepared?.originalImageSources };
 }

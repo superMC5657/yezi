@@ -75,7 +75,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
 
   // 平台过滤后的可见目录 ID（小写、排序），交给后端在分页前过滤；`allowedKey` 作为稳定依赖签名。
   const allowedIds = useMemo(() => apps.map((a) => a.id.toLowerCase()).sort(), [apps]);
-  const allowedKey = allowedIds.join('\n');
+  const allowedKey = useMemo(() => allowedIds.join('\n'), [allowedIds]);
 
   const nextPageRef = useRef(2);
   const hasMoreRef = useRef(false);

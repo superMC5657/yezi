@@ -312,8 +312,8 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   }, [installedApps, rulesByAppId, catalogById]);
   // 筛选签计数按页内搜索词同步收窄，任一签上的数字恒等于切到该签时的可见行数。
   const searchMatchedApps = useMemo(
-    () => installedApps.filter((a) => matchesInstalledSearch(a, apps, searchQuery)),
-    [installedApps, apps, searchQuery],
+    () => installedApps.filter((a) => matchesInstalledSearch(a, catalogById, searchQuery)),
+    [installedApps, catalogById, searchQuery],
   );
   const stats = useMemo(
     () => computeInstalledStats(searchMatchedApps, rulesByAppId, updatesById),
@@ -339,14 +339,14 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     () =>
       filterAndSortInstalledApps(
         installedApps,
-        apps,
+        catalogById,
         rulesByAppId,
         activeTab,
         searchQuery,
         sortOrder,
         updatesById,
       ),
-    [installedApps, apps, rulesByAppId, activeTab, searchQuery, sortOrder, updatesById],
+    [installedApps, catalogById, rulesByAppId, activeTab, searchQuery, sortOrder, updatesById],
   );
 
   const displayPlatformCounts = useMemo(() => {
@@ -650,7 +650,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                 key={task.appId}
                 task={task}
                 store={downloadTasksStore}
-                apps={apps}
+                catalogById={catalogById}
                 onOpenDetail={onOpenDetail}
                 onCancel={onCancelDownload}
                 onRetry={onRetryDownloadTask}
@@ -764,8 +764,8 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                       : undefined,
                   }
                 : undefined;
-            const iconInfo = resolveAppIconInfo(app.app_id, apps, app.icon);
-            const appDisplayName = resolveInstalledAppName(app, apps);
+            const iconInfo = resolveAppIconInfo(app.app_id, catalogById, app.icon);
+            const appDisplayName = resolveInstalledAppName(app, catalogById);
             const methodLabel = formatInstallMethodLabel(app.install_method);
             const isProbing = probingIds.has(app.app_id);
             const isEditingVersion = editingVersionId === app.app_id;

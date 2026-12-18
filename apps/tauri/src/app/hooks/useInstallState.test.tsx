@@ -1080,7 +1080,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     const failed = rendered.result.current.downloadTasksStore.getTask(id)!;
     expect(failed).toMatchObject({ status:'error', requestedAsset:asset, observedPackageChoice:choice });
     const onRetry = rendered.result.current.handleRetryDownloadTask;
-    const row = render(<DownloadTaskRow task={failed} apps={[]} onRetry={onRetry}/>);
+    const row = render(<DownloadTaskRow task={failed} catalogById={new Map()} onRetry={onRetry}/>);
     const button = screen.getByRole('button', { name:i18n.t('installed.retry_download') });
     act(() => { fireEvent.click(button); fireEvent.click(button); });
     expect(mocks.installApp).toHaveBeenCalledTimes(2);

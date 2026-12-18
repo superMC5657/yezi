@@ -9,26 +9,20 @@ interface IconInfo {
 /** 统一解析应用图标（优先覆盖值，其次按 id 查收录库，否则返回缺省占位）。 */
 export function resolveAppIconInfo(
   appId: string,
-  apps: AppSummary[] = [],
+  catalogById: ReadonlyMap<string, AppSummary> | undefined,
   iconOverride?: string,
 ): IconInfo {
-  const catalogApp = apps.find((a) => a.id === appId);
-
   return {
-    icon: iconOverride || catalogApp?.icon || DEFAULT_ICON_SENTINEL,
+    icon: iconOverride || catalogById?.get(appId.toLowerCase())?.icon || DEFAULT_ICON_SENTINEL,
   };
 }
 
 /** 解析已安装应用的展示名称（优先使用收录库名称，未命中回退 `app.app_name`）。 */
 export function resolveInstalledAppName(
   app: InstalledApp,
-  apps: AppSummary[] = []
+  catalogById: ReadonlyMap<string, AppSummary>
 ): string {
-  const catalogApp = apps.find((a) => a.id === app.app_id);
-  if (catalogApp) {
-    return catalogApp.name;
-  }
-  return app.app_name;
+  return catalogById.get(app.app_id.toLowerCase())?.name ?? app.app_name;
 }
 
 /** 展示用版本号：去掉首尾空白与前导 `v`/`V`。 */

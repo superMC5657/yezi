@@ -11,6 +11,7 @@ import {
   fetchTrendsResult,
   formatStars,
   matchCatalogApp,
+  buildTrendCatalogLookup,
   putTrendEnrichMemory,
   resolveTrendBoard,
 } from '../services/trends';
@@ -182,8 +183,8 @@ describe('门面辅助函数与抓取入口', () => {
       makeApp({ id: 'acme/atlas', name: 'Atlas', owner: 'acme', repo: 'atlas', category: 'dev' }),
     ];
     const atlas = makeTrendRepo({ id: 'acme/atlas', stars: 12000 });
-    expect(matchCatalogApp(atlas, catalog)?.id).toBe('acme/atlas');
-    expect(matchCatalogApp(makeTrendRepo({ id: 'unknown/void', stars: 1 }), catalog)).toBeUndefined();
+    expect(matchCatalogApp(atlas, buildTrendCatalogLookup(catalog))?.id).toBe('acme/atlas');
+    expect(matchCatalogApp(makeTrendRepo({ id: 'unknown/void', stars: 1 }), buildTrendCatalogLookup(catalog))).toBeUndefined();
   });
 });
 

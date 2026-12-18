@@ -4,7 +4,6 @@ import '../../i18n';
 import {
   AppDetailViewModel,
   DownloadAssetResult,
-  DownloadProgressPayload,
   DownloadTaskItem,
   OAuthUser,
   ReleaseAsset,
@@ -103,7 +102,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     const v = asset?.actions?.observed_package_choice;
     return v?.length === 32 ? 'appx-choice:' + v.map(b => b.toString(16).padStart(2, '0')).join('') : undefined;
   };
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressPayload | null>(null);
+  const [progressReset, setProgressReset] = useState(0);
   const [installError, setInstallError] = useState<string | null>(null);
   const [locationAsset, setLocationAsset] = useState<{ name: string; revision: number }>();
   const [isInstalling, setIsInstalling] = useState(false);
@@ -149,7 +148,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     setSelectedPackage(null);
     setInstallError(null);
     setIsInstalling(false);
-    setDownloadProgress(null);
     setDownloadedFile(null);
     setIsDownloadingOnly(false);
     setIsRevealingFolder(false);
@@ -191,52 +189,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       setShowSkeleton(false);
     }
   }, [app.isLoading]);
-
-  // 监听实时下载进度事件（仅当未由全局任务驱动时，作为独立渲染兜底）
-  useEffect(() => {
-    if (downloadTasksStore || suppliedTask !== null || onDownloadAsset) return;
-    let cleanup: (() => void) | undefined;
-    let isMounted = true;
-    let progressClearTimer: ReturnType<typeof setTimeout> | null = null;
-    const expectedAppId = normalizeId(app.id);
-    tauriApi.onDownloadProgress((payload) => {
-      if (!isMounted) return;
-      // 任务隔离：仅消费归属当前应用的事件
-      if (payload.task_id && normalizeId(payload.task_id) !== expectedAppId) {
-        return;
-      }
-      if (progressClearTimer !== null) {
-        clearTimeout(progressClearTimer);
-        progressClearTimer = null;
-      }
-      setDownloadProgress(payload);
-      if (payload.state === 'verified' || payload.state === 'completed_unverified') {
-        progressClearTimer = setTimeout(() => {
-          progressClearTimer = null;
-          if (isMounted) setDownloadProgress(null);
-        }, 3500);
-      } else if (payload.state === 'error' || payload.state === 'tampered') {
-        progressClearTimer = setTimeout(() => {
-          progressClearTimer = null;
-          if (isMounted) setDownloadProgress(null);
-        }, 6000);
-      }
-    }).then((fn) => {
-      if (!isMounted) {
-        fn();
-      } else {
-        cleanup = fn;
-      }
-    });
-
-    return () => {
-      isMounted = false;
-      if (progressClearTimer !== null) {
-        clearTimeout(progressClearTimer);
-      }
-      if (cleanup) cleanup();
-    };
-  }, [app.id, downloadTasksStore, suppliedTask, onDownloadAsset]);
 
   const currentOs = useMemo(() => detectHostOs(), []);
   const currentArch = useMemo(() => detectHostArch(), []);
@@ -296,16 +248,21 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   // A refresh can change the default, URL, digest, or capability without changing
   // the app ID. A previous command may finish, but must not populate this choice.
-  const choiceKey = JSON.stringify([app.id, app.latest_version, primaryAsset?.upstream_id, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
-    primaryAsset?.size_bytes, primaryAsset?.sha256, primaryAsset?.actions]);
+  const choiceKey = useMemo(() => JSON.stringify([
+    app.id, app.latest_version, primaryAsset?.upstream_id, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
+    primaryAsset?.size_bytes, primaryAsset?.sha256, primaryAsset?.actions,
+  ]), [app.id, app.latest_version, primaryAsset, selectedAssetName]);
   const currentChoiceRef = useRef({ key: choiceKey, revision: 0 });
   if (currentChoiceRef.current.key !== choiceKey) {
     currentChoiceRef.current = { key: choiceKey, revision: currentChoiceRef.current.revision + 1 };
   }
   const choiceRevision = currentChoiceRef.current.revision;
-  const originInput = app.latest_version && primaryAsset?.upstream_id && /^[1-9][0-9]*$/.test(primaryAsset.upstream_id) && primaryAsset.download_url
-    ? JSON.stringify([app.latest_version,primaryAsset.upstream_id,primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes),primaryAsset.sha256?.trim().toLowerCase() ?? ''])
-    : null;
+  const originInput = useMemo(() =>
+    app.latest_version && primaryAsset?.upstream_id && /^[1-9][0-9]*$/.test(primaryAsset.upstream_id) && primaryAsset.download_url
+      ? JSON.stringify([app.latest_version, primaryAsset.upstream_id, primaryAsset.name, primaryAsset.download_url, String(primaryAsset.size_bytes), primaryAsset.sha256?.trim().toLowerCase() ?? ''])
+      : null,
+    [app.latest_version, primaryAsset],
+  );
   const [origin, setOrigin] = useState<{ input:string; token:string } | null>(null);
   useEffect(() => {
     if (!originInput || !globalThis.crypto?.subtle) return;
@@ -428,7 +385,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsInstalling(false);
-        setDownloadProgress(null);
+        setProgressReset((n) => n + 1);
       }
     }
   };
@@ -473,7 +430,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           currentArch={currentArch}
           selectedAssetName={selectedAssetName}
           showSkeleton={showSkeleton}
-          downloadProgress={downloadProgress}
+          observeStandaloneProgress={!onDownloadAsset}
+          progressReset={progressReset}
           suppliedTask={suppliedTask}
           downloadTasksStore={downloadTasksStore}
           installError={installError}

@@ -40,7 +40,7 @@ vi.mock('../../services/api', async () => {
   };
 });
 
-import { useDetailCacheSync } from './useDetailCacheSync';
+import { DETAIL_CACHE_INVALIDATE_EVENT, useDetailCacheSync } from './useDetailCacheSync';
 
 function makeDetail(overrides: Partial<AppDetail> = {}): AppDetail {
   return {
@@ -1086,5 +1086,66 @@ describe('useDetailCacheSync：官方主页同步', () => {
     expect(clearSpy).toHaveBeenCalledWith('acme/atlas');
     expect(clearSpy).toHaveBeenCalledWith();
     clearSpy.mockRestore();
+  });
+});
+
+describe('ticket 17 detail snapshot bounds and aliases', () => {
+  it('stores 48 out of 80 canonical snapshots and promotes a hit through an alias', () => {
+    const { result } = renderSync();
+    const cache = result.current.appDetailMemoryCache.current;
+    for (let i = 0; i < 80; i++) {
+      act(() => result.current.patchDetailMemoryAndLists(`old-id-${i}`, makeDetail({
+        id: `fixture/tool${i}`, owner: 'fixture', repo: `tool${i}`,
+        readme_markdown: `Versioned README for ${i}`,
+      }), true));
+      expect(cache.size).toBeLessThanOrEqual(48);
+      if (i === 47) expect(cache.get('github.com/fixture/tool0')?.id).toBe('fixture/tool0');
+    }
+    expect(cache.size).toBe(48);
+    expect(cache.get('old-id-0')).toBe(cache.get('fixture/tool0'));
+    expect(cache.get('old-id-1')).toBeUndefined();
+    expect(cache.get('github.com/fixture/tool1')).toBeUndefined();
+    expect(cache.has('fixture/tool1')).toBe(false);
+    act(() => window.dispatchEvent(new CustomEvent(DETAIL_CACHE_INVALIDATE_EVENT, { detail: { ids: ['old-id-0'] } })));
+    expect(cache.has('github.com/fixture/tool0')).toBe(false);
+    expect(cache.has('fixture/tool0')).toBe(false);
+    expect(cache.size).toBe(47);
+  });
+
+  it('does not overwrite a GitHub alias with a same-coordinate app on a different forge', () => {
+    const { result } = renderSync();
+    const cache = result.current.appDetailMemoryCache.current;
+    act(() => {
+      result.current.patchDetailMemoryAndLists('acme/atlas', makeDetail({ name: 'GitHub' }), true);
+      result.current.patchDetailMemoryAndLists('codeberg:acme/atlas', makeDetail({
+        id: 'codeberg:acme/atlas', name: 'Codeberg', forge: 'codeberg', forge_host: 'codeberg.org',
+      }), true);
+    });
+    expect(cache.size).toBe(2);
+    expect(cache.get('github.com/acme/atlas')?.name).toBe('GitHub');
+    expect(cache.get('https://codeberg.org/acme/atlas')?.name).toBe('Codeberg');
+  });
+
+  it('does not publish retired sequences after 80 in-flight ids and completes the newest one', async () => {
+    const { result } = renderSync();
+    const held = new Map<string, (value: AppDetail) => void>();
+    mocks.getAppDetails.mockImplementation((id: string) => new Promise(resolve => held.set(id, resolve)));
+    const tasks: Promise<void>[] = [];
+    act(() => {
+      for (let i = 0; i < 80; i++) tasks.push(result.current.handleOpenDetail(`fixture/repo${i}`));
+    });
+    expect(held.size).toBe(80);
+    await act(async () => {
+      for (const [id, finish] of held) {
+        finish(makeDetail({ id, owner: 'fixture', repo: id.split('/')[1] }));
+      }
+      await Promise.all(tasks);
+    });
+    const cache = result.current.appDetailMemoryCache.current;
+    expect(cache.size).toBe(48);
+    expect(cache.has('fixture/repo0')).toBe(false);
+    expect(cache.has('fixture/repo31')).toBe(false);
+    expect(cache.has('fixture/repo32')).toBe(true);
+    expect(cache.has('fixture/repo79')).toBe(true);
   });
 });

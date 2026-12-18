@@ -121,11 +121,11 @@ export function buildCatalogLookup(apps: readonly AppSummary[] = []): Map<string
 }
 
 /** 页内搜索词命中判定：显示名、原始名、app_id 或安装路径包含关键词（大小写不敏感，空词恒命中）。 */
-export function matchesInstalledSearch(app: InstalledApp, apps: AppSummary[], query: string): boolean {
+export function matchesInstalledSearch(app: InstalledApp, catalogById: ReadonlyMap<string, AppSummary>, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return (
-    resolveInstalledAppName(app, apps).toLowerCase().includes(q) ||
+    resolveInstalledAppName(app, catalogById).toLowerCase().includes(q) ||
     app.app_name.toLowerCase().includes(q) ||
     app.app_id.toLowerCase().includes(q) ||
     Boolean(app.install_path && app.install_path.toLowerCase().includes(q))
@@ -135,7 +135,7 @@ export function matchesInstalledSearch(app: InstalledApp, apps: AppSummary[], qu
 /** 已安装列表筛选 + 搜索 + 排序纯函数。 */
 export function filterAndSortInstalledApps(
   installedApps: InstalledApp[],
-  apps: AppSummary[],
+  catalogById: ReadonlyMap<string, AppSummary>,
   rulesByAppId: ReadonlyMap<string, UpdateRule>,
   tab: InstalledFilterTabId,
   searchQuery: string,
@@ -148,12 +148,12 @@ export function filterAndSortInstalledApps(
     if (rule?.is_hidden) return false;
     if (tab === 'updatable' && (rule?.is_frozen || !updatesById.has(app.app_id.toLowerCase()))) return false;
     if (tab === 'frozen' && !rule?.is_frozen) return false;
-    return matchesInstalledSearch(app, apps, searchQuery);
+    return matchesInstalledSearch(app, catalogById, searchQuery);
   });
 
   if (sortOrder === 'name') {
     return [...filtered].sort((a, b) =>
-      resolveInstalledAppName(a, apps).localeCompare(resolveInstalledAppName(b, apps)),
+      resolveInstalledAppName(a, catalogById).localeCompare(resolveInstalledAppName(b, catalogById)),
     );
   }
 

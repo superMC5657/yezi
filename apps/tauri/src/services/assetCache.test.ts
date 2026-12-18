@@ -1,6 +1,7 @@
 /** 远端图片缓存收敛与并发去重测试。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import { createElement } from 'react';
+import { act, cleanup, render } from '@testing-library/react';
 
 const api = vi.hoisted(() => ({ fetchOrCacheAssetUrl: vi.fn() }));
 vi.mock('./api', () => ({ tauriApi: api }));
@@ -28,9 +29,18 @@ function dataFor(url: string): string {
   return url.endsWith('.gif') ? 'data:image/gif;base64,R0lG' : 'data:image/png;base64,iVBO';
 }
 
-function imgSrcs(html: string): string[] {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  return Array.from(doc.querySelectorAll('img')).map((i) => i.getAttribute('src') || '');
+function Markdown({ html }: { html: string }) {
+  const { htmlProps, containerRef } = useResolvedMarkdownImages(html, 'o/r');
+  return createElement('div', { ref: containerRef, dangerouslySetInnerHTML: htmlProps });
+}
+
+function mount(html: string) {
+  const view = render(createElement(Markdown, { html }));
+  return { ...view, liveHtml: () => view.container.firstElementChild!.innerHTML };
+}
+
+function imgSrcs(container: ParentNode): string[] {
+  return Array.from(container.querySelectorAll('img')).map((i) => i.getAttribute('src') || '');
 }
 
 async function flush(): Promise<void> {
@@ -48,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   delete w['__TAURI_INTERNALS__'];
   delete w['__YEZI_DEMO_MOCK__'];
   vi.useRealTimers();
@@ -60,9 +71,9 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
       (url: string) => new Promise<string>((r) => pending.set(url, r)),
     );
     const html = `<p>x</p><img src="${PNG}"><img src="${GIF}"><img src="${BADGE}">`;
-    const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
+    const view = mount(html);
 
-    const first = imgSrcs(result.current);
+    const first = imgSrcs(view.container);
     expect(first[0]).toBe(ASSET_PLACEHOLDER_SRC);
     expect(first[1]).toBe(ASSET_PLACEHOLDER_SRC);
     expect(first[2]).toBe(ASSET_PLACEHOLDER_SRC);
@@ -77,9 +88,9 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
       pending.get(BADGE)!(dataFor(BADGE));
     });
     await flush();
-    const after = imgSrcs(result.current);
+    const after = imgSrcs(view.container);
     expect(after).toEqual([dataFor(PNG), dataFor(GIF), dataFor(BADGE)]);
-    expect(result.current).not.toContain('data-yezi-src');
+    expect(view.liveHtml()).not.toContain('data-yezi-src');
     // 静态图片命中前端内存缓存：再次渲染同步直填，零 IPC；动态徽章不进前端长驻内存缓存。
     expect(prepareInitialHtml(`<img src="${PNG}">`).pending).toEqual([]);
     expect(getSyncCachedAssetUri(PNG)).toBe(dataFor(PNG));
@@ -103,7 +114,7 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
         }),
     );
     const html = [...urls, urls[0], urls[1]].map((u) => `<img src="${u}">`).join('');
-    const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
+    const view = mount(html);
     await flush();
     expect(inflight).toBe(4);
     while (resolvers.length > 0) {
@@ -114,15 +125,15 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     }
     expect(peak).toBeLessThanOrEqual(4);
     expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(urls.length);
-    expect(imgSrcs(result.current).every((s) => s.startsWith('data:image/png'))).toBe(true);
+    expect(imgSrcs(view.container).every((s) => s.startsWith('data:image/png'))).toBe(true);
   });
 
   it('后端返回原链或抛错时保持透明占位且不暴露远端 URL', async () => {
     api.fetchOrCacheAssetUrl.mockImplementation(async (url: string) => url);
-    const { result } = renderHook(() => useResolvedMarkdownImages(`<img src="${GIF}">`, 'o/r'));
+    const view = mount(`<img src="${GIF}">`);
     await flush();
-    expect(imgSrcs(result.current)).toEqual([ASSET_PLACEHOLDER_SRC]);
-    expect(result.current).not.toContain(GIF);
+    expect(imgSrcs(view.container)).toEqual([ASSET_PLACEHOLDER_SRC]);
+    expect(view.liveHtml()).not.toContain(GIF);
     expect(getSyncCachedAssetUri(GIF)).toBeUndefined();
     await expect(resolveCachedAssetUri(GIF)).resolves.toBe('');
 
@@ -135,10 +146,9 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     const html = `<img src="${PNG}" srcset="${PNG} 1x, https://example.com/b@2x.png 2x">`;
     const prepared = prepareInitialHtml(html);
     expect(prepared.html).not.toMatch(/\ssrcset="/);
-    const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
+    const view = mount(html);
     await flush();
-    const doc = new DOMParser().parseFromString(result.current, 'text/html');
-    const srcset = doc.querySelector('img')?.getAttribute('srcset') || '';
+    const srcset = view.container.querySelector('img')?.getAttribute('srcset') || '';
     expect(srcset).toContain('data:image/png;base64,iVBO 1x');
     expect(srcset).not.toContain('https://');
 
@@ -146,13 +156,12 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     api.fetchOrCacheAssetUrl.mockImplementation(async (url: string) =>
       url === PNG ? dataFor(url) : url,
     );
-    const { result: partialFail } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
+    const partialFail = mount(html);
     await flush();
-    const partialDoc = new DOMParser().parseFromString(partialFail.current, 'text/html');
-    const imgEl = partialDoc.querySelector('img');
+    const imgEl = partialFail.container.querySelector('img');
     expect(imgEl?.getAttribute('srcset')).toBeNull();
     expect(imgEl?.getAttribute('data-yezi-srcset')).toBeNull();
-    expect(partialFail.current).not.toContain('https://');
+    expect(partialFail.liveHtml()).not.toContain('https://');
   });
 
   it('混合缓存 srcset：已命中内存缓存的候选与新解析候选共同回填', async () => {
@@ -162,25 +171,42 @@ describe('useResolvedMarkdownImages（真实 Tauri）', () => {
     api.fetchOrCacheAssetUrl.mockClear();
 
     const html = `<img src="${PNG}" srcset="${PNG} 1x, ${B2X} 2x">`;
-    const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
+    const view = mount(html);
     await flush();
 
     expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledTimes(1);
     expect(api.fetchOrCacheAssetUrl).toHaveBeenCalledWith(B2X, 'o/r');
-    const doc = new DOMParser().parseFromString(result.current, 'text/html');
-    const imgEl = doc.querySelector('img');
+    const imgEl = view.container.querySelector('img');
     const srcset = imgEl?.getAttribute('srcset') || '';
     expect(srcset).toBe(`${dataFor(PNG)} 1x, ${dataFor(B2X)} 2x`);
     expect(imgEl?.getAttribute('data-yezi-srcset')).toBeNull();
   });
 });
 
+it('保留混合 srcset 的内嵌 data URI，文档切换后旧图片结果不会回填新 DOM', async () => {
+  const pending = new Map<string, (v: string) => void>();
+  api.fetchOrCacheAssetUrl.mockImplementation((url: string) => new Promise(resolve => pending.set(url, resolve)));
+  const old = mount(`<p>old</p><img src="${PNG}">`);
+  const oldImage = old.container.querySelector('img')!;
+  old.rerender(createElement(Markdown, {
+    html: `<p>new</p><img src="${GIF}" srcset="${ASSET_PLACEHOLDER_SRC} 1x, ${GIF} 2x">`,
+  }));
+  const newImage = old.container.querySelector('img')!;
+  expect(newImage).not.toBe(oldImage);
+  await act(async () => { pending.get(PNG)!(dataFor(PNG)); });
+  expect(oldImage.getAttribute('src')).toBe(ASSET_PLACEHOLDER_SRC);
+  expect(newImage.getAttribute('src')).toBe(ASSET_PLACEHOLDER_SRC);
+  await act(async () => { pending.get(GIF)!(dataFor(GIF)); });
+  expect(newImage.getAttribute('src')).toBe(dataFor(GIF));
+  expect(newImage.getAttribute('srcset')).toBe(`${ASSET_PLACEHOLDER_SRC} 1x, ${dataFor(GIF)} 2x`);
+});
+
 describe('非真实 Tauri 运行时', () => {
   it('jsdom 无 IPC：原样直出，不调用后端', async () => {
     delete w['__TAURI_INTERNALS__'];
     const html = `<img src="${PNG}">`;
-    const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
-    expect(result.current).toBe(html);
+    const view = mount(html);
+    expect(imgSrcs(view.container)).toEqual([PNG]);
     await expect(resolveCachedAssetUri(PNG)).resolves.toBe(PNG);
     expect(api.fetchOrCacheAssetUrl).not.toHaveBeenCalled();
   });
@@ -188,7 +214,7 @@ describe('非真实 Tauri 运行时', () => {
   it('官网 Demo mock：原样直出', () => {
     w['__YEZI_DEMO_MOCK__'] = true;
     const html = `<img src="${PNG}">`;
-    const { result } = renderHook(() => useResolvedMarkdownImages(html, 'o/r'));
-    expect(result.current).toBe(html);
+    const view = mount(html);
+    expect(imgSrcs(view.container)).toEqual([PNG]);
   });
 });

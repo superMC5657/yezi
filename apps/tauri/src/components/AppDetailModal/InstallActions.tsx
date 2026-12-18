@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { CountBadge } from '../CountBadge';
 import { RotateCcw, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, DownloadTaskItem, ReleaseAsset } from '../../types';
+import { tauriApi } from '../../services/api';
+import { normalizeId } from '../../services/normalizeId';
 import { useDownloadTask, type DownloadTasksStore } from '../../services/downloadTasksStore';
 import { cancellationLabel } from '../../utils/downloadFeedback';
 import { DownloadProgressBar } from '../DownloadProgressBar';
@@ -24,7 +26,9 @@ interface InstallActionsProps {
   currentArch: string;
   selectedAssetName: string | null;
   showSkeleton: boolean;
-  downloadProgress: DownloadProgressPayload | null;
+  downloadProgress?: DownloadProgressPayload | null;
+  observeStandaloneProgress?: boolean;
+  progressReset?: number;
   suppliedTask?: DownloadTaskItem | null;
   downloadTasksStore?: DownloadTasksStore;
   installError: string | null;
@@ -53,6 +57,59 @@ interface InstallActionsProps {
   onAction: () => void;
 }
 
+/** Standalone fallback: byte frames only invalidate this button subtree. */
+function useStandaloneProgress(appId: string, enabled: boolean, progressReset: number) {
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressPayload | null>(null);
+  useEffect(() => {
+    setDownloadProgress(null);
+    if (!enabled) return;
+    let cleanup: (() => void) | undefined;
+    let isMounted = true;
+    let progressClearTimer: ReturnType<typeof setTimeout> | null = null;
+    const expectedAppId = normalizeId(appId);
+    tauriApi.onDownloadProgress((payload) => {
+      if (!isMounted) return;
+      // 任务隔离：仅消费归属当前应用的事件
+      if (payload.task_id && normalizeId(payload.task_id) !== expectedAppId) {
+        return;
+      }
+      if (progressClearTimer !== null) {
+        clearTimeout(progressClearTimer);
+        progressClearTimer = null;
+      }
+      setDownloadProgress(payload);
+      if (payload.state === 'verified' || payload.state === 'completed_unverified') {
+        progressClearTimer = setTimeout(() => {
+          progressClearTimer = null;
+          if (isMounted) setDownloadProgress(null);
+        }, 3500);
+      } else if (payload.state === 'error' || payload.state === 'tampered') {
+        progressClearTimer = setTimeout(() => {
+          progressClearTimer = null;
+          if (isMounted) setDownloadProgress(null);
+        }, 6000);
+      }
+    }).then((fn) => {
+      if (!isMounted) {
+        fn();
+      } else {
+        cleanup = fn;
+      }
+    }).catch(() => {});
+
+    return () => {
+      isMounted = false;
+      if (progressClearTimer !== null) {
+        clearTimeout(progressClearTimer);
+      }
+      if (cleanup) cleanup();
+    };
+  }, [appId, enabled]);
+
+  useEffect(() => { setDownloadProgress(null); }, [progressReset]);
+  return downloadProgress;
+}
+
 export const InstallActions: React.FC<InstallActionsProps> = ({
   app,
   displayName,
@@ -65,7 +122,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   currentArch,
   selectedAssetName,
   showSkeleton,
-  downloadProgress: fallbackProgress,
+  downloadProgress: fallbackProgress = null,
+  observeStandaloneProgress = false,
+  progressReset = 0,
   suppliedTask,
   downloadTasksStore,
   installError,
@@ -93,6 +152,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   onAction,
 }) => {
   const { t } = useTranslation();
+  const standaloneProgress = useStandaloneProgress(app.id, observeStandaloneProgress && !downloadTasksStore && !suppliedTask, progressReset);
   const task = useDownloadTask(downloadTasksStore, app.id) ?? suppliedTask;
   const downloadProgress: DownloadProgressPayload | null = task && task.status !== 'completed' ? {
     task_id: task.rawAppId,
@@ -104,7 +164,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       ? task.fileVerdict : task.isVerifying ? 'verifying' : task.status,
     message: task.status === 'cancelled' && task.cancellationStage ? t(cancellationLabel[task.cancellationStage]) : task.message,
     file_name: task.assetName,
-  } : fallbackProgress;
+  } : standaloneProgress ?? fallbackProgress;
   // 已纳管绿已安装；未纳管走获取安装。
   // 三态：isManaged===null（未知）+ 已安装 = 未知，中性占位。
   const isUnknown = isInstalled && isManaged === null;

@@ -12,7 +12,7 @@ import { rowClickHandler } from '../manage/rowClick';
 interface DownloadTaskRowProps {
   task: DownloadTaskItem;
   store?: DownloadTasksStore;
-  apps: AppSummary[];
+  catalogById: ReadonlyMap<string, AppSummary>;
   onOpenDetail?: (id: string) => void;
   onCancel?: (id: string) => void;
   onRetry?: (task: DownloadTaskItem) => void;
@@ -29,7 +29,7 @@ const MODE_LABEL_KEY = {
 export const DownloadTaskRow = React.memo(function DownloadTaskRow({
   task: snapshot,
   store,
-  apps,
+  catalogById,
   onOpenDetail,
   onCancel,
   onRetry,
@@ -38,7 +38,7 @@ export const DownloadTaskRow = React.memo(function DownloadTaskRow({
 }: DownloadTaskRowProps) {
   const task = useDownloadTask(store, snapshot.appId) ?? snapshot;
   const { t } = useTranslation();
-  const iconInfo = resolveAppIconInfo(task.rawAppId, apps, task.icon);
+  const iconInfo = resolveAppIconInfo(task.rawAppId, catalogById, task.icon);
   const isDownloading = task.status === 'downloading' && !task.isTampered;
   const isInstalling = task.status === 'installing';
   const isCompleted = task.status === 'completed';
