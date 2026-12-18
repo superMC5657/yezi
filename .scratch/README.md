@@ -1,5 +1,7 @@
 # YeZi Feature Specs & Issue Tracker 目录索引
 
+**待实施专题** · [049 共享核心与双壳优化执行计划](./049-core-and-dual-shell-optimization/executor.md) · [分规格](./049-core-and-dual-shell-optimization/specs/) · [验收记录](./049-core-and-dual-shell-optimization/verification.md)
+
 > 本目录为 YeZi（原名 ZStore）项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **45 个特性与治理专题**及其演进取舍，另含 **GPUI 原生桌面迁移专题（6 组 + 复审）** 与 **`v0.2.7` 跨分支同步专题（`gpui-sync-01..05`）**。
 
 ---

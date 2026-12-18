@@ -1,0 +1,48 @@
+# Issue 38 · 在 `icon_codec.rs` 注册沙箱 `yezi-asset` 协议与 CSP 更新
+
+Status: ready-for-agent
+Blocked by: 01, 13
+
+[S12 · 本地资产协议、色调与分页缓存](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
+
+实施工单。直接前置为 [01](../../01-core-entry/issues/01-facade-and-tauri-io.md)（S01）、[13](../../04-ui-and-transactions/issues/13-eliminate-fs-io-in-db-transactions.md)（S04）。直接后续为 [39](39-tauri-web-asset-url-and-icon-ready-direct.md)。
+
+## 目标与复现输入
+
+`apps/tauri/src-tauri/src/icon_codec.rs:16-165` 当前对每次命令响应中的每个图标文件执行 2 次 `std::fs::canonicalize` + 全量读盘 + Base64 编码 + JSON 字符串序列化。全量加载 366 个精选目录应用或高频刷新列表时，产生大量无谓 CPU 编解码与多 MB IPC 负载。
+
+## 生产入口
+
+- `apps/tauri/src-tauri/src/icon_codec.rs:1-203`
+- `apps/tauri/src-tauri/src/lib.rs:20-54`
+- `apps/tauri/src-tauri/tauri.conf.json:31-34`
+- `crates/yezi-core/tests/architecture_guards.rs:495-526`
+
+行号按 `712eed82` 定位，实施时核对当前函数及其上下游。
+
+## 实施范围
+
+1. **严格维持 7 文件白名单**：所有协议编码与处理器实现直接落在 `icon_codec.rs`，不新增 `.rs` 文件。
+2. **预规范化白名单根目录与 URL 构造**：
+   - 在 `icon_codec.rs` 定义 `AssetRoots { icons_dir_canon: PathBuf, cache_dir_canon: PathBuf }`，于启动时一次性规范化（目录尚不存在时惰性初始化）；
+   - 实现 `path_to_asset_url(path: &Path, scope: AssetScope, roots: &AssetRoots) -> Option<String>`：仅当规范路径严格位于对应根目录内且为文件时，生成短协议 URL（Windows：`http://yezi-asset.localhost/{icons|cache}/{rel}?v={content_version}`；macOS/Linux：`yezi-asset://localhost/{icons|cache}/{rel}?v={content_version}`；URL 编码相对路径段，确保强制刷新/图标轮换时可击穿浏览器缓存）。
+3. **沙箱自定义协议处理器**：
+   - 在 `lib.rs` 通过 `.register_asynchronous_uri_scheme_protocol("yezi-asset", ...)`（或阻塞池分发，避免在主线程读盘）挂载协议；
+   - 严格校验请求路径：拒绝 `..`、绝对路径、反斜杠、未知前缀与符号链接逃逸，确认 `canon_path.starts_with(&root)` 且 `is_valid_image(&bytes)`；
+   - 合法请求返回 `200 OK`、`Content-Type: <detect_image_mime>`、原始二进制字节体，以及静态图标长缓存头 `Cache-Control: public, max-age=31536000, immutable`（配合 query 版本号失效）；非法请求返回 `403`/`404` 空体。
+4. **更新 CSP**：更新 `tauri.conf.json:32` 的 `img-src` 放行 `yezi-asset: http://yezi-asset.localhost`，继续保留 `data:` 以兼容 Demo 与内联资源，严禁放开 `http:`/`https:` 外网直连（遵守 ADR-0025）。
+
+使用可区分同长度替换的内容版本。禁止任意路径读盘与活动内容执行，避免校验路径后再打开不同文件。
+
+## 实施验收清单
+
+- [ ] `icon_codec` 单测覆盖：合法 `icons`/`cache` 图片返回 `200` + 正确 MIME + 原始字节；`../` 路径穿越、符号链接逃逸根目录、非图片文件（如 `.txt`/`.html`）、未知 scope 全部返回 `403`/`404`。
+- [ ] `cargo test --locked -p yezi-core --test architecture_guards` 通过（`src-tauri` 7 文件白名单零变更）。
+- [ ] `cargo test --locked -p yezi-tauri` 全部通过。
+- [ ] 验证同长度图标替换、编码路径绕过、非图片、跨根路径以及三平台 URL 形态。
+
+## 边界与交付
+
+本单先注册协议并可保留旧 `path_to_data_uri_in_dir` 过渡供单测对照，39 完成全量切换后清理无用 Base64 编码路径。
+
+## Comments
