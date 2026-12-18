@@ -9,7 +9,7 @@ import { EmptyState } from '../components/EmptyState';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { AppSummary, WatchUpdatedPayload } from '../types';
 import { EMPTY_IDS, FilterEmptyState, ViewAppActions, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { isPlatformLoading, type PlatformId } from '../lib/platformFilter';
 import { normalizeId, normalizeIdLowerSet } from '../services/normalizeId';
 import { queueAssembledRowIcons } from '../services/iconStore';
@@ -39,6 +39,8 @@ interface FavoritesViewProps extends ViewAppActions {
   onEnterWatchedTab?: () => void;
 }
 
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'customIds', 'localApps', 'platformResolvedOtherIds', 'selectedPlatforms', 'oauthUser');
+
 export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   const {
     apps,
@@ -64,7 +66,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
     watchNotifications = [],
     onDismissWatch,
     onEnterWatchedTab,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   type FavoritesTab = 'local' | 'watched' | 'starred';
   const [activeTab, setActiveTab] = useState<FavoritesTab>(() =>

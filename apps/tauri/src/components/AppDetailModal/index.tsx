@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cancellationLabel } from '../../utils/downloadFeedback';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
 import {
@@ -18,6 +17,7 @@ import { Header, handleOpenExternal } from './Header';
 import { InstallLocation } from './InstallLocation';
 import { InstallActions } from './InstallActions';
 import { AssetList } from './AssetList';
+import { useDownloadTaskDetail, type DownloadTasksStore } from '../../services/downloadTasksStore';
 import { ReadmeSection } from './ReadmeSection';
 import { SimilarAppsSection } from './SimilarAppsSection';
 import { ModalShell } from '../ModalShell';
@@ -35,6 +35,7 @@ interface AppDetailModalProps {
   isInstallingGlobal?: boolean;
   isUninstallingGlobal?: boolean;
   activeDownloadTask?: DownloadTaskItem | null;
+  downloadTasksStore?: DownloadTasksStore;
   onDownloadAsset?: (id: string, assetName?: string) => Promise<DownloadAssetResult | undefined>;
   onCancelDownload?: (id: string) => Promise<void> | void;
   /** 加载中态（summary 为空且详情尚未落定）：loading-empty 展示骨架占位，已确认-empty 展示 Other。 */
@@ -68,7 +69,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   isWatched = false,
   isInstallingGlobal = false,
   isUninstallingGlobal = false,
-  activeDownloadTask = null,
+  activeDownloadTask: suppliedTask = null,
+  downloadTasksStore,
   onDownloadAsset,
   onCancelDownload,
   platformLoading,
@@ -113,6 +115,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const currentAppIdRef = useRef(normalizeId(app.id));
   currentAppIdRef.current = normalizeId(app.id);
   const isMountedRef = useRef(true);
+  const activeDownloadTask = useDownloadTaskDetail(downloadTasksStore, app.id) ?? suppliedTask;
   const isTaskDownloading = activeDownloadTask?.status === 'downloading';
   const isTaskInstalling = activeDownloadTask?.status === 'installing';
   const effectiveIsDownloadingOnly =
@@ -124,25 +127,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const effectiveIsBusy = effectiveIsInstalling || effectiveIsDownloadingOnly;
   const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading && !activeDownloadTask?.isTampered);
   const isCancellingDownload = Boolean(activeDownloadTask?.isCancelling);
-  const effectiveDownloadProgress: DownloadProgressPayload | null = useMemo(() => {
-    if (activeDownloadTask && activeDownloadTask.status !== 'completed') {
-      return {
-        task_id: activeDownloadTask.rawAppId,
-        downloaded_bytes: activeDownloadTask.downloadedBytes,
-        total_bytes: activeDownloadTask.totalBytes,
-        speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
-        state: activeDownloadTask.isTampered ? 'tampered'
-          : activeDownloadTask.status === 'downloading' && activeDownloadTask.fileVerdict
-          ? activeDownloadTask.fileVerdict : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
-        message: activeDownloadTask.status === 'cancelled' && activeDownloadTask.cancellationStage
-          ? t(cancellationLabel[activeDownloadTask.cancellationStage])
-          : activeDownloadTask.message,
-        file_name: activeDownloadTask.assetName,
-      };
-    }
-    return downloadProgress;
-  }, [activeDownloadTask, downloadProgress, t]);
-
   const showInstallErrorForApp = useCallback(
     (reqAppId: string, message: string) => {
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
@@ -210,7 +194,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   // 监听实时下载进度事件（仅当未由全局任务驱动时，作为独立渲染兜底）
   useEffect(() => {
-    if (activeDownloadTask !== null || onDownloadAsset) return;
+    if (downloadTasksStore || suppliedTask !== null || onDownloadAsset) return;
     let cleanup: (() => void) | undefined;
     let isMounted = true;
     let progressClearTimer: ReturnType<typeof setTimeout> | null = null;
@@ -252,7 +236,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       }
       if (cleanup) cleanup();
     };
-  }, [app.id, activeDownloadTask, onDownloadAsset]);
+  }, [app.id, downloadTasksStore, suppliedTask, onDownloadAsset]);
 
   const currentOs = useMemo(() => detectHostOs(), []);
   const currentArch = useMemo(() => detectHostArch(), []);
@@ -489,7 +473,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           currentArch={currentArch}
           selectedAssetName={selectedAssetName}
           showSkeleton={showSkeleton}
-          downloadProgress={effectiveDownloadProgress}
+          downloadProgress={downloadProgress}
+          suppliedTask={suppliedTask}
+          downloadTasksStore={downloadTasksStore}
           installError={installError}
           showAllAssets={showAllAssets}
           onToggleShowAllAssets={() => setShowAllAssets((prev) => !prev)}

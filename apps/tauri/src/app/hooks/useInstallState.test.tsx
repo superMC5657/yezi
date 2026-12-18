@@ -115,7 +115,7 @@ describe('useInstallState：安装流', () => {
     await act(async () => {
       await expect(rendered.result.current.handleInstallApp('acme/tool')).rejects.toBe('setup failed');
     });
-    expect(rendered.result.current.downloadTasksById.get('acme/tool')?.message).toBe('setup failed');
+    expect(rendered.result.current.downloadTasksStore.getTask('acme/tool')?.message).toBe('setup failed');
     expect(deps.showToast).not.toHaveBeenCalled();
 
     let reject!: (reason: string) => void;
@@ -145,7 +145,7 @@ describe('useInstallState：安装流', () => {
     overlay.unmount();
     await fail();
     expect(deps.showToast).toHaveBeenCalledTimes(1);
-    expect(rendered.result.current.downloadTasks[0].message).toBe('connection lost');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].message).toBe('connection lost');
     detail.unmount();
     await fail();
     expect(deps.showToast).toHaveBeenCalledTimes(2);
@@ -162,7 +162,7 @@ describe('useInstallState：安装流', () => {
       await expect(rendered.result.current.handleInstallApp('org/tool')).rejects.toBe(cancelled);
     });
     expect(deps.showToast).toHaveBeenCalledTimes(1);
-    expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].status).toBe('cancelled');
   });
 
   it.each([
@@ -188,7 +188,7 @@ describe('useInstallState：安装流', () => {
       await act(async () => { finish(cancelled); await command.catch(() => undefined); });
       if (place === 'inline') expect(deps.showToast).not.toHaveBeenCalled();
       else expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(key, 'info');
-      expect(rendered.result.current.downloadTasksById.get(app)).toMatchObject({status: 'cancelled', cancellationStage: stage});
+      expect(rendered.result.current.downloadTasksStore.getTask(app)).toMatchObject({status: 'cancelled', cancellationStage: stage});
       over?.unmount();
       if (place !== 'closed') detail.unmount();
       rendered.unmount();
@@ -205,7 +205,7 @@ describe('useInstallState：安装流', () => {
         await expect(rendered.result.current.handleInstallApp('org/tool')).rejects.toBe('background failure');
       });
       expect(deps.showToast).toHaveBeenCalledTimes(1);
-      expect(rendered.result.current.downloadTasks[0].message).toBe('background failure');
+      expect(rendered.result.current.downloadTasksStore.getTasks()[0].message).toBe('background failure');
       visibility.mockReturnValue('visible');
       detail.unmount();
       render(<ModalShell detailAppId="org/tool">Tool</ModalShell>);
@@ -227,7 +227,7 @@ describe('useInstallState：安装流', () => {
         : mode === 'update' ? rendered.result.current.handleUpdateApp(id) : rendered.result.current.handleInstallApp(id);
       await run.catch(() => undefined);
     });
-    const task = rendered.result.current.downloadTasksById.get(id)!;
+    const task = rendered.result.current.downloadTasksStore.getTask(id)!;
     expect(task).toMatchObject({status:'error', message:reason, packageFailure:{operation:mode,
       reason_code:'authorization_or_start', message:reason, diagnostic:reason}});
     expect(JSON.stringify(task)).not.toContain(token);
@@ -262,7 +262,7 @@ describe('useInstallState：安装流', () => {
       expect(deps.showToast).toHaveBeenCalledTimes(count);
       if (count) expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(
         succeeds ? expect.any(String) : expect.stringContaining(failure.message), succeeds ? 'success' : 'error');
-      if (!succeeds) expect(rendered.result.current.downloadTasksById.get(app)?.message).toBe(failure.message);
+      if (!succeeds) expect(rendered.result.current.downloadTasksStore.getTask(app)?.message).toBe(failure.message);
       cover?.unmount();
       if (place !== 'closed') detail.unmount();
       const reopened = render(<ModalShell detailAppId={app}>Tool again</ModalShell>);
@@ -281,11 +281,11 @@ describe('useInstallState：安装流', () => {
     await act(async () => { await expect(mode === 'download'
       ? rendered.result.current.handleDownloadAsset('org/tool')
       : rendered.result.current.handleInstallApp('org/tool')).rejects.toBe(reason); });
-    expect(rendered.result.current.downloadTasksById.get('org/tool')).toMatchObject({ status: 'error', message: reason });
+    expect(rendered.result.current.downloadTasksStore.getTask('org/tool')).toMatchObject({ status: 'error', message: reason });
     expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason), 'error');
     mocks.downloadAsset.mockResolvedValueOnce({ file_path: '/cache/tool', file_name: 'tool', dir: '/cache', sha256: 'a'.repeat(64), verified: true });
     await act(async () => { await rendered.result.current.handleDownloadAsset('org/tool'); });
-    const next = rendered.result.current.downloadTasksById.get('org/tool');
+    const next = rendered.result.current.downloadTasksStore.getTask('org/tool');
     expect(next).toMatchObject({status: 'completed', downloadResult: { verified: true }, filePath: '/cache/tool'});
     expect(next?.message).not.toBe(reason);
   });
@@ -309,7 +309,7 @@ describe('useInstallState：安装流', () => {
         : rendered.result.current.handleBatchUpdateApp('org/tool');
       await call.catch(() => undefined);
     });
-    expect(rendered.result.current.downloadTasksById.get('org/tool')).toMatchObject({status: 'error', packageFailure: failure, message: failure.message});
+    expect(rendered.result.current.downloadTasksStore.getTask('org/tool')).toMatchObject({status: 'error', packageFailure: failure, message: failure.message});
     if (!summary) expect(deps.showToast).not.toHaveBeenCalled();
     else {
       expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(summary), 'error');
@@ -328,7 +328,7 @@ describe('useInstallState：安装流', () => {
       else await run('acme/tool');
     });
     expect(mocks.installApp).not.toHaveBeenCalled();
-    expect(rendered.result.current.downloadTasksById.get('acme/tool')).toMatchObject({
+    expect(rendered.result.current.downloadTasksStore.getTask('acme/tool')).toMatchObject({
       status: 'error', mode: 'update', message: 'Cannot inspect existing file',
     });
     expect(deps.showToast).toHaveBeenCalledTimes(where === 'background' ? 1 : 0);
@@ -352,7 +352,7 @@ describe('useInstallState：安装流', () => {
     ] as const) {
       mocks.installApp.mockRejectedValueOnce(error);
       await act(async () => { await rendered.result.current.handleUpdateApp(id, first.asset_name); });
-      expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(status);
+      expect(rendered.result.current.downloadTasksStore.getTask(id)?.status).toBe(status);
       expect(rendered.result.current.installedApps.find(row => row.app_id === id)?.version).toBe('1.0');
     }
     // A native invoke returns a fresh deserialized list even when its rows are unchanged.
@@ -361,11 +361,11 @@ describe('useInstallState：安装流', () => {
     mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 76]]));
     await act(async () => { await rendered.result.current.loadInstalledApps(true); });
     expect(mocks.reconciledInstallAttempts).toHaveBeenCalledTimes(reads + 1);
-    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe('install_needs_verification');
+    expect(rendered.result.current.downloadTasksStore.getTask(id)?.status).toBe('install_needs_verification');
     mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 77]]));
     mocks.getInstalledApps.mockResolvedValueOnce([{ ...first, version: '2.0' }]);
     await act(async () => { await rendered.result.current.loadInstalledApps(true); });
-    expect(rendered.result.current.downloadTasksById.has(id)).toBe(false);
+    expect(rendered.result.current.downloadTasksStore.getTask(id)).toBeUndefined();
     expect(rendered.result.current.installedApps.find(row => row.app_id === id)).toMatchObject({
       version: '2.0', install_method: method, install_path: path,
     });
@@ -378,15 +378,15 @@ describe('useInstallState：安装流', () => {
     mocks.installApp.mockRejectedValueOnce(Object.assign(new Error('pending'), { kind, attemptId: 77 }));
     mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 76]]));
     await act(async () => { await rendered.result.current.handleUpdateApp(id); });
-    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(kind);
+    expect(rendered.result.current.downloadTasksStore.getTask(id)?.status).toBe(kind);
     // Existing file/version, absent proof and a stale attempt do not resolve the receipt.
     mocks.getInstalledApps.mockResolvedValue([makeInstalled(id)]);
     await act(async () => { await rendered.result.current.loadInstalledApps(true); });
-    expect(rendered.result.current.downloadTasksById.get(id)?.status).toBe(kind);
+    expect(rendered.result.current.downloadTasksStore.getTask(id)?.status).toBe(kind);
     mocks.reconciledInstallAttempts.mockResolvedValueOnce(new Map([[id, 77]]));
     mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled(id, {version: '2.0'})]);
     await act(async () => { await rendered.result.current.loadInstalledApps(true); });
-    expect(rendered.result.current.downloadTasksById.has(id)).toBe(false);
+    expect(rendered.result.current.downloadTasksStore.getTask(id)).toBeUndefined();
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
   });
 
@@ -398,7 +398,7 @@ describe('useInstallState：安装流', () => {
     await act(async () => {
       await expect(rendered.result.current.handleInstallApp('acme/tool')).rejects.toBe(cancelled);
     });
-    expect(rendered.result.current.downloadTasks[0]).toMatchObject({
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0]).toMatchObject({
       status: 'cancelled', cancellationStage: 'authorization', message: undefined,
     });
     const failure = '无法核实安装结果，请取消纳管后重试；厂商返回 1602，处理已中止';
@@ -407,7 +407,7 @@ describe('useInstallState：安装流', () => {
       await expect(rendered.result.current.handleBatchInstallApp('acme/tool')).rejects.toBe(failure);
       await expect(rendered.result.current.handleBatchInstallApp('acme/other')).resolves.toBe('cancelled');
     });
-    expect(rendered.result.current.downloadTasksById.get('acme/tool')).toMatchObject({ status: 'error', message: failure });
+    expect(rendered.result.current.downloadTasksStore.getTask('acme/tool')).toMatchObject({ status: 'error', message: failure });
     expect(deps.showToast).not.toHaveBeenCalled();
   });
 
@@ -1006,8 +1006,8 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     });
 
     await waitFor(() => expect(mocks.progressCb).toBeDefined());
-    expect(rendered.result.current.downloadTasks).toHaveLength(1);
-    expect(rendered.result.current.downloadTasks[0].status).toBe('downloading');
+    expect(rendered.result.current.downloadTasksStore.getTasks()).toHaveLength(1);
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].status).toBe('downloading');
 
     act(() => {
       mocks.progressCb?.({
@@ -1025,8 +1025,8 @@ describe('useInstallState：全局下载任务与协同取消', () => {
         speed_bytes_per_sec: 128, state: 'downloading',
       });
     });
-    expect(rendered.result.current.downloadTasks[0].downloadedBytes).toBe(512);
-    expect(rendered.result.current.downloadTasks[0].speedBytesPerSec).toBe(256);
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].downloadedBytes).toBe(512);
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].speedBytesPerSec).toBe(256);
 
     act(() => {
       mocks.progressCb?.({
@@ -1037,13 +1037,13 @@ describe('useInstallState：全局下载任务与协同取消', () => {
         state: 'installing',
       });
     });
-    expect(rendered.result.current.downloadTasks[0].status).toBe('installing');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].status).toBe('installing');
 
     await act(async () => {
       release(makeInstalled('eugeny/tabby'));
       await pending;
     });
-    expect(rendered.result.current.downloadTasks).toHaveLength(0);
+    expect(rendered.result.current.downloadTasksStore.getTasks()).toHaveLength(0);
   });
 
   it.each(['verified', 'completed_unverified'] as const)('resync of %s owns the file phase but never settles the command', async state => {
@@ -1056,13 +1056,13 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     const progress = (downloaded_bytes: number, state: DownloadProgressPayload['state']) =>
       mocks.progressCb?.({ task_id: id, state, downloaded_bytes, total_bytes: 100, speed_bytes_per_sec: 0 });
     act(() => { progress(80, 'downloading'); progress(80, 'error'); progress(10, 'downloading'); });
-    expect(rendered.result.current.downloadTasks[0].downloadedBytes).toBe(10);
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].downloadedBytes).toBe(10);
     act(() => { progress(100, state); progress(70, 'downloading'); });
-    expect(rendered.result.current.downloadTasks[0]).toMatchObject({
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0]).toMatchObject({
       status: 'downloading', fileVerdict: state, downloadedBytes: 100,
     });
     await act(async () => { fail('deployment failed'); await pending.catch(() => {}); });
-    expect(rendered.result.current.downloadTasks[0]).toMatchObject({ status: 'error', message: 'deployment failed' });
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0]).toMatchObject({ status: 'error', message: 'deployment failed' });
   });
 
   it('retries the failed selected MSIX from the existing download row once and rejects the previous row', async () => {
@@ -1077,7 +1077,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     await act(async () => {
       await expect(rendered.result.current.handleObservedPackageUpdate(id, asset, choice)).rejects.toBeTruthy();
     });
-    const failed = rendered.result.current.downloadTasksById.get(id)!;
+    const failed = rendered.result.current.downloadTasksStore.getTask(id)!;
     expect(failed).toMatchObject({ status:'error', requestedAsset:asset, observedPackageChoice:choice });
     const onRetry = rendered.result.current.handleRetryDownloadTask;
     const row = render(<DownloadTaskRow task={failed} apps={[]} onRetry={onRetry}/>);
@@ -1087,7 +1087,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'update', undefined, undefined, choice);
     expect(mocks.previewFileConsent).not.toHaveBeenCalled();
     await act(async () => rejectRetry('The observed generation changed; choose again'));
-    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({status:'error', message:'The observed generation changed; choose again'});
+    expect(rendered.result.current.downloadTasksStore.getTask(id)).toMatchObject({status:'error', message:'The observed generation changed; choose again'});
     // A callback from the previous render cannot start another command, even
     // after the replacement attempt has finished and the same token remains.
     fireEvent.click(button);
@@ -1105,14 +1105,14 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     await act(async () => {
       await expect(rendered.result.current.handleInstallApp(id, asset)).rejects.toBe(blocked);
     });
-    const failed = rendered.result.current.downloadTasksById.get(id)!;
+    const failed = rendered.result.current.downloadTasksStore.getTask(id)!;
     expect(failed).toMatchObject({ status: 'error', message: blocked });
     expect(rendered.result.current.installedApps).toEqual([]);
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
     await act(async () => { await rendered.result.current.handleRetryDownloadTask(failed); });
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
     expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'install');
-    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({ status: 'error', message: retryBlocked });
+    expect(rendered.result.current.downloadTasksStore.getTask(id)).toMatchObject({ status: 'error', message: retryBlocked });
     expect(rendered.result.current.installedApps).toEqual([]);
   });
 
@@ -1127,24 +1127,24 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       total_bytes: 100, speed_bytes_per_sec: 0, state: 'verifying',
     };
     act(() => { mocks.progressCb?.(frame); });
-    expect(rendered.result.current.downloadTasks[0].isVerifying).toBe(true);
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].isVerifying).toBe(true);
     act(() => { mocks.progressCb?.({ ...frame, state: 'verified' }); });
     expect(rendered.result.current.installedApps).toEqual([]);
     act(() => { mocks.progressCb?.({ ...frame, state: 'installing' }); });
-    expect(rendered.result.current.downloadTasks[0].status).toBe('installing');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].status).toBe('installing');
     await act(async () => {
       reject('installer failed');
       await expect(pending).rejects.toBe('installer failed');
     });
     act(() => { mocks.progressCb?.(frame); });
-    const failed = rendered.result.current.downloadTasks[0];
+    const failed = rendered.result.current.downloadTasksStore.getTasks()[0];
     expect(failed.status).toBe('error');
     expect(rendered.result.current.installedApps).toEqual([]);
     mocks.installApp.mockResolvedValueOnce(makeInstalled('acme/tool'));
     await act(async () => { rendered.result.current.handleRetryDownloadTask(failed); });
     expect(mocks.installApp).toHaveBeenLastCalledWith('Acme/Tool', undefined, undefined, undefined, 'install');
     act(() => { mocks.progressCb?.({ ...frame, state: 'installing' }); });
-    expect(rendered.result.current.downloadTasks).toEqual([]);
+    expect(rendered.result.current.downloadTasksStore.getTasks()).toEqual([]);
     expect(rendered.result.current.installedApps).toHaveLength(1);
   });
 
@@ -1166,7 +1166,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       mocks.progressCb?.({ ...transfer, state: 'installing' });
       mocks.progressCb?.({ ...transfer, state: 'cancelled' });
     });
-    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({ status: 'installing', isCancelling: false });
+    expect(rendered.result.current.downloadTasksStore.getTask(id)).toMatchObject({ status: 'installing', isCancelling: false });
     await act(async () => { await rendered.result.current.handleCancelDownload(id); });
     expect(mocks.cancelDownload).toHaveBeenCalledTimes(1);
     await act(async () => {
@@ -1174,7 +1174,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       await command.catch(() => undefined);
       mocks.progressCb?.({ ...transfer, state: 'verified' });
     });
-    expect(rendered.result.current.downloadTasksById.get(id)).toMatchObject({ status: 'error', message: 'package installer stopped with exit 2' });
+    expect(rendered.result.current.downloadTasksStore.getTask(id)).toMatchObject({ status: 'error', message: 'package installer stopped with exit 2' });
   });
 
   it('校验失败优先于取消，校验值中的 1602 不是系统安装取消码', async () => {
@@ -1198,7 +1198,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       reject(message);
       await expect(pending).rejects.toBe(message);
     });
-    expect(rendered.result.current.downloadTasks[0]).toMatchObject({
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0]).toMatchObject({
       status: 'error', isTampered: true, isCancelling: false, message,
     });
     expect(rendered.result.current.installedApps).toEqual([]);
@@ -1228,7 +1228,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       mocks.progressCb?.(frame);
     });
     expect(deps.showToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message), 'error');
-    expect(rendered.result.current.downloadTasksById.get(first)).toMatchObject({ status: 'error', isTampered: true, message });
+    expect(rendered.result.current.downloadTasksStore.getTask(first)).toMatchObject({ status: 'error', isTampered: true, message });
     expect(rendered.result.current.installingAppIds.has(first)).toBe(false);
     render(<ModalShell detailAppId={first}>Reopened</ModalShell>);
     expect(deps.showToast).toHaveBeenCalledTimes(1);
@@ -1251,7 +1251,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       task_id: 'acme/tool', downloaded_bytes: 0, total_bytes: 0,
       speed_bytes_per_sec: 0, state: 'cancelled',
     }); });
-    const failed = rendered.result.current.downloadTasks[0];
+    const failed = rendered.result.current.downloadTasksStore.getTasks()[0];
     expect(failed).toMatchObject({ status: 'error', isTampered: true, isCancelling: false, message });
     act(() => { rendered.result.current.handleRetryDownloadTask(failed); });
     expect(command).toHaveBeenCalledTimes(1);
@@ -1273,11 +1273,11 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       await rendered.result.current.handleDownloadAsset('acme/apk', 'app.apk');
     });
 
-    expect(rendered.result.current.downloadTasks).toHaveLength(1);
+    expect(rendered.result.current.downloadTasksStore.getTasks()).toHaveLength(1);
     expect(rendered.result.current.installedApps).toEqual([]);
     expect(mocks.installApp).not.toHaveBeenCalled();
-    expect(rendered.result.current.downloadTasks[0].status).toBe('completed');
-    expect(rendered.result.current.downloadTasks[0].filePath).toBe('C:\\Downloads\\app.apk');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].status).toBe('completed');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].filePath).toBe('C:\\Downloads\\app.apk');
     expect(rendered.result.current.installingAppIds.size).toBe(0);
   });
 
@@ -1297,21 +1297,21 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       await rendered.result.current.handleCancelDownload('acme/slow');
     });
     expect(mocks.cancelDownload).toHaveBeenCalledWith('acme/slow');
-    expect(rendered.result.current.downloadTasks[0].isCancelling).toBe(true);
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].isCancelling).toBe(true);
 
     await act(async () => {
       rejectInstall(`${DOWNLOAD_CANCELLED_MARKER} 下载已取消`);
       await pending.catch(() => undefined);
     });
 
-    expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].status).toBe('cancelled');
     expect(rendered.result.current.installingAppIds.size).toBe(0);
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.download_cancelled'), 'info');
 
     act(() => {
       rendered.result.current.handleClearFinishedDownloads();
     });
-    expect(rendered.result.current.downloadTasks).toHaveLength(0);
+    expect(rendered.result.current.downloadTasksStore.getTasks()).toHaveLength(0);
   });
 
   it('命中 unverified-asset-required 时清理占位下载任务', async () => {
@@ -1322,7 +1322,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       await rendered.result.current.handleInstallApp('acme/unverified');
     });
 
-    expect(rendered.result.current.downloadTasks).toHaveLength(0);
+    expect(rendered.result.current.downloadTasksStore.getTasks()).toHaveLength(0);
     expect(rendered.result.current.unverifiedInstallPrompt).toEqual({
       id: 'acme/unverified',
       assetName: undefined,
@@ -1339,7 +1339,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       await expect(rendered.result.current.handleInstallApp('acme/err-cancel')).rejects.toBeInstanceOf(Error);
     });
 
-    expect(rendered.result.current.downloadTasks[0].status).toBe('cancelled');
+    expect(rendered.result.current.downloadTasksStore.getTasks()[0].status).toBe('cancelled');
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.download_cancelled'), 'info');
   });
 
@@ -1426,7 +1426,7 @@ describe('外部单文件按需确认', () => {
     act(() => { pending = result.current.handleBatchUpdateApp(id); });
     await waitFor(() => expect(result.current.uninstallReview?.continueWith).toBe('update'));
     expect(mocks.previewFileConsent).toHaveBeenCalledWith(id, 'bind_file');
-    expect(result.current.downloadTasks).toHaveLength(0);
+    expect(result.current.downloadTasksStore.getTasks()).toHaveLength(0);
     expect(mocks.installApp).not.toHaveBeenCalled();
     const review = result.current.uninstallReview!;
     expect(review.outcome).toMatchObject({ ...plan, action: 'bind_file' });
@@ -1480,7 +1480,7 @@ describe('外部单文件按需确认', () => {
       await expect(pending).resolves.toBe('cancelled');
     });
     expect(mocks.installApp).not.toHaveBeenCalled();
-    expect(result.current.downloadTasks).toHaveLength(0);
+    expect(result.current.downloadTasksStore.getTasks()).toHaveLength(0);
   });
 
   it('预检等待期间显示忙碌，失败后恢复并避免重复提交', async () => {

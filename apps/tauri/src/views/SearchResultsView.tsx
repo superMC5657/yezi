@@ -6,7 +6,7 @@ import { CountBadge } from '../components/CountBadge';
 import { AppCard } from '../components/AppCard';
 import { AppSummary } from '../types';
 import { EMPTY_IDS, ViewAppActions, ViewShell, noopAction } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { useOnlinePullToLoadMore } from './SearchResultsView/useOnlinePullToLoadMore';
 import { useRowAnnotator, useRowIconBackfill } from './shared/useRowAnnotations';
 import { isPlatformLoading } from '../lib/platformFilter';
@@ -56,6 +56,8 @@ interface SearchResultsViewProps extends ViewAppActions {
   onSearchOnline?: (opts?: { forceRefresh?: boolean }) => void;
 }
 
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'customIds', 'localApps', 'platformResolvedOtherIds');
+
 export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
   const {
     apps,
@@ -82,7 +84,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = (props) => {
     onSearchOnline,
     customIds,
     localApps,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const { isMovingIn, handleMoveIn } = useMoveInToDraft();
 

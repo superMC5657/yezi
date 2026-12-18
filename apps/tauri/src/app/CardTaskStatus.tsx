@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
 import type { DownloadTaskItem } from '../types';
 import { normalizeId } from '../services/normalizeId';
+import type { DownloadTasksStore } from '../services/downloadTasksStore';
 
 type Phase = ReturnType<typeof compactPhase>;
 function compactPhase(task: DownloadTaskItem | undefined) {
@@ -54,10 +55,17 @@ function channel() {
     },
   };
 }
-const Context = createContext<ReturnType<typeof channel> | null>(null);
-export function CardTaskProvider({ tasks, children }: PropsWithChildren<{ tasks: ReadonlyMap<string, DownloadTaskItem> }>) {
-  const [source] = useState(channel);
-  useLayoutEffect(() => { source.publish(tasks); }, [source, tasks]);
+const Context = createContext<Pick<ReturnType<typeof channel>, 'phase' | 'subscribe'> | null>(null);
+export function CardTaskProvider({ tasks, store, children }: PropsWithChildren<{
+  tasks?: ReadonlyMap<string, DownloadTaskItem>;
+  store?: DownloadTasksStore;
+}>) {
+  const [staticSource] = useState(channel);
+  const source = useMemo(() => store ? {
+    phase: (id: string) => compactPhase(store.getTask(id)),
+    subscribe: (id: string, notify: () => void) => store.subscribeTask(id, notify, compactPhase),
+  } : staticSource, [store, staticSource]);
+  useLayoutEffect(() => { if (tasks) staticSource.publish(tasks); }, [staticSource, tasks]);
   return <Context.Provider value={source}>{children}</Context.Provider>;
 }
 const empty = () => undefined;

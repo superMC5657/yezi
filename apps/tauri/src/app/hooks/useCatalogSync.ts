@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useLatestCallback } from './mountCtx';
+import { useMemo, useRef, useState } from 'react';
 import { useFeedbackState } from '../../components/useFeedbackState';
 import i18n from '../../i18n';
 import { tauriApi } from '../../services/api';
@@ -18,7 +19,7 @@ export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void
   const [pending, setPending] = useState<'saving' | 'syncing' | null>(null);
   const { feedback, show, clear } = useFeedbackState({ successDurationMs: 5000 });
 
-  const run = async (sources?: string[]) => {
+  const run = useLatestCallback(async (sources?: string[]) => {
     if (busy.current || (sources && !loaded)) return;
     busy.current = true;
     clear();
@@ -99,14 +100,17 @@ export function useCatalogSync(loaded: boolean, onSaved: (value: string) => void
       busy.current = false;
       setPending(null);
     }
-  };
+  });
 
-  const invalidateFeedback = () => {
+  const invalidateFeedback = useLatestCallback(() => {
     feedbackRevision.current++;
     clear();
-  };
+  });
 
-  const noteImport = () => { importRevision.current++; };
+  const noteImport = useLatestCallback(() => { importRevision.current++; });
 
-  return { loaded, pending, run, feedback, clear, invalidateFeedback, noteImport };
+  return useMemo(
+    () => ({ loaded, pending, run, feedback, clear, invalidateFeedback, noteImport }),
+    [loaded, pending, run, feedback, clear, invalidateFeedback, noteImport],
+  );
 }

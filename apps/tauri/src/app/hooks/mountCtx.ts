@@ -1,4 +1,4 @@
-import { useRef, type MutableRefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, type MutableRefObject } from 'react';
 
 /** 异步订阅挂载上下文：收集 `unlisten`，卸载后迟到 resolve 的订阅立即解绑。 */
 interface MountCtx {
@@ -11,6 +11,13 @@ export function useLatestRef<T>(value: T): MutableRefObject<T> {
   const ref = useRef(value);
   ref.current = value;
   return ref;
+}
+
+/** Stable identity for handlers invoked after the render that created them. */
+export function useLatestCallback<Args extends unknown[], Result>(fn: (...args: Args) => Result) {
+  const latest = useRef(fn);
+  useLayoutEffect(() => { latest.current = fn; }, [fn]);
+  return useCallback((...args: Args): Result => latest.current(...args), []);
 }
 
 export function newMountCtx(): MountCtx {

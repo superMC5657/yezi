@@ -6,10 +6,12 @@ import { cancellationLabel } from '../../utils/downloadFeedback';
 import { DownloadProgressBar } from '../../components/DownloadProgressBar';
 import { AppIconFrame } from '../../components/AppIconFrame';
 import { formatBytes, resolveAppIconInfo } from '../../utils/appHelper';
+import { useDownloadTask, type DownloadTasksStore } from '../../services/downloadTasksStore';
 import { rowClickHandler } from '../manage/rowClick';
 
 interface DownloadTaskRowProps {
   task: DownloadTaskItem;
+  store?: DownloadTasksStore;
   apps: AppSummary[];
   onOpenDetail?: (id: string) => void;
   onCancel?: (id: string) => void;
@@ -24,15 +26,17 @@ const MODE_LABEL_KEY = {
   download_only: 'installed.download_mode_only',
 } as const;
 
-export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
-  task,
+export const DownloadTaskRow = React.memo(function DownloadTaskRow({
+  task: snapshot,
+  store,
   apps,
   onOpenDetail,
   onCancel,
   onRetry,
   onDismiss,
   onRevealFile,
-}) => {
+}: DownloadTaskRowProps) {
+  const task = useDownloadTask(store, snapshot.appId) ?? snapshot;
   const { t } = useTranslation();
   const iconInfo = resolveAppIconInfo(task.rawAppId, apps, task.icon);
   const isDownloading = task.status === 'downloading' && !task.isTampered;
@@ -203,4 +207,4 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
       </div>
     </div>
   );
-};
+});

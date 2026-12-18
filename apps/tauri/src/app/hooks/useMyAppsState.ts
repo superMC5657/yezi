@@ -206,7 +206,7 @@ export function useMyAppsState({
 
   const installedIds = useMemo(() => buildInstalledIdSet(installedApps), [installedApps]);
 
-  return {
+  return useMemo(() => ({
     ...installDomain,
     ...updatesDomain,
     isCheckingUpdates: checkingLocal || updatesDomain.isCheckingUpdates,
@@ -222,7 +222,11 @@ export function useMyAppsState({
     allUpdatesById,
     checkUpdatesAndRefresh,
     refreshAfterImport,
-  };
+  }), [
+    installDomain, updatesDomain, checkingLocal, installedApps, installedIds, managedLoaded,
+    installedPlatformRows, filteredInstalledApps, filteredUpdates, updatableInstalledCount,
+    allUpdatesById, checkUpdatesAndRefresh, refreshAfterImport,
+  ]);
 }
 
 export type MyAppsState = ReturnType<typeof useMyAppsState>;

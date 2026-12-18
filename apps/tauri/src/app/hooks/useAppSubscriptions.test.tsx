@@ -133,7 +133,7 @@ function makeRow(id: string, over: Partial<AppSummary> = {}): AppSummary {
 
 const unmounts: Array<() => void> = [];
 
-import { patchAppIconList } from '../../services/iconStore';
+import { getBufferedIcon } from '../../services/iconStore';
 import {
   clearSearchListCache,
   readSearchListCacheEntry,
@@ -181,14 +181,6 @@ function renderSubs(
   const uncatalogedExtraAppsRef = { current: [] as AppSummary[] };
   const currentSearchIdRef = { current: '' };
   const localResultSeqRef = { current: 0 };
-  const patchIcons = (tid: string, icon: string) => {
-    const updater = (prev: AppSummary[]) => patchAppIconList(prev, tid, icon);
-    spies.setApps(updater);
-    spies.setFullCatalogApps(updater);
-    spies.setOnlineApps(updater);
-    spies.setRecentlyViewedApps(updater);
-    spies.setUncatalogedExtraApps(updater);
-  };
   const findById = (idLower: string) => {
     const lk = idLower.trim().toLowerCase();
     return (
@@ -205,7 +197,6 @@ function renderSubs(
       setApps: spies.setApps,
       setFullCatalogApps: spies.setFullCatalogApps,
       setRecentlyViewedApps: spies.setRecentlyViewedApps,
-      patchIcons,
       findById,
     },
     searchContext: { currentSearchIdRef, localResultSeqRef, activeQuery: overrides.activeQuery },
@@ -550,7 +541,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
     expect(deps.setApps).not.toHaveBeenCalled();
   });
 
-  it('onIconReady：回声窗立期望 + 图标四列表写透', async () => {
+  it('onIconReady adopts the search echo and updates only the icon store', async () => {
     const rows = [makeRow('acme/atlas', { icon: '' })];
     const { deps, currentSearchIdRef } = renderSubs({ appsRef: { current: rows } });
     await flush();
@@ -558,6 +549,9 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     const searchIdRef = currentSearchIdRef;
     searchIdRef.current = '';
+    deps.setApps.mockClear();
+    deps.setFullCatalogApps.mockClear();
+    deps.setRecentlyViewedApps.mockClear();
     await act(async () => {
       searchIconUpgraded.emit({
         id: 'acme/atlas',
@@ -571,9 +565,11 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     // 回声窗：窗内（期望空）首个搜索回声立期望。
     expect(searchIdRef.current).toBe('sid-77');
-    // 图标写透五列表（真实 admitIconHit → patchAppIconList）。
-    const arg = deps.setApps.mock.calls.at(-1)![0] as (prev: AppSummary[]) => AppSummary[];
-    expect(arg(rows)[0].icon).toBe('https://cdn.example.com/i.png');
+    expect(getBufferedIcon('acme/atlas')).toBe('https://cdn.example.com/i.png');
+    expect(rows[0].icon).toBe('');
+    for (const setter of [deps.setApps, deps.setFullCatalogApps, deps.setOnlineApps, deps.setRecentlyViewedApps, deps.setUncatalogedExtraApps]) {
+      expect(setter).not.toHaveBeenCalled();
+    }
   });
 });
 

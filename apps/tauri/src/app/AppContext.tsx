@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo } from 'react';
+import React, { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { AppSummary, OAuthUser, ViewType } from '../types';
 import type { PlatformCounts } from './selectors';
 
@@ -19,6 +19,9 @@ export interface LibraryState {
   /** 全局设备平台选择。 */
   selectedPlatforms: ReadonlySet<string>;
   oauthUser: OAuthUser | null;
+  /** Original and platform-filtered catalog indexes, computed once per projection. */
+  appsById: ReadonlyMap<string, AppSummary>;
+  visibleAppsById: ReadonlyMap<string, AppSummary>;
 }
 
 /** 跨视图共享的动作回调（App 侧保持引用稳定，供 memo 卡片复用）。 */
@@ -35,7 +38,31 @@ export interface AppActions {
 /** 视图可从上下文取得的全部字段；视图 Props 继承它，显式传入的值优先于上下文。 */
 export type AppContextProps = Partial<LibraryState & AppActions>;
 
-const AppContext = createContext<AppContextProps>({});
+export const AppActionsContext = createContext<Partial<AppActions>>({});
+type LibraryKey = keyof LibraryState;
+export function libraryFields(...keys: readonly LibraryKey[]) { return keys; }
+
+function libraryChannel(initial: LibraryState) {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    publish(next: LibraryState) {
+      if (next === value) return;
+      value = next;
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+const LibraryContext = createContext<ReturnType<typeof libraryChannel> | null>(null);
+const empty: Partial<LibraryState> = {};
+const emptySnapshot = () => empty;
+const emptySubscribe = () => () => {};
 
 /** 视图侧栏平台分布上报通道（按视图键写入 App 级槽位）。 */
 type PlatformCountsReporter = (view: ViewType, counts: PlatformCounts | null) => void;
@@ -60,20 +87,39 @@ export const AppContextProvider: React.FC<AppContextProviderProps> = ({
   reportPlatformCounts,
   children,
 }) => {
-  const value = useMemo<AppContextProps>(() => ({ ...library, ...actions }), [library, actions]);
+  const [source] = useState(() => libraryChannel(library));
+  useLayoutEffect(() => { source.publish(library); }, [source, library]);
   return (
-    <AppContext.Provider value={value}>
-      <PlatformCountsReporterContext.Provider value={reportPlatformCounts}>
-        {children}
-      </PlatformCountsReporterContext.Provider>
-    </AppContext.Provider>
+    <AppActionsContext.Provider value={actions}>
+      <LibraryContext.Provider value={source}>
+        <PlatformCountsReporterContext.Provider value={reportPlatformCounts}>
+          {children}
+        </PlatformCountsReporterContext.Provider>
+      </LibraryContext.Provider>
+    </AppActionsContext.Provider>
   );
 };
 
 /** 以上下文补齐视图 Props：显式传入的值优先，其余取自上下文。 */
-export function useAppContextProps<P extends AppContextProps>(props: P): P {
-  const ctx = useContext(AppContext);
-  const merged: Record<string, unknown> = { ...ctx };
+export function useAppContextProps<P extends AppContextProps>(props: P, fields: readonly LibraryKey[]): P {
+  const actions = useContext(AppActionsContext);
+  const source = useContext(LibraryContext);
+  const read = useMemo(() => {
+    if (!source || !fields.length) return emptySnapshot;
+    let state: LibraryState | undefined;
+    let snapshot: Partial<LibraryState> = {};
+    return () => {
+      const next = source.get();
+      if (next === state) return snapshot;
+      if (!state || fields.some(key => !Object.is(state?.[key], next[key]))) {
+        snapshot = Object.fromEntries(fields.map(key => [key, next[key]]));
+      }
+      state = next;
+      return snapshot;
+    };
+  }, [source, fields]);
+  const library = useSyncExternalStore(fields.length ? source?.subscribe ?? emptySubscribe : emptySubscribe, read, emptySnapshot);
+  const merged: Record<string, unknown> = { ...library, ...actions };
   for (const [key, value] of Object.entries(props)) {
     if (value !== undefined) merged[key] = value;
   }

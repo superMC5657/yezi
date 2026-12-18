@@ -17,7 +17,7 @@ import {
   noopAction,
   resolvePlatformReset,
 } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { TREND_BOARD_IDS, formatStars } from '../services/trends';
 import { useMoveInToDraft } from '../app/hooks/useMoveInToDraft';
 import { normalizeId } from '../services/normalizeId';
@@ -76,6 +76,8 @@ const ERROR_DESC_KEY: Record<TrendsErrorKind, TrendsErrorDescKey> = {
   unavailable: 'trends.error_unavailable',
 };
 
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'customIds', 'localApps', 'platformResolvedOtherIds', 'selectedPlatforms');
+
 export const TrendsView: React.FC<TrendsViewProps> = (props) => {
   const {
     apps,
@@ -95,7 +97,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
     onDisplayPlatformCounts,
     customIds,
     localApps,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const matchingBase = allApps ?? apps;
   const {

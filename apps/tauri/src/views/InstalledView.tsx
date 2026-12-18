@@ -34,7 +34,7 @@ import {
 import { InlineNotice } from '../components/InlineNotice';
 import { EmptyState } from '../components/EmptyState';
 import { EMPTY_IDS, FilterEmptyState, ViewShell, resolvePlatformReset } from './ViewShell';
-import { useAppContextProps, type AppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps, type AppContextProps } from '../app/AppContext';
 import type { MyAppsState } from '../app/hooks/useMyAppsState';
 import type { PlatformId } from '../lib/platformFilter';
 import { selectPlatformCounts, type InstalledPlatformRow } from '../app/selectors';
@@ -52,6 +52,7 @@ import {
 import { rowClickHandler } from './manage/rowClick';
 import { PathText } from './InstalledView/PathText';
 import { InlineVersionEditor } from './InstalledView/InlineVersionEditor';
+import { useDownloadTaskRows } from '../services/downloadTasksStore';
 import { CheckProgressBanner } from './InstalledView/CheckProgressBanner';
 import { DownloadTaskRow } from './InstalledView/DownloadTaskRow';
 import { lazyNamed } from '../lib/lazyNamed';
@@ -86,7 +87,6 @@ const EMPTY_INSTALLED: InstalledApp[] = [];
 const EMPTY_APPS: AppSummary[] = [];
 const EMPTY_UPDATES: UpdateItem[] = [];
 const EMPTY_RULES: UpdateRule[] = [];
-const EMPTY_DOWNLOADS: DownloadTaskItem[] = [];
 const NOOP = () => {};
 
 interface InstalledViewProps extends AppContextProps {
@@ -140,6 +140,8 @@ interface InstalledViewProps extends AppContextProps {
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
 }
 
+const viewFields = libraryFields('installingIds', 'platformResolvedOtherIds', 'visibleAppsById');
+
 export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const {
     myApps,
@@ -150,6 +152,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     installingIds,
     uninstallingAppIds: rawUninstallingAppIds,
     downloadTasks: rawDownloadTasks,
+    visibleAppsById,
     onCancelDownload: rawOnCancelDownload,
     onDismissDownloadTask: rawOnDismissDownloadTask,
     onClearFinishedDownloads: rawOnClearFinishedDownloads,
@@ -182,11 +185,13 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     platformResolvedOtherIds = EMPTY_IDS,
     onResetPlatformFilter,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const installedApps = rawInstalledApps ?? myApps?.filteredInstalledApps ?? EMPTY_INSTALLED;
   const effectiveInstallingIds = installingIds ?? myApps?.installingAppIds;
   const uninstallingAppIds = rawUninstallingAppIds ?? myApps?.uninstallingAppIds;
-  const downloadTasks = rawDownloadTasks ?? myApps?.downloadTasks ?? EMPTY_DOWNLOADS;
+  const downloadTasksStore = rawDownloadTasks === undefined ? myApps?.downloadTasksStore : undefined;
+  const taskRows = useDownloadTaskRows(downloadTasksStore);
+  const downloadTasks = rawDownloadTasks ?? taskRows;
   const onCancelDownload = rawOnCancelDownload ?? myApps?.handleCancelDownload;
   const onDismissDownloadTask = rawOnDismissDownloadTask ?? myApps?.handleDismissDownloadTask;
   const onClearFinishedDownloads = rawOnClearFinishedDownloads ?? myApps?.handleClearFinishedDownloads;
@@ -195,7 +200,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const updates = rawUpdates ?? myApps?.filteredUpdates ?? EMPTY_UPDATES;
   const isChecking = rawIsChecking ?? myApps?.isCheckingUpdates ?? false;
   const hasLiftedBatchState = rawIsUpdatingAll !== undefined || myApps !== undefined;
-  const checkProgress = rawCheckProgress !== undefined ? rawCheckProgress : myApps?.updateCheckProgress;
+  const progressStore = rawCheckProgress === undefined ? myApps?.updateProgressStore : undefined;
   const onCheckUpdates = rawOnCheckUpdates ?? myApps?.checkUpdatesAndRefresh;
   const onApplyUpdate = rawOnApplyUpdate ?? myApps?.handleApplyUpdate;
   const onBatchUpdateAll = rawOnBatchUpdateAll ?? myApps?.handleBatchUpdateAll;
@@ -246,7 +251,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const isUpdatingAll = rawIsUpdatingAll ?? myApps?.isUpdatingAll ?? localIsUpdatingAll;
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
-  const catalogById = useMemo(() => buildCatalogLookup(apps), [apps]);
+  const catalogById = useMemo(() => visibleAppsById ?? buildCatalogLookup(apps), [apps, visibleAppsById]);
 
   // 组装落盘补齐：已装列表展示图标入队本地缓存。
   useEffect(() => {
@@ -563,7 +568,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
         }
       />
 
-      {isChecking && <CheckProgressBanner progress={checkProgress} />}
+      {isChecking && <CheckProgressBanner progress={rawCheckProgress} store={progressStore} />}
 
       {(installedApps.length > 0 || isPlatformFilteredEmpty || downloadTasks.length > 0) && (
         <ManageFilterBar<InstalledFilterTabId>
@@ -644,6 +649,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
               <DownloadTaskRow
                 key={task.appId}
                 task={task}
+                store={downloadTasksStore}
                 apps={apps}
                 onOpenDetail={onOpenDetail}
                 onCancel={onCancelDownload}

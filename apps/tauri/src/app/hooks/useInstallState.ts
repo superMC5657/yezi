@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useLatestCallback } from './mountCtx';
+import { useMemo, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { TFunction } from 'i18next';
 import type {
   AppSummary,
@@ -99,8 +100,7 @@ export function useInstallState({
   // 已装列表初始加载错误（null = 无错误/未加载）：与空列表区分呈现，供 InstalledView 出重试
   const [installLoadError, setInstallLoadError] = useState<string | null>(null);
   const {
-    downloadTasks,
-    downloadTasksById,
+    downloadTasksStore,
     currentDownloadTask,
     beginDownloadTask,
     removeDownloadTask,
@@ -408,13 +408,13 @@ export function useInstallState({
     [handleInstallApp],
   );
 
-  const handleLaunchApp = async (id: string) => {
+  const handleLaunchApp = useLatestCallback(async (id: string) => {
     try {
       await tauriApi.launchApp(id);
     } catch (err) {
       showToast(t('toast.launch_failed', { error: String(err) }), 'error');
     }
-  };
+  });
 
   // 探测或手动设置版本共享落库状态同步与 Toast 反馈
   const mutateAppVersion = async (
@@ -442,17 +442,17 @@ export function useInstallState({
   };
 
   // 手动探测版本：运行主程序 `--version` 并写回记录，成功后按新版本复核更新判定；返回是否探测成功
-  const handleProbeVersion = (id: string): Promise<boolean> =>
+  const handleProbeVersion = useLatestCallback((id: string): Promise<boolean> =>
     mutateAppVersion(
       id,
       'probed',
       () => tauriApi.probeAppVersion(id),
       (name, version) => t('toast.probe_version_success', { name, version }),
       (name, error) => t('toast.probe_version_failed', { name, error }),
-    );
+    ));
 
   // 手动设置或清空本地版本：仅无静态版本源的应用可用，成功后按新版本复核更新判定
-  const handleSetVersion = (id: string, rawVersion: string): Promise<boolean> =>
+  const handleSetVersion = useLatestCallback((id: string, rawVersion: string): Promise<boolean> =>
     mutateAppVersion(
       id,
       'manual',
@@ -460,10 +460,10 @@ export function useInstallState({
       (name, version) =>
         version ? t('toast.set_version_success', { name, version }) : t('toast.clear_version_success', { name }),
       (name, error) => t('toast.set_version_failed', { name, error }),
-    );
+    ));
 
   // 取消管理应用（从 YeZi 列表中移除，保留本地文件完好）
-  const handleUnmanageApp = async (id: string) => {
+  const handleUnmanageApp = useLatestCallback(async (id: string) => {
     const key = normalizeId(id);
     const app = installedApps.find((a) => normalizeId(a.app_id) === key);
     const appName = app?.app_name || id;
@@ -476,7 +476,7 @@ export function useInstallState({
     } catch (err) {
       showToast(t('affinity_privacy.action_failed', { error: String(err) }), 'error');
     }
-  };
+  });
 
   // 加载已装列表（进入「我的应用」触发，亦作错误重试与检查更新重读入口）；并发挂载单飞复用。
   const readInstalledApps = useCallback((fresh = false) => {
@@ -524,7 +524,7 @@ export function useInstallState({
   }, [currentView, loadInstalledApps]);
 
   // List and detail entry points may only request a read-only plan.
-  const requestUninstallPreview = (id: string) => prepareUninstall(id, true);
+  const requestUninstallPreview = useLatestCallback((id: string) => prepareUninstall(id, true));
 
   const prepareUninstall = async (id: string, checkConsent: boolean) => {
     const key = normalizeId(id);
@@ -560,7 +560,7 @@ export function useInstallState({
     }
   };
 
-  const changePurge = async (purge: boolean) => {
+  const changePurge = useLatestCallback(async (purge: boolean) => {
     if (!head || head.outcome.kind !== 'confirm' || !head.outcome.package || !claim(head)) return;
     try {
       await tauriApi.revokeReview(head.outcome.token);
@@ -573,9 +573,9 @@ export function useInstallState({
         showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
       }
     }
-  };
+  });
 
-  const confirmUninstall = async () => {
+  const confirmUninstall = useLatestCallback(async () => {
     if (!head || head.outcome.kind !== 'confirm' || !claim(head)) return;
     const { id, name, outcome: plan } = head;
     const key = normalizeId(id);
@@ -625,7 +625,7 @@ export function useInstallState({
         return next;
       });
     }
-  };
+  });
 
   const handleRetryDownloadTask = useCallback(
     (task: DownloadTaskItem) => {
@@ -641,7 +641,7 @@ export function useInstallState({
         return;
       }
       if (task.mode !== 'download_only' && task.packageFailure?.reason_code === 'dependency_details' && task.packageFailure.repair_details) {
-        const live = downloadTasksById.get(normalizeId(task.rawAppId));
+        const live = currentDownloadTask(normalizeId(task.rawAppId));
         if (live?.packageFailure?.repair_details !== task.packageFailure.repair_details) return;
         void runSingle(task.rawAppId, {mode:task.mode, assetName:task.requestedAsset,
           repairDetailsChoice:task.packageFailure.repair_details});
@@ -660,18 +660,17 @@ export function useInstallState({
         ).catch(() => undefined);
       }
     },
-    [currentDownloadTask, downloadTasksById, handleDownloadAsset, handleInstallApp, handleUpdateApp, runSingle],
+    [currentDownloadTask, handleDownloadAsset, handleInstallApp, handleUpdateApp, runSingle],
   );
 
-  return {
+  return useMemo(() => ({
     installedApps,
     setInstalledApps,
     installingAppIds,
     setInstallingAppIds,
     uninstallingAppIds,
     setUninstallingAppIds,
-    downloadTasks,
-    downloadTasksById,
+    downloadTasksStore,
     installLoadError,
     loadInstalledApps,
     installingRef,
@@ -701,5 +700,14 @@ export function useInstallState({
     unverifiedInstallPrompt,
     dismissUnverifiedInstall,
     confirmUnverifiedInstall,
-  };
+  }), [
+    installedApps, setInstalledApps, installingAppIds, setInstallingAppIds, uninstallingAppIds,
+    setUninstallingAppIds, downloadTasksStore, installLoadError, loadInstalledApps, installingRef,
+    handleInstallApp, handleObservedPackageUpdate, handleUpdateApp, handleDownloadAsset,
+    handleCancelDownload, handleDismissDownloadTask, handleClearFinishedDownloads,
+    handleRevealDownloadFile, handleRetryDownloadTask, handleBatchInstallApp, handleBatchUpdateApp,
+    handleQuickInstall, handleLaunchApp, handleProbeVersion, handleSetVersion, handleUnmanageApp,
+    requestUninstallPreview, head, confirmUninstall, changePurge, enqueueReview, claim, dismissReview,
+    unverifiedInstallPrompt, dismissUnverifiedInstall, confirmUnverifiedInstall,
+  ]);
 }

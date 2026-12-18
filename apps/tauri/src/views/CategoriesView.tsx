@@ -29,7 +29,7 @@ import {
   resolvePlatformReset,
   ViewShell,
 } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { isPlatformLoading } from '../lib/platformFilter';
 import { CATEGORY_APPS_PER_PAGE, getCategoryApps } from '../services/api/catalog';
 import type { AppSummary } from '../types';
@@ -73,9 +73,12 @@ const CATEGORY_DEFINITIONS = [
   { id: 'games', Icon: Gamepad2, nameKey: 'categories.cat_games_name' as const, descKey: 'categories.cat_games_desc' as const },
 ];
 
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById');
+
 export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
   const {
     apps,
+    visibleAppsById,
     platformResolvedOtherIds = EMPTY_IDS,
     installedIds = EMPTY_IDS,
     installingIds,
@@ -90,7 +93,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
     initialCategory = null,
     allApps,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const [selectedCategory, setSelectedCategory] = useState<string | null>(initialCategory);
 
@@ -190,8 +193,14 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
     return () => observer.disconnect();
   }, [catHasMore, catError, pagedIds.length, selectedCategory]);
 
-  // 可见行：BE 取页 id 序列 ∩ 平台预过滤 `apps` 属性（BE 顺序；图标 patch 随属性流入）。
+  // 可见行：按 BE 返回顺序读取平台过滤后的共享索引。
   const visibleApps = React.useMemo(() => {
+    if (visibleAppsById) {
+      return pagedIds.flatMap(id => {
+        const row = visibleAppsById.get(id);
+        return row ? [row] : [];
+      });
+    }
     const order = new Map<string, number>();
     pagedIds.forEach((id, i) => order.set(id, i));
     return apps
@@ -200,7 +209,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
         (x, y) =>
           (order.get(x.id.toLowerCase()) ?? 0) - (order.get(y.id.toLowerCase()) ?? 0),
       );
-  }, [apps, pagedIds]);
+  }, [apps, pagedIds, visibleAppsById]);
 
   // 大厅各分类统计与代表作预览：计数仅来源于传入的预过滤 `apps` 属性（绝不二次平台过滤）。
   const categoryStats = useMemo(() => {

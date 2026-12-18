@@ -143,7 +143,7 @@ const NAV_ITEM_META = {
   },
 } satisfies Record<ViewType, Omit<NavItemConfig, 'id' | 'label' | 'badge'>>;
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar = React.memo(function Sidebar({
   currentView,
   onSelectView,
   updatesCount = 0,
@@ -156,7 +156,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   platformCounts,
   pendingCount = 0,
   oauthUser = null,
-}) => {
+}: SidebarProps) {
   const { t } = useTranslation();
   const selectedCount = PLATFORM_IDS.filter((id) => selectedPlatforms.has(id)).length;
   const isAllPlatforms = selectedCount === PLATFORM_IDS.length;
@@ -355,4 +355,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});

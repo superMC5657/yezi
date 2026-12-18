@@ -25,7 +25,6 @@ interface UseAppSubscriptionsParams {
     | 'setApps'
     | 'setFullCatalogApps'
     | 'setRecentlyViewedApps'
-    | 'patchIcons'
     | 'findById'
   >;
   searchContext: {
@@ -60,7 +59,6 @@ export function useAppSubscriptions({
     setApps,
     setFullCatalogApps,
     setRecentlyViewedApps,
-    patchIcons,
     findById,
   } = catalogLists;
   const { currentSearchIdRef, activeQuery, localResultSeqRef } = searchContext;
@@ -179,7 +177,6 @@ export function useAppSubscriptions({
         } catch {
           // 缓存写透失败不阻塞列表
         }
-        patchIcons(t, icon);
       }
     });
     startupCtx.cleanups.push(unsubIconWrites);

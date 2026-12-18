@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createUpdateProgressStore } from '../../services/updateProgressStore';
 import type { TFunction } from 'i18next';
 import type {
   InstalledApp,
-  UpdateCheckProgressPayload,
   UpdateItem,
   UpdateRule,
   ViewType,
@@ -12,7 +12,7 @@ import { installErrorMessage, installPendingKind } from '../../services/api/inst
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
-import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestRef } from './mountCtx';
+import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestCallback, useLatestRef } from './mountCtx';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 
 interface UpdateInstallExecutor {
@@ -64,7 +64,8 @@ export function useUpdatesState({
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
   const isUpdatingAllRef = useRef(false);
   const mounted = useRef(true);
-  const [updateCheckProgress, setUpdateCheckProgress] = useState<UpdateCheckProgressPayload | null>(null);
+  const [updateProgressStore] = useState(createUpdateProgressStore);
+  const setUpdateCheckProgress = updateProgressStore.publish;
 
   const updatesRef = useLatestRef(updates);
   const searchQueryRef = useLatestRef(searchQuery);
@@ -209,7 +210,7 @@ export function useUpdatesState({
     }
   };
 
-  const handleApplyUpdate = async (id: string) => {
+  const handleApplyUpdate = useLatestCallback(async (id: string) => {
     if (installExecutorRef.current) {
       await installExecutorRef.current.applyUpdate(id);
       return;
@@ -224,9 +225,9 @@ export function useUpdatesState({
       const error = installErrorMessage(err, tRef.current('install_confirm.unverified_source'));
       showToastRef.current(tRef.current('toast.update_failed', { error }), 'error');
     }
-  };
+  });
 
-  const handleSkipVersion = async (
+  const handleSkipVersion = useLatestCallback(async (
     id: string,
     version: string,
     opts?: RuleMutationOptions,
@@ -236,9 +237,9 @@ export function useUpdatesState({
       toastMsg: tRef.current('toast.skip_version', { id, version }),
       ...opts,
     });
-  };
+  });
 
-  const handleClearRuleSkip = async (
+  const handleClearRuleSkip = useLatestCallback(async (
     appId: string,
     opts?: RuleMutationOptions,
   ): Promise<boolean> => {
@@ -248,9 +249,9 @@ export function useUpdatesState({
       toastType: 'success',
       ...opts,
     });
-  };
+  });
 
-  const handleToggleRuleFrozen = async (
+  const handleToggleRuleFrozen = useLatestCallback(async (
     appId: string,
     isFrozen: boolean,
     opts?: RuleMutationOptions,
@@ -260,9 +261,9 @@ export function useUpdatesState({
       toastMsg: isFrozen ? tRef.current('toast.rule_locked', { id: appId }) : tRef.current('toast.rule_unlocked', { id: appId }),
       ...opts,
     });
-  };
+  });
 
-  const handleToggleRuleHidden = async (
+  const handleToggleRuleHidden = useLatestCallback(async (
     appId: string,
     isHidden: boolean,
     opts?: RuleMutationOptions,
@@ -273,9 +274,9 @@ export function useUpdatesState({
       toastMsg: isHidden ? tRef.current('toast.rule_hidden', { id: appId }) : tRef.current('toast.rule_unhidden', { id: appId }),
       ...opts,
     });
-  };
+  });
 
-  const handleBatchUpdateAll = async (targets: UpdateItem[] = updatesRef.current) => {
+  const handleBatchUpdateAll = useLatestCallback(async (targets: UpdateItem[] = updatesRef.current) => {
     if (isUpdatingAllRef.current) return;
     isUpdatingAllRef.current = true;
     setIsUpdatingAll(true);
@@ -334,9 +335,9 @@ export function useUpdatesState({
       isUpdatingAllRef.current = false;
       if (mounted.current) setIsUpdatingAll(false);
     }
-  };
+  });
 
-  const handleCheckUpdates = async (
+  const handleCheckUpdates = useLatestCallback(async (
     countVisibleUpdatable?: (updates: UpdateItem[], rules: UpdateRule[]) => number,
     fromInventory = false,
   ) => {
@@ -384,14 +385,14 @@ export function useUpdatesState({
       setIsCheckingUpdates(false);
       setUpdateCheckProgress(null);
     }
-  };
+  });
 
-  return {
+  return useMemo(() => ({
     updates,
     updateRules,
     isCheckingUpdates,
     isUpdatingAll,
-    updateCheckProgress,
+    updateProgressStore,
     handleInstalledAppRemoved,
     refreshUpdatesSnapshotFromDb,
     handleApplyUpdate,
@@ -401,5 +402,10 @@ export function useUpdatesState({
     handleToggleRuleHidden,
     handleBatchUpdateAll,
     handleCheckUpdates,
-  };
+  }), [
+    updates, updateRules, isCheckingUpdates, isUpdatingAll, updateProgressStore,
+    handleInstalledAppRemoved, refreshUpdatesSnapshotFromDb, handleApplyUpdate, handleSkipVersion,
+    handleClearRuleSkip, handleToggleRuleFrozen, handleToggleRuleHidden, handleBatchUpdateAll,
+    handleCheckUpdates,
+  ]);
 }

@@ -6,7 +6,7 @@ import '../i18n';
 import '../styles/components-pending.css';
 import { Archive, FilePlus2, Inbox, PackageCheck, PencilLine, Send } from 'lucide-react';
 import { FilterEmptyState, ViewShell, resolvePlatformReset } from './ViewShell';
-import { useAppContextProps, type AppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps, type AppContextProps } from '../app/AppContext';
 import type { CustomAppsStore } from '../app/hooks/useCustomApps';
 import { PLATFORM_IDS, matchPlatformSet, type PlatformId } from '../lib/platformFilter';
 import type { LicenseAllowlistResult } from '../services/api/catalog';
@@ -85,6 +85,8 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+const viewFields = libraryFields('selectedPlatforms');
+
 export const PendingView: React.FC<PendingViewProps> = (props) => {
   const {
     customApps,
@@ -92,7 +94,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     selectedPlatforms = ALL_PLATFORMS,
     onResetPlatformFilter,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const entries = customApps.customAppEntries ?? NO_ENTRIES;
   const [activeGroup, setActiveGroupState] = useState<PendingGroupId>('draft');

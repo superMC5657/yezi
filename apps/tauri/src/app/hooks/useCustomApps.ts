@@ -178,7 +178,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     return out;
   }, [customApps]);
 
-  return {
+  return useMemo(() => ({
     customApps,
     customAppEntries,
     customIds,
@@ -192,7 +192,11 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     loadLicenseGate,
     getPrUrl,
     getPrPayload,
-  };
+  }), [
+    customApps, customAppEntries, customIds, localLibrarySummaries, handleSaveCustomApp,
+    handleDeleteCustomApp, handleMarkCustomSubmitted, handleCollectLocalApp, handleWithdrawSubmitted,
+    handleRevertCollectedApp, loadLicenseGate, getPrUrl, getPrPayload,
+  ]);
 }
 
 export type CustomAppsStore = ReturnType<typeof useCustomApps>;

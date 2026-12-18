@@ -3,7 +3,7 @@
  * 全局平台勾选（localStorage 持久化）、已确认 other 集与列表平台懒回填、搜索世代，
  * 以及各视图上报的侧栏平台分布槽位与侧栏最终计数决议。
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ViewType } from '../../types';
 import {
   PLATFORM_FILTER_STORAGE_KEY,
@@ -123,20 +123,24 @@ export function usePlatformFilter({ currentView, catalogLists }: UsePlatformFilt
 
   // 搜索世代：搜索链路每次发起自增，平台回填据此丢弃过期批次。
   const searchSeqRef = useRef(0);
-  const backfill = usePlatformBackfill({ catalogLists, searchSeqRef });
+  const { platformResolvedOtherIds, setPlatformResolvedOtherIds, confirmPlatformOtherIds, lazyBackfillPlatforms } = usePlatformBackfill({ catalogLists, searchSeqRef });
 
   const { viewPlatformCounts, reportViewPlatformCounts } = useViewPlatformCountSlots(currentView);
 
-  return {
+  return useMemo(() => ({
     selectedPlatforms,
     togglePlatform,
     resetPlatformFilter,
     searchSeqRef,
-    platformResolvedOtherIds: backfill.platformResolvedOtherIds,
-    setPlatformResolvedOtherIds: backfill.setPlatformResolvedOtherIds,
-    confirmPlatformOtherIds: backfill.confirmPlatformOtherIds,
-    lazyBackfillPlatforms: backfill.lazyBackfillPlatforms,
+    platformResolvedOtherIds,
+    setPlatformResolvedOtherIds,
+    confirmPlatformOtherIds,
+    lazyBackfillPlatforms,
     viewPlatformCounts,
     reportViewPlatformCounts,
-  };
+  }), [
+    selectedPlatforms, togglePlatform, resetPlatformFilter, searchSeqRef, platformResolvedOtherIds,
+    setPlatformResolvedOtherIds, confirmPlatformOtherIds, lazyBackfillPlatforms, viewPlatformCounts,
+    reportViewPlatformCounts,
+  ]);
 }

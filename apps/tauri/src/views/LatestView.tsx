@@ -14,7 +14,7 @@ import {
   noopAction,
   resolvePlatformReset,
 } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { isPlatformLoading } from '../lib/platformFilter';
 import {
   LATEST_APPS_PER_PAGE,
@@ -41,9 +41,12 @@ interface LatestViewProps extends ViewAppActions {
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
 }
 
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById');
+
 export const LatestView: React.FC<LatestViewProps> = (props) => {
   const {
     apps,
+    visibleAppsById,
     platformResolvedOtherIds = EMPTY_IDS,
     installedIds = EMPTY_IDS,
     installingIds,
@@ -58,7 +61,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
     onNavigateCategories,
     allApps,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const [activeWindow, setActiveWindow] = useState<LatestTimeWindow>('30d');
 
@@ -178,12 +181,13 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
 
   // 平台预过滤映射
   const appsById = useMemo(() => {
+    if (visibleAppsById) return visibleAppsById;
     const map = new Map<string, AppSummary>();
     for (const a of apps) {
       map.set(a.id.toLowerCase(), a);
     }
     return map;
-  }, [apps]);
+  }, [apps, visibleAppsById]);
 
   // 可见行：BE 已按 allowedIds 过滤（回包带 `matched_ids` 时信任之）；行数据优先取 `apps` 属性以跟进图标 patch。
   // 未回传 `matched_ids` 的旧接口回退为与平台预过滤 apps 取交集。

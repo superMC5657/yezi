@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLatestCallback } from './app/hooks/mountCtx';
+import { useMemo, useEffect, useRef, useState } from 'react';
 import { AppSettings } from './types';
 import { tauriApi, DEFAULT_SETTINGS } from './services/api';
 import i18n, { getSystemLanguage } from './i18n';
@@ -89,7 +90,7 @@ export function useAppSettings() {
   };
 
   // 将持久化设置快照合并入 AppSettings 并应用主题 / 字号 / 缩放（导入备份后复用同一路径）
-  const applyPersistedSettings = (
+  const applyPersistedSettings = useLatestCallback((
     persisted: Record<string, string>,
     source?: 'startup',
     catalogWriteAtRead = latestWriteSeq.current.catalog_source_urls ?? 0,
@@ -136,22 +137,22 @@ export function useAppSettings() {
     applyTheme(merged.theme);
     applyFontSize(merged.font_size);
     applyUiZoom(merged.ui_scale);
-  };
+  });
 
   // 在读取 IPC 发出前捕获写入世代；迟到的导入快照不覆盖已经保存的源。
-  const captureSettingsSnapshot = (source?: 'startup') => {
+  const captureSettingsSnapshot = useLatestCallback((source?: 'startup') => {
     if (source !== 'startup') catalogSync.noteImport();
     const generation = latestWriteSeq.current.catalog_source_urls ?? 0;
     return (persisted: Record<string, string>) => applyPersistedSettings(persisted, source, generation);
-  };
+  });
 
-  const handleSelectMirror = async (mirrorId: string) => {
+  const handleSelectMirror = useLatestCallback(async (mirrorId: string) => {
     if (!(await tauriApi.switchMirror(mirrorId))) {
       throw new Error(i18n.t('settings.mirror_replay_rejected'));
     }
     latestWriteSeq.current.active_mirror = (latestWriteSeq.current.active_mirror ?? 0) + 1;
     setSettings((prev) => ({ ...prev, active_mirror: mirrorId }));
-  };
+  });
 
   // 根据系统色彩偏好初始化主题（随后由 App 初始加载获取的持久化快照覆盖）
   useEffect(() => {
@@ -181,19 +182,19 @@ export function useAppSettings() {
   }, [settings.theme]);
 
   // 主题快速切换器
-  const handleToggleTheme = () => {
+  const handleToggleTheme = useLatestCallback(() => {
     const next = theme === 'light' ? 'dark' : 'light';
     applyTheme(next);
     void handleUpdateSetting('theme', next);
-  };
+  });
 
-  const handleSetTheme = (t: 'light' | 'dark' | 'system') => {
+  const handleSetTheme = useLatestCallback((t: 'light' | 'dark' | 'system') => {
     applyTheme(t);
     void handleUpdateSetting('theme', t);
-  };
+  });
 
   // 仅更新单项，保留其余设置。
-  const handleUpdateSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
+  const handleUpdateSetting = useLatestCallback(async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     const previous = settings[key];
     const seq = (latestWriteSeq.current[key] ?? 0) + 1;
     latestWriteSeq.current[key] = seq;
@@ -220,14 +221,14 @@ export function useAppSettings() {
     } else {
       applyVisualSetting(key, value);
     }
-  };
+  });
 
-  const handleToggleLanguage = () => {
+  const handleToggleLanguage = useLatestCallback(() => {
     const nextLang = settings.language === 'zh-CN' ? 'en-US' : 'zh-CN';
     void handleUpdateSetting('language', nextLang);
-  };
+  });
 
-  return {
+  return useMemo(() => ({
     theme,
     settings,
     applyPersistedSettings,
@@ -238,5 +239,8 @@ export function useAppSettings() {
     handleUpdateSetting,
     handleSelectMirror,
     catalogSync,
-  };
+  }), [
+    theme, settings, applyPersistedSettings, captureSettingsSnapshot, handleToggleTheme, handleSetTheme,
+    handleToggleLanguage, handleUpdateSetting, handleSelectMirror, catalogSync,
+  ]);
 }

@@ -2,7 +2,9 @@ import React from 'react';
 import { CountBadge } from '../CountBadge';
 import { RotateCcw, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, ReleaseAsset } from '../../types';
+import { AppDetailViewModel, DownloadAssetResult, DownloadProgressPayload, DownloadTaskItem, ReleaseAsset } from '../../types';
+import { useDownloadTask, type DownloadTasksStore } from '../../services/downloadTasksStore';
+import { cancellationLabel } from '../../utils/downloadFeedback';
 import { DownloadProgressBar } from '../DownloadProgressBar';
 import { formatBytes } from '../../utils/appHelper';
 import { InlineNotice } from '../InlineNotice';
@@ -23,6 +25,8 @@ interface InstallActionsProps {
   selectedAssetName: string | null;
   showSkeleton: boolean;
   downloadProgress: DownloadProgressPayload | null;
+  suppliedTask?: DownloadTaskItem | null;
+  downloadTasksStore?: DownloadTasksStore;
   installError: string | null;
   showAllAssets: boolean;
   onToggleShowAllAssets: () => void;
@@ -61,7 +65,9 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   currentArch,
   selectedAssetName,
   showSkeleton,
-  downloadProgress,
+  downloadProgress: fallbackProgress,
+  suppliedTask,
+  downloadTasksStore,
   installError,
   showAllAssets,
   onToggleShowAllAssets,
@@ -87,6 +93,18 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   onAction,
 }) => {
   const { t } = useTranslation();
+  const task = useDownloadTask(downloadTasksStore, app.id) ?? suppliedTask;
+  const downloadProgress: DownloadProgressPayload | null = task && task.status !== 'completed' ? {
+    task_id: task.rawAppId,
+    downloaded_bytes: task.downloadedBytes,
+    total_bytes: task.totalBytes,
+    speed_bytes_per_sec: task.speedBytesPerSec,
+    state: task.isTampered ? 'tampered'
+      : task.status === 'downloading' && task.fileVerdict
+      ? task.fileVerdict : task.isVerifying ? 'verifying' : task.status,
+    message: task.status === 'cancelled' && task.cancellationStage ? t(cancellationLabel[task.cancellationStage]) : task.message,
+    file_name: task.assetName,
+  } : fallbackProgress;
   // 已纳管绿已安装；未纳管走获取安装。
   // 三态：isManaged===null（未知）+ 已安装 = 未知，中性占位。
   const isUnknown = isInstalled && isManaged === null;

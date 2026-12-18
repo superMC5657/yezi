@@ -179,7 +179,7 @@ describe('useUpdatesState：状态自有与流式事件', () => {
     await act(async () => {
       subs.updateCheckProgress.emit({ checked: 3, total: 10, app_id: 'a', app_name: 'b' });
     });
-    expect(rendered.result.current.updateCheckProgress).toEqual({
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toEqual({
       checked: 3,
       total: 10,
       app_id: 'a',
@@ -190,7 +190,7 @@ describe('useUpdatesState：状态自有与流式事件', () => {
       subs.updateCheckFinished.emit(null);
     });
     expect(rendered.result.current.isCheckingUpdates).toBe(false);
-    expect(rendered.result.current.updateCheckProgress).toBeNull();
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toBeNull();
   });
 });
 
@@ -326,7 +326,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
     expect(rendered.result.current.updates).toEqual([visible, hidden]);
     expect(deps.showToast).toHaveBeenCalledWith('toast.updates_found {"count":1}', 'info');
     expect(rendered.result.current.isCheckingUpdates).toBe(false);
-    expect(rendered.result.current.updateCheckProgress).toBeNull();
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toBeNull();
 
     const customCounter = vi.fn(() => 2);
     mocks.getCachedUpdates.mockResolvedValue([visible]);
@@ -360,7 +360,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
     });
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.check_failed'), 'error');
     expect(rendered.result.current.isCheckingUpdates).toBe(false);
-    expect(rendered.result.current.updateCheckProgress).toBeNull();
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toBeNull();
   });
 });
 

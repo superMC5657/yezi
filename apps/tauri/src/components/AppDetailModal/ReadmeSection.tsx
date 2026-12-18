@@ -11,12 +11,12 @@ interface ReadmeSectionProps {
   onRetry?: (id: string) => void;
 }
 
-export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
+export const ReadmeSection = React.memo(function ReadmeSection({
   app,
   displayDesc,
   showSkeleton,
   onRetry,
-}) => {
+}: ReadmeSectionProps) {
   const { t } = useTranslation();
 
   // README 文档渲染（见 useDetailReadme，含 zh-CN / en-US 变体局部切换）
@@ -157,4 +157,4 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
       )}
     </div>
   );
-};
+});

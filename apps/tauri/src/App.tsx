@@ -256,6 +256,7 @@ export const App: React.FC = () => {
     platformCounts,
     searchPlatformCounts,
     appsById,
+    visibleAppsById,
     stagedDeepLinkDetail,
     stagedDeepLinkSummary,
     stagedDeepLinkSha256,
@@ -321,10 +322,24 @@ export const App: React.FC = () => {
     [handleInstallApp],
   );
 
-  const handleClearRecentViews = () => {
+  const handleClearRecentViews = useCallback(() => {
     maskRecentViews(recentlyViewedApps);
     setRecentlyViewedApps([]);
-  };
+  }, [recentlyViewedApps, setRecentlyViewedApps]);
+  const searchOnline = useCallback(
+    (opts?: { forceRefresh?: boolean }) => handleSearchSubmit(searchQuery, opts),
+    [handleSearchSubmit, searchQuery],
+  );
+  const clearMyAppsFocus = useCallback(() => setFocusMyAppsUpdates(false), []);
+  const closeSelectedDetail = useCallback(() => {
+    activeDetailIdRef.current = null;
+    setSelectedApp(null);
+  }, [activeDetailIdRef]);
+  const refreshSelectedDetail = useCallback((id: string) => handleOpenDetail(id, true), [handleOpenDetail]);
+  const moveDetailIn = useCallback(
+    (app: AppDetailViewModel) => void handleDetailMoveIn(app),
+    [handleDetailMoveIn],
+  );
 
   // 切换收藏状态（稳定回调，供 memo 卡片复用；入口归一，读写一致）。成功由按钮态呈现不弹 Toast；批量调用可传 silent 连失败也静默、凭返回值汇总
   // 后端 reject 时保持原态：收藏集合仅在成功后更新，失败无乐观态可回滚
@@ -355,9 +370,15 @@ export const App: React.FC = () => {
     return added;
   }, []);
 
-  const handleScanSystemApps = () => {
-    setIsImportModalOpen(true);
-  };
+  const handleScanSystemApps = useCallback(() => setIsImportModalOpen(true), []);
+  const toggleSidebar = useCallback(() => setIsSidebarCollapsed(collapsed => !collapsed), []);
+  const openRules = useCallback(() => setIsRulesModalOpen(true), []);
+  const navigateLatest = useCallback(() => navigate('latest'), [navigate]);
+  const navigateCategories = useCallback(() => navigate('categories'), [navigate]);
+  const notifyLaunchpad = useCallback(
+    (message: string, type?: Parameters<typeof showToast>[1]) => showToast(message, type ?? 'info'),
+    [showToast],
+  );
 
   const handleImportSuccess = async (count: number) => {
     showToast(t('toast.batch_import_success', { count }), 'success');
@@ -369,16 +390,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (currentView !== 'categories') setCategoryFocus(null);
   }, [currentView]);
-  const handleOpenCategory = (category: string) => {
+  const handleOpenCategory = useCallback((category: string) => {
     setCategoryFocus(category);
     navigate('categories');
-  };
-  const handleOpenAffinitySettings = () => {
+  }, [navigate]);
+  const handleOpenAffinitySettings = useCallback(() => {
     navigate('settings');
     setTimeout(() => {
       document.getElementById('settings-affinity')?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
     }, 120);
-  };
+  }, [navigate]);
 
   const handleOpenAccountSettings = useCallback(() => {
     navigate('settings');
@@ -401,6 +422,8 @@ export const App: React.FC = () => {
       platformResolvedOtherIds,
       selectedPlatforms,
       oauthUser,
+      appsById,
+      visibleAppsById,
     }),
     [
       installedIds,
@@ -413,6 +436,8 @@ export const App: React.FC = () => {
       platformResolvedOtherIds,
       selectedPlatforms,
       oauthUser,
+      appsById,
+      visibleAppsById,
     ],
   );
   const appActions = useMemo<AppActions>(
@@ -451,7 +476,7 @@ export const App: React.FC = () => {
         language={settings.language}
         onToggleLanguage={handleToggleLanguage}
         isSidebarCollapsed={isSidebarCollapsed}
-        onToggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+        onToggleSidebar={toggleSidebar}
       />
 
       <div className="app-body">
@@ -470,7 +495,7 @@ export const App: React.FC = () => {
           pendingCount={pendingFilteredCount}
         />
 
-        <CardTaskProvider tasks={myApps.downloadTasksById}>
+        <CardTaskProvider store={myApps.downloadTasksStore}>
         <AppContextProvider
           library={library}
           actions={appActions}
@@ -540,7 +565,7 @@ export const App: React.FC = () => {
                   onlineHasMore={onlineHasMore}
                   isLoadingOnlineMore={isLoadingOnlineMore}
                   onOnlineLoadMore={handleOnlineLoadMore}
-                  onSearchOnline={(opts) => handleSearchSubmit(searchQuery, opts)}
+                  onSearchOnline={searchOnline}
                 />
               ) : (
                 <FeaturedView
@@ -548,7 +573,7 @@ export const App: React.FC = () => {
                   recentlyViewedApps={platformFilteredRecentApps}
                   onClearRecentViews={handleClearRecentViews}
                   onOpenCategory={handleOpenCategory}
-                  onNavigateLatest={() => navigate('latest')}
+                  onNavigateLatest={navigateLatest}
                   onOpenAffinitySettings={handleOpenAffinitySettings}
                 />
               )
@@ -571,7 +596,7 @@ export const App: React.FC = () => {
             {currentView === 'latest' && (
               <LatestView
                 apps={catalogPlatformFilteredApps}
-                onNavigateCategories={() => navigate('categories')}
+                onNavigateCategories={navigateCategories}
                 allApps={fullMergedCatalogApps}
               />
             )}
@@ -588,7 +613,7 @@ export const App: React.FC = () => {
               <React.Suspense fallback={null}>
                 <PendingView
                   customApps={customAppsStore}
-                  onNotify={(message, type) => showToast(message, type ?? 'info')}
+                  onNotify={notifyLaunchpad}
                 />
               </React.Suspense>
             )}
@@ -609,11 +634,11 @@ export const App: React.FC = () => {
               <InstalledView
                 myApps={myApps}
                 focusUpdates={focusMyAppsUpdates}
-                onFocusConsumed={() => setFocusMyAppsUpdates(false)}
+                onFocusConsumed={clearMyAppsFocus}
                 apps={catalogPlatformFilteredApps}
                 onScanSystemApps={handleScanSystemApps}
                 updateRulesCount={updateRules.length + activeDismissedWatches.length}
-                onOpenRules={() => setIsRulesModalOpen(true)}
+                onOpenRules={openRules}
               />
             )}
 
@@ -629,7 +654,7 @@ export const App: React.FC = () => {
                   onUpdateSetting={handleUpdateSetting}
                   installedCount={installedApps.length}
                   updateRulesCount={updateRules.length + activeDismissedWatches.length}
-                  onOpenRules={() => setIsRulesModalOpen(true)}
+                  onOpenRules={openRules}
                 />
               </React.Suspense>
             )}
@@ -685,7 +710,7 @@ export const App: React.FC = () => {
             installedIds={installedIds}
             favoriteIds={favoriteIds}
             onClose={() => setActiveCollection(null)}
-            onOpenDetail={(id) => handleOpenDetail(id)}
+            onOpenDetail={handleOpenDetail}
             onLoadUncatalogedDetail={loadUncatalogedDetail}
             onInstallApp={handleBatchInstallApp}
             onAddFavorite={handleAddCollectionFavorite}
@@ -705,29 +730,26 @@ export const App: React.FC = () => {
             isWatched={watchedIds.has(normalizeId(selectedApp.id))}
             isInstallingGlobal={installingAppIds.has(normalizeId(selectedApp.id))}
             isUninstallingGlobal={uninstallingAppIds.has(normalizeId(selectedApp.id))}
-            activeDownloadTask={myApps.downloadTasksById.get(normalizeId(selectedApp.id)) ?? null}
+            downloadTasksStore={myApps.downloadTasksStore}
             onDownloadAsset={myApps.handleDownloadAsset}
             onCancelDownload={myApps.handleCancelDownload}
             platformLoading={isPlatformLoading(selectedApp, platformResolvedOtherIds)}
             oauthUser={oauthUser}
-            onClose={() => {
-              activeDetailIdRef.current = null;
-              setSelectedApp(null);
-            }}
+            onClose={closeSelectedDetail}
             onInstall={handleInstallApp}
             onObservedPackageUpdate={myApps.handleObservedPackageUpdate}
             onLaunch={handleLaunchApp}
             onPreviewUninstall={requestUninstallPreview}
             onToggleFavorite={handleToggleFavorite}
             onToggleWatch={handleToggleWatch}
-            onOpenDeveloperProfile={(owner) => setSelectedDeveloper(owner)}
+            onOpenDeveloperProfile={setSelectedDeveloper}
             onOpenAccountSettings={handleOpenAccountSettings}
-            onRetry={(retryId) => handleOpenDetail(retryId)}
-            onRefresh={(refreshId) => handleOpenDetail(refreshId, true)}
-            onOpenDetail={(detailId) => handleOpenDetail(detailId)}
+            onRetry={handleOpenDetail}
+            onRefresh={refreshSelectedDetail}
+            onOpenDetail={handleOpenDetail}
             isCustomExisting={hasIdAliasMatch(selectedApp, customIds)}
             isMovingIn={isDetailMovingIn(selectedApp.id)}
-            onMoveIn={(detailApp) => void handleDetailMoveIn(detailApp)}
+            onMoveIn={moveDetailIn}
           />
         </React.Suspense>
       )}
@@ -738,7 +760,7 @@ export const App: React.FC = () => {
             developer={selectedDeveloper}
             isOpen
             onClose={() => setSelectedDeveloper(null)}
-            onOpenAppDetail={(id) => handleOpenDetail(id)}
+            onOpenAppDetail={handleOpenDetail}
             onInstallApp={handleInstallApp}
             installedIds={installedIds}
             managedIds={visibleManagedIds}
