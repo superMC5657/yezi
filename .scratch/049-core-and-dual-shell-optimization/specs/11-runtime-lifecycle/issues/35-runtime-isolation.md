@@ -54,3 +54,5 @@ Blocked by: 31, 34
 - `clearing_one_catalog_memo_preserves_the_other_catalogs_public_entry` 直接覆盖同一公开 README 键跨 Catalog 实例的隔离；`quota_warning_rearms_on_health_or_reset_only_in_its_runtime` 用受控时间覆盖 host 归一化、告警低转耗尽、恢复、跨窗、缺 reset 和迟到旧窗口。
 - 此前 Rust 默认并发门（`cargo test --locked --offline -p yezi-net -p yezi-catalog -p yezi-core --lib`）Catalog 464、Core 226（11 个原有 ignore）、Net 145，共 835 过、0 失败、0 额外过滤。最终生产差异仅 Net 增加“缺省 reset 也使用已记窗口”，Net 随后全包 145/145。
 - 收窄仅改测试与报告，重跑 `cargo fmt --all --check`。在同一冻结源以 `cargo test --locked --offline -p yezi-net -p yezi-catalog -p yezi-core --lib --no-run --message-format=json` 实际重编并固定三包 ELF；上述三个确切用例分别通过，其中 Core 0.32 秒。最终 Net 无过滤 145/145（两次）。云环境重连接中断了收窄快照 Core/Catalog 的无过滤复测，未取得二者完整退出码；不将早期生产门或单项替代该次结果。未验收原生 Windows/macOS 或真实桌面画面。
+
+- 最终纯源 `ee0d6c28`：对固定的最终测试二进制单独完整复验，Catalog **465/465**、Core **226 通过，11 既有忽略**，均 0 失败、0 过滤，Net 同版 **145/145**。三库合计 **836 通过，0 失败**。采用各自 crate 工作目录和独立可写测试目录；最终双实例、公开 README 隔离和告警窗口正向单测亦分别通过。两壳与 36 的联合工作区复验另外记录。
