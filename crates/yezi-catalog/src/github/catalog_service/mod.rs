@@ -99,7 +99,7 @@ pub struct CatalogStore {
 /// 在写入事务内预读的完整索引。只有提交成功后才可发布。
 pub struct CatalogProjection(CatalogStore);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct CatalogVersion {
     generation: u64,
     pub(crate) revision: u64,
@@ -265,6 +265,8 @@ impl CatalogService {
         store.set_remote(items);
         Self {
             store: RwLock::new(store),
+            flights: Default::default(),
+            doforce_cache: Default::default(),
         }
     }
 

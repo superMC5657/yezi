@@ -25,6 +25,8 @@ pub mod launchpad;
 pub mod oauth;
 pub mod recommend;
 pub mod repositories;
+mod request_scope;
+pub use request_scope::RequestCredential;
 pub mod trends;
 
 use crate::db::Database;

@@ -502,9 +502,10 @@ impl CoreRuntime {
             let db_for_startup_affinity = Arc::clone(&db_arc);
             let signals_for_probe = signals.clone();
             let mut shutdown_probe = shutdown_rx;
+            let generation = signals_for_probe.auth_generation();
             opts.tokio.spawn(async move {
                 let probe_scope = signals_for_probe.clone();
-                let work = probe_scope.scope(async move {
+                let work = probe_scope.scope_request(generation, async move {
                     crate::probe_and_announce_rate_limit_with(
                         Some(&signals_for_probe),
                         init_token.as_deref(),
@@ -518,16 +519,13 @@ impl CoreRuntime {
                                 crate::recommend::should_sync_affinity(&db, crate::now_secs())
                             })
                             .unwrap_or(false);
-                        if should_sync
-                            && crate::recommend::sync_github_affinity_signals_bg(
+                        if should_sync {
+                            let _ = crate::recommend::sync_github_affinity_signals_bg(
                                 &db_for_startup_affinity,
                                 tok,
                                 None,
                             )
-                            .await
-                            .is_ok()
-                        {
-                            signals_for_probe.notify_affinity_updated();
+                            .await;
                         }
                     }
                 });

@@ -8,7 +8,10 @@ use yezi_model::models::HostQuotaEvent;
 
 tokio::task_local! {
     static TASK_SIGNALS: RuntimeSignals;
+    static REQUEST_AUTH: (u64, u64);
 }
+
+static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static PROCESS_DEFAULT_SIGNALS: OnceLock<RwLock<Option<RuntimeSignals>>> = OnceLock::new();
 
@@ -40,7 +43,13 @@ impl AuthAttempt {
             let fingerprint = yezi_model::sha256_digest_hex(token.as_bytes());
             let generation = {
                 let session = signals.oauth_session.lock().ok()?;
-                if session.fingerprint.as_ref() != Some(&fingerprint) {
+                if session.fingerprint.as_ref() != Some(&fingerprint)
+                    || REQUEST_AUTH
+                        .try_with(|(id, gen)| {
+                            *id == signals.instance_id && *gen != session.generation
+                        })
+                        .unwrap_or(false)
+                {
                     return None;
                 }
                 session.generation
@@ -91,6 +100,8 @@ pub struct RuntimeSignals {
     quota_tx: Option<mpsc::UnboundedSender<HostQuotaEvent>>,
     auth_tx: Option<mpsc::UnboundedSender<u64>>,
     oauth_session: Arc<Mutex<OAuthSession>>,
+    flights: Arc<crate::singleflight::FlightRegistry>,
+    instance_id: u64,
 }
 
 impl RuntimeSignals {
@@ -103,6 +114,8 @@ impl RuntimeSignals {
             quota_tx: None,
             auth_tx: None,
             oauth_session: Default::default(),
+            flights: Default::default(),
+            instance_id: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -118,6 +131,8 @@ impl RuntimeSignals {
             quota_tx: Some(quota_tx),
             auth_tx: Some(auth_tx),
             oauth_session: Default::default(),
+            flights: Default::default(),
+            instance_id: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -139,8 +154,41 @@ impl RuntimeSignals {
         })
     }
 
+    /// Task-local only; never borrow a different instance’s process fallback for identity.
+    pub fn scoped() -> Option<Self> {
+        TASK_SIGNALS.try_with(Clone::clone).ok()
+    }
+
+    pub fn request_flights(&self) -> &crate::singleflight::FlightRegistry {
+        &self.flights
+    }
+
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
     pub async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
         TASK_SIGNALS.scope(self.clone(), fut).await
+    }
+
+    /// Freeze the authority of a compound request, including HTTP continuations
+    /// which start only after a login has superseded the original request.
+    pub async fn scope_request<F: std::future::Future>(
+        &self,
+        generation: u64,
+        fut: F,
+    ) -> F::Output {
+        REQUEST_AUTH
+            .scope((self.instance_id, generation), self.scope(fut))
+            .await
+    }
+
+    pub fn request_generation(&self) -> u64 {
+        REQUEST_AUTH
+            .try_with(|(id, generation)| (*id == self.instance_id).then_some(*generation))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.auth_generation())
     }
 
     pub fn notify_affinity_updated(&self) {
@@ -386,4 +434,36 @@ pub async fn probe_and_announce_rate_limit_with(
 /// 主动探测 GitHub 配额并经当前 Tokio 任务局部 [`RuntimeSignals`] 路由（DB 落库 + 事件广播）。
 pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, u32, Option<i64>)> {
     probe_and_announce_rate_limit_with(None, token).await
+}
+
+#[cfg(test)]
+mod request_auth_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn same_token_relogin_cannot_grant_an_old_continuation_revocation_authority() {
+        let (quota_tx, _) = mpsc::unbounded_channel();
+        let (auth_tx, mut notices) = mpsc::unbounded_channel();
+        let scope = RuntimeSignals::with_channels(Arc::default(), quota_tx, auth_tx);
+        scope.replace_oauth_session(Some("fixture-shared"));
+        let old = scope.auth_generation();
+        scope.replace_oauth_session(Some("fixture-shared"));
+        let current = scope.auth_generation();
+        assert_ne!(old, current);
+        scope
+            .scope_request(old, async {
+                assert!(
+                    AuthAttempt::for_token(None, Some("fixture-shared")).check_401(401, "test old")
+                );
+                assert!(notices.try_recv().is_err());
+            })
+            .await;
+        scope
+            .scope_request(current, async {
+                assert!(AuthAttempt::for_token(None, Some("fixture-shared"))
+                    .check_401(401, "test active"));
+                assert_eq!(notices.try_recv().unwrap(), current);
+            })
+            .await;
+    }
 }

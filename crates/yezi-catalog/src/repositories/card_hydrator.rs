@@ -1299,6 +1299,29 @@ pub async fn write_through(
     write_through_snapshot(state, rows, RemoteSnapshot(ctx))
 }
 
+/// Mutable search results belong to the requesting account. Check again after the
+/// off-thread icon read, with the lock that serializes login and the final writes.
+pub async fn write_through_authorized(
+    state: &dyn CatalogHost,
+    rows: Vec<RemoteRow>,
+    auth: &crate::RequestCredential,
+    before_load: impl FnOnce(&crate::db::Database),
+) -> crate::AppResult<Vec<HydratedRow>> {
+    let keys = keys_for_rows(state.catalog(), &rows);
+    let (mut ctx, batch) = {
+        let db = state.db()?;
+        auth.check(state, &db)?;
+        BackfillCtx::load(&db, &keys, None)
+    };
+    ctx.icons.extend(batch.resolve_offloaded(state).await);
+    let (out, cycles, cards) = hydrate_rows(&ctx, state.catalog(), rows);
+    let db = state.db()?;
+    auth.check(state, &db)?;
+    before_load(&db);
+    flush_staged(&db, &cycles, &cards);
+    Ok(out)
+}
+
 fn write_through_snapshot(
     state: &dyn CatalogHost,
     rows: Vec<RemoteRow>,

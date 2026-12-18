@@ -83,21 +83,20 @@ fn readme_list_ttl_secs() -> i64 {
     d * 60
 }
 
+fn memo_app_key(app_id: &str) -> String {
+    format!("{}{}", crate::request_scope::memo_prefix(), app_id)
+}
+
 fn branch_cache_key(owner: &str, repo: &str) -> String {
-    format!(
+    memo_app_key(&format!(
         "{}/{}",
         owner.trim().to_lowercase(),
         repo.trim().to_lowercase()
-    )
+    ))
 }
 
 fn root_cache_key(owner: &str, repo: &str, branch: &str) -> String {
-    format!(
-        "{}/{}@{}",
-        owner.trim().to_lowercase(),
-        repo.trim().to_lowercase(),
-        branch.trim()
-    )
+    format!("{}@{}", branch_cache_key(owner, repo), branch.trim())
 }
 
 pub(crate) fn cached_default_branch(owner: &str, repo: &str, ttl_secs: i64) -> Option<String> {
@@ -188,7 +187,7 @@ pub(crate) fn current_readme_epoch(clean_id: &str) -> u64 {
     README_EPOCHS
         .lock()
         .ok()
-        .and_then(|g| g.get(&key).copied())
+        .and_then(|g| g.get(&memo_app_key(&key)).copied())
         .unwrap_or(floor)
         .max(floor)
 }
@@ -208,7 +207,7 @@ pub(crate) fn cached_readme_variants_since(
         return None;
     }
     let guard = README_VARIANTS_MEMO.lock().ok()?;
-    let (variants, at) = guard.get(&key)?;
+    let (variants, at) = guard.get(&memo_app_key(&key))?;
     if variants.is_empty() {
         return None;
     }
@@ -264,7 +263,7 @@ fn store_readme_variants_memo_with_ts(
             &mut guard,
             README_MEMO_CAP,
             ttl_secs,
-            key,
+            memo_app_key(&key),
             variants.to_vec(),
             written_at,
         );
@@ -287,7 +286,7 @@ pub(crate) fn invalidate_readme_cache(owner: &str, repo: &str, clean_id: &str) {
     let id_key = clean_id.trim().to_lowercase();
     if let Ok(mut guard) = README_VARIANTS_MEMO.lock() {
         if !id_key.is_empty() {
-            guard.remove(&id_key);
+            guard.remove(&memo_app_key(&id_key));
         }
         if let Some(ref repo_key) = repo_key {
             guard.remove(repo_key);
@@ -306,7 +305,7 @@ pub(crate) fn invalidate_readme_cache(owner: &str, repo: &str, clean_id: &str) {
             }
         }
         if !id_key.is_empty() {
-            guard.insert(id_key, next_epoch);
+            guard.insert(memo_app_key(&id_key), next_epoch);
         }
         if let Some(repo_key) = repo_key {
             guard.insert(repo_key, next_epoch);
@@ -537,11 +536,45 @@ impl CatalogService {
         api_base: Option<&str>,
         ttl_secs: Option<i64>,
     ) -> Result<Vec<ReadmeVariant>, String> {
+        struct ReadmeText;
+        let credential = crate::request_scope::CredentialKey::current(token);
+        let id = crate::forge::canonical_app_id(app_id).unwrap_or_else(|| app_id.trim().to_owned());
+        crate::request_scope::memo_scope(credential.clone(), async {
+            let key = (
+                id.clone(),
+                credential.clone(),
+                api_base.map(str::to_owned),
+                ttl_secs,
+                current_readme_epoch(&id),
+            );
+            let table = self
+                .flights
+                .get::<ReadmeText, _, Result<Vec<ReadmeVariant>, String>>();
+            let result = table
+                .run(key, || {
+                    self.fetch_readme_variants_once(&id, token, api_base, ttl_secs)
+                })
+                .await;
+            if !credential.is_current() {
+                return Err("登录会话已更改，忽略旧请求结果".into());
+            }
+            result.as_ref().clone()
+        })
+        .await
+    }
+
+    async fn fetch_readme_variants_once(
+        &self,
+        app_id: &str,
+        token: Option<&str>,
+        api_base: Option<&str>,
+        ttl_secs: Option<i64>,
+    ) -> Result<Vec<ReadmeVariant>, String> {
         // canonical 归一 + 目录外坐标合成（external_synth），未知标识直接拒绝。
         let coords = self.get_repo_coordinates(app_id)?;
         let (owner, repo) = (coords.owner, coords.repo);
         let clean_key = crate::forge::canonical_app_id(app_id)
-            .unwrap_or_else(|| branch_cache_key(&owner, &repo));
+            .unwrap_or_else(|| format!("{owner}/{repo}").to_lowercase());
         let start_epoch = current_readme_epoch(&clean_key);
 
         // 测试覆写 api_base 或调用方传入 ttl <= 0 时跳过复用缓存。

@@ -472,3 +472,56 @@ async fn disabling_primary_in_another_instance_rejects_late_and_future_fetches()
     assert_eq!(db.count_catalog_apps().unwrap(), 0);
     assert_eq!(old.catalog.get_catalog_count(), 0);
 }
+
+#[tokio::test]
+async fn concurrent_forced_syncs_share_one_upstream_wave_but_not_the_next_refresh() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    let entered = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let server = yezi_net::test_support::serve_concurrent({
+        let entered = entered.clone();
+        let gate = gate.clone();
+        move |_| {
+            let entered = entered.clone();
+            let gate = gate.clone();
+            async move {
+                entered.notify_one();
+                gate.notified().await;
+                Reply::ok(serde_json::json!([item("shared", "Shared")]).to_string())
+            }
+        }
+    })
+    .await;
+    let config = CatalogConfig {
+        default_source_url: server.base.clone(),
+        ..Default::default()
+    };
+    let state = restart(Database::open_in_memory().unwrap(), &config);
+    let wave =
+        futures_util::future::join_all((0..5).map(|_| sync_with_config(&state, true, &config)));
+    let finish = async {
+        entered.notified().await;
+        gate.notify_one();
+    };
+    let (results, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(wave, finish)
+    })
+    .await
+    .expect("same force refreshes must not queue duplicate upstream fetches");
+    assert!(results.into_iter().all(|r| {
+        let r = r.unwrap();
+        r.updated && r.count == 1 && !r.all_failed
+    }));
+    assert_eq!(server.hits(), 1);
+    let (second, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(sync_with_config(&state, true, &config), async {
+            entered.notified().await;
+            gate.notify_one();
+        })
+    })
+    .await
+    .unwrap();
+    assert!(second.unwrap().updated);
+    assert_eq!(server.hits(), 2);
+}

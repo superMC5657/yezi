@@ -47,7 +47,7 @@ impl From<SelfUpdateError> for crate::AppError {
     fn from(err: SelfUpdateError) -> Self {
         match err {
             SelfUpdateError::Cancelled => crate::AppError::Cancelled(err.to_string()),
-            SelfUpdateError::Io(io_err) => crate::AppError::Io(io_err),
+            SelfUpdateError::Io(io_err) => crate::AppError::from(io_err),
             other => crate::AppError::Message(other.to_string()),
         }
     }

@@ -52,7 +52,7 @@ pub fn should_sync_affinity(db: &Database, now_secs: i64) -> bool {
 /// 派生后台异步任务执行 GitHub 画像信号静默同步，完成后广播 [`crate::events::CoreEvent::AffinityUpdated`]。
 pub fn spawn_github_affinity_sync(
     db: Arc<Mutex<Database>>,
-    hub: Arc<crate::events::EventHub>,
+    _hub: Arc<crate::events::EventHub>,
     signals: crate::RuntimeSignals,
     token: String,
 ) {
@@ -60,15 +60,11 @@ pub fn spawn_github_affinity_sync(
     if clean.is_empty() {
         return;
     }
+    let generation = signals.request_generation();
     tokio::spawn(async move {
         signals
-            .scope(async move {
-                if sync_github_affinity_signals_bg(&db, &clean, None)
-                    .await
-                    .is_ok()
-                {
-                    hub.emit(crate::events::CoreEvent::AffinityUpdated);
-                }
+            .scope_request(generation, async move {
+                let _ = sync_github_affinity_signals_bg(&db, &clean, None).await;
             })
             .await;
     });
@@ -79,6 +75,41 @@ pub async fn sync_github_affinity_signals_bg(
     db_mutex: &Mutex<Database>,
     token: &str,
     api_base: Option<&str>,
+) -> Result<usize, String> {
+    struct AffinityFlight;
+    static STANDALONE: std::sync::LazyLock<yezi_net::singleflight::FlightRegistry> =
+        std::sync::LazyLock::new(yezi_net::singleflight::FlightRegistry::default);
+    let signals = crate::RuntimeSignals::scoped();
+    let scope = crate::request_scope::CredentialKey::current(Some(token));
+    if !scope.is_current() {
+        return Err("登录会话已更改，忽略旧请求结果".into());
+    }
+    let key = (
+        std::ptr::from_ref(db_mutex) as usize,
+        scope.clone(),
+        api_base.map(str::to_owned),
+    );
+    let table = signals
+        .as_ref()
+        .map_or(&*STANDALONE, crate::RuntimeSignals::request_flights)
+        .get::<AffinityFlight, _, Result<usize, String>>();
+    let result = table
+        .run(key, || {
+            sync_affinity_once(db_mutex, token, api_base, &scope, signals.as_ref())
+        })
+        .await;
+    if !scope.is_current() {
+        return Err("登录会话已更改，忽略旧请求结果".into());
+    }
+    result.as_ref().clone()
+}
+
+async fn sync_affinity_once(
+    db_mutex: &Mutex<Database>,
+    token: &str,
+    api_base: Option<&str>,
+    scope: &crate::request_scope::CredentialKey,
+    signals: Option<&crate::RuntimeSignals>,
 ) -> Result<usize, String> {
     let clean_token = token.trim();
     if clean_token.is_empty() {
@@ -131,6 +162,14 @@ pub async fn sync_github_affinity_signals_bg(
     );
 
     let db = db_mutex.lock().map_err(|e| e.to_string())?;
+    if !scope.is_current()
+        || signals.is_some_and(|_| {
+            let uncached = Mutex::new(None);
+            crate::oauth::resolve_github_token(&db, &uncached).as_deref() != Some(clean_token)
+        })
+    {
+        return Err("登录会话已更改，忽略旧请求结果".into());
+    }
 
     let starred_ok = apply_paginated_signal_outcome(
         &db,
@@ -159,6 +198,9 @@ pub async fn sync_github_affinity_signals_bg(
     }
 
     let final_count = db.get_user_repo_signals().map(|v| v.len()).unwrap_or(0);
+    if let Some(signals) = signals {
+        signals.notify_affinity_updated();
+    }
     Ok(final_count)
 }
 

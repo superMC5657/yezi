@@ -1,8 +1,8 @@
 use super::cycle::{hash_icon_filename, is_icon_fresh, owner_repo_for_new_cycle};
 use super::image_sniff::{detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext};
 use super::quota_throttle::QuotaThrottle;
-use super::singleflight::Flights;
 use std::path::{Path, PathBuf};
+use yezi_net::singleflight::{FlightRegistry, Flights};
 
 /// 落盘扩展名全集（读侧兜底 + 写侧残留清理用）。
 pub(crate) const KNOWN_ICON_EXTS: &[&str] = &[
@@ -610,8 +610,28 @@ pub(super) struct CachedIconFlight {
 }
 
 /// 图标缓存单飞表：同一远端地址并发只下载、原子落盘一次。
-static ICON_CACHE_FLIGHTS: std::sync::LazyLock<Flights<Option<CachedIconFlight>>> =
-    std::sync::LazyLock::new(Flights::new);
+static UNSCOPED_ICON_FLIGHTS: std::sync::LazyLock<FlightRegistry> =
+    std::sync::LazyLock::new(FlightRegistry::default);
+
+struct IconFileFlight;
+type IconFileKey = (
+    usize,
+    PathBuf,
+    String,
+    bool,
+    crate::request_scope::CredentialKey,
+);
+
+fn icon_file_flights(
+    signals: Option<&crate::RuntimeSignals>,
+) -> std::sync::Arc<Flights<IconFileKey, Option<CachedIconFlight>>> {
+    signals
+        .map_or(
+            &*UNSCOPED_ICON_FLIGHTS,
+            crate::RuntimeSignals::request_flights,
+        )
+        .get::<IconFileFlight, _, _>()
+}
 
 /// 单飞下载并原子落盘 `url`：同地址并发调用共享一次下载；文件写入在阻塞线程池执行，
 /// DB 锁只覆盖 `icon_cache_meta` 同步。返回缓存产物（失败为 `None`）。
@@ -626,10 +646,17 @@ pub(super) async fn cache_icon_url_shared_hit(
     if url.is_empty() {
         return None;
     }
-    let flight = ICON_CACHE_FLIGHTS.join(format!("{}|{}", icons_dir.display(), url));
-    let hit = flight
-        .cell()
-        .get_or_init(|| async {
+    let signals = crate::RuntimeSignals::scoped();
+    let table = icon_file_flights(signals.as_ref());
+    let key = (
+        std::ptr::from_ref(db_arc) as usize,
+        icons_dir.to_path_buf(),
+        url.to_owned(),
+        is_cataloged,
+        crate::request_scope::CredentialKey::explicit(signals.as_ref(), None),
+    );
+    let hit = table
+        .run(key, || async {
             let bytes = download_icon_bytes(client, url).await.ok()?;
             let written = bytes.len();
             let ext = infer_ext_from_url(url).unwrap_or("png");
@@ -679,6 +706,7 @@ pub(super) async fn cache_icon_url_shared_hit(
             })
         })
         .await
+        .as_ref()
         .clone()?;
     if is_cataloged {
         if let Ok(db) = db_arc.lock() {
@@ -711,7 +739,8 @@ pub(crate) fn spawn_cache_selected_icon(
     selected_url: String,
     is_cataloged: bool,
 ) {
-    tokio::spawn(async move {
+    let signals = crate::RuntimeSignals::scoped();
+    let work = async move {
         let client = new_configured_icon_client();
         let icons_dir = ensure_icons_dir_async(&icons_dir).await;
         let Some(fname) =
@@ -727,6 +756,13 @@ pub(crate) fn spawn_cache_selected_icon(
                 &fname,
                 is_cataloged,
             );
+        }
+    };
+    tokio::spawn(async move {
+        if let Some(signals) = signals {
+            signals.scope(work).await;
+        } else {
+            work.await;
         }
     });
 }

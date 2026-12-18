@@ -176,6 +176,7 @@ pub(crate) fn resolve_retry_after_delay_ms(raw: Option<&str>) -> Option<u64> {
 pub(crate) async fn fetch_trends_text(
     state: &dyn CatalogHost,
     raw_url: &str,
+    token: Option<&str>,
 ) -> Result<String, TrendFetchError> {
     let start = std::time::Instant::now();
     let parsed = check_trends_text_url(raw_url)
@@ -198,12 +199,7 @@ pub(crate) async fn fetch_trends_text(
         .await
     } else {
         let is_api = is_github_api_host(&host);
-        let token = if is_api {
-            state.active_github_token()
-        } else {
-            None
-        };
-        let auth = trends_auth_headers(&host, token.as_deref());
+        let auth = trends_auth_headers(&host, if is_api { token } else { None });
         let auth_attempt =
             yezi_net::signals::AuthAttempt::for_headers(Some(state.signals()), &auth);
         let has_auth = auth.contains_key(reqwest::header::AUTHORIZATION);

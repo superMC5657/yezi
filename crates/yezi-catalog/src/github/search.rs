@@ -164,7 +164,7 @@ pub fn online_search_endpoint(
 }
 
 /// 关键词在线搜索结果：卡片 + 待落库的新 ETag `(url, etag, payload)` + 是否 304 命中（需 touch）+ 是否回退旧载荷 + 单仓 JSON 播种对。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OnlineSearchFetch {
     pub summaries: Vec<AppSummary>,
     /// 本页私有仓库的规范 id（`private`/`visibility == "private"`）。
@@ -204,7 +204,53 @@ pub struct RepoEtagFetchOutcome {
 impl CatalogService {
     /// 关键词在线搜索（GitHub Search API，支持 ETag 条件请求；失败时若存在可用缓存则降级返回旧载荷）。
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn search_github_online(
+        &self,
+        query: &str,
+        token: Option<&str>,
+        page: Option<u32>,
+        per_page: Option<u32>,
+        cached_etag: Option<&str>,
+        cached_payload: Option<&str>,
+        api_base: Option<&str>,
+        force_refresh: bool,
+    ) -> Result<OnlineSearchFetch, String> {
+        struct SearchOnline;
+        let credential = crate::request_scope::CredentialKey::current(token);
+        let key = (
+            online_search_endpoint(query, page, per_page),
+            credential.clone(),
+            force_refresh,
+            cached_etag.map(str::to_owned),
+            crate::request_scope::payload_id(cached_payload),
+            api_base.map(str::to_owned),
+            self.projection_version(),
+        );
+        let table = self
+            .flights
+            .get::<SearchOnline, _, Result<OnlineSearchFetch, String>>();
+        let result = table
+            .run(key, || {
+                self.search_github_online_once(
+                    query,
+                    token,
+                    page,
+                    per_page,
+                    cached_etag,
+                    cached_payload,
+                    api_base,
+                )
+            })
+            .await;
+        if !credential.is_current() {
+            return Err("登录会话已更改，忽略旧请求结果".into());
+        }
+        result.as_ref().clone()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_github_online_once(
         &self,
         query: &str,
         token: Option<&str>,
@@ -660,7 +706,16 @@ mod tests {
         let srv = spawn_mock(routes).await;
         let svc = test_service();
         let first = svc
-            .search_github_online("tool", None, Some(1), Some(20), None, None, Some(&srv.base))
+            .search_github_online(
+                "tool",
+                None,
+                Some(1),
+                Some(20),
+                None,
+                None,
+                Some(&srv.base),
+                false,
+            )
             .await
             .unwrap();
         assert_eq!(first.summaries.len(), 1);
@@ -678,6 +733,7 @@ mod tests {
                 Some(&etag),
                 Some(&text),
                 Some(&srv.base),
+                false,
             )
             .await
             .unwrap();
@@ -705,12 +761,13 @@ mod tests {
                 Some("\"q\""),
                 Some(&cached),
                 Some(&srv.base),
+                false,
             )
             .await
             .unwrap();
         assert!(out.is_stale);
         let err = test_service()
-            .search_github_online("tool", None, None, None, None, None, Some(&srv.base))
+            .search_github_online("tool", None, None, None, None, None, Some(&srv.base), false)
             .await
             .err()
             .unwrap();
@@ -761,6 +818,7 @@ mod tests {
                 Some("\"q\""),
                 Some(&cached),
                 Some(&srv.base),
+                false,
             )
             .await
             .unwrap();

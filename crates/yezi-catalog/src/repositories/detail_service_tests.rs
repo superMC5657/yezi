@@ -1501,6 +1501,7 @@ fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
         None,
         &[],
         GithubPersist {
+            auth: &RequestCredential::github(&state).unwrap(),
             now: 2_000,
             version: state.catalog().projection_version(),
             watch: None,
@@ -1536,6 +1537,7 @@ fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
         None,
         &[],
         GithubPersist {
+            auth: &RequestCredential::github(&state).unwrap(),
             now: 3_000,
             version: state.catalog().projection_version(),
             watch: None,
@@ -1624,6 +1626,13 @@ async fn corrupt_304_payload_never_renews_stale_app_detail_ttl() {
     );
 }
 
+async fn scoped_readme<F: std::future::Future>(
+    state: &crate::TestCatalogHost,
+    future: F,
+) -> F::Output {
+    crate::request_scope::memo_scope(RequestCredential::github(state).unwrap().key(), future).await
+}
+
 #[tokio::test]
 async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
     let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK
@@ -1641,7 +1650,10 @@ async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
         old.readme_variants = Some(old_variants.clone());
         db.save_app_detail("acme/rv", &old).unwrap();
     }
-    crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+    scoped_readme(&state, async {
+        crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+    })
+    .await;
 
     let srv = serve(|req| {
         if req.contains("GET /repos/acme/rv ") {
@@ -1686,8 +1698,11 @@ async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
         .unwrap()
         .set_setting("detail_cache_ttl_minutes", "0")
         .unwrap();
-    crate::github::readme_fetch::invalidate_readme_cache("acme", "rv", "acme/rv");
-    crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+    scoped_readme(&state, async {
+        crate::github::readme_fetch::invalidate_readme_cache("acme", "rv", "acme/rv");
+        crate::github::readme_fetch::store_readme_variants_memo("acme/rv", &old_variants, 3600);
+    })
+    .await;
     let hits_before = srv.hits();
     let revalidated = resolve_readme_variants(&state, github(&srv.base), "acme/rv", false)
         .await
@@ -1695,9 +1710,12 @@ async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
     assert_eq!(revalidated[0].markdown, "# Fresh Variant");
     assert!(srv.hits() > hits_before);
     assert_eq!(
-        crate::github::readme_fetch::cached_readme_variants_since("acme/rv", 3600, None).unwrap()
-            [0]
-        .markdown,
+        scoped_readme(&state, async {
+            crate::github::readme_fetch::cached_readme_variants_since("acme/rv", 3600, None)
+        })
+        .await
+        .unwrap()[0]
+            .markdown,
         "# Stale Variant",
         "detail_ttl_minutes=0 must not overwrite memo"
     );
@@ -1717,17 +1735,28 @@ async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() 
     }
     crate::github::readme_fetch::invalidate_readme_cache("acme", "race", "acme/race");
 
-    let srv = serve(|req| {
-        if req.contains("GET /repos/acme/race ") {
-            // 模拟在途请求期间触发了强制刷新失效，推进 epoch
-            crate::github::readme_fetch::invalidate_readme_cache("acme", "race", "acme/race");
-            Reply::ok(r#"{"default_branch":"main"}"#)
-        } else if req.contains("/contents?ref=main") {
-            Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
-        } else if req.contains("/contents/README.md?ref=main") {
-            Reply::ok("# Pre-Refresh Stale")
-        } else {
-            Reply::status("404 Not Found")
+    let key = RequestCredential::github(&state).unwrap().key();
+    let srv = crate::test_support::serve_concurrent(move |req| {
+        let key = key.clone();
+        async move {
+            if req.contains("GET /repos/acme/race ") {
+                // The simultaneous force refresh invalidates this same instance.
+                crate::request_scope::memo_scope(key, async {
+                    crate::github::readme_fetch::invalidate_readme_cache(
+                        "acme",
+                        "race",
+                        "acme/race",
+                    );
+                })
+                .await;
+                Reply::ok(r#"{"default_branch":"main"}"#)
+            } else if req.contains("/contents?ref=main") {
+                Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
+            } else if req.contains("/contents/README.md?ref=main") {
+                Reply::ok("# Pre-Refresh Stale")
+            } else {
+                Reply::status("404 Not Found")
+            }
         }
     })
     .await;
@@ -1737,10 +1766,11 @@ async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() 
         .unwrap();
     assert_eq!(res[0].markdown, "# Pre-Refresh Stale");
     // 在途期间发生失效：绝不回写到 memo 或 DB，避免污染后续请求。
-    assert!(
+    assert!(scoped_readme(&state, async {
         crate::github::readme_fetch::cached_readme_variants_since("acme/race", 3600, None)
-            .is_none()
-    );
+    })
+    .await
+    .is_none());
     let db_row = state
         .db()
         .unwrap()
@@ -1768,10 +1798,11 @@ async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() 
         .await
         .unwrap();
     assert_eq!(res_oauth[0].markdown, "# Pre-Logout Secret");
-    assert!(
+    assert!(scoped_readme(&state, async {
         crate::github::readme_fetch::cached_readme_variants_since("acme/race", 3600, None)
-            .is_none()
-    );
+    })
+    .await
+    .is_none());
     let db_row_after = state
         .db()
         .unwrap()
@@ -1803,21 +1834,29 @@ async fn resolve_github_detail_backfills_concurrent_readme_variants_and_rejects_
         path: "README.zh-CN.md".to_string(),
         markdown: "# 并发变体".to_string(),
     }];
-    let srv_same = serve(move |req| {
-        if req.contains("GET /repos/acme/same ") {
-            // 模拟并发的 resolve_readme_variants 在详情网络请求期间完成了备忘写入
-            crate::github::readme_fetch::store_readme_variants_memo(
-                "acme/same",
-                &concurrent_variants,
-                3600,
-            );
-            Reply::ok(r#"{"stargazers_count":9,"forks_count":1,"description":"Same"}"#)
-        } else if req.contains("/releases/latest") {
-            Reply::ok(r#"{"tag_name":"v1.0.0","body":"notes","assets":[]}"#)
-        } else if req.contains("/readme") {
-            Reply::ok("# Base")
-        } else {
-            Reply::status("404 Not Found")
+    let key = RequestCredential::github(&state_same).unwrap().key();
+    let srv_same = crate::test_support::serve_concurrent(move |req| {
+        let key = key.clone();
+        let variants = concurrent_variants.clone();
+        async move {
+            if req.contains("GET /repos/acme/same ") {
+                // The same instance's README read completed during the detail request.
+                crate::request_scope::memo_scope(key, async {
+                    crate::github::readme_fetch::store_readme_variants_memo(
+                        "acme/same",
+                        &variants,
+                        3600,
+                    );
+                })
+                .await;
+                Reply::ok(r#"{"stargazers_count":9,"forks_count":1,"description":"Same"}"#)
+            } else if req.contains("/releases/latest") {
+                Reply::ok(r#"{"tag_name":"v1.0.0","body":"notes","assets":[]}"#)
+            } else if req.contains("/readme") {
+                Reply::ok("# Base")
+            } else {
+                Reply::status("404 Not Found")
+            }
         }
     })
     .await;
@@ -1859,12 +1898,15 @@ async fn resolve_github_detail_backfills_concurrent_readme_variants_and_rejects_
         markdown: "# Old Version Variant".to_string(),
     }];
     let older_ts = crate::github::http::now_secs().saturating_sub(60);
-    crate::github::readme_fetch::store_readme_variants_memo_at(
-        "acme/bump",
-        &stale_old_ver_variants,
-        3600,
-        older_ts,
-    );
+    scoped_readme(&state_bump, async {
+        crate::github::readme_fetch::store_readme_variants_memo_at(
+            "acme/bump",
+            &stale_old_ver_variants,
+            3600,
+            older_ts,
+        );
+    })
+    .await;
     let srv_bump = serve(|req| {
         if req.contains("GET /repos/acme/bump ") {
             Reply::ok(r#"{"stargazers_count":10,"forks_count":2,"description":"Bumped"}"#)
@@ -1929,6 +1971,7 @@ fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change(
         None,
         &[],
         GithubPersist {
+            auth: &RequestCredential::github(&state).unwrap(),
             now: 1_000,
             version: generation,
             watch: None,
@@ -2010,6 +2053,7 @@ fn other_connection_cannot_restore_removed_catalog_metadata_from_delayed_detail(
             None,
             &[],
             GithubPersist {
+                auth: &RequestCredential::github(&state).unwrap(),
                 now: 1000,
                 version,
                 watch: None,

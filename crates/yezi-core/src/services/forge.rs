@@ -7,7 +7,7 @@ pub async fn get_developer_profile(
     state: &AppState,
     developer: String,
 ) -> crate::AppResult<DeveloperProfile> {
-    let token = resolve_active_github_token(state);
+    let auth = yezi_catalog::RequestCredential::github(state)?;
     let dev = crate::github::validate_github_username(&developer)?;
     let user_key = crate::github::CatalogService::dev_user_endpoint(dev);
     let repos_key = crate::github::CatalogService::dev_repos_endpoint(dev);
@@ -27,25 +27,26 @@ pub async fn get_developer_profile(
         };
         (read(&user_key), read(&repos_key))
     };
-    let fetched = state
-        .scope(state.catalog.fetch_developer_profile_with_cache(
-            dev,
-            token.as_deref(),
-            user_cache,
-            repos_cache,
-            None,
-        ))
+    let fetched = auth
+        .scope(
+            &state.signals,
+            state.catalog.fetch_developer_profile_with_cache(
+                dev,
+                auth.token(),
+                user_cache,
+                repos_cache,
+                None,
+            ),
+        )
         .await?;
-    if !fetched.etag_writes.is_empty() || !fetched.touched.is_empty() {
-        if let Ok(db) = state.db() {
-            let now = crate::now_secs();
-            for w in &fetched.etag_writes {
-                let _ = db.save_etag(&w.url, &w.etag, &w.payload, w.timestamp);
-            }
-            for endpoint in &fetched.touched {
-                let _ = db.touch_etag(endpoint, now);
-            }
-        }
+    let db = state.db()?;
+    auth.check(state, &db)?;
+    let now = crate::now_secs();
+    for w in &fetched.etag_writes {
+        let _ = db.save_etag(&w.url, &w.etag, &w.payload, w.timestamp);
+    }
+    for endpoint in &fetched.touched {
+        let _ = db.touch_etag(endpoint, now);
     }
     Ok(fetched.profile)
 }

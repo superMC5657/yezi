@@ -11,8 +11,8 @@ use super::parse::{
 use super::service::{
     build_doforce_cache_key, build_trending_url, build_trends_cache_key, check_l2_freshness,
     decode_trend_l2_payload, encode_trend_l2_payload, trend_db_ttl_secs,
-    trend_l2_effective_ttl_secs, trend_l2_jitter_secs, wait_inflight_receiver, DoforceWatchVal,
-    InflightCleanup, TrendCacheTarget, DOFORCE_INFLIGHT, TREND_DB_PAYLOAD_MAX_BYTES,
+    trend_l2_effective_ttl_secs, trend_l2_jitter_secs, TrendCacheTarget,
+    TREND_DB_PAYLOAD_MAX_BYTES,
 };
 use crate::test_support::{dead_addr, serve, Reply};
 use std::time::Duration;
@@ -382,62 +382,23 @@ fn parsers_normalize_ids_via_canonical_app_id() {
 }
 
 #[tokio::test]
-async fn inflight_waiter_preserves_stale_and_handles_early_drop() {
-    let (tx, rx) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    let waiter = tokio::spawn(wait_inflight_receiver(rx));
-    let item = TrendRepoItem {
-        id: "acme/atlas".to_string(),
-        name: "acme/atlas".to_string(),
-        owner: "acme".to_string(),
-        repo: "atlas".to_string(),
-        stars: 10,
-        stars_gained: None,
-        forks: None,
-        description: None,
-        url: None,
-    };
-    let _ = tx.send(Some(Ok((vec![item], true))));
-    let res = waiter.await.unwrap().unwrap().unwrap();
-    assert_eq!(res.0.len(), 1);
-    assert!(res.1, "waiter must observe stale=true from leader");
-
-    let (tx2, rx2) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    let waiter2 = tokio::spawn(wait_inflight_receiver(rx2));
-    drop(tx2);
-    assert!(waiter2.await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn inflight_cleanup_does_not_evict_newer_generation() {
-    let key = "test|inflight|gen".to_string();
-    let (_tx1, rx1) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    let (_tx2, rx2) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    {
-        let mut guard = DOFORCE_INFLIGHT.lock().await;
-        guard.insert(key.clone(), (101, rx1));
-    }
-    let old_cleanup = InflightCleanup {
-        key: key.clone(),
-        id: 101,
-    };
-    {
-        let mut guard = DOFORCE_INFLIGHT.lock().await;
-        guard.insert(key.clone(), (102, rx2));
-    }
-    let new_cleanup = InflightCleanup {
-        key: key.clone(),
-        id: 102,
-    };
-
-    drop(old_cleanup);
-    {
-        let guard = DOFORCE_INFLIGHT.lock().await;
-        assert_eq!(guard.get(&key).map(|(id, _)| *id), Some(102));
-    }
-
-    drop(new_cleanup);
-    {
-        let guard = DOFORCE_INFLIGHT.lock().await;
-        assert!(!guard.contains_key(&key));
-    }
+async fn shared_trend_result_retains_stale_status_and_business_failure() {
+    use yezi_net::singleflight::Flights;
+    let flights = Flights::default();
+    let (a, b) = tokio::join!(
+        flights.run("doforce", || async {
+            tokio::task::yield_now().await;
+            TrendBoardResponse::ok(vec![], true)
+        }),
+        flights.run("doforce", || async {
+            panic!("a second loader must not run");
+        }),
+    );
+    assert!(a.stale && b.stale);
+    let next = flights
+        .run("doforce", || async {
+            TrendBoardResponse::error(TrendErrorKind::Unavailable)
+        })
+        .await;
+    assert_eq!(next.error_kind, Some(TrendErrorKind::Unavailable));
 }

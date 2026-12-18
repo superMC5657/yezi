@@ -272,9 +272,23 @@ fn touch_path(path: &std::path::Path) {
 /// 共享数据库句柄（生产为 `AppState.db`）。
 pub(crate) type SharedDb = Arc<Mutex<crate::db::Database>>;
 
-/// 同一缓存键的并发下载单飞表（结果为本地缓存文件路径或错误）。
-static ASSET_FLIGHTS: LazyLock<crate::icons::Flights<Result<PathBuf, String>>> =
-    LazyLock::new(crate::icons::Flights::new);
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum AssetFlightKey {
+    Static(PathBuf, Option<usize>, String, String),
+    Dynamic(PathBuf, String),
+}
+
+struct AssetFlight;
+
+fn asset_flights() -> Arc<yezi_net::singleflight::Flights<AssetFlightKey, Result<PathBuf, String>>>
+{
+    use yezi_net::singleflight::FlightRegistry;
+    static UNSCOPED: LazyLock<FlightRegistry> = LazyLock::new(FlightRegistry::default);
+    match crate::RuntimeSignals::scoped() {
+        Some(signals) => signals.request_flights().get::<AssetFlight, _, _>(),
+        None => UNSCOPED.get::<AssetFlight, _, _>(),
+    }
+}
 
 /// 运行期配额节流：每 32 次落盘或累计 64 MiB 新增字节触发一次后台淘汰
 /// （启动期另有一次全量淘汰，见 `CoreRuntime::bootstrap`）。
@@ -488,12 +502,16 @@ pub(crate) async fn fetch_or_cache_asset_with(
         stem: &stem,
         app: app_id.trim(),
     };
-    // 单飞键含缓存根，避免不同根（测试并发）互相复用结果；守卫析构即摘键（含取消）。
-    let flight = ASSET_FLIGHTS.join(format!("{}|{}", root.to_string_lossy(), stem));
-    flight
-        .cell()
-        .get_or_init(|| fetch_asset_inner(&job))
+    let key = AssetFlightKey::Static(
+        root.to_owned(),
+        db.map(|db| Arc::as_ptr(db) as usize),
+        normalized.clone(),
+        job.app.to_owned(),
+    );
+    asset_flights()
+        .run(key, || fetch_asset_inner(&job))
         .await
+        .as_ref()
         .clone()
         .map_err(crate::AppError::from)
 }
@@ -622,15 +640,14 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
     }
 
     let stem = cache_stem(&normalized);
-    let flight = ASSET_FLIGHTS.join(format!("dynamic|{}|{}", root.to_string_lossy(), stem));
+    let key = AssetFlightKey::Dynamic(root.to_owned(), normalized);
     let url_owned = url.to_string();
     let cache_key_owned = cache_key;
     let dynamic_dir = dynamic_cache_dir(root);
     let stem_owned = stem;
 
-    flight
-        .cell()
-        .get_or_init(|| async move {
+    asset_flights()
+        .run(key, || async move {
             if let Some(path) = lookup_valid_dynamic_asset(&cache_key_owned).await {
                 return Ok(path);
             }
@@ -687,6 +704,7 @@ async fn fetch_dynamic_asset_inner(root: &Path, url: &str) -> Result<PathBuf, St
             Ok(saved_path)
         })
         .await
+        .as_ref()
         .clone()
 }
 
@@ -1141,7 +1159,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_requests_share_one_download_and_leave_no_flight() {
+    async fn concurrent_requests_share_one_download_and_then_use_cache() {
         let root = tempfile::tempdir().unwrap();
         let server = serve_images().await;
         let png = format!("{}/flight.png", server.base);
@@ -1154,9 +1172,13 @@ mod tests {
         assert_eq!(a, b);
         assert!(a.is_file());
         assert_eq!(server.hits(), 1);
-        // 单飞完成后摘键：再次加入得到全新的未初始化单元。
-        let key = format!("{}|{}", root.path().to_string_lossy(), cache_stem(&png));
-        assert!(ASSET_FLIGHTS.join(key).cell().get().is_none());
+        assert_eq!(
+            fetch_or_cache_asset_in(root.path(), &png, "")
+                .await
+                .unwrap(),
+            a
+        );
+        assert_eq!(server.hits(), 1);
     }
 
     #[tokio::test]

@@ -12,6 +12,7 @@ pub mod minisign_util;
 pub mod mirror;
 pub mod proxy;
 pub mod signals;
+pub mod singleflight;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod z_log;

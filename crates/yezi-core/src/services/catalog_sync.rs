@@ -210,19 +210,13 @@ async fn fetch_source(
     state: &AppState,
     url: String,
     etag: Option<String>,
+    mirror_prefix: &str,
 ) -> Result<Option<CatalogSnapshot>, CatalogSourceFailureReason> {
     let trusted = is_default_catalog_source(&url);
-    let mirror_prefix = trusted.then(|| {
-        state
-            .mirror
-            .lock()
-            .ok()
-            .and_then(|m| m.active_mirror_prefix())
-            .unwrap_or_else(|| crate::mirror::DEFAULT_GH_PROXY.to_string())
-    });
+    let mirror_prefix = trusted.then_some(mirror_prefix);
     let fetched = state
         .catalog
-        .fetch_remote_catalog_with_fallback(&url, etag.as_deref(), mirror_prefix.as_deref())
+        .fetch_remote_catalog_with_fallback(&url, etag.as_deref(), mirror_prefix)
         .await
         .map_err(|message| {
             crate::github::catalog_service::RemoteCatalogFetch::failure_reason(&message)
@@ -253,15 +247,65 @@ async fn fetch_source(
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CatalogSyncKey {
+    force: bool,
+    primary: Option<String>,
+    extras: Vec<String>,
+    revision: u64,
+    cycle_day: String,
+    mirror: String,
+}
+
+struct CatalogSyncFlight;
+
+fn active_sync_mirror(state: &AppState) -> String {
+    state
+        .mirror
+        .lock()
+        .ok()
+        .and_then(|m| m.active_mirror_prefix())
+        .unwrap_or_else(|| crate::mirror::DEFAULT_GH_PROXY.to_string())
+}
+
 async fn sync_with_config(
     state: &AppState,
     force: bool,
     config: &crate::config::CatalogConfig,
 ) -> crate::AppResult<SyncCatalogResult> {
+    // Settings may hold the mirror mutex while saving to SQLite. Never acquire
+    // it while holding the DB mutex; the singleflight owns this frozen choice.
+    let mirror = active_sync_mirror(state);
+    let key = {
+        let db = state.db()?;
+        CatalogSyncKey {
+            force,
+            primary: primary_source(config),
+            extras: super::settings::catalog_extras(&db)?,
+            revision: source_revision(&db)?,
+            cycle_day: catalog_sync_cycle_day(utc_now()),
+            mirror,
+        }
+    };
+    let flights = state
+        .signals
+        .request_flights()
+        .get::<CatalogSyncFlight, CatalogSyncKey, crate::AppResult<SyncCatalogResult>>();
+    (*flights.run(key.clone(), || sync_once(state, key)).await).clone()
+}
+
+async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<SyncCatalogResult> {
+    // Different modes are not merged, but continue to serialize authoritative commits.
     let _sync_guard = state.sync_lock.lock().await;
     let start = std::time::Instant::now();
-    let cycle_day = catalog_sync_cycle_day(utc_now());
-    let primary = primary_source(config);
+    let CatalogSyncKey {
+        force,
+        primary,
+        extras: selected_extras,
+        revision: selected_revision,
+        cycle_day,
+        mirror,
+    } = key;
     // 同一事务取得来源、版本与各自缓存；任何网络操作都在释放 SQLite 锁之后。
     let (extras, fingerprint, revision, requests) = {
         let db = state.db()?;
@@ -270,6 +314,9 @@ async fn sync_with_config(
                 return Ok(None);
             }
             let extras = super::settings::catalog_extras(&db)?;
+            if extras != selected_extras || source_revision(&db)? != selected_revision {
+                return Ok(None);
+            }
             let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
             let mut requests = Vec::new();
             if force || !should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day) {
@@ -314,9 +361,13 @@ async fn sync_with_config(
 
     // 限制并发；按设置顺序收集，网络先后不会改变同 ID 的优先级。错误不含用户地址。
     let total = requests.len();
-    let mut pending = futures_util::stream::iter(requests)
-        .map(|(index, url, etag)| async move { (index, fetch_source(state, url, etag).await) })
-        .buffered(3);
+    let mirror = mirror.as_str();
+    let mut pending =
+        futures_util::stream::iter(requests)
+            .map(|(index, url, etag)| async move {
+                (index, fetch_source(state, url, etag, mirror).await)
+            })
+            .buffered(3);
     let mut updates = Vec::new();
     let mut failures = Vec::new();
     while let Some((index, result)) = pending.next().await {

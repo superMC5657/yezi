@@ -5,6 +5,7 @@ use serde::Deserialize;
 use yezi_net::executor::{send, success_body, BodyMode};
 
 /// 探测命中结果（SimpleIcons CDN 或 `raw.githubusercontent.com` URL）。
+#[derive(Clone)]
 pub(crate) struct ProbedIcon {
     pub url: String,
     pub source: &'static str,
@@ -550,6 +551,38 @@ pub(crate) async fn resolve_probe_branches(
     owner: &str,
     repo: &str,
 ) -> Vec<String> {
+    struct IconBranch;
+    let Some(signals) = crate::RuntimeSignals::scoped() else {
+        return resolve_probe_branches_once(client, headers, owner, repo).await;
+    };
+    let scope = crate::request_scope::CredentialKey::current(probe_token(Some(headers)));
+    if !scope.is_current() {
+        return Vec::new();
+    }
+    let key = (
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+        scope.clone(),
+    );
+    let table = signals
+        .request_flights()
+        .get::<IconBranch, _, Vec<String>>();
+    let result = table
+        .run(key, || {
+            resolve_probe_branches_once(client, headers, owner, repo)
+        })
+        .await;
+    if !scope.is_current() {
+        return Vec::new();
+    }
+    result.as_ref().clone()
+}
+
+async fn resolve_probe_branches_once(
+    client: &reqwest::Client,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+) -> Vec<String> {
     if let Some(known) = known_repo_default_branch(owner, repo) {
         return vec![known];
     }
@@ -604,6 +637,35 @@ pub(crate) async fn probe_simple_icons(
     owner: &str,
     repo: &str,
 ) -> Option<ProbedIcon> {
+    struct PublicProbe;
+    let Some(signals) = crate::RuntimeSignals::scoped() else {
+        return probe_simple_icons_once(client, owner, repo).await;
+    };
+    let scope = crate::request_scope::CredentialKey::current(None);
+    if !scope.is_current() {
+        return None;
+    }
+    let key = (
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+        scope.clone(),
+    );
+    let table = signals
+        .request_flights()
+        .get::<PublicProbe, _, Option<ProbedIcon>>();
+    let result = table
+        .run(key, || probe_simple_icons_once(client, owner, repo))
+        .await;
+    if !scope.is_current() {
+        return None;
+    }
+    result.as_ref().clone()
+}
+
+async fn probe_simple_icons_once(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+) -> Option<ProbedIcon> {
     use futures_util::StreamExt as _;
     let slugs = dedup_slugs(owner, repo);
     if slugs.is_empty() {
@@ -636,6 +698,40 @@ pub(crate) async fn probe_simple_icons(
 
 /// 慢路径：Git Trees 全库评分（需鉴权头），通过响应体大小与节点数上限熔断超大仓库。
 pub(crate) async fn probe_trees(
+    client: &reqwest::Client,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Option<ProbedIcon> {
+    struct IconTree;
+    let Some(signals) = crate::RuntimeSignals::scoped() else {
+        return probe_trees_once(client, headers, owner, repo, branch).await;
+    };
+    let scope = crate::request_scope::CredentialKey::current(probe_token(Some(headers)));
+    if !scope.is_current() {
+        return None;
+    }
+    let key = (
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+        scope.clone(),
+        branch.to_owned(),
+    );
+    let table = signals
+        .request_flights()
+        .get::<IconTree, _, Option<ProbedIcon>>();
+    let result = table
+        .run(key, || {
+            probe_trees_once(client, headers, owner, repo, branch)
+        })
+        .await;
+    if !scope.is_current() {
+        return None;
+    }
+    result.as_ref().clone()
+}
+
+async fn probe_trees_once(
     client: &reqwest::Client,
     headers: &HeaderMap,
     owner: &str,
@@ -682,6 +778,15 @@ pub(crate) async fn probe_trees(
         }
     }
     None
+}
+
+fn probe_token(headers: Option<&HeaderMap>) -> Option<&str> {
+    headers?
+        .get(reqwest::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .split_once(' ')
+        .map(|(_, value)| value)
 }
 
 /// 图标探测主入口（Simple Icons 品牌库 → Git Trees 全库评分）。

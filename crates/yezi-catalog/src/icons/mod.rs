@@ -10,7 +10,6 @@ mod lanes;
 mod probe;
 mod quota_throttle;
 mod service;
-mod singleflight;
 
 #[cfg(test)]
 mod cycle_db_tests;
@@ -65,4 +64,3 @@ pub(crate) use service::get_or_fetch_icon_in;
 pub use service::{
     cycle_app_icon, get_or_fetch_icon, restore_or_fetch_icon_cycle, IconCycleResult, IconHit,
 };
-pub(crate) use singleflight::Flights;

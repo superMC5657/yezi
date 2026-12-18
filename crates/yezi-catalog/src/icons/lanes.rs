@@ -119,7 +119,11 @@ pub(super) fn merge_stream_hit(
 }
 
 /// 仅做 DB 阶段世代校验与合并，返回待缓存并通知的 `(selected_url, level)`。
-pub(super) fn stage_stream_hit_with(
+pub(super) fn request_is_current() -> bool {
+    crate::RuntimeSignals::scoped().is_none_or(|s| s.is_auth_generation(s.request_generation()))
+}
+
+fn stage_stream_hit_with(
     db: &Mutex<Database>,
     job: &IconFetchJob,
     url: &str,
@@ -129,6 +133,9 @@ pub(super) fn stage_stream_hit_with(
     let (_, expected_gen) = IconLane::of(&job.ctx);
     let mut emit_target: Option<(String, i32)> = Some((url.to_string(), level));
     if let Ok(db) = db.lock() {
+        if !request_is_current() {
+            return None;
+        }
         // 读旧行合并：保留已有槽位与 pinned 选择，过期命中仅补空槽。
         let mut cycle = db
             .get_icon_cycle(&job.id)
@@ -228,6 +235,9 @@ async fn resolve_local_icon_path(
     let cached_fname =
         super::cache::cache_icon_url_shared(db, &client, &dir, selected_url, false).await?;
     if let Ok(guard) = db.lock() {
+        if !request_is_current() {
+            return None;
+        }
         let _ = guard.set_icon_cycle_selected(job_id, selected_level, selected_url, &cached_fname);
     }
     Some(dir.join(cached_fname))
@@ -249,7 +259,7 @@ async fn emit_stream_hit(
     };
     let local_path =
         resolve_local_icon_path(&db, &icons_dir, &job.id, &selected_url, selected_level).await;
-    if lane.current() != expected_gen {
+    if lane.current() != expected_gen || !request_is_current() {
         return;
     }
     hub.icon_ready(&super::icon_ready_payload(
@@ -280,8 +290,11 @@ pub fn spawn_icon_fetch_lane(
         .collect();
     let cfg = crate::config::get_project_config().limits.icon_fetch;
     let should_stop: std::sync::Arc<dyn Fn() -> bool + Send + Sync> =
-        std::sync::Arc::new(move || lane.current() != gen);
+        std::sync::Arc::new(move || lane.current() != gen || !request_is_current());
     let signals = crate::RuntimeSignals::current();
+    let generation = signals
+        .as_ref()
+        .map(crate::RuntimeSignals::request_generation);
     let fut = super::fetch_icons_stream(
         (db, hub.clone(), icons_dir),
         jobs,
@@ -291,8 +304,8 @@ pub fn spawn_icon_fetch_lane(
         Some(should_stop),
     );
     tokio::spawn(async move {
-        if let Some(sig) = signals {
-            sig.scope(fut).await;
+        if let Some((sig, generation)) = signals.zip(generation) {
+            sig.scope_request(generation, fut).await;
         } else {
             fut.await;
         }

@@ -7,11 +7,8 @@ use super::parse::{
     canonical_github_trend_coord, parse_doforce_json, parse_github_search_json,
     parse_trending_html, sort_healthy, sort_rising,
 };
-use crate::CatalogHost;
+use crate::{CatalogHost, RequestCredential};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
-use tokio::sync::{watch, Mutex};
 
 const TREND_DB_TTL_SECS: i64 = 12 * 60 * 60;
 const TREND_DB_DAILY_TTL_SECS: i64 = 60 * 60;
@@ -42,18 +39,15 @@ impl TrendCacheTarget {
     }
 }
 
-pub(crate) type DoforceWatchVal = Option<Result<(Vec<TrendRepoItem>, bool), TrendFetchError>>;
-type DoforceSharedCache = HashMap<String, (i64, Vec<TrendRepoItem>)>;
-pub(crate) type DoforceInflightMap = HashMap<String, (u64, watch::Receiver<DoforceWatchVal>)>;
-
-static DOFORCE_SHARED: LazyLock<Mutex<DoforceSharedCache>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-pub(crate) static DOFORCE_INFLIGHT: LazyLock<Mutex<DoforceInflightMap>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static NEXT_INFLIGHT_ID: AtomicU64 = AtomicU64::new(1);
+pub(crate) type DoforceCache =
+    std::sync::Mutex<HashMap<(String, String), (i64, Vec<TrendRepoItem>)>>;
 
 pub(crate) fn normalize_filter_part(raw: Option<&str>) -> String {
-    raw.unwrap_or("").trim().to_ascii_lowercase()
+    raw.unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .replace("%", "%25")
+        .replace("|", "%7C")
 }
 
 pub(crate) fn build_trends_cache_key(
@@ -62,7 +56,12 @@ pub(crate) fn build_trends_cache_key(
     category: Option<&str>,
 ) -> String {
     format!(
-        "{}|{}|{}",
+        "{}{}|{}|{}",
+        if board == TrendBoardId::New {
+            "public:"
+        } else {
+            ""
+        },
         board.as_str(),
         normalize_filter_part(language),
         normalize_filter_part(category)
@@ -217,6 +216,7 @@ fn save_db_trend_cache(
     key: &str,
     target: TrendCacheTarget,
     repos: &[TrendRepoItem],
+    auth: Option<&RequestCredential>,
 ) {
     let Some(payload) = encode_trend_l2_payload(repos) else {
         if !repos.is_empty() {
@@ -228,6 +228,9 @@ fn save_db_trend_cache(
         return;
     };
     if let Ok(db) = state.db() {
+        if auth.is_some_and(|auth| auth.check(state, &db).is_err()) {
+            return;
+        }
         if let Err(e) = db.save_trend_board_cache(key, target.as_str(), &payload) {
             let mut ev = crate::z_log::WideEvent::new("trends", "persist save failed");
             ev.field("reason", crate::log_support::short_reason(&e.to_string()))
@@ -267,15 +270,16 @@ async fn fetch_trending_repos(
     language: Option<&str>,
 ) -> Result<Vec<TrendRepoItem>, TrendFetchError> {
     let url = build_trending_url(board, language);
-    let html = fetch_trends_text(state, &url).await?;
+    let html = fetch_trends_text(state, &url, None).await?;
     Ok(parse_trending_html(&html))
 }
 
 async fn fetch_github_new_repos(
     state: &dyn CatalogHost,
+    auth: &RequestCredential,
 ) -> Result<Vec<TrendRepoItem>, TrendFetchError> {
     let url = build_github_new_url();
-    let text = fetch_trends_text(state, &url).await?;
+    let text = fetch_trends_text(state, &url, auth.token()).await?;
     parse_github_search_json(&text)
         .map_err(|msg| TrendFetchError::new(TrendErrorKind::Unavailable, msg))
 }
@@ -287,7 +291,7 @@ async fn fetch_doforce_once(
         .trends
         .doforce_url
         .clone();
-    let text = fetch_trends_text(state, &url).await?;
+    let text = fetch_trends_text(state, &url, None).await?;
     parse_doforce_json(&text).map_err(|msg| TrendFetchError::new(TrendErrorKind::Unavailable, msg))
 }
 
@@ -310,55 +314,26 @@ async fn fetch_doforce_with_retry(
     }
 }
 
-pub(crate) struct InflightCleanup {
-    pub(crate) key: String,
-    pub(crate) id: u64,
-}
-
-impl Drop for InflightCleanup {
-    fn drop(&mut self) {
-        let key = self.key.clone();
-        let id = self.id;
-        if let Ok(mut guard) = DOFORCE_INFLIGHT.try_lock() {
-            if guard.get(&key).map(|(cur_id, _)| *cur_id) == Some(id) {
-                guard.remove(&key);
-            }
-        } else {
-            tokio::spawn(async move {
-                let mut guard = DOFORCE_INFLIGHT.lock().await;
-                if guard.get(&key).map(|(cur_id, _)| *cur_id) == Some(id) {
-                    guard.remove(&key);
-                }
-            });
-        }
-    }
-}
-
-pub(crate) async fn wait_inflight_receiver(
-    mut rx: watch::Receiver<DoforceWatchVal>,
-) -> Option<Result<(Vec<TrendRepoItem>, bool), TrendFetchError>> {
-    loop {
-        if let Some(res) = rx.borrow().clone() {
-            return Some(res);
-        }
-        if rx.changed().await.is_err() {
-            return rx.borrow().clone();
-        }
-    }
-}
-
-async fn write_doforce_mem_cache(key: &str, repos: &[TrendRepoItem]) {
-    let mut mem = DOFORCE_SHARED.lock().await;
+fn write_doforce_mem_cache(
+    state: &dyn CatalogHost,
+    key: &(String, String),
+    repos: &[TrendRepoItem],
+) {
+    let mut mem = state
+        .catalog()
+        .doforce_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if !mem.contains_key(key) && mem.len() >= DOFORCE_MEM_MAX_ENTRIES {
-        if let Some(oldest_k) = mem
+        if let Some(oldest) = mem
             .iter()
-            .min_by_key(|(_, (ts, _))| *ts)
-            .map(|(k, _)| k.clone())
+            .min_by_key(|(_, (time, _))| *time)
+            .map(|(key, _)| key.clone())
         {
-            mem.remove(&oldest_k);
+            mem.remove(&oldest);
         }
     }
-    mem.insert(key.to_string(), (crate::now_secs(), repos.to_vec()));
+    mem.insert(key.clone(), (crate::now_secs(), repos.to_vec()));
 }
 
 fn log_trend_fetch_failure(
@@ -396,85 +371,70 @@ async fn fetch_doforce_shared(
     force_refresh: bool,
     started: std::time::Instant,
 ) -> Result<(Vec<TrendRepoItem>, bool), TrendFetchError> {
+    struct DoforceFlight;
     let key = build_doforce_cache_key(language, category);
-    let allow_existing = !force_refresh;
-
-    let (tx, _cleanup) = loop {
-        if allow_existing {
-            let now = crate::now_secs();
-            {
-                let mut mem = DOFORCE_SHARED.lock().await;
-                if let Some((ts, cached)) = mem.get(&key) {
-                    let elapsed = now - *ts;
-                    if (0..DOFORCE_CACHE_TTL_SECS).contains(&elapsed) {
-                        return Ok((cached.clone(), false));
+    let url = crate::config::get_project_config()
+        .trends
+        .doforce_url
+        .clone();
+    let memory_key = (url, key.clone());
+    let table = state
+        .signals()
+        .request_flights()
+        .get::<DoforceFlight, _, Result<(Vec<TrendRepoItem>, bool), TrendFetchError>>();
+    table
+        .run((memory_key.clone(), force_refresh), || async {
+            if !force_refresh {
+                let cached = {
+                    let mut mem = state
+                        .catalog()
+                        .doforce_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let hit = mem
+                        .get(&memory_key)
+                        .filter(|(at, _)| {
+                            (0..DOFORCE_CACHE_TTL_SECS).contains(&(crate::now_secs() - *at))
+                        })
+                        .map(|(_, rows)| rows.clone());
+                    if hit.is_none() {
+                        mem.remove(&memory_key);
                     }
-                    mem.remove(&key);
+                    hit
+                };
+                if let Some(hit) = cached {
+                    return Ok((hit, false));
+                }
+                if let Some(hit) =
+                    read_db_trend_cache(state, &key, TrendCacheTarget::Doforce, false)
+                {
+                    write_doforce_mem_cache(state, &memory_key, &hit);
+                    return Ok((hit, false));
                 }
             }
-            let existing_rx = {
-                let inflight = DOFORCE_INFLIGHT.lock().await;
-                inflight.get(&key).map(|(_, rx)| rx.clone())
-            };
-            if let Some(rx) = existing_rx {
-                if let Some(res) = wait_inflight_receiver(rx).await {
-                    return res;
+            match fetch_doforce_with_retry(state).await {
+                Ok(rows) => {
+                    if !rows.is_empty() {
+                        write_doforce_mem_cache(state, &memory_key, &rows);
+                        save_db_trend_cache(state, &key, TrendCacheTarget::Doforce, &rows, None);
+                    }
+                    Ok((rows, false))
                 }
-                continue;
-            }
-        }
-
-        let id = NEXT_INFLIGHT_ID.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx_new) = watch::channel::<DoforceWatchVal>(None);
-        let mut inflight = DOFORCE_INFLIGHT.lock().await;
-        if allow_existing {
-            if let Some((_, existing_rx)) = inflight.get(&key).cloned() {
-                drop(inflight);
-                if let Some(res) = wait_inflight_receiver(existing_rx).await {
-                    return res;
+                Err(err) => {
+                    if let Some(stale) =
+                        read_db_trend_cache(state, &key, TrendCacheTarget::Doforce, true)
+                    {
+                        log_trend_fetch_failure("doforce", &err, true, started);
+                        Ok((stale, true))
+                    } else {
+                        Err(err)
+                    }
                 }
-                continue;
             }
-        }
-        inflight.insert(key.clone(), (id, rx_new));
-        break (
-            tx,
-            InflightCleanup {
-                key: key.clone(),
-                id,
-            },
-        );
-    };
-
-    if !force_refresh {
-        if let Some(db_hit) = read_db_trend_cache(state, &key, TrendCacheTarget::Doforce, false) {
-            write_doforce_mem_cache(&key, &db_hit).await;
-            let _ = tx.send(Some(Ok((db_hit.clone(), false))));
-            return Ok((db_hit, false));
-        }
-    }
-
-    match fetch_doforce_with_retry(state).await {
-        Ok(repos) => {
-            if !repos.is_empty() {
-                write_doforce_mem_cache(&key, &repos).await;
-                save_db_trend_cache(state, &key, TrendCacheTarget::Doforce, &repos);
-            }
-            let _ = tx.send(Some(Ok((repos.clone(), false))));
-            Ok((repos, false))
-        }
-        Err(err) => {
-            if let Some(stale_hit) =
-                read_db_trend_cache(state, &key, TrendCacheTarget::Doforce, true)
-            {
-                log_trend_fetch_failure("doforce", &err, true, started);
-                let _ = tx.send(Some(Ok((stale_hit.clone(), true))));
-                return Ok((stale_hit, true));
-            }
-            let _ = tx.send(Some(Err(err.clone())));
-            Err(err)
-        }
-    }
+        })
+        .await
+        .as_ref()
+        .clone()
 }
 
 async fn fetch_direct_board_with_l2<F, Fut>(
@@ -484,6 +444,7 @@ async fn fetch_direct_board_with_l2<F, Fut>(
     category: Option<&str>,
     force_refresh: bool,
     started: std::time::Instant,
+    auth: &RequestCredential,
     load: F,
 ) -> TrendBoardResponse
 where
@@ -492,6 +453,8 @@ where
 {
     let target = TrendCacheTarget::Board(board);
     let key = build_trends_cache_key(board, language, category);
+    // Legacy New responses may contain private search results. Only reuse the
+    // locally persisted rank cache once authenticated results are excluded.
     if !force_refresh {
         if let Some(hit) = read_db_trend_cache(state, &key, target, false) {
             return TrendBoardResponse::ok(hit, false);
@@ -501,7 +464,7 @@ where
     match load().await {
         Ok(repos) if repos.is_empty() => TrendBoardResponse::empty(),
         Ok(repos) => {
-            save_db_trend_cache(state, &key, target, &repos);
+            save_db_trend_cache(state, &key, target, &repos, Some(auth));
             TrendBoardResponse::ok(repos, false)
         }
         Err(err) => {
@@ -548,9 +511,47 @@ pub async fn get_trend_board(
     category: Option<&str>,
     force_refresh: bool,
 ) -> crate::AppResult<TrendBoardResponse> {
+    struct DirectTrend;
+    let board = TrendBoardId::parse(board)?;
+    let auth = RequestCredential::github(state)?;
+    let key = (
+        board,
+        normalize_filter_part(language),
+        normalize_filter_part(category),
+        force_refresh,
+        auth.key(),
+        (board == TrendBoardId::New).then(crate::date_utils::today_days),
+    );
+    auth.scope(state.signals(), async {
+        let run = || get_trend_board_once(state, board, language, category, force_refresh, &auth);
+        let result = if matches!(
+            board,
+            TrendBoardId::Daily | TrendBoardId::Weekly | TrendBoardId::Monthly | TrendBoardId::New
+        ) {
+            let table = state
+                .signals()
+                .request_flights()
+                .get::<DirectTrend, _, TrendBoardResponse>();
+            table.run(key, run).await.as_ref().clone()
+        } else {
+            run().await
+        };
+        auth.check_current(state)?;
+        Ok(result)
+    })
+    .await
+}
+
+async fn get_trend_board_once(
+    state: &dyn CatalogHost,
+    board_id: TrendBoardId,
+    language: Option<&str>,
+    category: Option<&str>,
+    force_refresh: bool,
+    auth: &RequestCredential,
+) -> TrendBoardResponse {
     let started = std::time::Instant::now();
-    let board_id = TrendBoardId::parse(board)?;
-    let res = match board_id {
+    match board_id {
         TrendBoardId::Daily | TrendBoardId::Weekly | TrendBoardId::Monthly => {
             fetch_direct_board_with_l2(
                 state,
@@ -559,6 +560,7 @@ pub async fn get_trend_board(
                 category,
                 force_refresh,
                 started,
+                auth,
                 || fetch_trending_repos(state, board_id, language),
             )
             .await
@@ -571,7 +573,8 @@ pub async fn get_trend_board(
                 category,
                 force_refresh,
                 started,
-                || fetch_github_new_repos(state),
+                auth,
+                || fetch_github_new_repos(state, auth),
             )
             .await
         }
@@ -599,6 +602,5 @@ pub async fn get_trend_board(
             )
             .await
         }
-    };
-    Ok(res)
+    }
 }

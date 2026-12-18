@@ -19,7 +19,7 @@ use crate::github::CatalogService;
 use crate::log_support::HttpDiag;
 use crate::models::{AppCore, AppDetail, PlatformsLiteResult};
 use crate::repositories::{DetailRepository, EtagWrite};
-use crate::CatalogHost;
+use crate::{CatalogHost, RequestCredential};
 
 /// 远端数据源注入点：生产取 `Default`；测试把 GitHub REST 基址指向本地 mock，
 /// 并以 mock adapter 替换多源 `ForgeProvider`（缓存键恒为 `api.github.com` 形态）。
@@ -78,7 +78,17 @@ pub async fn resolve_app_detail(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<AppDetail> {
-    resolve_app_detail_inner(state, sources, clean_id, force_refresh, force_refresh).await
+    resolve_app_detail_shared(
+        state,
+        sources,
+        clean_id,
+        if force_refresh {
+            DetailMode::Force
+        } else {
+            DetailMode::Cached
+        },
+    )
+    .await
 }
 
 /// 跳过 `app_details` TTL 快径、直接走条件请求重验的详情决议（安装/更新下载前使用）：
@@ -89,7 +99,8 @@ pub async fn resolve_app_detail_revalidated(
     sources: DetailSources<'_>,
     clean_id: &str,
 ) -> crate::AppResult<AppDetail> {
-    let detail = resolve_app_detail_inner(state, sources, clean_id, true, false).await?;
+    let detail =
+        resolve_app_detail_shared(state, sources, clean_id, DetailMode::Revalidate).await?;
     if detail.is_stale == Some(true) {
         if let Ok(db) = state.db() {
             if let Some(known_latest) =
@@ -110,13 +121,75 @@ pub async fn resolve_app_detail_revalidated(
     Ok(detail)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum DetailMode {
+    Cached,
+    Revalidate,
+    Force,
+}
+struct DetailFlight;
+
+async fn resolve_app_detail_shared(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    mode: DetailMode,
+) -> crate::AppResult<AppDetail> {
+    let canonical =
+        crate::forge::canonical_app_id(clean_id).unwrap_or_else(|| clean_id.trim().to_owned());
+    let auth = match non_github_coord(&canonical) {
+        Some(coord) => RequestCredential::capture(state, coord.forge, &coord.host)?,
+        None => RequestCredential::github(state)?,
+    };
+    let auth_key = auth.key();
+    let key = (
+        canonical.clone(),
+        mode,
+        auth_key.clone(),
+        sources.github_api_base.map(str::to_owned),
+        sources
+            .forge
+            .map(|provider| provider as *const dyn ForgeProvider as *const () as usize),
+        state.catalog().projection_version(),
+        crate::github::detail_fetch::checksum_host_stamp(state.asset_target_host()),
+    );
+    let table = state
+        .signals()
+        .request_flights()
+        .get::<DetailFlight, _, crate::AppResult<AppDetail>>();
+    auth.scope(
+        state.signals(),
+        crate::request_scope::memo_scope(auth_key, async {
+            let outcome = table
+                .run(key, || {
+                    Box::pin(resolve_app_detail_inner(
+                        state,
+                        sources,
+                        &canonical,
+                        mode != DetailMode::Cached,
+                        mode == DetailMode::Force,
+                        &auth,
+                    ))
+                })
+                .await;
+            if outcome.is_ok() {
+                auth.check_current(state)?;
+            }
+            outcome.as_ref().clone()
+        }),
+    )
+    .await
+}
+
 async fn resolve_app_detail_inner(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
     bypass_ttl: bool,
     force_refresh: bool,
+    auth: &RequestCredential,
 ) -> crate::AppResult<AppDetail> {
+    auth.check_current(state)?;
     let start = std::time::Instant::now();
     if !bypass_ttl {
         if let Some(hit) = project_from_cache(state, clean_id, true) {
@@ -132,13 +205,20 @@ async fn resolve_app_detail_inner(
         }
     }
     if let Some(coord) = non_github_coord(clean_id) {
-        return Ok(
-            resolve_forge_detail(state, sources, clean_id, coord, force_refresh, start).await?,
-        );
+        return Ok(resolve_forge_detail(
+            state,
+            sources,
+            clean_id,
+            coord,
+            force_refresh,
+            start,
+            auth,
+        )
+        .await?);
     }
-    match resolve_github_detail(state, sources, clean_id, force_refresh, start).await {
+    match resolve_github_detail(state, sources, clean_id, force_refresh, start, auth).await {
         Err(e) if e == RELEASE_CACHE_MOVED => {
-            Ok(resolve_github_detail(state, sources, clean_id, false, start).await?)
+            Ok(resolve_github_detail(state, sources, clean_id, false, start, auth).await?)
         }
         result => Ok(result?),
     }
@@ -255,6 +335,7 @@ fn project_from_cache(
             return Ok(None);
         }
         let platform_backfill = if ttl_gated
+            && !detail.is_private
             && detail.is_stale != Some(true)
             && !detail.core.platforms.is_empty()
             && state.catalog().is_cataloged(clean_id)
@@ -352,9 +433,10 @@ async fn resolve_forge_detail(
     coord: UniversalRepoCoord,
     is_force: bool,
     start: std::time::Instant,
+    auth: &RequestCredential,
 ) -> Result<AppDetail, String> {
     let version = state.catalog().projection_version();
-    let token = host_token(state, &coord);
+    let token = auth.token();
     let cached_detail = if is_force {
         None
     } else {
@@ -366,8 +448,8 @@ async fn resolve_forge_detail(
     let provider = sources.provider(coord.forge);
     let via = format!("forge:{}", coord.forge.as_str());
     let (repo_info, mut release_info) = match tokio::try_join!(
-        provider.fetch_repo(&coord.host, &coord.owner, &coord.repo, token.as_deref()),
-        provider.fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token.as_deref())
+        provider.fetch_repo(&coord.host, &coord.owner, &coord.repo, token),
+        provider.fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token)
     ) {
         Ok(pair) => pair,
         Err(e) => return stale_or_fail(state, clean_id, e, Some(via), None, start),
@@ -499,6 +581,7 @@ async fn resolve_forge_detail(
 
     let mut db_ms: Option<u128> = None;
     if let Ok(db) = state.db() {
+        auth.check(state, &db)?;
         check_catalog_generation(state, version)?;
         state.catalog().stamp_detail(&mut detail);
         let start_db = std::time::Instant::now();
@@ -570,9 +653,10 @@ async fn resolve_github_detail(
     clean_id: &str,
     is_force: bool,
     start: std::time::Instant,
+    auth: &RequestCredential,
 ) -> Result<AppDetail, String> {
     let version = state.catalog().projection_version();
-    let token = state.active_github_token();
+    let token = auth.token();
     let coords = match state.catalog().get_repo_coordinates(clean_id) {
         Ok(c) => c,
         Err(e) => {
@@ -626,7 +710,7 @@ async fn resolve_github_detail(
             clean_id,
             prefetch,
             cached_detail,
-            token.as_deref(),
+            token,
             sources.github_api_base,
             state.asset_target_host(),
         )
@@ -685,6 +769,7 @@ async fn resolve_github_detail(
             watch: Some(&release_watch),
             clear_validators: out.release_without_validator,
             icon_cache_probe,
+            auth,
         },
     )?;
     out.diag.steps.push(if persisted {
@@ -948,6 +1033,7 @@ struct GithubPersist<'a> {
     watch: Option<&'a ReleaseCacheWatch>,
     clear_validators: bool,
     icon_cache_probe: Option<DetailIconCacheProbe>,
+    auth: &'a RequestCredential,
 }
 enum PersistGithub {
     Stored,
@@ -972,9 +1058,11 @@ fn persist_github_detail(
         watch,
         clear_validators,
         icon_cache_probe,
+        auth,
     } = context;
     let start_db = std::time::Instant::now();
     let db = state.db()?;
+    auth.check(state, &db)?;
     check_catalog_generation(state, version)?;
     state.catalog().stamp_detail(detail);
     if !detail.releases.is_empty() && detail.core.platforms.is_empty() {
@@ -1774,6 +1862,47 @@ pub async fn resolve_readme_variants(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+    struct ReadmeProjection;
+    let auth = RequestCredential::github(state)?;
+    let scope = auth.key();
+    let id = crate::forge::canonical_app_id(clean_id).unwrap_or_else(|| clean_id.trim().to_owned());
+    let table = state
+        .signals()
+        .request_flights()
+        .get::<ReadmeProjection, _, crate::AppResult<Vec<crate::models::ReadmeVariant>>>();
+    auth.scope(
+        state.signals(),
+        crate::request_scope::memo_scope(scope.clone(), async {
+            let epoch =
+                (!force_refresh).then(|| crate::github::readme_fetch::current_readme_epoch(&id));
+            let key = (
+                id.clone(),
+                force_refresh,
+                scope,
+                sources.github_api_base.map(str::to_owned),
+                state.catalog().projection_version(),
+                epoch,
+            );
+            let result = table
+                .run(key, || {
+                    resolve_readme_once(state, sources, &id, force_refresh, &auth)
+                })
+                .await;
+            auth.check_current(state)?;
+            result.as_ref().clone()
+        }),
+    )
+    .await
+}
+
+async fn resolve_readme_once(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    force_refresh: bool,
+    auth: &RequestCredential,
+) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+    auth.check_current(state)?;
     if force_refresh {
         if let Ok(coords) = state.catalog().get_repo_coordinates(clean_id) {
             crate::github::readme_fetch::invalidate_readme_cache(
@@ -1788,6 +1917,7 @@ pub async fn resolve_readme_variants(
     let ttl_secs = state.db().ok().map(|db| detail_ttl_secs(&db)).unwrap_or(0);
     if !force_refresh && ttl_secs > 0 {
         if let Ok(db) = state.db() {
+            auth.check(state, &db)?;
             if let Ok(Some(cached)) = db.get_app_detail(clean_id, Some(ttl_secs)) {
                 if let Some(variants) = cached.readme_variants {
                     if !variants.is_empty() {
@@ -1805,25 +1935,23 @@ pub async fn resolve_readme_variants(
     }
 
     let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
-    let token = state.active_github_token();
+    let token = auth.token();
     let fetch_ttl = if force_refresh { 0 } else { ttl_secs };
     let variants = state
         .catalog()
-        .fetch_readme_variants(
-            clean_id,
-            token.as_deref(),
-            sources.github_api_base,
-            Some(fetch_ttl),
-        )
+        .fetch_readme_variants(clean_id, token, sources.github_api_base, Some(fetch_ttl))
         .await?;
 
     if crate::github::readme_fetch::current_readme_epoch(clean_id) == start_epoch
         && !variants.is_empty()
     {
-        if ttl_secs > 0 {
-            crate::github::readme_fetch::store_readme_variants_memo(clean_id, &variants, ttl_secs);
-        }
         if let Ok(db) = state.db() {
+            auth.check(state, &db)?;
+            if ttl_secs > 0 {
+                crate::github::readme_fetch::store_readme_variants_memo(
+                    clean_id, &variants, ttl_secs,
+                );
+            }
             let _ = db.update_detail_readme_variants(clean_id, &variants);
         }
     }

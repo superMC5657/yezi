@@ -128,12 +128,23 @@ pub(crate) fn store_oauth_login(
             .unwrap_or_else(|e| e.into_inner())
             .reset();
         let _ = db.clear_launchpad_viewer_upvotes();
-        if crate::oauth::load_oauth_user_snapshot(&db)
-            .0
-            .map(|u| u.login)
-            != user.as_ref().map(|u| u.login.clone())
-        {
-            let _ = db.clear_github_account_signals();
+        let previous = crate::oauth::load_oauth_user_snapshot(&db).0;
+        let previous_token = crate::oauth::resolve_github_token(&db, &state.github_token);
+        let switching = match previous.as_ref().zip(user) {
+            Some((old, new)) => !old.login.eq_ignore_ascii_case(&new.login),
+            None => {
+                (previous.is_some() || previous_token.is_some())
+                    && previous_token.as_deref() != Some(clean_token)
+            }
+        };
+        if switching {
+            // A replacement login can happen without a separate logout. Never
+            // expose the outgoing account's persistent private cache to it.
+            let _ = crate::oauth::revoke_oauth_session(
+                &db,
+                &state.github_token,
+                crate::oauth::RevokeReason::ManualLogout,
+            );
         }
         if user.is_none() {
             let _ = db.remove_setting(crate::oauth::SETTING_OAUTH_USER);

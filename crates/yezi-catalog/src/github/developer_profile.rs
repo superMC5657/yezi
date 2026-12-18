@@ -16,7 +16,7 @@ pub struct CachedEtagPayload {
 }
 
 /// ETag 感知的开发者画像拉取结果。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeveloperProfileFetch {
     pub profile: DeveloperProfile,
     /// `200` 响应的 ETag 写入记录：调用方经 `save_etag` 落库。
@@ -166,6 +166,47 @@ impl CatalogService {
     /// ETag 感知的开发者画像拉取：并发请求 `/users/{dev}` 与 `/users/{dev}/repos`，
     /// 304 从缓存载荷恢复，401 上报登录过期，失败或限流时降级本地目录兜底。
     pub async fn fetch_developer_profile_with_cache(
+        &self,
+        developer: &str,
+        token: Option<&str>,
+        user_cache: CachedEtagPayload,
+        repos_cache: CachedEtagPayload,
+        api_base: Option<&str>,
+    ) -> Result<DeveloperProfileFetch, String> {
+        struct DeveloperProfile;
+        let developer = super::validate_github_username(developer)?.to_ascii_lowercase();
+        let credential = crate::request_scope::CredentialKey::current(token);
+        let key = (
+            developer.clone(),
+            credential.clone(),
+            api_base.map(str::to_owned),
+            user_cache.etag.clone(),
+            crate::request_scope::payload_id(user_cache.payload.as_deref()),
+            repos_cache.etag.clone(),
+            crate::request_scope::payload_id(repos_cache.payload.as_deref()),
+            self.projection_version(),
+        );
+        let table = self
+            .flights
+            .get::<DeveloperProfile, _, Result<DeveloperProfileFetch, String>>();
+        let result = table
+            .run(key, || {
+                self.fetch_developer_profile_once(
+                    &developer,
+                    token,
+                    user_cache,
+                    repos_cache,
+                    api_base,
+                )
+            })
+            .await;
+        if !credential.is_current() {
+            return Err("登录会话已更改，忽略旧请求结果".into());
+        }
+        result.as_ref().clone()
+    }
+
+    async fn fetch_developer_profile_once(
         &self,
         developer: &str,
         token: Option<&str>,

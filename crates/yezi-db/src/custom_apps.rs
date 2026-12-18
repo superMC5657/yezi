@@ -711,7 +711,7 @@ impl From<MarkSubmittedError> for crate::AppError {
     fn from(e: MarkSubmittedError) -> Self {
         match e {
             MarkSubmittedError::Invalid(msg) => Self::Message(msg),
-            MarkSubmittedError::Db(err) => Self::Database(err),
+            MarkSubmittedError::Db(err) => Self::from(err),
         }
     }
 }
@@ -742,7 +742,7 @@ impl From<MarkCollectedError> for crate::AppError {
     fn from(e: MarkCollectedError) -> Self {
         match e {
             MarkCollectedError::Invalid(msg) => Self::Message(msg),
-            MarkCollectedError::Db(err) => Self::Database(err),
+            MarkCollectedError::Db(err) => Self::from(err),
         }
     }
 }
@@ -773,7 +773,7 @@ impl From<RevertCollectedError> for crate::AppError {
     fn from(e: RevertCollectedError) -> Self {
         match e {
             RevertCollectedError::Invalid(msg) => Self::Message(msg),
-            RevertCollectedError::Db(err) => Self::Database(err),
+            RevertCollectedError::Db(err) => Self::from(err),
         }
     }
 }
@@ -804,7 +804,7 @@ impl From<WithdrawSubmittedError> for crate::AppError {
     fn from(e: WithdrawSubmittedError) -> Self {
         match e {
             WithdrawSubmittedError::Invalid(msg) => Self::Message(msg),
-            WithdrawSubmittedError::Db(err) => Self::Database(err),
+            WithdrawSubmittedError::Db(err) => Self::from(err),
         }
     }
 }
