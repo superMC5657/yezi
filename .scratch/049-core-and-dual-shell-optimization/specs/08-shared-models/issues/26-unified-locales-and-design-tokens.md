@@ -62,3 +62,4 @@ Blocked by: 05, 18, 21, 23
 - 最终 Linux 冻结源码：Core 架构 24/24；GPUI 以 `cargo test --locked -p yezi-gpui --no-run` 真编译并从固定 ELF 完整执行，477 通过、0 失败；3 个仓库既有的 ignored，按 `AGENTS.override.md` 仅过滤 3 个云端 Unix socket 测试。主题子集 10/10、i18n 13/13；`cargo fmt --all -- --check` 及 GPUI `clippy --all-targets -- -D warnings` 均退出 0。真实 CSS 原样、注释、恢复各 1/1；浅色、深色、字重和别名各退出 101 且原文件逐字节恢复。
 - `pnpm --dir apps/tauri check --maxWorkers=1` 含 TypeScript，Vitest 183 文件 1964/1964；`build`/`build:demo` 各退出 0。实际构建产物 EN 58.37 kB、ZH 58.22 kB，为独立异步分块（旧基线分别 56.59/56.56 kB），没有将词典移入入口包。三条 JSON 负向变异与旧设置查询退出 1；新查询和恢复后的词典检查退出 0。
 - GPUI 是 Linux 测试平台离屏运行，前端是 Vitest/打包产物；未跑 Windows/macOS 原生壳或原生 WebView，不做跨平台渲染签收声明。
+- 实现与关联验证提交：`88b2fbd8`。

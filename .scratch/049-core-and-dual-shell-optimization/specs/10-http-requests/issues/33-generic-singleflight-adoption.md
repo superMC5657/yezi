@@ -69,3 +69,4 @@ Blocked by: 24, 32
 - 附加黑盒：先入请求取消后服务端看到 TCP EOF，仍附着的调用接手，恰好再发生 1 次 release 请求；末个调用取消也在放响应门前观察到 EOF，SQLite 没有写入详情，新请求能完成。两个独立实例的同键不相互等待。A 被放行的迟到 200、迟到 401、相同 token 重登均不能替换 B 的 SQLite 详情、README 和 release ETag；旧 401 不进入吊销通道，当前 B 的真实 401 仍通知当前世代。普通读取与强刷能各自进行，晚回的普通读取不覆盖强刷结果；实际目录清单五路同参强刷共用一波，下一次强刷另起请求。
 - 最终完整命令 cargo test --locked --offline -p yezi-core -p yezi-catalog -p yezi-net --lib：Core 224 过（11 个原有 ignore）、Catalog 459 过，Net 143 过，共 826 通过、0 失败、0 额外过滤。cargo fmt --all --check 通过；原手写 DOFORCE_INFLIGHT 与 InflightCleanup 已删除。验收未运行原生 Windows/macOS 或客户端画面，不将定向回环声称为整个工作区或外网验收。
 - 真回环 ELF SHA-256：基线 1cb7f82a32643799425146fd7082c8918f84608cf9de1fab61042b178ea52dec；候选 59daff631b051d3b66afc4a9b34e74756722a416074c59186470eeb7177ccf81。取消/隔离服务器明细 SHA-256：fe44e970487d4920b20ad5ba618b6d75404866439cd12e6d1a024385d4ac3daf。
+- 实现与关联验证提交：`4f3349f9`。
