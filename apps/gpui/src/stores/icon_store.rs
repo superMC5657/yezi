@@ -6,9 +6,13 @@
 //! - [`AssetImageCache`]：面向 `CachedAvatar` 与 Markdown/讨论插图的内存 LRU 缓存，
 //!   调用 `yezi-core` `detail().fetch_or_cache_asset` 落盘并返回本地 `PathBuf`。
 
+pub(super) mod order;
+
+use self::order::Recency;
 use super::{view_dependencies::ViewDependencies, Resource};
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use gpui::{App, Context, Global};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -18,7 +22,7 @@ use yezi_core::icons::{IconCycleResult, IconFetchCtx, IconHit, IconReadyPayload}
 
 pub use yezi_core::icons::IconLane;
 
-/// 图标内存容器与预热队列的单表条数上限（FIFO 淘汰，已落盘条目淘汰后由后端重新读取）。
+/// 图标内存容器与预热队列的单表条数上限（LRU 淘汰，已落盘条目淘汰后由后端重新读取）。
 pub const ICON_STORE_MAX_ENTRIES: usize = 600;
 /// 列表组装图标预热单批上限。
 pub const ASSEMBLED_ROW_ICON_QUEUE_CAP: usize = 30;
@@ -320,23 +324,21 @@ impl GenGateSlot {
     }
 }
 
-fn insert_bounded_fifo<V>(
+fn insert_bounded_lru<V>(
     map: &mut HashMap<String, V>,
-    order: &mut VecDeque<String>,
+    order: &mut Recency<String>,
     key: String,
     value: V,
     max_entries: usize,
-) {
-    if !map.contains_key(&key) {
-        order.push_back(key.clone());
-    }
+) -> Option<String> {
+    order.touch(&key);
     map.insert(key, value);
-    while map.len() > max_entries {
-        let Some(oldest) = order.pop_front() else {
-            break;
-        };
-        map.remove(&oldest);
+    if map.len() <= max_entries {
+        return None;
     }
+    let oldest = order.pop_oldest()?;
+    map.remove(&oldest);
+    Some(oldest)
 }
 
 pub(super) struct IconWrites(pub HashMap<String, String>);
@@ -349,10 +351,10 @@ pub struct IconStore {
     views: ViewDependencies,
     changed: HashSet<Resource>,
     entries: HashMap<String, IconEntry>,
-    entry_order: VecDeque<String>,
+    entry_order: RefCell<Recency<String>>,
     choices: HashMap<String, IconChoices>,
     url_to_path: HashMap<String, PathBuf>,
-    url_order: VecDeque<String>,
+    url_order: RefCell<Recency<String>>,
     source_url_by_id: HashMap<String, String>,
     pending_urls: HashMap<String, HashSet<String>>,
     preload_queue: HashMap<String, HashSet<String>>,
@@ -379,10 +381,10 @@ impl IconStore {
             views: Default::default(),
             changed: HashSet::new(),
             entries: HashMap::new(),
-            entry_order: VecDeque::new(),
+            entry_order: RefCell::default(),
             choices: HashMap::new(),
             url_to_path: HashMap::new(),
-            url_order: VecDeque::new(),
+            url_order: RefCell::default(),
             source_url_by_id: HashMap::new(),
             pending_urls: HashMap::new(),
             preload_queue: HashMap::new(),
@@ -412,7 +414,9 @@ impl IconStore {
         if key.is_empty() {
             return None;
         }
-        self.entries.get(&key)
+        let entry = self.entries.get(&key)?;
+        self.entry_order.borrow_mut().touch(&key);
+        Some(entry)
     }
 
     /// 读取已落盘且非 L5 显式徽章的本地路径。
@@ -435,9 +439,12 @@ impl IconStore {
         if norm.is_empty() {
             return None;
         }
-        self.url_to_path
+        let path = self
+            .url_to_path
             .get(&norm)
-            .filter(|p| is_local_image_path(p))
+            .filter(|p| is_local_image_path(p))?;
+        self.url_order.borrow_mut().touch(&norm);
+        Some(path)
     }
 
     /// 渲染阶段只读判断：该远端图标是否需要调度后台落盘请求（避免重复 `defer`）。
@@ -663,14 +670,8 @@ impl IconStore {
     fn remember_entry(&mut self, id_lower: String, entry: IconEntry, cx: &mut Context<Self>) {
         let old = self.entries.get(&id_lower);
         if old == Some(&entry) {
+            self.entry_order.get_mut().touch(&id_lower);
             return;
-        }
-        if old.is_none() && self.entries.len() == ICON_STORE_MAX_ENTRIES {
-            if let Some(evicted) = self.entry_order.front() {
-                self.choices.remove(evicted);
-                self.source_url_by_id.remove(evicted);
-                self.retried_decode_failures.remove(evicted);
-            }
         }
         if entry.is_explicit_badge {
             self.choices.remove(&id_lower);
@@ -689,23 +690,28 @@ impl IconStore {
         {
             self.changed(Resource::Icon(id_lower.clone()), cx);
         }
-        insert_bounded_fifo(
+        if let Some(evicted) = insert_bounded_lru(
             &mut self.entries,
-            &mut self.entry_order,
+            self.entry_order.get_mut(),
             id_lower,
             entry,
             ICON_STORE_MAX_ENTRIES,
-        );
+        ) {
+            self.choices.remove(&evicted);
+            self.source_url_by_id.remove(&evicted);
+            self.retried_decode_failures.remove(&evicted);
+        }
     }
 
     fn remember_url_path(&mut self, url_norm: String, path: PathBuf, cx: &mut Context<Self>) {
         if self.url_to_path.get(&url_norm) == Some(&path) {
+            self.url_order.get_mut().touch(&url_norm);
             return;
         }
         self.changed(Resource::IconUrl(url_norm.clone()), cx);
-        insert_bounded_fifo(
+        let _ = insert_bounded_lru(
             &mut self.url_to_path,
-            &mut self.url_order,
+            self.url_order.get_mut(),
             url_norm,
             path,
             ICON_STORE_MAX_ENTRIES,
@@ -731,14 +737,14 @@ impl IconStore {
         self.choices.clear();
         self.entries.retain(|_, e| e.is_explicit_badge);
         self.url_to_path.clear();
-        for id in std::mem::take(&mut self.entry_order) {
+        for id in std::mem::take(self.entry_order.get_mut()).into_oldest() {
             if self.entries.contains_key(&id) {
-                self.entry_order.push_back(id);
+                self.entry_order.get_mut().touch(&id);
             } else {
                 self.changed(Resource::Icon(id), cx);
             }
         }
-        for url in std::mem::take(&mut self.url_order) {
+        for url in std::mem::take(self.url_order.get_mut()).into_oldest() {
             self.changed(Resource::IconUrl(url), cx);
         }
     }
@@ -1235,7 +1241,7 @@ impl IconStore {
         {
             let norm = normalize_url_key(url);
             self.url_to_path.remove(&norm);
-            self.url_order.retain(|k| k != &norm);
+            self.url_order.get_mut().remove(&norm);
             self.changed(Resource::IconUrl(norm.clone()), cx);
             self.backoff_until.insert(
                 norm,
@@ -1269,7 +1275,7 @@ impl IconStore {
                 .collect();
             for url in stale {
                 self.url_to_path.remove(&url);
-                self.url_order.retain(|k| k != &url);
+                self.url_order.get_mut().remove(&url);
                 self.changed(Resource::IconUrl(url), cx);
             }
             self.changed(Resource::Icon(key.clone()), cx);
@@ -1956,6 +1962,48 @@ impl AssetImageCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn icon_entry_and_url_hits_protect_hot_items_from_capacity_eviction(cx: &mut TestAppContext) {
+        let store = cx.new(|_| IconStore::new());
+        let path = PathBuf::from("local/icon.png");
+        store.update(cx, |store, cx| {
+            let put = |store: &mut IconStore, n, cx: &mut Context<IconStore>| {
+                store.remember_entry(
+                    format!("sample/tool-{n}"),
+                    IconEntry {
+                        path: Some(path.clone()),
+                        level: 1,
+                        is_explicit_badge: false,
+                    },
+                    cx,
+                );
+                store.remember_url_path(
+                    format!("https://example.invalid/{n}.png"),
+                    path.clone(),
+                    cx,
+                );
+            };
+            for n in 0..ICON_STORE_MAX_ENTRIES {
+                put(store, n, cx);
+            }
+            assert!(store.resolved_path("sample/tool-0").is_some());
+            assert!(store
+                .cached_path_for_url("https://example.invalid/0.png")
+                .is_some());
+            put(store, ICON_STORE_MAX_ENTRIES, cx);
+            assert_eq!(store.entry_count(), ICON_STORE_MAX_ENTRIES);
+            assert!(store.resolved_path("sample/tool-0").is_some());
+            assert!(store.resolved_path("sample/tool-1").is_none());
+            assert!(store
+                .cached_path_for_url("https://example.invalid/0.png")
+                .is_some());
+            assert!(store
+                .cached_path_for_url("https://example.invalid/1.png")
+                .is_none());
+        });
+    }
+
     use gpui::{AppContext as _, TestAppContext};
     use std::fs;
 
