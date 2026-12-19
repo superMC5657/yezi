@@ -38,7 +38,6 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
 
   return (
     <>
-      <UninstallHistoryRow />
       <div className="settings-row">
         <div className="settings-row-info">
           <span style={{ fontWeight: 510 }}>{t('settings.download_dir')}</span>
@@ -216,6 +215,8 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
           )
         )}
       </div>
+
+      <UninstallHistoryRow />
     </>
   );
 };

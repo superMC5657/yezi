@@ -1,4 +1,5 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { tauriApi } from '../../../services/api';
 import type { UninstallHistory } from '../../../services/api/installer';
@@ -8,6 +9,12 @@ import { formatBytes } from '../../../utils/appHelper';
 
 const PAGE = 20;
 type HistoryAction = 'rescan' | 'restore' | 'delete_backup';
+
+const cardStyle: CSSProperties = {
+  display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 8px', userSelect: 'text',
+  borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', background: 'var(--bg-acrylic)',
+};
+const metaStyle: CSSProperties = { fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' };
 
 export function UninstallHistoryRow() {
   const { t } = useTranslation();
@@ -73,50 +80,74 @@ export function UninstallHistoryRow() {
     }
   };
 
-  return <div className="settings-row" style={{ display: 'block', overflowWrap: 'anywhere' }}>
-    <button className="btn-fluent btn-secondary" disabled={busy} onClick={() => {
-      if (rows) setRows(undefined);
-      else void refresh(0);
-    }}>{t('uninstall_review.history')}</button>
-    {rows && <>
-      <button className="btn-fluent btn-compact" disabled={busy}
-        onClick={() => void refresh()}>{t('uninstall_review.refresh')}</button>
-      <p>{t('uninstall_review.help')}</p>
-    </>}
-    {error && <p><InlineNotice tone="error" role="alert">{error}</InlineNotice></p>}
-    {refreshError && <p><InlineNotice tone="warning" role="alert">
+  const open = rows !== undefined;
+
+  return <div className="settings-row"
+    style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px', overflowWrap: 'anywhere' }}>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+      <div className="settings-row-info">
+        <span style={{ fontWeight: 510 }}>{t('uninstall_review.history')}</span>
+      </div>
+      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        {open && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
+          onClick={() => void refresh()}>
+          <RefreshCw size={13} strokeWidth={1.5} />
+          <span>{t('uninstall_review.refresh')}</span>
+        </button>}
+        <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy} aria-expanded={open}
+          onClick={() => {
+            if (open) setRows(undefined);
+            else void refresh(0);
+          }}>
+          {open ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
+          <span>{open ? t('common.collapse') : t('common.expand')}</span>
+        </button>
+      </div>
+    </div>
+    {open && <span className="settings-row-desc">{t('uninstall_review.help')}</span>}
+    {error && <InlineNotice tone="error" role="alert">{error}</InlineNotice>}
+    {refreshError && <InlineNotice tone="warning" role="alert">
       {t('uninstall_review.refresh_failed')} {refreshError}
-    </InlineNotice></p>}
-    {rows && <>
-      {!rows.length && <p>{t('uninstall_review.no_history')}</p>}
+    </InlineNotice>}
+    {rows && <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {!rows.length && <div style={metaStyle}>{t('uninstall_review.no_history')}</div>}
       {rows.map(row => {
-        if (row.status === 'corrupt') return <p key={row.id}>
-          <InlineNotice tone="error" role="alert">{t('uninstall_review.corrupt')} · {row.id}</InlineNotice>
-        </p>;
+        if (row.status === 'corrupt') return <InlineNotice key={row.id} tone="error" role="alert">
+          {t('uninstall_review.corrupt')} · {row.id}
+        </InlineNotice>;
         const actions: HistoryAction[] = [];
         if (row.installation_id) {
           if (row.can_rescan) actions.push('rescan');
           if (row.can_restore) actions.push('restore');
           if (row.can_delete) actions.push('delete_backup');
         }
-        return <section key={row.id} style={{ paddingBlock: 10, userSelect: 'text' }}>
-          <strong>{row.name} {row.version}</strong> · {new Date(row.created * 1000).toLocaleString()}
-          <div>{row.installation_id || t('uninstall_review.readonly')}</div>
-          <div>{t(`uninstall_review.${row.status}`, { defaultValue: row.status })}</div>
-          <div><bdi>{row.target}</bdi></div>
-          {row.backup && <div><bdi>{row.backup}</bdi>
+        return <section key={row.id} style={cardStyle}>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 510, color: 'var(--text-primary)' }}>{row.name} {row.version}</span>
+            <span style={metaStyle}>
+              <span>{t(`uninstall_review.${row.status}`, { defaultValue: row.status })}</span>
+              {' · '}{new Date(row.created * 1000).toLocaleString()}
+            </span>
+          </div>
+          <div style={metaStyle}>{row.installation_id || t('uninstall_review.readonly')}</div>
+          <div className="text-mono" style={metaStyle}><bdi>{row.target}</bdi></div>
+          {row.backup && <div className="text-mono" style={metaStyle}><bdi>{row.backup}</bdi>
             {row.size_bytes != null && <> · {formatBytes(row.size_bytes)}</>}
           </div>}
-          {actions.map(action => <button key={action} type="button" className="btn-fluent btn-compact btn-secondary"
-            disabled={busy || !enqueue} onClick={() => void preview(row, action)}>
-            {t(`uninstall_review.${action}`)}
-          </button>)}
+          {actions.length > 0 && <div style={{ display: 'flex', gap: '6px', marginTop: 4, flexWrap: 'wrap' }}>
+            {actions.map(action => <button key={action} type="button" className="btn-fluent btn-compact btn-secondary"
+              disabled={busy || !enqueue} onClick={() => void preview(row, action)}>
+              {t(`uninstall_review.${action}`)}
+            </button>)}
+          </div>}
         </section>;
       })}
-      {offset > 0 && <button className="btn-fluent btn-compact" disabled={busy}
-        onClick={() => void refresh(offset - PAGE)}>{t('uninstall_review.previous')}</button>}
-      {more && <button className="btn-fluent btn-compact" disabled={busy}
-        onClick={() => void refresh(offset + PAGE)}>{t('uninstall_review.next')}</button>}
-    </>}
+      {(offset > 0 || more) && <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+        {offset > 0 && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
+          onClick={() => void refresh(offset - PAGE)}>{t('uninstall_review.previous')}</button>}
+        {more && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
+          onClick={() => void refresh(offset + PAGE)}>{t('uninstall_review.next')}</button>}
+      </div>}
+    </div>}
   </div>;
 }

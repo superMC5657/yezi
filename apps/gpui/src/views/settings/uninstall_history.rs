@@ -10,6 +10,7 @@ pub(super) struct Panel {
     offset: u32,
     busy: bool,
     error: Option<String>,
+    refresh_error: Option<String>,
     revision: u64,
 }
 
@@ -33,6 +34,7 @@ impl StorageSection {
             return;
         };
         self.history.error = None;
+        self.history.refresh_error = None;
         self.history.busy = true;
         let library = &self.app_store.read(cx).library;
         self.history.revision = library.history_revision;
@@ -91,7 +93,7 @@ impl StorageSection {
                 self.history.offset = offset;
             }
             Err(e) => {
-                self.history.error = Some(format!(
+                self.history.refresh_error = Some(format!(
                     "{}: {e}",
                     t(Locale::current(cx), "uninstall_review.refresh_failed")
                 ))
@@ -101,56 +103,73 @@ impl StorageSection {
 
     pub(super) fn history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let l = Locale::current(cx);
+        let theme = &YeziTheme::global(cx).clone();
+        let palette = &theme.palette;
         let busy = self.history.busy;
         let offset = self.history.offset;
-        let mut bar = h_flex().gap_2().child(
-            Button::new("uninstall-history")
-                .debug_selector(|| "history-trigger".into())
-                .label(t(l, "uninstall_review.history"))
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.history.rows.take().is_none() {
-                        this.history_action(None, 0, cx);
-                    }
-                    cx.notify()
-                })),
-        );
-        if let Some(rows) = &self.history.rows {
-            for (id, label, page, disabled) in [
-                ("history-refresh", "uninstall_review.refresh", offset, false),
-                (
-                    "history-prev",
-                    "uninstall_review.prev",
-                    offset.saturating_sub(PAGE),
-                    offset == 0,
-                ),
-                (
-                    "history-next",
-                    "uninstall_review.next",
-                    offset.saturating_add(PAGE),
-                    rows.len() < PAGE as usize,
-                ),
-            ] {
-                bar = bar.child(
-                    Button::new(id)
-                        .label(t(l, label))
-                        .disabled(busy || disabled)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.history_action(None, page, cx)),
-                        ),
-                );
-            }
+        let open = self.history.rows.is_some();
+        let mut actions = h_flex().items_center().gap(px(8.0));
+        if open {
+            actions = actions.child(settings_fill_button(
+                "history-refresh",
+                Some(YeziIcon::RefreshCw),
+                t(l, "uninstall_review.refresh"),
+                busy,
+                theme,
+                cx.listener(move |this, _, _, cx| this.history_action(None, offset, cx)),
+            ));
         }
-        let mut panel = v_flex()
-            .p_3()
-            .gap_2()
-            .child(bar)
-            .children(self.history.error.clone());
+        actions = actions.child(settings_fill_button(
+            "history-trigger",
+            Some(if open {
+                YeziIcon::ChevronUp
+            } else {
+                YeziIcon::ChevronDown
+            }),
+            t(
+                l,
+                if open {
+                    "common.collapse"
+                } else {
+                    "common.expand"
+                },
+            ),
+            busy,
+            theme,
+            cx.listener(|this, _, _, cx| {
+                if this.history.rows.take().is_none() {
+                    this.history_action(None, 0, cx);
+                }
+                cx.notify()
+            }),
+        ));
+        let mut panel = settings_col_row(true, 8.0, theme)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(settings_row_label(t(l, "uninstall_review.history"), theme))
+                    .child(actions),
+            )
+            .when_some(self.history.error.clone(), |this, e| {
+                this.child(InlineNotice::new(NoticeTone::Error, e))
+            })
+            .when_some(self.history.refresh_error.clone(), |this, e| {
+                this.child(InlineNotice::new(NoticeTone::Warning, e))
+            });
         if let Some(rows) = &self.history.rows {
-            panel = panel.child(div().text_sm().child(t(l, "uninstall_review.help")));
+            let meta = || {
+                div()
+                    .text_size(theme.typography.sm)
+                    .text_color(palette.text_tertiary)
+            };
+            panel = panel.child(meta().child(t(l, "uninstall_review.help")));
             if rows.is_empty() {
-                panel = panel.child(t(l, "uninstall_review.no_history"));
+                panel = panel.child(meta().child(t(l, "uninstall_review.no_history")));
             }
+            let mut list = v_flex().w_full().gap(px(6.0));
             for (i, r) in rows.iter().enumerate() {
                 let status = match r.status.as_str() {
                     "pending" => "uninstall_review.pending",
@@ -168,26 +187,48 @@ impl StorageSection {
                     "cancelled" => "toast.uninstall_cancelled",
                     _ => "uninstall_review.uncertain",
                 };
-                let size = r
-                    .size_bytes
-                    .map(crate::utils::app_helper::format_bytes)
-                    .unwrap_or_default();
-                let mut buttons = h_flex().gap_2();
-                panel = panel
-                    .child(format!(
-                        "{} {} · {}",
-                        r.name,
-                        r.version.as_deref().unwrap_or_default(),
-                        crate::utils::time::format_utc_datetime(r.created)
-                    ))
-                    .child(div().text_sm().child(r.target.clone()))
-                    .child(div().text_sm().child(format!("{} {size}", t(l, status))))
-                    .children(r.backup.clone());
+                let size = r.size_bytes.map(crate::utils::app_helper::format_bytes);
+                let mono = || meta().font_family(theme.mono_font_family.clone());
+                let mut card = v_flex()
+                    .w_full()
+                    .gap(px(2.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(theme.radii.sm)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_panel)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(settings_row_label(
+                                format!("{} {}", r.name, r.version.as_deref().unwrap_or_default()),
+                                theme,
+                            ))
+                            .child(meta().child(format!(
+                                "{} · {}",
+                                t(l, status),
+                                crate::utils::time::format_utc_datetime(r.created)
+                            ))),
+                    )
+                    .child(mono().child(r.target.clone()))
+                    .children(r.backup.as_ref().map(|backup| {
+                        mono().child(match &size {
+                            Some(size) => format!("{backup} · {size}"),
+                            None => backup.clone(),
+                        })
+                    }));
                 if r.status == "corrupt"
                     || r.installation_id.as_deref().unwrap_or_default().is_empty()
                 {
+                    list = list.child(card);
                     continue;
                 }
+                let mut buttons = h_flex().gap_2().pt(px(4.0)).flex_wrap();
                 if let Some(path) = &r.backup {
                     let path = path.clone();
                     buttons = buttons.child(
@@ -254,7 +295,40 @@ impl StorageSection {
                             })),
                     );
                 }
-                panel = panel.child(buttons);
+                card = card.child(buttons);
+                list = list.child(card);
+            }
+            panel = panel.child(list);
+            // Like Tauri, only the page buttons that lead somewhere are shown.
+            let pages = [
+                (offset > 0).then(|| {
+                    (
+                        "history-prev",
+                        "uninstall_review.prev",
+                        offset.saturating_sub(PAGE),
+                    )
+                }),
+                (rows.len() >= PAGE as usize).then(|| {
+                    (
+                        "history-next",
+                        "uninstall_review.next",
+                        offset.saturating_add(PAGE),
+                    )
+                }),
+            ];
+            if pages.iter().any(Option::is_some) {
+                panel = panel.child(h_flex().w_full().justify_end().gap(px(8.0)).children(
+                    pages.into_iter().flatten().map(|(id, label, page)| {
+                        settings_fill_button(
+                            id,
+                            None,
+                            t(l, label),
+                            busy,
+                            theme,
+                            cx.listener(move |this, _, _, cx| this.history_action(None, page, cx)),
+                        )
+                    }),
+                ));
             }
         }
         panel
@@ -332,7 +406,16 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        assert!(vcx.debug_bounds("history-trigger").is_some());
+        // The history row sits below the scan directories and keeps its controls on the right.
+        let trigger = vcx.debug_bounds("history-trigger").unwrap();
+        let refresh = vcx.debug_bounds("history-refresh").unwrap();
+        let add_dir = vcx.debug_bounds("settings-add-scan-dir").unwrap();
+        assert!(trigger.top() > add_dir.bottom());
+        assert!(refresh.right() <= trigger.left());
+        assert!((trigger.right() - add_dir.right()).abs() < px(1.0));
+        // A single short page has nowhere to go, so no pager is drawn.
+        assert!(vcx.debug_bounds("history-prev").is_none());
+        assert!(vcx.debug_bounds("history-next").is_none());
         assert!(vcx.debug_bounds("history-delete-backup-0").is_some());
         assert!(vcx.debug_bounds("history-restore-0").is_none());
         assert!(vcx.debug_bounds("history-restore-1").is_some());
@@ -340,10 +423,31 @@ mod tests {
         assert!(vcx.debug_bounds("history-restore-2").is_none());
         assert!(vcx.debug_bounds("history-delete-backup-2").is_none());
         section.read_with(&vcx, |s, _| {
-            assert!(s.history.error.as_ref().unwrap().contains("refresh error"))
+            assert!(s.history.error.is_none());
+            assert!(s
+                .history
+                .refresh_error
+                .as_ref()
+                .unwrap()
+                .contains("refresh error"))
         });
         store.read_with(&vcx, |s, _| {
             assert_eq!(s.library.uninstall_reviews[0].token(), "ticket")
         });
+
+        // A full page past the first offers both directions.
+        section.update(&mut vcx, |section, cx| {
+            let mut rows = section.history.rows.clone().unwrap();
+            let first = rows[0].clone();
+            rows.resize(PAGE as usize, first);
+            section.finish_history(PAGE, 0, Ok(rows), None, cx);
+            cx.notify()
+        });
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(vcx.debug_bounds("history-prev").is_some());
+        assert!(vcx.debug_bounds("history-next").is_some());
     }
 }

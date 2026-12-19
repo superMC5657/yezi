@@ -1111,7 +1111,7 @@
     "cleaned": "Cleaned",
     "failed": "Skipped or failed",
     "backups": "Registry backups",
-    "history": "Uninstall history and registry backups",
+    "history": "Uninstall history and backups",
     "help": "Backups may contain private data. Normal exports omit recovery credentials. Restore never overwrites existing keys or restores permissions. Deleting a backup prevents recovery from it.",
     "retry": "To retry, rescan in Storage settings.",
     "empty": "No leftovers found",

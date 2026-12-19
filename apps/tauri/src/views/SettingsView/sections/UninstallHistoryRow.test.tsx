@@ -22,6 +22,30 @@ function Storage() {
   </ReviewContext.Provider>;
 }
 
+function openHistory() {
+  const toggle = screen.getByRole('button', { name: 'common.expand' });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(toggle);
+}
+
+it('toggles the list from the row header and hides it again on collapse', async () => {
+  api.uninstallHistory.mockResolvedValueOnce([row]);
+  render(<Storage />);
+  expect(screen.getByText('uninstall_review.history')).toBeTruthy();
+  expect(screen.queryByText('uninstall_review.refresh')).toBeNull();
+  openHistory();
+  const collapse = await screen.findByRole('button', { name: 'common.collapse' });
+  expect(collapse.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('button', { name: 'uninstall_review.refresh' })).toBeTruthy();
+  expect(screen.getByText('uninstall_review.help')).toBeTruthy();
+  expect(screen.getByText(row.target)).toBeTruthy();
+  fireEvent.click(collapse);
+  expect(screen.getByRole('button', { name: 'common.expand' }).getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText(row.target)).toBeNull();
+  expect(screen.queryByText('uninstall_review.refresh')).toBeNull();
+  expect(api.uninstallHistory).toHaveBeenCalledExactlyOnceWith(0, 21);
+});
+
 const row = {
   id: 'safe-id', name: 'App', installation_id: 'instance', version: '1.0', status: 'removed',
   backup: 'C:\\backup.reg', target: 'HKCU\\Software\\App', created: 1000, size_bytes: 200,
@@ -33,7 +57,7 @@ it('requires a second confirmation, previews by backup id and applies only the i
   api.uninstallHistory.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, status: 'restored', can_restore: false }]);
   api.previewAction.mockResolvedValueOnce(preview);
   render(<Storage />);
-  fireEvent.click(screen.getByText('uninstall_review.history'));
+  openHistory();
   fireEvent.click(await screen.findByText('uninstall_review.restore'));
   expect(api.previewAction).toHaveBeenCalledWith('safe-id', 'restore');
   expect(await screen.findByText('original key')).toBeTruthy();
@@ -49,7 +73,7 @@ it('keeps successful restore distinct from refresh failure and prevents replay',
   api.uninstallHistory.mockResolvedValueOnce([row]).mockRejectedValueOnce(new Error('history offline'));
   api.previewAction.mockResolvedValueOnce(preview);
   render(<Storage />);
-  fireEvent.click(screen.getByText('uninstall_review.history'));
+  openHistory();
   fireEvent.click(await screen.findByText('uninstall_review.restore'));
   fireEvent.click(await screen.findByText('uninstall_review.confirm_restore'));
   expect((await screen.findByRole('alert')).textContent).toContain('history offline');
@@ -62,7 +86,7 @@ it('keeps a successful rescan visible despite a refresh failure; Esc revokes its
     .mockRejectedValueOnce(new Error('refresh failed'));
   api.rescanLeftovers.mockResolvedValueOnce({ kind: 'done', token: 'scan', candidates: [], warning: 'scan result' });
   render(<Storage />);
-  fireEvent.click(screen.getByText('uninstall_review.history'));
+  openHistory();
   fireEvent.click(await screen.findByText('uninstall_review.rescan'));
   expect(await screen.findByText(/refresh failed/)).toBeTruthy();
   expect(screen.getByText('scan result')).toBeTruthy();
@@ -76,7 +100,7 @@ it('paginates, isolates corrupt rows and leaves legacy backups read-only', async
     { ...entries[20], installation_id: null }, { id: 'invalid', status: 'corrupt' },
   ]);
   render(<Storage />);
-  fireEvent.click(screen.getByText('uninstall_review.history'));
+  openHistory();
   fireEvent.click(await screen.findByText('uninstall_review.next'));
   expect(await screen.findByText(/App 20/)).toBeTruthy();
   expect(api.uninstallHistory).toHaveBeenLastCalledWith(20, 21);
@@ -92,7 +116,7 @@ it('walks a renamed macOS CLI restore without exposing actions on its external n
   ]);
   api.previewAction.mockResolvedValueOnce({ token: 'restore-managed-only', target: managed.target, detail: 'managed backup' });
   render(<Storage />);
-  fireEvent.click(screen.getByText('uninstall_review.history'));
+  openHistory();
   const owned = (await screen.findByText(managed.target)).closest('section')!;
   const neighbor = screen.getByText(external.target).closest('section')!;
   expect(within(neighbor).queryByRole('button')).toBeNull();
