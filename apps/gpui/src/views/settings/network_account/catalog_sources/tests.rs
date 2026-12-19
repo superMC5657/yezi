@@ -370,6 +370,9 @@ fn only_confirmed_corrupt_state_offers_reset_and_recovery_syncs(cx: &mut gpui::T
     store.update(cx, |store, cx| {
         store.trigger_app_event(AppEvent::DataImported, cx)
     });
+    wait_until(cx, |cx| {
+        store.read(cx).library.settings.catalog_sources_invalid
+    });
     draw(&mut v);
     assert!(v.debug_bounds(RESET).is_some());
     let (send, recv) = tokio::sync::oneshot::channel();

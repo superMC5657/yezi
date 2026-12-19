@@ -386,11 +386,10 @@ mod tests {
             )
             .unwrap();
         }
-        for _ in 0..64 {
-            tokio::task::yield_now().await;
-        }
         assert!(has_trends(&runtime, expired_later));
-        tokio::time::advance(Duration::from_secs(6 * 3600) + Duration::from_secs(1)).await;
+        // The first DB delete can precede the end of the blocking sweep. Tokio's
+        // paused clock auto-advances only after that worker has returned.
+        tokio::time::sleep(MAINTENANCE_PERIOD).await;
         let repeated = await_purge(db_path, expired_later).await;
         let at_exit = tokio::time::Instant::now();
         let drained = runtime.shutdown_within(Duration::from_millis(500)).await;
@@ -629,7 +628,10 @@ mod tests {
                 )
                 .unwrap()
         };
-        tokio::time::advance(MAINTENANCE_PERIOD - Duration::from_millis(1)).await;
+        // Let the blocking sweep finish before stepping up to the exact timer boundary.
+        let due = tokio::time::Instant::now() + MAINTENANCE_PERIOD;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::time::advance(due - tokio::time::Instant::now() - Duration::from_millis(1)).await;
         assert!(still_present(), "not before six hours");
         tokio::time::advance(Duration::from_millis(1)).await;
         let db_path = dir.path().join("yezi.db");

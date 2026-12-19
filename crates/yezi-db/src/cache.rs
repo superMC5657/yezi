@@ -690,10 +690,27 @@ pub struct AssetFile {
     created: Option<std::time::SystemTime>,
     #[cfg(unix)]
     unix_id: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    windows_id: (u64, u64),
 }
 
 impl AssetFile {
     fn inspect(path: std::path::PathBuf) -> std::io::Result<Option<Self>> {
+        #[cfg(windows)]
+        let (meta, windows_id) = {
+            use cap_fs_ext::MetadataExt;
+            use std::os::windows::fs::OpenOptionsExt;
+
+            // Read the volume and file index from the same handle as the timestamps.
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let file = std::fs::File::options()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?;
+            let id = cap_fs_ext::Metadata::from_file(&file)?;
+            (file.metadata()?, (id.dev(), id.ino()))
+        };
+        #[cfg(not(windows))]
         let meta = std::fs::symlink_metadata(&path)?;
         if !meta.is_file() {
             return Ok(None);
@@ -703,6 +720,8 @@ impl AssetFile {
             len: meta.len(),
             modified: meta.modified()?,
             created: meta.created().ok(),
+            #[cfg(windows)]
+            windows_id,
             #[cfg(unix)]
             unix_id: {
                 use std::os::unix::fs::MetadataExt;
@@ -732,13 +751,7 @@ impl AssetFile {
         let Some(current) = Self::inspect(self.path.clone())? else {
             return Ok(false);
         };
-        #[cfg(unix)]
-        if self.unix_id != current.unix_id {
-            return Ok(false);
-        }
-        Ok(self.len == current.len
-            && self.modified == current.modified
-            && self.created == current.created)
+        Ok(self == &current)
     }
 }
 
@@ -965,6 +978,20 @@ mod cache_quota_tests {
         let old = scan_asset_files(root);
         let alt = root.join("replacement.png");
         std::fs::write(&alt, b"new").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt;
+            // A rapid replacement can have the same size and both timestamps.
+            let times = std::fs::FileTimes::new()
+                .set_created(old[0].created.unwrap())
+                .set_modified(old[0].modified);
+            std::fs::File::options()
+                .write(true)
+                .open(&alt)
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+        }
         std::fs::rename(&alt, &path).unwrap();
         assert_eq!(remove_evicted_assets(root, old).0, 0);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");

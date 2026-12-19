@@ -10784,6 +10784,7 @@ dependencies = [
 name = "yezi-db"
 version = "0.3.1"
 dependencies = [
+ "cap-fs-ext",
  "log",
  "rusqlite",
  "serde",
