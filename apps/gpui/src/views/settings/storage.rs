@@ -1,5 +1,5 @@
 //! 设置第 3 节：存储与安装（`StorageSection`）：
-//! 下载目录、便携版目录（GPUI 原生目录选择器），以及自定义扫描目录管理（最多 20 条，含不存在警示）。
+//! 下载目录、便携版目录（GPUI 原生目录选择器）、自定义扫描目录管理（最多 20 条，含不存在警示），以及末行的卸载记录与备份。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
@@ -317,7 +317,6 @@ impl Render for StorageSection {
         let dirs_count = self.scan_dirs.len();
         let card_body = v_flex()
             .w_full()
-            .child(self.history_panel(cx))
             .child(dir_row(
                 "dl-dir",
                 "settings.download_dir",
@@ -333,7 +332,7 @@ impl Render for StorageSection {
                 cx,
             ))
             .child(
-                settings_col_row(true, 8.0, theme)
+                settings_col_row(false, 8.0, theme)
                     .child(
                         h_flex()
                             .w_full()
@@ -447,7 +446,8 @@ impl Render for StorageSection {
                             ))
                         })
                     }),
-            );
+            )
+            .child(self.history_panel(cx));
 
         settings_section(
             "settings-section-storage",

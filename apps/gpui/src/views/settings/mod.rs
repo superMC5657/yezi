@@ -193,9 +193,12 @@ pub(super) fn settings_fill_button_ext(
 ) -> AnyElement {
     let palette = &theme.palette;
     let id = id.into();
+    let label = label.into();
     h_flex()
         .debug_selector(|| id.to_string())
         .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
         .flex_shrink_0()
         .h(theme.control(28.0))
         .px(px(8.0))
@@ -212,7 +215,10 @@ pub(super) fn settings_fill_button_ext(
         .whitespace_nowrap()
         .when(disabled, |s| s.opacity(0.45))
         .when(!disabled, |s| {
-            s.cursor_pointer()
+            // A focused element turns Enter/Space into a keyboard click on `on_click`.
+            s.tab_index(0)
+                .focus_visible(|f| f.border_color(palette.brand_primary))
+                .cursor_pointer()
                 .hover(|h| {
                     h.bg(palette.bg_fill_control_hover)
                         .text_color(palette.text_primary)
@@ -220,7 +226,7 @@ pub(super) fn settings_fill_button_ext(
                 .on_click(on_click)
         })
         .when_some(icon, |this, ic| this.child(Icon::new(ic).size(px(13.0))))
-        .child(label.into())
+        .child(label)
         .when_some(suffix, |this, el| this.child(el))
         .into_any_element()
 }
@@ -548,6 +554,42 @@ mod tests {
     use crate::theme;
     use gpui::{size, TestAppContext, VisualTestContext};
     use gpui_component::Root;
+
+    #[gpui::test]
+    fn fill_buttons_take_keyboard_focus_and_skip_disabled(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct Buttons(Rc<RefCell<Vec<&'static str>>>);
+        impl Render for Buttons {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = YeziTheme::global(cx).clone();
+                h_flex().children([("first", false), ("disabled", true), ("last", false)].map(
+                    |(id, disabled)| {
+                        let events = self.0.clone();
+                        settings_fill_button(id, None, id, disabled, &theme, move |_, _, _| {
+                            events.borrow_mut().push(id)
+                        })
+                    },
+                ))
+            }
+        }
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            theme::init(cx);
+            let v = cx.new(|_| Buttons(events.clone()));
+            Root::new(v, window, cx)
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        for (navigation, key) in [("tab", "enter"), ("tab", "space"), ("shift-tab", "space")] {
+            press_card_key(&mut vcx, navigation);
+            press_card_key(&mut vcx, key);
+        }
+        assert_eq!(*events.borrow(), ["first", "last", "first"]);
+    }
 
     #[gpui::test]
     fn round_two_settings_clear_search_returns_focus_to_the_query(cx: &mut TestAppContext) {
