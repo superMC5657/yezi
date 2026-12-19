@@ -20,7 +20,7 @@ Single-context layout: one `CONTEXT.md` + `docs/adr/` at the repo root. See `doc
 
 - **Catalog (`superMC5657/yezi-catalog`)**: Manifest source in `config/yezi.toml` (`[catalog].default_source_url`), offline fallback `assets/data/catalog.json` (ADR-0009).
 - **Launchpad (`superMC5657/yezi-launchpad`)**: Local repo at `z:\web_workplace\yezi-launchpad`. Manifest source in `config/yezi.toml` (`[launchpad].default_source_url`), snapshot in `launchpad_feed_cache`, never written into catalog tables (ADR-0029).
-- **Website (`superMC5657/yezi-web`)**: Local repo at `z:\web_workplace\yezi-web`. Live demo build in `apps/tauri/vite.demo.config.ts`.
+- **Website (`superMC5657/yezi-webx`)**: Local repo at `z:\web_workplace\yezi-webx`. Live demo build in `apps/tauri/vite.demo.config.ts`.
 
 ## Rules
 

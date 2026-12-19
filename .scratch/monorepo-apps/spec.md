@@ -54,7 +54,7 @@
 - 在 pnpm-workspace.yaml 仅登记 apps/tauri，保留 allowBuilds。拆分根与应用脚本，更新锁文件 importer，检查依赖版本无意外漂移。根目录保留 bump、release、icons，确保脚本能定位应用内 CLI。同步修改 Node 和 xtask 两套版本工具及测试，比较 dry-run 写入目标。
 - 统一 Vite、Vitest、TypeScript 对根 config.toml、catalog.json、yezi-model 数据和 tests/fixtures 的解析。检查开发服务器访问范围、HTML 资源、IPC 命令对齐、窗口尺寸、禁止直接调用和计数显示等测试的扫描根，断言扫描结果非空。
 - Tauri 命令从 apps/tauri 执行，验证 beforeDevCommand、beforeBuildCommand 和 ../dist。同步更新 ci.yml 的上传与下载路径、release-tauri.yml 的版本读取和各平台构建工作目录，保留根 target 产物收集。
-- Demo 的 src/demo/handlers/plugins.ts 显式读取根 package.json，测试返回的版本为根版本加 `-demo`，防止相对导入误读应用清单。Demo 本地默认路径从仓库根推导至 yezi-web/public/live-demo。CI 显式指定仓库内绝对输出目录并让 deploy-demo.yml 从同处读取。因 emptyOutDir 会清空目标，验收只写独立临时目录，检查 base、静态资源和模拟数据，禁止覆盖网站或实际部署。
+- Demo 的 src/demo/handlers/plugins.ts 显式读取根 package.json，测试返回的版本为根版本加 `-demo`，防止相对导入误读应用清单。Demo 本地默认路径从仓库根推导至 yezi-webx/public/live-demo。CI 显式指定仓库内绝对输出目录并让 deploy-demo.yml 从同处读取。因 emptyOutDir 会清空目标，验收只写独立临时目录，检查 base、静态资源和模拟数据，禁止覆盖网站或实际部署。
 - 验收包括冻结安装、Web 检查、双端启动、三平台构建及无发布的打包检查。更新 README、中文 README、CONTRIBUTING、CONTEXT 和相关操作文档，补充 ADR 记录目录与资源归属。核对旧路径残留，历史提案可保留原文。
 
 ### 4. 拆开 CI 依赖图

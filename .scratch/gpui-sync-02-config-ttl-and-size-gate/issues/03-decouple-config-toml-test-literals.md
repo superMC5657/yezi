@@ -23,7 +23,7 @@ Blocked by: 01, 02
   - `crates/yezi-core/src/trends/tests.rs`
   - `crates/yezi-core/src/userdata/tests.rs`
   - `crates/yezi-gpui/src/views/settings/client_update_row.rs`（测试段）
-  - `crates/yezi-gpui/src/modals/share_badge.rs` & `utils/share_badge.rs`（测试段，如存在 `yezi-web.pages.dev` 等硬编码断言）
+  - `crates/yezi-gpui/src/modals/share_badge.rs` & `utils/share_badge.rs`（测试段，如存在 `yezi-webx.pages.dev` 等硬编码断言）
 - Do not modify:
   - 生产业务逻辑行为（本 Issue 仅改造测试断言与少量测试辅助读取）
 

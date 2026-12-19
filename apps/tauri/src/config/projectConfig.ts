@@ -52,10 +52,10 @@ const FALLBACK_CONFIG: ProjectConfigSnapshot = {
     defaultSourceUrl: 'https://raw.githubusercontent.com/superMC5657/yezi-launchpad/main/launchpad.json',
     discussionsRepo: 'superMC5657/yezi-launchpad',
     submitIssueUrl: 'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml',
-    submitWebUrl: 'https://yezi-web.pages.dev/launchpad/submit',
+    submitWebUrl: 'https://yezi-webx.pages.dev/launchpad/submit',
   },
   site: {
-    webBaseUrl: 'https://yezi-web.pages.dev',
+    webBaseUrl: 'https://yezi-webx.pages.dev',
     appRepo: 'superMC5657/yezi',
   },
   licenseGate: {

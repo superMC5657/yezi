@@ -291,7 +291,7 @@ mod logo_extraction_tests {
             Some("https://example.com/logo.png")
         );
 
-        let linked = "<div align=\"center\"><a href=\"https://yezi-web.pages.dev\"><img src=\"src-tauri/icons/128x128@2x.png\" width=\"112\" alt=\"YeZi\"></a></div>\n";
+        let linked = "<div align=\"center\"><a href=\"https://yezi-webx.pages.dev\"><img src=\"src-tauri/icons/128x128@2x.png\" width=\"112\" alt=\"YeZi\"></a></div>\n";
         assert_eq!(
             CatalogService::extract_logo_from_readme(linked, "superMC5657", "yezi").as_deref(),
             Some("https://raw.githubusercontent.com/superMC5657/yezi/HEAD/src-tauri/icons/128x128%402x.png")

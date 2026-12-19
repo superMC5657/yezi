@@ -262,7 +262,7 @@ mod identity_tests {
 identifier = "com.yezi.app"
 channel = "{channel}"
 [site]
-web_base_url = "https://yezi-web.pages.dev/"
+web_base_url = "https://yezi-webx.pages.dev/"
 "#
         ))
         .expect("parse");
@@ -278,7 +278,7 @@ web_base_url = "https://yezi-web.pages.dev/"
         let stable = identity("stable");
         assert_eq!(stable.effective_identifier(), "com.yezi.app");
         assert_eq!(stable.manufacturer(), "yezi");
-        assert_eq!(stable.homepage, "https://yezi-web.pages.dev");
+        assert_eq!(stable.homepage, "https://yezi-webx.pages.dev");
         assert_eq!(stable.mirror_prefix, "https://gh-proxy.com/");
     }
 

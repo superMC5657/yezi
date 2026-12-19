@@ -25,7 +25,7 @@
 
 3. **`xtask` 多处硬编码违背 `config.toml` SSOT**（`AGENTS.md`、`CONTEXT.md`「统一配置中枢」）
    - **位置**: `xtask/src/workspace.rs:6, 10`、`xtask/src/latest_json.rs:158, 198`
-   - **事实**: 已读取根 `config.toml` 的 `[app].channel`，但仍硬编码 `BUNDLE_ID = "com.yezi.app"`、`HOMEPAGE = "https://yezi-web.pages.dev"` 与 `"https://gh-proxy.com/"`，未从 `config.toml` 的 `[app].identifier`、`[site].web_base_url`、`[network].default_mirror_url` 读取。
+   - **事实**: 已读取根 `config.toml` 的 `[app].channel`，但仍硬编码 `BUNDLE_ID = "com.yezi.app"`、`HOMEPAGE = "https://yezi-webx.pages.dev"` 与 `"https://gh-proxy.com/"`，未从 `config.toml` 的 `[app].identifier`、`[site].web_base_url`、`[network].default_mirror_url` 读取。
 
 4. **`ui_prefs` 平台筛选键与 `yezi-core` 权威常量分叉**（SSOT 偏离）
    - **位置**: `crates/yezi-gpui/src/stores/platform_filter.rs:9`、`crates/yezi-gpui/src/stores/app_store.rs:241-270` vs `crates/yezi-core/src/db/settings.rs:133`

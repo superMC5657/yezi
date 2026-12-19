@@ -43,7 +43,7 @@ ${UnStrLoc}
   !define VERSIONWITHBUILD "0.2.4.0"
 !endif
 !ifndef HOMEPAGE
-  !define HOMEPAGE "https://yezi-web.pages.dev"
+  !define HOMEPAGE "https://yezi-webx.pages.dev"
 !endif
 !ifndef INSTALLMODE
   !define INSTALLMODE "currentUser"

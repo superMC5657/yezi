@@ -83,7 +83,7 @@ discussions_repo = "superMC5657/yezi-launchpad"
 # 作者提交作品预填 GitHub Issue Form 地址（默认由 [compile_locks] 锁定）
 submit_issue_url = "https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml"
 # 官网广场投稿说明页地址（默认由 [compile_locks] 锁定）
-submit_web_url = "https://yezi-web.pages.dev/launchpad/submit"
+submit_web_url = "https://yezi-webx.pages.dev/launchpad/submit"
 
 [logging]
 # 日志最长保留天数
@@ -101,7 +101,7 @@ doforce_url = "https://trend.doforce.dpdns.org/repo"
 
 [site]
 # 官网根地址（默认由 [compile_locks] 锁定，用于分享徽章着陆页）
-web_base_url = "https://yezi-web.pages.dev"
+web_base_url = "https://yezi-webx.pages.dev"
 # YeZi 主仓库坐标（默认由 [compile_locks] 锁定，用于客户端自更新降级页）
 app_repo = "superMC5657/yezi"
 

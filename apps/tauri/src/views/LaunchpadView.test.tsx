@@ -89,7 +89,7 @@ function feed(spotlight: LaunchpadEntry[], items: LaunchpadEntry[]): LaunchpadFe
     items,
     discussions_repo: 'superMC5657/yezi-launchpad',
     submit_issue_url: 'https://github.com/x/issues/new',
-    submit_web_url: 'https://yezi-web.pages.dev/launchpad/submit',
+    submit_web_url: 'https://yezi-webx.pages.dev/launchpad/submit',
     is_stale: false,
   };
 }

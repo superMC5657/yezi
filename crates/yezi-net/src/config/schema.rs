@@ -368,7 +368,7 @@ fn default_launchpad_submit_issue_url() -> String {
 }
 
 fn default_launchpad_submit_web_url() -> String {
-    "https://yezi-web.pages.dev/launchpad/submit".to_string()
+    "https://yezi-webx.pages.dev/launchpad/submit".to_string()
 }
 
 impl Default for LaunchpadConfig {
@@ -448,7 +448,7 @@ pub struct SiteConfig {
 }
 
 fn default_site_web_base_url() -> String {
-    "https://yezi-web.pages.dev".to_string()
+    "https://yezi-webx.pages.dev".to_string()
 }
 
 fn default_site_app_repo() -> String {

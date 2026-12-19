@@ -84,7 +84,7 @@ function stubFor(cmd: string): unknown {
     case 'get_runtime_config':
       return {
         online_search_page_size: 20,
-        web_base_url: 'https://yezi-web.pages.dev',
+        web_base_url: 'https://yezi-webx.pages.dev',
         app_repo: 'superMC5657/yezi',
         launchpad_discussions_repo: 'superMC5657/yezi-launchpad',
         launchpad_submit_issue_url:

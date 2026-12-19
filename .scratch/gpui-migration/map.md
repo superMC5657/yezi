@@ -10,7 +10,7 @@
 
 1. **UI 框架**：`gpui` + `gpui-component`（输入框含 IME、浮层、虚拟列表、Markdown），主题层完整覆写为 YeZi **Linear 去彩单色（D4）** Token。
 2. **完全 GPUI，零 Web 前端**：`gpui` 分支自 Group 1 起删除 `src-tauri/` 桌面壳、`src/` React 前端、Live Demo（`vite.demo.config.ts`、`src/demo/`、`deploy-demo.yml`）与全部 Node 工具链（`package.json`、`pnpm-*`、`node_modules`、`vite*`、`tsconfig.json`、`vitest.config.ts`、`index.html`）。不设过渡期 Tauri 薄壳，不保留任何 Live Demo。
-3. **双版本并行开发**：`main` 分支继续开发并发布 Tauri + React 版（含 Live Demo 与 `yezi-web` 集成，本路线图不触碰）；`gpui` 分支独立推进，二者长期共存（见 §3）。
+3. **双版本并行开发**：`main` 分支继续开发并发布 Tauri + React 版（含 Live Demo 与 `yezi-webx` 集成，本路线图不触碰）；`gpui` 分支独立推进，二者长期共存（见 §3）。
 4. **发版工具链纯 Rust**：`scripts/*.mjs`（`build-latest-json` / `bump-version` / `release` / `gen-app-icon`）移植为 `xtask` crate（`cargo xtask <cmd>`），签名与图标烘焙不再依赖 `tauri signer` / `tauri icon`。
 5. **客户端自更新**：`yezi-core` 纯 Rust 自更新，兼容既有 `latest.json` / `latest-cn.json` 双清单 Schema 与 minisign 公钥（Tauri 签名密钥原样复用）。
 6. **领域与规范零妥协**：完整保留 D1–D10、双维目录筛选、`docs/count-display.md`、`docs/notifications.md` 五态通知、双语单一真源与 `config.toml` `[compile_locks]`（ADR-0034）。
