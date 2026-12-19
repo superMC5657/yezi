@@ -5,6 +5,16 @@ const VIRTUALIZE_ABOVE = 40;
 const OVERSCAN = 5;
 const TABBABLE = 'button, a[href], input:not([type="hidden"]), select, textarea, [tabindex], [contenteditable="true"]';
 
+// The positioned .content-area ends the offset chain. Layout offsets use the
+// same units as scrollTop, even when CSS zoom scales the viewport rectangles.
+function feedOffset(node: HTMLElement, root: HTMLElement): number {
+  let offset = node.offsetTop;
+  for (let parent = node.offsetParent; parent instanceof HTMLElement && parent !== root; parent = parent.offsetParent) {
+    offset += parent.offsetTop + parent.clientTop;
+  }
+  return offset;
+}
+
 interface VirtualFeedProps<T> {
   items: readonly T[];
   rowKey: (row: T) => string;
@@ -37,9 +47,7 @@ export function VirtualFeed<T>({
     }
     const measure = () => {
       const scrollRoot = root.clientHeight > 0 ? root : null;
-      const margin = scrollRoot
-        ? node.getBoundingClientRect().top - root.getBoundingClientRect().top - root.clientTop + root.scrollTop
-        : 0;
+      const margin = scrollRoot ? feedOffset(node, scrollRoot) : 0;
       setGeometry((prev) => prev?.root === scrollRoot && prev.margin === margin ? prev : { root: scrollRoot, margin });
     };
     measure();
@@ -88,6 +96,7 @@ export function VirtualFeed<T>({
   });
 
   const virtual = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
   useLayoutEffect(() => {
     if (!pendingFocus || !list.current) return;
     const index = indexByKey.get(pendingFocus.key);
@@ -124,7 +133,8 @@ export function VirtualFeed<T>({
 
   const span = (first: number, last: number, size: number) => (
     <div
-      key={`gap:${first}-${last}`}
+      // Keep the leading spacer mounted as its end moves with the viewport.
+      key={`gap:${first}`}
       data-virtual-gap
       tabIndex={0}
       style={{ height: Math.max(0, size), flexShrink: 0, pointerEvents: 'none' }}
@@ -156,13 +166,15 @@ export function VirtualFeed<T>({
       position = item.end + gap;
     }
     if (index < items.length) {
-      nodes.push(span(index, items.length - 1, virtualizer.getTotalSize() + (geometry?.margin ?? 0) - position));
+      nodes.push(span(index, items.length - 1, totalSize + (geometry?.margin ?? 0) - position));
     }
   }
 
   return (
     <div
       ref={list}
+      // WebKit can clamp scrollTop between removing old spacers and inserting new ones.
+      style={enabled ? { minHeight: totalSize } : undefined}
       className={`${className} virtual-feed`}
       data-testid={testId}
       data-windowed={enabled ? '' : undefined}
