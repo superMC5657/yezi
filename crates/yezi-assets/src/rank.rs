@@ -449,12 +449,31 @@ pub fn mark_recommended_asset(releases: &mut [ReleaseAsset], repo: &str) {
 
 /// 按指定宿主相关度降序排列资产并写入 `recommended`。
 pub fn sort_assets_for_host(releases: &mut [ReleaseAsset], repo: &str, host: TargetHost) {
-    releases.sort_by(|a, b| {
-        score_asset_for_repo_and_host(b, repo, host)
-            .cmp(&score_asset_for_repo_and_host(a, repo, host))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    order_assets(releases, repo, host, false);
     mark_recommended_asset_for_host(releases, repo, host);
+}
+
+/// Order the final UI projection without recomputing authorization or recommendation.
+/// Cached keys keep scoring and the tie key to one calculation per asset.
+pub fn order_projected_assets(releases: &mut [ReleaseAsset], repo: &str, host: TargetHost) {
+    order_assets(releases, repo, host, true);
+}
+
+fn order_assets(
+    releases: &mut [ReleaseAsset],
+    repo: &str,
+    host: TargetHost,
+    prefer_recommended: bool,
+) {
+    use std::cmp::Reverse;
+    let runtime = LinuxRuntime::executing(host);
+    releases.sort_by_cached_key(|asset| {
+        (
+            Reverse(score_with_runtime(asset, repo, host, runtime)),
+            Reverse(prefer_recommended && asset.recommended),
+            asset.name.clone(),
+        )
+    });
 }
 
 /// 根据当前系统平台（Windows / macOS / Linux）与 CPU 架构智能择取最优安装包资产。

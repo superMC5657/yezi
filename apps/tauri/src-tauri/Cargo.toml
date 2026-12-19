@@ -16,6 +16,11 @@ crate-type = ["rlib"]
 name = "yezi"
 path = "src/main.rs"
 
+[features]
+# Isolated acceptance builds only. Stable distribution keeps the existing
+# updater until each signed platform's installation/recovery is verified.
+core-client-update = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -31,6 +36,9 @@ serde_json.workspace = true
 time.workspace = true
 tokio.workspace = true
 base64 = "0.22"
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
+roxmltree = "0.21"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

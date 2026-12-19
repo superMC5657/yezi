@@ -28,13 +28,15 @@ pub const DEVELOPER_REPOS_PAGE_SIZE: usize = 100;
 /// GitHub Starred 列表单页最大数量（GitHub 允许的最大上限，单次拉取最大化配额效益）
 pub const GITHUB_STARRED_MAX_PAGE_SIZE: usize = 100;
 pub use yezi_model::github_meta::{
-    github_latest_release_endpoint, github_readme_endpoint, github_repo_endpoint, GITHUB_API_BASE,
+    github_latest_release_endpoint, github_readme_endpoint, github_repo_endpoint, DEFAULT_ICON_BG,
+    GITHUB_API_BASE,
 };
 
 pub struct CatalogService {
     /// 远端精选目录与本地收录 overlay（`custom_apps` 中 collected 系/`submitted` 且未归档行）
     /// 的带索引存储；同一把锁保证两侧与派生缓存（IDF、别名）一致。
     pub(crate) store: RwLock<catalog_service::CatalogStore>,
+    pub context: std::sync::Arc<crate::CatalogContext>,
 }
 
 pub use yezi_model::{is_valid_github_username, validate_github_username};

@@ -6,11 +6,13 @@ import { cancellationLabel } from '../../utils/downloadFeedback';
 import { DownloadProgressBar } from '../../components/DownloadProgressBar';
 import { AppIconFrame } from '../../components/AppIconFrame';
 import { formatBytes, resolveAppIconInfo } from '../../utils/appHelper';
+import { useDownloadTask, type DownloadTasksStore } from '../../services/downloadTasksStore';
 import { rowClickHandler } from '../manage/rowClick';
 
 interface DownloadTaskRowProps {
   task: DownloadTaskItem;
-  apps: AppSummary[];
+  store?: DownloadTasksStore;
+  catalogById: ReadonlyMap<string, AppSummary>;
   onOpenDetail?: (id: string) => void;
   onCancel?: (id: string) => void;
   onRetry?: (task: DownloadTaskItem) => void;
@@ -24,17 +26,19 @@ const MODE_LABEL_KEY = {
   download_only: 'installed.download_mode_only',
 } as const;
 
-export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
-  task,
-  apps,
+export const DownloadTaskRow = React.memo(function DownloadTaskRow({
+  task: snapshot,
+  store,
+  catalogById,
   onOpenDetail,
   onCancel,
   onRetry,
   onDismiss,
   onRevealFile,
-}) => {
+}: DownloadTaskRowProps) {
+  const task = useDownloadTask(store, snapshot.appId) ?? snapshot;
   const { t } = useTranslation();
-  const iconInfo = resolveAppIconInfo(task.rawAppId, apps, task.icon);
+  const iconInfo = resolveAppIconInfo(task.rawAppId, catalogById, task.icon);
   const isDownloading = task.status === 'downloading' && !task.isTampered;
   const isInstalling = task.status === 'installing';
   const isCompleted = task.status === 'completed';
@@ -203,4 +207,4 @@ export const DownloadTaskRow: React.FC<DownloadTaskRowProps> = ({
       </div>
     </div>
   );
-};
+});

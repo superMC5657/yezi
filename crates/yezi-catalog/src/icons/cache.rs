@@ -1,8 +1,7 @@
 use super::cycle::{hash_icon_filename, is_icon_fresh, owner_repo_for_new_cycle};
 use super::image_sniff::{detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext};
-use super::quota_throttle::QuotaThrottle;
-use super::singleflight::Flights;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// 落盘扩展名全集（读侧兜底 + 写侧残留清理用）。
 pub(crate) const KNOWN_ICON_EXTS: &[&str] = &[
@@ -84,13 +83,6 @@ pub(crate) fn read_valid_image_file(path: &std::path::Path) -> Option<Vec<u8>> {
         .filter(|b| !b.is_empty() && is_valid_image(b))
 }
 
-pub(super) async fn read_valid_image_file_async(path: PathBuf) -> Option<PathBuf> {
-    tokio::task::spawn_blocking(move || read_valid_image_file(&path).map(|_| path))
-        .await
-        .ok()
-        .flatten()
-}
-
 /// hash 候选文件名唯一构造：`sha256(url)[0:16].{inferred_ext}` + `KNOWN_ICON_EXTS` 全后缀兜底。
 pub(crate) fn hash_icon_candidate_filenames(icon: &IconRef<'_>) -> Vec<String> {
     let url = icon.url.trim();
@@ -167,76 +159,130 @@ pub(super) fn read_level_cache_path(
     None
 }
 
-/// 两表分流缓存读取唯一落点（hash 双探 + 7 天 TTL + ETag 禁用），返回有效本地路径。
+pub(crate) struct SplitCacheProbe {
+    candidates: Vec<(String, bool)>,
+}
+
+impl SplitCacheProbe {
+    /// Read only SQLite metadata; relative names are validated before entering
+    /// the filesystem pool. bool indicates missing catalog metadata to heal.
+    pub(crate) fn prepare(
+        db: &crate::db::Database,
+        icon: &IconRef<'_>,
+        is_cataloged: bool,
+        cycle: Option<&crate::db::AppIconCycle>,
+    ) -> Self {
+        let url = icon.url.trim();
+        let now = crate::now_secs();
+        let mut candidates = Vec::new();
+        if !is_cataloged {
+            if let Some(cycle) =
+                cycle.filter(|c| c.selected_url.trim() == url && is_icon_fresh(c.updated_at, now))
+            {
+                if !cycle.cache_file.is_empty()
+                    && Path::new(&cycle.cache_file).components().count() == 1
+                    && matches!(
+                        Path::new(&cycle.cache_file).components().next(),
+                        Some(std::path::Component::Normal(_))
+                    )
+                {
+                    candidates.push((cycle.cache_file.clone(), false));
+                }
+            }
+        }
+        for filename in hash_icon_candidate_filenames(icon) {
+            if is_cataloged {
+                match db.get_icon_cache_record(&filename) {
+                    Ok(Some((recorded, at)))
+                        if recorded.trim() == url && is_icon_fresh(at, now) =>
+                    {
+                        candidates.push((filename, false))
+                    }
+                    Ok(None) => candidates.push((filename, true)),
+                    _ => {}
+                }
+            } else if !candidates.iter().any(|(name, _)| name == &filename) {
+                candidates.push((filename, false));
+            }
+        }
+        Self { candidates }
+    }
+
+    pub(crate) fn inspect(self, icons_dir: &Path) -> Option<SplitCacheHit> {
+        self.candidates
+            .into_iter()
+            .find_map(|(filename, missing_meta)| {
+                let path = icons_dir.join(&filename);
+                (is_icon_file_fresh(&path) && read_valid_image_file(&path).is_some()).then_some(
+                    SplitCacheHit {
+                        path,
+                        filename,
+                        missing_meta,
+                    },
+                )
+            })
+    }
+}
+
+pub(crate) struct SplitCacheHit {
+    pub path: PathBuf,
+    pub filename: String,
+    missing_meta: bool,
+}
+
+impl SplitCacheHit {
+    pub(crate) fn heal_meta(
+        &self,
+        db: &crate::db::Database,
+        url: &str,
+        is_cataloged: bool,
+        cycle: Option<&crate::db::AppIconCycle>,
+    ) -> bool {
+        let url = url.trim();
+        if is_cataloged {
+            if self.missing_meta {
+                let _ = db.insert_icon_cache_url_if_absent(&self.filename, url);
+            }
+            return db
+                .get_icon_cache_record(&self.filename)
+                .ok()
+                .flatten()
+                .is_some_and(|(recorded, at)| {
+                    recorded.trim() == url && is_icon_fresh(at, crate::now_secs())
+                });
+        }
+        if let Some(cycle) =
+            cycle.filter(|c| c.selected_url.trim() == url && c.cache_file != self.filename)
+        {
+            // CAS by current snapshot; a manual cycle / cache update during disk IO wins.
+            let _ = db.with_immediate_transaction(|| {
+                if db.get_icon_cycle(&cycle.app_id)?.as_ref() == Some(cycle) {
+                    db.cache_current_icon_selection(
+                        &cycle.app_id,
+                        cycle.level,
+                        url,
+                        &self.filename,
+                        false,
+                    )?;
+                }
+                Ok(())
+            });
+        }
+        true
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn load_split_cached_path(
     icons_dir: &Path,
     db: &crate::db::Database,
     icon: &IconRef<'_>,
     is_cataloged: bool,
-    noncatalog_cycle: Option<&crate::db::AppIconCycle>,
+    cycle: Option<&crate::db::AppIconCycle>,
 ) -> Option<PathBuf> {
-    let url_trimmed = icon.url.trim();
-    let now = crate::now_secs();
-    if is_cataloged {
-        for filename in hash_icon_candidate_filenames(icon) {
-            let cache_file = icons_dir.join(&filename);
-            if !is_icon_file_fresh(&cache_file) {
-                continue;
-            }
-            match db.get_icon_cache_record(&filename) {
-                Ok(Some((recorded_url, at))) => {
-                    if recorded_url.trim() == url_trimmed
-                        && is_icon_fresh(at, now)
-                        && read_valid_image_file(&cache_file).is_some()
-                    {
-                        return Some(cache_file);
-                    }
-                }
-                Ok(None) => {
-                    if read_valid_image_file(&cache_file).is_some() {
-                        let _ = db.save_icon_cache_url(&filename, url_trimmed);
-                        return Some(cache_file);
-                    }
-                }
-                Err(_) => {}
-            }
-        }
-        None
-    } else {
-        if let Some(cycle) = noncatalog_cycle {
-            if !cycle.cache_file.is_empty()
-                && cycle.selected_url.trim() == url_trimmed
-                && is_icon_fresh(cycle.updated_at, now)
-            {
-                let p = icons_dir.join(&cycle.cache_file);
-                if is_icon_file_fresh(&p) && read_valid_image_file(&p).is_some() {
-                    return Some(p);
-                }
-            }
-        }
-        for filename in hash_icon_candidate_filenames(icon) {
-            let cache_file = icons_dir.join(&filename);
-            if !is_icon_file_fresh(&cache_file) {
-                continue;
-            }
-            if read_valid_image_file(&cache_file).is_some() {
-                if let Some(cycle) = noncatalog_cycle {
-                    if cycle.selected_url.trim() == url_trimmed
-                        && cycle.cache_file.trim() != filename
-                    {
-                        let _ = db.set_icon_cycle_selected(
-                            &cycle.app_id,
-                            cycle.level,
-                            url_trimmed,
-                            &filename,
-                        );
-                    }
-                }
-                return Some(cache_file);
-            }
-        }
-        None
-    }
+    let hit = SplitCacheProbe::prepare(db, icon, is_cataloged, cycle).inspect(icons_dir)?;
+    hit.heal_meta(db, icon.url, is_cataloged, cycle)
+        .then_some(hit.path)
 }
 
 fn cleanup_stale_cycle_variants(icons_dir: &std::path::Path, keep_filename: &str) {
@@ -385,32 +431,65 @@ pub(crate) fn write_icon_file(
     if let Some(db) = db_opt {
         apply_icon_write_meta(db, &write);
     }
-    note_icon_write(db_opt, icons_dir, bytes.len());
     write.filename
 }
 
-/// 运行期图标配额节流：每 25 次写入或距上次淘汰超过 5 分钟放行一次全目录扫描
-/// （启动期另有一次全量淘汰，见 `yezi-core/src/runtime.rs`）。
-static ICON_QUOTA_THROTTLE: QuotaThrottle =
-    QuotaThrottle::new(25, u64::MAX, Some(std::time::Duration::from_secs(300)));
-
-/// 记一次图标写入。节流放行时只在当前上下文读取配额上限，目录扫描与删除交由阻塞
-/// 线程池执行，不占用调用方可能持有的 DB 锁（无 Tokio 运行时则就地执行）。
-fn note_icon_write(
-    db_opt: Option<&crate::db::Database>,
-    icons_dir: &std::path::Path,
+/// Debounced quota sweep. Acquire the publication gate before sampling
+/// protections; both the scan and eviction run outside the SQLite lock.
+pub(super) fn note_icon_write(
+    context: &crate::CatalogContext,
+    signals: &crate::RuntimeSignals,
+    db: &Arc<Mutex<crate::db::Database>>,
+    icons_dir: &Path,
     written: usize,
 ) {
-    if !ICON_QUOTA_THROTTLE.record(written as u64) {
+    if !context.icon_quota.record(written as u64) {
         return;
     }
-    let limits = icon_quota_limits(db_opt);
+    let Some(guard) = signals.tasks().try_icon_prune() else {
+        return;
+    };
+    let gate = context.icon_publication_gate();
+    let db = Arc::downgrade(db);
     let dir = icons_dir.to_path_buf();
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn_blocking(move || prune_icon_dir(&dir, limits));
-        }
-        Err(_) => prune_icon_dir(&dir, limits),
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    signals.tasks().spawn_blocking_background(&handle, move || {
+        let _guard = guard;
+        let Ok(_sweep) = gate.try_write_owned() else {
+            return;
+        };
+        let Some(db) = db.upgrade() else {
+            return;
+        };
+        let Some((limits, protected)) = db.lock().ok().and_then(|db| {
+            Some((
+                icon_quota_limits(Some(&db)),
+                db.protected_icon_cycle_files().ok()?,
+            ))
+        }) else {
+            return;
+        };
+        let _ = prune_icon_dir_with_inventory(&dir, limits, &protected);
+    });
+}
+
+/// A blocking icon cache mutation outlives a cancelled network waiter, so its
+/// tracker token is carried by the actual closure, not its join future.
+pub(super) async fn icon_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if let Some(signals) = crate::RuntimeSignals::scoped() {
+        let handle = tokio::runtime::Handle::current();
+        signals
+            .tasks()
+            .spawn_blocking_background(&handle, work)?
+            .await
+            .ok()
+            .flatten()
+    } else {
+        tokio::task::spawn_blocking(work).await.ok()
     }
 }
 
@@ -425,47 +504,102 @@ fn icon_quota_limits(db_opt: Option<&crate::db::Database>) -> (u64, u64) {
     }
 }
 
-/// 配额 LRU 全量淘汰（只清文件不删 DB URL，保持缺失后重下自愈能力）。
-pub fn enforce_icon_quota_lru(db_opt: Option<&crate::db::Database>, icons_dir: &std::path::Path) {
-    prune_icon_dir(icons_dir, icon_quota_limits(db_opt));
+fn icon_quota_protection(
+    db: Option<&crate::db::Database>,
+) -> Option<std::collections::HashSet<String>> {
+    db.map_or_else(
+        || Some(Default::default()),
+        |db| db.protected_icon_cycle_files().ok(),
+    )
 }
 
-/// 扫描 `icons/` 并按 mtime 最旧优先删除，直至文件数与总字节均落回上限内。
-fn prune_icon_dir(icons_dir: &std::path::Path, (max_files, max_bytes): (u64, u64)) {
-    let max_files = max_files as usize;
-    let Ok(rd) = std::fs::read_dir(icons_dir) else {
-        return;
-    };
-    let mut entries: Vec<(std::path::PathBuf, u64, std::time::SystemTime)> = Vec::new();
-    let mut total_bytes: u64 = 0;
-    for ent in rd.flatten() {
-        let p = ent.path();
-        if !p.is_file() {
+/// Apply quota LRU without doing SQLite work in the filesystem pass.
+pub fn enforce_icon_quota_lru(db_opt: Option<&crate::db::Database>, icons_dir: &Path) {
+    if let Some(protected) = icon_quota_protection(db_opt) {
+        let _ = prune_icon_dir_with_inventory(icons_dir, icon_quota_limits(db_opt), &protected);
+    }
+}
+
+pub fn prune_icon_dir(icons_dir: &Path, limits: (u64, u64)) {
+    let _ = prune_icon_dir_with_inventory(icons_dir, limits, &Default::default());
+}
+
+/// Return the complete inventory after eviction. An unreadable entry returns
+/// an error rather than letting the caller mistake a partial scan for absence.
+/// Unknown files, in-progress writes and user-owned icons never enter the
+/// eviction list.
+pub fn prune_icon_dir_with_inventory(
+    icons_dir: &Path,
+    (max_files, max_bytes): (u64, u64),
+    protected: &std::collections::HashSet<String>,
+) -> std::io::Result<std::collections::HashSet<String>> {
+    use std::io::{Error, ErrorKind};
+    if !std::fs::symlink_metadata(icons_dir)?.is_dir() {
+        return Err(Error::from(ErrorKind::NotADirectory));
+    }
+    prune_icon_entries(
+        std::fs::read_dir(icons_dir)?,
+        icons_dir,
+        (max_files, max_bytes),
+        protected,
+    )
+}
+
+fn prune_icon_entries(
+    entries: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
+    icons_dir: &Path,
+    (max_files, max_bytes): (u64, u64),
+    protected: &std::collections::HashSet<String>,
+) -> std::io::Result<std::collections::HashSet<String>> {
+    use std::time::UNIX_EPOCH;
+    let mut present = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    let mut files = 0_u64;
+    let mut bytes = 0_u64;
+    for entry in entries {
+        let entry = entry?;
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        if !meta.is_file() {
             continue;
         }
-        let Ok(meta) = std::fs::metadata(&p) else {
+        let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let len = meta.len();
-        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-        total_bytes = total_bytes.saturating_add(len);
-        entries.push((p, len, mtime));
+        let owned = name.split_once('.').is_some_and(|(stem, ext)| {
+            stem.len() == 16
+                && stem.bytes().all(|b| b.is_ascii_hexdigit())
+                && KNOWN_ICON_EXTS.contains(&ext)
+        });
+        if owned {
+            files = files.saturating_add(1);
+            bytes = bytes.saturating_add(meta.len());
+            if !protected.contains(&name) {
+                candidates.push((
+                    meta.modified().unwrap_or(UNIX_EPOCH),
+                    name.clone(),
+                    meta.len(),
+                ));
+            }
+        }
+        present.insert(name);
     }
-    if entries.len() <= max_files && total_bytes <= max_bytes {
-        return;
-    }
-    entries.sort_by_key(|e| e.2);
-    let mut files = entries.len();
-    let mut bytes = total_bytes;
-    for (p, len, _) in entries {
+    candidates.sort_unstable();
+    for (mtime, name, len) in candidates {
         if files <= max_files && bytes <= max_bytes {
             break;
         }
-        if std::fs::remove_file(&p).is_ok() {
+        let path = icons_dir.join(&name);
+        // A browser/worker may refresh a cache file while the scan is open.
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+            meta.is_file() && meta.len() == len && meta.modified().ok() == Some(mtime)
+        }) && std::fs::remove_file(&path).is_ok()
+        {
+            present.remove(&name);
             files = files.saturating_sub(1);
             bytes = bytes.saturating_sub(len);
         }
     }
+    Ok(present)
 }
 
 /// 非收录 cycle 行加载或新建唯一落点（按 `canonical_lookup_id` 归一主键）。
@@ -498,66 +632,66 @@ pub(crate) async fn download_icon_bytes(
         return Err("图标链接不能为空".into());
     }
 
-    let last_err = match client
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(
+            sig.tasks()
+                .icon_network()
+                .acquire()
+                .await
+                .map_err(|err| err.to_string())?,
+        ),
+        None => None,
+    };
+    use yezi_net::executor::{send, success_body, HttpError};
+    let request = client
         .get(url_trimmed)
-        .headers(crate::forge::http::icon_headers())
-        .send()
-        .await
-    {
-        Ok(resp) => {
-            if resp.status().is_success() {
-                let ctype = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
-                let ctype_log = if ctype.trim().is_empty() {
-                    "-".to_string()
-                } else {
-                    ctype.trim().to_string()
-                };
-                match crate::forge::http::read_body_capped(resp, MAX_ICON_BYTES).await {
-                    Ok(bytes) if !bytes.is_empty() && is_valid_image(&bytes) => {
-                        return Ok(bytes);
-                    }
-                    Ok(bytes) if bytes.is_empty() => {
-                        format!("响应内容为空(content-type={})", ctype_log)
-                    }
-                    Ok(_) => format!("响应内容不是有效图片格式(content-type={})", ctype_log),
-                    Err(crate::forge::http::BodyReadError::TooLarge) => {
-                        format!("响应内容超过 5 MiB 上限(content-type={})", ctype_log)
-                    }
-                    Err(crate::forge::http::BodyReadError::Transport(_)) => {
-                        "读取响应内容失败".to_string()
-                    }
-                }
-            } else {
-                format!("HTTP 状态码: {}", resp.status())
+        .headers(crate::forge::http::icon_headers());
+    let mut content_type = String::from("-");
+    let last_err = match send(
+        request,
+        yezi_net::client_registry::api_request_timeout(),
+        MAX_ICON_BYTES,
+        |resp| {
+            if let Some(ctype) = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                content_type = ctype.to_string();
             }
-        }
-        Err(e) => format!("请求失败: {}", e),
+            success_body(resp)
+        },
+    )
+    .await
+    {
+        Ok(resp) if !resp.status().is_success() => format!("HTTP 状态码: {}", resp.status()),
+        Ok(resp) if resp.body.is_empty() => format!("响应内容为空(content-type={content_type})"),
+        Ok(resp) if is_valid_image(&resp.body) => return Ok(resp.body),
+        Ok(_) => format!("响应内容不是有效图片格式(content-type={content_type})"),
+        Err(HttpError::TooLarge) => format!("响应内容超过 5 MiB 上限(content-type={content_type})"),
+        Err(e) => format!("请求失败: {e}"),
     };
 
     Err(format!("拉取远程图标失败 ({}): {}", url_trimmed, last_err))
 }
 
 pub(super) fn new_configured_icon_client() -> reqwest::Client {
-    crate::forge::http::new_icon_client(
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-    )
-    .unwrap_or_default()
+    crate::forge::http::icon_client()
 }
 
 pub(super) fn new_configured_api_client() -> reqwest::Client {
-    crate::forge::http::new_api_client(
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-    )
-    .unwrap_or_default()
+    crate::forge::http::api_client()
+}
+
+pub(super) async fn ensure_icons_dir_async(icons_dir: &Path) -> PathBuf {
+    let path = icons_dir.to_path_buf();
+    let fallback = path.clone();
+    tokio::task::spawn_blocking(move || ensure_icons_dir(&path))
+        .await
+        .unwrap_or(fallback)
 }
 
 pub(super) fn ensure_icons_dir(icons_dir: &std::path::Path) -> std::path::PathBuf {
@@ -573,14 +707,20 @@ pub(super) struct CachedIconFlight {
     pub(super) filename: String,
 }
 
-/// 图标缓存单飞表：同一远端地址并发只下载、原子落盘一次。
-static ICON_CACHE_FLIGHTS: std::sync::LazyLock<Flights<Option<CachedIconFlight>>> =
-    std::sync::LazyLock::new(Flights::new);
+struct IconFileFlight;
+type IconFileKey = (
+    usize,
+    PathBuf,
+    String,
+    bool,
+    crate::request_scope::CredentialKey,
+);
 
 /// 单飞下载并原子落盘 `url`：同地址并发调用共享一次下载；文件写入在阻塞线程池执行，
 /// DB 锁只覆盖 `icon_cache_meta` 同步。返回缓存产物（失败为 `None`）。
 pub(super) async fn cache_icon_url_shared_hit(
-    db_arc: &std::sync::Mutex<crate::db::Database>,
+    context: &crate::CatalogContext,
+    db_arc: &Arc<Mutex<crate::db::Database>>,
     client: &reqwest::Client,
     icons_dir: &Path,
     url: &str,
@@ -590,18 +730,30 @@ pub(super) async fn cache_icon_url_shared_hit(
     if url.is_empty() {
         return None;
     }
-    let flight = ICON_CACHE_FLIGHTS.join(format!("{}|{}", icons_dir.display(), url));
-    let hit = flight
-        .cell()
-        .get_or_init(|| async {
+    let signals = crate::RuntimeSignals::scoped();
+    let table = context
+        .flights
+        .get::<IconFileFlight, IconFileKey, Option<CachedIconFlight>>();
+    let key = (
+        Arc::as_ptr(db_arc) as usize,
+        icons_dir.to_path_buf(),
+        url.to_owned(),
+        is_cataloged,
+        crate::request_scope::CredentialKey::current(None),
+    );
+    let hit = table
+        .run(key, || async {
             let bytes = download_icon_bytes(client, url).await.ok()?;
             let written = bytes.len();
+            let publish = context.icon_publication().await;
             let ext = infer_ext_from_url(url).unwrap_or("png");
             let mut write = {
                 let dir = icons_dir.to_path_buf();
                 let owned_url = url.to_string();
                 let bytes_first = bytes.clone();
-                tokio::task::spawn_blocking(move || {
+                let publish = Arc::clone(&publish);
+                icon_blocking(move || {
+                    let _publish = publish;
                     write_icon_files(
                         &dir,
                         &IconRef::new(&owned_url, ext),
@@ -610,18 +762,18 @@ pub(super) async fn cache_icon_url_shared_hit(
                     )
                 })
                 .await
-                .ok()
                 .flatten()
             };
             if write.is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 let dir = icons_dir.to_path_buf();
                 let owned_url = url.to_string();
-                write = tokio::task::spawn_blocking(move || {
+                let publish = Arc::clone(&publish);
+                write = icon_blocking(move || {
+                    let _publish = publish;
                     write_icon_files(&dir, &IconRef::new(&owned_url, ext), is_cataloged, &bytes)
                 })
                 .await
-                .ok()
                 .flatten();
             }
             let Some(write) = write else {
@@ -634,15 +786,17 @@ pub(super) async fn cache_icon_url_shared_hit(
             };
             if let Ok(db) = db_arc.lock() {
                 apply_icon_write_meta(&db, &write);
-                note_icon_write(Some(&db), icons_dir, written);
-            } else {
-                note_icon_write(None, icons_dir, written);
+            }
+            drop(publish);
+            if let Some(signals) = &signals {
+                note_icon_write(context, signals, db_arc, icons_dir, written);
             }
             Some(CachedIconFlight {
                 filename: write.filename,
             })
         })
         .await
+        .as_ref()
         .clone()?;
     if is_cataloged {
         if let Ok(db) = db_arc.lock() {
@@ -654,13 +808,14 @@ pub(super) async fn cache_icon_url_shared_hit(
 
 /// 单飞下载并落盘 `url`：返回落盘文件名（失败为 `None`）。
 pub(crate) async fn cache_icon_url_shared(
-    db_arc: &std::sync::Mutex<crate::db::Database>,
+    context: &crate::CatalogContext,
+    db_arc: &Arc<Mutex<crate::db::Database>>,
     client: &reqwest::Client,
     icons_dir: &std::path::Path,
     url: &str,
     is_cataloged: bool,
 ) -> Option<String> {
-    cache_icon_url_shared_hit(db_arc, client, icons_dir, url, is_cataloged)
+    cache_icon_url_shared_hit(context, db_arc, client, icons_dir, url, is_cataloged)
         .await
         .map(|h| h.filename)
 }
@@ -668,18 +823,28 @@ pub(crate) async fn cache_icon_url_shared(
 /// 后台异步拉取选中图标并补齐磁盘 `icons/` 与 `cache_file`（详情落盘后自愈用）。
 /// 同一 `selected_url` 的并发请求只下载一次，各自回写自身 cycle 的 `cache_file`。
 pub(crate) fn spawn_cache_selected_icon(
-    db_arc: std::sync::Arc<std::sync::Mutex<crate::db::Database>>,
-    icons_dir: std::path::PathBuf,
+    host: &dyn crate::CatalogHost,
     app_id: String,
     level: i32,
     selected_url: String,
     is_cataloged: bool,
 ) {
-    tokio::spawn(async move {
+    let context = host.catalog_ctx().clone();
+    let db_arc = host.db_handle().clone();
+    let icons_dir = host.icons_dir();
+    let signals = host.signals();
+    let work = async move {
         let client = new_configured_icon_client();
-        let icons_dir = ensure_icons_dir(&icons_dir);
-        let Some(fname) =
-            cache_icon_url_shared(&db_arc, &client, &icons_dir, &selected_url, is_cataloged).await
+        let icons_dir = ensure_icons_dir_async(&icons_dir).await;
+        let Some(fname) = cache_icon_url_shared(
+            &context,
+            &db_arc,
+            &client,
+            &icons_dir,
+            &selected_url,
+            is_cataloged,
+        )
+        .await
         else {
             return;
         };
@@ -692,5 +857,98 @@ pub(crate) fn spawn_cache_selected_icon(
                 is_cataloged,
             );
         }
+    };
+    let stamp = signals.request_generation();
+    let scoped = signals.clone();
+    signals.spawn_managed(&tokio::runtime::Handle::current(), async move {
+        scoped.scope_request(stamp, work).await;
     });
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn issue34_selected_and_shared_icon_producers_obey_the_instance_body_gate() {
+    use crate::CatalogHost as _;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir().unwrap();
+    let host = crate::TestCatalogHost::test_with_dir(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+        root.path().to_path_buf(),
+    );
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let body = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'></svg>";
+    for n in 0..12 {
+        let url = format!("http://{addr}/fixture-{n}.svg");
+        spawn_cache_selected_icon(&host, format!("fixture/app-{n}"), 2, url, false);
+    }
+    let mut open = Vec::new();
+    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    for expected in [8, 4] {
+        for _ in 0..expected {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), server.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            stream.write_all(&body[..1]).await.unwrap();
+            open.push(stream);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(60), server.accept())
+                .await
+                .is_err()
+        );
+        for mut stream in open.drain(..) {
+            stream.write_all(&body[1..]).await.unwrap();
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let count = host.icons_dir().read_dir().map_or(0, |entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "svg"))
+                    .count()
+            });
+            if count == 12 && host.signals().tasks().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(host.signals().tasks().is_empty());
+    println!("YEZI34_ICON real_body_peak=8 distinct_completed=12");
+}
+
+#[test]
+fn issue37_partial_inventory_never_evicts_a_file_from_the_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = "aaaaaaaaaaaaaaaa.svg";
+    let departed = "bbbbbbbbbbbbbbbb.svg";
+    for filename in [first, departed] {
+        std::fs::write(dir.path().join(filename), b"fixture").unwrap();
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    entries.sort_by_key(|entry| entry.file_name());
+    std::fs::remove_file(dir.path().join(departed)).unwrap();
+    let result = prune_icon_entries(
+        entries.into_iter().map(Ok),
+        dir.path(),
+        (0, 0),
+        &Default::default(),
+    );
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(std::fs::read(dir.path().join(first)).unwrap(), b"fixture");
 }

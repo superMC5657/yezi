@@ -192,10 +192,10 @@ export async function onIconReady(
 }
 
 /** 后端 `setup` 后台同步远端清单并落库完成后广播；前端收到后重拉本地目录与转正态。 */
-export async function onCatalogSynced(callback: () => void): Promise<() => void> {
+export async function onCatalogSynced(callback: (startupToken?: number) => void): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen('yezi://catalog-synced', () => {
-    callback();
+  return listen<number | null>('yezi://catalog-synced', ({ payload }) => {
+    callback(typeof payload === 'number' ? payload : undefined);
   });
 }
 
@@ -319,6 +319,10 @@ export async function saveSearchListCache(
   hasPrivate = false,
 ): Promise<void> {
   await tauriInvoke(CMD.saveSearchListCache, { cacheKey, normQuery, payloadJson, hasPrivate });
+}
+
+export function getPlatformsLiteBatch(ids: string[], forceRefresh = false) {
+  return tauriInvoke<import('../api').PlatformLiteBatchItem[]>(CMD.getPlatformsLiteBatch, { ids, forceRefresh });
 }
 
 export async function getPlatformsLite(
@@ -566,6 +570,18 @@ export async function getCustomAppPrPayload(id: string): Promise<string> {
 export interface LicenseAllowlistResult {
   enabled: boolean;
   allowed: string[];
+}
+
+export type DraftValidationField =
+  | 'id' | 'name' | 'owner' | 'repo' | 'description' | 'category' | 'homepage' | 'license';
+
+export interface DraftValidationIssue {
+  field: DraftValidationField;
+  code: string;
+}
+
+export function validateCustomDraft(item: DraftItemWire, strict: boolean) {
+  return tauriInvoke<DraftValidationIssue[]>(CMD.validateCustomDraft, { item, strict });
 }
 
 export async function getLicenseAllowlist(): Promise<LicenseAllowlistResult> {

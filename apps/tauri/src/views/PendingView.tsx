@@ -6,12 +6,13 @@ import '../i18n';
 import '../styles/components-pending.css';
 import { Archive, FilePlus2, Inbox, PackageCheck, PencilLine, Send } from 'lucide-react';
 import { FilterEmptyState, ViewShell, resolvePlatformReset } from './ViewShell';
-import { useAppContextProps, type AppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps, type AppContextProps } from '../app/AppContext';
 import type { CustomAppsStore } from '../app/hooks/useCustomApps';
 import { PLATFORM_IDS, matchPlatformSet, type PlatformId } from '../lib/platformFilter';
-import type { LicenseAllowlistResult } from '../services/api/catalog';
 import {
   getPendingSectionPrefs,
+  hydratePendingSectionPrefs,
+  pendingSectionPrefsReady,
   setPendingSectionPrefs,
 } from '../lib/pendingPrefs';
 import {
@@ -45,7 +46,6 @@ type PendingCustomApps = Pick<
   | 'handleCollectLocalApp'
   | 'handleRevertCollectedApp'
   | 'handleWithdrawSubmitted'
-  | 'loadLicenseGate'
   | 'getPrUrl'
   | 'getPrPayload'
 >;
@@ -85,6 +85,8 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+const viewFields = libraryFields('selectedPlatforms');
+
 export const PendingView: React.FC<PendingViewProps> = (props) => {
   const {
     customApps,
@@ -92,7 +94,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     selectedPlatforms = ALL_PLATFORMS,
     onResetPlatformFilter,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const entries = customApps.customAppEntries ?? NO_ENTRIES;
   const [activeGroup, setActiveGroupState] = useState<PendingGroupId>('draft');
@@ -114,9 +116,8 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
   const [previewExpanded, setPreviewExpanded] = useState(true);
 
-  // 后端许可名单快照（逐框校验用；提交/收录前另经 ensureLicenseGate 取真实门禁）。
-  const [licenseGateSnapshot, setLicenseGateSnapshot] = useState<LicenseAllowlistResult | null>(null);
-  const editor = usePendingDraftEditor(t, licenseGateSnapshot);
+  const selectedDraft = entries.find((entry) => entry.id === selectedId);
+  const editor = usePendingDraftEditor(t, isCreating || Boolean(selectedDraft && !selectedDraft.archived));
   const { revision, identity, invalidate, loadIntoForm, clearErrors } = editor;
   const writing = useRef(false);
 
@@ -141,30 +142,32 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     }
   };
 
-  // 表单 B/C 分节的展开/收起偏好（localStorage 持久化）
-  const [openSections, setOpenSections] = useState(() => getPendingSectionPrefs());
-  const toggleSection = (key: 'supplemental' | 'runtime') => {
-    setOpenSections((prev) => {
-      const next = { ...prev, [key]: !prev[key] };
-      setPendingSectionPrefs(next);
-      return next;
+  const [openSections, setOpenSections] = useState(getPendingSectionPrefs);
+  const sectionsRef = useRef(openSections);
+  const editedSections = useRef(false);
+  useEffect(() => {
+    let active = true;
+    void hydratePendingSectionPrefs().then(() => {
+      if (!active || editedSections.current || !pendingSectionPrefsReady()) return;
+      const next = getPendingSectionPrefs();
+      sectionsRef.current = next;
+      setOpenSections(next);
     });
+    return () => { active = false; };
+  }, []);
+  const toggleSection = (key: 'supplemental' | 'runtime') => {
+    editedSections.current = true;
+    const next = { ...sectionsRef.current, [key]: !sectionsRef.current[key] };
+    sectionsRef.current = next;
+    setPendingSectionPrefs(next);
+    setOpenSections(next);
   };
 
-  const { loadLicenseGate } = customApps;
-  // 启动预取（提交时大概率已就绪；失败静默，提交时再提示重试）。
-  useEffect(() => {
-    void loadLicenseGate().then((g) => {
-      if (g) setLicenseGateSnapshot(g);
-    });
-  }, [loadLicenseGate]);
-
-  // 提交/收录前确保名单就绪：拿不到则提示重试并返回 null（调用方中止，不开页不标记）。
-  const ensureLicenseGate = async (): Promise<LicenseAllowlistResult | null> => {
-    const gate = await loadLicenseGate();
-    if (!gate) onNotify?.(t('pending.pr.allowlist_load_failed'), 'warning');
-    else setLicenseGateSnapshot(gate);
-    return gate;
+  const validateAction = async (strict: boolean) => {
+    const result = await editor.validateForAction(strict);
+    if (result.status === 'unavailable') onNotify?.(t('pending.validation_unavailable'), 'warning');
+    if (!strict && result.status === 'invalid') onNotify?.(t('pending.fix_errors'), 'warning');
+    return result.status === 'valid' ? result.item : null;
   };
 
   // 切换顶层 Tab 时清空跨分组选中
@@ -260,19 +263,18 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
 
   const handleSave = async () => {
     if (writing.current) return;
-    const { item, ok } = editor.validateForSave();
-    if (!ok) {
-      onNotify?.(t('pending.fix_errors'), 'warning');
-      return;
-    }
-    if (isCreating && entries.some((e) => e.id === item.id)) {
-      onNotify?.(t('pending.duplicate_conflict_hint', { id: item.id }), 'warning');
-      return;
-    }
     const revisionAtStart = revision.current;
     const { generation } = identity.current;
     writing.current = true;
+    let item: Awaited<ReturnType<typeof validateAction>> = null;
     try {
+      item = await validateAction(false);
+      if (!item || revision.current !== revisionAtStart) return;
+      const appId = item.id;
+      if (isCreating && entries.some((e) => e.id === appId)) {
+        onNotify?.(t('pending.duplicate_conflict_hint', { id: item.id }), 'warning');
+        return;
+      }
       const { entry, refreshFailure } = await customApps.handleSaveCustomApp(item, isCreating ? null : selectedId);
       if (identity.current.generation === generation && identity.current.id === entry.id) {
         // 新建已落盘，即使用户继续修改了同一条草稿，下次也应走编辑而非再次创建。
@@ -283,7 +285,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       }
       reportCommittedDraft('pending.saved', item.id, refreshFailure);
     } catch (error) {
-      notifyDraftSaveFailure(item.id, error);
+      if (item) notifyDraftSaveFailure(item.id, error);
     } finally {
       writing.current = false;
     }
@@ -390,10 +392,8 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     const revisionAtStart = revision.current;
     writing.current = true;
     try {
-      const gate = await ensureLicenseGate();
-      if (!gate || revision.current !== revisionAtStart) return;
-      const { item, ok } = editor.validateForSubmit(gate);
-      if (!ok) return;
+      const item = await validateAction(true);
+      if (!item || revision.current !== revisionAtStart) return;
       setCollectingId(id);
       let saved;
       try {
@@ -429,17 +429,17 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   // 提交 Issue：校验许可名单后打开预填页；不自动标记 submitted，需用户回填链接确认
   const handleSubmitPr = async (id: string) => {
     const target = entries.find((e) => e.id === id);
-    if (!target || submittingId === id) return;
+    if (!target || submittingId !== null || writing.current) return;
     if (target.archived) return;
     if (!isPendingCollectedStatus(target.status)) {
       onNotify?.(t('pending.need_local_hint', { id }), 'warning');
       return;
     }
-    const gate = await ensureLicenseGate();
-    if (!gate) return;
-    if (!editor.validateForSubmit(gate).ok) return;
+    const stamp = revision.current;
+    writing.current = true;
     setSubmittingId(id);
     try {
+      if (!(await validateAction(true)) || stamp !== revision.current) return;
       const { getPrUrl, getPrPayload } = customApps;
       await runSubmitPrefillFlow(
         { t, notify: (message, type) => onNotify?.(message, type) },
@@ -452,6 +452,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       // 打开预填页后即止：不 mark submitted、不切分组，停留 collected 等手动确认。
     } finally {
       setSubmittingId(null);
+      writing.current = false;
     }
   };
 
@@ -570,8 +571,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
                   form={editor.form}
                   onField={editor.setField}
                   onTextField={editor.setTextField}
-                  onFieldBlur={editor.onFieldBlur}
-                  formErrors={formErrors}
+                  formErrors={{ ...liveSubmitErrors, ...formErrors }}
                   aliasesText={editor.aliasesText}
                   platformsText={editor.platformsText}
                   identifiersText={editor.identifiersText}

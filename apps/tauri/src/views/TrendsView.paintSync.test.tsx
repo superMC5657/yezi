@@ -1,3 +1,4 @@
+import { controlledPlatformBatch } from '../test/controlledPlatformBatch';
 /** 测试趋势榜首绘直接展示裸行并在富卡就绪后原地升级，不显示整榜骨架屏。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
@@ -13,9 +14,13 @@ describe('裸行直展：未就绪展裸行不展骨架', () => {
   (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
   beforeEach(async () => {
+    // Restore first, then route per-row controls through the new batch mock.
     clearTrendsCache();
     clearTrendEnrichCache();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     await i18n.changeLanguage('zh-CN');
     vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
     vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);

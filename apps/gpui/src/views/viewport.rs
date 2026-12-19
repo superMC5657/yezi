@@ -1,17 +1,28 @@
 //! 由 ViewShell 独占滚动。布局只报告内容高度，在 prepaint 得到实际裁剪区后才创建行。
-use crate::components::app_card::{featured_grid_columns, FeaturedGridVariant};
 use gpui::{
-    point, px, relative, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId,
-    GlobalElementId, InspectorElementId, LayoutId, Pixels, Style, Window,
+    div, point, px, relative, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId,
+    FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement as _,
+    LayoutId, ParentElement as _, Pixels, Style, Styled as _, WeakFocusHandle, Window,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
+
+type TargetTop = (usize, Rc<Cell<Option<Pixels>>>);
 
 type Builder = Box<dyn Fn(usize, usize, &mut Window, &mut App) -> AnyElement>;
 
 pub(crate) struct Viewport {
     id: ElementId,
     count: usize,
-    grid: bool,
+    columns: Option<fn(f32) -> usize>,
+    use_view_shell: bool,
+    target: Option<TargetTop>,
+    variable_height: bool,
+    overscan: bool,
+    reveal_focused_row: bool,
     revision: u64,
     pitch: Pixels,
     key: Option<Box<dyn Fn(usize) -> String>>,
@@ -26,6 +37,8 @@ pub(crate) struct Layout {
     revision: u64,
     extra: BTreeMap<usize, Pixels>,
     anchor: Option<Anchor>,
+    row_focus: BTreeMap<usize, FocusHandle>,
+    last_focus: Option<WeakFocusHandle>,
 }
 
 struct Anchor {
@@ -62,12 +75,8 @@ impl Layout {
     }
 }
 
-fn columns(grid: bool, width: Pixels) -> usize {
-    if grid {
-        featured_grid_columns(f32::from(width), FeaturedGridVariant::Standard)
-    } else {
-        1
-    }
+fn columns(grid: Option<fn(f32) -> usize>, width: Pixels) -> usize {
+    grid.map_or(1, |grid| grid(f32::from(width)).max(1))
 }
 
 impl Viewport {
@@ -81,7 +90,12 @@ impl Viewport {
             id: id.into(),
             count,
             pitch,
-            grid: false,
+            columns: None,
+            use_view_shell: true,
+            target: None,
+            variable_height: false,
+            overscan: false,
+            reveal_focused_row: false,
             revision: 0,
             key: None,
             build: Box::new(build),
@@ -99,9 +113,42 @@ impl Viewport {
         self
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn grid(mut self) -> Self {
-        self.grid = true;
+    pub(crate) fn grid(mut self, columns: fn(f32) -> usize) -> Self {
+        self.columns = Some(columns);
+        self
+    }
+
+    /// The containing modal has its own existing scrollbar. Use its clip, never
+    /// the background ViewShell's offset or restoration state.
+    pub(crate) fn within_modal(mut self) -> Self {
+        self.use_view_shell = false;
+        self
+    }
+
+    /// The pitch is an estimate; once measured, keep the natural row height.
+    pub(crate) fn variable_height(mut self) -> Self {
+        self.variable_height = true;
+        self
+    }
+
+    /// Include one adjacent row on each side so scrollbar focus-reveal can carry
+    /// Tab across the virtual boundary without constructing the whole list.
+    pub(crate) fn keyboard_overscan(mut self) -> Self {
+        self.overscan = true;
+        self
+    }
+
+    /// Native card divs do not publish scroll-reveal bounds like toolkit buttons.
+    /// Track their focused row without adding a tab stop or handling the key itself.
+    pub(crate) fn reveal_focused_row(mut self) -> Self {
+        self.reveal_focused_row = true;
+        self
+    }
+
+    /// Report the requested item's layout position even if it is outside the
+    /// current clip. The enclosing ViewShell owns and clamps the actual scroll.
+    pub(crate) fn target_top(mut self, target: Option<TargetTop>) -> Self {
+        self.target = target;
         self
     }
 
@@ -110,16 +157,31 @@ impl Viewport {
         start: usize,
         cols: usize,
         width: Pixels,
+        focus: Option<&FocusHandle>,
         window: &mut Window,
         cx: &mut App,
     ) -> (AnyElement, Pixels) {
         let mut child = (self.build)(start, cols, window, cx);
+        if let Some(focus) = focus {
+            child = div()
+                .w_full()
+                .track_focus(focus)
+                .tab_index(0)
+                .tab_stop(false)
+                .child(child)
+                .into_any_element();
+        }
         let measured = child.layout_as_root(
             size(AvailableSpace::Definite(width), AvailableSpace::MaxContent),
             window,
             cx,
         );
-        (child, self.pitch.max(measured.height))
+        let min_pitch = if self.variable_height {
+            px(1.)
+        } else {
+            self.pitch
+        };
+        (child, min_pitch.max(measured.height))
     }
 
     fn locate(&self, anchor: &Anchor) -> usize {
@@ -165,7 +227,7 @@ impl Element for Viewport {
             }
         }
         let prev = state.clone();
-        let (count, grid, pitch) = (self.count, self.grid, self.pitch);
+        let (count, grid, pitch) = (self.count, self.columns, self.pitch);
         let mut style = Style {
             flex_shrink: 0.,
             ..Default::default()
@@ -199,10 +261,14 @@ impl Element for Viewport {
     ) -> Vec<AnyElement> {
         let clip = window.content_mask().bounds;
         let width = bounds.size.width;
-        let cols = columns(self.grid, width);
+        let cols = columns(self.columns, width);
         let rows = self.count.div_ceil(cols);
         let mut layout = state.borrow_mut();
-        let shell = super::ViewShell::try_global(cx);
+        let shell = if self.use_view_shell {
+            super::ViewShell::try_global(cx)
+        } else {
+            None
+        };
         let handle = shell.as_ref().map(|s| s.read(cx).scroll_handle().clone());
         let scroll = handle.as_ref().map_or(px(0.), |h| -h.offset().y);
         let top = clip.top() - bounds.top();
@@ -214,6 +280,15 @@ impl Element for Viewport {
             layout.extra.clear();
         }
         layout.extra.retain(|ix, _| *ix < rows);
+        let new_focus = if self.reveal_focused_row {
+            window.focused(cx).map(|focus| focus.downgrade())
+        } else {
+            None
+        };
+        let reveal = new_focus.is_some()
+            && new_focus != layout.last_focus
+            && window.last_input_was_keyboard();
+        layout.last_focus = new_focus.clone();
         // 标题或列数改变时按应用定位。用户主动滚动优先于上一帧的锚点。
         let mut measured_anchor = None;
         let mut changed = false;
@@ -222,15 +297,23 @@ impl Element for Viewport {
             let clamped = reflow
                 && a.scroll > scroll
                 && handle.as_ref().is_some_and(|h| h.max_offset().y == scroll);
-            (a.scroll == scroll || clamped) && scroll > px(0.) && rows > 0
+            !reveal && (a.scroll == scroll || clamped) && scroll > px(0.) && rows > 0
         }) {
             let index = self.locate(&anchor);
             let row = index / cols;
             let mut inset = anchor.inset;
             // 长日志的行内偏移可能超过多行。先恢复锚点行高度，避免按估算行距跳过它。
             if inset >= self.pitch && !layout.extra.contains_key(&row) {
-                let (child, height) = self.measure_row(row * cols, cols, width, window, cx);
-                if height > self.pitch {
+                let focus = self.reveal_focused_row.then(|| {
+                    layout
+                        .row_focus
+                        .entry(row)
+                        .or_insert_with(|| cx.focus_handle())
+                        .clone()
+                });
+                let (child, height) =
+                    self.measure_row(row * cols, cols, width, focus.as_ref(), window, cx);
+                if height != self.pitch {
                     layout.extra.insert(row, height - self.pitch);
                     changed = true;
                 }
@@ -252,28 +335,43 @@ impl Element for Viewport {
                 }
             }
         }
-        let first = layout.row_at(top, rows);
+        let first_visible = layout.row_at(top, rows);
+        let first = if self.overscan {
+            first_visible.saturating_sub(1)
+        } else {
+            first_visible
+        };
         let mut y = bounds.top() + layout.top(first);
         let mut items = Vec::new();
-        if top >= px(0.) && first < rows {
+        if top >= px(0.) && first_visible < rows {
             layout.anchor = Some(Anchor {
-                item: first * cols,
-                key: self.key.as_ref().map(|k| k(first * cols)),
-                inset: clip.top() - y,
+                item: first_visible * cols,
+                key: self.key.as_ref().map(|k| k(first_visible * cols)),
+                inset: top - layout.top(first_visible),
                 scroll,
             });
         }
+        let mut trailing = self.overscan && bounds.top() < clip.bottom();
+        let mut end = first;
         for row in first..rows {
-            if y >= clip.bottom() {
+            if y >= clip.bottom() && !std::mem::take(&mut trailing) {
                 break;
             }
+            end = row + 1;
             let start = row * cols;
+            let focus = self.reveal_focused_row.then(|| {
+                layout
+                    .row_focus
+                    .entry(row)
+                    .or_insert_with(|| cx.focus_handle())
+                    .clone()
+            });
             let (mut child, height) = if let Some((_, child, height)) =
                 measured_anchor.take_if(|(ix, _, _)| *ix == row)
             {
                 (child, height)
             } else {
-                self.measure_row(start, cols, width, window, cx)
+                self.measure_row(start, cols, width, focus.as_ref(), window, cx)
             };
             let delta = height - self.pitch;
             if layout.extra.get(&row).copied().unwrap_or_default() != delta {
@@ -286,9 +384,46 @@ impl Element for Viewport {
             }
             #[cfg(test)]
             track(start, self.count, cols, y, height, clip);
+            if reveal
+                && focus
+                    .as_ref()
+                    .is_some_and(|f| f.contains_focused(window, cx))
+            {
+                crate::frame_trace::count("28.viewport.keyboard_row");
+                let by = if y < clip.top() || height > clip.size.height {
+                    y - clip.top()
+                } else {
+                    (y + height - clip.bottom()).max(px(0.))
+                };
+                if let Some(handle) = handle.clone().filter(|_| by.abs() > px(1.)) {
+                    let desired = (scroll + by).clamp(px(0.), handle.max_offset().y);
+                    if (desired - scroll).abs() > px(1.) {
+                        crate::frame_trace::count("28.viewport.keyboard_scroll");
+                        let requested_focus = new_focus.clone();
+                        window.defer(cx, move |window, cx| {
+                            if -handle.offset().y == scroll
+                                && window.focused(cx).map(|f| f.downgrade()) == requested_focus
+                            {
+                                handle.set_offset(point(px(0.), -desired));
+                                window.refresh();
+                            }
+                        });
+                    }
+                }
+            }
             child.prepaint_at(point(bounds.left(), y), window, cx);
             items.push(child);
             y += height;
+        }
+        layout.row_focus.retain(|row, _| (first..end).contains(row));
+        if let Some((index, target)) = self
+            .target
+            .as_ref()
+            .filter(|(index, _)| *index < self.count)
+        {
+            // Use the same geometry as actual row placement, including any
+            // preceding rows measured during this frame.
+            target.set(Some(bounds.top() + layout.top(index / cols)));
         }
         if changed {
             let view = window.current_view();

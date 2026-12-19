@@ -9,7 +9,7 @@ use yezi_core::trends::models::TrendBoardId;
 use crate::components::{AppCard, AppCardVariant};
 use crate::i18n::{t_args, Locale};
 use crate::stores::app_store::AppStore;
-use crate::stores::selectors::annotate_is_cataloged;
+use crate::stores::selectors::{annotate_is_cataloged, LocalAliasStatus};
 
 use super::trend_session::DisplayTrendItem;
 
@@ -76,7 +76,7 @@ pub fn trend_rank_label(entry: &DisplayTrendItem, board: TrendBoardId, locale: L
 pub fn resolve_trend_summary(
     entry: &DisplayTrendItem,
     catalog_ids: &HashSet<String>,
-    local_lookup: &[AppSummary],
+    local_lookup: &LocalAliasStatus,
 ) -> AppSummary {
     entry
         .best_summary()
@@ -90,12 +90,15 @@ pub fn build_trend_card(
     entry: &DisplayTrendItem,
     board: TrendBoardId,
     locale: Locale,
-    catalog_ids: &HashSet<String>,
-    local_lookup: &[AppSummary],
     app_store: &Entity<AppStore>,
     cx: &App,
 ) -> AppCard {
-    let summary = resolve_trend_summary(entry, catalog_ids, local_lookup);
+    let store = app_store.read(cx);
+    let summary = resolve_trend_summary(
+        entry,
+        store.catalog.catalog_id_set(),
+        store.catalog.local_alias_status(),
+    );
     let store_move = app_store.clone();
     let is_uncataloged_enriched = entry.catalog_app.is_none() && entry.enriched_app.is_some();
     let fallback_url = entry.item.url.clone();
@@ -188,7 +191,7 @@ mod tests {
         let atlas = resolve_trend_summary(
             &entry("acme/atlas", None, Some(summary("acme/atlas", false, None))),
             &catalog_ids,
-            &local,
+            &crate::stores::selectors::build_local_alias_status(&local),
         );
         assert_eq!(atlas.core.source.as_deref(), Some("local"));
         assert_eq!(atlas.core.is_cataloged, Some(true));
@@ -196,18 +199,26 @@ mod tests {
         let void = resolve_trend_summary(
             &entry("acme/void", None, Some(summary("acme/void", false, None))),
             &catalog_ids,
-            &local,
+            &crate::stores::selectors::build_local_alias_status(&local),
         );
         assert_eq!(badge(&void), None);
 
         // 本地库尚未就绪（空）时不标，就绪后同一行补标。
         let pending = entry("acme/atlas", None, Some(summary("acme/atlas", false, None)));
         assert_eq!(
-            badge(&resolve_trend_summary(&pending, &catalog_ids, &[])),
+            badge(&resolve_trend_summary(
+                &pending,
+                &catalog_ids,
+                &LocalAliasStatus::new()
+            )),
             None
         );
         assert_eq!(
-            badge(&resolve_trend_summary(&pending, &catalog_ids, &local)),
+            badge(&resolve_trend_summary(
+                &pending,
+                &catalog_ids,
+                &crate::stores::selectors::build_local_alias_status(&local)
+            )),
             Some(VerifiedBadgeVariant::Local)
         );
 
@@ -215,7 +226,7 @@ mod tests {
         let draft = resolve_trend_summary(
             &entry("acme/draft", None, Some(summary("acme/draft", false, None))),
             &catalog_ids,
-            &local,
+            &crate::stores::selectors::build_local_alias_status(&local),
         );
         assert_eq!(badge(&draft), None);
 
@@ -227,12 +238,16 @@ mod tests {
                 None,
             ),
             &catalog_ids,
-            &local,
+            &crate::stores::selectors::build_local_alias_status(&local),
         );
         assert_eq!(badge(&verified), Some(VerifiedBadgeVariant::Verified));
 
         // 未充实裸行降级为未收录摘要，不带任何认证徽标。
-        let bare = resolve_trend_summary(&entry("acme/bare", None, None), &catalog_ids, &local);
+        let bare = resolve_trend_summary(
+            &entry("acme/bare", None, None),
+            &catalog_ids,
+            &crate::stores::selectors::build_local_alias_status(&local),
+        );
         assert_eq!(bare.core.is_cataloged, Some(false));
         assert_eq!(badge(&bare), None);
     }

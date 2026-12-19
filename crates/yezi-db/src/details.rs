@@ -22,6 +22,27 @@ fn parse_releases(raw: &str) -> Vec<ReleaseAsset> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+// Same classification as the former full-detail recent-history path (including
+// download-only assets); avoid changing the platforms exposed by the detail DAO.
+fn detail_summary_platforms(
+    app_id: &str,
+    repo: &str,
+    forge: Option<&str>,
+    mut releases: Vec<ReleaseAsset>,
+) -> Option<String> {
+    if releases.is_empty() {
+        return None;
+    }
+    let platforms = yezi_assets::heal_release_assets_with_gate(
+        &mut releases,
+        repo,
+        yezi_assets::TargetHost::current(),
+        yezi_assets::size_gate_for_app(app_id, forge),
+    );
+    // Empty is a valid classification and is distinct from no releases.
+    Some(serde_json::to_string(&platforms).expect("string array serializes"))
+}
+
 fn parse_readme_variants(raw: Option<String>) -> Option<Vec<ReadmeVariant>> {
     let text = raw?;
     if text.trim().is_empty() {
@@ -104,6 +125,16 @@ const SELECT_DETAIL_COLS: &str = "app_id, name, owner, repo, description, descri
     forge, forge_host, homepage, platforms_json, changelog, readme_markdown, \
     readme_variants_json, releases_json, cached_at, is_private";
 
+#[derive(PartialEq, Eq)]
+pub struct DetailPlatformInputs {
+    cached_at: i64,
+    version: String,
+    platforms_json: String,
+    releases_json: String,
+    forge: Option<String>,
+    repo: String,
+}
+
 impl Database {
     /// 读取 `app_details` 表中应用详情（`ttl_seconds` 为 `Some` 时执行 TTL 门控）。
     pub fn get_app_detail(
@@ -111,7 +142,7 @@ impl Database {
         app_id: &str,
         ttl_seconds: Option<i64>,
     ) -> Result<Option<AppDetail>> {
-        let cleaned = clean(app_id);
+        let cleaned = clean(app_id).to_lowercase();
         if cleaned.is_empty() {
             return Ok(None);
         }
@@ -120,10 +151,9 @@ impl Database {
             "SELECT {} FROM app_details WHERE app_id = ?1 LIMIT 1",
             SELECT_DETAIL_COLS
         );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut rows = stmt.query(params![cleaned])?;
-        if let Some(row) = rows.next()? {
-            let detail = row_to_app_detail(row)?;
+        if let Some(detail) =
+            self.query_row_opt_cached(&sql, params![cleaned], row_to_app_detail)?
+        {
             let cached_at = detail.cached_at.unwrap_or(0);
             if let Some(ttl) = ttl_seconds {
                 if ttl > 0 {
@@ -148,15 +178,43 @@ impl Database {
         app_ids: &[String],
         with_releases: bool,
     ) -> Result<HashMap<String, AppDetail>> {
-        let keys = dedup_clean_refs(app_ids);
-        let releases_col = if with_releases { "releases_json" } else { "''" };
+        self.app_detail_projections(
+            app_ids,
+            "platforms_json",
+            if with_releases { "releases_json" } else { "''" },
+        )
+    }
+
+    /// History projection: retain legacy release-based platform healing without
+    /// selecting the release, README, or changelog bodies.
+    pub fn get_recent_app_detail_summaries_batch(
+        &self,
+        app_ids: &[String],
+    ) -> Result<HashMap<String, AppDetail>> {
+        self.app_detail_projections(
+            app_ids,
+            "COALESCE(summary_platforms_json, platforms_json)",
+            "''",
+        )
+    }
+
+    fn app_detail_projections(
+        &self,
+        app_ids: &[String],
+        platforms_col: &str,
+        releases_col: &str,
+    ) -> Result<HashMap<String, AppDetail>> {
+        let keys: Vec<_> = dedup_clean_refs(app_ids)
+            .into_iter()
+            .map(str::to_lowercase)
+            .collect();
         let rows = self.query_in_chunks(
             &keys,
             |ph| {
                 format!(
                     "SELECT app_id, name, owner, repo, description, description_en, \
                      icon, icon_bg, stars, forks, license, latest_version, category, category_name, \
-                     forge, forge_host, homepage, platforms_json, '', '', NULL, {releases_col}, cached_at, is_private \
+                     forge, forge_host, homepage, {platforms_col}, '', '', NULL, {releases_col}, cached_at, is_private \
                      FROM app_details WHERE app_id IN ({ph})"
                 )
             },
@@ -165,11 +223,37 @@ impl Database {
         Ok(rows.into_iter().map(|d| (d.core.id.clone(), d)).collect())
     }
 
+    pub(crate) fn backfill_detail_summary_platforms(&self) -> Result<()> {
+        self.require_transaction()?;
+        // Stream the existing cache one body at a time, ordered by a stable key
+        // so updating the projected field cannot affect the remaining rows.
+        let mut stmt = self.conn.prepare(
+            "SELECT app_id, repo, forge, releases_json FROM app_details
+             WHERE releases_json <> '[]' ORDER BY app_id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let repo: String = row.get(1)?;
+            let forge: Option<String> = opt_non_empty(row.get(2)?);
+            let releases = parse_releases(&row.get::<_, String>(3)?);
+            if let Some(platforms) =
+                detail_summary_platforms(&id, &repo, forge.as_deref(), releases)
+            {
+                self.exec_write(
+                    "UPDATE app_details SET summary_platforms_json=?2 WHERE app_id=?1",
+                    params![id, platforms],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// 刷新 `app_details.cached_at` 时间戳（304 命中零开销延长保鲜期）。
     pub fn touch_app_detail(&self, app_id: &str, new_cached_at: i64) -> Result<()> {
         self.exec_write(
             "UPDATE app_details SET cached_at = ?1 WHERE app_id = ?2",
-            params![new_cached_at, clean(app_id)],
+            params![new_cached_at, clean(app_id).to_lowercase()],
         )?;
         Ok(())
     }
@@ -181,7 +265,7 @@ impl Database {
         app_id: &str,
         latest_version: &str,
     ) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         let ver = latest_version.trim();
         if clean_id.is_empty() || ver.is_empty() {
             return Ok(false);
@@ -200,7 +284,7 @@ impl Database {
         latest_version: &str,
         new_cached_at: i64,
     ) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         let ver = latest_version.trim();
         if clean_id.is_empty() || ver.is_empty() {
             return Ok(false);
@@ -214,7 +298,7 @@ impl Database {
 
     /// 写入或更新 `app_details` 行。
     pub fn save_app_detail(&self, app_id: &str, detail: &AppDetail) -> Result<()> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         if clean_id.is_empty() {
             return Ok(());
         }
@@ -222,6 +306,16 @@ impl Database {
         let platforms_json =
             serde_json::to_string(&detail.core.platforms).unwrap_or_else(|_| "[]".into());
         let releases_json = serde_json::to_string(&detail.releases).unwrap_or_else(|_| "[]".into());
+        let summary_platforms_json = detail_summary_platforms(
+            &clean_id,
+            &detail.core.repo,
+            detail
+                .core
+                .forge
+                .as_deref()
+                .filter(|f| !f.trim().is_empty()),
+            detail.releases.clone(),
+        );
         let readme_variants_json: Option<String> = detail
             .readme_variants
             .as_ref()
@@ -235,13 +329,13 @@ impl Database {
                 icon, icon_bg, stars, forks, license, latest_version,
                 category, category_name, forge, forge_host, homepage,
                 platforms_json, changelog, readme_markdown,
-                readme_variants_json, releases_json, cached_at, is_private
+                readme_variants_json, releases_json, cached_at, is_private, summary_platforms_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20,
-                ?21, ?22, ?23, ?24
+                ?21, ?22, ?23, ?24, ?25
             )
             ON CONFLICT(app_id) DO UPDATE SET
                 name = excluded.name,
@@ -266,7 +360,8 @@ impl Database {
                 readme_variants_json = excluded.readme_variants_json,
                 releases_json = excluded.releases_json,
                 cached_at = excluded.cached_at,
-                is_private = excluded.is_private;
+                is_private = excluded.is_private,
+                summary_platforms_json = excluded.summary_platforms_json;
             "#,
             params![
                 clean_id,
@@ -293,9 +388,27 @@ impl Database {
                 releases_json,
                 now,
                 detail.is_private as i64,
+                summary_platforms_json,
             ],
         )?;
         Ok(())
+    }
+
+    /// Raw inputs used to derive platforms on a detail-cache hit. Compare the
+    /// complete inputs (not just a seconds-resolution timestamp or release tag).
+    pub fn detail_platform_inputs(&self, app_id: &str) -> Result<Option<DetailPlatformInputs>> {
+        self.query_row_opt_cached(
+            "SELECT cached_at, latest_version, platforms_json, releases_json, forge, repo FROM app_details WHERE app_id = ?1",
+            params![clean(app_id).to_lowercase()],
+            |row| Ok(DetailPlatformInputs {
+                cached_at: row.get(0)?,
+                version: row.get(1)?,
+                platforms_json: row.get(2)?,
+                releases_json: row.get(3)?,
+                forge: row.get(4)?,
+                repo: row.get(5)?,
+            }),
+        )
     }
 
     /// 详情 ETag 预读：单次查询取多个端点的 `(etag, payload_json)`，按端点 URL 建表（缺行即缺键）。
@@ -303,24 +416,15 @@ impl Database {
         &self,
         endpoint_urls: &[&str],
     ) -> Result<HashMap<String, (String, String)>> {
-        if endpoint_urls.is_empty() {
-            return Ok(Default::default());
-        }
-        let placeholders = vec!["?"; endpoint_urls.len()].join(",");
-        let sql = format!(
-            "SELECT endpoint_url, etag, payload_json FROM api_etag_cache WHERE endpoint_url IN ({placeholders})"
-        );
-        let rows = self.query_vec_uncached(
-            &sql,
-            rusqlite::params_from_iter(endpoint_urls.iter()),
-            |row| Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?))),
-        )?;
+        let rows = self.query_in_chunks(endpoint_urls, |p| format!(
+            "SELECT endpoint_url, etag, payload_json FROM api_etag_cache WHERE endpoint_url IN ({p})"
+        ), |r| Ok((r.get::<_,String>(0)?,(r.get(1)?,r.get(2)?))))?;
         Ok(rows.into_iter().collect())
     }
 
     /// 图标轮换写侧补齐：同步更新 `app_details.icon`，`cached_at` 保持不动。
     pub fn sync_detail_icon(&self, app_id: &str, new_icon: &str) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         if clean_id.is_empty() {
             return Ok(false);
         }
@@ -337,7 +441,7 @@ impl Database {
         app_id: &str,
         variants: &[ReadmeVariant],
     ) -> Result<bool> {
-        let clean_id = clean(app_id);
+        let clean_id = clean(app_id).to_lowercase();
         if clean_id.is_empty() || variants.is_empty() {
             return Ok(false);
         }
@@ -364,10 +468,10 @@ impl Database {
                 ORDER BY cached_at DESC, app_id ASC
                 LIMIT ?1
             )
-            AND app_id NOT IN (SELECT app_id FROM installed_apps)
-            AND app_id NOT IN (SELECT app_id FROM user_favorites)
-            AND app_id NOT IN (SELECT app_id FROM watched_apps)
-            AND app_id NOT IN (SELECT app_id FROM view_history)
+            AND app_id NOT IN (SELECT lower(app_id) FROM installed_apps)
+            AND app_id NOT IN (SELECT lower(app_id) FROM user_favorites)
+            AND app_id NOT IN (SELECT lower(app_id) FROM watched_apps)
+            AND app_id NOT IN (SELECT lower(app_id) FROM view_history)
             "#,
             params![max_rows as i64],
         )?;
@@ -392,7 +496,7 @@ impl Database {
             .collect();
         for chunk in keys.chunks(super::BATCH_CHUNK) {
             let ph = vec!["?"; chunk.len()].join(",");
-            let sql = format!("DELETE FROM app_details WHERE LOWER(app_id) IN ({ph})");
+            let sql = format!("DELETE FROM app_details WHERE app_id IN ({ph})");
             deleted += self.exec_write_uncached(&sql, rusqlite::params_from_iter(chunk.iter()))?;
         }
         Ok(deleted)
@@ -448,12 +552,12 @@ mod tests {
             is_stale: None,
             is_private: false,
         };
-        db.save_app_detail("acme/tool", &detail).unwrap();
+        db.save_app_detail("AcMe/Tool", &detail).unwrap();
 
         let hits = db
             .get_app_detail_summaries_batch(
                 &[
-                    " acme/tool ".to_string(),
+                    " AcME/tOOl ".to_string(),
                     "acme/tool".to_string(),
                     "nobody/here".to_string(),
                 ],

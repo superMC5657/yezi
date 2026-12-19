@@ -317,7 +317,7 @@ describe('move-in placeholder license (draft-lenient, submit-strict)', () => {
     const submitBtn = screen.getByTestId('pending-submit-pr') as HTMLButtonElement;
     // 缺项仍可点击，title 复用 license_fix_hint（不新增文案）
     await waitFor(() => expect(submitBtn.disabled).toBe(false));
-    expect(submitBtn.title).toContain('SPDX');
+    await waitFor(() => expect(submitBtn.title).toContain('SPDX'));
     // 点击不调后端：置内联 + 定位首错行，不 toast 缺失类提示
     fireEvent.click(submitBtn);
     await waitFor(() => expect(screen.getByTestId('pending-error-license')).toBeTruthy());
@@ -336,27 +336,27 @@ describe('move-in placeholder license (draft-lenient, submit-strict)', () => {
   });
 });
 
-describe('ADR-0018 backend-sourced license allowlist (fail-safe without a baked-in list)', () => {
-  it('submit prompts retry and aborts when the allowlist cannot load', async () => {
+describe('Core draft validation transport failure', () => {
+  it('submit prompts retry and aborts when Core cannot validate', async () => {
     await i18n.changeLanguage('zh-CN');
     const onGetPrUrl = vi.fn().mockResolvedValue(BATCH_URL);
     const onMarkSubmitted = vi.fn().mockResolvedValue(undefined);
     const onNotify = vi.fn();
 
+    const failValidation = vi.fn().mockRejectedValue(Error('validation unavailable'));
     await renderPending({
       entries: [draftEntry({ id: 'o/a', status: 'collected' })],
       onNotify: onNotify,
-      api: { getCustomAppPrUrl: onGetPrUrl, markCustomSubmitted: onMarkSubmitted },
+      api: { validateCustomDraft: failValidation, getCustomAppPrUrl: onGetPrUrl, markCustomSubmitted: onMarkSubmitted },
     });
-    // 故意不传 gate：非 Tauri 单测环境默认拉取失败，
-    // 提交必须提示重试且不开页不标记，绝不回退写死名单。
+    // Simulate transport failure explicitly: no fallback gate or submission.
     fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
     fireEvent.click(screen.getByText('o/a'));
     fireEvent.click(screen.getByText('提交 Issue'));
 
     await waitFor(() =>
       expect(onNotify).toHaveBeenCalledWith(
-        expect.stringContaining('名单加载失败'),
+        expect.stringContaining('无法校验草稿'),
         'warning',
       ),
     );
@@ -387,7 +387,7 @@ describe('ADR-0018 backend-sourced license allowlist (fail-safe without a baked-
       ),
     );
     expect(onNotify).not.toHaveBeenCalledWith(
-      expect.stringContaining('名单加载失败'),
+      expect.stringContaining('无法校验草稿'),
       expect.anything(),
     );
   });

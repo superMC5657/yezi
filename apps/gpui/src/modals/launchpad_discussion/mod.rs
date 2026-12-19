@@ -4,7 +4,7 @@
 //! - 主贴与全部评论复用 `MarkdownView`（ADR-0025 全图走 `AssetImageCache`）；
 //! - 支持主贴/评论顶帖、8 种 GitHub Reaction、底部分层评论框以及未登录跳转 `#settings-account`。
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     localized_category_label, resolve_verified_badge_variant, skeleton_box, AppIconFrame,
@@ -62,11 +62,15 @@ pub(super) const COMPOSER_EMOJIS: &[&str] = &[
 ];
 
 pub struct LaunchpadDiscussionModal {
+    discussion_read: TaskSlot,
+    comments_read: TaskSlot,
     app_store: Entity<AppStore>,
     discussion_repo: String,
     discussion_number: u64,
     app_id: Option<String>,
     source: gpui::WeakEntity<LaunchpadView>,
+    reads_closed: bool,
+    read_epoch: u64,
     req_seq: u64,
     waiting_for_vote: bool,
     login_nudged: bool,
@@ -88,6 +92,7 @@ pub struct LaunchpadDiscussionModal {
     image_alt_input: Entity<InputState>,
     image_url_error: Option<String>,
     composer_preview: bool,
+    composer_preview_doc: Option<crate::components::markdown_view::MarkdownDocument>,
     composer_popover: Option<ComposerPopover>,
     draft_text: String,
     focus_handle: FocusHandle,
@@ -147,6 +152,7 @@ impl LaunchpadDiscussionModal {
                     this.error = None;
                     this.reply_to = None;
                     this.composer_preview = false;
+                    this.composer_preview_doc = None;
                     this.composer_popover = None;
                     this.image_url_error = None;
                     this.draft_text.clear();
@@ -182,11 +188,15 @@ impl LaunchpadDiscussionModal {
         }
 
         let mut modal = Self {
+            discussion_read: TaskSlot::default(),
+            comments_read: TaskSlot::default(),
             app_store,
             discussion_repo,
             discussion_number,
             app_id,
             source,
+            reads_closed: false,
+            read_epoch: 0,
             req_seq: 0,
             waiting_for_vote: false,
             login_nudged: false,
@@ -207,6 +217,7 @@ impl LaunchpadDiscussionModal {
             image_alt_input,
             image_url_error: None,
             composer_preview: false,
+            composer_preview_doc: None,
             composer_popover: None,
             draft_text: String::new(),
             focus_handle: cx.focus_handle(),
@@ -226,6 +237,24 @@ impl LaunchpadDiscussionModal {
                 .source
                 .update(cx, |view, cx| view.handle_toggle_star(id, cx));
         }
+    }
+
+    fn preview_document(&mut self) -> Option<crate::components::markdown_view::MarkdownDocument> {
+        if !self.composer_preview {
+            return None;
+        }
+        if self.draft_text.trim().is_empty() {
+            self.composer_preview_doc = None;
+            return None;
+        }
+        if !self
+            .composer_preview_doc
+            .as_ref()
+            .is_some_and(|doc| doc.matches(&self.draft_text))
+        {
+            self.composer_preview_doc = Some(self.draft_text.clone().into());
+        }
+        self.composer_preview_doc.clone()
     }
 
     fn edit_composer(
@@ -316,7 +345,27 @@ impl LaunchpadDiscussionModal {
         self.sending_comment = false;
     }
 
+    pub(crate) fn close_reads(&mut self) {
+        self.reads_closed = true;
+        self.read_epoch = self.read_epoch.wrapping_add(1);
+        self.discussion_read.cancel();
+        self.comments_read.cancel();
+        self.waiting_for_vote = false;
+        self.loading = false;
+        self.refreshing = false;
+        self.loading_more = false;
+        // req_seq also protects write receipts. A retained write still has to
+        // settle and release this controller after the modal has closed.
+    }
+
+    pub(crate) fn reopen_reads(&mut self) {
+        self.reads_closed = false;
+    }
+
     pub fn load_discussion(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
+        if self.reads_closed {
+            return;
+        }
         if force_refresh
             && (self.refreshing
                 || self.sending_comment
@@ -336,6 +385,8 @@ impl LaunchpadDiscussionModal {
             return;
         };
         let core = Arc::clone(&global.core);
+        self.comments_read.cancel();
+        self.loading_more = false;
         self.reset_pending_actions();
         if let Some(id) = self.app_id.as_deref() {
             self.app_store.update(cx, |store, cx| {
@@ -344,6 +395,7 @@ impl LaunchpadDiscussionModal {
         }
         self.req_seq += 1;
         let seq = self.req_seq;
+        let read_epoch = self.read_epoch;
         let repo = self.discussion_repo.clone();
         let num = self.discussion_number;
         if force_refresh {
@@ -354,7 +406,7 @@ impl LaunchpadDiscussionModal {
         self.error = None;
         cx.notify();
 
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.launchpad()
@@ -362,7 +414,7 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.read_epoch != read_epoch || this.req_seq != seq {
                     return;
                 }
                 this.loading = false;
@@ -377,8 +429,8 @@ impl LaunchpadDiscussionModal {
                     }
                 }
             },
-        )
-        .detach();
+        );
+        self.discussion_read.replace(task);
     }
 
     fn update_content(&mut self, update: DiscussionUpdate, cx: &mut Context<Self>) {
@@ -502,6 +554,9 @@ impl LaunchpadDiscussionModal {
     }
 
     pub fn load_more_comments(&mut self, cx: &mut Context<Self>) {
+        if self.reads_closed || self.loading || self.refreshing {
+            return;
+        }
         let Some(cursor) = self
             .detail
             .as_ref()
@@ -520,10 +575,11 @@ impl LaunchpadDiscussionModal {
         let repo = self.discussion_repo.clone();
         let num = self.discussion_number;
         let seq = self.req_seq;
+        let read_epoch = self.read_epoch;
         self.loading_more = true;
         cx.notify();
 
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.launchpad()
@@ -531,7 +587,7 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.read_epoch != read_epoch || this.req_seq != seq {
                     return;
                 }
                 this.loading_more = false;
@@ -543,8 +599,8 @@ impl LaunchpadDiscussionModal {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.comments_read.replace(task);
     }
 
     fn card_vote_pending(&self, cx: &App) -> bool {
@@ -810,6 +866,7 @@ impl LaunchpadDiscussionModal {
                             this.publish_summary(None, Some(d.comments_total), cx);
                         }
                         this.draft_text.clear();
+                        this.composer_preview_doc = None;
                         this.reply_to = None;
                         let input = this.composer_input.clone();
                         let _ = wh.update(cx, |_, window, cx| {

@@ -199,3 +199,23 @@ describe('useAppSettings 持久化', () => {
     expect(saveSettingMock).not.toHaveBeenCalled();
   });
 });
+
+it('an old grouped startup cannot revert changed language, theme, size or download path', async () => {
+  const { result } = renderHook(() => useAppSettings());
+  const finish = result.current.captureSettingsSnapshot('startup');
+  await act(async () => { await result.current.handleUpdateSetting('language', 'en-US'); });
+  await act(async () => { await result.current.handleUpdateSetting('theme', 'light'); });
+  await act(async () => { await result.current.handleUpdateSetting('font_size', '18'); });
+  await act(async () => { await result.current.handleUpdateSetting('download_dir', '~/New'); });
+  act(() => finish({
+    language: 'zh-CN', theme: 'dark', font_size: '14', download_dir: '~/Old',
+    active_mirror: 'https://start.example.org', catalog_source_urls: '[]',
+  }));
+  expect(result.current.settings).toMatchObject({
+    language: 'en-US', theme: 'light', font_size: '18', download_dir: '~/New',
+    active_mirror: 'https://start.example.org',
+  });
+  expect(document.documentElement.lang).toBe('en-US');
+  expect(document.documentElement.dataset.theme).toBe('light');
+  expect(document.documentElement.dataset.fontSize).toBe('18');
+});

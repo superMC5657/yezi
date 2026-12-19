@@ -92,13 +92,52 @@ fn shared_phrases<'a>(a: &SimilarityTokens, b: &'a SimilarityTokens) -> Vec<&'a 
 /// `0.35·别名词元余弦 + 0.30·min(1, 短语命中数 / 1.5) + 0.35·全文余弦`，否则退化为全文余弦。
 /// 余弦均按目录 IDF 加权。
 pub fn keyword_relevance(a: &SimilarityTokens, b: &SimilarityTokens, idf: &CatalogIdf) -> f64 {
-    let text = idf.cosine_similarity(&a.text, &b.text);
-    if a.keywords.is_empty() || b.keywords.is_empty() {
-        return text;
+    a.prepare(idf).relevance(&b.prepare(idf))
+}
+
+pub struct PreparedSimilarity<'a> {
+    raw: &'a SimilarityTokens,
+    text: text::PreparedTokens<'a>,
+    keywords: text::PreparedTokens<'a>,
+}
+
+impl SimilarityTokens {
+    pub fn prepare<'a>(&'a self, idf: &CatalogIdf) -> PreparedSimilarity<'a> {
+        PreparedSimilarity {
+            raw: self,
+            text: idf.prepare(&self.text),
+            keywords: idf.prepare(&self.keywords),
+        }
     }
-    let alias = idf.cosine_similarity(&a.keywords, &b.keywords);
-    let phrase = (shared_phrases(a, b).len() as f64 / PHRASE_FULL_HITS).min(1.0);
-    RELEVANCE_ALIAS_SHARE * alias + RELEVANCE_PHRASE_SHARE * phrase + RELEVANCE_TEXT_SHARE * text
+}
+
+impl PreparedSimilarity<'_> {
+    fn relevance(&self, other: &Self) -> f64 {
+        let text = self.text.cosine(&other.text);
+        if self.raw.keywords.is_empty() || other.raw.keywords.is_empty() {
+            return text;
+        }
+        let alias = self.keywords.cosine(&other.keywords);
+        let phrase = (shared_phrases(self.raw, other.raw).len() as f64 / PHRASE_FULL_HITS).min(1.0);
+        RELEVANCE_ALIAS_SHARE * alias
+            + RELEVANCE_PHRASE_SHARE * phrase
+            + RELEVANCE_TEXT_SHARE * text
+    }
+
+    pub fn score(&self, other: &Self) -> f64 {
+        let relevance = self.relevance(other);
+        if relevance < KEYWORD_RELEVANCE_MIN {
+            return 0.0;
+        }
+        let mut sim = SIM_KEYWORD_SHARE * relevance;
+        if self.raw.same_category(other.raw) {
+            sim += SIM_CATEGORY_BONUS;
+        }
+        if self.raw.same_owner(other.raw) {
+            sim += SIM_OWNER_BONUS;
+        }
+        sim
+    }
 }
 
 /// 种子与候选的共享关键词（最多 3 个），供推荐理由展示：
@@ -207,20 +246,29 @@ pub fn explain_similarity_reasons(
     idf: &CatalogIdf,
     aliases_map: Option<&HashMap<String, Vec<String>>>,
 ) -> Vec<Reason> {
-    let mut reasons = Vec::new();
     let cand_tokens = similarity_tokens(candidate, aliases_map);
-    if seed_tokens.same_owner(&cand_tokens) {
+    explain_similarity_from_tokens(seed_tokens, candidate, idf, &cand_tokens)
+}
+
+pub fn explain_similarity_from_tokens(
+    seed_tokens: &SimilarityTokens,
+    candidate: &AppSummary,
+    idf: &CatalogIdf,
+    cand_tokens: &SimilarityTokens,
+) -> Vec<Reason> {
+    let mut reasons = Vec::new();
+    if seed_tokens.same_owner(cand_tokens) {
         reasons.push(Reason::Owner {
             owner: candidate.core.owner.trim().to_string(),
         });
     }
-    let kw = shared_high_idf_keywords(seed_tokens, &cand_tokens, idf);
+    let kw = shared_high_idf_keywords(seed_tokens, cand_tokens, idf);
     if !kw.is_empty() {
         reasons.push(Reason::Keywords { tokens: kw });
     }
-    if seed_tokens.same_category(&cand_tokens) {
+    if seed_tokens.same_category(cand_tokens) {
         reasons.push(Reason::Category {
-            category: cand_tokens.category,
+            category: cand_tokens.category.clone(),
         });
     }
     reasons
@@ -248,9 +296,10 @@ pub fn similarity_tokens(
             phrases.push(p);
         }
     }
+    let (text, cjk_chains) = text::summary_tokens_and_chains(app, aliases);
     SimilarityTokens {
-        text: text::extract_summary_tokens(app, aliases),
-        cjk_chains: text::summary_cjk_chains(app, aliases),
+        text,
+        cjk_chains,
         keywords: text::extract_tokens_from_parts(curated()),
         phrases,
         category: app.core.category.trim().to_lowercase(),
@@ -283,16 +332,5 @@ pub fn similarity_from_tokens(
     candidate: &SimilarityTokens,
     idf: &CatalogIdf,
 ) -> f64 {
-    let relevance = keyword_relevance(seed, candidate, idf);
-    if relevance < KEYWORD_RELEVANCE_MIN {
-        return 0.0;
-    }
-    let mut sim = SIM_KEYWORD_SHARE * relevance;
-    if seed.same_category(candidate) {
-        sim += SIM_CATEGORY_BONUS;
-    }
-    if seed.same_owner(candidate) {
-        sim += SIM_OWNER_BONUS;
-    }
-    sim
+    seed.prepare(idf).score(&candidate.prepare(idf))
 }

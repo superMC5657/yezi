@@ -1,6 +1,6 @@
 # Issue 32 · 统一 `HttpExecutor`（D7 重试、全程超时、Body 上限与限额/401）
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 31
 
 [S10 · HTTP 连接池、重试与请求合并](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -35,14 +35,19 @@ Blocked by: 31
 
 ## 实施验收清单
 
-- [ ] 全仓生产代码零裸 `reqwest::Client::new()` 兜底。
-- [ ] 本地慢响应/超大响应 HTTP 桩单测验证：慢流式 body 在 `total_timeout` 准时中止；超 `max_body_bytes` 响应在流式阶段即被截断/拒绝，不耗尽内存。
-- [ ] 代理热变化重试单测验证：以 `PoolKind::IconCdn` 发起请求重探代理后仍重建 `IconCdn` 池（不切到 `Api` 池、不泄漏 Token）。
-- [ ] `Retry-After` 秒数与 RFC 2822 日期单测全绿。
-- [ ] `cargo test --locked -p yezi-net --lib`、`cargo test --locked -p yezi-catalog --lib` 全绿。
+- [x] 全仓生产代码零裸 `reqwest::Client::new()` 兜底。
+- [x] 本地慢响应/超大响应 HTTP 桩单测验证：慢流式 body 在 `total_timeout` 准时中止；超 `max_body_bytes` 响应在流式阶段即被截断/拒绝，不耗尽内存。
+- [x] 代理热变化重试单测验证：以 `PoolKind::IconCdn` 发起请求重探代理后仍重建 `IconCdn` 池（不切到 `Api` 池、不泄漏 Token）。
+- [x] `Retry-After` 秒数与 RFC 2822 日期单测全绿。
+- [x] `cargo test --locked -p yezi-net --lib`、`cargo test --locked -p yezi-catalog --lib` 全绿。
 
 ## 边界与交付
 
 大文件安装包流式下载仍保留无整包总超时 + 分片空闲超时 + 协同取消（ADR-0004 / 044 契约），仅复用 `HttpClientRegistry` 而不受 `HttpExecutor` 短总超时限制。
 
 ## Comments
+
+- 改前基线 `1095f2c3`（Dot 云 Linux、真实 reqwest、HTTP/1.1 回环）：复现仅对 `send` 给 80 ms 预算而随后无界读 body 的旧调用形态。服务立即发响应头，延迟 250 ms 才写主体；三轮均等待到接受完整 4096 B，慢流与第二个同轮请求共耗 258–279 ms。另一个无 Content-Length 响应，预期限制 64 KiB，但旧无界读三轮均接收完整 1 MiB。
+- 改后同一回环、相同响应：80 ms 总预算在 81、83、82 ms 中断慢流；三轮均在无 Content-Length 的流式读取阶段拒绝超 64 KiB（明确 TooLarge），不等 EOF；附加回归覆盖可控截断、原 IconCdn 池和同一 host 豁免、授权/Cookie/URL userinfo 不发出及两种 Retry-After 格式。
+- 新 executor 统一流式读取（连接、Header、Body 与 D7 重试共用总预算；429 保留调用方限额策略）。大文件下载、分片空闲超时和协同取消由原安装器保持。最终 `cargo test --locked -p yezi-net --lib` 137/137（无失败或忽略，含新增 Latin-1 与 UTF-16 BOM 兼容测试）；最终 `cargo test --locked -p yezi-catalog --lib` 462/462（无失败或忽略），涵盖清单镜像、趋势直连回退、图标、Readme、OAuth 等。最早排队的 Catalog 命令持有字符集依赖更新前的清单，已用最终版本实际重新执行通过。仅计 Dot 云 Linux；无公网服务或原生 Windows/macOS 验证声明。
+- 实现与关联验证提交：`ec01f3a8`。

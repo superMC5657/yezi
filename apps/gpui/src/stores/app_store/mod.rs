@@ -2,6 +2,8 @@
 //! 统一装载启动快照、消费 10 类 `CoreEvent` 与 `Lagged` 快照重建、
 //! 分发 10 类强类型 `AppEvent`，并暴露跨视图同源派生选择器。
 
+#[cfg(test)]
+mod async_io_tests;
 mod catalog;
 mod events;
 mod install;
@@ -19,7 +21,8 @@ pub use platform::PlatformBackfillOutcome;
 pub use queries::AppCardState;
 
 use crate::app_runtime::{
-    on_core_event_with_coverage, on_resync_snapshot, spawn_core, CoreEventSubscription, YeziGlobal,
+    on_core_event_with_coverage, on_resync_snapshot, spawn_core, CoreEventSubscription, TaskSlot,
+    YeziGlobal,
 };
 use crate::components::ToastStore;
 use crate::i18n::{t, t_args, Locale};
@@ -35,8 +38,7 @@ use crate::stores::navigation::{
 };
 use crate::stores::platform_filter::{
     pick_platform_filter_pref, select_list_lite_targets, PlatformCounts, PlatformFilterStore,
-    PlatformId, LEGACY_UI_PREF_PLATFORM_FILTER_KEY, LITE_BATCH_SIZE, LITE_TARGET_CAP,
-    UI_PREF_PLATFORM_FILTER_KEY,
+    PlatformId, LEGACY_UI_PREF_PLATFORM_FILTER_KEY, LITE_TARGET_CAP, UI_PREF_PLATFORM_FILTER_KEY,
 };
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
 use crate::stores::search_store::SearchStore;
@@ -55,35 +57,14 @@ use yezi_core::db::{CustomAppEntry, UI_PREF_RECENT_VIEWS_MASK};
 use yezi_core::events::CoreEvent;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::github::models::CatalogItem;
-use yezi_core::models::{
-    AppSummary, InstalledApp, UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp,
-};
+use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, WatchUpdatedPayload};
 use yezi_core::oauth::OAuthUser;
 use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
-use yezi_core::services::RecentlyViewedApp;
 
 #[derive(Clone)]
 struct GlobalAppStore(Entity<AppStore>);
 
 impl Global for GlobalAppStore {}
-
-/// 启动期一次性快照批次（后台线程装配，主线程一次性合入）。
-struct StartupSyncSnapshot {
-    settings: HashMap<String, String>,
-    favorites: Vec<String>,
-    watched: Vec<WatchedApp>,
-    watch_notifications: Vec<WatchUpdatedPayload>,
-    cached_updates: Vec<UpdateItem>,
-    update_rules: Vec<UpdateRule>,
-    custom_entries: Vec<CustomAppEntry>,
-    downloads: Vec<yezi_core::models::DownloadTask>,
-    catalog_apps: Vec<AppSummary>,
-    installed_apps: Vec<InstalledApp>,
-    recent_views: Vec<RecentlyViewedApp>,
-    oauth_user: Option<OAuthUser>,
-    host_quotas: Vec<yezi_core::models::HostQuotaEvent>,
-    startup_catalog_synced: bool,
-}
 
 /// 下载任务元数据解析（分离借用以兼容 `self.downloads` 可变更新）。
 fn resolve_download_meta_from(
@@ -126,6 +107,9 @@ pub struct AppStore {
     pub downloads: DownloadStore,
     pub navigation: crate::stores::navigation::NavigationStore,
     pub search: SearchStore,
+    local_search_read: TaskSlot,
+    pub(crate) online_search_read: TaskSlot,
+    search_readers: HashSet<gpui::EntityId>,
     pub enrich_cache: RepoEnrichCache,
     pub starred_session: StarredSessionStore,
     repository_stars: repository_star::Stars,
@@ -136,7 +120,18 @@ pub struct AppStore {
     pending_changes: Option<events::CoreChanges>,
     views: super::view_dependencies::ViewDependencies,
     startup_loaded: bool,
-    live_catalog_sync_received: bool,
+    startup_request: u64,
+    startup_lanes: u8,
+    download_events_revision: u64,
+    download_events_by_id: HashMap<String, u64>,
+    quota_events_revision: u64,
+    persisted_settings: HashMap<String, String>,
+    pending_settings: HashMap<String, (u64, String)>,
+    settings_serial: u64,
+    last_setting_edits: HashMap<String, u64>,
+    settings_reload_serial: u64,
+    social_write_serials: HashMap<String, u64>,
+    delivered_startup_catalog_token: Option<u64>,
     oauth_load_seq: u64,
     catalog_load_seq: u64,
     recent_views_dirty: bool,
@@ -145,7 +140,11 @@ pub struct AppStore {
     installed_hydrate_seq: u64,
     search_projection: std::cell::RefCell<Option<std::rc::Rc<queries::SearchProjection>>>,
     allowed_catalog: std::cell::RefCell<Option<queries::AllowedCatalog>>,
+    last_resync_generation: u64,
     pub(crate) updates_revision: u64,
+    update_rules_revision: u64,
+    inventory_mutations_pending: usize,
+    inventory_refresh_deferred: bool,
     pub(crate) downloads_revision: u64,
     installed_platforms: std::cell::RefCell<Option<queries::InstalledPlatforms>>,
     installs: install::InstallQueue,
@@ -187,6 +186,9 @@ impl AppStore {
             downloads: DownloadStore::new(),
             navigation: crate::stores::navigation::NavigationStore::new(),
             search: SearchStore::new(),
+            local_search_read: TaskSlot::default(),
+            online_search_read: TaskSlot::default(),
+            search_readers: HashSet::new(),
             enrich_cache: RepoEnrichCache::new(),
             starred_session: StarredSessionStore::new(),
             repository_stars: Default::default(),
@@ -197,7 +199,18 @@ impl AppStore {
             pending_changes: None,
             views: Default::default(),
             startup_loaded: false,
-            live_catalog_sync_received: false,
+            startup_request: 0,
+            startup_lanes: 0,
+            download_events_revision: 0,
+            download_events_by_id: HashMap::new(),
+            quota_events_revision: 0,
+            persisted_settings: HashMap::new(),
+            pending_settings: HashMap::new(),
+            settings_serial: 0,
+            last_setting_edits: HashMap::new(),
+            settings_reload_serial: 0,
+            social_write_serials: HashMap::new(),
+            delivered_startup_catalog_token: None,
             oauth_load_seq: 0,
             catalog_load_seq: 0,
             recent_views_dirty: false,
@@ -207,6 +220,10 @@ impl AppStore {
             search_projection: Default::default(),
             allowed_catalog: Default::default(),
             updates_revision: 0,
+            update_rules_revision: 0,
+            inventory_mutations_pending: 0,
+            inventory_refresh_deferred: false,
+            last_resync_generation: 0,
             downloads_revision: 0,
             installed_platforms: Default::default(),
             installs: Default::default(),
@@ -215,7 +232,7 @@ impl AppStore {
         };
 
         if let Some(global) = YeziGlobal::try_global(cx) {
-            store.load_ui_prefs_sync(&global.core);
+            store.load_initial_preferences(global, cx);
         }
         store
     }

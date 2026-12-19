@@ -40,7 +40,7 @@ pub struct UpdateCheckFinished {
 /// 核心运行时向 UI 广播的 10 类强类型领域事件。
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
-    /// 主机速率限制配额已落库更新。
+    /// 主机配额已接受并立即可见；后台按批持久化。
     QuotaUpdated(HostQuotaEvent),
     /// 关注应用发现新版本提醒。
     WatchUpdated(WatchUpdatedPayload),
@@ -120,7 +120,35 @@ pub struct EventHub {
     marks: Arc<Mutex<SignalMarks>>,
 }
 
+pub struct EventFence(Arc<Mutex<SignalMarks>>);
+
+impl EventFence {
+    /// Capture the remaining buffer and a new receiver at the same publication boundary.
+    pub fn cut(
+        &self,
+        rx: &mut tokio::sync::broadcast::Receiver<CoreEvent>,
+    ) -> (SignalMarks, Vec<CoreEvent>) {
+        use tokio::sync::broadcast::error::TryRecvError;
+        let marks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = rx.resubscribe();
+        let mut pending = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(event) => pending.push(event),
+                Err(TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+        *rx = fresh;
+        (marks.clone(), pending)
+    }
+}
+
 impl EventHub {
+    pub fn fence(&self) -> EventFence {
+        EventFence(self.marks.clone())
+    }
+
     /// 默认广播队列容量（512 条事件）。
     pub const DEFAULT_CAPACITY: usize = 512;
 
@@ -296,6 +324,7 @@ mod tests {
                 host: "github.com".to_string(),
                 rate_limit_remaining: Some(4999),
                 rate_limit_limit: Some(5000),
+                revision: 0,
                 rate_limit_reset: Some(1_700_000_000),
             }),
             CoreEvent::WatchUpdated(WatchUpdatedPayload {

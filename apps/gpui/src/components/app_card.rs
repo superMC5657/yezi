@@ -1541,12 +1541,6 @@ pub fn featured_grid_columns(content_width_px: f32, variant: FeaturedGridVariant
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FeaturedGridMeasureState {
-    cols: usize,
-    width_px: f32,
-}
-
 /// 响应式精选卡片栅格（4 / 2 / 1 列与 Pair 2 / 1 列，按内容区容器宽度自动切列）。
 #[derive(IntoElement)]
 pub struct FeaturedCardGrid {
@@ -1601,16 +1595,15 @@ impl RenderOnce for FeaturedCardGrid {
             .unwrap_or_else(|| f32::from(window.viewport_size().width));
         let initial_cols = featured_grid_columns(initial_width, variant);
 
-        let measure_state =
-            window.use_keyed_state(self.id.clone(), cx, |_, _| FeaturedGridMeasureState {
-                cols: initial_cols,
-                width_px: initial_width,
-            });
+        let measure_state = window.use_keyed_state(self.id.clone(), cx, |_, _| initial_cols);
+
+        #[cfg(test)]
+        crate::render_regressions::observe_grid_entity(&measure_state, cx);
 
         let cols = if let Some(override_w) = self.width_override {
             featured_grid_columns(override_w, variant)
         } else {
-            measure_state.read(cx).cols
+            *measure_state.read(cx)
         };
 
         let on_measured = self.on_columns_measured;
@@ -1623,14 +1616,12 @@ impl RenderOnce for FeaturedCardGrid {
                 if let Some(cb) = &on_measured {
                     cb(next_cols, width_px, cx);
                 }
-                let prev = *state_for_canvas.read(cx);
-                if prev.cols != next_cols || (prev.width_px - width_px).abs() > 0.5 {
+                if *state_for_canvas.read(cx) != next_cols {
                     let st = state_for_canvas.clone();
                     cx.defer(move |cx| {
                         st.update(cx, |s, cx| {
-                            if s.cols != next_cols || (s.width_px - width_px).abs() > 0.5 {
-                                s.cols = next_cols;
-                                s.width_px = width_px;
+                            if *s != next_cols {
+                                *s = next_cols;
                                 cx.notify();
                             }
                         });

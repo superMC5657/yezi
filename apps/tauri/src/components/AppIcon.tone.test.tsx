@@ -16,7 +16,7 @@ function stubCanvasOutline(rgb: [number, number, number]) {
       if (onEdge) data.set([...rgb, 255], (y * SIZE + x) * 4);
     }
   }
-  const ctx = { drawImage: () => undefined, getImageData: () => ({ data }) };
+  const ctx = { clearRect: () => undefined, drawImage: () => undefined, getImageData: () => ({ data }) };
   return vi
     .spyOn(HTMLCanvasElement.prototype, 'getContext')
     .mockReturnValue(ctx as unknown as CanvasRenderingContext2D);

@@ -11,7 +11,6 @@ use crate::modals::developer_profile::model::{
 use crate::modals::developer_profile::DeveloperProfileModal;
 use crate::modals::modal_icon_button;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
-use crate::utils::app_helper::resolve_external_homepage_url;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, Context,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -20,6 +19,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use yezi_core::models::homepage::normalize_http_homepage;
 use yezi_core::models::{DeveloperProfile, GitHubAccountType};
 
 pub struct FollowUiState<'a> {
@@ -49,7 +49,7 @@ fn normalize_blog_url(raw: &str) -> Option<String> {
     } else {
         format!("https://{trimmed}")
     };
-    resolve_external_homepage_url(Some(&candidate), "")
+    normalize_http_homepage(&candidate)
 }
 
 fn render_role_tag(account_type: GitHubAccountType, label: &str, theme: &YeziTheme) -> AnyElement {

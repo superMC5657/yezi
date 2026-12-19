@@ -29,11 +29,11 @@ const MAX_INFO: u64 = 8 * 1024 * 1024;
 const MAX_EXECUTABLE: u64 = 512 * 1024 * 1024;
 
 pub(super) fn prove_for_installer(
-    _state: &dyn super::InstallerHost,
+    _state: &(impl super::blocking_io::FileAccess + ?Sized),
     app: &InstalledApp,
 ) -> AppResult<String> {
     #[cfg(test)]
-    if let Some(root) = _state.bundle_test_root() {
+    if let Some(root) = _state.file_bundle_root() {
         return prove_in(app, &[root.to_owned()]);
     }
     prove_in(app, &update_roots(Some(app)))
@@ -642,7 +642,13 @@ fn publish_with_hooks(
         let backup = dir.join("previous.app");
         let recovery = walk(&dir)?;
         trusted_dir(&recovery, true)?;
-        journal.prepare(&backup)?;
+        journal.prepare_switch(
+            super::publication::Object::Bundle,
+            dest,
+            staged,
+            Some(&backup),
+            dest,
+        )?;
         // Rechecks the receipt at the actual source mutation and verifies the
         // object after the move. Do not attach a recursive cleanup guard.
         if let Err(error) = isolate_in(app, expected, &backup, roots) {
@@ -651,10 +657,14 @@ fn publish_with_hooks(
         }
         Some((recovery, backup, prior.bundle))
     } else {
+        journal.prepare_switch(super::publication::Object::Bundle, dest, staged, None, dest)?;
         None
     };
 
     let recover = |reason: crate::AppError| -> AppResult<(Option<PathBuf>, Option<String>)> {
+        if journal.publication.is_some() {
+            return Err(reason);
+        }
         if let Some((recovery, backup, prior)) = &recovery {
             let leaf = bundle_name(backup)?;
             if !same_dir(recovery, leaf, prior).unwrap_or(false) {
@@ -714,6 +724,9 @@ fn publish_with_hooks(
         Ok(())
     })();
     if let Err(error) = verify {
+        if journal.publication.is_some() {
+            return Err(error);
+        }
         // Do not move an unrelated replacement out of the target. If the
         // staged object survived unchanged, roll it back before restoring old.
         if same_dir(&root, dest_name, &pending_id).unwrap_or(false)

@@ -1,4 +1,6 @@
 //! GPUI 按路径合并后台解码并只唤醒订阅该路径的视图。移除资产也会取消旧加载的发布。
+#[cfg(test)]
+mod bounded_tests;
 mod ico;
 mod icon_tone;
 mod svg;
@@ -6,20 +8,21 @@ mod svg;
 mod svg_tests;
 
 use super::icon_store::{
-    is_local_image_path, ASSET_CACHE_MAX_ENTRIES, ICON_PRELOAD_BACKOFF_SECS, ICON_STORE_MAX_ENTRIES,
+    is_local_image_path, order::Recency, ASSET_CACHE_MAX_ENTRIES, ICON_PRELOAD_BACKOFF_SECS,
+    ICON_STORE_MAX_ENTRIES,
 };
 use gpui::{
     App, AppContext as _, Asset, Entity, Global, ImageAssetLoader, RenderImage, WeakEntity, Window,
 };
 use std::future::Future;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
-// 明暗随解码结果一起淘汰，路径复用时不会沿用旧图的判定。仅深色主题的应用图标需要采样。
+// 仅应用图标在后台解码后采样；色调与该次解码结果一起失效。
 pub(crate) struct DecodedImage {
     pub(crate) image: Arc<RenderImage>,
     tone: OnceLock<icon_tone::Tone>,
@@ -36,8 +39,7 @@ impl DecodedImage {
     }
 
     pub(crate) fn is_dark_icon(&self) -> bool {
-        let tone = self.tone.get_or_init(|| icon_tone::measure(&self.image));
-        *tone == icon_tone::Tone::Dark
+        self.tone.get() == Some(&icon_tone::Tone::Dark)
     }
 }
 
@@ -49,34 +51,57 @@ fn render_rgba(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
+const RASTER_LONG_EDGE: u32 = 4096;
+const RASTER_ALLOC_BYTES: u64 = 32 * 1024 * 1024;
+const ICON_LONG_EDGE: u32 = 256;
+
 fn decode_icon(path: &Path, renderer: gpui::SvgRenderer) -> Option<DecodedImage> {
-    use image::{ImageDecoder as _, ImageFormat};
+    use image::ImageFormat;
 
     // 图标缓存路径可能沿用旧后缀，格式以本次读到的字节为准。
     let bytes = std::fs::read(path).ok()?;
-    let format = match image::guess_format(&bytes) {
-        Ok(format) => format,
-        Err(_) => return svg::decode(&bytes),
-    };
-    let image = match format {
-        ImageFormat::Ico => ico::decode(&bytes)?,
-        ImageFormat::Gif | ImageFormat::WebP => {
+    let decoded = match image::guess_format(&bytes) {
+        Ok(ImageFormat::Ico) => DecodedImage::new(ico::decode(&bytes)?),
+        // Preserve animation timing and GPUI's existing frame handling.
+        Ok(format @ (ImageFormat::Gif | ImageFormat::WebP)) => {
             let kind = gpui::ImageFormat::from_mime_type(format.to_mime_type())?;
-            gpui::Image::from_bytes(kind, bytes)
+            let image = gpui::Image::from_bytes(kind, bytes)
                 .to_image_data(renderer)
-                .ok()?
-        }
-        _ => {
-            let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
-                .into_decoder()
                 .ok()?;
-            let orientation = decoder.orientation().ok()?;
-            let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
-            image.apply_orientation(orientation);
-            render_rgba(image.into_rgba8())
+            DecodedImage::new(image)
         }
+        Ok(format) => DecodedImage::new(decode_raster_icon(&bytes, format)?),
+        Err(_) => svg::decode(&bytes)?,
     };
-    Some(DecodedImage::new(image))
+    let _ = decoded.tone.set(icon_tone::measure(&decoded.image));
+    Some(decoded)
+}
+
+fn decode_raster_icon(bytes: &[u8], format: image::ImageFormat) -> Option<Arc<RenderImage>> {
+    use image::{ImageDecoder as _, ImageReader, Limits};
+
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(RASTER_LONG_EDGE);
+    limits.max_image_height = Some(RASTER_LONG_EDGE);
+    limits.max_alloc = Some(RASTER_ALLOC_BYTES);
+    let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+
+    let (width, height) = decoder.dimensions();
+    limits.check_dimensions(width, height).ok()?;
+    // from_decoder does not reserve its output, and some decoders ignore max_alloc.
+    let rgba_bytes = u64::from(width) * u64::from(height) * 4;
+    limits.reserve(decoder.total_bytes().max(rgba_bytes)).ok()?;
+    decoder.set_limits(limits).ok()?;
+
+    let orientation = decoder.orientation().ok()?;
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    if image.width().max(image.height()) > ICON_LONG_EDGE {
+        image = image.thumbnail(ICON_LONG_EDGE, ICON_LONG_EDGE);
+    }
+    Some(render_rgba(image.into_rgba8()))
 }
 
 // 头像、正文插图和徽章不采用应用图标的尺寸预算。
@@ -101,11 +126,12 @@ impl<const ICON: bool> Asset for LocalImage<ICON> {
 #[derive(Default)]
 struct Images {
     paths: HashMap<PathBuf, WeakEntity<PathBuf>>,
-    order: VecDeque<Entity<PathBuf>>,
+    retained: HashMap<PathBuf, Entity<PathBuf>>,
+    recency: Recency<PathBuf>,
 }
 impl Global for Images {}
 
-// 队列和正在绘制的元素各持有一份引用，二者都释放后才淘汰解码结果。
+// 活跃视图独立持有引用；LRU 保留最近使用且暂时离屏的图片。
 fn retain_image(path: &PathBuf, window: &mut Window, cx: &mut App) {
     let active = cx
         .default_global::<Images>()
@@ -124,14 +150,27 @@ fn retain_image(path: &PathBuf, window: &mut Window, cx: &mut App) {
             }
         })
         .detach();
-        let images = cx.default_global::<Images>();
-        images.paths.insert(path.clone(), handle.downgrade());
-        images.order.push_back(handle.clone());
-        if images.order.len() > ICON_STORE_MAX_ENTRIES + ASSET_CACHE_MAX_ENTRIES {
-            images.order.pop_front();
-        }
+        cx.default_global::<Images>()
+            .paths
+            .insert(path.clone(), handle.downgrade());
         handle
     });
+    let evicted = {
+        let images = cx.default_global::<Images>();
+        images.recency.touch(path);
+        if !images.retained.contains_key(path) {
+            images.retained.insert(path.clone(), handle.clone());
+        }
+        if images.retained.len() > ICON_STORE_MAX_ENTRIES + ASSET_CACHE_MAX_ENTRIES {
+            images
+                .recency
+                .pop_oldest()
+                .and_then(|key| images.retained.remove(&key))
+        } else {
+            None
+        }
+    };
+    drop(evicted);
     window.with_global_id(("local-image", handle.entity_id()).into(), |id, window| {
         window.with_element_state(id, |_: Option<Entity<PathBuf>>, _| ((), handle));
     });
@@ -172,18 +211,23 @@ fn local_image_at<const ICON: bool>(
     }
     retain_image(path, window, cx);
     let (checked, image) = window.use_asset::<LocalImage<ICON>>(path, cx)?;
-    let ttl = if image.is_some() {
-        Duration::from_secs(300)
-    } else {
-        Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS)
-    };
-    if now.saturating_duration_since(checked) >= ttl {
+    if should_reload::<ICON>(image.is_some(), now.saturating_duration_since(checked)) {
         cx.remove_asset::<LocalImage<ICON>>(path);
         window.use_asset::<LocalImage<ICON>>(path, cx);
     } else if image.is_none() {
         failed(cx);
     }
     image
+}
+
+fn should_reload<const ICON: bool>(loaded: bool, elapsed: Duration) -> bool {
+    if !loaded {
+        elapsed >= Duration::from_secs(ICON_PRELOAD_BACKOFF_SECS)
+    } else {
+        // Static icons are replaced by explicit disk-cache invalidation. Other media
+        // (including dynamic badges) keep their existing refresh interval.
+        !ICON && elapsed >= Duration::from_secs(300)
+    }
 }
 
 pub(crate) fn asset_image(
@@ -242,6 +286,7 @@ mod tests {
             })
             .collect();
         let first = paths[0].clone();
+        let second = paths[1].clone();
         let last = paths[count - 1].clone();
         frame_trace::enable_for_test();
         let view = cx.new(|_| Gallery { paths, ready: 0 });
@@ -265,6 +310,15 @@ mod tests {
             assert_eq!(view.read_with(&window, |v, _| v.ready), count);
         }
         assert_eq!(frame_trace::value("image.background_read"), count as u64);
+        // The oldest insertion is still in use. Touching it must retain it
+        // when subsequent frames release all the gallery's strong references.
+        view.update(&mut window, |v, cx| {
+            v.paths = vec![first.clone()];
+            cx.notify();
+        });
+        draw(&mut window);
+        assert_eq!(view.read_with(&window, |v, _| v.ready), 1);
+        assert_eq!(frame_trace::value("image.background_read"), count as u64);
         view.update(&mut window, |v, cx| {
             v.paths.clear();
             cx.notify();
@@ -272,7 +326,8 @@ mod tests {
         draw(&mut window);
         window.run_until_parked();
         window.update(|_, cx| {
-            assert!(!cx.has_asset::<LocalImage>(&first));
+            assert!(cx.has_asset::<LocalImage>(&first));
+            assert!(!cx.has_asset::<LocalImage>(&second));
             assert!(cx.has_asset::<LocalImage>(&last));
             clear(cx);
             assert!(!cx.has_asset::<LocalImage>(&last));
@@ -303,7 +358,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn icon_store_local_decode_is_single_flight_and_rechecks_removed_files(
+    async fn icon_store_local_decode_is_single_flight_and_uses_explicit_invalidation(
         cx: &mut TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -348,7 +403,8 @@ mod tests {
         });
         draw(&mut window);
         draw(&mut window);
-        assert!(view.read_with(&window, |v, _| v.failed && !v.ready));
+        assert!(view.read_with(&window, |v, _| v.ready && !v.failed));
+        assert_eq!(frame_trace::value("image.background_read"), 1);
         std::fs::write(&path, b"not an image").unwrap();
         view.update(&mut window, |v, cx| {
             invalidate(&path, cx);
@@ -371,6 +427,6 @@ mod tests {
             clear(cx);
             assert!(!cx.has_asset::<LocalImage>(&path));
         });
-        assert_eq!(frame_trace::value("image.background_read"), 3);
+        assert_eq!(frame_trace::value("image.background_read"), 2);
     }
 }

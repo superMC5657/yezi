@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import { createUiPreference, readLegacyPreference } from '../../services/uiPreferences';
 import {
   boardGainKey,
   fetchTrendsResult,
@@ -16,10 +17,8 @@ import type {
 export const TREND_BOARD_STORAGE_KEY = 'yezi.trends.opts';
 
 /** 同步读上次选中的榜单：信封 `{ board: string }` 解析；缺失/损坏/非法一律 undefined（经 SSOT resolve）。 */
-export function loadPersistedTrendBoard(): TrendBoardId | undefined {
+function parseTrendBoard(raw: string | null): TrendBoardId | undefined {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return undefined;
-    const raw = window.localStorage.getItem(TREND_BOARD_STORAGE_KEY);
     if (!raw) return undefined;
     let candidate: unknown;
     try {
@@ -53,17 +52,17 @@ export function loadPersistedTrendBoard(): TrendBoardId | undefined {
   }
 }
 
-/** 同步写当前榜单（切换时调用；写失败静默忽略，不影响榜单展示）。 */
+const trendPreference = createUiPreference('ui.trends.opts', TREND_BOARD_STORAGE_KEY, () => {
+  const board = parseTrendBoard(readLegacyPreference(TREND_BOARD_STORAGE_KEY));
+  return board ? JSON.stringify({ board }) : null;
+});
+
+export function loadPersistedTrendBoard(): TrendBoardId | undefined {
+  return parseTrendBoard(trendPreference.read());
+}
+
 export function persistTrendBoard(board: TrendBoardId): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(
-      TREND_BOARD_STORAGE_KEY,
-      JSON.stringify({ board: resolveTrendBoard(board) ?? 'weekly' }),
-    );
-  } catch {
-    // 配额/隐私模式写失败：本次会话仍可用内存态，忽略。
-  }
+  trendPreference.write(JSON.stringify({ board: resolveTrendBoard(board) ?? 'weekly' }));
 }
 
 export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
@@ -73,6 +72,19 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
     if (persisted !== undefined) return persisted;
     return resolveTrendBoard(initialBoard) ?? 'weekly';
   });
+  const boardRef = useRef(board);
+  const userSelected = useRef(false);
+  useEffect(() => {
+    let active = true;
+    void trendPreference.hydrate().then(() => {
+      if (!active || userSelected.current || !trendPreference.isReady()) return;
+      const next = loadPersistedTrendBoard() ?? resolveTrendBoard(initialBoard) ?? 'weekly';
+      boardRef.current = next;
+      setBoardState(next);
+    });
+    return () => { active = false; };
+  }, [initialBoard]);
+
   // null = 加载中；非 null 按 status 分流：error → 错误面板，empty/ok → 列表或空状态。
   const [resolved, setResolved] = useState<{ board: TrendBoardId; result: TrendsResult } | null>(null);
   // 重试计数：递增即重触发抓取 effect。
@@ -162,20 +174,10 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
       });
   }, []);
 
-  // 切换即同步写盘（与榜单内容无关；非法值经 SSOT 归一 weekly）。
   const setBoard: Dispatch<SetStateAction<TrendBoardId>> = useCallback((next) => {
-    if (typeof next === 'function') {
-      setBoardState((prev) => {
-        const resolved =
-          resolveTrendBoard(
-            (next as (p: TrendBoardId) => TrendBoardId)(prev),
-          ) ?? 'weekly';
-        persistTrendBoard(resolved);
-        return resolved;
-      });
-      return;
-    }
-    const resolved = resolveTrendBoard(next) ?? 'weekly';
+    const resolved = resolveTrendBoard(typeof next === 'function' ? next(boardRef.current) : next) ?? 'weekly';
+    userSelected.current = true;
+    boardRef.current = resolved;
     persistTrendBoard(resolved);
     setBoardState(resolved);
   }, []);

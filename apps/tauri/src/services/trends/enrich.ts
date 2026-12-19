@@ -123,28 +123,40 @@ export function formatStars(count: number): string {
   return count.toString();
 }
 
-/** 按 canonical id 或 `owner/repo` 匹配本地收录应用（需 owner 一致，避免同名仓库误匹配）。 */
-export function matchCatalogApp(trend: TrendRepo, catalogApps: AppSummary[]): AppSummary | undefined {
-  const tId = normalizeId(trend.id);
-  const tOwner = normalizeId(trend.owner);
-  const tRepo = normalizeId(trend.repo);
+type TrendCatalogHit = { row: AppSummary; order: number };
+interface TrendCatalogLookup {
+  byId: ReadonlyMap<string, TrendCatalogHit>;
+  byFullName: ReadonlyMap<string, TrendCatalogHit>;
+}
 
-  const tFullName = tOwner && tRepo ? `${tOwner}/${tRepo}` : '';
-
-  return catalogApps.find((app) => {
-    const aId = normalizeId(app.id);
-    const aOwner = normalizeId(app.owner);
-    const aRepo = normalizeId(app.repo);
-    const aFullName = aOwner && aRepo ? `${aOwner}/${aRepo}` : '';
-
-    // 1. canonical id 全等
-    if (tId && aId && aId === tId) return true;
-    // 2. 归一 fullName 相等（tId 本身即 fullName 的情形 + owner/repo 拼出的 fullName）
-    if (tId && aFullName && aFullName === tId) return true;
-    if (tFullName && aFullName && aFullName === tFullName) return true;
-    // 3. owner + repo 同时相等（owner 佐证）
-    if (tOwner && tRepo && aOwner === tOwner && aRepo === tRepo) return true;
-
-    return false;
+/** 一次预建两个归一索引；同键保留目录里的首个匹配。 */
+export function buildTrendCatalogLookup(catalogApps: readonly AppSummary[]): TrendCatalogLookup {
+  const byId = new Map<string, TrendCatalogHit>();
+  const byFullName = new Map<string, TrendCatalogHit>();
+  catalogApps.forEach((row, order) => {
+    const id = normalizeId(row.id);
+    const owner = normalizeId(row.owner);
+    const repo = normalizeId(row.repo);
+    const hit = { row, order };
+    if (id && !byId.has(id)) byId.set(id, hit);
+    if (owner && repo) {
+      const key = `${owner}/${repo}`;
+      if (!byFullName.has(key)) byFullName.set(key, hit);
+    }
   });
+  return { byId, byFullName };
+}
+
+/** canonical id 或同 owner/repo；不同匹配途径冲突时，保持原 find 的目录顺序。 */
+export function matchCatalogApp(trend: TrendRepo, index: TrendCatalogLookup): AppSummary | undefined {
+  const id = normalizeId(trend.id);
+  const owner = normalizeId(trend.owner);
+  const repo = normalizeId(trend.repo);
+  let first = index.byId.get(id);
+  const consider = (hit: TrendCatalogHit | undefined) => {
+    if (hit && (!first || hit.order < first.order)) first = hit;
+  };
+  consider(index.byFullName.get(id));
+  if (owner && repo) consider(index.byFullName.get(`${owner}/${repo}`));
+  return first?.row;
 }

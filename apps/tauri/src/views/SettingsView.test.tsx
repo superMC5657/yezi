@@ -30,6 +30,11 @@ vi.mock('../services/api', () => {
     getSettings: async () => ({ theme: 'dark' }),
     listCustomApps: async () => [],
     exportBackupFile: async (fileName: string) => `C:\\Users\\Demo\\logs\\${fileName}`,
+    exportBackupTo: async (fileName: string) => ({
+      path: `C:\\Users\\Demo\\logs\\${fileName}`,
+      favorites: 1,
+      watched: 0,
+    }),
     exportLogBundle: async () => 'C:\\Users\\Demo\\logs\\yezi-logs-123.zip',
   };
   return { tauriApi };
@@ -398,6 +403,23 @@ describe('SettingsView additional catalog sources', () => {
       window.removeEventListener('yezi:catalog-synced', onCatalog);
       window.removeEventListener('yezi:custom-apps-changed', onCustom);
     }
+  });
+});
+
+describe('SettingsView affinity search', () => {
+  it('finds Interests by the title and the existing Interest directions query', async () => {
+    await i18n.changeLanguage('en-US');
+    renderSettings(baseSettings({ language: 'en-US' }));
+    const search = screen.getByPlaceholderText(i18n.t('settings.search_placeholder'));
+    for (const query of ['Interests', '  Interest directions  ']) {
+      fireEvent.change(search, { target: { value: query } });
+      const affinity = document.getElementById('settings-affinity');
+      expect(affinity, query).not.toBeNull();
+      expect(within(affinity as HTMLElement).getByText('Interests')).toBeTruthy();
+    }
+    fireEvent.change(search, { target: { value: 'unmatched interest term' } });
+    expect(document.getElementById('settings-affinity')).toBeNull();
+    expect(screen.getByText(i18n.t('settings.search_no_results'))).toBeTruthy();
   });
 });
 

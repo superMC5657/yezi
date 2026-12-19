@@ -47,6 +47,7 @@ export const LS = {
   recentViewTimes: 'yezi:demo:recent_view_times:v1',
   installed: 'yezi:demo:installed:v2',
   settings: 'yezi:demo:settings:v1',
+  uiPrefs: 'yezi:demo:ui_prefs:v1',
   updateRules: 'yezi:demo:update_rules:v1',
   watchNotifications: 'yezi:demo:watch_notifications:v1',
   customApps: 'yezi:demo:custom_apps:v1',
@@ -115,6 +116,7 @@ interface DemoStoreState {
   boundFiles: WeakSet<InstalledApp>;
   removalGrants: WeakSet<InstalledApp>;
   settings: Record<string, string>;
+  uiPrefs: Map<string, string>;
   updateRules: UpdateRule[];
   watchNotifications: SeedWatchNotifications;
   customApps: DraftEntryWire[];
@@ -143,6 +145,7 @@ function emptyState(): DemoStoreState {
     boundFiles: new WeakSet(),
     removalGrants: new WeakSet(),
     settings: {},
+    uiPrefs: new Map(),
     updateRules: [],
     watchNotifications: { pending: [], dismissed: [] },
     customApps: [],
@@ -227,6 +230,10 @@ export function hydrateDemoStore(): void {
   next.recentViewTimes = loadRecentViewTimes();
   next.installed = loadArray<InstalledApp>(LS.installed, (i) => typeof i.app_id === 'string');
   next.settings = loadSettings();
+  const prefs = lsGet<unknown>(LS.uiPrefs, null);
+  if (prefs && typeof prefs === 'object' && !Array.isArray(prefs)) {
+    next.uiPrefs = new Map(Object.entries(prefs).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  }
   next.updateRules = loadArray<UpdateRule>(LS.updateRules, (r) => typeof r.app_id === 'string');
   next.watchNotifications = loadWatchNotifications();
   next.customApps = loadArray<DraftEntryWire>(LS.customApps, (e) => typeof e.id === 'string');
@@ -259,6 +266,8 @@ export function persistDemo(key: DemoPersistedKey): void {
       return lsSet(LS.installed, s.installed);
     case 'settings':
       return lsSet(LS.settings, s.settings);
+    case 'uiPrefs':
+      return lsSet(LS.uiPrefs, Object.fromEntries(s.uiPrefs));
     case 'updateRules':
       return lsSet(LS.updateRules, s.updateRules);
     case 'watchNotifications':

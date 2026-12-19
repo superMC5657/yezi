@@ -109,3 +109,39 @@ it('replays the common interleaved live/snapshot/command sequence through the Ta
     }
   } finally {release();}
 });
+
+it('late grouped startup never overwrites live progress or reattaches an older attempt', async () => {
+  const jobs = new Map<string, { attempt: number; finish(): void }>();
+  transport.invoke.mockReset().mockImplementation((cmd, args) => {
+    expect(cmd).toBe('download_asset');
+    return new Promise<void>(finish => jobs.set(args.appId, { attempt: args.attemptId, finish }));
+  });
+  transport.listen.mockReset().mockResolvedValue(() => {});
+  const one = downloadAsset('start/a');
+  const two = downloadAsset('start/b');
+  const three = downloadAsset('start/c');
+  const oldA = jobs.get('start/a')!;
+  const frame = (task_id: string, downloaded_bytes: number, attempt_id = jobs.get(task_id)!.attempt):
+    DownloadProgressPayload => ({
+      task_id, attempt_id, state: 'downloading', total_bytes: 100, speed_bytes_per_sec: 0, downloaded_bytes,
+    });
+  let finishStartup!: (frames: DownloadProgressPayload[]) => void;
+  const pending = new Promise<DownloadProgressPayload[]>(resolve => { finishStartup = resolve; });
+  const show = vi.fn();
+  const dispose = await onDownloadProgress(show, pending);
+  try {
+    const dispatch = transport.listen.mock.calls[0][1];
+    dispatch({ payload: frame('start/b', 90) });
+    oldA.finish();
+    await one;
+    const retry = downloadAsset('start/a');
+    dispatch({ payload: frame('start/a', 60) });
+    finishStartup([frame('start/a', 10, oldA.attempt), frame('start/b', 11), frame('start/c', 37)]);
+    await pending;
+    await vi.waitFor(() => expect(show.mock.calls.map(([item]) => [item.task_id, item.downloaded_bytes]))
+      .toEqual([['start/b', 90], ['start/a', 60], ['start/c', 37]]));
+    for (const job of jobs.values()) job.finish();
+    await Promise.all([retry, two, three]);
+    expect(transport.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(Array(4).fill('download_asset'));
+  } finally { dispose(); }
+});

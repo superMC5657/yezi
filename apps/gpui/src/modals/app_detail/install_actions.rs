@@ -586,7 +586,14 @@ pub fn render_install_actions(
                             )))
                             .on_click(move |_, _, cx| {
                                 if let Some(global) = YeziGlobal::try_global(cx) {
-                                    let _ = global.core.installer().show_file_in_folder(&path);
+                                    let core = std::sync::Arc::clone(&global.core);
+                                    let installer = core.installer();
+                                    let path = path.clone();
+                                    global.tokio.spawn(async move {
+                                        let _ = core
+                                            .blocking(move || installer.show_file_in_folder(&path))
+                                            .await;
+                                    });
                                 }
                             }),
                     )

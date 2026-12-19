@@ -1,5 +1,9 @@
-//! 面向进程内 GPUI 调用的领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
+//! 桌面双壳共享的领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
 
+pub use super::client_update::{
+    ClientUpdateCheck, ClientUpdateFacade, ClientUpdateOffer, ClientUpdateProgress, InstallOutcome,
+    SelfUpdateError,
+};
 use crate::db::{CustomAppEntry, FeedbackScope};
 use crate::github::models::CatalogItem;
 use crate::icons::{IconCycleResult, IconHit};
@@ -23,6 +27,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+// Pin measured large service futures before passing them by value through
+// task-local signals and UI dispatch, as the Rust debug stack is still bounded.
 use super::{
     AffinityProfileSummary, DownloadAssetResult, FeedPage, LatestWindow, LicenseAllowlist,
     OnlineSearchResult, ProxyTestResult, ReactionContent, RecentlyViewedApp, RuntimeConfigPayload,
@@ -67,7 +73,14 @@ impl CatalogFacade {
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> AppResult<Vec<AppSummary>> {
-        super::catalog_search::search_apps(&self.state, query.to_string(), limit, offset).await
+        self.state
+            .scope(super::catalog_search::search_apps(
+                &self.state,
+                query.to_string(),
+                limit,
+                offset,
+            ))
+            .await
     }
 
     pub async fn search_apps_online(
@@ -78,30 +91,32 @@ impl CatalogFacade {
         per_page: Option<u32>,
         force_refresh: bool,
     ) -> AppResult<OnlineSearchResult> {
-        super::catalog_search::search_apps_online(
-            &self.state,
-            query.to_string(),
-            search_id.map(str::to_string),
-            page,
-            per_page,
-            force_refresh,
-        )
-        .await
+        self.state
+            .scope(Box::pin(super::catalog_search::search_apps_online(
+                &self.state,
+                query.to_string(),
+                search_id.map(str::to_string),
+                page,
+                per_page,
+                force_refresh,
+            )))
+            .await
     }
 
     pub async fn enrich_trend_repos(
         &self,
         repos: Vec<TrendEnrichRequest>,
-        board: Option<TrendBoardId>,
+        board: Option<String>,
         force_refresh: bool,
     ) -> AppResult<Vec<Option<super::TrendEnrichedCard>>> {
-        super::catalog_search::enrich_trend_repos(
-            &self.state,
-            repos,
-            board.map(|b| b.as_str().to_string()),
-            force_refresh,
-        )
-        .await
+        self.state
+            .scope(Box::pin(super::catalog_search::enrich_trend_repos(
+                &self.state,
+                repos,
+                board,
+                force_refresh,
+            )))
+            .await
     }
 
     pub fn get_category_apps(
@@ -145,7 +160,9 @@ impl CatalogFacade {
     }
 
     pub async fn sync_catalog(&self, force: bool) -> AppResult<SyncCatalogResult> {
-        super::catalog_sync::sync_catalog(&self.state, force).await
+        self.state
+            .scope(super::catalog_sync::sync_catalog(&self.state, force))
+            .await
     }
 
     pub fn consume_startup_catalog_synced(&self) -> bool {
@@ -190,24 +207,30 @@ impl DetailFacade {
         &self,
         query: SimilarAppsQuery,
     ) -> AppResult<SimilarAppsResponse> {
-        super::catalog_detail::get_similar_apps(
-            &self.state,
-            query.app_id,
-            query.name,
-            query.owner,
-            query.category,
-            query.description,
-            query.description_en,
-            query.limit,
-        )
-        .await
+        self.state
+            .scope(super::catalog_detail::get_similar_apps(
+                &self.state,
+                query.app_id,
+                query.name,
+                query.owner,
+                query.category,
+                query.description,
+                query.description_en,
+                query.limit,
+            ))
+            .await
     }
 
     pub async fn resolve_collection_apps(
         &self,
         app_ids: Vec<String>,
     ) -> AppResult<Vec<AppSummary>> {
-        super::catalog_detail::resolve_collection_apps(&self.state, app_ids).await
+        self.state
+            .scope(super::catalog_detail::resolve_collection_apps(
+                &self.state,
+                app_ids,
+            ))
+            .await
     }
 
     pub async fn get_platforms_lite(
@@ -215,28 +238,57 @@ impl DetailFacade {
         id: &str,
         force_refresh: bool,
     ) -> AppResult<crate::models::PlatformsLiteResult> {
-        super::catalog_detail::get_platforms_lite(&self.state, id.to_string(), force_refresh).await
+        self.state
+            .scope(Box::pin(super::catalog_detail::get_platforms_lite(
+                &self.state,
+                id.to_string(),
+                force_refresh,
+            )))
+            .await
+    }
+
+    pub async fn get_platforms_lite_batch(
+        &self,
+        ids: Vec<String>,
+        force_refresh: bool,
+    ) -> Vec<super::PlatformLiteBatchItem> {
+        super::catalog_detail::get_platforms_lite_batch(&self.state, ids, force_refresh).await
     }
 
     pub async fn get_cached_app_details_batch(
         &self,
         ids: Vec<String>,
     ) -> AppResult<Vec<Option<AppSummary>>> {
-        super::catalog_detail::get_cached_app_details_batch(&self.state, ids).await
+        self.state
+            .scope(super::catalog_detail::get_cached_app_details_batch(
+                &self.state,
+                ids,
+            ))
+            .await
     }
 
     pub async fn get_confirmed_icons_batch(
         &self,
         ids: Vec<String>,
     ) -> AppResult<Vec<Option<super::catalog_detail::ConfirmedIcon>>> {
-        super::catalog_detail::get_confirmed_icons_batch(&self.state, ids).await
+        self.state
+            .scope(super::catalog_detail::get_confirmed_icons_batch(
+                &self.state,
+                ids,
+            ))
+            .await
     }
 
     pub async fn get_repo_cards_batch(
         &self,
         ids: Vec<String>,
     ) -> AppResult<Vec<Option<HydratedRepoCard>>> {
-        super::catalog_detail::get_repo_cards_batch(&self.state, ids).await
+        self.state
+            .scope(super::catalog_detail::get_repo_cards_batch(
+                &self.state,
+                ids,
+            ))
+            .await
     }
 
     pub async fn get_readme_variants(
@@ -244,7 +296,12 @@ impl DetailFacade {
         app_id: &str,
         force_refresh: bool,
     ) -> AppResult<ReadmeVariantsResponse> {
-        super::catalog_detail::get_readme_variants(&self.state, app_id.to_string(), force_refresh)
+        self.state
+            .scope(Box::pin(super::catalog_detail::get_readme_variants(
+                &self.state,
+                app_id.to_string(),
+                force_refresh,
+            )))
             .await
     }
 
@@ -253,12 +310,13 @@ impl DetailFacade {
         url: &str,
         app_id: Option<&str>,
     ) -> AppResult<PathBuf> {
-        super::catalog_detail::fetch_or_cache_asset(
-            &self.state,
-            url.to_string(),
-            app_id.map(str::to_string),
-        )
-        .await
+        self.state
+            .scope(super::catalog_detail::fetch_or_cache_asset(
+                &self.state,
+                url.to_string(),
+                app_id.map(str::to_string),
+            ))
+            .await
     }
 }
 
@@ -270,7 +328,15 @@ pub struct CustomAppsFacade {
 impl CustomAppsFacade {
     /// 将 GitHub 摘要补全并保存为收录草稿，返回持久化后的条目。
     pub async fn move_in_to_draft(&self, app: AppSummary) -> AppResult<CustomAppEntry> {
-        super::catalog_draft::move_in_to_draft(&self.state, app).await
+        self.move_in_to_draft_with(super::catalog_draft::move_in_to_draft(&self.state, app))
+            .await
+    }
+
+    async fn move_in_to_draft_with(
+        &self,
+        enrich_and_save: impl std::future::Future<Output = AppResult<CustomAppEntry>>,
+    ) -> AppResult<CustomAppEntry> {
+        self.state.scope(enrich_and_save).await
     }
 
     pub fn list_custom_apps(&self, include_archived: bool) -> AppResult<Vec<CustomAppEntry>> {
@@ -317,6 +383,14 @@ impl CustomAppsFacade {
         super::catalog_custom::get_custom_app_pr_payload(&self.state, id.to_string())
     }
 
+    pub fn validate_custom_draft(
+        &self,
+        item: &CatalogItem,
+        strict: bool,
+    ) -> Vec<super::DraftValidationIssue> {
+        super::catalog_custom::validate_custom_draft(item, strict)
+    }
+
     pub fn get_license_allowlist(&self) -> LicenseAllowlist {
         super::catalog_custom::get_license_allowlist()
     }
@@ -332,30 +406,37 @@ impl InstallerFacade {
         &self,
         ids: Vec<String>,
     ) -> AppResult<std::collections::HashMap<String, crate::models::ActionAvailability>> {
-        super::installer_query::cached_card_actions(self.state.clone(), ids).await
+        self.state
+            .scope(super::installer_query::cached_card_actions(
+                self.state.clone(),
+                ids,
+            ))
+            .await
     }
 
     pub async fn installed_inventory_json(&self) -> AppResult<Option<String>> {
-        super::installer_query::installed_inventory_json(&self.state).await
+        self.state
+            .scope(super::installer_query::installed_inventory_json(
+                &self.state,
+            ))
+            .await
     }
 
     pub async fn get_installed_apps(&self) -> AppResult<Vec<InstalledApp>> {
-        #[cfg(target_os = "linux")]
-        if !self.state.db()?.deb_pending_intents()?.is_empty() {
-            let state = self.state.clone();
-            crate::installer::run_blocking(move || {
-                crate::installer::startup::refresh_deb(state.as_ref())
-            })
-            .await??;
-        }
-        super::installer_query::get_installed_apps(&self.state).await
+        self.state
+            .scope(super::installer_query::get_installed_apps(&self.state))
+            .await
     }
 
+    // 安装和下载服务已设置实例信号作用域，门面不再重复包装。
     pub async fn install_app(
         &self,
         req: crate::installer::InstallRequest,
     ) -> AppResult<InstalledApp> {
-        super::installer_install::install_app(&self.state, req).await
+        let worker = self.state.clone();
+        self.state
+            .durable(async move { super::installer_install::install_app(&worker, req).await })
+            .await
     }
 
     pub async fn install_app_with_approval(
@@ -363,7 +444,12 @@ impl InstallerFacade {
         req: crate::installer::InstallRequest,
         approval: Option<String>,
     ) -> Result<InstalledApp, crate::installer::InstallFailure> {
-        super::installer_install::install_app_with_approval(&self.state, req, approval).await
+        let worker = self.state.clone();
+        self.state
+            .durable(async move {
+                super::installer_install::install_app_with_approval(&worker, req, approval).await
+            })
+            .await
     }
 
     pub async fn download_asset(
@@ -371,12 +457,13 @@ impl InstallerFacade {
         app_id: &str,
         asset_name: Option<&str>,
     ) -> AppResult<DownloadAssetResult> {
-        super::installer_download::download_asset(
-            &self.state,
-            app_id.to_string(),
-            asset_name.map(str::to_string),
-        )
-        .await
+        let worker = self.state.clone();
+        let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
+        self.state
+            .durable(
+                async move { super::installer_download::download_asset(&worker, id, asset).await },
+            )
+            .await
     }
 
     pub async fn install_app_attempt(
@@ -385,7 +472,13 @@ impl InstallerFacade {
         approval: Option<String>,
         attempt_id: Option<u64>,
     ) -> Result<InstalledApp, crate::installer::InstallFailure> {
-        super::installer_install::install_app_attempt(&self.state, req, approval, attempt_id).await
+        let worker = self.state.clone();
+        self.state
+            .durable(async move {
+                super::installer_install::install_app_attempt(&worker, req, approval, attempt_id)
+                    .await
+            })
+            .await
     }
 
     pub async fn download_asset_attempt(
@@ -394,13 +487,14 @@ impl InstallerFacade {
         asset_name: Option<&str>,
         attempt_id: Option<u64>,
     ) -> AppResult<DownloadAssetResult> {
-        super::installer_download::download_asset_attempt(
-            &self.state,
-            app_id.to_string(),
-            asset_name.map(str::to_string),
-            attempt_id,
-        )
-        .await
+        let worker = self.state.clone();
+        let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
+        self.state
+            .durable(async move {
+                super::installer_download::download_asset_attempt(&worker, id, asset, attempt_id)
+                    .await
+            })
+            .await
     }
 
     pub fn cancel_download_attempt(
@@ -433,7 +527,14 @@ impl InstallerFacade {
         token: Option<String>,
         purge: bool,
     ) -> AppResult<super::UninstallOutcome> {
-        super::uninstall_reviewed(&self.state, app_id.to_string(), token, purge).await
+        self.state
+            .scope(super::uninstall_reviewed(
+                &self.state,
+                app_id.to_string(),
+                token,
+                purge,
+            ))
+            .await
     }
 
     pub fn revoke_review(&self, token: String) -> bool {
@@ -455,7 +556,9 @@ impl InstallerFacade {
         super::open_leftover_directory(&self.state, token.into(), id)
     }
     pub async fn rescan_leftovers(&self, id: String) -> AppResult<super::UninstallOutcome> {
-        super::rescan_leftovers(&self.state, id).await
+        self.state
+            .scope(super::rescan_leftovers(&self.state, id))
+            .await
     }
     pub fn preview_single_file(&self, dir: String, file_name: String) -> AppResult<String> {
         super::preview_single_file(dir, file_name)
@@ -465,7 +568,13 @@ impl InstallerFacade {
         app_id: &str,
         action: super::LifecycleAction,
     ) -> AppResult<Option<super::ActionPreview>> {
-        super::preview_file_consent(&self.state, app_id.into(), action).await
+        self.state
+            .scope(super::preview_file_consent(
+                &self.state,
+                app_id.into(),
+                action,
+            ))
+            .await
     }
 
     pub async fn preview_action(
@@ -473,27 +582,41 @@ impl InstallerFacade {
         id: String,
         action: super::LifecycleAction,
     ) -> AppResult<super::ActionPreview> {
-        super::preview_action(&self.state, id, action).await
+        self.state
+            .scope(super::preview_action(&self.state, id, action))
+            .await
     }
     pub async fn apply_action(&self, token: String) -> AppResult<()> {
-        super::apply_action(&self.state, token).await
+        self.state
+            .scope(super::apply_action(&self.state, token))
+            .await
     }
     pub async fn tool_options(&self, app_id: &str) -> AppResult<super::ToolOptions> {
-        super::tool_options(&self.state, app_id.into()).await
+        self.state
+            .scope(super::tool_options(&self.state, app_id.into()))
+            .await
     }
     pub async fn launch_terminal(&self, app_id: &str, work_dir: Option<String>) -> AppResult<()> {
-        super::launch_terminal(&self.state, app_id.into(), work_dir).await
+        self.state
+            .scope(super::launch_terminal(&self.state, app_id.into(), work_dir))
+            .await
     }
     pub async fn clean_leftovers(
         &self,
         token: String,
         selected: Vec<usize>,
     ) -> AppResult<super::CleanupReport> {
-        super::clean_leftovers(&self.state, token, selected).await
+        self.state
+            .scope(super::clean_leftovers(&self.state, token, selected))
+            .await
     }
 
     pub async fn uninstall_app(&self, app_id: &str) -> AppResult<bool> {
-        super::installer_uninstall::uninstall_app(&self.state, app_id.to_string()).await
+        let worker = self.state.clone();
+        let id = app_id.to_owned();
+        self.state
+            .durable(async move { super::installer_uninstall::uninstall_app(&worker, id).await })
+            .await
     }
 
     pub fn unmanage_app(&self, app_id: &str) -> AppResult<bool> {
@@ -501,20 +624,31 @@ impl InstallerFacade {
     }
 
     pub async fn launch_app(&self, app_id: &str) -> AppResult<bool> {
-        super::installer_query::launch_app(Arc::clone(&self.state), app_id.to_string()).await
+        self.state
+            .scope(super::installer_query::launch_app(
+                Arc::clone(&self.state),
+                app_id.to_string(),
+            ))
+            .await
     }
 
     pub async fn probe_app_version(&self, app_id: &str) -> AppResult<String> {
-        super::installer_query::probe_app_version(&self.state, app_id.to_string()).await
+        self.state
+            .scope(super::installer_query::probe_app_version(
+                &self.state,
+                app_id.to_string(),
+            ))
+            .await
     }
 
     pub async fn set_app_version(&self, app_id: &str, version: &str) -> AppResult<String> {
-        super::installer_query::set_app_version(
-            &self.state,
-            app_id.to_string(),
-            version.to_string(),
-        )
-        .await
+        self.state
+            .scope(super::installer_query::set_app_version(
+                &self.state,
+                app_id.to_string(),
+                version.to_string(),
+            ))
+            .await
     }
 
     pub fn downloads_snapshot(&self) -> Vec<DownloadTask> {
@@ -529,11 +663,21 @@ pub struct UpdatesFacade {
 
 impl UpdatesFacade {
     pub async fn check_for_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
-        super::updates_check::check_for_updates(&self.state, force_refresh).await
+        self.state
+            .scope(super::updates_check::check_for_updates(
+                &self.state,
+                force_refresh,
+            ))
+            .await
     }
 
     pub async fn check_inventory_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
-        super::updates_check::check_inventory_updates(&self.state, force_refresh).await
+        self.state
+            .scope(super::updates_check::check_inventory_updates(
+                &self.state,
+                force_refresh,
+            ))
+            .await
     }
 
     pub fn get_cached_updates(&self) -> AppResult<Vec<UpdateItem>> {
@@ -568,11 +712,20 @@ pub struct ScannerFacade {
 
 impl ScannerFacade {
     pub async fn scan_and_match_local_apps(&self) -> AppResult<Vec<AppMatchResult>> {
-        super::scanner::scan_and_match_local_apps(Arc::clone(&self.state)).await
+        self.state
+            .scope(super::scanner::scan_and_match_local_apps(Arc::clone(
+                &self.state,
+            )))
+            .await
     }
 
     pub async fn import_matched_apps(&self, apps: Vec<ImportAppRequest>) -> AppResult<usize> {
-        super::scanner::import_matched_apps(Arc::clone(&self.state), apps).await
+        self.state
+            .scope(super::scanner::import_matched_apps(
+                Arc::clone(&self.state),
+                apps,
+            ))
+            .await
     }
 
     pub fn list_custom_scan_dirs(&self) -> AppResult<Vec<CustomScanDirEntry>> {
@@ -590,6 +743,10 @@ pub struct SocialFacade {
 }
 
 impl SocialFacade {
+    pub fn validate_export_file_name(&self, value: &str) -> AppResult<String> {
+        Ok(super::history::validate_export_file_name(value)?)
+    }
+
     pub fn get_favorites(&self) -> AppResult<Vec<String>> {
         super::history::get_favorites(&self.state)
     }
@@ -628,7 +785,9 @@ impl SocialFacade {
     }
 
     pub async fn get_recently_viewed_apps(&self) -> AppResult<Vec<RecentlyViewedApp>> {
-        super::history::get_recently_viewed_apps(&self.state).await
+        self.state
+            .scope(super::history::get_recently_viewed_apps(&self.state))
+            .await
     }
 
     pub fn watch_app(&self, app_id: &str) -> AppResult<bool> {
@@ -651,7 +810,12 @@ impl SocialFacade {
         &self,
         force_refresh: bool,
     ) -> AppResult<Vec<WatchUpdatedPayload>> {
-        super::updates_check::check_watched_updates(&self.state, force_refresh).await
+        self.state
+            .scope(super::updates_check::check_watched_updates(
+                &self.state,
+                force_refresh,
+            ))
+            .await
     }
 
     pub fn dismiss_watch_notification(&self, app_id: &str) -> AppResult<bool> {
@@ -705,7 +869,11 @@ impl SocialFacade {
     }
 
     pub async fn sync_affinity_signals(&self) -> AppResult<usize> {
-        super::recommend::sync_affinity_signals(&self.state).await
+        self.state
+            .scope(Box::pin(super::recommend::sync_affinity_signals(
+                &self.state,
+            )))
+            .await
     }
 
     pub fn import_user_data(&self, json: &str) -> AppResult<ImportUserDataResult> {
@@ -714,6 +882,10 @@ impl SocialFacade {
 
     pub fn export_backup_to(&self, path: &Path) -> AppResult<PathBuf> {
         super::history::export_backup_to(&self.state, path)
+    }
+
+    pub fn export_backup_with_report(&self, path: &Path) -> AppResult<super::BackupExport> {
+        super::history::export_backup_with_report(&self.state, path)
     }
 
     pub fn export_raw_backup_to(&self, path: &Path, content: String) -> AppResult<String> {
@@ -728,7 +900,12 @@ pub struct ForgeFacade {
 
 impl ForgeFacade {
     pub async fn get_developer_profile(&self, developer: &str) -> AppResult<DeveloperProfile> {
-        super::forge::get_developer_profile(&self.state, developer.to_string()).await
+        self.state
+            .scope(Box::pin(super::forge::get_developer_profile(
+                &self.state,
+                developer.to_string(),
+            )))
+            .await
     }
 
     pub async fn list_github_starred(
@@ -738,14 +915,15 @@ impl ForgeFacade {
         per_page: Option<u32>,
         force_refresh: bool,
     ) -> AppResult<StarredPageResult> {
-        super::forge::list_github_starred(
-            &self.state,
-            username.map(str::to_string),
-            page,
-            per_page,
-            force_refresh,
-        )
-        .await
+        self.state
+            .scope(Box::pin(super::forge::list_github_starred(
+                &self.state,
+                username.map(str::to_string),
+                page,
+                per_page,
+                force_refresh,
+            )))
+            .await
     }
 
     pub fn get_starred_feed_cache(
@@ -776,18 +954,37 @@ pub struct LaunchpadFacade {
 }
 
 impl LaunchpadFacade {
+    pub fn build_launchpad_issue_url(
+        &self,
+        base_issue_url: Option<&str>,
+        form: &crate::launchpad::submission::LaunchpadSubmitForm,
+        target: &crate::launchpad::submission::LaunchpadIssueTarget,
+    ) -> AppResult<String> {
+        super::launchpad::build_launchpad_issue_url(base_issue_url, form, target)
+    }
+
     pub async fn get_launchpad_feed(
         &self,
         force_refresh: bool,
     ) -> AppResult<LaunchpadFeedResponse> {
-        super::launchpad::get_launchpad_feed(&self.state, force_refresh).await
+        self.state
+            .scope(super::launchpad::get_launchpad_feed(
+                &self.state,
+                force_refresh,
+            ))
+            .await
     }
 
     pub async fn sync_launchpad_discussions(
         &self,
         force_refresh: bool,
     ) -> AppResult<Vec<LaunchpadPulseItem>> {
-        super::launchpad::sync_launchpad_discussions(&self.state, force_refresh).await
+        self.state
+            .scope(Box::pin(super::launchpad::sync_launchpad_discussions(
+                &self.state,
+                force_refresh,
+            )))
+            .await
     }
 
     pub async fn get_launchpad_discussion(
@@ -797,14 +994,15 @@ impl LaunchpadFacade {
         cursor: Option<&str>,
         force_refresh: bool,
     ) -> AppResult<LaunchpadDiscussionDetail> {
-        super::launchpad::get_launchpad_discussion(
-            &self.state,
-            discussion_repo.to_string(),
-            discussion_number,
-            cursor.map(str::to_string),
-            force_refresh,
-        )
-        .await
+        self.state
+            .scope(Box::pin(super::launchpad::get_launchpad_discussion(
+                &self.state,
+                discussion_repo.to_string(),
+                discussion_number,
+                cursor.map(str::to_string),
+                force_refresh,
+            )))
+            .await
     }
 
     pub async fn add_launchpad_comment(
@@ -815,15 +1013,16 @@ impl LaunchpadFacade {
         body: &str,
         reply_to_id: Option<&str>,
     ) -> AppResult<LaunchpadDiscussionComment> {
-        super::launchpad::add_launchpad_comment(
-            &self.state,
-            discussion_repo.to_string(),
-            discussion_number,
-            discussion_id.map(str::to_string),
-            body.to_string(),
-            reply_to_id.map(str::to_string),
-        )
-        .await
+        self.state
+            .scope(Box::pin(super::launchpad::add_launchpad_comment(
+                &self.state,
+                discussion_repo.to_string(),
+                discussion_number,
+                discussion_id.map(str::to_string),
+                body.to_string(),
+                reply_to_id.map(str::to_string),
+            )))
+            .await
     }
 
     pub async fn toggle_launchpad_upvote(
@@ -833,14 +1032,15 @@ impl LaunchpadFacade {
         subject_id: Option<&str>,
         currently_upvoted: bool,
     ) -> AppResult<LaunchpadUpvoteResult> {
-        super::launchpad::toggle_launchpad_upvote(
-            &self.state,
-            discussion_repo.to_string(),
-            discussion_number,
-            subject_id.map(str::to_string),
-            currently_upvoted,
-        )
-        .await
+        self.state
+            .scope(super::launchpad::toggle_launchpad_upvote(
+                &self.state,
+                discussion_repo.to_string(),
+                discussion_number,
+                subject_id.map(str::to_string),
+                currently_upvoted,
+            ))
+            .await
     }
 
     pub async fn toggle_launchpad_comment_upvote(
@@ -850,14 +1050,15 @@ impl LaunchpadFacade {
         comment_id: &str,
         currently_upvoted: bool,
     ) -> AppResult<LaunchpadUpvoteResult> {
-        super::launchpad::toggle_launchpad_comment_upvote(
-            &self.state,
-            discussion_repo.to_string(),
-            discussion_number,
-            comment_id.to_string(),
-            currently_upvoted,
-        )
-        .await
+        self.state
+            .scope(super::launchpad::toggle_launchpad_comment_upvote(
+                &self.state,
+                discussion_repo.to_string(),
+                discussion_number,
+                comment_id.to_string(),
+                currently_upvoted,
+            ))
+            .await
     }
 
     pub async fn toggle_launchpad_reaction(
@@ -868,15 +1069,16 @@ impl LaunchpadFacade {
         content: ReactionContent,
         currently_reacted: bool,
     ) -> AppResult<LaunchpadReactionResult> {
-        super::launchpad::toggle_launchpad_reaction(
-            &self.state,
-            discussion_repo.to_string(),
-            discussion_number,
-            subject_id.to_string(),
-            content,
-            currently_reacted,
-        )
-        .await
+        self.state
+            .scope(super::launchpad::toggle_launchpad_reaction(
+                &self.state,
+                discussion_repo.to_string(),
+                discussion_number,
+                subject_id.to_string(),
+                content,
+                currently_reacted,
+            ))
+            .await
     }
 
     pub async fn preflight_launchpad_submission(
@@ -884,12 +1086,13 @@ impl LaunchpadFacade {
         repo_url: &str,
         custom_icon_url: Option<&str>,
     ) -> AppResult<LaunchpadPreflightResult> {
-        super::launchpad::preflight_launchpad_submission(
-            &self.state,
-            repo_url.to_string(),
-            custom_icon_url.map(str::to_string),
-        )
-        .await
+        self.state
+            .scope(Box::pin(super::launchpad::preflight_launchpad_submission(
+                &self.state,
+                repo_url.to_string(),
+                custom_icon_url.map(str::to_string),
+            )))
+            .await
     }
 }
 
@@ -900,19 +1103,30 @@ pub struct OAuthFacade {
 
 impl OAuthFacade {
     pub async fn oauth_device_start(&self) -> AppResult<DeviceStartResult> {
-        super::oauth::oauth_device_start(&self.state).await
+        self.state
+            .scope(super::oauth::oauth_device_start(&self.state))
+            .await
     }
 
     pub async fn oauth_device_poll(&self, device_code: &str) -> AppResult<DevicePollResult> {
-        super::oauth::oauth_device_poll(&self.state, device_code.to_string()).await
+        self.state
+            .scope(super::oauth::oauth_device_poll(
+                &self.state,
+                device_code.to_string(),
+            ))
+            .await
     }
 
     pub async fn get_oauth_user(&self) -> AppResult<Option<OAuthUser>> {
-        super::oauth::get_oauth_user(&self.state).await
+        self.state
+            .scope(super::oauth::get_oauth_user(&self.state))
+            .await
     }
 
     pub async fn oauth_logout(&self) -> AppResult<bool> {
-        super::oauth::oauth_logout(&self.state).await
+        self.state
+            .scope(super::oauth::oauth_logout(&self.state))
+            .await
     }
 
     pub async fn repository_star(
@@ -920,31 +1134,64 @@ impl OAuthFacade {
         app_id: &str,
         desired: Option<bool>,
     ) -> AppResult<super::RepositoryStar> {
-        super::oauth::repository_star(&self.state, app_id.to_owned(), desired).await
+        self.state
+            .scope(Box::pin(super::oauth::repository_star(
+                &self.state,
+                app_id.to_owned(),
+                desired,
+            )))
+            .await
     }
 
     pub async fn star_app(&self, app_id: &str) -> AppResult<StarRepoOutcome> {
-        super::oauth::star_app(&self.state, app_id.to_string()).await
+        self.state
+            .scope(super::oauth::star_app(&self.state, app_id.to_string()))
+            .await
     }
 
     pub async fn unstar_app(&self, app_id: &str) -> AppResult<bool> {
-        super::oauth::unstar_app(&self.state, app_id.to_string()).await
+        self.state
+            .scope(super::oauth::unstar_app(&self.state, app_id.to_string()))
+            .await
     }
 
     pub async fn fetch_starred_status(&self, app_id: &str) -> AppResult<bool> {
-        super::oauth::fetch_starred_status(&self.state, app_id.to_string()).await
+        self.state
+            .scope(super::oauth::fetch_starred_status(
+                &self.state,
+                app_id.to_string(),
+            ))
+            .await
     }
 
     pub async fn check_github_following(&self, username: &str, is_org: bool) -> AppResult<bool> {
-        super::oauth::check_github_following(&self.state, username.to_string(), is_org).await
+        self.state
+            .scope(super::oauth::check_github_following(
+                &self.state,
+                username.to_string(),
+                is_org,
+            ))
+            .await
     }
 
     pub async fn follow_github_user(&self, username: &str, is_org: bool) -> AppResult<bool> {
-        super::oauth::follow_github_user(&self.state, username.to_string(), is_org).await
+        self.state
+            .scope(super::oauth::follow_github_user(
+                &self.state,
+                username.to_string(),
+                is_org,
+            ))
+            .await
     }
 
     pub async fn unfollow_github_user(&self, username: &str, is_org: bool) -> AppResult<bool> {
-        super::oauth::unfollow_github_user(&self.state, username.to_string(), is_org).await
+        self.state
+            .scope(super::oauth::unfollow_github_user(
+                &self.state,
+                username.to_string(),
+                is_org,
+            ))
+            .await
     }
 }
 
@@ -954,25 +1201,53 @@ pub struct IconsFacade {
 }
 
 impl IconsFacade {
+    pub fn lane_generation(&self, lane: crate::icons::IconLane) -> u64 {
+        self.state.catalog.context.icon_lanes.current(lane)
+    }
+
+    pub fn icons_dir(&self) -> PathBuf {
+        self.state.icons_dir()
+    }
+    pub fn cache_dir(&self) -> PathBuf {
+        self.state.cache_dir()
+    }
+
     pub async fn get_or_fetch_icon(
         &self,
         app_id: Option<&str>,
         remote_url: &str,
     ) -> AppResult<IconHit> {
-        crate::icons::get_or_fetch_icon(
+        self.get_or_fetch_icon_with(crate::icons::get_or_fetch_icon(
             self.state.as_ref(),
             app_id.map(str::to_string),
             remote_url.to_string(),
-        )
+        ))
         .await
     }
 
+    async fn get_or_fetch_icon_with(
+        &self,
+        fetch: impl std::future::Future<Output = AppResult<IconHit>>,
+    ) -> AppResult<IconHit> {
+        self.state.scope(fetch).await
+    }
+
     pub async fn cycle_app_icon(&self, app_id: &str) -> AppResult<IconCycleResult> {
-        crate::icons::cycle_app_icon(self.state.as_ref(), app_id.to_string()).await
+        self.state
+            .scope(crate::icons::cycle_app_icon(
+                self.state.as_ref(),
+                app_id.to_string(),
+            ))
+            .await
     }
 
     pub async fn restore_or_fetch_icon_cycle(&self, app_id: &str) -> AppResult<IconCycleResult> {
-        crate::icons::restore_or_fetch_icon_cycle(self.state.as_ref(), app_id.to_string()).await
+        self.state
+            .scope(crate::icons::restore_or_fetch_icon_cycle(
+                self.state.as_ref(),
+                app_id.to_string(),
+            ))
+            .await
     }
 }
 
@@ -989,29 +1264,64 @@ impl TrendsFacade {
         category: Option<&str>,
         force_refresh: bool,
     ) -> AppResult<TrendBoardResponse> {
-        super::trends_cache::get_trend_board(
-            &self.state,
-            board,
-            language.map(str::to_string),
-            category.map(str::to_string),
-            force_refresh,
-        )
-        .await
+        self.state
+            .scope(super::trends_cache::get_trend_board(
+                &self.state,
+                board,
+                language.map(str::to_string),
+                category.map(str::to_string),
+                force_refresh,
+            ))
+            .await
     }
 }
 
 #[derive(Clone)]
 pub struct SettingsFacade {
+    pub(crate) window_writes: super::window_writes::WindowWrites,
     pub(crate) state: Arc<AppState>,
 }
 
 impl SettingsFacade {
+    /// Reserve a settings write before handing it to a shell's blocking pool.
+    pub fn admit_write(&self) -> AppResult<crate::runtime::DurableAdmission> {
+        self.state
+            .signals
+            .tasks()
+            .admit_durable()
+            .ok_or_else(|| crate::AppError::new("runtime is shutting down"))
+    }
+
+    pub fn theme_settings(&self) -> AppResult<[Option<String>; 3]> {
+        let db = self.state.db()?;
+        Ok(["theme", "ui_scale", "font_size"].map(|key| db.get_setting(key).ok().flatten()))
+    }
+
+    pub fn window_size_inputs(&self) -> (Option<String>, Option<String>) {
+        super::settings::load_window_size_settings(&self.state)
+    }
+
+    pub fn save_window_size(&self, value: &str) -> AppResult<()> {
+        self.window_writes.save(&self.state, value)
+    }
+
+    pub fn flush_window_size(&self) -> AppResult<()> {
+        self.window_writes.flush()
+    }
+
     pub fn get_runtime_config(&self) -> RuntimeConfigPayload {
         super::settings::get_runtime_config()
     }
 
     pub fn get_settings(&self) -> AppResult<HashMap<String, String>> {
         super::settings::get_settings(&self.state)
+    }
+
+    pub fn shell_startup_settings(
+        &self,
+        pref_keys: &[&str],
+    ) -> AppResult<super::settings::ShellStartupSettings> {
+        super::settings::shell_startup_settings(&self.state, pref_keys)
     }
 
     pub fn save_setting(&self, key: &str, value: &str) -> AppResult<bool> {
@@ -1025,6 +1335,10 @@ impl SettingsFacade {
     pub fn ui_prefs_set(&self, key: &str, value: &str) -> AppResult<()> {
         super::settings::ui_prefs_set(&self.state, key, value)
     }
+
+    pub fn migrate_ui_pref(&self, key: &str, value: &str) -> AppResult<String> {
+        super::settings::write_ui_pref(&self.state, key, value, true)
+    }
 }
 
 #[derive(Clone)]
@@ -1033,6 +1347,29 @@ pub struct NetworkFacade {
 }
 
 impl NetworkFacade {
+    pub fn list_host_quotas(&self) -> AppResult<Vec<crate::models::HostQuotaEvent>> {
+        let mut failure = None;
+        self.state
+            .signals
+            .quota_snapshot(|| {
+                match self
+                    .state
+                    .db()
+                    .map_err(crate::AppError::from)
+                    .and_then(|db| db.list_host_quotas().map_err(crate::AppError::from))
+                {
+                    Ok(rows) => Some(rows),
+                    Err(error) => {
+                        failure = Some(error);
+                        None
+                    }
+                }
+            })
+            .ok_or_else(|| {
+                failure.unwrap_or_else(|| crate::AppError::new("配额读取期间账号状态已切换"))
+            })
+    }
+
     pub fn active_mirror(&self) -> AppResult<String> {
         let manager = self.state.mirror.lock().map_err(|e| e.to_string())?;
         Ok(manager
@@ -1045,7 +1382,9 @@ impl NetworkFacade {
     }
 
     pub async fn test_proxy(&self, proxy_url: Option<&str>) -> AppResult<ProxyTestResult> {
-        super::network::test_proxy(proxy_url.map(str::to_string)).await
+        self.state
+            .scope(super::network::test_proxy(proxy_url.map(str::to_string)))
+            .await
     }
 }
 
@@ -1053,6 +1392,19 @@ impl NetworkFacade {
 pub struct SystemFacade;
 
 impl SystemFacade {
+    pub fn expand_env_path(&self, path: &str) -> PathBuf {
+        crate::installer::expand_env_path(path)
+    }
+
+    pub fn build_collection_deeplink(
+        &self,
+        title: &str,
+        note: Option<&str>,
+        app_ids: &[String],
+    ) -> crate::deeplink::BuiltCollectionDeepLink {
+        crate::deeplink::build_collection_deeplink(title, note, app_ids.iter().map(String::as_str))
+    }
+
     pub fn handle_deep_link(&self, url: &str) -> AppResult<DeepLinkAction> {
         super::system::handle_deep_link(url.to_string())
     }
@@ -1077,8 +1429,123 @@ mod facade_tests {
         opts.data_dir = Some(dir.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
+        opts.register_protocol = false;
         let rt = CoreRuntime::bootstrap(opts).unwrap();
         (dir, rt)
+    }
+
+    #[tokio::test]
+    async fn facade_futures_remain_small_for_shell_dispatch() {
+        let (_dir, rt) = test_runtime();
+        let installer = rt.installer();
+        let download = installer.download_asset_attempt("fixture/editor", None, Some(1));
+        let install = installer.install_app_attempt(
+            crate::installer::InstallRequest::default(),
+            None,
+            Some(2),
+        );
+        fn size_for_argument<F>(_: impl FnOnce(crate::models::AppSummary) -> F) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let custom = rt.custom();
+        let detail = rt.detail();
+        for (name, bytes) in [
+            ("download", std::mem::size_of_val(&download)),
+            ("install", std::mem::size_of_val(&install)),
+            (
+                "draft",
+                size_for_argument(|app| custom.move_in_to_draft(app)),
+            ),
+            (
+                "detail",
+                std::mem::size_of_val(&detail.get_app_details("fixture/editor", false)),
+            ),
+        ] {
+            assert!(bytes < 16 * 1024, "{name} facade future uses {bytes} bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn icon_and_draft_signal_scopes_route_to_separate_instances() {
+        use crate::events::{CoreEvent, EventRecorder};
+        use std::time::Duration;
+
+        // 不设置进程默认路由，HTTP 桩在异步服务首次挂起之后报告结果。
+        let (_a, icons) = test_runtime();
+        let (_b, drafts) = test_runtime();
+        let mut icon_events = EventRecorder::new(&icons.events);
+        let mut draft_events = EventRecorder::new(&drafts.events);
+        let icon = icons.icons();
+        let draft = drafts.custom();
+        let (icon_error, draft_error) = tokio::join!(
+            icon.get_or_fetch_icon_with(async {
+                tokio::task::yield_now().await;
+                assert!(crate::check_auth_expired(401, "icon fixture"));
+                Err(crate::AppError::new("unauthorized"))
+            }),
+            draft.move_in_to_draft_with(async {
+                tokio::task::yield_now().await;
+                let mut headers = reqwest::header::HeaderMap::new();
+                headers.insert("x-ratelimit-remaining", "7".parse().unwrap());
+                headers.insert("x-ratelimit-limit", "60".parse().unwrap());
+                crate::notify_rate_limit("draft.fixture", &headers);
+                Err(crate::AppError::new("rate limited"))
+            }),
+        );
+        assert_eq!(icon_error.err().unwrap().to_string(), "unauthorized");
+        assert_eq!(draft_error.err().unwrap().to_string(), "rate limited");
+        let timeout = Duration::from_secs(2);
+        crate::quota_consistency_tests::assert_github_quota_tombstones(&mut icon_events, timeout)
+            .await;
+        assert!(matches!(
+            icon_events.recv_timeout(timeout).await,
+            Some(CoreEvent::OAuthExpired)
+        ));
+        assert!(matches!(draft_events.recv_timeout(timeout).await,
+            Some(CoreEvent::QuotaUpdated(q)) if q.host == "draft.fixture" && q.rate_limit_remaining == Some(7)));
+        assert!(icons.network().list_host_quotas().unwrap().is_empty());
+        assert!(
+            icon_events
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
+        );
+        assert_eq!(drafts.network().list_host_quotas().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn window_size_committed_before_close_survives_reopen() {
+        let (dir, rt) = test_runtime();
+        // A close callback must return while SQLite is occupied.
+        let held = rt.state.db().unwrap();
+        rt.settings().save_window_size("1200x800").unwrap();
+        rt.settings().save_window_size("1400x900").unwrap();
+        drop(held);
+        rt.settings().flush_window_size().unwrap();
+        drop(rt);
+        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(dir.path().to_owned());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        let reopened = CoreRuntime::bootstrap(opts).unwrap();
+        assert_eq!(
+            reopened.settings().window_size_inputs().0.as_deref(),
+            Some("1400x900")
+        );
+    }
+
+    #[tokio::test]
+    async fn read_and_write_failures_do_not_report_a_successful_window_save() {
+        let (_dir, rt) = test_runtime();
+        let db = rt.state.db().unwrap();
+        db.exec_write("DROP TABLE user_settings", []).unwrap();
+        drop(db);
+        assert_eq!(rt.settings().window_size_inputs(), (None, None));
+        assert_eq!(rt.settings().theme_settings().unwrap(), [None, None, None]);
+        rt.settings().save_window_size("1400x900").unwrap();
+        assert!(rt.settings().flush_window_size().is_err());
     }
 
     #[tokio::test]

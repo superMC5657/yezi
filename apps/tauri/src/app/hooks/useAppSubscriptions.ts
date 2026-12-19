@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { TFunction } from 'i18next';
 import type { AppSummary, OAuthUser } from '../../types';
 import { applyRuntimeConfigOverride } from '../../config/projectConfig';
 import { tauriApi } from '../../services/api';
+import type { StartupSnapshot } from '../../services/api/settings';
 import {
   ensureIconReadySubscription,
   preloadTop30Icons,
@@ -10,6 +11,7 @@ import {
 } from '../../services/iconStore';
 import { patchSearchListCacheIcon } from '../../services/search/searchListCache';
 import { forgetPrivateStarredQueries } from '../../services/starred/starredMemory';
+import { hydrateRecentViewsMask } from '../../services/recentViewsMask';
 import { normalizeIdLowerSet } from '../../services/normalizeId';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, restampLocalMarks } from '../selectors';
 import { buildVerifiedCatalogIdSet, stampRecentVerification } from '../selectorsCatalog';
@@ -25,7 +27,6 @@ interface UseAppSubscriptionsParams {
     | 'setApps'
     | 'setFullCatalogApps'
     | 'setRecentlyViewedApps'
-    | 'patchIcons'
     | 'findById'
   >;
   searchContext: {
@@ -38,6 +39,8 @@ interface UseAppSubscriptionsParams {
   library: {
     setFavoriteIds: React.Dispatch<React.SetStateAction<Set<string>>>;
     setOAuthUser: React.Dispatch<React.SetStateAction<OAuthUser | null>>;
+    startupSnapshot?: Promise<StartupSnapshot>;
+    favoriteWrites?: React.RefObject<Map<string, number>>;
     captureSettingsSnapshot: (source?: 'startup') => (persisted: Record<string, string>) => void;
   };
   notify: {
@@ -60,12 +63,12 @@ export function useAppSubscriptions({
     setApps,
     setFullCatalogApps,
     setRecentlyViewedApps,
-    patchIcons,
     findById,
   } = catalogLists;
   const { currentSearchIdRef, activeQuery, localResultSeqRef } = searchContext;
-  const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot } = library;
+  const { setFavoriteIds, setOAuthUser, captureSettingsSnapshot, startupSnapshot, favoriteWrites } = library;
 
+  const startupAuthRead = useRef<Promise<OAuthUser | null> | undefined>(undefined);
   const captureSettingsSnapshotRef = useLatestRef(captureSettingsSnapshot);
   const showToastRef = useLatestRef(notify.showToast);
   const tRef = useLatestRef(notify.t);
@@ -134,30 +137,48 @@ export function useAppSubscriptions({
     };
 
     let liveSyncReceived = false;
+    let deliveredStartupToken: number | undefined;
     const dispatchCatalogSynced = () => {
       window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
       window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
     };
 
     reloadCatalogApps(true);
-    const catalogSyncedReady = tauriApi.onCatalogSynced(() => {
+    const deliverStartup = (token: number) => {
+      if (deliveredStartupToken !== token) {
+        deliveredStartupToken = token;
+        dispatchCatalogSynced();
+      }
+      void tauriApi.acknowledgeStartupCatalogSync(token).catch(() => {});
+    };
+
+    const catalogSyncedReady = tauriApi.onCatalogSynced((token) => {
       if (!startupCtx.mounted) return;
       liveSyncReceived = true;
-      dispatchCatalogSynced();
+      if (startupSnapshot && token !== undefined) deliverStartup(token);
+      else dispatchCatalogSynced();
     });
     trackSubscription(startupCtx, catalogSyncedReady);
-    catalogSyncedReady
-      .then(() => (startupCtx.mounted ? tauriApi.consumeStartupCatalogSynced() : false))
-      .then((pending) => {
-        if (pending && startupCtx.mounted && !liveSyncReceived) {
-          dispatchCatalogSynced();
-        }
-      })
-      .catch(() => {});
+    if (startupSnapshot) {
+      void Promise.all([catalogSyncedReady, startupSnapshot]).then(async ([, snapshot]) => {
+        if (!startupCtx.mounted) return;
+        // Sync can finish after the early bootstrap read but before the listener is ready.
+        const token = snapshot.startup_catalog_sync_token ?? await tauriApi.getStartupCatalogSyncToken();
+        if (token == null || !startupCtx.mounted) return;
+        if (token > (deliveredStartupToken ?? 0)) deliverStartup(token);
+      }).catch(() => {});
+    } else {
+      // Independently mounted consumers without a bootstrap promise retain the old API.
+      catalogSyncedReady
+        .then(() => (startupCtx.mounted ? tauriApi.consumeStartupCatalogSynced() : false))
+        .then((pending) => {
+          if (pending && startupCtx.mounted && !liveSyncReceived) dispatchCatalogSynced();
+        })
+        .catch(() => {});
+    }
 
-    tauriApi
-      .getRecentlyViewedApps()
-      .then((recents) => {
+    void Promise.all([tauriApi.getRecentlyViewedApps(), hydrateRecentViewsMask()])
+      .then(([recents]) => {
         if (!startupCtx.mounted) return;
         const withLocal = prepareRecentViews(recents, catalogSnapshot, appsRef.current, localAppsRef.current);
         setRecentlyViewedApps(withLocal);
@@ -178,7 +199,6 @@ export function useAppSubscriptions({
         } catch {
           // 缓存写透失败不阻塞列表
         }
-        patchIcons(t, icon);
       }
     });
     startupCtx.cleanups.push(unsubIconWrites);
@@ -223,47 +243,98 @@ export function useAppSubscriptions({
   // OAuth 登录态 + 备份导入刷新
   useEffect(() => {
     const ctx = newMountCtx();
-    const loadOAuthUser = () => {
-      tauriApi
-        .getOAuthUser()
-        .then((u) => {
-          if (ctx.mounted) setOAuthUser(u);
-        })
-        .catch(() => {
-          if (ctx.mounted) setOAuthUser(null);
-        });
+    let authRead = 0;
+    let lastGeneration = 0;
+    let pendingAuth: { generation: number; read: number } | undefined;
+    const loadOAuthUser = (startup = false) => {
+      const read = ++authRead;
+      const request = (startup && startupAuthRead.current) || tauriApi.getOAuthUser();
+      if (startup) startupAuthRead.current = request;
+      request.then((user) => {
+        if (ctx.mounted && read === authRead) setOAuthUser(user);
+      }).catch(() => {}).finally(() => {
+        if (startupAuthRead.current === request) startupAuthRead.current = undefined;
+      });
     };
-    loadOAuthUser();
-    const handleOAuthChanged = () => {
-      loadOAuthUser();
+    if (startupSnapshot) {
+      const read = ++authRead;
+      void startupSnapshot.then(snapshot => {
+        if (!ctx.mounted || authRead !== read
+          || snapshot.generation < Math.max(lastGeneration, pendingAuth?.generation ?? 0)) return;
+        if (snapshot.oauth_user !== undefined) setOAuthUser(snapshot.oauth_user);
+        if (snapshot.oauth_refresh_needed) loadOAuthUser();
+      }).catch(() => {});
+    } else {
+      loadOAuthUser(true);
+    }
+    const handleOAuthChanged = (event: Event) => {
+      if (!(event as CustomEvent).detail?.recovered) loadOAuthUser();
     };
     trackSubscription(
       ctx,
-      tauriApi.onOAuthExpired(() => {
+      tauriApi.onOAuthExpired((recovered) => {
+        if (!ctx.mounted) return;
         forgetPrivateStarredQueries();
+        if (recovered) {
+          // Even when the account has logged in again, forget caches from the old session.
+          window.dispatchEvent(new CustomEvent('yezi:oauth-changed', { detail: { recovered: true } }));
+          return;
+        }
         if (ctx.mounted) {
           showToastRef.current(tRef.current('toast.github_auth_expired'), 'warning');
-          loadOAuthUser();
           window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
         }
       }),
     );
+
+    trackSubscription(ctx, tauriApi.onResyncSnapshot((snap) => {
+      if (!ctx.mounted || snap.generation <= lastGeneration || snap.generation < (pendingAuth?.generation ?? 0)) return;
+      if (snap.pending) {
+        pendingAuth = { generation: snap.generation, read: authRead };
+        window.dispatchEvent(new CustomEvent('yezi:recovery-started', { detail: snap.generation }));
+        return;
+      }
+      lastGeneration = snap.generation;
+      if ((pendingAuth?.generation !== snap.generation || pendingAuth.read === authRead) && snap.oauth_user !== undefined) {
+        ++authRead;
+        setOAuthUser(snap.oauth_user);
+      }
+      if (Array.isArray(snap.cached_updates)) {
+        window.dispatchEvent(new CustomEvent('yezi:replace-updates', { detail: { generation: snap.generation, rows: snap.cached_updates } }));
+      }
+    }));
 
     let snapshotRead = 0;
     const reloadLibrary = (source?: 'startup') => {
       const read = ++snapshotRead;
       const current = () => ctx.mounted && read === snapshotRead;
       const applySettings = captureSettingsSnapshotRef.current(source);
-      // 收藏和设置独立落位：慢收藏不能延迟或回放已经读取的设置。
-      tauriApi.getSettings().then((persisted) => {
-        if (current()) applySettings(persisted);
+      const startup = source === 'startup' ? startupSnapshot : undefined;
+      const before = new Map(favoriteWrites?.current);
+      const settingsRead = startup ? startup.then(snapshot => snapshot.settings) : tauriApi.getSettings();
+      void settingsRead.then(persisted => {
+        if (current() && persisted !== undefined) applySettings(persisted);
       }).catch(() => {});
-      tauriApi.getFavorites().then((favs) => {
-        if (current()) setFavoriteIds(normalizeIdLowerSet(favs));
+      const favoritesRead = startup ? startup.then(snapshot => snapshot.favorites) : tauriApi.getFavorites();
+      void favoritesRead.then(favs => {
+        if (!current() || !Array.isArray(favs)) return;
+        if (!favoriteWrites) {
+          setFavoriteIds(normalizeIdLowerSet(favs));
+          return;
+        }
+        setFavoriteIds(prev => {
+          const next = normalizeIdLowerSet(favs);
+          for (const [key, serial] of favoriteWrites.current) {
+            if (before.get(key) === serial) continue;
+            if (prev.has(key)) next.add(key);
+            else next.delete(key);
+          }
+          return next;
+        });
       }).catch(() => {});
     };
     listenWindowEvent(ctx, 'yezi:oauth-changed', handleOAuthChanged);
-    listenWindowEvent(ctx, 'yezi:data-imported', () => reloadLibrary());
+    listenWindowEvent(ctx, 'yezi:data-imported', () => { loadOAuthUser(); reloadLibrary(); });
     reloadLibrary('startup');
     return () => {
       releaseMountCtx(ctx);

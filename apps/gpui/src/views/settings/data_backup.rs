@@ -335,22 +335,30 @@ impl DataBackupSection {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let dir = log_dir(&global.core.paths);
-        if let Err(err) = global.core.installer().open_folder(&dir) {
-            let msg = err.to_string();
-            self.notice.update(cx, |n, cx| {
-                n.show(
-                    t_args(
-                        Locale::current(cx),
-                        "zlog.open_failed",
-                        &[("error", msg.as_str())],
-                    ),
-                    NoticeTone::Error,
-                    cx,
-                )
-            });
-            cx.notify();
-        }
+        let core = Arc::clone(&global.core);
+        let dir = log_dir(&core.paths);
+        let installer = core.installer();
+        spawn_core(
+            cx,
+            async move { core.blocking(move || installer.open_folder(&dir)).await },
+            |this, result, cx| {
+                if let Err(error) = result {
+                    this.notice.update(cx, |n, cx| {
+                        n.show(
+                            t_args(
+                                Locale::current(cx),
+                                "zlog.open_failed",
+                                &[("error", &error.to_string())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
     }
 
     fn export_logs(&mut self, cx: &mut Context<Self>) {

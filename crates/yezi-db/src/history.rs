@@ -53,6 +53,7 @@ impl Database {
     }
 
     pub fn toggle_favorite(&self, app_id: &str, is_cataloged: bool) -> Result<bool> {
+        self.in_write_scope(|| {
         let id = clean(app_id);
         let exists = self.record_exists(
             "SELECT 1 FROM user_favorites WHERE app_id = ?1",
@@ -70,6 +71,7 @@ impl Database {
             )?;
             Ok(true)
         }
+        })
     }
 
     pub fn record_search_query(&self, query: &str) -> Result<()> {

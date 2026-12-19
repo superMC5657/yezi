@@ -76,15 +76,35 @@ pub async fn cached_card_actions(
 }
 
 /// 已安装应用列表（含路径自愈、导入版本更正与幽灵隐藏）。
-pub async fn get_installed_apps(state: &AppState) -> AppResult<Vec<InstalledApp>> {
-    get_installed_apps_with_external_evidence(state, Default::default()).await
+pub async fn get_installed_apps(state: &Arc<AppState>) -> AppResult<Vec<InstalledApp>> {
+    let _scan = state.inventory_scan.lock().await;
+    #[cfg(target_os = "linux")]
+    {
+        let state = Arc::clone(state);
+        crate::installer::run_blocking(move || -> AppResult<()> {
+            if !state.db()?.deb_pending_intents()?.is_empty() {
+                crate::installer::startup::refresh_deb(state.as_ref())?;
+            }
+            Ok(())
+        })
+        .await??;
+    }
+    read_inventory(state, Default::default()).await
 }
 
+#[cfg(test)]
 pub(crate) async fn get_installed_apps_with_external_evidence(
     state: &AppState,
     reader: crate::installer::engine::ExternalEvidenceReader,
 ) -> AppResult<Vec<InstalledApp>> {
     let _guard = state.inventory_scan.lock().await;
+    read_inventory(state, reader).await
+}
+
+async fn read_inventory(
+    state: &AppState,
+    reader: crate::installer::engine::ExternalEvidenceReader,
+) -> AppResult<Vec<InstalledApp>> {
     if let Err(err) = crate::installer::engine::recheck_pending_external(state, reader).await {
         log::warn!("读取待核对安装记录失败：{err}");
     }
@@ -92,7 +112,7 @@ pub(crate) async fn get_installed_apps_with_external_evidence(
 }
 
 /// 本机安装清单，保留安装路径、卸载命令等原始字段；不属于可导入的用户数据备份。
-pub async fn installed_inventory_json(state: &AppState) -> AppResult<Option<String>> {
+pub async fn installed_inventory_json(state: &Arc<AppState>) -> AppResult<Option<String>> {
     inventory_json(get_installed_apps(state).await?)
 }
 
@@ -123,19 +143,23 @@ pub async fn probe_app_version(state: &AppState, app_id: String) -> AppResult<St
 
 /// 手动设置或清空单个无静态版本源应用的版本号，并返回写回后的版本号。
 pub async fn set_app_version(
-    state: &AppState,
+    state: &Arc<AppState>,
     app_id: String,
     version: String,
 ) -> AppResult<String> {
     let app_id = super::require_app_id(&app_id)?;
-    let guard = state.install_locks.try_acquire(&app_id)?;
-    let app = state.db()?.get_installed_app(&app_id)?;
-    if let Some(app) = app {
-        guard.lock_installed(&app)?;
-        guard.invalidate()?;
-    }
-    let db = state.db()?;
-    crate::installer::managed::set_installed_version(&db, &app_id, &version).map_err(Into::into)
+    let state = Arc::clone(state);
+    crate::installer::run_blocking(move || {
+        let guard = state.install_locks.try_acquire(&app_id)?;
+        let app = state.db()?.get_installed_app(&app_id)?;
+        if let Some(app) = app {
+            guard.lock_installed(&app)?;
+            guard.invalidate()?;
+        }
+        let db = state.db()?;
+        crate::installer::managed::set_installed_version(&db, &app_id, &version).map_err(Into::into)
+    })
+    .await?
 }
 
 /// 启动应用：在阻塞线程池中解析可执行路径并启动进程。

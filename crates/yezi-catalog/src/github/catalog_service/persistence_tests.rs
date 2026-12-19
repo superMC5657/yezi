@@ -255,14 +255,15 @@ fn backfill_platforms_updates_empty_db_and_memory_and_keeps_populated() {
     db.mark_custom_app_collected("o/local").unwrap();
     svc.initialize_from_db(&db);
 
-    svc.backfill_platforms(&db, "o/remote", &[]);
+    svc.backfill_platforms(&db, "o/remote", &[]).unwrap();
     assert!(svc
         .get_remote_catalog_item("o/remote")
         .unwrap()
         .platforms
         .is_empty());
 
-    svc.backfill_platforms(&db, "O/Remote", &["linux".to_string()]);
+    svc.backfill_platforms(&db, "O/Remote", &["linux".to_string()])
+        .unwrap();
     assert_eq!(
         svc.get_remote_catalog_item("o/remote").unwrap().platforms,
         vec!["linux".to_string()]
@@ -272,7 +273,8 @@ fn backfill_platforms_updates_empty_db_and_memory_and_keeps_populated() {
         vec!["linux".to_string()]
     );
 
-    svc.backfill_platforms(&db, "o/local", &["windows".to_string()]);
+    svc.backfill_platforms(&db, "o/local", &["windows".to_string()])
+        .unwrap();
     assert_eq!(
         svc.get_collected_item("o/local").unwrap().platforms,
         vec!["windows".to_string()]
@@ -286,7 +288,8 @@ fn backfill_platforms_updates_empty_db_and_memory_and_keeps_populated() {
         vec!["windows".to_string()]
     );
 
-    svc.backfill_platforms(&db, "o/populated", &["linux".to_string()]);
+    svc.backfill_platforms(&db, "o/populated", &["linux".to_string()])
+        .unwrap();
     assert_eq!(
         svc.get_remote_catalog_item("o/populated")
             .unwrap()
@@ -760,16 +763,24 @@ fn only_valid_source_snapshots_enable_conditional_fetch_or_official_seed() {
     let official = sources::official_url();
     db.seed_catalog_apps_if_empty(&[item("o/legacy")]).unwrap();
     db.save_etag(official, "unrelated", "[]", 123).unwrap();
-    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+    assert_eq!(svc.conditional_manifest_etag(&db, official).unwrap(), None);
     reconcile(&svc, &db, Some(official), &[], &[]);
     assert!(!svc.is_cataloged("o/legacy"));
     assert!(svc.get_catalog_count() > 0);
-    assert_eq!(svc.cached_manifest_etag(&db, official).unwrap(), None);
+    assert_eq!(svc.conditional_manifest_etag(&db, official).unwrap(), None);
     reconcile(&svc, &db, None, &[A], &[snapshot(A, "a", &["o/a"])]);
     assert_eq!(svc.get_catalog_count(), 1);
+    assert_eq!(
+        svc.conditional_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("a")
+    );
     db.exec_write("UPDATE catalog_source_snapshots SET items_json = '{'", [])
         .unwrap();
-    assert_eq!(svc.cached_manifest_etag(&db, A).unwrap(), None);
+    assert_eq!(svc.conditional_manifest_etag(&db, A).unwrap(), None);
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("a")
+    );
     reconcile(&svc, &db, None, &[A], &[]);
     assert_eq!(svc.get_catalog_count(), 0);
     assert!(db.catalog_snapshot_urls().unwrap().is_empty());
@@ -1057,4 +1068,173 @@ fn changed_and_removed_source_discard_derived_metadata_but_keep_repo_data_and_ic
     assert!(fav_flag(&db, "o/replace"));
     assert!(!fav_flag(&db, "o/remove"));
     assert_eq!(db.get_favorites().unwrap().len(), 2);
+}
+
+#[test]
+fn cached_manifest_validator_does_not_parse_items_json() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    db.exec_write(
+        "INSERT INTO catalog_source_snapshots(url,items_json,etag,trusted)
+         VALUES(?1,'not a JSON document','W/tag',0)",
+        [A],
+    )
+    .unwrap();
+    assert!(db.catalog_snapshot(A).unwrap().is_none());
+    assert!(svc.conditional_manifest_etag(&db, A).unwrap().is_none());
+    assert_eq!(
+        svc.cached_manifest_etag(&db, A).unwrap().as_deref(),
+        Some("W/tag")
+    );
+    db.exec_write(
+        "UPDATE catalog_source_snapshots SET trusted=1 WHERE url=?1",
+        [A],
+    )
+    .unwrap();
+    assert_eq!(svc.cached_manifest_etag(&db, A).unwrap(), None);
+}
+
+#[test]
+fn six_local_mutations_advance_db_and_index_revision_once_each() {
+    use crate::db::custom_apps::DraftWrite;
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let seed = item("o/revision");
+    let rev = db.catalog_projection_revision().unwrap();
+    let check = |step| {
+        assert!(db.conn().is_autocommit());
+        assert_eq!(db.catalog_projection_revision().unwrap(), rev + step);
+        assert_eq!(svc.projection_version().revision, rev + step);
+    };
+    svc.write_custom_draft(&db, seed.clone(), DraftWrite::Create)
+        .unwrap();
+    check(1);
+    assert!(matches!(
+        svc.write_custom_draft(&db, seed, DraftWrite::MoveIn),
+        Err(crate::AppError::DraftIdConflict(_))
+    ));
+    check(1);
+    svc.collect_local_app(&db, "o/revision").unwrap();
+    check(2);
+    assert!(svc.is_cataloged("o/revision"));
+    svc.mark_submitted(&db, "o/revision", "https://github.com/x/y/issues/1")
+        .unwrap();
+    check(3);
+    svc.withdraw_submitted(&db, "o/revision").unwrap();
+    check(4);
+    svc.revert_collected_to_draft(&db, "o/revision").unwrap();
+    check(5);
+    assert!(!svc.is_cataloged("o/revision"));
+    assert!(svc.delete_custom_app(&db, "o/revision").unwrap());
+    check(6);
+    assert!(!svc.delete_custom_app(&db, "o/revision").unwrap());
+    check(6);
+}
+
+#[test]
+fn local_library_rolls_back_status_icon_flags_and_index_when_purge_fails() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let mut draft = item("o/rollback");
+    draft.icon = "https://example.com/rollback.png".into();
+    svc.save_custom_draft(&db, draft).unwrap();
+    db.add_favorite("o/rollback", false).unwrap();
+    seed_repo_card(&db, "o/rollback");
+    let before = svc.projection_version();
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_card_purge BEFORE DELETE ON repo_card_cache
+         BEGIN SELECT RAISE(ABORT, 'injected prune failure'); END;",
+        )
+        .unwrap();
+    assert!(svc.collect_local_app(&db, "o/rollback").is_err());
+    assert!(svc.projection_version() == before);
+    assert_eq!(db.catalog_projection_revision().unwrap(), before.revision);
+    assert_eq!(
+        db.get_custom_app("o/rollback").unwrap().unwrap().status,
+        "draft"
+    );
+    assert!(db.get_icon_cycle("o/rollback").unwrap().is_none());
+    assert!(!fav_flag(&db, "o/rollback"));
+    assert!(has_repo_card(&db, "o/rollback"));
+    assert!(!svc.is_cataloged("o/rollback"));
+
+    db.conn()
+        .execute_batch("DROP TRIGGER fail_card_purge;")
+        .unwrap();
+    svc.collect_local_app(&db, "o/rollback").unwrap();
+    assert!(svc.is_cataloged("o/rollback") && fav_flag(&db, "o/rollback"));
+    assert!(!has_repo_card(&db, "o/rollback"));
+    assert_eq!(
+        db.catalog_projection_revision().unwrap(),
+        before.revision + 1
+    );
+}
+
+#[test]
+fn full_reload_reports_corruption_preserves_projection_and_can_retry() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    svc.save_custom_draft(&db, item("o/reload")).unwrap();
+    svc.collect_local_app(&db, "o/reload").unwrap();
+    let before = svc.projection_version();
+    let payload: String = db
+        .conn()
+        .query_row(
+            "SELECT payload_json FROM custom_apps WHERE id='o/reload'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.exec_write(
+        "UPDATE custom_apps SET payload_json='{' WHERE id='o/reload'",
+        [],
+    )
+    .unwrap();
+    assert!(svc.sync_collected_from_db(&db).is_err());
+    assert!(svc.projection_version() == before);
+    assert!(svc.is_cataloged("o/reload"));
+    db.exec_write(
+        "UPDATE custom_apps SET payload_json=?1 WHERE id='o/reload'",
+        [payload],
+    )
+    .unwrap();
+    svc.sync_collected_from_db(&db).unwrap();
+    assert_eq!(svc.projection_version().revision, before.revision);
+    assert!(svc.is_cataloged("o/reload"));
+}
+
+#[test]
+fn concurrent_local_writers_and_delayed_publication_keep_the_latest_revision() {
+    use std::sync::Barrier;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("shared.db");
+    let db = Database::open(&path).unwrap();
+    let one = Database::open(&path).unwrap();
+    let two = Database::open(&path).unwrap();
+    let svc = CatalogService::new_empty();
+    svc.save_custom_draft(&db, item("o/left")).unwrap();
+    svc.save_custom_draft(&db, item("o/right")).unwrap();
+    let revision = db.catalog_projection_revision().unwrap();
+    let delayed = svc.read_projection(&db).unwrap();
+    let ready = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let svc = &svc;
+        let ready = &ready;
+        let a = scope.spawn(move || {
+            ready.wait();
+            svc.collect_local_app(&one, "o/left").unwrap();
+        });
+        let b = scope.spawn(move || {
+            ready.wait();
+            svc.collect_local_app(&two, "o/right").unwrap();
+        });
+        a.join().unwrap();
+        b.join().unwrap();
+    });
+    svc.publish_projection(delayed);
+    assert_eq!(db.catalog_projection_revision().unwrap(), revision + 2);
+    assert_eq!(svc.projection_version().revision, revision + 2);
+    assert!(svc.is_cataloged("o/left"));
+    assert!(svc.is_cataloged("o/right"));
 }

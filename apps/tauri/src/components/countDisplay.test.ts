@@ -2,8 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import zhCN from '../locales/zh-CN.json';
-import enUS from '../locales/en-US.json';
+import zhCN from '../../../../assets/locales/zh-CN.json';
+import enUS from '../../../../assets/locales/en-US.json';
 import { formatCount } from './CountBadge';
 import { listSourceFiles } from '../test-utils/sourceFiles';
 

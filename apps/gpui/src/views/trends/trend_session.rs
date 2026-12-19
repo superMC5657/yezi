@@ -1,6 +1,7 @@
 //! 趋势榜会话状态：榜单 SWR 缓存、`board_gen` 竞态防线、批次目录对齐与未收录仓库异步充实。
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use yezi_core::db::UI_PREF_TRENDS_OPTS;
@@ -12,7 +13,8 @@ use yezi_core::trends::models::{
 
 use crate::stores::platform_filter::{match_platform_set_with_loading, PlatformCounts, PlatformId};
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
-use crate::stores::selectors::{row_alias_keys, select_platform_counts};
+#[cfg(test)]
+use crate::stores::selectors::row_alias_keys;
 
 /// 异步充实每次最多送检的未收录仓库上限（对齐 `TrendsView` 40 条批量限制）。
 pub const MAX_ENRICH_REPOS: usize = 40;
@@ -68,10 +70,72 @@ pub fn serialize_trend_opts(opts: &TrendOpts) -> Option<String> {
     serde_json::to_string(opts).ok()
 }
 
-/// 榜单快照 L1 缓存项（支持 SWR）。
-#[derive(Debug, Clone)]
-pub struct CachedTrendBoard {
-    pub response: TrendBoardResponse,
+const BOARD_CACHE_CAPACITY: usize = 200;
+
+#[derive(Debug)]
+struct CachedTrendBoard {
+    response: TrendBoardResponse,
+    received_at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct TrendBoardCache {
+    entries: HashMap<String, CachedTrendBoard>,
+    oldest_first: VecDeque<String>,
+}
+
+fn board_ttl(key: &str) -> Duration {
+    Duration::from_secs(match key.split('|').next() {
+        Some("daily") => 60 * 60,
+        Some("weekly" | "monthly" | "new") => 12 * 60 * 60,
+        _ => 5 * 60,
+    })
+}
+
+impl TrendBoardCache {
+    fn expire(&mut self, now: Instant) {
+        self.entries.retain(|key, entry| {
+            now.checked_duration_since(entry.received_at)
+                .is_some_and(|age| age < board_ttl(key))
+        });
+        self.oldest_first
+            .retain(|key| self.entries.contains_key(key));
+    }
+
+    fn touch(&mut self, key: &str) {
+        self.oldest_first.retain(|k| k != key);
+        self.oldest_first.push_back(key.to_owned());
+    }
+
+    fn read(&mut self, key: &str, now: Instant) -> Option<&TrendBoardResponse> {
+        self.expire(now);
+        if self.entries.contains_key(key) {
+            self.touch(key);
+        }
+        self.entries.get(key).map(|entry| &entry.response)
+    }
+
+    fn write(&mut self, key: &str, response: TrendBoardResponse, now: Instant) {
+        // A stale fallback can be rendered, but is not a newly fetched snapshot.
+        if response.stale || response.status == TrendBoardStatus::Error {
+            return;
+        }
+        self.expire(now);
+        self.entries.insert(
+            key.to_owned(),
+            CachedTrendBoard {
+                response,
+                received_at: now,
+            },
+        );
+        self.touch(key);
+        while self.entries.len() > BOARD_CACHE_CAPACITY {
+            let Some(oldest) = self.oldest_first.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
 }
 
 /// 单条展示用的趋势行：保留原始榜单名次与 `stars_gained`，按优先级关联目录或充实摘要。
@@ -108,7 +172,7 @@ pub struct TrendSessionState {
     pub error_kind: Option<TrendErrorKind>,
     pub stale: bool,
     pub repos: Vec<TrendRepoItem>,
-    pub l1_boards: HashMap<String, CachedTrendBoard>,
+    l1_boards: TrendBoardCache,
     /// 本机已充实条目（L1 `RepoEnrichCache` + L2 `get_repo_cards_batch` + 在线 `enrich_trend_repos`）。
     pub enriched_by_id: HashMap<String, AppSummary>,
     /// 本轮平台懒回填落定后的追踪标志。
@@ -125,14 +189,10 @@ impl TrendSessionState {
         if force_refresh {
             self.refreshing = !self.repos.is_empty();
             self.loading = self.repos.is_empty();
-        } else if let Some(cached) = self.l1_boards.get(&key) {
-            self.repos = cached.response.repos.clone();
-            self.stale = cached.response.stale;
-            self.error_kind = if cached.response.status == TrendBoardStatus::Error {
-                cached.response.error_kind
-            } else {
-                None
-            };
+        } else if let Some(cached) = self.l1_boards.read(&key, Instant::now()) {
+            self.repos = cached.repos.clone();
+            self.stale = cached.stale;
+            self.error_kind = cached.error_kind;
             self.loading = false;
             self.refreshing = true;
         } else {
@@ -162,23 +222,18 @@ impl TrendSessionState {
                 self.error_kind = Some(response.error_kind.unwrap_or(TrendErrorKind::Unavailable));
                 if !response.repos.is_empty() {
                     self.repos = response.repos.clone();
-                    self.l1_boards
-                        .insert(key.to_string(), CachedTrendBoard { response });
                 }
             }
             TrendBoardStatus::Empty => {
                 self.error_kind = None;
                 self.repos.clear();
-                self.l1_boards
-                    .insert(key.to_string(), CachedTrendBoard { response });
             }
             TrendBoardStatus::Ok => {
                 self.error_kind = None;
                 self.repos = response.repos.clone();
-                self.l1_boards
-                    .insert(key.to_string(), CachedTrendBoard { response });
             }
         }
+        self.l1_boards.write(key, response, Instant::now());
         true
     }
 
@@ -194,17 +249,31 @@ impl TrendSessionState {
     }
 
     /// 从共享 [`RepoEnrichCache`] 预填充当前榜单已有的充实摘要，返回待送去 L2 `get_repo_cards_batch` 的 id 列表。
+    #[cfg(test)]
     pub fn collect_uncached_ids(
         &mut self,
         cache: &RepoEnrichCache,
         matching_base: &[AppSummary],
         now_ms: u64,
     ) -> Vec<String> {
+        self.collect_uncached_indexed(
+            cache,
+            |key| match_catalog_app(key, matching_base).is_some(),
+            now_ms,
+        )
+    }
+
+    pub fn collect_uncached_indexed(
+        &mut self,
+        cache: &RepoEnrichCache,
+        has_catalog: impl Fn(&str) -> bool,
+        now_ms: u64,
+    ) -> Vec<String> {
         let mut need_batch = Vec::new();
         let mut seen = HashSet::new();
         for item in &self.repos {
             let lower = normalize_id(&item.id);
-            if !seen.insert(lower.clone()) || match_catalog_app(&item.id, matching_base).is_some() {
+            if !seen.insert(lower.clone()) || has_catalog(&lower) {
                 continue;
             }
             if let Some(summary) = cache.fresh_card(&lower, now_ms) {
@@ -289,27 +358,21 @@ impl TrendSessionState {
     }
 
     /// 构造未按平台筛选的完整展示列表（1-based 榜单名次）。
+    #[cfg(test)]
     pub fn build_display_items(&self, matching_base: &[AppSummary]) -> Vec<DisplayTrendItem> {
-        // 保留顺序查找的首个匹配，避免每个榜单项都扫描全库。
-        let mut by_id = HashMap::new();
-        for app in matching_base {
-            for key in std::iter::once(normalize_id(&app.core.id)).chain(row_alias_keys(
-                &app.core.id,
-                Some(&app.core.owner),
-                Some(&app.core.repo),
-                app.core.forge.as_deref(),
-            )) {
-                if !key.is_empty() {
-                    by_id.entry(key).or_insert(app);
-                }
-            }
-        }
+        self.build_display_indexed(|key| match_catalog_app(key, matching_base))
+    }
+
+    pub fn build_display_indexed<'a>(
+        &self,
+        lookup: impl Fn(&str) -> Option<&'a AppSummary>,
+    ) -> Vec<DisplayTrendItem> {
         self.repos
             .iter()
             .enumerate()
             .map(|(idx, item)| {
                 let lower_id = normalize_id(&item.id);
-                let catalog_app = by_id.get(&lower_id).copied().cloned();
+                let catalog_app = lookup(&lower_id).cloned();
                 let enriched_app = if catalog_app.is_none() {
                     self.enriched_by_id.get(&lower_id).cloned()
                 } else {
@@ -330,18 +393,33 @@ impl TrendSessionState {
     }
 
     /// 展示副本不代表新鲜，按 L1 的实际时间判定是否需要充实。
+    #[cfg(test)]
     pub fn build_enrich_requests(
         &self,
         cache: &RepoEnrichCache,
         matching_base: &[AppSummary],
         now_ms: u64,
     ) -> Vec<TrendEnrichRequest> {
+        self.build_enrich_indexed(
+            cache,
+            |key| match_catalog_app(key, matching_base).is_some(),
+            now_ms,
+        )
+    }
+
+    pub fn build_enrich_indexed(
+        &self,
+        cache: &RepoEnrichCache,
+        has_catalog: impl Fn(&str) -> bool,
+        now_ms: u64,
+    ) -> Vec<TrendEnrichRequest> {
         let mut seen = HashSet::new();
         self.repos
             .iter()
             .filter(|item| {
-                seen.insert(normalize_id(&item.id))
-                    && match_catalog_app(&item.id, matching_base).is_none()
+                let key = normalize_id(&item.id);
+                !has_catalog(&key)
+                    && seen.insert(key)
                     && !cache.is_private_repo(&item.id)
                     && cache.fresh_card(&item.id, now_ms).is_none()
             })
@@ -355,6 +433,7 @@ impl TrendSessionState {
 }
 
 /// 按小写 id 与别名键从全量目录 + 本地收录集合匹配应用。
+#[cfg(test)]
 pub fn match_catalog_app<'a>(
     repo_id: &str,
     matching_base: &'a [AppSummary],
@@ -378,17 +457,37 @@ pub fn match_catalog_app<'a>(
     })
 }
 
+pub fn trend_row_visible(
+    summary: Option<&AppSummary>,
+    is_loading: bool,
+    selected_platforms: &BTreeSet<PlatformId>,
+    resolved_other_ids: &HashSet<String>,
+) -> bool {
+    !selected_platforms.is_empty()
+        && match summary {
+            Some(app) => match_platform_set_with_loading(
+                Some(&app.core.id),
+                &app.core.platforms,
+                selected_platforms,
+                resolved_other_ids,
+            ),
+            None => is_loading || selected_platforms.contains(&PlatformId::Other),
+        }
+}
+
 /// 按全局平台选择过滤展示列表，同时计算未过滤集合的各平台数量分布供侧栏展示。
 pub fn partition_trend_display(
     display_items: Vec<DisplayTrendItem>,
     selected_platforms: &BTreeSet<PlatformId>,
     resolved_other_ids: &HashSet<String>,
 ) -> (Vec<DisplayTrendItem>, PlatformCounts) {
-    let summaries: Vec<AppSummary> = display_items
-        .iter()
-        .filter_map(|row| row.best_summary().cloned())
-        .collect();
-    let counts = select_platform_counts(&summaries, resolved_other_ids);
+    let counts = crate::stores::selectors::count_platform_rows(
+        display_items
+            .iter()
+            .filter_map(|row| row.best_summary())
+            .map(|row| (row.core.id.as_str(), row.core.platforms.as_slice())),
+        resolved_other_ids,
+    );
 
     if selected_platforms.is_empty() {
         return (Vec::new(), counts);
@@ -396,14 +495,13 @@ pub fn partition_trend_display(
 
     let filtered = display_items
         .into_iter()
-        .filter(|row| match row.best_summary() {
-            Some(app) => match_platform_set_with_loading(
-                Some(&app.core.id),
-                &app.core.platforms,
+        .filter(|row| {
+            trend_row_visible(
+                row.best_summary(),
+                row.enrichment_loading,
                 selected_platforms,
                 resolved_other_ids,
-            ),
-            None => row.enrichment_loading || selected_platforms.contains(&PlatformId::Other),
+            )
         })
         .collect();
 
@@ -593,5 +691,40 @@ mod tests {
         let items = session.build_display_items(&[]);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].item.stars_gained, None);
+    }
+}
+
+#[cfg(test)]
+mod issue24_cache_tests {
+    use super::*;
+
+    #[test]
+    fn issue24_board_cache_enforces_ttl_lru_and_ignores_stale_renewal() {
+        let base = Instant::now();
+        for (key, ttl) in [
+            ("daily", 3600),
+            ("weekly", 43200),
+            ("monthly", 43200),
+            ("new", 43200),
+            ("healthy", 300),
+        ] {
+            let mut cache = TrendBoardCache::default();
+            cache.write(key, TrendBoardResponse::empty(), base);
+            let just_before = base + Duration::from_secs(ttl - 1);
+            assert!(cache.read(key, just_before).is_some());
+            cache.write(key, TrendBoardResponse::ok(Vec::new(), true), just_before);
+            assert!(cache.read(key, base + Duration::from_secs(ttl)).is_none());
+            assert!(cache.entries.is_empty());
+        }
+
+        let mut cache = TrendBoardCache::default();
+        for i in 0..BOARD_CACHE_CAPACITY {
+            cache.write(&format!("daily|{i}"), TrendBoardResponse::empty(), base);
+        }
+        assert!(cache.read("daily|0", base).is_some());
+        cache.write("daily|last", TrendBoardResponse::empty(), base);
+        assert_eq!(cache.entries.len(), BOARD_CACHE_CAPACITY);
+        assert!(cache.read("daily|1", base).is_none());
+        assert!(cache.read("daily|0", base).is_some());
     }
 }

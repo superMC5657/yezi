@@ -18,6 +18,7 @@ export {
   clearTrendEnrichCache,
   formatStars,
   isPlaceholderDescription,
+  buildTrendCatalogLookup,
   matchCatalogApp,
   putTrendEnrichMemory,
   snapshotTrendEnrichCache,

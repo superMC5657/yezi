@@ -153,6 +153,18 @@ describe('useUpdatesState：状态自有与流式事件', () => {
     expect(rendered.result.current.updates).toEqual(nextSnap);
   });
 
+  it('full recovery clears old rows, while delayed snapshots cannot overwrite live rows', async () => {
+    const { rendered } = renderUpdates([makeUpdate('old/row')]);
+    await flush();
+    const start = (generation: number) => window.dispatchEvent(new CustomEvent('yezi:recovery-started', { detail: generation }));
+    const empty = (generation: number) => window.dispatchEvent(new CustomEvent('yezi:replace-updates', { detail: { generation, rows: [] } }));
+    act(() => { start(1); empty(1); });
+    expect(rendered.result.current.updates).toEqual([]);
+    const next = makeUpdate('new/row');
+    act(() => { start(2); subs.updateItemFound.emit(next); empty(2); });
+    expect(rendered.result.current.updates).toEqual([next]);
+  });
+
   it('更新流：逐条 upsert（大小写不敏感）+ 进度 + 完成复位', async () => {
     const { rendered } = renderUpdates([]);
     await flush();
@@ -167,7 +179,7 @@ describe('useUpdatesState：状态自有与流式事件', () => {
     await act(async () => {
       subs.updateCheckProgress.emit({ checked: 3, total: 10, app_id: 'a', app_name: 'b' });
     });
-    expect(rendered.result.current.updateCheckProgress).toEqual({
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toEqual({
       checked: 3,
       total: 10,
       app_id: 'a',
@@ -178,7 +190,7 @@ describe('useUpdatesState：状态自有与流式事件', () => {
       subs.updateCheckFinished.emit(null);
     });
     expect(rendered.result.current.isCheckingUpdates).toBe(false);
-    expect(rendered.result.current.updateCheckProgress).toBeNull();
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toBeNull();
   });
 });
 
@@ -314,7 +326,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
     expect(rendered.result.current.updates).toEqual([visible, hidden]);
     expect(deps.showToast).toHaveBeenCalledWith('toast.updates_found {"count":1}', 'info');
     expect(rendered.result.current.isCheckingUpdates).toBe(false);
-    expect(rendered.result.current.updateCheckProgress).toBeNull();
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toBeNull();
 
     const customCounter = vi.fn(() => 2);
     mocks.getCachedUpdates.mockResolvedValue([visible]);
@@ -348,7 +360,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
     });
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.check_failed'), 'error');
     expect(rendered.result.current.isCheckingUpdates).toBe(false);
-    expect(rendered.result.current.updateCheckProgress).toBeNull();
+    expect(rendered.result.current.updateProgressStore.getSnapshot()).toBeNull();
   });
 });
 

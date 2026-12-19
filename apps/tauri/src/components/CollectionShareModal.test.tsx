@@ -161,8 +161,8 @@ describe('CollectionShareModal', () => {
       String(COLLECTION_DEFAULT_PRESELECT),
     );
 
-    // 点「全选前 30」选中前 30 款，剩余 4 款复选框禁用
-    fireEvent.click(screen.getByRole('button', { name: `全选前 ${COLLECTION_MAX_APPS}` }));
+    // 点「全选前 30 款」选中前 30 款，剩余 4 款复选框禁用
+    fireEvent.click(screen.getByRole('button', { name: `全选前 ${COLLECTION_MAX_APPS} 款` }));
     expect(pickerHeader?.querySelector('.count-badge')?.textContent).toBe(
       String(COLLECTION_MAX_APPS),
     );

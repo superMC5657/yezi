@@ -102,7 +102,7 @@ async fn summaries_from_search(
         let owner = it.owner.login;
         let repo = it.full_name.split('/').nth(1).unwrap_or("").to_string();
         if let Some(ref b) = it.default_branch {
-            crate::icons::remember_repo_default_branch(&owner, &repo, b);
+            crate::icons::remember_repo_default_branch(&owner, &repo, b, token);
         }
         let description_en = it.description.clone();
         let description = it.description.unwrap_or_else(|| "开源软件项目".to_string());
@@ -164,7 +164,7 @@ pub fn online_search_endpoint(
 }
 
 /// 关键词在线搜索结果：卡片 + 待落库的新 ETag `(url, etag, payload)` + 是否 304 命中（需 touch）+ 是否回退旧载荷 + 单仓 JSON 播种对。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct OnlineSearchFetch {
     pub summaries: Vec<AppSummary>,
     /// 本页私有仓库的规范 id（`private`/`visibility == "private"`）。
@@ -213,6 +213,52 @@ impl CatalogService {
         cached_etag: Option<&str>,
         cached_payload: Option<&str>,
         api_base: Option<&str>,
+        force_refresh: bool,
+    ) -> Result<OnlineSearchFetch, String> {
+        struct SearchOnline;
+        let credential = crate::request_scope::CredentialKey::current(token);
+        let key = (
+            online_search_endpoint(query, page, per_page),
+            credential.clone(),
+            force_refresh,
+            cached_etag.map(str::to_owned),
+            crate::request_scope::payload_id(cached_payload),
+            api_base.map(str::to_owned),
+            self.projection_version(),
+        );
+        let table = self
+            .context
+            .flights
+            .get::<SearchOnline, _, Result<OnlineSearchFetch, String>>();
+        let result = table
+            .run(key, || {
+                self.search_github_online_once(
+                    query,
+                    token,
+                    page,
+                    per_page,
+                    cached_etag,
+                    cached_payload,
+                    api_base,
+                )
+            })
+            .await;
+        if !credential.is_current() {
+            return Err("登录会话已更改，忽略旧请求结果".into());
+        }
+        result.as_ref().clone()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_github_online_once(
+        &self,
+        query: &str,
+        token: Option<&str>,
+        page: Option<u32>,
+        per_page: Option<u32>,
+        cached_etag: Option<&str>,
+        cached_payload: Option<&str>,
+        api_base: Option<&str>,
     ) -> Result<OnlineSearchFetch, String> {
         let Some(url) = online_search_endpoint(query, page, per_page) else {
             return Ok(OnlineSearchFetch {
@@ -230,6 +276,7 @@ impl CatalogService {
             cached_payload.filter(|p| serde_json::from_str::<OnlineSearchResponse>(p).is_ok());
         // 没有可用旧载荷时不发 `If-None-Match`，避免 304 后无物可回。
         let send_etag = cached_ok.and(cached_etag);
+        let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
         let (outcome, diag) =
             super::http::get_with_etag_diag(&client, &url, api_base, &headers, send_etag).await;
         use super::http::EtagGetOutcome;
@@ -269,7 +316,7 @@ impl CatalogService {
             EtagGetOutcome::Unauthorized | EtagGetOutcome::Failed => {
                 let unauthorized = matches!(outcome, EtagGetOutcome::Unauthorized);
                 if unauthorized {
-                    crate::check_auth_expired(401, "op=search_online");
+                    auth_attempt.check_401(401, "op=search_online");
                 }
                 if let Some(mut data) =
                     cached_ok.and_then(|p| serde_json::from_str::<OnlineSearchResponse>(p).ok())
@@ -308,9 +355,6 @@ impl CatalogService {
     ) -> Result<AppSummary, String> {
         let repo_data: OnlineRepoResponse =
             serde_json::from_str(payload_json).map_err(|e| e.to_string())?;
-        if let Some(ref b) = repo_data.default_branch {
-            crate::icons::remember_repo_default_branch(owner, repo, b);
-        }
         let repo_desc = repo_data.description.clone();
         let description = repo_desc.clone().unwrap_or_default();
         let license = repo_data
@@ -363,7 +407,7 @@ impl CatalogService {
         let repo_data: OnlineRepoResponse =
             serde_json::from_str(payload_json).map_err(|e| e.to_string())?;
         if let Some(ref b) = repo_data.default_branch {
-            crate::icons::remember_repo_default_branch(owner, repo, b);
+            crate::icons::remember_repo_default_branch(owner, repo, b, token);
         }
         let repo_desc = repo_data.description.clone();
         let license = repo_data
@@ -659,7 +703,16 @@ mod tests {
         let srv = spawn_mock(routes).await;
         let svc = test_service();
         let first = svc
-            .search_github_online("tool", None, Some(1), Some(20), None, None, Some(&srv.base))
+            .search_github_online(
+                "tool",
+                None,
+                Some(1),
+                Some(20),
+                None,
+                None,
+                Some(&srv.base),
+                false,
+            )
             .await
             .unwrap();
         assert_eq!(first.summaries.len(), 1);
@@ -677,6 +730,7 @@ mod tests {
                 Some(&etag),
                 Some(&text),
                 Some(&srv.base),
+                false,
             )
             .await
             .unwrap();
@@ -704,12 +758,13 @@ mod tests {
                 Some("\"q\""),
                 Some(&cached),
                 Some(&srv.base),
+                false,
             )
             .await
             .unwrap();
         assert!(out.is_stale);
         let err = test_service()
-            .search_github_online("tool", None, None, None, None, None, Some(&srv.base))
+            .search_github_online("tool", None, None, None, None, None, Some(&srv.base), false)
             .await
             .err()
             .unwrap();
@@ -760,6 +815,7 @@ mod tests {
                 Some("\"q\""),
                 Some(&cached),
                 Some(&srv.base),
+                false,
             )
             .await
             .unwrap();

@@ -5,7 +5,7 @@ use crate::assets::YeziIcon;
 use crate::components::{
     skeleton_box, AppCard, AppCardVariant, CountBadge, FilterEmptyState, StatusBanner,
 };
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t_args, t_static, Locale};
 use crate::stores::{AppStore, OnlineSearchErrorKind, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewShell;
@@ -78,7 +78,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
             }
         };
         let mut banner =
-            StatusBanner::new(tone, t(locale, msg_key).to_string()).icon(YeziIcon::AlertTriangle);
+            StatusBanner::new(tone, t_static(locale, msg_key)).icon(YeziIcon::AlertTriangle);
         if kind == OnlineSearchErrorKind::RateLimited {
             banner = banner.action(
                 Button::new("search-rate-limit-login")
@@ -86,7 +86,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                     .xsmall()
                     .compact()
                     .icon(Icon::new(YeziIcon::LogIn).size(px(12.0)))
-                    .label(t(locale, "search.login_to_boost").to_string())
+                    .label(t_static(locale, "search.login_to_boost"))
                     .on_click(move |_, _, cx| {
                         store_login.update(cx, |s, cx| {
                             s.navigate_with_focus(
@@ -105,7 +105,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                 .secondary()
                 .xsmall()
                 .compact()
-                .label(t(locale, retry_key).to_string())
+                .label(t_static(locale, retry_key))
                 .on_click(move |_, _, cx| {
                     if more_error.is_some() {
                         let _ = retry_view.update(cx, |this, cx| {
@@ -153,31 +153,31 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         if props.raw_online_count > 0 && !props.is_searching_online {
             return FilterEmptyState::new(
                 "search-online-filter-reset",
-                t(locale, "featured.empty_title").to_string(),
-                t(locale, "featured.reset_device_filter").to_string(),
+                t_static(locale, "featured.empty_title"),
+                t_static(locale, "featured.reset_device_filter"),
                 move |_, _, cx| {
                     store_reset.update(cx, |s, cx| s.reset_platform_filter(cx));
                 },
             )
             .icon(YeziIcon::Globe)
-            .description(t(locale, "featured.empty_desc").to_string())
+            .description(t_static(locale, "featured.empty_desc"))
             .into_any_element();
         }
 
         let prompt_text = if props.is_searching_online {
-            t(locale, "search.online_searching").to_string()
+            t_static(locale, "search.online_searching")
         } else if props.is_searching_local {
-            t(locale, "search.local_searching").to_string()
+            t_static(locale, "search.local_searching")
         } else if props.online_search_performed {
-            t(locale, "search.online_empty").to_string()
+            t_static(locale, "search.online_empty")
         } else {
-            t(locale, "search.online_prompt").to_string()
+            t_static(locale, "search.online_prompt")
         };
 
         let btn_label = if props.online_search_performed {
-            t(locale, "search.retry_online").to_string()
+            t_static(locale, "search.retry_online")
         } else {
-            t(locale, "search.search_online_btn").to_string()
+            t_static(locale, "search.search_online_btn")
         };
         let force_ref = props.online_search_performed;
         let show_trigger = !props.is_searching_local && !props.is_searching_online;
@@ -251,9 +251,9 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         if props.online_has_more {
             let busy = props.is_searching_online || props.is_loading_online_more;
             let status_hint = if busy {
-                t(locale, "search.online_loading_more").to_string()
+                t_static(locale, "search.online_loading_more")
             } else {
-                t(locale, "search.online_armed_more").to_string()
+                t_static(locale, "search.online_armed_more")
             };
             let count_hint = t_args(
                 locale,
@@ -261,9 +261,9 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                 &[("count", &visible_count.to_string())],
             );
             let btn_label = if busy {
-                t(locale, "featured.feed_loading").to_string()
+                t_static(locale, "featured.feed_loading")
             } else {
-                t(locale, "search.online_load_more").to_string()
+                t_static(locale, "search.online_load_more")
             };
             v_flex()
                 .id("online-armed-boundary")
@@ -361,7 +361,7 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
                         .text_color(palette.text_primary)
                         .text_size(theme.typography.base)
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
-                        .child(t(locale, "search.online_results").to_string()),
+                        .child(t_static(locale, "search.online_results")),
                 )
                 .when(count_ready, |row| row.child(CountBadge::new(visible_count))),
         )

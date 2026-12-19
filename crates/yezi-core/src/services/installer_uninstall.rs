@@ -67,10 +67,10 @@ pub async fn preview_action(
 }
 
 pub async fn apply_action(state: &std::sync::Arc<AppState>, token: String) -> AppResult<()> {
-    let state = state.clone();
-    tokio::spawn(async move { crate::installer::actions::apply(state.as_ref(), token).await })
+    let worker = state.clone();
+    state
+        .durable(async move { crate::installer::actions::apply(worker.as_ref(), token).await })
         .await
-        .map_err(|e| crate::AppError::new(e.to_string()))?
 }
 
 pub use crate::installer::tools::ToolOptions;
@@ -109,12 +109,12 @@ pub async fn uninstall_reviewed(
     purge: bool,
 ) -> AppResult<UninstallOutcome> {
     let id = super::require_app_id(&app_id)?;
-    let state = state.clone();
-    tokio::spawn(async move {
-        InstallEngine::uninstall_reviewed(state.as_ref(), &id, token, purge).await
-    })
-    .await
-    .map_err(|e| crate::AppError::new(e.to_string()))?
+    let worker = state.clone();
+    state
+        .durable(async move {
+            InstallEngine::uninstall_reviewed(worker.as_ref(), &id, token, purge).await
+        })
+        .await
 }
 
 pub async fn clean_leftovers(
@@ -122,12 +122,12 @@ pub async fn clean_leftovers(
     token: String,
     selected: Vec<usize>,
 ) -> AppResult<CleanupReport> {
-    let state = state.clone();
-    tokio::spawn(async move {
-        crate::installer::leftovers::clean(state.as_ref(), token, selected).await
-    })
-    .await
-    .map_err(|e| crate::AppError::new(e.to_string()))?
+    let worker = state.clone();
+    state
+        .durable(async move {
+            crate::installer::leftovers::clean(worker.as_ref(), token, selected).await
+        })
+        .await
 }
 
 pub fn unmanage_app(state: &AppState, app_id: String) -> AppResult<bool> {

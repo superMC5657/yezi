@@ -10,13 +10,14 @@ use crate::components::{
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::developer_profile::model::{
-    filter_and_sort_other_repos, format_relative_push_time, is_repos_list_truncated,
-    language_color, DeveloperRepoSort, OtherReposFilterOptions,
+    format_relative_push_time, is_repos_list_truncated, language_color, DeveloperRepoSort,
+    OtherReposFilterOptions,
 };
 use crate::modals::developer_profile::DeveloperProfileModal;
 use crate::stores::{AppStore, PlatformId};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::platform_icon;
+use crate::views::viewport::Viewport;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -25,6 +26,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use std::rc::Rc;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::DeveloperRepoItem;
 
@@ -315,7 +317,10 @@ pub fn render_cataloged_apps_grid(
 
 /// 「其他公开仓库」列表渲染输入。
 pub struct PublicReposListProps<'a> {
-    pub others: &'a [DeveloperRepoItem],
+    pub others_len: usize,
+    pub visible: Rc<Vec<DeveloperRepoItem>>,
+    pub revision: u64,
+    pub has_forks: bool,
     pub has_cataloged: bool,
     pub repos_truncated: bool,
     pub public_repos: u64,
@@ -329,7 +334,10 @@ pub fn render_public_repos_list(
     cx: &mut Context<DeveloperProfileModal>,
 ) -> AnyElement {
     let PublicReposListProps {
-        others,
+        others_len,
+        visible,
+        revision,
+        has_forks,
         has_cataloged,
         repos_truncated,
         public_repos,
@@ -341,13 +349,11 @@ pub fn render_public_repos_list(
     let theme = YeziTheme::global(cx);
     let palette = &theme.palette;
 
-    if others.is_empty() && !repos_truncated {
+    if others_len == 0 && !repos_truncated {
         return div().into_any_element();
     }
 
-    let visible = filter_and_sort_other_repos(others, filter_opts);
-    let has_forks = others.iter().any(|r| r.is_fork);
-    let show_search = others.len() >= 6;
+    let show_search = others_len >= 6;
     let now_secs = crate::utils::time::now_epoch_secs();
     let section_title = if has_cataloged {
         t(locale, "developer_profile.other_repos_section")
@@ -358,164 +364,186 @@ pub fn render_public_repos_list(
     let truncated = is_repos_list_truncated(repos_truncated, public_repos, total_fetched_count);
     let visible_len = visible.len();
 
-    let rows: Vec<AnyElement> = visible
-        .iter()
-        .enumerate()
-        .map(|(ix, repo)| {
-            let repo_id = repo.id.clone();
-            let repo_url = repo.html_url.clone();
-            let pushed_label =
-                format_relative_push_time(repo.pushed_at.as_deref(), locale, now_secs);
-            let lang_dot = language_color(repo.language.as_deref());
+    let rows = (visible_len != 0).then(|| {
+        let keys = visible.clone();
+        let weak_entity = weak_entity.clone();
+        Viewport::new(
+            "dev-public-repo-viewport",
+            visible_len,
+            px(42.),
+            move |ix, _, _, cx| {
+                let repo = &visible[ix];
+                let theme = YeziTheme::global(cx);
+                let palette = &theme.palette;
+                crate::frame_trace::count("28.developer.row");
+                let repo_id = repo.id.clone();
+                let row_target = weak_entity.clone();
+                let repo_url = repo.html_url.clone();
+                let pushed_label =
+                    format_relative_push_time(repo.pushed_at.as_deref(), locale, now_secs);
+                let lang_dot = language_color(repo.language.as_deref());
 
-            h_flex()
-                .id(("dev-other-repo-row", ix))
-                .debug_selector(|| format!("dev-other-repo-row-{ix}"))
-                .card_focus(palette.brand_primary, repo.name.clone())
-                .w_full()
-                .px(px(16.0))
-                .py(px(12.0))
-                .gap(px(12.0))
-                .items_center()
-                .justify_between()
-                .when(ix + 1 < visible_len, |row| {
-                    row.border_b_1().border_color(palette.border_subtle)
-                })
-                .cursor_pointer()
-                .hover(|s| s.bg(palette.bg_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_repo_detail(repo_id.clone(), cx);
-                }))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(4.0))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .text_color(palette.text_primary)
-                                        .text_size(theme.typography.base)
-                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                        .child(repo.name.clone()),
-                                )
-                                .when(repo.is_archived, |r| {
-                                    r.child(StatusTag::new(t(
-                                        locale,
-                                        "developer_profile.tag_archived",
-                                    )))
-                                })
-                                .when(repo.is_fork, |r| {
-                                    r.child(StatusTag::new(t(locale, "developer_profile.tag_fork")))
-                                }),
-                        )
-                        .when_some(
-                            repo.description.as_deref().filter(|s| !s.trim().is_empty()),
-                            |col, desc| {
-                                col.child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_color(palette.text_secondary)
-                                        .text_size(theme.typography.sm)
-                                        .child(desc.to_string()),
-                                )
-                            },
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(12.0))
-                                .flex_wrap()
-                                .text_size(theme.typography.xs)
-                                .text_color(palette.text_tertiary)
-                                .when_some(
-                                    repo.language.as_deref().filter(|s| !s.trim().is_empty()),
-                                    |row, lang| {
-                                        row.child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(4.0))
-                                                .child(
-                                                    div()
-                                                        .size(px(7.0))
-                                                        .rounded_full()
-                                                        .bg(lang_dot
-                                                            .unwrap_or(palette.text_tertiary)),
-                                                )
-                                                .child(lang.to_string()),
-                                        )
-                                    },
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .font_features(
-                                            crate::components::count_badge::tabular_nums(),
-                                        )
-                                        .child(
-                                            Icon::new(YeziIcon::Star)
-                                                .size(px(11.0))
-                                                .text_color(palette.text_tertiary),
-                                        )
-                                        .child(format_stars(repo.stars)),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .font_features(
-                                            crate::components::count_badge::tabular_nums(),
-                                        )
-                                        .child(Icon::new(YeziIcon::GitFork).size(px(11.0)))
-                                        .child(repo.forks.to_string()),
-                                )
-                                .when_some(
-                                    repo.license.as_deref().filter(|s| !s.trim().is_empty()),
-                                    |row, lic| {
-                                        row.child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(px(4.0))
-                                                .child(Icon::new(YeziIcon::Scale).size(px(11.0)))
-                                                .child(lic.to_string()),
-                                        )
-                                    },
-                                )
-                                .when_some(pushed_label, |row, pushed| {
-                                    row.child(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "dev-other-repo-row-{}",
+                        repo.id
+                    )))
+                    .debug_selector(|| format!("dev-other-repo-row-{ix}"))
+                    .card_focus(palette.brand_primary, repo.name.clone())
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .justify_between()
+                    .when(ix + 1 < visible_len, |row| {
+                        row.border_b_1().border_color(palette.border_subtle)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.bg_hover))
+                    .on_click(move |_, _, cx| {
+                        let _ = row_target
+                            .update(cx, |this, cx| this.open_repo_detail(repo_id.clone(), cx));
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_color(palette.text_primary)
+                                            .text_size(theme.typography.base)
+                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                            .child(repo.name.clone()),
+                                    )
+                                    .when(repo.is_archived, |r| {
+                                        r.child(StatusTag::new(t(
+                                            locale,
+                                            "developer_profile.tag_archived",
+                                        )))
+                                    })
+                                    .when(repo.is_fork, |r| {
+                                        r.child(StatusTag::new(t(
+                                            locale,
+                                            "developer_profile.tag_fork",
+                                        )))
+                                    }),
+                            )
+                            .when_some(
+                                repo.description.as_deref().filter(|s| !s.trim().is_empty()),
+                                |col, desc| {
+                                    col.child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_color(palette.text_secondary)
+                                            .text_size(theme.typography.sm)
+                                            .child(desc.to_string()),
+                                    )
+                                },
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .flex_wrap()
+                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_tertiary)
+                                    .when_some(
+                                        repo.language.as_deref().filter(|s| !s.trim().is_empty()),
+                                        |row, lang| {
+                                            row.child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .child(div().size(px(7.0)).rounded_full().bg(
+                                                        lang_dot.unwrap_or(palette.text_tertiary),
+                                                    ))
+                                                    .child(lang.to_string()),
+                                            )
+                                        },
+                                    )
+                                    .child(
                                         h_flex()
                                             .items_center()
                                             .gap(px(4.0))
-                                            .child(Icon::new(YeziIcon::Clock).size(px(11.0)))
-                                            .child(pushed),
+                                            .font_features(
+                                                crate::components::count_badge::tabular_nums(),
+                                            )
+                                            .child(
+                                                Icon::new(YeziIcon::Star)
+                                                    .size(px(11.0))
+                                                    .text_color(palette.text_tertiary),
+                                            )
+                                            .child(format_stars(repo.stars)),
                                     )
-                                }),
-                        ),
-                )
-                .child(
-                    Button::new(("dev-other-open-ext", ix))
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .icon(Icon::new(YeziIcon::ExternalLink).size(px(13.0)))
-                        .tooltip(SharedString::from(t(
-                            locale,
-                            "developer_profile.open_github",
-                        )))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            crate::utils::external::open_external_url_in_background(&repo_url, cx);
-                        }),
-                )
-                .into_any_element()
-        })
-        .collect();
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .font_features(
+                                                crate::components::count_badge::tabular_nums(),
+                                            )
+                                            .child(Icon::new(YeziIcon::GitFork).size(px(11.0)))
+                                            .child(repo.forks.to_string()),
+                                    )
+                                    .when_some(
+                                        repo.license.as_deref().filter(|s| !s.trim().is_empty()),
+                                        |row, lic| {
+                                            row.child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        Icon::new(YeziIcon::Scale).size(px(11.0)),
+                                                    )
+                                                    .child(lic.to_string()),
+                                            )
+                                        },
+                                    )
+                                    .when_some(pushed_label, |row, pushed| {
+                                        row.child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .child(Icon::new(YeziIcon::Clock).size(px(11.0)))
+                                                .child(pushed),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Button::new(("dev-other-open-ext", ix))
+                            .ghost()
+                            .xsmall()
+                            .compact()
+                            .icon(Icon::new(YeziIcon::ExternalLink).size(px(13.0)))
+                            .tooltip(SharedString::from(t(
+                                locale,
+                                "developer_profile.open_github",
+                            )))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                crate::utils::external::open_external_url_in_background(
+                                    &repo_url, cx,
+                                );
+                            }),
+                    )
+                    .into_any_element()
+            },
+        )
+        .within_modal()
+        .variable_height()
+        .keyboard_overscan()
+        .revision(revision)
+        .keyed(move |i| keys[i].id.clone())
+    });
 
     v_flex()
         .w_full()
@@ -544,7 +572,7 @@ pub fn render_public_repos_list(
                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                 .child(section_title),
                         )
-                        .child(CountBadge::new(visible.len()))
+                        .child(CountBadge::new(visible_len))
                         .when(truncated, |row| {
                             let count_str = total_fetched_count.to_string();
                             row.child(
@@ -653,7 +681,17 @@ pub fn render_public_repos_list(
                         }),
                 ),
         )
-        .child(if rows.is_empty() {
+        .child(if let Some(rows) = rows {
+            v_flex()
+                .w_full()
+                .rounded(theme.radii.lg)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_card)
+                .overflow_hidden()
+                .child(rows)
+                .into_any_element()
+        } else {
             v_flex()
                 .w_full()
                 .py(px(28.0))
@@ -684,16 +722,6 @@ pub fn render_public_repos_list(
                             this.reset_filters(window, cx);
                         })),
                 )
-                .into_any_element()
-        } else {
-            v_flex()
-                .w_full()
-                .rounded(theme.radii.lg)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.bg_card)
-                .overflow_hidden()
-                .children(rows)
                 .into_any_element()
         })
         .into_any_element()

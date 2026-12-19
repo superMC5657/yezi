@@ -3,6 +3,7 @@
  * 快照仅保存前 3 页 / 60 个规范 id（12h 新鲜期），卡片经 `hydrateCardsByIds` 水合。
  */
 import { tauriApi } from '../api';
+import { createUiPreference, readLegacyPreference } from '../uiPreferences';
 import { normalizeId } from '../normalizeId';
 import { utf8ByteLength } from '../../lib/utf8';
 import { createSerializedKeyWriter } from '../../lib/serializedKeyWriter';
@@ -28,9 +29,8 @@ interface StarredCacheEnvelope {
 
 type StarredOpts = { mode: 'self' } | { mode: 'user'; username: string };
 
-export function loadPersistedStarredOpts(): StarredOpts | null {
+function parseStarredOpts(raw: string | null): StarredOpts | null {
   try {
-    const raw = window.localStorage.getItem(STARRED_OPTS_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<{ mode: string; username: string }>;
     if (parsed?.mode === 'self') return { mode: 'self' };
@@ -43,12 +43,19 @@ export function loadPersistedStarredOpts(): StarredOpts | null {
   return null;
 }
 
+const starredPreference = createUiPreference('ui.starred.opts', STARRED_OPTS_STORAGE_KEY, () => {
+  const opts = parseStarredOpts(readLegacyPreference(STARRED_OPTS_STORAGE_KEY));
+  return opts ? JSON.stringify(opts) : null;
+});
+
+export const hydrateStarredOpts = starredPreference.hydrate;
+
+export function loadPersistedStarredOpts(): StarredOpts | null {
+  return parseStarredOpts(starredPreference.read());
+}
+
 export function persistStarredOpts(opts: StarredOpts): void {
-  try {
-    window.localStorage.setItem(STARRED_OPTS_STORAGE_KEY, JSON.stringify(opts));
-  } catch {
-    // 配额/隐私模式：记忆是便利项，失败忽略
-  }
+  starredPreference.write(JSON.stringify(opts));
 }
 
 /** 按页去重并截断为合法快照 JSON；空结果或超上限返回 `undefined`。 */

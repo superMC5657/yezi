@@ -125,12 +125,13 @@ impl super::AppScanner {
 pub fn scan_applications(roots: &[std::path::PathBuf]) -> Vec<super::ScannedRawApp> {
     let mut out = Vec::new();
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else {
+        let Ok(entries) = crate::scan_io::read_dir(root) else {
             continue;
         };
         for entry in entries.flatten() {
             let bundle = entry.path();
-            if !bundle.is_dir()
+            if !crate::scan_io::plain_dir(&bundle)
+                || !crate::scan_io::plain_dir(&bundle.join("Contents"))
                 || !bundle
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("app"))

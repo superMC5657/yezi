@@ -1,8 +1,44 @@
 use super::{clean, now_secs, Database};
 use rusqlite::{params, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 impl Database {
+    /// The filenames must come from a complete directory inventory made without
+    /// the SQLite lock. No filesystem access is performed here.
+    pub fn prune_orphan_icon_cache_meta(&self, existing_files: &HashSet<String>) -> Result<usize> {
+        self.prune_icon_cache_meta_missing(existing_files, None)
+    }
+
+    /// Metadata written after (or in the same second as) the start of a scan
+    /// may not be represented in its inventory. Leave it for a later pass.
+    pub fn prune_orphan_icon_cache_meta_before(
+        &self,
+        existing_files: &HashSet<String>,
+        scan_started_at: i64,
+    ) -> Result<usize> {
+        self.prune_icon_cache_meta_missing(existing_files, Some(scan_started_at))
+    }
+
+    fn prune_icon_cache_meta_missing(
+        &self,
+        existing_files: &HashSet<String>,
+        before: Option<i64>,
+    ) -> Result<usize> {
+        self.with_immediate_transaction(|| {
+            let keys = self.query_vec(
+                "SELECT cache_key FROM icon_cache_meta WHERE ?1 IS NULL OR cached_at<?1",
+                [before],
+                |row| row.get::<_, String>(0),
+            )?;
+            let mut n = 0;
+            for key in keys.into_iter().filter(|key| !existing_files.contains(key)) {
+                n += self.exec_write("DELETE FROM icon_cache_meta WHERE cache_key=?1", [key])?;
+            }
+            Ok(n)
+        })
+    }
+
     pub fn save_icon_cache_url(&self, cache_key: &str, remote_url: &str) -> Result<()> {
         let clean_key = clean(cache_key);
         let clean_url = clean(remote_url);
@@ -14,6 +50,16 @@ impl Database {
             "INSERT INTO icon_cache_meta (cache_key, remote_url, cached_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(cache_key) DO UPDATE SET remote_url = excluded.remote_url, cached_at = excluded.cached_at",
             params![clean_key, clean_url, now],
+        )?;
+        Ok(())
+    }
+
+    /// Backfill missing metadata without overwriting a writer that won during the file read.
+    pub fn insert_icon_cache_url_if_absent(&self, filename: &str, remote_url: &str) -> Result<()> {
+        self.exec_write(
+            "INSERT INTO icon_cache_meta (cache_key, remote_url, cached_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(cache_key) DO NOTHING",
+            params![filename, remote_url, now_secs()],
         )?;
         Ok(())
     }
@@ -64,17 +110,11 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
+        self.query_row_opt_cached(
             "SELECT payload_json, cached_at FROM trend_board_cache WHERE cache_key = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            let payload: String = row.get(0)?;
-            let cached_at: i64 = row.get(1)?;
-            Ok(Some((payload, cached_at)))
-        } else {
-            Ok(None)
-        }
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// 榜缓存二级落盘写。
@@ -149,15 +189,11 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
+        self.query_row_opt_cached(
             "SELECT payload_json, cached_at FROM starred_feed_cache WHERE cache_key = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some((row.get(0)?, row.get(1)?)))
-        } else {
-            Ok(None)
-        }
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// 写入 Star 同步快照（键/范围/载荷 trim 后为空即跳过，超 64 KiB 拒绝）。
@@ -243,15 +279,7 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT payload_json, cached_at, has_private FROM search_list_cache WHERE cache_key = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)))
-        } else {
-            Ok(None)
-        }
+        self.query_row_opt_cached("SELECT payload_json, cached_at, has_private FROM search_list_cache WHERE cache_key = ?1 LIMIT 1", params![key], |r|Ok((r.get(0)?,r.get(1)?,r.get::<_, i64>(2)? != 0)))
     }
 
     /// 写入在线搜索列表快照（键/查询/载荷 trim 后为空即跳过，超 64 KiB 拒绝），写后裁剪超量行。
@@ -431,14 +459,11 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {ASSET_CACHE_COLUMNS} FROM asset_cache WHERE url = ?1 LIMIT 1"
-        ))?;
-        let mut rows = stmt.query(params![key])?;
-        match rows.next()? {
-            Some(row) => Ok(Some(asset_record_from_row(row)?)),
-            None => Ok(None),
-        }
+        self.query_row_opt_cached(
+            &format!("SELECT {ASSET_CACHE_COLUMNS} FROM asset_cache WHERE url = ?1 LIMIT 1"),
+            params![key],
+            asset_record_from_row,
+        )
     }
 
     /// 写入或更新缓存记录，经 `RETURNING` 一次返回落库后的完整行（含冲突更新保留的 `hits`）。
@@ -485,8 +510,7 @@ impl Database {
             RETURNING {ASSET_CACHE_COLUMNS}
             "#
         );
-        self.conn.query_row(
-            &sql,
+        self.conn.prepare_cached(&sql)?.query_row(
             params![
                 raw,
                 hash,
@@ -511,10 +535,14 @@ impl Database {
         }
         self.with_immediate_transaction(|| {
             let now = now_secs();
-            self.exec_write(
+            let touched = self.exec_write(
                 "UPDATE asset_cache SET last_used = ?1, hits = hits + 1 WHERE hash = ?2",
                 params![now, h],
             )?;
+            if touched == 0 {
+                // A delayed reader must not recreate references after quota eviction.
+                return Ok(());
+            }
             self.exec_write(
                 r#"
                 INSERT INTO asset_refs (hash, app_id, last_seen)
@@ -541,107 +569,96 @@ impl Database {
         Ok(())
     }
 
-    /// 配额淘汰：按使用时间最旧优先删除直至文件数与总字节双水位线下。
-    pub fn enforce_asset_quota_lru(&self, assets_dir: &std::path::Path) -> Result<usize> {
-        self.enforce_asset_quota_lru_scanned(assets_dir, scan_asset_files(assets_dir))
-    }
-
-    /// 同 [`Self::enforce_asset_quota_lru`]，但磁盘清单由调用方预先扫描
-    /// （见 [`scan_asset_files`]），让递归目录扫描在 DB 锁外完成。
-    pub fn enforce_asset_quota_lru_scanned(
+    /// Decide and commit eviction using only database state and the supplied file scan.
+    /// Return paths only after the transaction commits successfully.
+    pub fn plan_asset_quota_lru(
         &self,
         assets_dir: &std::path::Path,
-        mut scanned: Vec<(std::path::PathBuf, u64, std::time::SystemTime)>,
-    ) -> Result<usize> {
-        let (max_files, max_bytes) = asset_quota_limits(self);
-        let rows: Vec<(String, String, i64, i64)> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT hash, local_path, size, last_used FROM asset_cache ORDER BY last_used ASC",
+        scanned: &[AssetFile],
+    ) -> Result<AssetEviction> {
+        use std::collections::{HashMap, HashSet};
+        self.with_immediate_transaction(|| {
+            let (max_files, max_bytes) = asset_quota_limits(self);
+            let rows = self.query_vec(
+                "SELECT hash, local_path, size FROM asset_cache ORDER BY last_used, hash, url",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
             )?;
-            let mapped = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })?;
-            let mut out = Vec::new();
-            for r in mapped {
-                out.push(r?);
+            let by_path: HashMap<_, _> = scanned.iter().map(|f| (&f.path, f)).collect();
+            let mut by_hash: HashMap<&str, Vec<(&str, i64)>> = HashMap::new();
+            for (hash, path, size) in &rows {
+                by_hash.entry(hash).or_default().push((path, *size));
             }
-            out
-        };
-        let mut db_count = rows.len() as u64;
-        let mut db_bytes: u64 = rows.iter().map(|(_, _, s, _)| (*s).max(0) as u64).sum();
-        let mut fs_count = scanned.len() as u64;
-        let mut fs_bytes: u64 = scanned.iter().map(|(_, len, _)| *len).sum();
-        if db_count <= max_files
-            && db_bytes <= max_bytes
-            && fs_count <= max_files
-            && fs_bytes <= max_bytes
-        {
-            return Ok(0);
-        }
-        let mut removed: usize = 0;
-        let mut remaining_hashes: std::collections::HashSet<String> =
-            rows.iter().map(|(h, _, _, _)| h.clone()).collect();
-        for (hash, local_path, size, _) in &rows {
-            if db_count <= max_files
-                && db_bytes <= max_bytes
-                && fs_count <= max_files
-                && fs_bytes <= max_bytes
-            {
-                break;
-            }
-            let mut freed_fs: u64 = 0;
-            for cand in asset_abs_candidates(assets_dir, local_path) {
-                if let Ok(meta) = std::fs::metadata(&cand) {
-                    if meta.is_file() {
-                        let len = meta.len();
-                        if std::fs::remove_file(&cand).is_ok() {
-                            freed_fs = freed_fs.saturating_add(len);
-                            scanned.retain(|(p, _, _)| p != &cand);
+            let mut db_count = rows.len() as u64;
+            let mut db_bytes: u64 = rows.iter().fold(0_u64, |bytes, (_, _, n)| {
+                bytes.saturating_add((*n).max(0) as u64)
+            });
+            let mut fs_count = scanned.len() as u64;
+            let mut fs_bytes: u64 = scanned
+                .iter()
+                .fold(0_u64, |bytes, f| bytes.saturating_add(f.len));
+            let mut plan = AssetEviction::default();
+            let mut selected = HashSet::new();
+            let mut choose = |file: &AssetFile, count: &mut u64, bytes: &mut u64| {
+                if selected.insert(file.path.clone()) {
+                    *count = count.saturating_sub(1);
+                    *bytes = bytes.saturating_sub(file.len);
+                    plan.files.push(file.clone());
+                }
+            };
+
+            for (hash, _, _) in &rows {
+                if db_count <= max_files
+                    && db_bytes <= max_bytes
+                    && fs_count <= max_files
+                    && fs_bytes <= max_bytes
+                {
+                    break;
+                }
+                let Some(entries) = by_hash.remove(hash.as_str()) else {
+                    continue;
+                };
+                for (path, size) in entries {
+                    db_count = db_count.saturating_sub(1);
+                    db_bytes = db_bytes.saturating_sub(size.max(0) as u64);
+                    for candidate in asset_abs_candidates(assets_dir, path) {
+                        if let Some(file) = by_path.get(&candidate) {
+                            choose(file, &mut fs_count, &mut fs_bytes);
                         }
                     }
                 }
+                plan.removed_rows +=
+                    self.exec_write("DELETE FROM asset_cache WHERE hash = ?1", params![hash])?;
+                self.exec_write("DELETE FROM asset_refs WHERE hash = ?1", params![hash])?;
             }
-            let _ = self
-                .conn
-                .execute("DELETE FROM asset_cache WHERE hash = ?1", params![hash]);
-            let _ = self
-                .conn
-                .execute("DELETE FROM asset_refs WHERE hash = ?1", params![hash]);
-            db_count = db_count.saturating_sub(1);
-            db_bytes = db_bytes.saturating_sub((*size).max(0) as u64);
-            fs_count = fs_count.saturating_sub(if freed_fs > 0 { 1 } else { 0 });
-            fs_bytes = fs_bytes.saturating_sub(freed_fs);
-            remaining_hashes.remove(hash);
-            removed += 1;
-        }
-        if fs_count <= max_files && fs_bytes <= max_bytes {
-            return Ok(removed);
-        }
-        scanned.sort_by_key(|e| e.2);
-        for (path, len, _) in scanned {
-            if fs_count <= max_files && fs_bytes <= max_bytes {
-                break;
+
+            if fs_count > max_files || fs_bytes > max_bytes {
+                let mut oldest: Vec<_> = scanned.iter().collect();
+                oldest
+                    .sort_unstable_by(|a, b| a.modified.cmp(&b.modified).then(a.path.cmp(&b.path)));
+                for file in oldest {
+                    if fs_count <= max_files && fs_bytes <= max_bytes {
+                        break;
+                    }
+                    if file
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|stem| by_hash.contains_key(stem))
+                    {
+                        continue;
+                    }
+                    choose(file, &mut fs_count, &mut fs_bytes);
+                }
             }
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_string();
-            if remaining_hashes.contains(&stem) {
-                continue;
-            }
-            if std::fs::remove_file(&path).is_ok() {
-                fs_count = fs_count.saturating_sub(1);
-                fs_bytes = fs_bytes.saturating_sub(len);
-                removed += 1;
-            }
-        }
-        Ok(removed)
+            Ok(plan)
+        })
     }
 }
 
@@ -664,30 +681,128 @@ fn asset_record_from_row(row: &rusqlite::Row<'_>) -> Result<AssetCacheRecord> {
     })
 }
 
-/// 递归扫描配额目录下全部文件：`(路径, 字节数, mtime)`。
-pub fn scan_asset_files(
-    dir: &std::path::Path,
-) -> Vec<(std::path::PathBuf, u64, std::time::SystemTime)> {
+/// A scanned file generation. Never follows a symlink during scan or deletion.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AssetFile {
+    path: std::path::PathBuf,
+    len: u64,
+    modified: std::time::SystemTime,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    unix_id: (u64, u64, i64, i64),
+}
+
+impl AssetFile {
+    fn inspect(path: std::path::PathBuf) -> std::io::Result<Option<Self>> {
+        let meta = std::fs::symlink_metadata(&path)?;
+        if !meta.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            path,
+            len: meta.len(),
+            modified: meta.modified()?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            unix_id: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            },
+        }))
+    }
+
+    /// Reject paths that were replaced or edited. The caller serializes managed
+    /// writes and cleanup for this cache root through the same publication gate.
+    fn same_generation(&self, root: &std::path::Path) -> std::io::Result<bool> {
+        if !self.path.starts_with(root) {
+            return Ok(false);
+        }
+        // Check every parent. A cached path must not delete files through a symlinked directory.
+        let Some(parent) = self.path.parent() else {
+            return Ok(false);
+        };
+        for dir in parent.ancestors() {
+            if !std::fs::symlink_metadata(dir)?.is_dir() {
+                return Ok(false);
+            }
+            if dir == root {
+                break;
+            }
+        }
+        let Some(current) = Self::inspect(self.path.clone())? else {
+            return Ok(false);
+        };
+        #[cfg(unix)]
+        if self.unix_id != current.unix_id {
+            return Ok(false);
+        }
+        Ok(self.len == current.len
+            && self.modified == current.modified
+            && self.created == current.created)
+    }
+}
+
+/// A committed set of file generations eligible for removal outside the DB lock.
+#[derive(Default, Debug)]
+pub struct AssetEviction {
+    pub files: Vec<AssetFile>,
+    pub removed_rows: usize,
+}
+
+/// Apply a committed plan; transient errors are returned so the caller can retry
+/// even if later reads are already below quota. A replaced file is never retried.
+pub fn remove_evicted_assets(
+    root: &std::path::Path,
+    files: Vec<AssetFile>,
+) -> (usize, Vec<AssetFile>) {
+    remove_evicted_assets_with(root, files, |p| std::fs::remove_file(p))
+}
+
+fn remove_evicted_assets_with(
+    root: &std::path::Path,
+    files: Vec<AssetFile>,
+    remove: impl Fn(&std::path::Path) -> std::io::Result<()>,
+) -> (usize, Vec<AssetFile>) {
+    let mut count = 0;
+    let mut retry = Vec::new();
+    for file in files {
+        let deleted = match file.same_generation(root) {
+            Ok(true) => remove(&file.path),
+            Ok(false) => continue,
+            Err(err) => Err(err),
+        };
+        match deleted {
+            Ok(()) => count += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => retry.push(file),
+        }
+    }
+    (count, retry)
+}
+
+/// Scan quota files on a blocking worker, without holding a database connection lock.
+pub fn scan_asset_files(dir: &std::path::Path) -> Vec<AssetFile> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
+        if !std::fs::symlink_metadata(&current).is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
         let Ok(rd) = std::fs::read_dir(&current) else {
             continue;
         };
         for ent in rd.flatten() {
             let p = ent.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            if !p.is_file() {
-                continue;
-            }
-            let Ok(meta) = std::fs::metadata(&p) else {
+            let Ok(ty) = ent.file_type() else {
                 continue;
             };
-            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            out.push((p, meta.len(), mtime));
+            if ty.is_dir() {
+                stack.push(p);
+            } else if ty.is_file() {
+                if let Ok(Some(file)) = AssetFile::inspect(p) {
+                    out.push(file);
+                }
+            }
         }
     }
     out
@@ -765,7 +880,11 @@ mod cache_quota_tests {
         );
         let rec = resaved;
         // 默认配额宽松，不触发淘汰。
-        assert_eq!(db.enforce_asset_quota_lru(&assets).unwrap(), 0);
+        assert!(db
+            .plan_asset_quota_lru(&assets, &scan_asset_files(&assets))
+            .unwrap()
+            .files
+            .is_empty());
         // touch 后 hits +1。
         db.touch_asset(&rec.hash, "o/r").unwrap();
         let touched = db
@@ -776,9 +895,111 @@ mod cache_quota_tests {
 
         // 收紧配额上限为 1，触发 LRU 清理直至磁盘文件数落回水位线内。
         db.set_setting("asset_cache_max_files", "1").unwrap();
-        let removed = db.enforce_asset_quota_lru(&assets).unwrap();
-        assert!(removed >= 1);
+        let plan = db
+            .plan_asset_quota_lru(&assets, &scan_asset_files(&assets))
+            .unwrap();
+        assert_eq!(scan_asset_files(&assets).len(), 2);
+        assert!(remove_evicted_assets(&assets, plan.files).0 >= 1);
         assert!(scan_asset_files(&assets).len() <= 1);
+    }
+
+    #[test]
+    fn asset_quota_rolls_back_metadata_and_leaves_files_untouched_when_refs_cannot_be_deleted() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("cache/assets");
+        let old_url = "https://example.com/old.png";
+        let old = db
+            .save_asset(old_url, "image/png", 10, None, None, i64::MAX)
+            .unwrap();
+        db.touch_asset(&old.hash, "o/r").unwrap();
+        db.exec_write(
+            "UPDATE asset_cache SET last_used = 1 WHERE hash = ?1",
+            params![old.hash],
+        )
+        .unwrap();
+        let new = db
+            .save_asset(
+                "https://example.com/new.png",
+                "image/png",
+                10,
+                None,
+                None,
+                i64::MAX,
+            )
+            .unwrap();
+        for row in [&old, &new] {
+            let file = dir.path().join(&row.local_path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"0123456789").unwrap();
+        }
+        db.set_setting("asset_cache_max_files", "1").unwrap();
+        db.conn().execute_batch(
+            "CREATE TRIGGER fail_asset_ref_delete BEFORE DELETE ON asset_refs BEGIN SELECT RAISE(ABORT, 'test quota failure'); END;"
+        ).unwrap();
+        assert!(db
+            .plan_asset_quota_lru(&assets, &scan_asset_files(&assets))
+            .is_err());
+        assert!(db.get_asset(old_url).unwrap().is_some());
+        assert_eq!(scan_asset_files(&assets).len(), 2);
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_asset_ref_delete")
+            .unwrap();
+        let plan = db
+            .plan_asset_quota_lru(&assets, &scan_asset_files(&assets))
+            .unwrap();
+        assert_eq!(plan.removed_rows, 1);
+        assert_eq!(plan.files.len(), 1);
+        assert!(db.get_asset(old_url).unwrap().is_none());
+        assert_eq!(scan_asset_files(&assets).len(), 2);
+        assert_eq!(remove_evicted_assets(&assets, plan.files).0, 1);
+        assert!(dir.path().join(new.local_path).is_file());
+    }
+
+    #[test]
+    fn asset_quota_does_not_unlink_a_replacement_and_retries_a_failed_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("same-key.png");
+        std::fs::write(&path, b"old").unwrap();
+        let old = scan_asset_files(root);
+        let alt = root.join("replacement.png");
+        std::fs::write(&alt, b"new").unwrap();
+        std::fs::rename(&alt, &path).unwrap();
+        assert_eq!(remove_evicted_assets(root, old).0, 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+
+        let (removed, retry) = remove_evicted_assets_with(root, scan_asset_files(root), |_| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(removed, 0);
+        assert_eq!(retry.len(), 1);
+        assert!(path.is_file());
+        let (removed, retry) = remove_evicted_assets(root, retry);
+        assert_eq!(removed, 1);
+        assert!(retry.is_empty());
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asset_quota_scan_and_delete_do_not_follow_linked_directories() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let shard = root.path().join("shard");
+        std::fs::create_dir(&shard).unwrap();
+        std::fs::write(shard.join("entry.png"), b"inside").unwrap();
+        let scan = scan_asset_files(root.path());
+        std::fs::rename(&shard, root.path().join("old-shard")).unwrap();
+        std::fs::write(outside.path().join("entry.png"), b"outside").unwrap();
+        symlink(outside.path(), &shard).unwrap();
+        assert_eq!(scan_asset_files(root.path()).len(), 1);
+        assert_eq!(remove_evicted_assets(root.path(), scan).0, 0);
+        assert_eq!(
+            std::fs::read(outside.path().join("entry.png")).unwrap(),
+            b"outside"
+        );
     }
 
     #[test]

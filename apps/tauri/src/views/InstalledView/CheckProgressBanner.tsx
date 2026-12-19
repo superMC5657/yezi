@@ -1,12 +1,16 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
+import { useUpdateCheckProgress, type UpdateProgressStore } from '../../services/updateProgressStore';
 import type { UpdateCheckProgressPayload } from '../../types';
 
 /** 检查更新进行中的进度条：已检查数 / 总数、当前比对的应用与百分比。 */
-export const CheckProgressBanner: React.FC<{ progress?: UpdateCheckProgressPayload | null }> = ({
-  progress,
+export const CheckProgressBanner: React.FC<{ progress?: UpdateCheckProgressPayload | null; store?: UpdateProgressStore }> = ({
+  progress: supplied,
+  store,
 }) => {
+  const live = useUpdateCheckProgress(store);
+  const progress = supplied !== undefined ? supplied : live;
   const { t } = useTranslation();
   const hasTotal = Boolean(progress && progress.total > 0);
   const pct =

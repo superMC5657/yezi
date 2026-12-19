@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app_runtime::{
-    bootstrap_core, build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_rx,
+    bootstrap_core, build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_stream,
     YeziGlobal,
 };
 use crate::i18n::Locale;
@@ -507,7 +507,7 @@ fn catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation() {
     let mut codeberg_row = make_summary("codeberg:foo/bar", &["linux"]);
     codeberg_row.core.forge = Some("codeberg".to_string());
     codeberg_row.core.is_cataloged = None;
-    let annotated = annotate_is_cataloged(&codeberg_row, &catalog_ids, &[]);
+    let annotated = annotate_is_cataloged(&codeberg_row, &catalog_ids, &HashMap::new());
     assert_eq!(annotated.core.is_cataloged, Some(false));
 }
 
@@ -611,6 +611,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
         host: "github.com".to_string(),
         rate_limit_remaining: Some(4200),
         rate_limit_limit: Some(5000),
+        revision: 0,
         rate_limit_reset: Some(1_700_000_999),
     }));
     core.events
@@ -697,7 +698,12 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             total_checked: 3,
             total_found: 1,
         }));
-    wait_until(cx, |cx| !store.read(cx).library.is_checking_updates);
+    wait_until(cx, |cx| {
+        let library = &store.read(cx).library;
+        !library.is_checking_updates
+            && library.updates.len() == 1
+            && library.updates[0].app_id == "acme/final-update"
+    });
 
     cx.read(|cx| {
         let s = store.read(cx);
@@ -796,7 +802,8 @@ async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestApp
             total_found: 1,
         }),
     ];
-    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let tx = yezi_core::events::EventHub::new(16);
+    let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &tx);
     let (single, batch, single_events, batch_events) = cx.update(|cx| {
         crate::window::init_components(cx);
         Locale::init(cx, Locale::EnUs);
@@ -837,12 +844,15 @@ async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestApp
     });
     for event in events {
         cx.update(|cx| single.update(cx, |s, cx| s.handle_core_event(&event, cx)));
-        tx.send(event).unwrap();
+        tx.emit(event);
     }
     drop(tx);
     frame_trace::enable_for_test();
-    cx.update(|cx| spawn_core_event_pump_with_rx(rx, core, cx))
+    cx.update(|cx| spawn_core_event_pump_with_stream(rx, cx))
         .await;
+    wait_until(cx, |cx| {
+        single.read(cx).library.updates.is_empty() && batch.read(cx).library.updates.is_empty()
+    });
     assert_eq!(*single_events.borrow(), *batch_events.borrow());
     assert!(matches!(batch_events.borrow().as_slice(), [
         AppEvent::DetailCacheInvalidate { app_id }, AppEvent::Toast(_), AppEvent::OAuthChanged
@@ -930,7 +940,7 @@ async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &m
     }
 
     let small_hub = EventHub::new(2);
-    let rx = small_hub.subscribe();
+    let rx = yezi_core::event_stream::CoreEventStream::from_hub(core.clone(), &small_hub);
 
     let (store, _pump) = cx.update(|cx| {
         crate::window::init_components(cx);
@@ -938,7 +948,7 @@ async fn lagged_core_event_pump_preserves_terminal_downloads_in_app_store(cx: &m
         YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
         theme::init(cx);
         let store = AppStore::init(cx);
-        let pump = spawn_core_event_pump_with_rx(rx, Arc::clone(&core), cx);
+        let pump = spawn_core_event_pump_with_stream(rx, cx);
         (store, pump)
     });
 
@@ -999,6 +1009,7 @@ async fn platform_filter_persists_to_ui_prefs_and_restores_across_restart(cx: &m
             });
         });
 
+        cx.update(|cx| YeziGlobal::global(cx).writes.flush(&tokio));
         let saved = core
             .settings()
             .ui_prefs_get(UI_PREF_PLATFORM_FILTER_KEY)
@@ -1029,6 +1040,7 @@ async fn platform_filter_persists_to_ui_prefs_and_restores_across_restart(cx: &m
                 s.set_selected_platforms(BTreeSet::new(), cx);
             });
         });
+        cx.update(|cx| YeziGlobal::global(cx).writes.flush(&tokio));
     }
 
     {
@@ -1118,6 +1130,56 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
             .is_some_and(|list| list.iter().any(|e| e.id == "acme/custom-demo"))
     });
 
+    // A genuine SQLite rollback must not leak a local alias into already-read
+    // view indexes. The draft edit itself is a separate successful operation.
+    cx.read(|cx| {
+        let catalog = &store.read(cx).catalog;
+        assert!(!catalog
+            .local_alias_status()
+            .contains_key("acme/custom-demo"));
+        assert!(!catalog.merged_catalog_id_set().contains("acme/custom-demo"));
+    });
+    core.state
+        .db()
+        .unwrap()
+        .exec_write(
+            "CREATE TRIGGER fail_catalog19_collect BEFORE UPDATE OF status ON custom_apps
+         WHEN NEW.id = 'acme/custom-demo' AND NEW.status = 'collected'
+         BEGIN SELECT RAISE(ABORT, 'no partial collect in fixture'); END",
+            [],
+        )
+        .unwrap();
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let callback = failed.clone();
+    cx.update(|cx| {
+        store.update(cx, |s, cx| {
+            s.write_draft(
+                item.clone(),
+                yezi_core::services::DraftWrite::Edit,
+                true,
+                move |_, tone, _, _| {
+                    assert!(matches!(tone, NoticeTone::Error));
+                    callback.set(true);
+                    true
+                },
+                cx,
+            );
+        });
+    });
+    wait_until(cx, |_| failed.get());
+    cx.read(|cx| {
+        let catalog = &store.read(cx).catalog;
+        assert!(!catalog
+            .local_alias_status()
+            .contains_key("acme/custom-demo"));
+        assert!(!catalog.merged_catalog_id_set().contains("acme/custom-demo"));
+    });
+    core.state
+        .db()
+        .unwrap()
+        .exec_write("DROP TRIGGER fail_catalog19_collect", [])
+        .unwrap();
+
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             s.write_draft(
@@ -1136,6 +1198,18 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
             .full_merged_catalog_apps()
             .iter()
             .any(|a| a.core.id == "acme/custom-demo" && a.core.source.as_deref() == Some("local"))
+    });
+
+    cx.read(|cx| {
+        let catalog = &store.read(cx).catalog;
+        assert_eq!(
+            catalog
+                .local_alias_status()
+                .get("acme/custom-demo")
+                .map(String::as_str),
+            Some("collected")
+        );
+        assert!(catalog.merged_catalog_id_set().contains("acme/custom-demo"));
     });
 
     // 隐藏一个内置目录应用，验证 `full_catalog_apps` 自动剔除该项
@@ -1469,10 +1543,12 @@ async fn app_store_home_search_counts_and_toggle_favorite_failure_keeps_state(
 
             // 合法收藏切换持久化并更新 favorite_ids；非法 ID 拒绝且不写入
             s.toggle_favorite("acme/one", false, cx);
-            assert!(s.library.favorite_ids.contains("acme/one"));
             s.toggle_favorite("not a valid id", false, cx);
             assert!(!s.library.favorite_ids.contains("not a valid id"));
         });
+    });
+    wait_until(cx, |cx| {
+        store.read(cx).library.favorite_ids.contains("acme/one")
     });
 }
 
@@ -2284,12 +2360,12 @@ async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestA
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             s.unmanage_app("acme/alpha", cx);
-            assert_eq!(s.library.installed_apps.len(), 1);
-            assert!(s.library.is_checking_updates);
         })
     });
-    cx.condition(&store, |s, _| !s.library.is_checking_updates)
-        .await;
+    cx.condition(&store, |s, _| {
+        !s.library.is_checking_updates && s.library.installed_apps.is_empty()
+    })
+    .await;
     cx.read(|cx| {
         let s = store.read(cx);
         assert!(s.library.installed_apps.is_empty());
@@ -2300,4 +2376,412 @@ async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestA
         .filter(|ev| matches!(ev, CoreEvent::UpdateCheckFinished(done) if done.total_checked == 0))
         .count();
     assert_eq!(finishes, 1);
+}
+
+#[gpui::test]
+fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_snapshot(
+    cx: &mut TestAppContext,
+) {
+    use yezi_core::runtime::RuntimeSnapshot;
+    let store = cx.update(AppStore::init);
+    store.update(cx, |s, cx| {
+        let mut snap = RuntimeSnapshot {
+            generation: 1,
+            downloads: vec![],
+            cached_updates: Some(vec![make_update("acme/new")]),
+            oauth_user: Some(Some(OAuthUser {
+                login: "current".into(),
+                avatar_url: String::new(),
+                is_expired: false,
+                has_list_scope: true,
+                has_org_scope: true,
+            })),
+            quota_revision: 0,
+            host_quotas: None,
+        };
+        s.handle_resync_snapshot(&snap, cx);
+        snap.generation = 3;
+        snap.oauth_user = None;
+        snap.cached_updates = None;
+        s.handle_resync_snapshot(&snap, cx);
+        snap.generation = 2;
+        snap.oauth_user = Some(None);
+        snap.cached_updates = Some(vec![]);
+        s.handle_resync_snapshot(&snap, cx);
+        assert_eq!(s.library.active_login(), Some("current"));
+        assert_eq!(s.library.updates.len(), 1);
+        snap.generation = 4;
+        s.handle_resync_snapshot(&snap, cx);
+        assert!(s.library.active_login().is_none());
+        assert!(s.library.updates.is_empty());
+    });
+}
+
+#[gpui::test]
+fn catalog19_index_rebuilds_only_the_changed_projection(cx: &mut TestAppContext) {
+    use crate::frame_trace;
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, cx| {
+            frame_trace::enable_for_test();
+            s.catalog.set_full_catalog_apps(vec![
+                make_summary("acme/a", &["windows"]),
+                make_summary("acme/b", &[]),
+            ]);
+            let categories = ["dev"];
+            let selected = BTreeSet::from([PlatformId::Windows]);
+            let f = |s: &AppStore| {
+                s.catalog.category_stats(
+                    &categories,
+                    &selected,
+                    &s.platform_filter.resolved_other_ids,
+                )
+            };
+            assert!(s.catalog.catalog_id_set().contains("acme/b"));
+            assert!(s.catalog.local_alias_status().is_empty());
+            assert_eq!(
+                s.catalog.category_count(
+                    &categories,
+                    &selected,
+                    &s.platform_filter.resolved_other_ids,
+                    0
+                ),
+                2
+            );
+            assert_eq!(frame_trace::value("19.category_previews"), 0);
+            let first = f(s);
+            assert_eq!(first.preview(0), [0, 1]);
+            for _ in 0..12 {
+                assert!(s.catalog.catalog_id_set().contains("acme/b"));
+                assert!(s.catalog.local_alias_status().is_empty());
+                assert!(std::rc::Rc::ptr_eq(&first, &f(s)));
+                assert_eq!(s.sidebar_platform_counts().other, 0);
+            }
+            assert_eq!(frame_trace::value("19.catalog_alias_builds"), 1);
+            assert_eq!(frame_trace::value("19.local_index_builds"), 1);
+            assert_eq!(frame_trace::value("19.category_members"), 1);
+            assert_eq!(frame_trace::value("19.category_previews"), 1);
+            assert_eq!(frame_trace::value("19.platform_counts"), 1);
+
+            s.mark_platform_other_ids(&["acme/b".into()]);
+            assert_eq!(f(s).count(0), 1);
+            assert_eq!(s.sidebar_platform_counts().other, 1);
+            assert_eq!(frame_trace::value("19.catalog_alias_builds"), 1);
+
+            let detail = yezi_core::models::AppDetail {
+                core: make_summary("acme/b", &["windows"]).core,
+                readme_markdown: String::new(),
+                readme_variants: None,
+                changelog: String::new(),
+                releases: vec![],
+                cached_at: None,
+                is_stale: None,
+                is_private: false,
+            };
+            s.apply_detail_write_through(&detail, cx);
+            assert_eq!(f(s).count(0), 2);
+            assert_eq!(s.sidebar_platform_counts().windows, 2);
+            assert_eq!(s.sidebar_platform_counts().other, 0);
+            // Stars can change previews even when the platform revision stays unchanged.
+            let mut detail = detail;
+            detail.core.stars += 7;
+            s.apply_detail_write_through(&detail, cx);
+            assert_eq!(f(s).preview(0), [1, 0]);
+            assert_eq!(s.sidebar_platform_counts().windows, 2);
+
+            assert_eq!(
+                s.catalog
+                    .category_stats(
+                        &categories,
+                        &BTreeSet::new(),
+                        &s.platform_filter.resolved_other_ids
+                    )
+                    .total_count,
+                0
+            );
+            s.catalog
+                .sync_local_library_from_entries(&[make_custom_entry(
+                    "acme/local",
+                    "submitted",
+                    false,
+                    &["windows"],
+                )]);
+            assert_eq!(
+                s.catalog
+                    .local_alias_status()
+                    .get("acme/local")
+                    .map(String::as_str),
+                Some("submitted")
+            );
+            assert!(s.catalog.merged_catalog_id_set().contains("acme/local"));
+            assert!(!s.catalog.catalog_id_set().contains("acme/local"));
+            assert_eq!(f(s).count(0), 3);
+            s.catalog.set_show_custom(false);
+            assert_eq!(f(s).count(0), 2);
+            assert_eq!(
+                s.catalog.trend_by_key("acme/local").unwrap().core.id,
+                "acme/local"
+            );
+
+            s.catalog
+                .set_full_catalog_apps(vec![make_summary("acme/replaced", &["linux"])]);
+            assert!(!s.catalog.catalog_id_set().contains("acme/a"));
+            assert!(s.catalog.catalog_id_set().contains("acme/replaced"));
+            assert!(s.catalog.merged_by_key("acme/a").is_none());
+            assert_eq!(s.sidebar_platform_counts().linux, 1);
+            assert_eq!(f(s).count(0), 0);
+        });
+    });
+}
+
+#[gpui::test]
+fn catalog19_other_confirmation_invalidates_a_duplicate_row(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            s.catalog.set_full_catalog_apps(vec![
+                make_summary("acme/same", &["windows"]),
+                make_summary("ACME/SAME", &[]),
+            ]);
+            let select = BTreeSet::from([PlatformId::Windows]);
+            let counts = |s: &AppStore| {
+                s.catalog.category_count(
+                    &["dev"],
+                    &select,
+                    &s.platform_filter.resolved_other_ids,
+                    0,
+                )
+            };
+            assert_eq!(counts(s), 2);
+            assert_eq!(s.sidebar_platform_counts().other, 0);
+            assert!(s.mark_platform_other_ids(&["acme/same".into()]));
+            assert_eq!(counts(s), 1);
+            assert_eq!(s.sidebar_platform_counts().other, 1);
+        });
+    });
+}
+
+#[test]
+fn catalog19_shared_online_index_preserves_signature_precedence() {
+    let mut catalog = CatalogStore::new();
+    let mut marked = make_summary("acme/target", &["windows"]);
+    marked.core.source = Some("local".into());
+    marked.core.status = Some("submitted".into());
+    let verified = make_summary("acme/verified", &[]);
+    let mut codeberg = make_summary("codeberg:acme/target", &["linux"]);
+    codeberg.core.forge = Some("codeberg".into());
+    catalog.set_full_catalog_apps(vec![marked, codeberg.clone()]);
+    catalog.sync_local_library_from_entries(&[make_custom_entry(
+        "acme/target",
+        "collected",
+        false,
+        &["windows"],
+    )]);
+    let mut github = make_summary("https://github.com/acme/target.git", &[]);
+    github.core.forge = Some("github".into());
+    let mut draft = github.clone();
+    draft.core.source = Some("custom".into());
+    draft.core.status = Some("draft".into());
+    let annotate = catalog.annotate_online(&[github, codeberg, draft, verified]);
+    assert_eq!(annotate[0].core.status.as_deref(), Some("collected"));
+    assert_eq!(annotate[1].core.source, None);
+    assert_eq!(annotate[2].core.source.as_deref(), Some("custom"));
+    assert_eq!(annotate[3].core.is_cataloged, Some(false));
+
+    // Hidden local additions still participate in the online alias rules.
+    catalog.set_show_custom(false);
+    let remote_only = catalog.annotate_online(&[make_summary("acme/target", &[])]);
+    assert_eq!(remote_only[0].core.status.as_deref(), Some("submitted"));
+}
+
+#[test]
+fn category19_preview_projection_matches_the_old_stable_sort_and_count() {
+    let specs = [
+        ("acme/zed", 40, "dev", "media"),
+        ("acme/atlas", 41, "DEV", "dev"),
+        ("acme/beta", 41, "dev", "media"),
+        ("acme/classic", 50, "dev", "开发工具"),
+        ("acme/caption", 50, "media", "dev"),
+    ];
+    let rows: Vec<_> = specs
+        .into_iter()
+        .map(|(id, stars, category, name)| {
+            let mut app = make_summary(id, &["windows"]);
+            app.core.stars = stars;
+            app.core.category = category.into();
+            app.core.category_name = name.into();
+            app
+        })
+        .collect();
+    use crate::views::categories::{compute_category_stats, CATEGORY_DEFINITIONS};
+    let category_keys = CATEGORY_DEFINITIONS.map(|meta| meta.id);
+    let (reference, max, total) = compute_category_stats(&rows);
+    let mut catalog = crate::stores::CatalogStore::new();
+    catalog.set_full_catalog_apps(rows);
+    let stats = catalog.category_stats(
+        &category_keys,
+        &std::collections::BTreeSet::from([crate::stores::PlatformId::Windows]),
+        &HashSet::new(),
+    );
+    assert_eq!((stats.max_count, stats.total_count), (max, total));
+    for (idx, expected) in reference.iter().enumerate() {
+        assert_eq!(category_keys[idx], expected.meta.id);
+        assert_eq!(stats.count(idx), expected.count);
+        let ids: Vec<_> = stats
+            .preview(idx)
+            .iter()
+            .map(|&pos| catalog.full_merged_catalog_apps[pos].core.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            expected
+                .preview_apps
+                .iter()
+                .map(|app| app.core.id.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[gpui::test]
+fn issue24_icon_indexes_patch_duplicates_only_and_leave_unrelated_search_revision(
+    cx: &mut TestAppContext,
+) {
+    use crate::frame_trace;
+    use yezi_core::services::RecentlyViewedApp;
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            let c = &mut s.catalog;
+            let key = "fixture/wanted";
+            let wanted = || make_summary(key, &["linux"]);
+            let raws = (0..998)
+                .map(|i| make_summary(&format!("fixture/app{i}"), &["linux"]))
+                .chain([wanted(), make_summary("FIXTURE/WANTED", &["linux"])])
+                .collect();
+            c.set_full_catalog_apps(raws);
+            c.sync_local_library_from_entries(&[make_custom_entry(key, "collected", false, &["linux"])]);
+            c.set_uncataloged_extras(vec![wanted(), wanted()]);
+            c.set_recently_viewed(vec![RecentlyViewedApp { summary: wanted(), viewed_at: 1_000 }]);
+            c.set_search_local_apps(vec![make_summary("fixture/search-only", &["linux"])]);
+            c.set_online_apps(vec![make_summary("fixture/online-only", &["linux"])]);
+            let rev = c.search_revision;
+            frame_trace::enable_for_test();
+            c.patch_icon_batch(&HashMap::from([(key.into(), "icon-a.svg".into())]));
+            let cold = frame_trace::value("24.icon.index_row");
+            assert!(cold >= 1000);
+            assert_eq!(c.search_revision, rev);
+            frame_trace::reset();
+            c.patch_icon_batch(&HashMap::from([(key.into(), "icon-b.svg".into())]));
+            assert_eq!(frame_trace::value("24.icon.index_row"), 0);
+            assert_eq!(c.search_revision, rev);
+            let mut exact_hits = 0u64;
+            for rows in [&c.full_catalog_apps, &c.full_merged_catalog_apps, &c.local_library_summaries, &c.uncataloged_extra_apps] {
+                for app in rows.iter().filter(|app| app.core.id.eq_ignore_ascii_case(key)) {
+                    assert_eq!(app.core.icon, "icon-b.svg");
+                    exact_hits += 1;
+                }
+            }
+            assert_eq!(c.recently_viewed[0].summary.core.icon, "icon-b.svg");
+            assert_eq!(frame_trace::value("24.icon.point_hit"), exact_hits + 1);
+            assert!(c.full_catalog_apps[0].core.icon.is_empty());
+            assert!(c.search_local_apps[0].core.icon.is_empty());
+            c.set_search_local_apps(vec![wanted()]);
+            c.set_online_apps(vec![wanted()]);
+            let new_rev = c.search_revision;
+            let batch = HashMap::from([(key.into(), String::new())]);
+            // Write nonempty before testing the explicit letter badge in both search lanes.
+            c.patch_icon_batch(&HashMap::from([(key.into(), "icon-c.svg".into())]));
+            assert_eq!(c.search_revision, new_rev.wrapping_add(1));
+            c.patch_icon_batch(&batch);
+            assert_eq!(c.search_revision, new_rev.wrapping_add(2));
+            assert!(c.search_local_apps[0].core.icon.is_empty());
+            assert!(c.online_apps[0].core.icon.is_empty());
+            c.patch_icon_batch(&batch);
+            assert_eq!(c.search_revision, new_rev.wrapping_add(2));
+            c.clear_recently_viewed();
+            c.set_search_query("");
+            c.patch_icon_batch(&HashMap::from([(key.into(), "last.svg".into())]));
+            assert!(c.search_local_apps.is_empty());
+            assert!(c.recently_viewed.is_empty());
+            eprintln!("YEZI24_ICON cold_index_rows={cold} warm_full_scans=0 warm_point_hits={} unrelated_search_revision_delta=0", exact_hits + 1);
+        });
+    });
+}
+
+#[gpui::test]
+async fn actual_quota_store_recovers_a_missed_logout_without_reviving_startup(
+    cx: &mut TestAppContext,
+) {
+    use crate::views::settings::oauth_account_card::format_all_quota_lines;
+    cx.executor().allow_parking();
+    crate::frame_trace::enable_for_test();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let (store, _pump) = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, Arc::clone(&core), Arc::clone(&tokio));
+        theme::init(cx);
+        (AppStore::init(cx), spawn_core_event_pump(cx))
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+    let mut headers = Default::default();
+    core.notify_rate_limit("github.com", &headers);
+    headers.insert("x-ratelimit-limit", "6000".parse().unwrap());
+    let mut events = core.events.subscribe();
+    for remaining in (51..=100).rev() {
+        headers.insert(
+            "x-ratelimit-remaining",
+            remaining.to_string().parse().unwrap(),
+        );
+        core.notify_rate_limit("github.com", &headers);
+        assert!(matches!(events.try_recv(), Ok(CoreEvent::QuotaUpdated(row))
+            if row.rate_limit_remaining == Some(remaining)));
+    }
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .library
+            .host_quotas
+            .get("github.com")
+            .is_some_and(|q| q.rate_limit_remaining == Some(51))
+    });
+    cx.read(|cx| {
+        let lines = format_all_quota_lines(&store.read(cx).library.host_quotas, Locale::EnUs);
+        assert_eq!(lines[0].0, "github.com");
+        assert!(lines[0].1.contains("51"));
+    });
+
+    // The runtime processes revocation, but keep the GPUI executor out of the
+    // loop until its real broadcast receiver has lagged past both tombstones.
+    let mut auth = core.events.subscribe();
+    tokio.block_on(async {
+        core.notify_auth_expired();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if matches!(auth.recv().await, Ok(CoreEvent::OAuthExpired)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("Core completes the real revocation");
+    });
+    for _ in 0..yezi_core::events::EventHub::DEFAULT_CAPACITY + 1 {
+        core.events.emit(CoreEvent::AffinityUpdated);
+    }
+    wait_until(cx, |cx| store.read(cx).library.host_quotas.is_empty());
+    assert_eq!(crate::frame_trace::value("event.lagged"), 1);
+    headers.insert("x-ratelimit-remaining", "70".parse().unwrap());
+    core.notify_rate_limit("github.com", &headers);
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .library
+            .host_quotas
+            .get("github.com")
+            .is_some_and(|q| q.rate_limit_remaining == Some(70))
+    });
+    assert!(tokio.block_on(core.shutdown()));
 }

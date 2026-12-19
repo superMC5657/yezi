@@ -303,20 +303,26 @@ async fn graphql_post_raw(
         Some(ctx.token),
         crate::forge::http::AuthScheme::Bearer,
     );
-    let resp = ctx
+    use yezi_net::executor::{send, success_body, MAX_API_BYTES};
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
+    let quota_order = quota.order();
+    let request = ctx
         .client
         .post(format!("{}/graphql", ctx.api_base.trim_end_matches('/')))
         .headers(headers)
-        .json(&json!({ "query": query, "variables": variables }))
-        .send()
-        .await
-        .map_err(|e| {
-            crate::proxy::note_transport_error(&e);
-            GqlError::Other(format!("请求 GitHub 讨论接口失败: {}", e))
-        })?;
-    crate::notify_rate_limit("github.com", resp.headers());
+        .json(&json!({ "query": query, "variables": variables }));
+    let resp = send(
+        request,
+        super::http::api_timeout(),
+        MAX_API_BYTES,
+        success_body,
+    )
+    .await
+    .map_err(|e| GqlError::Other(format!("请求 GitHub 讨论接口失败: {e}")))?;
+    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
     let status = resp.status().as_u16();
-    if crate::check_auth_expired(status, &format!("op={op}")) {
+    if auth_attempt.check_401(status, &format!("op={op}")) {
         return Err(GqlError::Unauthorized);
     }
     if status == 403 {
@@ -335,7 +341,6 @@ async fn graphql_post_raw(
         .is_none_or(|remaining| remaining > 5);
     let payload = resp
         .json()
-        .await
         .map_err(|e| GqlError::Other(format!("解析 GitHub 讨论响应失败: {}", e)))?;
     Ok((payload, can_page))
 }

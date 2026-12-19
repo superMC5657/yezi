@@ -126,3 +126,17 @@ describe('sanitizeHtml attacker cases', () => {
     expect(anchor).not.toContain('rel=');
   });
 });
+
+it.each([
+  'yezi-asset://localhost/icons/a.png?v=0123456789abcdef',
+  'http://yezi-asset.localhost/cache/a.png?v=0123456789abcdef',
+  'https://YEZI-ASSET.LOCALHOST.:80/icons/a.png',
+])('reserves %s for trusted display projection, not links or author images', local => {
+  const doc = new DOMParser().parseFromString(sanitizeHtml(
+    `<a href="${local}">link</a><img src="${local}" srcset="${local} 1x">`,
+  ), 'text/html');
+  expect(doc.querySelector('a')?.textContent).toBe('link');
+  expect(doc.querySelector('a')?.hasAttribute('href')).toBe(false);
+  expect(doc.querySelector('img')?.hasAttribute('src')).toBe(false);
+  expect(doc.querySelector('img')?.hasAttribute('srcset')).toBe(false);
+});

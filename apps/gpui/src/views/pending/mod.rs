@@ -61,6 +61,7 @@ pub struct PendingView {
     withdraw_confirm: Entity<InlineConfirmState>,
     delete_confirm: Entity<InlineConfirmState>,
     last_reported_counts: Option<PlatformCounts>,
+    offscreen_library_changed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,12 +75,19 @@ impl PendingView {
         let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
         let notice = cx.new(|_| FeedbackState::new());
 
-        let sub_form = cx.observe(&draft_form, |_, _, cx| cx.notify());
-        let sub_revert = cx.observe(&revert_confirm, |_, _, cx| cx.notify());
-        let sub_withdraw = cx.observe(&withdraw_confirm, |_, _, cx| cx.notify());
-        let sub_delete = cx.observe(&delete_confirm, |_, _, cx| cx.notify());
-        let sub_notice = cx.observe(&notice, |_, _, cx| cx.notify());
+        let sub_form = cx.observe(&draft_form, |this, _, cx| this.notify_if_active(cx));
+        let sub_revert = cx.observe(&revert_confirm, |this, _, cx| this.notify_if_active(cx));
+        let sub_withdraw = cx.observe(&withdraw_confirm, |this, _, cx| this.notify_if_active(cx));
+        let sub_delete = cx.observe(&delete_confirm, |this, _, cx| this.notify_if_active(cx));
+        let sub_notice = cx.observe(&notice, |this, _, cx| this.notify_if_active(cx));
         let sub_store = cx.observe(&app_store, |this, _, cx| {
+            if !this.is_active(cx) {
+                this.last_reported_counts = None;
+                return;
+            }
+            if std::mem::take(&mut this.offscreen_library_changed) {
+                this.reconcile_after_library_change(cx);
+            }
             this.sync_route_and_counts(cx);
             cx.notify();
         });
@@ -88,9 +96,13 @@ impl PendingView {
                 event,
                 AppEvent::CustomAppsChanged { .. } | AppEvent::DataImported
             ) {
-                this.reconcile_after_library_change(cx);
-                this.sync_route_and_counts(cx);
-                cx.notify();
+                if this.is_active(cx) {
+                    this.reconcile_after_library_change(cx);
+                    this.sync_route_and_counts(cx);
+                    cx.notify();
+                } else {
+                    this.offscreen_library_changed = true;
+                }
             }
         });
 
@@ -111,6 +123,7 @@ impl PendingView {
             withdraw_confirm,
             delete_confirm,
             last_reported_counts: None,
+            offscreen_library_changed: false,
             _subscriptions: vec![
                 sub_form,
                 sub_revert,
@@ -135,15 +148,18 @@ impl PendingView {
         partition_pending_entries(entries, &store.platform_filter.selected_platforms)
     }
 
+    fn is_active(&self, cx: &gpui::App) -> bool {
+        self.app_store.read(cx).current_view() == ViewType::Pending
+    }
+
+    fn notify_if_active(&self, cx: &mut Context<Self>) {
+        if self.is_active(cx) {
+            cx.notify();
+        }
+    }
+
     fn sync_route_and_counts(&mut self, cx: &mut Context<Self>) {
-        let current_view = self.app_store.read(cx).navigation.current_view;
-        if current_view != ViewType::Pending {
-            if self.last_reported_counts.is_some() {
-                self.last_reported_counts = None;
-                self.app_store.update(cx, |s, cx| {
-                    s.report_view_platform_counts(ViewType::Pending, None, cx);
-                });
-            }
+        if !self.is_active(cx) {
             return;
         }
 

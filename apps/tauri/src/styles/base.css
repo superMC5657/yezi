@@ -42,7 +42,6 @@ body {
   color: var(--text-primary);
   font-size: var(--font-base);
   line-height: 1.5;
-  text-rendering: optimizeLegibility;
   user-select: none;
   transition: background 0.12s var(--ease-smooth), color 0.12s var(--ease-smooth);
 }

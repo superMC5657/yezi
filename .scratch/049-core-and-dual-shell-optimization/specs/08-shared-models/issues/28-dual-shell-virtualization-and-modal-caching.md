@@ -1,6 +1,6 @@
 # Issue 28 · 双端剩余长列表虚拟化、弹窗缓存与分页 Hook 抽离
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 17, 19, 27
 
 [S08 · 共享资源、领域规则与长列表](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -41,12 +41,18 @@ Blocked by: 17, 19, 27
 
 ## 实施验收清单
 
-- [ ] GPUI 单测验证 `LaunchpadView` 同一状态下多次 `render()` 不重复执行 `partitioned_views` 且不写入 `app_store`；`LaunchpadDiscussionModal` 同文本预览复用 `MarkdownDocument`。
-- [ ] Tauri 单测渲染 200 行列表时，实际挂载到 DOM 的行节点数量远小于 200（仅覆盖可见区 + overscan），且滚动/分页/搜索筛选/点击打开详情均正常。
-- [ ] 阶段全量门禁通过：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --no-fail-fast`、`pnpm --dir apps/tauri check`、`pnpm --dir apps/tauri build`、`pnpm --dir apps/tauri build:demo`。
+- [x] GPUI 单测验证 `LaunchpadView` 同一状态下多次 `render()` 不重复执行 `partitioned_views` 且不写入 `app_store`；`LaunchpadDiscussionModal` 同文本预览复用 `MarkdownDocument`。
+- [x] Tauri 单测渲染 200 行列表时，实际挂载到 DOM 的行节点数量远小于 200（仅覆盖可见区 + overscan），且滚动/分页/搜索筛选/点击打开详情均正常。
+- [x] 阶段全量门禁通过：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --no-fail-fast`、`pnpm --dir apps/tauri check`、`pnpm --dir apps/tauri build`、`pnpm --dir apps/tauri build:demo`。
 
 ## 边界与交付
 
 虚拟滚动必须保持键盘导航、无限滚动触发、空状态与 `<CountBadge>` 展示无回归。
 
 ## Comments
+
+- GPUI 实际 TestPlatform，200 条数据、同一状态 6 次绘制：推广列表重复分区 12→0，卡片构造 1,200→72；作者列表构造 1,200→24，排序 6→0；相同草稿预处理 7→1、变化时 4→1；20 次进度更新重建详情 40→0，新元数据到达时 4→1。推广列表渲染路径无 store 写入。
+- 独立的合并态键盘回归发现首个方案在 240 次 Tab 后不滚动；修复后同样输入实际滚动 664.5 px，Shift+Tab 后回到 332 px。向未挂载项的索引深链及 3→1 列重排保持目标，作者列表实际 Tab 到第 11 行并能回到第 7 行。仅一次前后余量，不渲染整个列表。未实测原生桌面合成帧率。
+- Tauri 稳定构建在隔离 Chromium 中对 200 条数据跑 3 轮，旧版五个列表各挂载 200 行。新版本首屏／滚动／窄窗分别为分类 19/27/26、最新 18/26/25、已安装 16/23/23、收藏 18/26/26、搜索 19/26/25；实际可见 11–16。两种常规分页走完 1–10 页无重复，搜索过期成功与失败、40→41 阈值时的同 DOM 焦点、Tab/Shift+Tab 以及详情退出回焦通过。前一候选在阈值切换丢焦点，最终版已修正；Demo 内部真实路由 2/2。稳定构建的浏览器 IPC 为受控模拟，并非实际 WebView 或 Windows 安装器。
+- 同一冷开法，稳定 JS 740,847→727,922 字节，CSS 92,525→92,901；Demo JS 1,160,093→1,147,540，CSS 92,178→92,554。CSS 略升，非全链路启动时延。
+- 冻结组合源码 `df6ad41b`，重新编译工作区包，格式、全目标编译、严格 Clippy、架构 24/24、差异检查全过；Cargo 全仓 34 个二进制或文档目标，按各目标最终摘要计 2,109 通过、0 失败、21 既有忽略、只过滤 3 个本机 Unix socket 用例。GPUI 490 通过、3 既有忽略、同样 3 项过滤。Tauri 系统包夹具使用私有真实 dpkg 数据库。前端同一冻结源码 186 文件、1,979/1,979 通过，锁定依赖离线安装，稳定版和 Demo 构建均通过。

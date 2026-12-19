@@ -131,3 +131,54 @@ it('walks a renamed macOS CLI restore without exposing actions on its external n
   expect(screen.getByText(external.target)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'uninstall_review.restore' })).toBeNull();
 });
+
+it('copies the exact visible backup path and reports success without asking for a recovery permit', async () => {
+  const clipboard = navigator.clipboard;
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    const backup = 'C:\\备份 路径\\original.reg';
+    api.uninstallHistory.mockResolvedValueOnce([{ ...row, backup, can_rescan: true }]);
+    render(<Storage />);
+    openHistory();
+    const section = (await screen.findByText(backup)).closest('section')!;
+    expect(within(section).getByRole('button', { name: 'uninstall_review.rescan' })).toBeTruthy();
+    fireEvent.click(within(section).getByRole('button', { name: 'uninstall_review.copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(backup));
+    expect((await screen.findByRole('status')).textContent).toBe('uninstall_review.copied');
+    expect(api.previewAction).not.toHaveBeenCalled();
+    expect(api.applyAction).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+  }
+});
+
+it('does not report false clipboard success or add copy on a legacy record', async () => {
+  const clipboard = navigator.clipboard;
+  const execCommand = document.execCommand;
+  const writeText = vi.fn().mockRejectedValue(new Error('clipboard denied'));
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  Object.defineProperty(document, 'execCommand', { configurable: true, value: vi.fn(() => false) });
+  try {
+    const backup = '/backups/verified record';
+    const legacy = '/backups/legacy record';
+    api.uninstallHistory.mockResolvedValueOnce([{ ...row, backup }, {
+      ...row, id: 'legacy', backup: legacy, installation_id: null,
+    }, {
+      ...row, id: 'corrupt', status: 'corrupt',
+    }]);
+    render(<Storage />);
+    openHistory();
+    const section = (await screen.findByText(backup)).closest('section')!;
+    const legacySection = screen.getByText(legacy).closest('section')!;
+    expect(within(legacySection).queryByRole('button')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'uninstall_review.copy' })).toHaveLength(1);
+    fireEvent.click(within(section).getByRole('button', { name: 'uninstall_review.copy' }));
+    expect((await within(section).findByRole('alert')).textContent).toBe('uninstall_review.copy_failed');
+    expect(within(section).queryByRole('status')).toBeNull();
+    expect(api.previewAction).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard });
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand });
+  }
+});

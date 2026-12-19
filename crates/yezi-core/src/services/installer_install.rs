@@ -114,7 +114,8 @@ pub async fn install_app_with_approval(
         .scope(async move {
             let app_id = super::require_app_id(&req.app_id).map_err(crate::AppError::from)?;
             let custom_install_dir = req.custom_install_dir.filter(|s| !s.trim().is_empty());
-            InstallEngine::install_with_approval(
+            // 堆上固定传输 Future，避免实例作用域、尝试编号和壳调度层反复搬移大状态。
+            Box::pin(InstallEngine::install_with_approval(
                 state.events.as_ref(),
                 state,
                 InstallRequest {
@@ -123,7 +124,7 @@ pub async fn install_app_with_approval(
                     ..req
                 },
                 approval,
-            )
+            ))
             .await
         })
         .await

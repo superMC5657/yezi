@@ -1,4 +1,4 @@
-use crate::proxy::{ClientSlot, ProxySnapshot};
+use crate::client_registry::{self, PoolKind};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT};
 
 /// forge 内复用的 UA 与 Accept 常量。
@@ -42,75 +42,25 @@ impl ApiPreset {
     }
 }
 
-/// 连接池种类：隔离 API 与图标/CDN 的重定向策略与默认 UA。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PoolKind {
-    /// GitHub/GitLab/Gitea API、OAuth、趋势：reqwest 缺省重定向 + YeZi 缺省 UA（请求级 header 覆盖）。
-    Api,
-    /// 图标/CDN：有限重定向 10 次，无鉴权，UA 由请求级 `icon_headers` 提供。
-    Icon,
+pub fn new_api_client() -> Result<reqwest::Client, String> {
+    client_registry::configured(PoolKind::Api, &[])
 }
 
-/// API 与图标/CDN 池共用 Client 构造点，经 `new_api_client` / `new_icon_client` 分流。
-fn build_client(
-    timeout_secs: u64,
-    kind: PoolKind,
-    snap: &ProxySnapshot,
-) -> Result<reqwest::Client, String> {
-    let builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .tcp_keepalive(std::time::Duration::from_secs(60))
-        .pool_max_idle_per_host(20)
-        .pool_idle_timeout(std::time::Duration::from_secs(90));
-    let builder = match kind {
-        PoolKind::Api => builder.user_agent(USER_AGENT_VALUE),
-        PoolKind::Icon => builder.redirect(reqwest::redirect::Policy::limited(10)),
-    };
-    let builder = crate::proxy::apply_proxy_snapshot(builder, snap, &[]);
-    builder.build().map_err(|e| e.to_string())
+pub fn new_icon_client() -> Result<reqwest::Client, String> {
+    client_registry::configured(PoolKind::IconCdn, &[])
 }
 
-/// API 池（GitHub/GitLab/Gitea API、OAuth、趋势；`crate::shared_http_client` 同池）。
-static SHARED_API: ClientSlot = ClientSlot::new();
-/// 图标/CDN 池（无鉴权，与 API 池物理隔离）。
-static SHARED_ICON: ClientSlot = ClientSlot::new();
-
-fn pooled_client(
-    slot: &ClientSlot,
-    snap: &ProxySnapshot,
-    timeout_secs: u64,
-    kind: PoolKind,
-) -> Result<reqwest::Client, String> {
-    let key = format!("{}|{}", timeout_secs, snap.signature(&[]));
-    slot.get_or_build(&key, || build_client(timeout_secs, kind, snap))
-}
-
-/// API 池 Client：调用方传入 `api_timeout_seconds`。代理签名与超时不变时复用同一连接池，
-/// 系统代理开启/关闭/切换后下一次调用自动重建。
-pub fn new_api_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
-    pooled_client(
-        &SHARED_API,
-        &crate::proxy::current_proxy_snapshot(),
-        timeout_secs,
-        PoolKind::Api,
-    )
-}
-
-/// 图标/CDN 专用 Client：同 timeout 语义 + `redirect limited(10)`，绝不与 API client 混用。
-pub fn new_icon_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
-    pooled_client(
-        &SHARED_ICON,
-        &crate::proxy::current_proxy_snapshot(),
-        timeout_secs,
-        PoolKind::Icon,
-    )
-}
-
-/// API 池 Client（不可失败版）：构建失败时退为仍按快照挂代理的兜底 Client。
-pub fn api_client(timeout_secs: u64) -> reqwest::Client {
-    new_api_client(timeout_secs).unwrap_or_else(|_| {
+pub fn api_client() -> reqwest::Client {
+    new_api_client().unwrap_or_else(|_| {
         crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &[])
+            .expect("could not initialize HTTP transport for the selected route")
+    })
+}
+
+pub fn icon_client() -> reqwest::Client {
+    new_icon_client().unwrap_or_else(|_| {
+        crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &[])
+            .expect("could not initialize icon transport for the selected route")
     })
 }
 
@@ -162,99 +112,28 @@ pub fn icon_headers() -> HeaderMap {
     preset_headers(ApiPreset::IconCdn, None, AuthScheme::Bearer)
 }
 
-/// 429 `Retry-After` 退避口径：秒值转毫秒并封顶 60s，缺失/非数字取 5s 缺省。
-/// 只解析秒值形态；HTTP-date 形态无日期解析依赖，按缺省处理。
-pub(crate) fn retry_after_delay_ms(headers: &HeaderMap) -> u64 {
-    const RETRY_AFTER_MAX_MS: u64 = 60_000;
-    const RETRY_AFTER_DEFAULT_MS: u64 = 5_000;
-    headers
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(|secs| secs.saturating_mul(1000).min(RETRY_AFTER_MAX_MS))
-        .unwrap_or(RETRY_AFTER_DEFAULT_MS)
-}
+#[cfg(test)]
+use crate::executor::retry_after_delay_ms;
 
-/// 有限重试的 5xx / 传输错误退避阶梯。
-pub(crate) const D7_RETRY_BACKOFF_MS: [u64; 2] = [200, 800];
-
-/// 带重试统计的 GET 执行结果。
-pub struct D7Get {
-    pub result: Result<reqwest::Response, reqwest::Error>,
-    pub retries: u8,
-}
-
-/// 共享 GET 重试执行器：仅对超时/连接错误、429 与 5xx 做有限次退避重试，并在传输错误时探测代理变更。
-pub async fn get_with_d7_retry_observed<F>(
+#[cfg(test)]
+async fn get_with_d7_retry_observed<F>(
     client: &reqwest::Client,
     url: &str,
     headers: &HeaderMap,
-    mut on_response: F,
-) -> D7Get
+    on_response: F,
+) -> crate::executor::ExecutedGet
 where
     F: FnMut(&reqwest::Response),
 {
-    let mut attempt: usize = 0;
-    let mut active = client.clone();
-    loop {
-        match active.get(url).headers(headers.clone()).send().await {
-            Ok(resp) => {
-                on_response(&resp);
-                let status = resp.status();
-                let retryable = status.as_u16() == 429 || status.is_server_error();
-                if retryable && attempt < D7_RETRY_BACKOFF_MS.len() {
-                    let delay_ms = if status.as_u16() == 429 {
-                        retry_after_delay_ms(resp.headers())
-                    } else {
-                        D7_RETRY_BACKOFF_MS[attempt]
-                    };
-                    drop(resp);
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                    attempt += 1;
-                    continue;
-                }
-                return D7Get {
-                    result: Ok(resp),
-                    retries: attempt as u8,
-                };
-            }
-            Err(e) => {
-                if (e.is_timeout() || e.is_connect()) && attempt < D7_RETRY_BACKOFF_MS.len() {
-                    if crate::proxy::refresh_after_transport_error().await {
-                        if let Ok(fresh) = new_api_client(
-                            crate::config::get_project_config()
-                                .network
-                                .api_timeout_seconds,
-                        ) {
-                            active = fresh;
-                        }
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        D7_RETRY_BACKOFF_MS[attempt],
-                    ))
-                    .await;
-                    attempt += 1;
-                    continue;
-                }
-                crate::proxy::note_transport_error(&e);
-                return D7Get {
-                    result: Err(e),
-                    retries: attempt as u8,
-                };
-            }
-        }
-    }
-}
-
-/// 无响应观察回调的 GET 重试便捷入口。
-pub(crate) async fn get_with_d7_retry(
-    client: &reqwest::Client,
-    url: &str,
-    headers: &HeaderMap,
-) -> Result<reqwest::Response, reqwest::Error> {
-    get_with_d7_retry_observed(client, url, headers, |_| {})
-        .await
-        .result
+    use crate::executor::{HttpExecutor, HttpRequestSpec};
+    HttpExecutor::get_with_client(
+        HttpRequestSpec::api_get(),
+        client,
+        url,
+        headers,
+        on_response,
+    )
+    .await
 }
 
 /// 有界响应体读取失败原因。
@@ -280,92 +159,38 @@ pub async fn read_body_capped(
     resp: reqwest::Response,
     cap: usize,
 ) -> Result<Vec<u8>, BodyReadError> {
-    use futures_util::StreamExt;
-    if resp.content_length().is_some_and(|len| len > cap as u64) {
-        return Err(BodyReadError::TooLarge);
-    }
-    let initial = resp
-        .content_length()
-        .map(|len| len as usize)
-        .unwrap_or(0)
-        .min(cap);
-    let mut buf = Vec::with_capacity(initial);
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(BodyReadError::Transport)?;
-        if buf.len().saturating_add(chunk.len()) > cap {
-            return Err(BodyReadError::TooLarge);
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
+    use crate::executor::{read_body, BodyMode, HttpError};
+    read_body(resp, cap, BodyMode::RejectOverflow)
+        .await
+        .map(|(body, _)| body)
+        .map_err(|err| match err {
+            HttpError::Transport(err) => BodyReadError::Transport(err),
+            _ => BodyReadError::TooLarge,
+        })
 }
 
 // 无令牌清单同步传输（收录目录与广场清单共用）
 
-/// 清单池（无 Token，跟随系统代理；与 API / 图标池物理隔离）。
-static SHARED_MANIFEST: ClientSlot = ClientSlot::new();
-/// 镜像回退清单池：键含镜像 host 直连豁免，签名不变即复用连接池。
-static MIRROR_MANIFEST: ClientSlot = ClientSlot::new();
-static CATALOG: ClientSlot = ClientSlot::new();
-static CATALOG_MIRROR: ClientSlot = ClientSlot::new();
-
-/// 清单 Client 构造（无 Token，独立连接池参数）；`extra_hosts` 追加 per-client `no_proxy`。
-fn build_manifest_client(
-    snap: &ProxySnapshot,
-    extra_hosts: &[String],
-    catalog: bool,
-) -> Result<reqwest::Client, String> {
-    let cfg = crate::config::get_project_config();
-    let builder = reqwest::Client::builder()
-        .pool_max_idle_per_host(10)
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .tcp_keepalive(std::time::Duration::from_secs(60))
-        .timeout(std::time::Duration::from_secs(
-            cfg.network.api_timeout_seconds,
-        ));
-    let builder = if catalog {
-        // 用户配置的是最终清单地址。重定向既不能改变可信来源，也不能转发 Referer 或 ETag。
-        builder
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-    } else {
-        builder
-    };
-    crate::proxy::apply_proxy_snapshot(builder, snap, extra_hosts)
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-fn pooled_manifest_client(slot: &ClientSlot, snap: &ProxySnapshot) -> reqwest::Client {
-    slot.get_or_build(&snap.signature(&[]), || {
-        build_manifest_client(snap, &[], false)
-    })
-    .unwrap_or_else(|_| crate::proxy::fallback_client(snap, &[]))
-}
-
-/// 当前系统代理快照下的清单池 Client（签名不变复用，代理变化即重建）。
 pub fn manifest_client() -> reqwest::Client {
-    pooled_manifest_client(&SHARED_MANIFEST, &crate::proxy::current_proxy_snapshot())
+    client_registry::configured(PoolKind::Manifest, &[]).unwrap_or_else(|_| {
+        crate::proxy::fallback_client(&crate::proxy::current_proxy_snapshot(), &[])
+            .expect("could not initialize HTTP transport for the selected route")
+    })
 }
 
-/// 镜像地址对应的清单池 Client（镜像 host 走 per-client `no_proxy` 直连）。
-fn mirror_manifest_client(mirrored_url: &str, catalog: bool) -> Result<reqwest::Client, String> {
-    let snap = crate::proxy::current_proxy_snapshot();
-    let extra = crate::proxy::proxy_hosts_for(mirrored_url);
-    let key = format!(
-        "{}|{}",
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-        snap.signature(&extra)
-    );
-    let slot = if catalog {
-        &CATALOG_MIRROR
+fn manifest_kind(catalog: bool) -> PoolKind {
+    if catalog {
+        PoolKind::CatalogManifest
     } else {
-        &MIRROR_MANIFEST
-    };
-    slot.get_or_build(&key, || build_manifest_client(&snap, &extra, catalog))
+        PoolKind::Manifest
+    }
+}
+
+fn mirror_manifest_client(mirrored_url: &str, catalog: bool) -> Result<reqwest::Client, String> {
+    client_registry::configured(
+        manifest_kind(catalog),
+        &crate::proxy::proxy_hosts_for(mirrored_url),
+    )
 }
 
 /// 一次清单同步的请求参数。
@@ -425,13 +250,27 @@ async fn fetch_manifest_once(
 ) -> Result<RawManifestFetch, ManifestFetchError> {
     let label = req.label;
     let fail = |message: String, retryable: bool| ManifestFetchError { message, retryable };
-    let mut builder = client.get(url).header(USER_AGENT, USER_AGENT_VALUE);
+    let mut builder = client
+        .get(url)
+        .timeout(client_registry::api_request_timeout())
+        .header(USER_AGENT, USER_AGENT_VALUE);
     if let Some(etag) = cached_etag {
         builder = builder.header(reqwest::header::IF_NONE_MATCH, etag);
     }
-    let resp = builder.send().await.map_err(|e| {
-        crate::proxy::note_transport_error(&e);
-        fail(format!("请求{label}失败: {e}"), true)
+    use crate::executor::{send, success_body, HttpError};
+    let resp = send(
+        builder,
+        client_registry::api_request_timeout(),
+        req.max_bytes,
+        success_body,
+    )
+    .await
+    .map_err(|e| match e {
+        HttpError::TooLarge => fail(
+            format!("{label}超过 {} 上限", human_size(req.max_bytes)),
+            false,
+        ),
+        e => fail(format!("请求{label}失败: {e}"), true),
     })?;
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_MODIFIED {
@@ -452,17 +291,8 @@ async fn fetch_manifest_once(
         .get("etag")
         .and_then(|h| h.to_str().ok())
         .map(str::to_string);
-    let body = read_body_capped(resp, req.max_bytes)
-        .await
-        .map_err(|e| match e {
-            BodyReadError::TooLarge => fail(
-                format!("{label}超过 {} 上限", human_size(req.max_bytes)),
-                false,
-            ),
-            BodyReadError::Transport(e) => fail(format!("读取{label}失败: {e}"), true),
-        })?;
     Ok(RawManifestFetch {
-        body: Some(body),
+        body: Some(resp.body),
         etag,
     })
 }
@@ -483,10 +313,7 @@ pub async fn fetch_catalog_manifest<T>(
     req: ManifestRequest<'_>,
     parse: impl FnOnce(Vec<u8>, ManifestSource) -> Result<T, String>,
 ) -> Result<ManifestFetch<T>, String> {
-    let snap = crate::proxy::current_proxy_snapshot();
-    let primary = CATALOG.get_or_build(&snap.signature(&[]), || {
-        build_manifest_client(&snap, &[], true)
-    })?;
+    let primary = client_registry::configured(PoolKind::CatalogManifest, &[])?;
     fetch_manifest(&primary, req, parse, true).await
 }
 
@@ -546,60 +373,9 @@ async fn fetch_manifest<T>(
         .map_err(|reason: String| format!("{primary_err}；{reason}"))
 }
 
-/// 统一 HTTP 限流上报跨度（只负责 `x-ratelimit` 上报，不直接刷屏打日志）。
-pub struct HttpSpan;
-
-impl HttpSpan {
-    pub fn start() -> Self {
-        Self
-    }
-
-    /// 统一 rate_limit 入口：透传给 `crate::notify_rate_limit`。
-    pub fn notify(&self, resp: &reqwest::Response, rate_host: &str) {
-        crate::notify_rate_limit(rate_host, resp.headers());
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        get_with_d7_retry_observed, pooled_client, pooled_manifest_client, retry_after_delay_ms,
-        PoolKind,
-    };
-    use crate::proxy::{ClientSlot, ProxySnapshot};
-    use crate::test_support::proxied_snapshot;
-
-    #[test]
-    fn manifest_pool_rebuilds_on_proxy_signature_change_and_reuses_otherwise() {
-        let slot = ClientSlot::new();
-        let direct = ProxySnapshot::direct();
-        let proxied = proxied_snapshot("http://127.0.0.1:7890");
-        pooled_manifest_client(&slot, &direct);
-        pooled_manifest_client(&slot, &direct);
-        assert_eq!(slot.build_count(), 1, "identical signature must reuse");
-        pooled_manifest_client(&slot, &proxied);
-        assert_eq!(slot.build_count(), 2, "proxy turned on must rebuild");
-        pooled_manifest_client(&slot, &direct);
-        assert_eq!(slot.build_count(), 3, "proxy turned off must rebuild");
-    }
-
-    #[test]
-    fn pools_rebuild_on_proxy_signature_change_and_reuse_otherwise() {
-        let direct = ProxySnapshot::direct();
-        let proxied = proxied_snapshot("http://127.0.0.1:7890");
-        for kind in [PoolKind::Api, PoolKind::Icon] {
-            let slot = ClientSlot::new();
-            pooled_client(&slot, &direct, 10, kind).unwrap();
-            pooled_client(&slot, &direct, 10, kind).unwrap();
-            assert_eq!(slot.build_count(), 1, "identical signature must reuse");
-            pooled_client(&slot, &proxied, 10, kind).unwrap();
-            assert_eq!(slot.build_count(), 2, "proxy turned on must rebuild");
-            pooled_client(&slot, &proxied, 10, kind).unwrap();
-            assert_eq!(slot.build_count(), 2);
-            pooled_client(&slot, &direct, 10, kind).unwrap();
-            assert_eq!(slot.build_count(), 3, "proxy turned off must rebuild");
-        }
-    }
+    use super::{get_with_d7_retry_observed, retry_after_delay_ms};
 
     #[test]
     fn retry_after_delay_ms_clamps_and_defaults() {

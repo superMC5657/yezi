@@ -618,13 +618,26 @@ pub fn import_evidence(
     let Ok(sys) = host(state) else {
         return Ok(None);
     };
-    let Ok(path) = logical_path(&*sys, &app.install_path) else {
+    let catalog = state.get_catalog_item(&app.app_id);
+    import_evidence_in(&*sys, catalog.as_ref(), app, selected_package)
+}
+
+fn import_evidence_in(
+    sys: &dyn Host,
+    catalog: Option<&yezi_model::CatalogItem>,
+    app: &InstalledApp,
+    selected_package: Option<&str>,
+) -> crate::AppResult<Option<String>> {
+    if !Path::new(&app.install_path).is_file() {
+        return Ok(None);
+    }
+    let Ok(path) = logical_path(sys, &app.install_path) else {
         return Ok(None);
     };
-    let Ok(owner) = policy::owner(&*sys, &path) else {
+    let Ok(owner) = policy::owner(sys, &path) else {
         return Ok(None);
     };
-    let id = Identity::query(&*sys, &owner, false)?;
+    let id = Identity::query(sys, &owner, false)?;
     if selected_package.is_some_and(|p| !p.is_empty() && p != id.name && p != id.id()) {
         return Err("所选程序和已登记的软件包不匹配".into());
     }
@@ -633,12 +646,11 @@ pub fn import_evidence(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let catalog = state.get_catalog_item(&app.app_id);
     let app_name = catalog
         .as_ref()
         .map(|c| c.name.as_str())
         .unwrap_or(&app.app_name);
-    if let Some(c) = catalog.as_ref() {
+    if let Some(c) = catalog {
         let ids = c.get_native_identifiers();
         let specific: Vec<_> = ids
             .iter()
@@ -671,7 +683,7 @@ pub fn import_evidence(
             e.name.eq_ignore_ascii_case(app_name)
                 && (e.exe == path
                     || e.exe == binary
-                    || catalog.as_ref().is_some_and(|c| {
+                    || catalog.is_some_and(|c| {
                         c.get_native_identifiers().iter().any(|h| {
                             h.eq_ignore_ascii_case(binary) && !h.eq_ignore_ascii_case(&c.repo)
                         })
@@ -682,7 +694,7 @@ pub fn import_evidence(
     }
     if visible.is_empty()
         && !selected_package.is_some_and(|p| p == id.name || p == id.id())
-        && !catalog.as_ref().is_some_and(|c| {
+        && !catalog.is_some_and(|c| {
             c.get_native_identifiers()
                 .iter()
                 .any(|h| h.eq_ignore_ascii_case(binary) || h.eq_ignore_ascii_case(&id.name))
@@ -690,7 +702,7 @@ pub fn import_evidence(
     {
         return Ok(None);
     }
-    Ok(Some(id.attest(&*sys, &path)?))
+    Ok(Some(id.attest(sys, &path)?))
 }
 /// Older imports can lack a receipt entirely. When a catalog explicitly names
 /// a Linux executable, never repair or act on a system path via its generic
@@ -699,10 +711,35 @@ pub(in crate::installer) fn guard_legacy_import(
     state: &dyn InstallerHost,
     app: &InstalledApp,
 ) -> crate::AppResult<()> {
+    check_legacy_import(
+        state.get_catalog_item(&app.app_id),
+        state.package_probe(),
+        host(state),
+        app,
+    )
+}
+
+pub(in crate::installer) async fn guard_legacy_import_async(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+) -> crate::AppResult<()> {
+    let catalog = state.get_catalog_item(&app.app_id);
+    let probe = state.package_probe();
+    let sys = host(state);
+    let app = app.clone();
+    run_blocking(move || check_legacy_import(catalog, probe, sys, &app)).await?
+}
+
+fn check_legacy_import(
+    catalog: Option<yezi_model::CatalogItem>,
+    package_probe: crate::installer::blocking_io::PackageProbe,
+    sys: Result<Arc<dyn Host>, String>,
+    app: &InstalledApp,
+) -> crate::AppResult<()> {
     if app.install_method != "system_import" {
         return Ok(());
     }
-    let Some(c) = state.get_catalog_item(&app.app_id) else {
+    let Some(c) = catalog else {
         return Ok(());
     };
     if !c
@@ -715,7 +752,7 @@ pub(in crate::installer) fn guard_legacy_import(
     if app.install_path.trim().is_empty() {
         return Err("原系统入口缺失，请重新扫描并选择实际程序".into());
     }
-    let sys = host(state)?;
+    let sys = sys?;
     let Ok(logical) = logical_path(&*sys, &app.install_path) else {
         return Ok(());
     };
@@ -753,7 +790,7 @@ pub(in crate::installer) fn guard_legacy_import(
                 == super::Ownership::Unowned);
     if not_debian
         || matches!(
-            (state.package_probe())(&app.install_path),
+            package_probe(&app.install_path),
             Some(Some(crate::installer::AssetKind::Rpm))
         )
     {
@@ -767,7 +804,7 @@ pub(in crate::installer) fn guard_legacy_import(
         }
         return Err("原系统入口无法核实，请重新扫描并选择实际程序".into());
     }
-    if import_evidence(state, app, None)?.is_none() {
+    if import_evidence_in(&*sys, Some(&c), app, None)?.is_none() {
         return Err("原系统入口无法核实，请重新扫描并选择实际程序".into());
     }
     Ok(())
@@ -875,7 +912,7 @@ pub(in crate::installer) async fn deploy(
             managed::receipt(&db, app)?
         };
         if receipt.is_none() {
-            guard_legacy_import(state, app)?;
+            guard_legacy_import_async(state, app).await?;
         }
         Some((app.install_path.clone(), receipt))
     } else {

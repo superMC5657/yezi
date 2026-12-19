@@ -7,6 +7,10 @@ mod icon_codec;
 mod window_size;
 pub mod z_log;
 
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
 use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 use yezi_core::ReleaseChannel;
 
@@ -19,6 +23,7 @@ pub fn run() {
     z_log::install_panic_hook();
 
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("yezi-asset", icon_codec::handle_asset_protocol)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(window_size::on_window_event)
         .setup(move |app| {
@@ -45,8 +50,14 @@ pub fn run() {
             let runtime =
                 CoreRuntime::bootstrap(opts).map_err(|e| std::io::Error::other(e.to_string()))?;
 
+            app.manage(std::sync::Arc::new(icon_codec::AssetRoots::new(
+                runtime.paths.data_dir.clone(),
+                runtime.paths.cache_dir.clone(),
+            )));
             window_size::apply_startup_size(app, &runtime);
-            event_bridge::spawn(app.handle().clone(), std::sync::Arc::clone(&runtime));
+            if !event_bridge::spawn(app.handle().clone(), std::sync::Arc::clone(&runtime), ()) {
+                log::warn!(target: "app", "event bridge rejected during startup");
+            }
             app.manage(runtime);
 
             Ok(())
@@ -76,6 +87,10 @@ pub fn run() {
             commands::build_collection_deeplink,
             commands::resolve_collection_apps,
             commands::get_platforms_lite,
+            commands::get_platforms_lite_batch,
+            commands::get_startup_snapshot,
+            commands::get_startup_catalog_sync_token,
+            commands::acknowledge_startup_catalog_sync,
             commands::cached_card_actions,
             commands::get_cached_app_details_batch,
             commands::get_confirmed_icons_batch,
@@ -103,10 +118,17 @@ pub fn run() {
             commands::preview_single_file,
             commands::unmanage_app,
             commands::check_for_updates,
+            commands::client_update_check,
+            commands::client_update_download,
+            commands::client_update_cancel,
+            commands::client_update_restart,
             commands::get_cached_updates,
             commands::switch_mirror,
             commands::get_runtime_config,
             commands::get_settings,
+            commands::list_host_quotas,
+            commands::ui_prefs_get,
+            commands::ui_prefs_set,
             commands::save_setting,
             commands::get_favorites,
             commands::get_favorite_entries,
@@ -154,6 +176,7 @@ pub fn run() {
             commands::get_custom_app_pr_url,
             commands::get_custom_app_pr_payload,
             commands::get_license_allowlist,
+            commands::validate_custom_draft,
             commands::select_folder,
             commands::get_or_fetch_icon,
             commands::cycle_app_icon,
@@ -180,9 +203,186 @@ pub fn run() {
             commands::unfollow_github_user,
             commands::import_user_data,
             commands::export_backup_file,
+            commands::export_backup_to,
             z_log::zlog_get_dir,
             z_log::zlog_export_bundle
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run({
+            let exit = Arc::new(AtomicU8::new(0));
+            move |app, event| on_runtime_exit(app, event, &exit, |app, code| app.exit(code))
+        });
+}
+
+fn on_runtime_exit<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    event: tauri::RunEvent,
+    exit: &Arc<AtomicU8>,
+    resume_exit: impl FnOnce(tauri::AppHandle<R>, i32) + Send + 'static,
+) {
+    use tauri::Manager;
+    let Some(core) = app
+        .try_state::<Arc<CoreRuntime>>()
+        .map(|state| state.inner().clone())
+    else {
+        return;
+    };
+    match event {
+        tauri::RunEvent::ExitRequested { code, api, .. }
+            if code != Some(tauri::RESTART_EXIT_CODE) && exit.load(Ordering::Acquire) != 2 =>
+        {
+            api.prevent_exit();
+            if exit
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let app = app.clone();
+                let exit = exit.clone();
+                tauri::async_runtime::spawn(async move {
+                    if !core.finish_shell_shutdown().await {
+                        log::warn!(target: "app", "runtime still had background work after the shutdown budget");
+                    }
+                    drop(core);
+                    exit.store(2, Ordering::Release);
+                    resume_exit(app, code.unwrap_or(0));
+                });
+            }
+        }
+        tauri::RunEvent::Exit if exit.load(Ordering::Acquire) != 2 => {
+            // Tauri does not allow vetoing its restart sentinel. At final
+            // Exit the event loop no longer services UI, so a bounded drain
+            // protects shutdown state without blocking window interactions.
+            if !core.finish_after_ui_exit() {
+                log::warn!(target: "app", "runtime still had background work after the shutdown budget");
+            }
+            exit.store(2, Ordering::Release);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn issue34_tauri_mock_exit_defers_without_rejecting_the_accepted_write() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    fn run(with_bridge: bool) -> (usize, bool) {
+        let data = tempfile::tempdir().unwrap();
+        let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone());
+        opts.data_dir = Some(data.path().into());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        let core = CoreRuntime::bootstrap(opts).unwrap();
+        let (entered, ready) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let (finished, write_settled) = std::sync::mpsc::channel();
+        tauri::async_runtime::spawn({
+            let worker_core = core.clone();
+            async move {
+                let settings = worker_core.settings();
+                worker_core
+                    .durable_blocking(move || {
+                        entered.send(()).unwrap();
+                        held.recv_timeout(Duration::from_secs(5)).unwrap();
+                        settings.ui_prefs_set("ui.trends.opts", r#"{"board":"weekly"}"#)
+                    })
+                    .await
+                    .unwrap();
+                drop(worker_core);
+                finished.send(()).unwrap();
+            }
+        });
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        let app = mock_builder()
+            .manage(core.clone())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let state = Arc::new(AtomicU8::new(0));
+        let for_run = state.clone();
+        let weak_core = Arc::downgrade(&core);
+        let event_core = core.clone();
+        let witness = Arc::new(Mutex::new(None));
+        let observed = witness.clone();
+        let mut release = Some(release);
+        app.run(move |app, event| {
+            let is_first_request =
+                matches!(event, tauri::RunEvent::ExitRequested { .. }) && release.is_some();
+            if matches!(event, tauri::RunEvent::Ready) {
+                if with_bridge {
+                    let owned_by_the_pump = Arc::new(event_core.clone());
+                    let weak = Arc::downgrade(&owned_by_the_pump);
+                    assert!(event_bridge::spawn(
+                        app.clone(),
+                        event_core.clone(),
+                        owned_by_the_pump,
+                    ));
+                    assert!(weak.upgrade().is_some(), "the real bridge was not admitted");
+                    *observed.lock().unwrap() = Some(weak);
+                }
+                let window =
+                    tauri::WebviewWindowBuilder::new(app, "fixture", tauri::WebviewUrl::default())
+                        .build()
+                        .unwrap();
+                window.close().unwrap();
+            }
+            on_runtime_exit(app, event, &for_run, move |app, code| {
+                assert_eq!(code, 0);
+                // MockRuntime::request_exit is unimplemented. Deliver a second
+                // last-window close on its real event loop after the drain.
+                let handle = app.clone();
+                app.run_on_main_thread(move || {
+                    let win = tauri::WebviewWindowBuilder::new(
+                        &handle,
+                        "drained",
+                        tauri::WebviewUrl::default(),
+                    )
+                    .build()
+                    .unwrap();
+                    win.close().unwrap();
+                })
+                .unwrap();
+            });
+            if is_first_request {
+                assert_eq!(for_run.load(Ordering::Acquire), 1);
+                release.take().unwrap().send(()).unwrap();
+            }
+        });
+        write_settled.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(state.load(Ordering::Acquire), 2);
+        assert!(!core.has_durable_work());
+        if with_bridge {
+            let witness = witness.lock().unwrap();
+            assert!(
+                witness
+                    .as_ref()
+                    .expect("bridge actually started")
+                    .upgrade()
+                    .is_none(),
+                "the actual bridge future still owns its Core reference"
+            );
+        } else {
+            assert!(witness.lock().unwrap().is_none());
+        }
+        let extra_owners = Arc::strong_count(&core) - 1;
+        drop(core);
+        let mock_keeps_core = weak_core.upgrade().is_some();
+        let db = yezi_core::db::Database::open(data.path().join("yezi.db")).unwrap();
+        assert_eq!(
+            db.get_ui_pref("ui.trends.opts").unwrap().as_deref(),
+            Some(r#"{"board":"weekly"}"#)
+        );
+        (extra_owners, mock_keeps_core)
+    }
+
+    let control = run(false);
+    let managed = run(true);
+    assert_eq!(
+        managed, control,
+        "enabling the bridge adds Core ownership after exit"
+    );
+    println!("YEZI34_TAURI mock_without_bridge={control:?} mock_with_bridge={managed:?} bridge_reference_released=true");
 }

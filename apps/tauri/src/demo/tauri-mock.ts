@@ -2,6 +2,9 @@
  * Live-demo 浏览器端 Tauri IPC mock：在 `App` 挂载前安装使 `isTauri === true`，
  * 仅模拟视图层涉及的命令，其余命令返回安全默认值并记录单次告警。
  */
+import { canonicalAppId } from '../services/normalizeId';
+import type { StartupSnapshot } from '../services/api/settings';
+import type { PlatformLiteBatchItem } from '../services/api';
 import type { AppSettings } from '../types';
 import {
   demoCallbacks,
@@ -15,6 +18,7 @@ import {
   warnOnce,
 } from './demoState';
 import { handleBuildCollectionDeepLink } from './handlers/collection';
+import { handleClientUpdate } from './handlers/clientUpdate';
 import { asRecord } from './handlers/common';
 import {
   handleCollectLocalApp,
@@ -22,6 +26,7 @@ import {
   handleGetCustomAppPrPayload,
   handleGetCustomAppPrUrl,
   handleGetLicenseAllowlist,
+  handleValidateCustomDraft,
   handleListCustomApps,
   handleMarkCustomSubmitted,
   handleRevertCollectedApp,
@@ -106,6 +111,9 @@ import {
   handleHandleDeepLink,
   handleImportUserData,
   handleExportBackupFile,
+  handleExportBackupTo,
+  handleUiPrefsGet,
+  handleUiPrefsSet,
   handleListCustomScanDirs,
   handleSaveCustomScanDirs,
   handleZlogGetDir,
@@ -248,6 +256,8 @@ export function resolveDemoDisplayDefaults(): {
 
 // Invoke 路由分发器（视图层涉及的命令，逐字对齐 CMD）
 
+let startupGeneration = 0;
+
 async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
   const a = asRecord(args);
   const plugin = handlePluginCommand(cmd, a);
@@ -317,6 +327,42 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetRecentlyViewedApps();
     case 'sync_catalog':
       return handleSyncCatalog();
+    case 'get_startup_snapshot':
+      return {
+        generation: ++startupGeneration,
+        settings: handleGetSettings(resolveDemoDisplayDefaults()),
+        favorites: handleGetFavorites(),
+        watched: handleGetWatchedApps(),
+        watch_notifications: handleGetWatchNotifications(),
+        update_rules: handleGetUpdateRules(),
+        custom_apps: handleListCustomApps({ includeArchived: true }),
+        cached_updates: handleGetCachedUpdates(),
+        oauth_user: handleGetOAuthUser(),
+        downloads: [],
+        host_quotas: [],
+      } satisfies StartupSnapshot;
+    case 'get_startup_catalog_sync_token':
+      return null;
+    case 'acknowledge_startup_catalog_sync':
+      return false;
+    case 'get_platforms_lite_batch': {
+      const grouped = new Map<string, PlatformLiteBatchItem>();
+      for (const raw of Array.isArray(a.ids) ? a.ids : []) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        const input = raw.trim();
+        const canonical = canonicalAppId(input);
+        const id = canonical ?? input.toLowerCase();
+        const previous = grouped.get(id);
+        if (previous) {
+          if (!previous.input_ids.includes(input)) previous.input_ids.push(input);
+          continue;
+        }
+        grouped.set(id, canonical
+          ? { id, input_ids: [input], result: handleGetPlatformsLite({ id }) }
+          : { id, input_ids: [input], error: 'invalid repository id' });
+      }
+      return [...grouped.values()];
+    }
     case 'consume_startup_catalog_synced':
       return false;
     case 'get_or_fetch_icon':
@@ -373,6 +419,11 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleProbeAppVersion(a);
     case 'set_app_version':
       return handleSetAppVersion(a);
+    case 'client_update_check':
+    case 'client_update_download':
+    case 'client_update_cancel':
+    case 'client_update_restart':
+      return handleClientUpdate(cmd, a);
     case 'check_for_updates':
       return handleCheckForUpdates();
     case 'get_cached_updates':
@@ -411,6 +462,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetCustomAppPrPayload(a);
     case 'get_license_allowlist':
       return handleGetLicenseAllowlist();
+    case 'validate_custom_draft':
+      return handleValidateCustomDraft(a);
 
     // 设置 / 代理 / 系统
     case 'switch_mirror':
@@ -437,6 +490,14 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleImportUserData();
     case 'export_backup_file':
       return handleExportBackupFile(a);
+    case 'export_backup_to':
+      return handleExportBackupTo(a);
+    case 'ui_prefs_get':
+      return handleUiPrefsGet(a);
+    case 'ui_prefs_set':
+      return handleUiPrefsSet(a);
+    case 'list_host_quotas':
+      return [];
     case 'zlog_get_dir':
       return handleZlogGetDir();
     case 'zlog_export_bundle':

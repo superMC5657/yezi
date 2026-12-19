@@ -230,6 +230,7 @@ impl CatalogService {
         let cached = usable_payload(cached_payload);
         let mut send_etag = cached.and(cached_etag);
         loop {
+            let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
             let (outcome, diag, has_next) = super::http::get_with_etag_with_link_diag(
                 &client,
                 &target_url,
@@ -270,7 +271,7 @@ impl CatalogService {
                     }
                 },
                 EtagGetOutcome::Unauthorized => {
-                    crate::check_auth_expired(401, "op=list_github_starred");
+                    auth_attempt.check_401(401, "op=list_github_starred");
                     return Err((starred_error_message(Some(401), username, None), false));
                 }
                 EtagGetOutcome::Failed => {

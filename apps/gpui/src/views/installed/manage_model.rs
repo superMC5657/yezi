@@ -4,6 +4,10 @@ use crate::stores::selectors::is_node_pm_app;
 use crate::stores::{CatalogStore, DownloadTaskItem};
 use std::collections::HashMap;
 use yezi_core::forge::canonical_lookup_id;
+pub use yezi_core::models::installed_view::{
+    compute_installed_stats, format_bytes, format_install_method_label, select_updatable_installed,
+    InstalledRuleStats,
+};
 use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, UpdateRule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,29 +71,6 @@ pub fn is_installed_version_editable(app: &InstalledApp) -> bool {
     app.version_source.is_editable()
 }
 
-/// 将 `install_method` 映射为规范简短技术标签。
-pub fn format_install_method_label(method: &str) -> &'static str {
-    match method.trim().to_ascii_lowercase().as_str() {
-        "msi" => "MSI",
-        "setup_exe" => "Setup",
-        "installer" => "Installer",
-        "portable_zip" | "portable_tarball" | "portable_binary" => "Portable",
-        "dmg" => "DMG",
-        "pkg" => "PKG",
-        "deb" => "DEB",
-        "rpm" => "RPM",
-        "appimage" => "AppImage",
-        "winget" => "WinGet",
-        "external" => "External",
-        "scanned" | "system_import" => "Local",
-        "npm" => "npm",
-        "pnpm" => "pnpm",
-        "yarn" => "Yarn",
-        "bun" => "Bun",
-        _ => "",
-    }
-}
-
 /// 拆分安装路径为 `(目录前缀, 文件名尾段)`，便于单行优先保留文件名。
 pub fn split_path_for_display(path: &str) -> (&str, &str) {
     let last_sep = path.rfind(['\\', '/']);
@@ -97,14 +78,6 @@ pub fn split_path_for_display(path: &str) -> (&str, &str) {
         Some(idx) => (&path[..=idx], &path[idx + 1..]),
         None => ("", path),
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InstalledRuleStats {
-    pub all_count: usize,
-    pub updatable_count: usize,
-    pub frozen_count: usize,
-    pub hidden_count: usize,
 }
 
 pub fn build_rules_map(rules: &[UpdateRule]) -> HashMap<String, UpdateRule> {
@@ -139,61 +112,6 @@ pub fn resolve_installed_app_name(app: &InstalledApp, summary: Option<&AppSummar
         return app.app_name.clone();
     }
     app.app_id.clone()
-}
-
-/// 选出已安装、未隐藏且未锁定的可用更新项（保持已装列表顺序）。
-pub fn select_updatable_installed(
-    installed_apps: &[InstalledApp],
-    rules_by_id: &HashMap<String, UpdateRule>,
-    updates_by_id: &HashMap<String, UpdateItem>,
-) -> Vec<UpdateItem> {
-    let mut out = Vec::new();
-    for app in installed_apps {
-        let key = canonical_lookup_id(&app.app_id);
-        if let Some(rule) = rules_by_id.get(&key) {
-            if rule.is_hidden || rule.is_frozen {
-                continue;
-            }
-        }
-        if let Some(update) = updates_by_id.get(&key) {
-            out.push(update.clone());
-        }
-    }
-    out
-}
-
-/// 统计当前可见集下的 `全部 / 更新 / 锁定` 数量（排除 `is_hidden`）与 `已隐藏` 数量。
-pub fn compute_installed_stats(
-    installed_apps: &[InstalledApp],
-    rules_by_id: &HashMap<String, UpdateRule>,
-    updates_by_id: &HashMap<String, UpdateItem>,
-) -> InstalledRuleStats {
-    let mut all_count = 0usize;
-    let mut frozen_count = 0usize;
-    let mut hidden_count = 0usize;
-
-    for app in installed_apps {
-        let key = canonical_lookup_id(&app.app_id);
-        let rule = rules_by_id.get(&key);
-        if rule.is_some_and(|r| r.is_hidden) {
-            hidden_count += 1;
-            continue;
-        }
-        all_count += 1;
-        if rule.is_some_and(|r| r.is_frozen) {
-            frozen_count += 1;
-        }
-    }
-
-    let updatable_count =
-        select_updatable_installed(installed_apps, rules_by_id, updates_by_id).len();
-
-    InstalledRuleStats {
-        all_count,
-        updatable_count,
-        frozen_count,
-        hidden_count,
-    }
 }
 
 /// 按签选出参与侧栏平台分布上报的已安装应用：`已隐藏` 签只统计隐藏项，其余签统计未隐藏项。
@@ -314,22 +232,6 @@ pub fn filter_and_sort_download_tasks(
         })
     });
     out.into_iter().map(|task| task.app_id.clone()).collect()
-}
-
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 #[cfg(test)]

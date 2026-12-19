@@ -1,6 +1,6 @@
 # Issue 27 · 纯领域工具下沉 `yezi-model`（URL、广场排序、分享与预排序资产）
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 05, 23, 24
 
 [S08 · 共享资源、领域规则与长列表](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -37,13 +37,23 @@ Blocked by: 05, 23, 24
 
 ## 实施验收清单
 
-- [ ] `yezi-model` 保持零 IO / 零网络 / 零 DB / 零 Tokio（通过 `architecture_guards.rs` 检查），新增纯函数全部具备边界单测。
-- [ ] GPUI 主页去重单测覆盖 `%` 编码与 `:443`/`:80` 端口规范化用例，与 `yezi-model::homepage` 行为一致。
-- [ ] `get_app_details` 返回的 `releases[].assets` 已按推荐相关性预排序，双壳详情弹窗无需每帧重排。
-- [ ] `cargo test --locked -p yezi-model --lib`、`cargo test --locked -p yezi-core --lib`、`cargo test --locked -p yezi-gpui`、`pnpm --dir apps/tauri check` 全部通过。
+- [x] `yezi-model` 保持零 IO / 零网络 / 零 DB / 零 Tokio（通过 `architecture_guards.rs` 检查），新增纯函数全部具备边界单测。
+- [x] GPUI 主页去重单测覆盖 `%` 编码与 `:443`/`:80` 端口规范化用例，与 `yezi-model::homepage` 行为一致。
+- [x] `get_app_details` 返回的 `releases[]`（实际扁平 DTO）已按推荐相关性预排序，双壳详情弹窗无需每帧重排。
+- [x] `cargo test --locked -p yezi-model --lib`、`cargo test --locked -p yezi-core --lib`、`cargo test --locked -p yezi-gpui`、`pnpm --dir apps/tauri check` 全部通过。
 
 ## 边界与交付
 
 不破坏 `AppDetail` 既有 JSON 字段向后兼容性（`wire_dto_json_contracts_stay_backward_compatible` 必须全绿）。
 
 ## Comments
+
+### 生产口径与证据
+
+- 基线为 `30285a8028b41a62e50a69d88fe42f0ae59413f8`（23/24 已签），候选仅另叠已签双语 `88b2fbd827a4898056e63d53d90bd9ee00872b13`，纯代码/测试树 `812b35bb4573d4da5262a40fd23a83d884a45f41`。基线只叠对应测试/计数探针，不改生产逻辑。
+- 真实 IPC 的详情是扁平 `releases: ReleaseAsset[]`。在 Core 公开门面完成本机宿主、能力和已观察包选择的投影之后统一对数组排序，故所有 fresh、304、旧 TTL 缓存路径都遵循同一交付顺序。现有缓存格式、鉴权、安装下载与手动选包决策不变。两壳有完整本地 `actions` 时不再评分/排序，仍按显式名称选择及 Core 推荐；缺失投影的旧夹具和 Demo 保留本地回退排序入口。
+- 真实 GPUI 模态用同一探针绘制 6 次：原树 `12` 次评分排序（预期红，exit 101），候选 `0` 次（exit 0）；同时锁定服务顺序和手动选包。这里量的是排序调用次数，不是整帧时间。Tauri 原生产模态的 64 行基线本已 memo 化：挂载 1 次、同引用 6 次重绘 0 次、等值新数组及换数据各 1 次；原树实际 Drawer 负控确实把服务给出的两行反排（exit 1）。候选生产模态内有能力的列表挂载、6 次重绘和新 DTO 合计 0 次，按给定顺序显示、显式名称在换序后不丢，并用无能力 DTO 证明回退仍执行 1 次。
+- 真实 SQLite 旧顺序→Core 门面与 Tauri `MockRuntime` 的 `get_app_details` 夹具共享一套输入；x86-64 Linux 顺序 AppImage、DEB、tar.gz、异平台 ZIP，经过真实 TTL 快径，保留原有扁平结构、超 JS 安全精度的十进制字符串 ID、URL、SHA-256、推荐和本机动作；不联系公网。另有 19 个 URL、14 个时间戳、7 个广场条目三档顺序、已装筛选/统计与格式、2 个徽章和合集 Markdown 的同源 Rust/TS 黄金样例；GPUI 私有断言具体覆盖 `%xx`、`:443`、`:80` 与非默认端口。
+
+- 云端 Linux 冻结源码验收：Model 53 通过；Core 库 223 通过（Cargo 构建的同一 ELF 在 crate cwd、独立可写 HOME 重放） / 11 仓库既有忽略，新增 Core 详情集成 1/1；架构 24/24（含零 I/O 与既有 wire 兼容）；Assets/Catalog 分别 24/24、463/463；GPUI 485 通过 / 3 仓库既有忽略，另仅过滤用户指定的 3 个云端 socket 测试；Tauri Rust 30/30（含真实 Mock IPC 和隔离私有 dpkg 包数据库）。`pnpm --dir apps/tauri check --maxWorkers=1` 通过（184 文件、1971/1971），正式与 Demo 构建通过；`cargo fmt --all -- --check`、严格全工作区全目标 Clippy `-D warnings` 均通过。未运行 Windows/macOS 原生桌面或真实 Tauri WebView。
+- 实现与关联验证提交：`b1269d84`。

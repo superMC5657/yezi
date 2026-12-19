@@ -1,10 +1,14 @@
 //! 目录状态域：严格隔离 `full_catalog_apps` 与 `search_local_apps`，管理本地库合并、最近浏览掩码与未收录补充池。
 
+use crate::stores::platform_filter::{match_platform_set_with_loading, PlatformCounts, PlatformId};
 use crate::stores::selectors::{
-    build_catalog_id_set, custom_entry_to_summary, has_id_alias_match, is_local_library_status,
-    restamp_local_marks, row_alias_keys, select_merged_catalog_apps,
+    annotate_online_cataloged, build_catalog_id_set, build_local_alias_status,
+    custom_entry_to_summary, has_id_alias_match, is_local_library_status, restamp_local_marks,
+    row_alias_keys, select_merged_catalog_apps, select_platform_counts, LocalAliasStatus,
 };
-use std::collections::HashMap;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use yezi_core::db::CustomAppEntry;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
@@ -102,6 +106,87 @@ struct RecentViewsMaskWire {
     reopened_at: HashMap<String, i64>,
 }
 
+/// Cached category membership is positional, never a copy of the card payload.
+#[derive(Debug, Default)]
+pub(crate) struct CategoryStats {
+    positions: Vec<Vec<usize>>,
+    previews: OnceCell<Vec<Vec<usize>>>,
+    pub(crate) max_count: usize,
+    pub(crate) total_count: usize,
+    pub(crate) visible_count: usize,
+}
+
+impl CategoryStats {
+    pub(crate) fn count(&self, category: usize) -> usize {
+        self.positions.get(category).map_or(0, Vec::len)
+    }
+
+    pub(crate) fn preview(&self, category: usize) -> &[usize] {
+        self.previews
+            .get()
+            .and_then(|previews| previews.get(category))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CategoryProjection {
+    revisions: (u64, u64, u64),
+    selected: BTreeSet<PlatformId>,
+    categories: Vec<&'static str>,
+    value: Rc<CategoryStats>,
+}
+
+type IconPositions = HashMap<String, Vec<usize>>;
+
+#[derive(Debug, Clone, Default)]
+struct IconIndexes {
+    raw: OnceCell<IconPositions>,
+    merged_duplicates: OnceCell<IconPositions>,
+    local: OnceCell<IconPositions>,
+    search: OnceCell<IconPositions>,
+    online: OnceCell<IconPositions>,
+    extra: OnceCell<IconPositions>,
+    recents: OnceCell<IconPositions>,
+}
+
+fn icon_positions<'a>(rows: impl Iterator<Item = &'a AppSummary>) -> IconPositions {
+    let mut positions: IconPositions = HashMap::new();
+    for (index, row) in rows.enumerate() {
+        crate::frame_trace::count("24.icon.index_row");
+        let key = canonical_lookup_id(&row.core.id);
+        // The old walker also accepted a blank-key batch for a malformed row.
+        positions.entry(key).or_default().push(index);
+    }
+    positions
+}
+
+fn patch_one_icon(row: &mut AppSummary, path: &str) -> bool {
+    crate::frame_trace::count("24.icon.point_hit");
+    if row.core.icon == path {
+        return false;
+    }
+    row.core.icon.clear();
+    row.core.icon.push_str(path);
+    true
+}
+
+fn patch_indexed_icons(
+    rows: &mut [AppSummary],
+    positions: &IconPositions,
+    icons: &HashMap<String, String>,
+) -> bool {
+    let mut changed = false;
+    for (key, icon) in icons {
+        if let Some(indices) = positions.get(key) {
+            for &index in indices {
+                changed |= patch_one_icon(&mut rows[index], icon);
+            }
+        }
+    }
+    changed
+}
+
 /// 全局目录与搜索隔离容器。
 #[derive(Debug, Clone)]
 pub struct CatalogStore {
@@ -122,7 +207,20 @@ pub struct CatalogStore {
     pub show_custom: bool,
     /// 合并远端全量与本地库的权威派生切片。
     pub full_merged_catalog_apps: Vec<AppSummary>,
-    merged_positions: std::cell::OnceCell<HashMap<String, usize>>,
+    merged_positions: OnceCell<HashMap<String, usize>>,
+    icon_indexes: IconIndexes,
+    trend_positions: OnceCell<HashMap<String, (bool, usize)>>,
+    catalog_ids: OnceCell<HashSet<String>>,
+    merged_catalog_ids: OnceCell<HashSet<String>>,
+    explicit_local_aliases: OnceCell<LocalAliasStatus>,
+    merged_local_aliases: OnceCell<LocalAliasStatus>,
+    online_local_aliases: OnceCell<LocalAliasStatus>,
+    extra_positions: OnceCell<HashMap<String, usize>>,
+    categories: RefCell<Option<CategoryProjection>>,
+    platforms: Cell<Option<((u64, u64), PlatformCounts)>>,
+    category_order_revision: u64,
+    local_revision: u64,
+    extras_revision: u64,
     pub(super) search_revision: u64,
     pub(super) merged_revision: u64,
     pub(crate) platform_revision: u64,
@@ -153,6 +251,19 @@ impl CatalogStore {
             show_custom: true,
             full_merged_catalog_apps: Vec::new(),
             merged_positions: Default::default(),
+            icon_indexes: IconIndexes::default(),
+            trend_positions: Default::default(),
+            catalog_ids: Default::default(),
+            merged_catalog_ids: Default::default(),
+            explicit_local_aliases: Default::default(),
+            merged_local_aliases: Default::default(),
+            online_local_aliases: Default::default(),
+            extra_positions: Default::default(),
+            categories: Default::default(),
+            platforms: Default::default(),
+            category_order_revision: 0,
+            local_revision: 0,
+            extras_revision: 0,
             search_revision: 0,
             merged_revision: 0,
             platform_revision: 0,
@@ -182,8 +293,258 @@ impl CatalogStore {
         })
     }
 
+    /// Confirmation can affect a second raw row even when the indexed first
+    /// row for that canonical ID already has a known platform.
+    pub(super) fn merged_platform_pending(&self, key: &str) -> bool {
+        let Some(first) = self.merged_by_key(key) else {
+            return false;
+        };
+        first.core.platforms.is_empty()
+            || (self.merged_positions().len() < self.full_merged_catalog_apps.len()
+                && self.full_merged_catalog_apps.iter().any(|row| {
+                    row.core.platforms.is_empty() && canonical_lookup_id(&row.core.id) == key
+                }))
+    }
+
+    /// Trends use raw remote rows followed by explicit local rows, even
+    /// when a local row is hidden from the merged discovery catalog.
+    pub(crate) fn trend_by_key(&self, key: &str) -> Option<&AppSummary> {
+        if key.is_empty() {
+            return None;
+        }
+        let aliases = self.trend_positions.get_or_init(|| {
+            crate::frame_trace::count("19.trend_alias_positions");
+            let mut positions = HashMap::new();
+            for (local, rows) in [
+                (false, &self.full_catalog_apps),
+                (true, &self.local_library_summaries),
+            ] {
+                for (index, app) in rows.iter().enumerate() {
+                    for alias in std::iter::once(app.core.id.trim().to_ascii_lowercase()).chain(
+                        row_alias_keys(
+                            &app.core.id,
+                            Some(&app.core.owner),
+                            Some(&app.core.repo),
+                            app.core.forge.as_deref(),
+                        ),
+                    ) {
+                        if !alias.is_empty() {
+                            positions.entry(alias).or_insert((local, index));
+                        }
+                    }
+                }
+            }
+            positions
+        });
+        let (local, position) = *aliases.get(key)?;
+        let rows = if local {
+            &self.local_library_summaries
+        } else {
+            &self.full_catalog_apps
+        };
+        rows.get(position)
+    }
+
+    pub(crate) fn catalog_id_set(&self) -> &HashSet<String> {
+        self.catalog_ids.get_or_init(|| {
+            crate::frame_trace::count("19.catalog_alias_builds");
+            build_catalog_id_set(&self.full_catalog_apps)
+        })
+    }
+
+    pub(crate) fn merged_catalog_id_set(&self) -> &HashSet<String> {
+        self.merged_catalog_ids.get_or_init(|| {
+            crate::frame_trace::count("19.catalog_alias_builds");
+            build_catalog_id_set(&self.full_merged_catalog_apps)
+        })
+    }
+
+    pub(crate) fn local_alias_status(&self) -> &LocalAliasStatus {
+        self.explicit_local_aliases
+            .get_or_init(|| build_local_alias_status(&self.local_library_summaries))
+    }
+
+    fn merged_local_rows(&self) -> impl Iterator<Item = &AppSummary> {
+        self.full_merged_catalog_apps
+            .iter()
+            .filter(|a| a.core.source.as_deref() == Some("local"))
+    }
+
+    pub(crate) fn merged_local_alias_status(&self) -> &LocalAliasStatus {
+        self.merged_local_aliases
+            .get_or_init(|| build_local_alias_status(self.merged_local_rows()))
+    }
+
+    pub(crate) fn annotate_online(&self, rows: &[AppSummary]) -> Vec<AppSummary> {
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let local = self.online_local_aliases.get_or_init(|| {
+            build_local_alias_status(
+                self.merged_local_rows()
+                    .chain(&self.local_library_summaries),
+            )
+        });
+        annotate_online_cataloged(rows, self.merged_catalog_id_set(), local)
+    }
+
+    pub(crate) fn favorite_by_key(&self, key: &str) -> Option<&AppSummary> {
+        self.merged_by_key(key).or_else(|| {
+            let extra_positions = self.extra_positions.get_or_init(|| {
+                let mut positions = HashMap::new();
+                for (idx, row) in self.uncataloged_extra_apps.iter().enumerate() {
+                    let key = canonical_lookup_id(&row.core.id);
+                    if !key.is_empty() {
+                        positions.entry(key).or_insert(idx);
+                    }
+                }
+                positions
+            });
+            self.uncataloged_extra_apps.get(*extra_positions.get(key)?)
+        })
+    }
+
+    pub(crate) fn set_uncataloged_extras(&mut self, apps: Vec<AppSummary>) {
+        self.uncataloged_extra_apps = apps;
+        self.icon_indexes.extra.take();
+        self.extra_positions.take();
+        self.extras_revision = self.extras_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn favorite_revisions(&self) -> (u64, u64, u64, u64) {
+        (
+            self.merged_revision,
+            self.search_revision,
+            self.local_revision,
+            self.extras_revision,
+        )
+    }
+
+    pub(crate) fn platform_counts(&self, resolved_other: &HashSet<String>) -> PlatformCounts {
+        let revisions = (self.merged_revision, self.platform_revision);
+        if let Some((cached_revisions, counts)) = self.platforms.get() {
+            if cached_revisions == revisions {
+                return counts;
+            }
+        }
+        crate::frame_trace::count("19.platform_counts");
+        let counts = select_platform_counts(&self.full_merged_catalog_apps, resolved_other);
+        self.platforms.set(Some((revisions, counts)));
+        counts
+    }
+
+    fn categories_projection(
+        &self,
+        categories: &[&'static str],
+        selected: &BTreeSet<PlatformId>,
+        resolved_other: &HashSet<String>,
+    ) -> Rc<CategoryStats> {
+        let revisions = (
+            self.merged_revision,
+            self.platform_revision,
+            self.category_order_revision,
+        );
+        let mut cache = self.categories.borrow_mut();
+        if let Some(cached) = cache.as_ref() {
+            if cached.revisions == revisions
+                && &cached.selected == selected
+                && cached.categories == categories
+            {
+                return cached.value.clone();
+            }
+        }
+
+        crate::frame_trace::count("19.category_members");
+        let mut positions = vec![Vec::new(); categories.len()];
+        let mut visible_count = 0;
+        if !selected.is_empty() {
+            for (idx, app) in self.full_merged_catalog_apps.iter().enumerate() {
+                if !match_platform_set_with_loading(
+                    Some(&app.core.id),
+                    &app.core.platforms,
+                    selected,
+                    resolved_other,
+                ) {
+                    continue;
+                }
+                visible_count += 1;
+                let category = app.core.category.trim();
+                let name = app.core.category_name.trim();
+                for (slot, key) in categories.iter().enumerate() {
+                    if category.eq_ignore_ascii_case(key) || name.eq_ignore_ascii_case(key) {
+                        positions[slot].push(idx);
+                    }
+                }
+            }
+        }
+        let value = Rc::new(CategoryStats {
+            max_count: positions.iter().map(Vec::len).max().unwrap_or(0),
+            total_count: positions.iter().map(Vec::len).sum(),
+            visible_count,
+            positions,
+            previews: OnceCell::new(),
+        });
+        *cache = Some(CategoryProjection {
+            revisions,
+            selected: selected.clone(),
+            categories: categories.to_vec(),
+            value: value.clone(),
+        });
+        value
+    }
+
+    pub(crate) fn category_count(
+        &self,
+        categories: &[&'static str],
+        selected: &BTreeSet<PlatformId>,
+        resolved_other: &HashSet<String>,
+        slot: usize,
+    ) -> usize {
+        // Detail does not prepare any preview rows.
+        self.categories_projection(categories, selected, resolved_other)
+            .count(slot)
+    }
+
+    pub(crate) fn category_stats(
+        &self,
+        categories: &[&'static str],
+        selected: &BTreeSet<PlatformId>,
+        resolved_other: &HashSet<String>,
+    ) -> Rc<CategoryStats> {
+        let projection = self.categories_projection(categories, selected, resolved_other);
+        projection.previews.get_or_init(|| {
+            crate::frame_trace::count("19.category_previews");
+            projection
+                .positions
+                .iter()
+                .map(|positions| {
+                    let mut top = Vec::with_capacity(4);
+                    for &position in positions {
+                        let row = &self.full_merged_catalog_apps[position].core;
+                        let at = top.partition_point(|&index: &usize| {
+                            let other = &self.full_merged_catalog_apps[index].core;
+                            other.stars > row.stars
+                                || (other.stars == row.stars && other.id <= row.id)
+                        });
+                        if at < 3 {
+                            top.insert(at, position);
+                            top.truncate(3);
+                        }
+                    }
+                    top
+                })
+                .collect()
+        });
+        projection
+    }
+
     pub fn recompute_merged(&mut self) {
         self.merged_positions.take();
+        self.icon_indexes.merged_duplicates.take();
+        self.trend_positions.take();
+        self.merged_catalog_ids.take();
+        self.merged_local_aliases.take();
+        self.online_local_aliases.take();
         self.merged_revision = self.merged_revision.wrapping_add(1);
         self.full_merged_catalog_apps = select_merged_catalog_apps(
             &self.full_catalog_apps,
@@ -196,6 +557,8 @@ impl CatalogStore {
     /// 刷新权威全量远端目录（不会触碰 `search_local_apps`），并重标最近浏览行。
     pub fn set_full_catalog_apps(&mut self, apps: Vec<AppSummary>) {
         self.full_catalog_apps = apps;
+        self.icon_indexes.raw.take();
+        self.catalog_ids.take();
         self.full_catalog_loaded = true;
         self.recompute_merged();
         self.restamp_recent_views();
@@ -204,33 +567,39 @@ impl CatalogStore {
     /// 更新顶栏搜索本地结果（不会触碰 `full_catalog_apps`）。
     pub fn set_search_local_apps(&mut self, apps: Vec<AppSummary>) {
         self.search_revision = self.search_revision.wrapping_add(1);
+        self.icon_indexes.search.take();
         self.search_local_apps = apps;
     }
 
     /// 更新在线搜索结果（不会触碰 `full_catalog_apps`）。
     pub fn set_online_apps(&mut self, apps: Vec<AppSummary>) {
         self.search_revision = self.search_revision.wrapping_add(1);
+        self.icon_indexes.online.take();
         self.online_apps = apps;
     }
 
     /// 设置顶栏搜索词；若搜索词清空则清空搜索结果段，绝不影响 `full_catalog_apps`。
     pub fn set_search_query(&mut self, query: impl Into<String>) {
         let query = query.into();
-        if self.search_query.trim() != query.trim() {
+        let changed = self.search_query.trim() != query.trim();
+        if changed {
             self.search_revision = self.search_revision.wrapping_add(1);
+        }
+        if changed || query.trim().is_empty() {
+            self.icon_indexes.search.take();
+            self.icon_indexes.online.take();
             self.search_local_apps.clear();
             self.online_apps.clear();
         }
         self.search_query = query;
-        if self.search_query.trim().is_empty() {
-            self.search_local_apps.clear();
-            self.online_apps.clear();
-        }
     }
 
     /// 从后端 `custom_apps` 全量条目刷新本地库摘要并重标最近浏览行。
     pub fn sync_local_library_from_entries(&mut self, entries: &[CustomAppEntry]) {
         self.local_library_loaded = true;
+        self.local_revision = self.local_revision.wrapping_add(1);
+        self.explicit_local_aliases.take();
+        self.icon_indexes.local.take();
         self.local_library_summaries = entries
             .iter()
             .filter(|e| !e.archived && is_local_library_status(Some(e.status.as_str())))
@@ -252,10 +621,8 @@ impl CatalogStore {
         if self.recently_viewed.is_empty() {
             return;
         }
-        let catalog_ids = build_catalog_id_set(&self.full_catalog_apps);
-        let local_opt = self
-            .local_library_loaded
-            .then_some(self.local_library_summaries.as_slice());
+        let catalog_ids = self.catalog_id_set();
+        let local_opt = self.local_library_loaded.then(|| self.local_alias_status());
         let mut raw_summaries: Vec<AppSummary> = self
             .recently_viewed
             .iter()
@@ -288,7 +655,7 @@ impl CatalogStore {
                 }
             }
         }
-        let restamped = restamp_local_marks(&raw_summaries, &catalog_ids, local_opt);
+        let restamped = restamp_local_marks(&raw_summaries, catalog_ids, local_opt);
         for (entry, updated) in self.recently_viewed.iter_mut().zip(restamped) {
             entry.summary = updated;
         }
@@ -296,8 +663,14 @@ impl CatalogStore {
 
     pub fn set_recently_viewed(&mut self, items: Vec<RecentlyViewedApp>) {
         let filtered = self.recent_views_mask.filter_items(items);
+        self.icon_indexes.recents.take();
         self.recently_viewed = filtered;
         self.restamp_recent_views();
+    }
+
+    pub(crate) fn clear_recently_viewed(&mut self) {
+        self.icon_indexes.recents.take();
+        self.recently_viewed.clear();
     }
 
     pub fn recently_viewed_summaries(&self) -> Vec<AppSummary> {
@@ -321,22 +694,62 @@ impl CatalogStore {
         )
     }
 
-    /// 每批只遍历一次列表，空路径表示显式首字母徽章。
+    /// Only touch the affected positions. The first merged slot already has
+    /// a canonical index; retain the extra slots (including malformed keys)
+    /// separately so duplicates receive the same update as the old walker.
     pub(super) fn patch_icon_batch(&mut self, icons: &HashMap<String, String>) {
-        self.search_revision = self.search_revision.wrapping_add(1);
-        let rows = self
-            .full_catalog_apps
-            .iter_mut()
-            .chain(&mut self.full_merged_catalog_apps)
-            .chain(&mut self.local_library_summaries)
-            .chain(&mut self.search_local_apps)
-            .chain(&mut self.online_apps)
-            .chain(&mut self.uncataloged_extra_apps)
-            .chain(self.recently_viewed.iter_mut().map(|r| &mut r.summary));
-        for row in rows {
-            if let Some(icon) = icons.get(&canonical_lookup_id(&row.core.id)) {
-                row.core.icon.clone_from(icon);
+        if icons.is_empty() {
+            return;
+        }
+        let first = self.merged_positions();
+        let first_hits: Vec<_> = icons
+            .iter()
+            .filter_map(|(key, icon)| first.get(key).map(|&index| (index, icon)))
+            .collect();
+        let duplicates = self.icon_indexes.merged_duplicates.get_or_init(|| {
+            let mut out: IconPositions = HashMap::new();
+            if first.len() != self.full_merged_catalog_apps.len() {
+                for (index, app) in self.full_merged_catalog_apps.iter().enumerate() {
+                    crate::frame_trace::count("24.icon.index_row");
+                    let key = canonical_lookup_id(&app.core.id);
+                    if first.get(&key) != Some(&index) {
+                        out.entry(key).or_default().push(index);
+                    }
+                }
             }
+            out
+        });
+        for (index, icon) in first_hits {
+            patch_one_icon(&mut self.full_merged_catalog_apps[index], icon);
+        }
+        patch_indexed_icons(&mut self.full_merged_catalog_apps, duplicates, icons);
+        macro_rules! patch {
+            ($rows:ident, $index:ident) => {{
+                let positions = self
+                    .icon_indexes
+                    .$index
+                    .get_or_init(|| icon_positions(self.$rows.iter()));
+                patch_indexed_icons(&mut self.$rows, positions, icons)
+            }};
+        }
+        patch!(full_catalog_apps, raw);
+        patch!(local_library_summaries, local);
+        let local_search_changed = patch!(search_local_apps, search);
+        let online_changed = patch!(online_apps, online);
+        patch!(uncataloged_extra_apps, extra);
+        let recents = self
+            .icon_indexes
+            .recents
+            .get_or_init(|| icon_positions(self.recently_viewed.iter().map(|row| &row.summary)));
+        for (key, icon) in icons {
+            if let Some(indices) = recents.get(key) {
+                for &index in indices {
+                    patch_one_icon(&mut self.recently_viewed[index].summary, icon);
+                }
+            }
+        }
+        if local_search_changed || online_changed {
+            self.search_revision = self.search_revision.wrapping_add(1);
         }
     }
 
@@ -375,13 +788,6 @@ impl CatalogStore {
         if key.is_empty() {
             return;
         }
-        if !detail.core.platforms.is_empty()
-            && self
-                .merged_by_key(&key)
-                .is_some_and(|row| row.core.platforms != detail.core.platforms)
-        {
-            self.platform_revision = self.platform_revision.wrapping_add(1);
-        }
         let apply_one = |core: &mut yezi_core::models::AppCore| {
             core.stars = detail.core.stars;
             core.forks = detail.core.forks;
@@ -411,14 +817,25 @@ impl CatalogStore {
             }
         };
         let patch_slice = |items: &mut [AppSummary]| {
+            let (mut platforms_changed, mut stars_changed) = (false, false);
             for item in items {
                 if canonical_lookup_id(&item.core.id) == key {
+                    platforms_changed |= !detail.core.platforms.is_empty()
+                        && item.core.platforms != detail.core.platforms;
+                    stars_changed |= item.core.stars != detail.core.stars;
                     apply_one(&mut item.core);
                 }
             }
+            (platforms_changed, stars_changed)
         };
         patch_slice(&mut self.full_catalog_apps);
-        patch_slice(&mut self.full_merged_catalog_apps);
+        let (platforms_changed, stars_changed) = patch_slice(&mut self.full_merged_catalog_apps);
+        if platforms_changed {
+            self.platform_revision = self.platform_revision.wrapping_add(1);
+        }
+        if stars_changed {
+            self.category_order_revision = self.category_order_revision.wrapping_add(1);
+        }
         self.search_revision = self.search_revision.wrapping_add(1);
         patch_slice(&mut self.search_local_apps);
         patch_slice(&mut self.online_apps);

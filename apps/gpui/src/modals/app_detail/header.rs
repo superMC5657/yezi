@@ -16,7 +16,7 @@ use crate::stores::{
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::{
     build_app_repo_url, format_bytes, format_cached_time_hhmm, format_homepage_display, host_os,
-    platform_icon, resolve_external_homepage_url,
+    platform_icon,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, Context,
@@ -147,6 +147,7 @@ pub struct DetailHeaderState<'a> {
     pub is_starred: bool,
     pub is_starring: bool,
     pub star_unknown: bool,
+    pub stars: u64,
     pub is_loading: bool,
     pub is_refreshing: bool,
     pub refresh_success_notice: bool,
@@ -166,6 +167,7 @@ pub fn render_detail_header(
         is_starred,
         is_starring,
         star_unknown,
+        stars,
         is_loading,
         is_refreshing,
         refresh_success_notice,
@@ -222,7 +224,12 @@ pub fn render_detail_header(
     );
 
     let repo_url = build_app_repo_url(snap.forge_host.as_deref(), &snap.owner, &snap.repo);
-    let homepage_url = resolve_external_homepage_url(snap.homepage.as_deref(), &repo_url);
+    let homepage_url = yezi_core::models::homepage::external_homepage(
+        snap.homepage.as_deref(),
+        snap.forge_host.as_deref(),
+        &snap.owner,
+        &snap.repo,
+    );
     let homepage_display = homepage_url.as_deref().map(format_homepage_display);
 
     let move_in_state = resolve_move_in_state(&snap.summary, is_custom_existing);
@@ -460,10 +467,7 @@ pub fn render_detail_header(
                                         theme,
                                     )
                                     .debug_selector(|| {
-                                        format!(
-                                            "detail-star-{is_starring}-{is_starred}-{}",
-                                            snap.stars
-                                        )
+                                        format!("detail-star-{is_starring}-{is_starred}-{}", stars)
                                     })
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(star_tip.clone()).build(window, cx)
@@ -528,10 +532,10 @@ pub fn render_detail_header(
                                                     return;
                                                 }
                                                 store_move.update(cx, |s, cx| {
-                                                    s.move_in_to_draft(
-                                                        summary_for_move.clone(),
-                                                        cx,
-                                                    );
+                                                    let mut summary =
+                                                        summary_for_move.as_ref().clone();
+                                                    summary.core.stars = stars;
+                                                    s.move_in_to_draft(summary, cx);
                                                 });
                                             },
                                         ),
@@ -805,7 +809,7 @@ pub fn render_detail_header(
                         .items_center()
                         .gap(px(4.0))
                         .flex_wrap()
-                        .child(modal_tag().child(StarTag::new(snap.stars)))
+                        .child(modal_tag().child(StarTag::new(stars)))
                         .when(
                             !snap.license.trim().is_empty() && snap.license != "...",
                             |row| row.child(modal_tag().child(snap.license.clone())),

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import i18n from '../i18n';
 import { FavoritesView } from './FavoritesView';
+import * as icons from '../services/iconStore';
 import { makeApp } from './test-utils/filterFixture';
 import { makeFavoritePlaceholderSummary } from '../app/favoritesUncataloged';
 
@@ -320,4 +321,21 @@ describe('favorites & watched counts, platform spread and empty states', () => {
     expect(await screen.findByRole('heading', { name: '分享应用合集' })).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: 'WinTool' })).toBeTruthy();
   });
+});
+
+it('does not schedule either icon batch for search edits that leave both row sets unchanged', () => {
+  const queue = vi.spyOn(icons, 'queueAssembledRowIcons').mockImplementation(() => {});
+  const local = makeApp({ id: 'fixture/atlas', name: 'Atlas', icon: 'https://fixture.invalid/atlas.png' });
+  const watched = makeApp({ id: 'fixture/atlantis', name: 'Atlantis', icon: 'https://fixture.invalid/atlantis.png' });
+  const view = render(<FavoritesView apps={[local, watched]} favoriteIds={new Set([local.id])} watchedIds={new Set([watched.id])} />);
+  expect(queue).toHaveBeenCalledTimes(2);
+  queue.mockClear();
+  const input = view.container.querySelector('input')!;
+  for (const text of ['a', 'at', 'atl']) fireEvent.change(input, { target: { value: text } });
+  expect(view.container.textContent).toContain('Atlas');
+  expect(queue).not.toHaveBeenCalled();
+  // A new visible set still queues, but does not repeat work for the unchanged favorites.
+  fireEvent.change(input, { target: { value: 'atlas' } });
+  expect(queue).toHaveBeenCalledTimes(1);
+  expect(queue).toHaveBeenCalledWith([]);
 });

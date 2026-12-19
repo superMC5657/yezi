@@ -27,9 +27,16 @@ function getMissingScopes(user: OAuthUser | null): MissingOAuthScope[] {
   return missing;
 }
 
-export const OAuthAccountCard: React.FC = () => {
+interface OAuthAccountCardProps {
+  /** The application owns identity; standalone cards leave this unset. */
+  oauthUser?: OAuthUser | null;
+}
+
+export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser }) => {
   const { t } = useTranslation();
-  const [user, setUser] = useState<OAuthUser | null>(null);
+  const [standaloneUser, setUser] = useState<OAuthUser | null>(null);
+  const managed = oauthUser !== undefined;
+  const user = managed ? oauthUser : standaloneUser;
   const [isLoadingUser, setIsLoadingUser] = useState(true);
   const [session, setSession] = useState<DeviceSession | null>(null);
   const [isStarting, setIsStarting] = useState(false);
@@ -42,30 +49,35 @@ export const OAuthAccountCard: React.FC = () => {
   const pollGeneration = useRef(0);
   const mountedRef = useRef(true);
 
+  const userRead = useRef(0);
   const loadUser = async () => {
+    const seq = ++userRead.current;
     setIsLoadingUser(true);
     try {
       const u = await tauriApi.getOAuthUser();
-      if (mountedRef.current) setUser(u);
+      if (mountedRef.current && seq === userRead.current) setUser(u);
     } catch {
-      if (mountedRef.current) setUser(null);
+      // A failed read is not proof of logout.
     } finally {
-      if (mountedRef.current) setIsLoadingUser(false);
+      if (mountedRef.current && seq === userRead.current) setIsLoadingUser(false);
     }
   };
 
   useEffect(() => {
     mountedRef.current = true;
-    loadUser();
-    const refresh = () => loadUser();
-    window.addEventListener('yezi:oauth-changed', refresh);
+    const refresh = () => void loadUser();
+    if (!managed) {
+      refresh();
+      window.addEventListener('yezi:oauth-changed', refresh);
+    }
     return () => {
       mountedRef.current = false;
+      ++userRead.current;
       window.removeEventListener('yezi:oauth-changed', refresh);
       pollGeneration.current += 1;
       stopPolling();
     };
-  }, []);
+  }, [managed]);
 
   const stopPolling = () => {
     if (pollTimerRef.current) {
@@ -97,7 +109,6 @@ export const OAuthAccountCard: React.FC = () => {
           stopPolling();
           setSession(null);
           setError(null);
-          await loadUser();
           // 设备码授权在浏览器里完成，回到应用时这是唯一的完成提示。
           notifyToast(t('oauth.login_success'), 'success');
           window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
@@ -201,7 +212,7 @@ export const OAuthAccountCard: React.FC = () => {
       notifyToast(t('oauth.logout_failed', { error: String(e) }), 'error');
       return;
     }
-    setUser(null);
+    if (!managed) setUser(null);
     window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
   };
 
@@ -222,7 +233,7 @@ export const OAuthAccountCard: React.FC = () => {
             <span>{t('oauth.title')}</span>
           </span>
         </div>
-        {isLoadingUser ? (
+        {!managed && isLoadingUser ? (
           <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>{t('oauth.loading_user')}</span>
         ) : user ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

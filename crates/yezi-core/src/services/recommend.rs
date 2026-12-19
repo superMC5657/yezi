@@ -239,14 +239,16 @@ pub fn get_affinity_profile_summary(state: &AppState) -> crate::AppResult<Affini
 
 /// 立即同步推荐画像：拉取登录账号的 Star / Fork / 自有仓库写入 `user_repo_signals`（ETag 条件请求）。
 pub async fn sync_affinity_signals(state: &AppState) -> crate::AppResult<usize> {
-    let token = crate::services::resolve_active_github_token(state)
+    let auth = yezi_catalog::RequestCredential::github(state)?;
+    let token = auth
+        .token()
         .ok_or_else(|| "请先在「设置」中登录 GitHub 账号".to_string())?;
-    let count = state
-        .scope(crate::recommend::sync_github_affinity_signals_bg(
-            &state.db, &token, None,
-        ))
+    let count = auth
+        .scope(
+            &state.signals,
+            crate::recommend::sync_github_affinity_signals_bg(&state.db, token, None),
+        )
         .await?;
-    state.notify_affinity_updated();
     Ok(count)
 }
 

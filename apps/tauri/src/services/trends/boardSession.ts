@@ -1,3 +1,4 @@
+import { isResolvedLocalAssetUrl } from '../localAssetUrl';
 /**
  * 趋势榜 `TrendBoardSession` 会话控制器：管理抓榜水合、enrich/lite 补验、settle 兜底与事件同步。
  */
@@ -27,7 +28,7 @@ import {
   runLiteBatch,
   scheduleSettleConfirm,
   unionConfirmedSets,
-  type LiteFetch,
+  type LiteBatchFetch,
 } from '../../lib/platformFilter';
 import { normalizeId } from '../normalizeId';
 import { isPersistableIcon } from './cache';
@@ -93,7 +94,7 @@ export interface TrendBoardSession {
     rawItems: ReadonlyArray<DisplayTrendItem>;
     activeBoard: TrendBoardId;
     globalConfirmed?: ReadonlySet<string>;
-    fetchLite: LiteFetch;
+    fetchBatch: LiteBatchFetch;
   }): void;
   scheduleSettle(params: {
     trendResult: TrendsResult | null;
@@ -375,7 +376,7 @@ export function createTrendBoardSession(
         }
         if (next !== prevEnriched) {
           updateEnrichedApps(next);
-          if (typeof icon === 'string' && !icon.startsWith('data:')) {
+          if (typeof icon === 'string' && !isResolvedLocalAssetUrl(icon)) {
             for (const k of Object.keys(next)) {
               if (next[k] !== prevEnriched[k] && !isPrivateKey(k)) patchFreshRepoCard(k, next[k]);
             }
@@ -504,7 +505,7 @@ export function createTrendBoardSession(
       });
     },
 
-    syncLiteVerify({ trendResult, rawItems, globalConfirmed, fetchLite }) {
+    syncLiteVerify({ trendResult, rawItems, globalConfirmed, fetchBatch }) {
       if (trendResult?.status !== 'ok' || globalConfirmed === undefined) return;
       const combinedConfirmed = unionConfirmedSets(globalConfirmed, confirmedOtherIds);
       const seq = liteSeqGuard.capture();
@@ -525,7 +526,7 @@ export function createTrendBoardSession(
         try {
           const { patched, confirmedEmpty } = await runLiteBatch(
             runTargets,
-            fetchLite,
+            fetchBatch,
             () => epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq),
           );
           if (epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq)) return;

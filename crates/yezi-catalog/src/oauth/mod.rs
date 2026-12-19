@@ -187,21 +187,25 @@ pub(crate) async fn authed_req(
     token: &str,
     body: Option<serde_json::Value>,
     send_err: &str,
-) -> Result<reqwest::Response, String> {
+) -> Result<yezi_net::executor::HttpResponse, String> {
+    let headers = star::auth_headers(token)?;
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
+    let quota_order = quota.order();
     let mut req = crate::shared_http_client()
         .request(method.clone(), url)
-        .headers(star::auth_headers(token)?);
+        .headers(headers);
     if method == reqwest::Method::PUT && body.is_none() {
         req = req.header("Content-Length", "0");
     }
     if let Some(b) = body {
         req = req.json(&b);
     }
-    let resp = req
-        .send()
+    let resp = send_api(req)
         .await
-        .map_err(|e| format!("{}: {}", send_err, e))?;
-    crate::notify_rate_limit("github.com", resp.headers());
+        .map_err(|e| format!("{send_err}: {e}"))?;
+    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
+    auth_attempt.check_401(resp.status().as_u16(), "op=authenticated-github-request");
     Ok(resp)
 }
 
@@ -214,7 +218,6 @@ pub(crate) fn map_auth_status(
     forbidden_msg: &str,
 ) -> Result<(), String> {
     if code == 401 {
-        crate::check_auth_expired(code, op_ctx);
         return Err(unauthorized_msg.to_string());
     }
     if code == 403 {
@@ -226,21 +229,37 @@ pub(crate) fn map_auth_status(
     Ok(())
 }
 
+async fn send_api(
+    req: reqwest::RequestBuilder,
+) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
+    use yezi_net::executor::{send, success_body, MAX_API_BYTES};
+    send(
+        req,
+        crate::github::http::api_timeout(),
+        MAX_API_BYTES,
+        success_body,
+    )
+    .await
+}
+
 /// Device Flow 共用 POST：JsonApi 预设 + json body 收敛于此，调用方自行映射 transport 错误以保留文案差异。
 async fn post_oauth_json(
     url: &str,
     body: &serde_json::Value,
-) -> Result<reqwest::Response, reqwest::Error> {
-    crate::shared_http_client()
+) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
+    let req = crate::shared_http_client()
         .post(url)
         .headers(crate::forge::http::preset_headers(
             crate::forge::http::ApiPreset::JsonApi,
             None,
             crate::forge::http::AuthScheme::Bearer,
         ))
-        .json(body)
-        .send()
-        .await
+        .json(body);
+    use yezi_net::executor::{send, BodyMode};
+    send(req, crate::github::http::api_timeout(), 1024 * 1024, |_| {
+        BodyMode::RejectOverflow
+    })
+    .await
 }
 
 /// 发起 Device Flow：向 GitHub 申请 `device_code` 与用户验证码。
@@ -267,7 +286,6 @@ pub async fn request_device_code(client_id: &str) -> Result<DeviceStartResult, S
     }
     let body: DeviceCodeResponse = resp
         .json()
-        .await
         .map_err(|e| format!("解析设备验证码响应失败: {}", e))?;
     Ok(body.into())
 }
@@ -287,10 +305,7 @@ pub async fn poll_device_once(
     )
     .await
     .map_err(|e| format!("连接 GitHub 授权服务失败: {}", e))?;
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取授权响应失败: {}", e))?;
+    let text = resp.text();
     Ok(classify_device_poll(&text))
 }
 
@@ -304,6 +319,21 @@ pub fn should_refetch_oauth_user(stored: Option<&OAuthUser>) -> bool {
         Some(u) if u.has_list_scope && u.has_org_scope => false,
         _ => true,
     }
+}
+
+/// Preserve lookup and malformed data errors instead of representing them as logout.
+pub fn read_oauth_user_snapshot(
+    db: &crate::db::Database,
+) -> crate::AppResult<(Option<OAuthUser>, bool)> {
+    let stored = db
+        .get_setting(SETTING_OAUTH_USER)?
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?;
+    let has_token = db
+        .get_setting(SETTING_OAUTH_TOKEN)?
+        .is_some_and(|s| !s.trim().is_empty());
+    Ok((stored, has_token))
 }
 
 /// 从本地 DB 读取 OAuth 用户快照及是否持有 OAuth 令牌。
@@ -324,11 +354,21 @@ pub fn load_oauth_user_snapshot(db: &crate::db::Database) -> (Option<OAuthUser>,
 }
 
 /// 持久化 OAuth 登录令牌与用户快照。
-pub fn save_oauth_session(db: &crate::db::Database, token: &str, user: Option<&OAuthUser>) {
-    let _ = db.set_setting(SETTING_OAUTH_TOKEN, token);
-    if let Some(u) = user {
-        save_oauth_user_snapshot(db, u);
-    }
+pub fn save_oauth_session(
+    db: &crate::db::Database,
+    token: &str,
+    user: Option<&OAuthUser>,
+) -> crate::AppResult<()> {
+    db.with_immediate_app_transaction(|| {
+        db.set_setting(SETTING_OAUTH_TOKEN, token)?;
+        if let Some(user) = user {
+            db.set_setting(SETTING_OAUTH_USER, &serde_json::to_string(user)?)?;
+        } else {
+            db.remove_setting(SETTING_OAUTH_USER)?;
+        }
+        db.advance_oauth_quota_owner()?;
+        Ok(())
+    })
 }
 
 /// 持久化 OAuth 用户快照。
@@ -422,6 +462,7 @@ fn collect_private_repo_ids(db: &crate::db::Database) -> Vec<String> {
 /// 手动登出无论是否存在 `github.com` 主机 PAT 回退，均清除账号 A 的私有快照（`@me:` Star 列表、
 /// 私有富卡、私有搜索列表、`user_repo_signals` 与 `user_stars`）；401 失效在无主机令牌兜底时一并清除。
 pub fn revoke_oauth_session(
+    context: &crate::CatalogContext,
     db: &crate::db::Database,
     token_cache: &std::sync::Mutex<Option<String>>,
     reason: RevokeReason,
@@ -445,7 +486,7 @@ pub fn revoke_oauth_session(
     let private_ids = collect_private_repo_ids(db);
     let _ = db.delete_private_app_details_and_ids(&private_ids);
     let _ = db.delete_repo_etags_for_ids(&private_ids);
-    crate::github::readme_fetch::clear_readme_memo_caches();
+    context.readme.clear_readme_memo_caches();
 
     if reason == RevokeReason::ManualLogout || fallback.is_none() {
         let _ = db.delete_starred_feed_cache_by_scope_prefix("@me:");

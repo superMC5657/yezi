@@ -143,13 +143,7 @@ impl PendingDraftForm {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = Locale::current(cx);
         let section_prefs = YeziGlobal::try_global(cx)
-            .and_then(|g| {
-                g.core
-                    .settings()
-                    .ui_prefs_get(PENDING_SECTIONS_PREF_KEY)
-                    .ok()
-                    .flatten()
-            })
+            .and_then(|g| g.ui_pref(PENDING_SECTIONS_PREF_KEY))
             .map(|raw| parse_pending_section_prefs(Some(raw.as_str())))
             .unwrap_or_default();
 
@@ -330,10 +324,7 @@ impl PendingDraftForm {
         self.section_prefs.toggle(section);
         if let Some(global) = YeziGlobal::try_global(cx) {
             let json = serialize_pending_section_prefs(&self.section_prefs);
-            let _ = global
-                .core
-                .settings()
-                .ui_prefs_set(PENDING_SECTIONS_PREF_KEY, &json);
+            drop(global.set_ui_pref(cx, PENDING_SECTIONS_PREF_KEY, json));
         }
         cx.notify();
     }

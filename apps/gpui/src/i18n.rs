@@ -1,14 +1,14 @@
 //! 双语国际化引擎（编译期嵌入 `zh-CN.json` / `en-US.json`，支持点分键查询、`{{var}}` 插值与复数后缀）。
 
-use gpui::{App, Global};
+use gpui::{App, Global, SharedString};
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::LazyLock;
 use yezi_core::models::{AppCore, AppSummary};
 
-const ZH_CN_RAW: &str = include_str!("../locales/zh-CN.json");
-const EN_US_RAW: &str = include_str!("../locales/en-US.json");
+const ZH_CN_RAW: &str = include_str!("../../../assets/locales/zh-CN.json");
+const EN_US_RAW: &str = include_str!("../../../assets/locales/en-US.json");
 
 static CATALOG: LazyLock<I18nCatalog> = LazyLock::new(|| {
     I18nCatalog::from_json_strs(ZH_CN_RAW, EN_US_RAW)
@@ -116,8 +116,8 @@ impl TryFrom<&str> for Locale {
 }
 
 struct I18nCatalog {
-    zh_cn: HashMap<String, String>,
-    en_us: HashMap<String, String>,
+    zh_cn: HashMap<String, SharedString>,
+    en_us: HashMap<String, SharedString>,
 }
 
 impl I18nCatalog {
@@ -127,21 +127,21 @@ impl I18nCatalog {
         Ok(Self { zh_cn, en_us })
     }
 
-    fn map_for(&self, locale: Locale) -> &HashMap<String, String> {
+    fn map_for(&self, locale: Locale) -> &HashMap<String, SharedString> {
         match locale {
             Locale::ZhCn => &self.zh_cn,
             Locale::EnUs => &self.en_us,
         }
     }
 
-    fn lookup(&self, locale: Locale, key: &str) -> Option<&str> {
+    fn lookup(&self, locale: Locale, key: &str) -> Option<&SharedString> {
         if let Some(val) = self.map_for(locale).get(key) {
-            return Some(val.as_str());
+            return Some(val);
         }
         if locale != Locale::EnUs {
             if let Some(en_val) = self.en_us.get(key) {
                 warn_missing_key(locale, key, "falling back to en-US");
-                return Some(en_val.as_str());
+                return Some(en_val);
             }
         }
         None
@@ -155,11 +155,19 @@ impl I18nCatalog {
         key
     }
 
+    fn t_static(&self, locale: Locale, key: &'static str) -> SharedString {
+        if let Some(val) = self.lookup(locale, key) {
+            return val.clone();
+        }
+        warn_missing_key(locale, key, "falling back to raw key");
+        SharedString::new_static(key)
+    }
+
     fn t_args(&self, locale: Locale, key: &str, args: &[(&str, &str)]) -> String {
-        let template = if let Some(val) = self.lookup(locale, key) {
+        let template = if let Some(val) = self.lookup(locale, key).map(SharedString::as_str) {
             val
         } else if let Some(plural_key) = resolve_plural_key(key, args) {
-            if let Some(val) = self.lookup(locale, &plural_key) {
+            if let Some(val) = self.lookup(locale, &plural_key).map(SharedString::as_str) {
                 val
             } else {
                 warn_missing_key(locale, key, "falling back to raw key");
@@ -224,7 +232,7 @@ fn interpolate(template: &str, args: &[(&str, &str)]) -> String {
 /// `serde_json` 流式种子：把嵌套 locale 对象扁平化为点分键表；叶子只允许字符串，键重复时报错。
 struct FlattenSeed<'a> {
     prefix: String,
-    out: &'a mut HashMap<String, String>,
+    out: &'a mut HashMap<String, SharedString>,
 }
 
 impl<'de> serde::de::DeserializeSeed<'de> for FlattenSeed<'_> {
@@ -248,7 +256,7 @@ impl<'de> serde::de::Visitor<'de> for FlattenSeed<'_> {
         }
         if self
             .out
-            .insert(self.prefix.clone(), v.to_string())
+            .insert(self.prefix.clone(), SharedString::new(v))
             .is_some()
         {
             return Err(E::custom(format!("duplicate key `{}`", self.prefix)));
@@ -272,7 +280,7 @@ impl<'de> serde::de::Visitor<'de> for FlattenSeed<'_> {
     }
 }
 
-fn parse_and_flatten(raw: &str, label: &str) -> Result<HashMap<String, String>, String> {
+fn parse_and_flatten(raw: &str, label: &str) -> Result<HashMap<String, SharedString>, String> {
     use serde::de::DeserializeSeed;
 
     let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(raw);
@@ -291,6 +299,11 @@ fn parse_and_flatten(raw: &str, label: &str) -> Result<HashMap<String, String>, 
 /// 按给定语言查询静态翻译文案；缺失时先回退英文再回退原 `key`。
 pub fn t(locale: Locale, key: &str) -> &str {
     CATALOG.t(locale, key)
+}
+
+/// Reuse the parsed shared value (or the static missing key) without allocating per render.
+pub fn t_static(locale: Locale, key: &'static str) -> SharedString {
+    CATALOG.t_static(locale, key)
 }
 
 /// 按给定语言查询翻译文案并替换 `{{var}}` 占位符（支持 i18next `_one` / `_other` 复数后缀）。
@@ -404,7 +417,7 @@ mod tests {
         let non_count_whitelist: BTreeSet<&str> = ["arch"].into_iter().collect();
 
         for (lang, raw) in [("zh-CN", ZH_CN_RAW), ("en-US", EN_US_RAW)] {
-            let flat: BTreeMap<String, String> = parse_and_flatten(raw, lang)
+            let flat: BTreeMap<String, SharedString> = parse_and_flatten(raw, lang)
                 .expect("locale parses")
                 .into_iter()
                 .collect();
@@ -472,16 +485,50 @@ mod tests {
             "3 items"
         );
 
-        let runtime_missing = "non_existent.runtime_key";
-        assert_eq!(t(Locale::ZhCn, runtime_missing), runtime_missing);
-        assert_eq!(t(Locale::EnUs, runtime_missing), runtime_missing);
+        let runtime_missing = ["non_existent", "runtime_key"].join(".");
+        for locale in [Locale::ZhCn, Locale::EnUs] {
+            let result = t(locale, &runtime_missing);
+            assert_eq!(result, runtime_missing);
+            assert_eq!(result.as_ptr(), runtime_missing.as_ptr());
+        }
+    }
+
+    #[test]
+    fn static_translation_reuses_long_text_and_the_missing_literal() {
+        for locale in [Locale::ZhCn, Locale::EnUs] {
+            assert_eq!(
+                t_static(locale, "common.save").as_str(),
+                t(locale, "common.save")
+            );
+        }
+        let key = "settings.persist_failed";
+        let first = t_static(Locale::EnUs, key);
+        let second = t_static(Locale::EnUs, key);
+        assert_eq!(first.as_str(), t(Locale::EnUs, key));
+        assert!(first.len() > 24);
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        let missing = "fixture.intentionally.missing.static.key";
+        assert_eq!(t_static(Locale::EnUs, missing).as_ptr(), missing.as_ptr());
+
+        let fallback = I18nCatalog::from_json_strs(
+            "{}",
+            r#"{"key": "An English-only translation long enough to share"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            fallback.t_static(Locale::ZhCn, "key").as_ptr(),
+            fallback.t(Locale::EnUs, "key").as_ptr()
+        );
     }
 
     #[test]
     fn json_parser_decodes_unicode_escapes_and_rejects_invalid_structures() {
         let parsed =
             parse_and_flatten(r#"{"a": {"b": "hi \u4E2D\u6587 \uD83C\uDF31"}}"#, "test").unwrap();
-        assert_eq!(parsed.get("a.b").map(String::as_str), Some("hi 中文 🌱"));
+        assert_eq!(
+            parsed.get("a.b").map(SharedString::as_str),
+            Some("hi 中文 🌱")
+        );
 
         assert!(parse_and_flatten(r#"{"a": [1, 2]}"#, "test").is_err());
         assert!(parse_and_flatten(r#"{"a": 123}"#, "test").is_err());
@@ -624,6 +671,8 @@ mod tests {
                 prev.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'.');
             let matched_len = if boundary_ok && stripped[i..].starts_with("t_args") {
                 Some(6)
+            } else if boundary_ok && stripped[i..].starts_with("t_static") {
+                Some("t_static".len())
             } else if boundary_ok && stripped[i..].starts_with('t') {
                 Some(1)
             } else {
@@ -710,6 +759,89 @@ mod tests {
             }
         }
         None
+    }
+
+    fn placeholders(mut text: &str) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        while let Some((_, after)) = text.split_once("{{") {
+            let Some((name, rest)) = after.split_once("}}") else {
+                panic!("unclosed translation placeholder: {after:?}");
+            };
+            assert!(!name.trim().is_empty(), "empty translation placeholder");
+            names.insert(name.trim());
+            text = rest;
+        }
+        names
+    }
+
+    #[test]
+    fn shared_catalog_has_matching_placeholders_and_no_retired_leaves() {
+        for (key, en) in &CATALOG.en_us {
+            let zh = CATALOG.zh_cn.get(key).expect("matching zh-CN key");
+            assert_eq!(placeholders(en), placeholders(zh), "{key}");
+        }
+        for (key, names) in [
+            (
+                "collection.preview.batch_install_partial",
+                &["failed", "skipped", "success"][..],
+            ),
+            ("client_update.manual_install_deb", &["path"][..]),
+            ("client_update.relaunch_failed", &["error"][..]),
+            ("settings.quota_remaining", &["limit", "remaining"][..]),
+        ] {
+            assert_eq!(
+                placeholders(&CATALOG.en_us[key]),
+                names.iter().copied().collect(),
+                "{key}"
+            );
+        }
+
+        let old = include_str!("../../../tests/fixtures/retired-locale-keys.txt");
+        for key in old.lines() {
+            assert!(
+                !CATALOG.zh_cn.contains_key(key),
+                "retired key returned: {key}"
+            );
+            assert!(
+                !CATALOG.en_us.contains_key(key),
+                "retired key returned: {key}"
+            );
+        }
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(!manifest.join("locales").exists());
+        assert!(!manifest.join("../tauri/src/locales").exists());
+    }
+
+    #[test]
+    fn static_translation_call_keys_are_also_scanned() {
+        assert_eq!(
+            extract_i18n_call_keys(
+                r#"t_static(locale, "nav.items.home"); t_args(locale, "settings.persist_failed", args)"#
+            ),
+            ["nav.items.home", "settings.persist_failed"],
+        );
+    }
+
+    #[test]
+    fn shared_dynamic_plural_reasons_keep_their_interpolation() {
+        for (locale, expected) in [
+            (
+                Locale::ZhCn,
+                "合集安装：成功 2 款，失败 3 款，跳过或取消 5 款",
+            ),
+            (
+                Locale::EnUs,
+                "Collection install: 2 succeeded · 3 failed · 5 skipped or cancelled",
+            ),
+        ] {
+            let runtime_key = ["collection", "preview", "batch_install_partial"].join(".");
+            let result = t_args(
+                locale,
+                &runtime_key,
+                &[("success", "2"), ("failed", "3"), ("skipped", "5")],
+            );
+            assert_eq!(result, expected);
+        }
     }
 
     #[test]

@@ -145,33 +145,110 @@ fn recently_viewed_deferred(
     limit: usize,
 ) -> crate::AppResult<(Vec<RecentRow>, Vec<DeferredIcon>)> {
     let entries = db.get_recently_viewed_entries(limit)?;
-    let mut result = Vec::with_capacity(entries.len());
-    let mut pendings = Vec::with_capacity(entries.len());
-    for (id, viewed_at) in entries {
-        let summary = if let Some(item) = catalog.get_catalog_item(&id) {
-            let mut summary = catalog.item_to_stamped_summary(&item);
-            heal_placeholder_summary(db, &mut summary);
-            summary
-        } else if let Some(mut summary) = recent_detail_summary_without_icon(db, &id) {
+    let candidates: Vec<_> = entries
+        .into_iter()
+        .map(|(id, viewed_at)| {
+            if let Some(item) = catalog.get_catalog_item(&id) {
+                (
+                    viewed_at,
+                    Some(catalog.item_to_stamped_summary(&item)),
+                    Vec::new(),
+                    None,
+                )
+            } else {
+                let detail_keys = recent_detail_keys(&id);
+                let card_key = crate::forge::canonical_app_id(id.trim());
+                (viewed_at, None, detail_keys, card_key)
+            }
+        })
+        .collect();
+    let detail_ids: Vec<_> = candidates
+        .iter()
+        .flat_map(|(_, _, keys, _)| keys.iter().cloned())
+        .collect();
+    let details = db
+        .get_recent_app_detail_summaries_batch(&detail_ids)
+        .unwrap_or_default();
+    let card_ids: Vec<_> = candidates
+        .iter()
+        .filter_map(|(_, _, detail_keys, card)| {
+            (!detail_keys.iter().any(|id| details.contains_key(id)))
+                .then_some(card.as_ref())
+                .flatten()
+                .cloned()
+        })
+        .collect();
+    let cards = db
+        .get_repo_card_snapshots_batch(&card_ids)
+        .unwrap_or_default();
+
+    let mut result = Vec::with_capacity(candidates.len());
+    let mut needs_heal = Vec::with_capacity(candidates.len());
+    for (viewed_at, primary, keys, card) in candidates {
+        let (summary, heal) = if let Some(summary) = primary {
+            (summary, true)
+        } else if let Some(detail) = keys.iter().find_map(|id| details.get(id)) {
+            let mut summary = DetailRepository::detail_summary_without_icon(detail.clone());
             catalog.stamp_summary(&mut summary);
-            summary
+            (summary, true)
+        } else if let Some(card) = card
+            .as_ref()
+            .and_then(|id| cards.get(id))
+            .and_then(|s| s.card.as_ref())
+        {
+            let mut summary = card.summary.clone();
+            catalog.stamp_summary(&mut summary);
+            (summary, false)
         } else {
             continue;
         };
-        pendings.push(PendingIcon::confirmed(
-            &summary.core.id,
-            &summary.core.owner,
-            &summary.core.repo,
+        let heal = heal && needs_description_heal(&summary);
+        needs_heal.push((
+            heal,
+            if heal {
+                description_urls(&summary)
+            } else {
+                None
+            },
         ));
         result.push((summary, viewed_at));
     }
+    let endpoints = needs_heal
+        .iter()
+        .filter(|(heal, _)| *heal)
+        .filter_map(|(_, urls)| urls.as_ref())
+        .flat_map(|urls| urls.iter().cloned())
+        .collect::<Vec<_>>();
+    let descriptions = db.get_etag_entries_batch(&endpoints).unwrap_or_default();
+    for ((summary, _), (heal, urls)) in result.iter_mut().zip(needs_heal) {
+        if heal {
+            let real = urls.into_iter().flatten().find_map(|url| {
+                crate::github::detail_fetch::real_description_from_payload(
+                    &descriptions.get(&url)?.payload_json,
+                )
+            });
+            set_healed_description(summary, real);
+        }
+    }
+    let pendings = result
+        .iter()
+        .map(|(s, _)| PendingIcon::confirmed(&s.core.id, &s.core.owner, &s.core.repo))
+        .collect::<Vec<_>>();
     Ok((result, crate::icons::plan_pending_icons(db, &pendings)))
 }
 
 /// 最近浏览未收录行的本地回退（叠加确认图标，测试入口）。
 #[cfg(test)]
 pub(crate) fn recent_detail_summary(db: &crate::db::Database, id: &str) -> Option<AppSummary> {
-    let mut summary = recent_detail_summary_without_icon(db, id)?;
+    let keys = recent_detail_keys(id);
+    let rows = db.get_recent_app_detail_summaries_batch(&keys).ok()?;
+    let mut summary = if let Some(detail) = keys.iter().find_map(|k| rows.get(k)) {
+        let mut summary = DetailRepository::detail_summary_without_icon(detail.clone());
+        heal_placeholder_summary(db, &mut summary);
+        summary
+    } else {
+        DetailRepository::repo_card_summary_without_icon(db, id)?
+    };
     let jobs = crate::icons::plan_pending_icons(
         db,
         &[PendingIcon::confirmed(
@@ -184,53 +261,73 @@ pub(crate) fn recent_detail_summary(db: &crate::db::Database, id: &str) -> Optio
     Some(summary)
 }
 
-/// 最近浏览未收录行：按多种 id 形态顺序查 `app_details`（离线仍可读），无详情行回退单仓富卡。
-fn recent_detail_summary_without_icon(db: &crate::db::Database, id: &str) -> Option<AppSummary> {
+/// Keep the old exact → canonical → bare → GitHub-qualified fallback order.
+fn recent_detail_keys(id: &str) -> Vec<String> {
     let trimmed = id.trim();
     if trimmed.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let mut keys: Vec<String> = Vec::new();
+    let mut keys = Vec::with_capacity(4);
     let mut push_unique = |k: String| {
-        if !k.trim().is_empty() && !keys.contains(&k) {
+        let k = k.to_lowercase();
+        if !keys.contains(&k) {
             keys.push(k);
         }
     };
-    push_unique(trimmed.to_string());
+    push_unique(trimmed.to_owned());
     if let Some(canon) = crate::forge::canonical_app_id(trimmed) {
         push_unique(canon);
     }
-    push_unique(trimmed.to_lowercase());
     if let Some(coord) = crate::forge::RepositoryUrlParser::parse(trimmed) {
         if !coord.owner.is_empty() && !coord.repo.is_empty() {
             let bare = format!("{}/{}", coord.owner, coord.repo);
             push_unique(bare.clone());
-            push_unique(bare.to_lowercase());
-            push_unique(format!("github.com/{}", bare));
-            push_unique(format!("github.com/{}", bare.to_lowercase()));
+            push_unique(format!("github.com/{bare}"));
         }
     }
-    for key in keys {
-        if let Ok(Some(detail)) = db.get_app_detail(&key, None) {
-            let mut summary = DetailRepository::detail_summary_without_icon(detail);
-            heal_placeholder_summary(db, &mut summary);
-            return Some(summary);
-        }
+    keys
+}
+
+fn needs_description_heal(summary: &AppSummary) -> bool {
+    is_placeholder_description(&summary.core.description)
+        || summary
+            .core
+            .description_en
+            .as_deref()
+            .is_some_and(is_placeholder_description)
+}
+
+fn set_healed_description(summary: &mut AppSummary, real: Option<String>) {
+    if is_placeholder_description(&summary.core.description) {
+        summary.core.description = real.clone().unwrap_or_default();
     }
-    let clean_id = crate::forge::canonical_app_id(trimmed)?;
-    DetailRepository::repo_card_summary_without_icon(db, &clean_id)
+    if summary
+        .core
+        .description_en
+        .as_deref()
+        .is_some_and(is_placeholder_description)
+    {
+        summary.core.description_en = Some(real.unwrap_or_default());
+    }
+}
+
+fn description_urls(summary: &AppSummary) -> Option<[String; 2]> {
+    let owner = summary.core.owner.trim();
+    let repo = summary.core.repo.trim();
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some([
+        crate::github::github_repo_endpoint(owner, repo),
+        crate::github::github_repo_endpoint(&owner.to_lowercase(), &repo.to_lowercase()),
+    ])
 }
 
 /// 占位简介治愈：回填 `api_etag_cache` 仓库 JSON 的真实简介，无真值时置空（前端显示「暂无简介」）；
 /// 非占位人工简介保留。
+#[cfg(test)]
 pub(crate) fn heal_placeholder_summary(db: &crate::db::Database, summary: &mut AppSummary) {
-    let need_desc = is_placeholder_description(&summary.core.description);
-    let need_en = summary
-        .core
-        .description_en
-        .as_deref()
-        .is_some_and(is_placeholder_description);
-    if !need_desc && !need_en {
+    if !needs_description_heal(summary) {
         return;
     }
     let real = crate::github::detail_fetch::repo_real_description_from_etag(
@@ -238,12 +335,7 @@ pub(crate) fn heal_placeholder_summary(db: &crate::db::Database, summary: &mut A
         &summary.core.owner,
         &summary.core.repo,
     );
-    if need_desc {
-        summary.core.description = real.clone().unwrap_or_default();
-    }
-    if need_en {
-        summary.core.description_en = Some(real.unwrap_or_default());
-    }
+    set_healed_description(summary, real);
 }
 
 /// 批量富卡摘要（不含确认图标）+ 与之对齐的图标延迟任务：缓存行优先（叠加目录元数据并盖章）；
@@ -622,15 +714,25 @@ impl BackfillCtx {
         keys: &PrefetchKeys,
         known: Option<&crate::icons::ResolvedIcons>,
     ) -> (Self, crate::icons::IconPlanBatch) {
+        let details = db
+            .get_app_detail_summaries_batch(&keys.ids, false)
+            .unwrap_or_default();
+        Self::load_with_details(db, keys, known, details)
+    }
+
+    fn load_with_details(
+        db: &crate::db::Database,
+        keys: &PrefetchKeys,
+        known: Option<&crate::icons::ResolvedIcons>,
+        details: HashMap<String, crate::models::AppDetail>,
+    ) -> (Self, crate::icons::IconPlanBatch) {
         let cycles = crate::icons::IconCycleIndex::load(db, &keys.coords);
         let batch = crate::icons::IconPlanBatch::new(&cycles, &keys.coords, known);
         let ctx = Self {
             cards: db
                 .get_repo_card_snapshots_batch(&keys.ids)
                 .unwrap_or_default(),
-            details: db
-                .get_app_detail_summaries_batch(&keys.ids, false)
-                .unwrap_or_default(),
+            details,
             etags: db.get_etag_entries_batch(&keys.urls).unwrap_or_default(),
             icons: known.cloned().unwrap_or_default(),
             cycles,
@@ -1194,7 +1296,38 @@ pub async fn write_through(
 ) -> Vec<HydratedRow> {
     let keys = keys_for_rows(state.catalog(), &rows);
     let ctx = prefetch_backfill(state, &keys, known, before_load).await;
+    write_through_snapshot(state, rows, RemoteSnapshot(ctx))
+}
+
+/// Mutable search results belong to the requesting account. Check again after the
+/// off-thread icon read, with the lock that serializes login and the final writes.
+pub async fn write_through_authorized(
+    state: &dyn CatalogHost,
+    rows: Vec<RemoteRow>,
+    auth: &crate::RequestCredential,
+    before_load: impl FnOnce(&crate::db::Database),
+) -> crate::AppResult<Vec<HydratedRow>> {
+    let keys = keys_for_rows(state.catalog(), &rows);
+    let (mut ctx, batch) = {
+        let db = state.db()?;
+        auth.check(state, &db)?;
+        BackfillCtx::load(&db, &keys, None)
+    };
+    ctx.icons.extend(batch.resolve_offloaded(state).await);
     let (out, cycles, cards) = hydrate_rows(&ctx, state.catalog(), rows);
+    let db = state.db()?;
+    auth.check(state, &db)?;
+    before_load(&db);
+    flush_staged(&db, &cycles, &cards);
+    Ok(out)
+}
+
+fn write_through_snapshot(
+    state: &dyn CatalogHost,
+    rows: Vec<RemoteRow>,
+    snapshot: RemoteSnapshot,
+) -> Vec<HydratedRow> {
+    let (out, cycles, cards) = hydrate_rows(&snapshot.0, state.catalog(), rows);
     if !cycles.is_empty() || !cards.is_empty() {
         if let Ok(db) = state.db() {
             flush_staged(&db, &cycles, &cards);
@@ -1249,18 +1382,18 @@ pub async fn write_public_trend_cards(
         .iter()
         .flat_map(|(rows, _, _)| rows.iter().map(|row| row.summary.core.id.clone()))
         .collect();
-    let cards_now = db.get_repo_card_snapshots_batch(&ids);
-    let details_now = db.get_app_detail_summaries_batch(&ids, false);
-    let (Ok(cards_now), Ok(details_now)) = (cards_now, details_now) else {
-        return staged.into_iter().map(|_| None).collect();
-    };
-    let mut all_cycles = Vec::new();
-    let mut all_cards = Vec::new();
-    let out = staged
-        .into_iter()
-        .zip(validations)
-        .map(|((mut rows, cycles, cards), validation)| {
-            let row = rows.pop()?;
+    let count = staged.len();
+    let committed = db.with_immediate_transaction(|| {
+        let cards_now = db.get_repo_card_snapshots_batch(&ids)?;
+        let details_now = db.get_app_detail_summaries_batch(&ids, false)?;
+        let mut all_cycles = Vec::new();
+        let mut all_cards = Vec::new();
+        let mut out = Vec::with_capacity(count);
+        for ((mut rows, cycles, cards), validation) in staged.into_iter().zip(validations) {
+            let Some(row) = rows.pop() else {
+                out.push(None);
+                continue;
+            };
             let id = &row.summary.core.id;
             if row.cached_private
                 || cards_now
@@ -1269,28 +1402,31 @@ pub async fn write_public_trend_cards(
                     .is_some_and(|c| c.is_private)
                 || details_now.get(id).is_some_and(|d| d.is_private)
             {
-                return None;
+                out.push(None);
+                continue;
             }
             match validation {
                 TrendRepoRevalidation::Fetched { etag_write } => {
                     if let Some((url, etag, text)) = etag_write {
-                        let _ = db.save_etag(&url, &etag, &text, revalidated_at);
+                        db.save_etag(&url, &etag, &text, revalidated_at)?;
                     }
                 }
                 TrendRepoRevalidation::NotModified { url, etag, payload } => {
-                    if db.get_etag_and_payload(&url).ok().flatten().as_ref()
-                        != Some(&(etag, payload))
-                    {
-                        return None;
+                    if !db.touch_etag_if_matches(&url, &etag, &payload, revalidated_at)? {
+                        out.push(None);
+                        continue;
                     }
-                    let _ = db.touch_etag(&url, revalidated_at);
                 }
             }
             all_cycles.extend(cycles);
             all_cards.extend(cards);
-            Some(row)
-        })
-        .collect();
+            out.push(Some(row));
+        }
+        Ok((out, all_cycles, all_cards))
+    });
+    let Ok((out, all_cycles, all_cards)) = committed else {
+        return (0..count).map(|_| None).collect();
+    };
     flush_staged(&db, &all_cycles, &all_cards);
     out
 }
@@ -1415,9 +1551,37 @@ impl RemoteSnapshot {
 
 /// 单坐标确认图标：短锁读 `app_icon_cycles`，锁外读图标文件。
 pub async fn confirmed_icon(state: &dyn CatalogHost, coord: &RepoCoord) -> Option<String> {
-    preload(state, std::slice::from_ref(coord), false, |_| {})
-        .await
-        .confirmed_icon(coord)
+    use crate::forge::coord::{app_id_lookup_keys, repo_lookup_keys, RepoRef};
+    let plan = {
+        let db = state.db().ok()?;
+        let keys = app_id_lookup_keys(&coord.id);
+        let by_id = db.get_icon_cycles_batch(&keys).unwrap_or_default();
+        let hit = keys.iter().find_map(|id| by_id.get(id));
+        if let Some(cycle) = hit {
+            crate::icons::ConfirmedIconPlan::from_cycle(cycle)
+        } else {
+            let keys = repo_lookup_keys(&coord.id, &RepoRef::new(&coord.owner, &coord.repo));
+            let owners: Vec<_> = keys.iter().map(|r| r.owner.clone()).collect();
+            let by_owner = db.get_icon_cycles_by_owners(&owners).unwrap_or_default();
+            let found = keys.iter().find_map(|key| {
+                by_owner
+                    .iter()
+                    .find(|cycle| cycle.owner == key.owner && cycle.repo == key.repo)
+            });
+            found.and_then(crate::icons::ConfirmedIconPlan::from_cycle)
+        }
+    };
+    crate::icons::resolve_icons_offloaded(
+        state,
+        vec![DeferredIcon {
+            plan,
+            fallback_url: None,
+        }],
+    )
+    .await
+    .into_iter()
+    .next()
+    .flatten()
 }
 
 /// 未收录行直接写入 `repo_card_cache`（不回填，已收录返回 `false`）。
@@ -1524,6 +1688,45 @@ fn assemble_starred(
     out
 }
 
+// Star pages need both the original coordinate (repository payload/icon) and
+// the canonical catalog/detail coordinate (potentially a renamed owner/repo).
+// Plan both before reading the other tables so each table is visited only once.
+fn load_starred_snapshot(
+    db: &crate::db::Database,
+    catalog: &crate::github::CatalogService,
+    items: &[crate::github::developer_starred::StarredRepoPayload],
+) -> (BackfillCtx, crate::icons::IconPlanBatch) {
+    let mut keys = PrefetchKeys::default();
+    for item in items {
+        keys.add_coord(&item.coord, false);
+    }
+    let details = db
+        .get_app_detail_summaries_batch(&keys.ids, false)
+        .unwrap_or_default();
+    for item in items {
+        if let Some(cat) = catalog.get_catalog_item(&item.coord.id) {
+            keys.add_item(&catalog.item_to_stamped_summary(&cat));
+        }
+        if let Some(detail) = details.get(item.coord.id.trim()) {
+            keys.add_item(&AppSummary {
+                core: detail.core.clone(),
+            });
+        }
+        let owner = item.coord.owner.trim();
+        let repo = item.coord.repo.trim();
+        if !owner.is_empty() && !repo.is_empty() {
+            keys.urls
+                .push(crate::github::github_latest_release_endpoint(owner, repo));
+            keys.urls
+                .push(crate::github::github_latest_release_endpoint(
+                    &owner.to_lowercase(),
+                    &repo.to_lowercase(),
+                ));
+        }
+    }
+    BackfillCtx::load_with_details(db, &keys, None, details)
+}
+
 /// 基于仓库 JSON 载荷批量组卡（Star 列表 / 开发者 Star）：`before_load` 在预取临界区内先执行；
 /// `persist = false` 时不刷新单仓富卡（stale 页）。
 pub async fn cards_from_repo_payloads_offloaded(
@@ -1532,10 +1735,18 @@ pub async fn cards_from_repo_payloads_offloaded(
     persist: bool,
     before_load: impl FnOnce(&crate::db::Database),
 ) -> StarredCards {
-    let coords: Vec<RepoCoord> = items.iter().map(|i| i.coord.clone()).collect();
-    let pre = preload(state, &coords, false, before_load).await;
+    let loaded = state.db().ok().map(|db| {
+        before_load(&db);
+        load_starred_snapshot(&db, state.catalog(), &items)
+    });
+    let pre = if let Some((mut ctx, icons)) = loaded {
+        ctx.icons.extend(icons.resolve_offloaded(state).await);
+        RemoteSnapshot(ctx)
+    } else {
+        RemoteSnapshot(BackfillCtx::default())
+    };
     let (rows, metas) = starred_rows(&pre.0, state.catalog(), items, persist);
-    let hydrated = write_through(state, rows, Some(pre.icons()), |_| {}).await;
+    let hydrated = write_through_snapshot(state, rows, pre);
     assemble_starred(state.catalog(), hydrated, metas)
 }
 
@@ -1547,13 +1758,12 @@ pub(crate) fn cards_from_repo_payloads(
     items: Vec<crate::github::developer_starred::StarredRepoPayload>,
     persist: bool,
 ) -> StarredCards {
-    let mut keys = PrefetchKeys::default();
-    for i in &items {
-        keys.add_coord(&i.coord, false);
-    }
-    let pre = BackfillCtx::load_inline(db, &keys, None);
+    let (mut pre, icons) = load_starred_snapshot(db, catalog, &items);
+    pre.icons
+        .extend(icons.resolve_inline(db, &test_icons_dir()));
     let (rows, metas) = starred_rows(&pre, catalog, items, persist);
-    let hydrated = write_through_inline(db, catalog, rows, Some(&pre.icons));
+    let (hydrated, cycles, cards) = hydrate_rows(&pre, catalog, rows);
+    flush_staged(db, &cycles, &cards);
     assemble_starred(catalog, hydrated, metas)
 }
 

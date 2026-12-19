@@ -207,11 +207,7 @@ impl AppStore {
     }
 
     pub fn annotated_online_apps(&self) -> Vec<AppSummary> {
-        crate::stores::selectors::annotate_online_cataloged(
-            &self.catalog.online_apps,
-            &self.catalog.full_merged_catalog_apps,
-            &self.catalog.local_library_summaries,
-        )
+        self.catalog.annotate_online(&self.catalog.online_apps)
     }
 
     pub fn platform_filtered_online_apps(&self) -> Vec<AppSummary> {
@@ -391,10 +387,8 @@ impl AppStore {
             && !self.catalog.search_query.trim().is_empty())
         .then(|| self.search_projection().counts);
         let catalog_counts = search_counts.unwrap_or_else(|| {
-            select_platform_counts(
-                &self.catalog.full_merged_catalog_apps,
-                &self.platform_filter.resolved_other_ids,
-            )
+            self.catalog
+                .platform_counts(&self.platform_filter.resolved_other_ids)
         });
         self.platform_filter.effective_sidebar_counts(
             self.navigation.current_view,

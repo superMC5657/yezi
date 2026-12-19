@@ -106,7 +106,11 @@ vi.mock('./services/api', () => {
         if (prop === 'listGithubStarred') {
           return async () => ({ rows: STARRED_ROWS, has_more: false });
         }
-        if (prop === 'getPlatformsLite') return async (id: string) => ({ id, platforms: ['windows'], is_stale: false });
+        if (prop === 'getPlatformsLiteBatch') {
+          return async (ids: string[]) => ids.map(id => ({
+            id, input_ids: [id], result: { id, platforms: ['windows'], is_stale: false },
+          }));
+        }
         if (prop === 'recordSearchQuery') return async () => undefined;
         if (listMethods.has(prop)) return async () => [];
         if (prop.startsWith('on')) return async () => () => {};

@@ -119,18 +119,28 @@ impl RulesManagerModal {
     }
 
     pub fn refresh_from_core(&mut self, cx: &mut Context<Self>) {
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            let core = Arc::clone(&global.core);
-            self.app_store.update(cx, |s, cx| {
-                if let Ok(rules) = core.updates().get_update_rules() {
-                    s.library.update_rules = rules;
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let social = core.social();
+        self.app_store
+            .update(cx, |s, cx| s.refresh_update_rules(cx));
+        crate::app_runtime::spawn_core_with(
+            cx,
+            self.app_store.downgrade(),
+            async move {
+                core.blocking(move || social.get_dismissed_watch_notifications())
+                    .await
+            },
+            |store, result, cx| {
+                if let Ok(dismissed) = result {
+                    store.library.dismissed_watches = dismissed;
+                    cx.notify();
                 }
-                if let Ok(dismissed) = core.social().get_dismissed_watch_notifications() {
-                    s.library.dismissed_watches = dismissed;
-                }
-                cx.notify();
-            });
-        }
+            },
+        )
+        .detach();
     }
 
     fn show_success_notice(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -141,53 +151,31 @@ impl RulesManagerModal {
         self.notice.update(cx, |n, cx| n.show_error(text, cx));
     }
 
-    /// 无全局变量时也禁止写全局 Toast；真实运行经 `core` 持久化并同步 `AppStore`。
+    /// Rules modal writes share the store's per-app queue; only the modal shows inline feedback.
     pub fn set_rule_frozen(&mut self, app_id: &str, frozen: bool, cx: &mut Context<Self>) -> bool {
-        let locale = Locale::current(cx);
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            self.show_error_notice(
-                t_args(
-                    locale,
-                    "rules.notice_save_failed",
-                    &[("error", "core unavailable")],
-                ),
-                cx,
-            );
-            return false;
+        self.set_rule_frozen_with(app_id, frozen, None, cx)
+    }
+
+    fn set_rule_frozen_with(
+        &mut self,
+        app_id: &str,
+        frozen: bool,
+        reset: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let message = if frozen {
+            "rules.frozen_notice_success"
+        } else {
+            "rules.unlock_notice_success"
         };
-        let core = Arc::clone(&global.core);
-        match core.updates().set_app_frozen(app_id, frozen) {
-            Ok(_) => {
-                self.app_store.update(cx, |s, cx| {
-                    if let Ok(rules) = core.updates().get_update_rules() {
-                        s.library.update_rules = rules;
-                    }
-                    if let Ok(cached) = core.updates().get_cached_updates() {
-                        s.library.replace_updates(cached);
-                    }
-                    cx.notify();
-                });
-                let key = if frozen {
-                    "rules.frozen_notice_success"
-                } else {
-                    "rules.unlock_notice_success"
-                };
-                self.show_success_notice(t_args(locale, key, &[("id", app_id)]), cx);
-                true
-            }
-            Err(err) => {
-                let err_s = err.to_string();
-                self.show_error_notice(
-                    t_args(
-                        locale,
-                        "rules.notice_save_failed",
-                        &[("error", err_s.as_str())],
-                    ),
-                    cx,
-                );
-                false
-            }
-        }
+        let id = app_id.to_owned();
+        self.persist_rule_with_feedback(
+            app_id,
+            move |updates, id| updates.set_app_frozen(id, frozen),
+            move |locale| t_args(locale, message, &[("id", &id)]),
+            reset,
+            cx,
+        )
     }
 
     pub fn set_rule_skip_version(
@@ -196,11 +184,52 @@ impl RulesManagerModal {
         version: Option<&str>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let locale = Locale::current(cx);
-        let Some(global) = YeziGlobal::try_global(cx) else {
+        self.set_rule_skip_version_with(app_id, version, None, cx)
+    }
+
+    fn set_rule_skip_version_with(
+        &mut self,
+        app_id: &str,
+        version: Option<&str>,
+        reset: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = app_id.to_owned();
+        let version = version.map(str::to_owned);
+        let requested = version.clone();
+        self.persist_rule_with_feedback(
+            app_id,
+            move |updates, id| updates.set_app_skip_version(id, requested.as_deref()),
+            move |locale| match version {
+                Some(version) => t_args(
+                    locale,
+                    "rules.notice_skip_success",
+                    &[("id", &id), ("version", &version)],
+                ),
+                None => t_args(locale, "rules.restore_notice_success", &[("id", &id)]),
+            },
+            reset,
+            cx,
+        )
+    }
+
+    fn persist_rule_with_feedback(
+        &mut self,
+        app_id: &str,
+        change: impl FnOnce(yezi_core::services::UpdatesFacade, &str) -> yezi_core::AppResult<bool>
+            + Send
+            + 'static,
+        message: impl FnOnce(Locale) -> String + 'static,
+        reset: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let result = self.app_store.update(cx, |store, cx| {
+            store.persist_rule_change(app_id.to_owned(), change, cx)
+        });
+        let Some(result) = result else {
             self.show_error_notice(
                 t_args(
-                    locale,
+                    Locale::current(cx),
                     "rules.notice_save_failed",
                     &[("error", "core unavailable")],
                 ),
@@ -208,42 +237,41 @@ impl RulesManagerModal {
             );
             return false;
         };
-        let core = Arc::clone(&global.core);
-        match core.updates().set_app_skip_version(app_id, version) {
-            Ok(_) => {
-                self.app_store.update(cx, |s, cx| {
-                    if let Ok(rules) = core.updates().get_update_rules() {
-                        s.library.update_rules = rules;
-                    }
-                    if let Ok(cached) = core.updates().get_cached_updates() {
-                        s.library.replace_updates(cached);
-                    }
-                    cx.notify();
-                });
-                let msg = match version {
-                    Some(v) => t_args(
-                        locale,
-                        "rules.notice_skip_success",
-                        &[("id", app_id), ("version", v)],
-                    ),
-                    None => t_args(locale, "rules.restore_notice_success", &[("id", app_id)]),
-                };
-                self.show_success_notice(msg, cx);
-                true
-            }
-            Err(err) => {
-                let err_s = err.to_string();
-                self.show_error_notice(
-                    t_args(
-                        locale,
-                        "rules.notice_save_failed",
-                        &[("error", err_s.as_str())],
-                    ),
-                    cx,
-                );
-                false
-            }
+        if reset.is_some() {
+            self.is_submitting = true;
+            cx.notify();
         }
+        cx.spawn(async move |this, cx| {
+            let result = result
+                .await
+                .unwrap_or_else(|error| Err(yezi_core::AppError::new(error.to_string())));
+            let succeeded = result.is_ok();
+            let _ = this.update(cx, |modal, cx| {
+                if reset.is_some() {
+                    modal.is_submitting = false;
+                }
+                let locale = Locale::current(cx);
+                match result {
+                    Ok(_) => modal.show_success_notice(message(locale), cx),
+                    Err(error) => modal.show_error_notice(
+                        t_args(
+                            locale,
+                            "rules.notice_save_failed",
+                            &[("error", &error.to_string())],
+                        ),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+            if let Some(handle) = reset.filter(|_| succeeded) {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let _ = this.update(cx, |modal, cx| modal.reset_add_form(window, cx));
+                });
+            }
+        })
+        .detach();
+        true
     }
 
     /// 隐藏/取消隐藏规则变更（取消隐藏时异步刷新 `CatalogStore.full_catalog_apps` 与本地库，零全局 Toast）。
@@ -280,21 +308,25 @@ impl RulesManagerModal {
         spawn_core(
             cx,
             async move {
-                core.updates().set_app_hidden(&id_owned, hidden)?;
-                let rules = core.updates().get_update_rules()?;
-                let updates = core.updates().get_cached_updates()?;
-                let custom = core.custom().list_custom_apps(true)?;
+                let db_core = Arc::clone(&core);
+                let id = id_owned.clone();
+                let custom = core
+                    .blocking(move || {
+                        db_core.updates().set_app_hidden(&id, hidden)?;
+                        db_core.custom().list_custom_apps(true)
+                    })
+                    .await?;
                 let catalog = core.catalog().search_apps("", None, None).await?;
-                Ok::<_, yezi_core::AppError>((id_owned, rules, updates, custom, catalog))
+                Ok::<_, yezi_core::AppError>((id_owned, custom, catalog))
             },
             move |this, res, cx| {
                 this.is_submitting = false;
                 let locale = Locale::current(cx);
                 match res {
-                    Ok((id, rules, updates, custom, catalog)) => {
+                    Ok((id, custom, catalog)) => {
                         this.app_store.update(cx, |s, cx| {
-                            s.library.update_rules = rules;
-                            s.library.replace_updates(updates);
+                            s.refresh_update_rules(cx);
+                            s.refresh_cached_updates(cx);
                             s.library.set_custom_app_entries(custom.clone());
                             s.catalog.sync_local_library_from_entries(&custom);
                             s.catalog.set_full_catalog_apps(catalog);
@@ -355,38 +387,53 @@ impl RulesManagerModal {
             return;
         };
         let core = Arc::clone(&global.core);
-        match core.social().restore_watch_notification(app_id) {
-            Ok(restored) => {
-                self.app_store.update(cx, |s, cx| {
-                    if restored {
-                        s.watch_alert_restored(app_id);
+        let social = core.social();
+        let app_id = app_id.to_owned();
+        let requested = app_id.clone();
+        spawn_core(
+            cx,
+            async move {
+                core.blocking(move || {
+                    let restored = social.restore_watch_notification(&requested)?;
+                    Ok((restored, social.get_dismissed_watch_notifications().ok()))
+                })
+                .await
+            },
+            move |modal, result, cx| {
+                let locale = Locale::current(cx);
+                match result {
+                    Ok((restored, dismissed)) => {
+                        modal.app_store.update(cx, |store, cx| {
+                            if restored {
+                                store.watch_alert_restored(&app_id);
+                            }
+                            if let Some(dismissed) = dismissed {
+                                store.library.dismissed_watches = dismissed;
+                            }
+                            cx.notify();
+                        });
+                        modal.show_success_notice(
+                            t_args(
+                                locale,
+                                "rules.restore_watch_notice_success",
+                                &[("id", &app_id)],
+                            ),
+                            cx,
+                        );
                     }
-                    if let Ok(dismissed) = core.social().get_dismissed_watch_notifications() {
-                        s.library.dismissed_watches = dismissed;
-                    }
-                    cx.notify();
-                });
-                self.show_success_notice(
-                    t_args(
-                        locale,
-                        "rules.restore_watch_notice_success",
-                        &[("id", app_id)],
+                    Err(error) => modal.show_error_notice(
+                        t_args(
+                            locale,
+                            "rules.notice_save_failed",
+                            &[("error", &error.to_string())],
+                        ),
+                        cx,
                     ),
-                    cx,
-                );
-            }
-            Err(err) => {
-                let err_s = err.to_string();
-                self.show_error_notice(
-                    t_args(
-                        locale,
-                        "rules.notice_save_failed",
-                        &[("error", err_s.as_str())],
-                    ),
-                    cx,
-                );
-            }
-        }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
     }
 
     pub fn submit_manual_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -409,14 +456,11 @@ impl RulesManagerModal {
 
         match self.rule_type {
             ManualRuleType::Frozen => {
-                if !self.set_rule_frozen(&target, true, cx) {
-                    return;
-                }
+                self.set_rule_frozen_with(&target, true, Some(window.window_handle()), cx);
             }
             ManualRuleType::Hidden => {
                 // 隐藏需异步重拉目录：表单在成功回调中再收起，避免失败时输入已被清空
                 self.set_rule_hidden_with(&target, true, Some(window.window_handle()), cx);
-                return;
             }
             ManualRuleType::Skip => {
                 let already_frozen = self
@@ -442,13 +486,14 @@ impl RulesManagerModal {
                     self.show_error_notice(t(locale, "rules.notice_input_skip_version"), cx);
                     return;
                 }
-                if !self.set_rule_skip_version(&target, Some(&ver), cx) {
-                    return;
-                }
+                self.set_rule_skip_version_with(
+                    &target,
+                    Some(&ver),
+                    Some(window.window_handle()),
+                    cx,
+                );
             }
         }
-
-        self.reset_add_form(window, cx);
     }
 
     fn reset_add_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {

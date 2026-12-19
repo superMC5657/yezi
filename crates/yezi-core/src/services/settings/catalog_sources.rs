@@ -180,6 +180,21 @@ pub(crate) fn stored_catalog_extras(db: &Database) -> rusqlite::Result<Option<Ve
     Ok(Some(legacy_catalog_sources(&legacy).unwrap_or_default()))
 }
 
+/// Resolve the same source preference from keys already fetched in a settings map.
+pub(super) fn catalog_extras_from_settings(
+    stored: &std::collections::HashMap<String, String>,
+) -> Option<Vec<String>> {
+    match stored.get(CATALOG_SOURCES) {
+        Some(json) => parse_sources(json, true).ok(),
+        None => Some(
+            stored
+                .get(LEGACY_CATALOG_SOURCE)
+                .and_then(|value| legacy_catalog_sources(value).ok())
+                .unwrap_or_default(),
+        ),
+    }
+}
+
 pub(crate) fn catalog_extras(db: &Database) -> rusqlite::Result<Vec<String>> {
     Ok(stored_catalog_extras(db)?.unwrap_or_default())
 }

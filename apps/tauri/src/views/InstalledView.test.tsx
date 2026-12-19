@@ -2,7 +2,7 @@
  * InstalledView 交互与契约测试。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import i18n from '../i18n';
 import { tauriApi } from '../services/api';
 import { handleBuildCollectionDeepLink as build } from '../demo/handlers/collection';
@@ -137,9 +137,10 @@ describe('InstalledView redesigned workbench', () => {
       />,
     );
 
-    // 「我的应用」不提供「已隐藏」筛选签，已隐藏的应用不在此界面展示
-    expect(screen.queryByRole('tab', { name: /已隐藏/ })).toBeNull();
     expect(screen.queryByText('AlphaTool')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: '已隐藏 1' }));
+    expect(screen.getByText('AlphaTool')).toBeTruthy();
+    expect(screen.queryByText('Neovim')).toBeNull();
 
     fireEvent.click(screen.getByRole('tab', { name: /锁定/ }));
     expect(screen.getByText('scrcpy')).toBeTruthy();
@@ -609,11 +610,12 @@ describe('InstalledView counts follow the in-page search and platform filter', (
       }
     };
 
-    expect(screen.queryByRole('tab', { name: /已隐藏/ })).toBeNull();
-    check({ 全部: 3, 更新: 1, 锁定: 2, 下载: 0 });
+    check({ 全部: 3, 更新: 1, 锁定: 2, 已隐藏: 2 });
+    fireEvent.click(screen.getByRole('tab', { name: '下载 0' }));
+    expect(rowCount()).toBe(0);
 
     fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'neo' } });
-    check({ 全部: 2, 更新: 1, 锁定: 1, 下载: 0 });
+    check({ 全部: 2, 更新: 1, 锁定: 1, 已隐藏: 1 });
   });
 
   it('shows a platform-filter empty state with a reset action when every installed app is filtered out', () => {
@@ -677,6 +679,10 @@ describe('installed platform filter covers apps outside the catalog', () => {
     new Map([['acme/hidden-mac', hiddenCard]]),
     'windows',
   );
+
+  it('empty selection excludes installed entries even when their platform rows are missing', () => {
+    expect(selectPlatformFilteredInstalled(apps, [], new Set(), new Set())).toEqual([]);
+  });
 
   it('resolves platforms from catalog, then hydrated card, then install method', () => {
     expect(rows).toEqual([
@@ -1053,4 +1059,38 @@ describe('InstalledView 下载分页', () => {
     fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'neovim' } });
     expect(screen.getByRole('tab', { name: '下载 0' })).toBeTruthy();
   });
+});
+
+it('restores a hidden row without changing its frozen rule or offering hidden updates', async () => {
+  const app = { ...INSTALLED_LIST[0], app_id: 'fixture/hidden', app_name: 'Hidden Fixture' };
+  const rule = { app_id: 'Fixture/Hidden', is_hidden: true, is_frozen: true, updated_at: 1 };
+  const change = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const renderView = (updateRules: UpdateRule[]) => (
+    <InstalledView
+      installedApps={[app]} updateRules={updateRules}
+      updates={[{ ...UPDATES[0], app_id: app.app_id }]}
+      onApplyUpdate={async () => {}} onLaunch={() => {}} onPreviewUninstall={() => {}}
+      onToggleRuleHidden={change}
+    />
+  );
+  const view = render(renderView([rule]));
+  expect(screen.queryByText('Hidden Fixture')).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: '已隐藏 1' }));
+  const row = screen.getByText('Hidden Fixture').closest('.installed-list-row') as HTMLElement;
+  expect(row).toBeTruthy();
+  expect(within(row).queryByRole('button', { name: /^更新$/ })).toBeNull();
+  const restore = async () => {
+    fireEvent.click(within(row).getByRole('button', { name: '更多操作' }));
+    const action = await screen.findByRole('button', { name: /恢复显示/ });
+    await act(async () => fireEvent.click(action));
+  };
+  await restore();
+  expect(change).toHaveBeenNthCalledWith(1, app.app_id, false);
+  expect(screen.getByText('Hidden Fixture')).toBeTruthy();
+  await restore();
+  expect(change).toHaveBeenNthCalledWith(2, app.app_id, false);
+  view.rerender(renderView([{ ...rule, is_hidden: false }]));
+  expect(screen.queryByText('Hidden Fixture')).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: '锁定 1' }));
+  expect(screen.getByText('Hidden Fixture')).toBeTruthy();
 });

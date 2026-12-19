@@ -53,7 +53,7 @@ export const WatchReleasesPanel: React.FC<WatchReleasesPanelProps> = ({
       <div className="manage-panel">
         {notifications.map((n) => {
           const entry = catalogById.get(n.app_id.toLowerCase());
-          const iconInfo = resolveAppIconInfo(n.app_id, [], entry?.icon);
+          const iconInfo = resolveAppIconInfo(n.app_id, undefined, entry?.icon);
           const displayName = n.app_name || n.app_id;
           return (
             <div key={n.app_id} className="manage-row">

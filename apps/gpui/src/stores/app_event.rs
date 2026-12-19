@@ -42,6 +42,8 @@ pub enum AppEvent {
     CustomAppsChanged { app_id: Option<String> },
     /// 备份用户数据合并导入完成。
     DataImported,
+    /// The imported settings have been read from Core and applied to the UI.
+    ImportedSettingsReady,
     /// GitHub OAuth 登录态或会话变更。
     OAuthChanged,
     RepositoryStar {
@@ -83,6 +85,7 @@ impl AppEvent {
         match self {
             Self::CustomAppsChanged { .. } => "yezi:custom-apps-changed",
             Self::DataImported => "yezi:data-imported",
+            Self::ImportedSettingsReady => "yezi:imported-settings-ready",
             Self::RepositoryStar { .. } => "yezi:repository-star",
             Self::OAuthChanged => "yezi:oauth-changed",
             Self::DetailCacheInvalidate { .. } => "yezi:detail-cache-invalidate",

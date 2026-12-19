@@ -226,12 +226,8 @@ impl MirrorManager {
 
     /// 测速专用 HTTP 客户端（短超时 + 浏览器 UA）。
     /// `extra_hosts` 追加进 `no_proxy`（被测镜像 host 直连，不另起 Client）。
-    fn ping_client(timeout_ms: u64, extra_hosts: &[String]) -> reqwest::Client {
-        let builder = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(timeout_ms))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-        let builder = crate::proxy::apply_proxy(builder, extra_hosts);
-        builder.build().unwrap_or_default()
+    fn ping_client(extra_hosts: &[String]) -> Result<reqwest::Client, String> {
+        crate::client_registry::configured(crate::client_registry::PoolKind::Ping, extra_hosts)
     }
 
     /// 测速豁免口径：测镜像节点时该镜像 host 直连（与下载器一致）；测「官方直连」时不豁免，
@@ -278,17 +274,21 @@ impl MirrorManager {
         };
 
         let extra_hosts = Self::latency_test_bypass_hosts(testing_mirror, &test_url);
-        let client = Self::ping_client(timeout_ms, &extra_hosts);
+        let client = match Self::ping_client(&extra_hosts) {
+            Ok(c) => c,
+            Err(e) => return (false, 9999, e, None, test_url),
+        };
+        let timeout = std::time::Duration::from_millis(timeout_ms);
 
         let start = Instant::now();
-        let mut resp = client.head(&test_url).send().await;
+        let mut resp = client.head(&test_url).timeout(timeout).send().await;
         if resp.is_err()
             || resp
                 .as_ref()
                 .map(|r| r.status().as_u16() == 405)
                 .unwrap_or(false)
         {
-            resp = client.get(&test_url).send().await;
+            resp = client.get(&test_url).timeout(timeout).send().await;
         }
         let elapsed = start.elapsed().as_millis() as u32;
 

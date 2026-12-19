@@ -78,7 +78,7 @@ export function useTrendEnrichment({
       rawItems,
       activeBoard,
       globalConfirmed,
-      fetchLite: (liteId) => tauriApi.getPlatformsLite(liteId),
+      fetchBatch: (ids) => tauriApi.getPlatformsLiteBatch(ids, false),
     });
   }, [
     session,

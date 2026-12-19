@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 12;
+const CURRENT_USER_VERSION: i64 = 14;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -87,7 +87,8 @@ impl Database {
                 endpoint_url TEXT PRIMARY KEY,
                 etag TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
-                last_checked_at INTEGER NOT NULL
+                last_checked_at INTEGER NOT NULL,
+                repo_id TEXT
             );
 
             CREATE TABLE IF NOT EXISTS catalog_source_snapshots (
@@ -397,6 +398,8 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_custom_apps_archived ON custom_apps(archived);
 
+            CREATE INDEX IF NOT EXISTS idx_custom_apps_library_id_nocase ON custom_apps(id COLLATE NOCASE) WHERE archived=0 AND status IN ('collected', 'local_collected', 'submitted');
+
             CREATE INDEX IF NOT EXISTS idx_custom_apps_status ON custom_apps(status);
 
             -- 更新中心持久化（update-results cache）：一次手动刷新对每个已安装应用的判定快照。
@@ -520,37 +523,38 @@ impl Database {
             return Ok(());
         }
         for v in version..CURRENT_USER_VERSION {
-            match v {
-                0 => self.migrate_v0_to_v1()?,
-                1 => self.migrate_v1_to_v2()?,
-                2 => self.migrate_v2_to_v3()?,
-                3 => self.migrate_v3_to_v4()?,
-                4 => self.migrate_v4_to_v5()?,
-                5 => self.migrate_v5_to_v6()?,
-                6 => self.migrate_v6_to_v7()?,
-                7 => self.migrate_v7_to_v8()?,
-                8 => self.migrate_v8_to_v9()?,
-                9 => self.migrate_v9_to_v10()?,
-                10 => self.migrate_v10_to_v11()?,
-                11 => {
-                    return self.with_immediate_transaction(|| {
-                        self.conn.execute_batch(include_str!("installer_v12.sql"))?;
-                        self.set_user_version(CURRENT_USER_VERSION)
-                    })
+            self.with_immediate_transaction(|| {
+                // Another opener may have completed this step before we obtained the write lock.
+                if self.user_version()? != v {
+                    return Ok(());
                 }
-                other => {
-                    return Err(rusqlite::Error::SqliteFailure(
-                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
-                        Some(format!(
-                            "迁移链存在空洞：v{other} 无对应迁移函数（user_version={version}, CURRENT_USER_VERSION={CURRENT_USER_VERSION}），请补齐 migrate_v{other}_to_v{}",
-                            other + 1
-                        )),
-                    ));
+                match v {
+                    0 => self.migrate_v0_to_v1()?,
+                    1 => self.migrate_v1_to_v2()?,
+                    2 => self.migrate_v2_to_v3()?,
+                    3 => self.migrate_v3_to_v4()?,
+                    4 => self.migrate_v4_to_v5()?,
+                    5 => self.migrate_v5_to_v6()?,
+                    6 => self.migrate_v6_to_v7()?,
+                    7 => self.migrate_v7_to_v8()?,
+                    8 => self.migrate_v8_to_v9()?,
+                    9 => self.migrate_v9_to_v10()?,
+                    10 => self.migrate_v10_to_v11()?,
+                    11 => self.migrate_v11_to_v12()?,
+                    12 => self.migrate_v12_to_v13()?,
+                    13 => self.migrate_v13_to_v14()?,
+                    other => {
+                        return Err(rusqlite::Error::SqliteFailure(
+                            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                            Some(format!(
+                                "迁移链存在空洞：v{other} 无对应迁移函数（user_version={version}, CURRENT_USER_VERSION={CURRENT_USER_VERSION}），请补齐 migrate_v{other}_to_v{}",
+                                other + 1
+                            )),
+                        ));
+                    }
                 }
-            }
-        }
-        if version < CURRENT_USER_VERSION {
-            self.set_user_version(CURRENT_USER_VERSION)?;
+                self.set_user_version(v + 1)
+            })?;
         }
         Ok(())
     }
@@ -569,8 +573,7 @@ impl Database {
 
     /// v2 → v3：解除 `view_history.app_id` 的 UNIQUE 约束，改为事件流水表并补齐索引。
     fn migrate_v2_to_v3(&self) -> Result<()> {
-        self.with_immediate_transaction(|| {
-            self.conn.execute_batch(
+        self.conn.execute_batch(
                 r#"
                 CREATE TABLE view_history_new (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -585,7 +588,6 @@ impl Database {
                 CREATE INDEX IF NOT EXISTS idx_view_history_viewed_at ON view_history(viewed_at DESC);
                 "#,
             )
-        })
     }
 
     /// v3 → v4：`update_rules` 收敛为「锁定包含跳过」——清掉已锁定规则上的跳过版本，
@@ -703,121 +705,206 @@ impl Database {
             return Ok(());
         }
 
-        self.with_immediate_transaction(|| {
-            if has_catalog {
-                let seed_items: Vec<yezi_model::catalog_models::CatalogItem> =
-                    serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
-                        .unwrap_or_default();
-                let seed_platforms: std::collections::HashMap<String, Vec<String>> = seed_items
-                    .into_iter()
-                    .filter(|item| !item.platforms.is_empty())
-                    .map(|item| (item.id.to_lowercase(), item.platforms))
-                    .collect();
+        if has_catalog {
+            let seed_items: Vec<yezi_model::catalog_models::CatalogItem> =
+                serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
+                    .unwrap_or_default();
+            let seed_platforms: std::collections::HashMap<String, Vec<String>> = seed_items
+                .into_iter()
+                .filter(|item| !item.platforms.is_empty())
+                .map(|item| (item.id.to_lowercase(), item.platforms))
+                .collect();
 
-                let mut stmt = self.conn.prepare(
-                    "SELECT id, platforms_json, identifiers_json FROM catalog_apps",
-                )?;
-                let rows: Vec<(String, String, String)> = stmt
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect::<Result<Vec<_>>>()?;
-                drop(stmt);
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, platforms_json, identifiers_json FROM catalog_apps")?;
+            let rows: Vec<(String, String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>>>()?;
+            drop(stmt);
 
-                for (id, platforms_json, identifiers_json) in rows {
-                    if let Some(seed_plats) = seed_platforms.get(&id.to_lowercase()) {
-                        let seed_json =
-                            serde_json::to_string(seed_plats).unwrap_or_else(|_| "[]".into());
-                        if platforms_json != seed_json {
-                            self.conn.execute(
-                                "UPDATE catalog_apps SET platforms_json = ?1 WHERE id = ?2",
-                                rusqlite::params![seed_json, id],
-                            )?;
-                        }
-                        continue;
-                    }
-                    let mut platforms: Vec<String> =
-                        serde_json::from_str(&platforms_json).unwrap_or_default();
-                    let identifiers: std::collections::HashMap<String, Vec<String>> =
-                        serde_json::from_str(&identifiers_json).unwrap_or_default();
-                    if heal_poisoned_mac_platforms(
-                        &self.conn,
-                        &id,
-                        &mut platforms,
-                        &identifiers,
-                    ) {
-                        let healed_json =
-                            serde_json::to_string(&platforms).unwrap_or_else(|_| "[]".into());
+            for (id, platforms_json, identifiers_json) in rows {
+                if let Some(seed_plats) = seed_platforms.get(&id.to_lowercase()) {
+                    let seed_json =
+                        serde_json::to_string(seed_plats).unwrap_or_else(|_| "[]".into());
+                    if platforms_json != seed_json {
                         self.conn.execute(
                             "UPDATE catalog_apps SET platforms_json = ?1 WHERE id = ?2",
-                            rusqlite::params![healed_json, id],
+                            rusqlite::params![seed_json, id],
                         )?;
                     }
+                    continue;
                 }
-
-                // 重置清单同步周期与 catalog.json ETag，避免升级后一直命中 304 无法拉取远端最新精校字段
-                let mut urls_to_clear: Vec<String> = vec![
-                    yezi_model::runtime_policy::get_db_runtime_policy().default_catalog_source_url,
-                ];
-                for key in ["catalog_last_synced_url", "catalog_source_url"] {
-                    if let Some(u) = self
-                        .query_scalar_opt::<String, _>(
-                            "SELECT value FROM user_settings WHERE key = ?1",
-                            rusqlite::params![key],
-                        )?
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        urls_to_clear.push(u);
-                    }
-                }
-                for u in urls_to_clear {
+                let mut platforms: Vec<String> =
+                    serde_json::from_str(&platforms_json).unwrap_or_default();
+                let identifiers: std::collections::HashMap<String, Vec<String>> =
+                    serde_json::from_str(&identifiers_json).unwrap_or_default();
+                if heal_poisoned_mac_platforms(&self.conn, &id, &mut platforms, &identifiers) {
+                    let healed_json =
+                        serde_json::to_string(&platforms).unwrap_or_else(|_| "[]".into());
                     self.conn.execute(
-                        "DELETE FROM api_etag_cache WHERE endpoint_url = ?1",
-                        rusqlite::params![u],
+                        "UPDATE catalog_apps SET platforms_json = ?1 WHERE id = ?2",
+                        rusqlite::params![healed_json, id],
                     )?;
                 }
+            }
+
+            // 重置清单同步周期与 catalog.json ETag，避免升级后一直命中 304 无法拉取远端最新精校字段
+            let mut urls_to_clear: Vec<String> = vec![
+                yezi_model::runtime_policy::get_db_runtime_policy().default_catalog_source_url,
+            ];
+            for key in ["catalog_last_synced_url", "catalog_source_url"] {
+                if let Some(u) = self
+                    .query_scalar_opt::<String, _>(
+                        "SELECT value FROM user_settings WHERE key = ?1",
+                        rusqlite::params![key],
+                    )?
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    urls_to_clear.push(u);
+                }
+            }
+            for u in urls_to_clear {
                 self.conn.execute(
-                    "DELETE FROM api_etag_cache WHERE endpoint_url LIKE '%/catalog.json'",
-                    [],
+                    "DELETE FROM api_etag_cache WHERE endpoint_url = ?1",
+                    rusqlite::params![u],
                 )?;
-                self.conn.execute(
+            }
+            self.conn.execute(
+                "DELETE FROM api_etag_cache WHERE endpoint_url LIKE '%/catalog.json'",
+                [],
+            )?;
+            self.conn.execute(
                     "DELETE FROM user_settings WHERE key IN ('catalog_last_synced_day', 'catalog_last_synced_url')",
                     [],
                 )?;
-            }
+        }
 
-            if has_custom {
-                let mut stmt = self
-                    .conn
-                    .prepare("SELECT id, payload_json FROM custom_apps")?;
-                let rows: Vec<(String, String)> = stmt
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<Result<Vec<_>>>()?;
-                drop(stmt);
+        if has_custom {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, payload_json FROM custom_apps")?;
+            let rows: Vec<(String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>>>()?;
+            drop(stmt);
 
-                for (id, payload_json) in rows {
-                    let Ok(mut item) =
-                        serde_json::from_str::<yezi_model::catalog_models::CatalogItem>(&payload_json)
-                    else {
-                        continue;
-                    };
-                    if heal_poisoned_mac_platforms(
-                        &self.conn,
-                        &id,
-                        &mut item.platforms,
-                        &item.identifiers,
-                    ) {
-                        item.added_at = None;
-                        if let Ok(healed_payload) = serde_json::to_string(&item) {
-                            self.conn.execute(
-                                "UPDATE custom_apps SET payload_json = ?1 WHERE id = ?2",
-                                rusqlite::params![healed_payload, id],
-                            )?;
-                        }
+            for (id, payload_json) in rows {
+                let Ok(mut item) =
+                    serde_json::from_str::<yezi_model::catalog_models::CatalogItem>(&payload_json)
+                else {
+                    continue;
+                };
+                if heal_poisoned_mac_platforms(
+                    &self.conn,
+                    &id,
+                    &mut item.platforms,
+                    &item.identifiers,
+                ) {
+                    item.added_at = None;
+                    if let Ok(healed_payload) = serde_json::to_string(&item) {
+                        self.conn.execute(
+                            "UPDATE custom_apps SET payload_json = ?1 WHERE id = ?2",
+                            rusqlite::params![healed_payload, id],
+                        )?;
                     }
                 }
             }
+        }
 
-            Ok(())
-        })
+        Ok(())
+    }
+
+    fn migrate_v11_to_v12(&self) -> Result<()> {
+        self.conn.execute_batch(include_str!("installer_v12.sql"))
+    }
+
+    fn migrate_v12_to_v13(&self) -> Result<()> {
+        self.ensure_column(
+            "api_etag_cache",
+            "repo_id",
+            "ALTER TABLE api_etag_cache ADD COLUMN repo_id TEXT",
+        )?;
+        // app_details timestamps are stored as cached_at, including in historical schemas.
+        // SQLite lower() only folds ASCII; use the same Unicode lowercase as model lookup keys.
+        let details: Vec<(i64, String)> = self.query_vec(
+            "SELECT rowid, app_id FROM app_details WHERE app_id IS NOT NULL
+             ORDER BY cached_at DESC, rowid DESC",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut seen = std::collections::HashSet::with_capacity(details.len());
+        let mut renames = Vec::new();
+        for (rowid, id) in details {
+            let key = id.to_lowercase();
+            let rename = key != id;
+            if !seen.insert(key.clone()) {
+                self.exec_write("DELETE FROM app_details WHERE rowid = ?1", [rowid])?;
+            } else if rename {
+                renames.push((rowid, key));
+            }
+        }
+        // Remove all losing primary keys before moving any winner into its canonical slot.
+        for (rowid, key) in renames {
+            self.exec_write(
+                "UPDATE app_details SET app_id = ?1 WHERE rowid = ?2",
+                rusqlite::params![key, rowid],
+            )?;
+        }
+        let urls: Vec<String> = self.query_vec(
+            "SELECT endpoint_url FROM api_etag_cache WHERE repo_id IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        for url in urls {
+            if let Some(id) = yezi_model::coord::repo_id_from_api_endpoint(&url) {
+                self.exec_write(
+                    "UPDATE api_etag_cache SET repo_id = ?1 WHERE endpoint_url = ?2",
+                    rusqlite::params![id, url],
+                )?;
+            }
+        }
+        self.conn.execute_batch(include_str!("indexes_v13.sql"))
+    }
+
+    fn migrate_v13_to_v14(&self) -> Result<()> {
+        self.ensure_column(
+            "app_details",
+            "summary_platforms_json",
+            "ALTER TABLE app_details ADD COLUMN summary_platforms_json TEXT",
+        )?;
+        self.ensure_column(
+            "catalog_source_snapshots",
+            "conditional_ready",
+            "ALTER TABLE catalog_source_snapshots ADD COLUMN conditional_ready INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.conn.execute_batch(
+            "CREATE TRIGGER catalog_snapshot_condition_invalidated
+                AFTER UPDATE OF items_json, etag, trusted ON catalog_source_snapshots
+                WHEN OLD.conditional_ready <> 0 BEGIN
+                    UPDATE catalog_source_snapshots SET conditional_ready=0 WHERE url=NEW.url;
+                END;
+             CREATE TABLE launchpad_feed_baselines (
+                feed_key TEXT NOT NULL REFERENCES launchpad_feed_cache(source_url) ON DELETE CASCADE,
+                item_order INTEGER NOT NULL,
+                repo_id TEXT,
+                discussion_repo TEXT NOT NULL,
+                discussion_number INTEGER NOT NULL,
+                node_id TEXT NOT NULL,
+                base_upvotes INTEGER NOT NULL,
+                base_comments INTEGER,
+                base_stars INTEGER NOT NULL,
+                base_forks INTEGER NOT NULL,
+                latest_version TEXT,
+                PRIMARY KEY (feed_key, item_order)
+             );
+             CREATE INDEX idx_launchpad_feed_baselines_discussion
+                ON launchpad_feed_baselines(feed_key, discussion_repo, discussion_number);
+             CREATE INDEX idx_launchpad_feed_baselines_repo
+                ON launchpad_feed_baselines(feed_key, repo_id);"
+        )?;
+        self.backfill_detail_summary_platforms()?;
+        self.backfill_launchpad_feed_baselines()
     }
 
     /// 读 `PRAGMA user_version`（迁移链与 schema 迁移测试共用读口）。

@@ -209,6 +209,10 @@ export function useAppSelectors({
 
   // 目录 id（小写）→ AppSummary 索引，供已安装/更新列表 O(1) 查表，避免每行 apps.find 全扫
   const appsById = useMemo(() => buildAppsById(fullMergedCatalogApps), [fullMergedCatalogApps]);
+  const visibleAppsById = useMemo(
+    () => catalogPlatformFilteredApps === fullMergedCatalogApps ? appsById : buildAppsById(catalogPlatformFilteredApps),
+    [catalogPlatformFilteredApps, fullMergedCatalogApps, appsById],
+  );
 
   // 深链安装确认弹窗：呈现应用名称、仓库/来源以及 SHA-256（优先使用已加载详情，兜底使用列表快照）。
   const stagedDeepLinkDetail =
@@ -244,6 +248,7 @@ export function useAppSelectors({
     platformCounts,
     searchPlatformCounts,
     appsById,
+    visibleAppsById,
     showCustom,
     stagedDeepLinkDetail,
     stagedDeepLinkSummary,

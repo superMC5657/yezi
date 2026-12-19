@@ -193,6 +193,7 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
             return (String::new(), 0, String::new(), None);
         }
         store.search.list_cache.sweep_expired(now);
+        store.online_search_read.cancel();
         let (seq, sid) = store.search.begin_online_search(&q, now);
         if !force_refresh {
             if let Some(hit) = store
@@ -252,19 +253,22 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
     };
 
     if force_refresh || l1_painted {
-        spawn_online_first_page(req, app_store.downgrade(), cx);
+        let read = spawn_online_first_page(req, app_store.downgrade(), cx);
+        app_store.update(cx, |store, _| store.online_search_read.replace(read));
         return;
     }
 
     let core = Arc::clone(&YeziGlobal::global(cx).core);
     let (cache_key, _) = build_search_list_db_key(&req.query, 1, DEFAULT_ONLINE_PER_PAGE);
     let catalog_by_id = build_apps_by_id(&app_store.read(cx).catalog.full_merged_catalog_apps);
-    spawn_core_with(
+    let read = spawn_core_with(
         cx,
         app_store.downgrade(),
         async move { read_l2_page(&core, &cache_key, &catalog_by_id).await },
         move |store, l2, cx| {
-            if !store.search.is_seq_current(req.seq) {
+            if crate::views::ViewRoute::from_store(store) != crate::views::ViewRoute::HomeSearch
+                || !store.search.is_seq_current(req.seq)
+            {
                 return;
             }
             if let Some(page) = l2 {
@@ -295,10 +299,11 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
                 }
             }
             cx.notify();
-            spawn_online_first_page(req, cx.weak_entity(), cx);
+            let read = spawn_online_first_page(req, cx.weak_entity(), cx);
+            store.online_search_read.replace(read);
         },
-    )
-    .detach();
+    );
+    app_store.update(cx, |store, _| store.online_search_read.replace(read));
 }
 
 /// 一次在线首屏请求的世代快照。
@@ -310,7 +315,11 @@ struct OnlineRequest {
 }
 
 /// 调 `search_apps_online` 拉取首屏，结果整体替换（SWR 预绘的行被重新校验结果覆盖）。
-fn spawn_online_first_page(req: OnlineRequest, weak_store: WeakEntity<AppStore>, cx: &App) {
+fn spawn_online_first_page(
+    req: OnlineRequest,
+    weak_store: WeakEntity<AppStore>,
+    cx: &App,
+) -> gpui::Task<()> {
     let core = Arc::clone(&YeziGlobal::global(cx).core);
     let query_async = req.query.clone();
     let sid_async = req.search_id.clone();
@@ -332,7 +341,9 @@ fn spawn_online_first_page(req: OnlineRequest, weak_store: WeakEntity<AppStore>,
             (res, core)
         },
         move |store, (net_res, core), cx| {
-            if !store.search.is_seq_current(req.seq) {
+            if crate::views::ViewRoute::from_store(store) != crate::views::ViewRoute::HomeSearch
+                || !store.search.is_seq_current(req.seq)
+            {
                 return;
             }
             store.search.is_searching_online = false;
@@ -379,7 +390,6 @@ fn spawn_online_first_page(req: OnlineRequest, weak_store: WeakEntity<AppStore>,
             cx.notify();
         },
     )
-    .detach();
 }
 
 /// 记录私有仓库与已确认「其他平台」ID（首屏与翻页共用）。
@@ -466,7 +476,7 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
     let (cache_key, _) = build_search_list_db_key(&query, next_page, DEFAULT_ONLINE_PER_PAGE);
     let catalog_by_id = build_apps_by_id(&app_store.read(cx).catalog.full_merged_catalog_apps);
 
-    spawn_core_with(
+    let read = spawn_core_with(
         cx,
         app_store.downgrade(),
         async move {
@@ -487,7 +497,9 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
             (l2, Some(res), core)
         },
         move |store, (l2, net_res, core), cx| {
-            if !store.search.is_seq_current(seq) {
+            if crate::views::ViewRoute::from_store(store) != crate::views::ViewRoute::HomeSearch
+                || !store.search.is_seq_current(seq)
+            {
                 return;
             }
             store.search.is_loading_online_more = false;
@@ -568,6 +580,6 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
             }
             cx.notify();
         },
-    )
-    .detach();
+    );
+    app_store.update(cx, |store, _| store.online_search_read.replace(read));
 }

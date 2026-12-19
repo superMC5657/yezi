@@ -1,3 +1,7 @@
+import { usePaginatedFeed } from './shared/usePaginatedFeed';
+import { VirtualFeed } from './shared/VirtualFeed';
+import '../styles/components-categories.css';
+import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CountBadge } from '../components/CountBadge';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
@@ -29,7 +33,7 @@ import {
   resolvePlatformReset,
   ViewShell,
 } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { isPlatformLoading } from '../lib/platformFilter';
 import { CATEGORY_APPS_PER_PAGE, getCategoryApps } from '../services/api/catalog';
 import type { AppSummary } from '../types';
@@ -73,9 +77,16 @@ const CATEGORY_DEFINITIONS = [
   { id: 'games', Icon: Gamepad2, nameKey: 'categories.cat_games_name' as const, descKey: 'categories.cat_games_desc' as const },
 ];
 
+const EMPTY_APPS: readonly AppSummary[] = [];
+const feedRowKey = (app: AppSummary) => app.id.toLowerCase();
+const appRowKey = (app: AppSummary) => app.id;
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById', 'selectedPlatforms');
+
 export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
   const {
     apps,
+    visibleAppsById,
+    selectedPlatforms,
     platformResolvedOtherIds = EMPTY_IDS,
     installedIds = EMPTY_IDS,
     installingIds,
@@ -90,117 +101,39 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
     initialCategory = null,
     allApps,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const [selectedCategory, setSelectedCategory] = useState<string | null>(initialCategory);
 
-  // 分类详情分页：按后端有序 id 序列从已过滤的 `apps` 中映射渲染
-  const [pagedIds, setPagedIds] = useState<string[]>([]);
-  const [catHasMore, setCatHasMore] = useState(false);
-  const [catLoading, setCatLoading] = useState(false);
-  const [catError, setCatError] = useState(false);
-  const pagedIdsRef = React.useRef<string[]>([]);
-  const nextPageRef = React.useRef(2);
-  const catHasMoreRef = React.useRef(false);
-  const loadingRef = React.useRef(false);
-  const genRef = React.useRef(0);
-  const sentinelRef = React.useRef<HTMLDivElement | null>(null);
-  const loadMoreRef = React.useRef(() => {});
+  // 按后端有序分页从已过滤的 apps 中映射渲染。
+  const { allowedIds, key: allowedKey } = useCatalogFeedFilter(apps, selectedPlatforms);
+  const scope = useMemo(() => selectedCategory === null ? null : JSON.stringify([selectedCategory, allowedKey]), [selectedCategory, allowedKey]);
+  const {
+    items: pagedApps = EMPTY_APPS,
+    hasMore: catHasMore, loading: catLoading, error: catError, loadMore, retry, sentinelRef,
+  } = usePaginatedFeed({
+    scope,
+    load: (page) => getCategoryApps(selectedCategory!, page, CATEGORY_APPS_PER_PAGE, allowedIds),
+    itemKey: feedRowKey,
+  });
 
-  // 平台过滤后的可见目录 ID（小写、排序），交给后端在分页前过滤；`allowedKey` 作为稳定依赖签名。
-  const allowedIds = useMemo(() => apps.map((a) => a.id.toLowerCase()).sort(), [apps]);
-  const allowedKey = allowedIds.join('\n');
-
-  const appendPageIds = (rows: AppSummary[]) => {
-    const seen = new Set(pagedIdsRef.current);
-    const next = [...pagedIdsRef.current];
-    for (const r of rows) {
-      const key = r.id.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        next.push(key);
-      }
-    }
-    pagedIdsRef.current = next;
-    setPagedIds(next);
-  };
-
-  const requestPage = (category: string, page: number, gen: number) => {
-    loadingRef.current = true;
-    setCatLoading(true);
-    setCatError(false);
-    getCategoryApps(category, page, CATEGORY_APPS_PER_PAGE, allowedIds).then(
-      (res) => {
-        if (genRef.current !== gen) return;
-        appendPageIds(res.items);
-        if (page >= nextPageRef.current) nextPageRef.current = page + 1;
-        catHasMoreRef.current = res.has_more;
-        setCatHasMore(res.has_more);
-        loadingRef.current = false;
-        setCatLoading(false);
-      },
-      () => {
-        if (genRef.current !== gen) return;
-        loadingRef.current = false;
-        setCatLoading(false);
-        setCatError(true);
-      },
-    );
-  };
-
-  // 切分类或平台筛选变化：重置分页并取第 1 页（`apps` 内容不变的属性刷新只重组可见行）。
-  React.useEffect(() => {
-    if (!selectedCategory) return;
-    const gen = genRef.current + 1;
-    genRef.current = gen;
-    pagedIdsRef.current = [];
-    setPagedIds([]);
-    nextPageRef.current = 2;
-    catHasMoreRef.current = false;
-    setCatHasMore(false);
-    requestPage(selectedCategory, 1, gen);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCategory, allowedKey]);
-
-  loadMoreRef.current = () => {
-    if (!selectedCategory || loadingRef.current || !catHasMoreRef.current) return;
-    requestPage(selectedCategory, nextPageRef.current, genRef.current);
-  };
-
-  const handleRetry = () => {
-    if (!selectedCategory || loadingRef.current) return;
-    const page = pagedIdsRef.current.length === 0 ? 1 : nextPageRef.current;
-    requestPage(selectedCategory, page, genRef.current);
-  };
-
-  // 触底续页哨兵（与发现页同口径 rootMargin 320px；失败页由重试按钮重发，不自动追）。
-  // root 绑定 `.content-area` 独立滚动容器，否则 rootMargin 只作用于视口。
-  React.useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    if (!catHasMore || catError) return;
-    const root = el.closest('.content-area');
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) loadMoreRef.current();
-      },
-      { root: root instanceof Element ? root : null, rootMargin: '320px 0px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [catHasMore, catError, pagedIds.length, selectedCategory]);
-
-  // 可见行：BE 取页 id 序列 ∩ 平台预过滤 `apps` 属性（BE 顺序；图标 patch 随属性流入）。
+  // 可见行：按 BE 返回顺序读取平台过滤后的共享索引。
   const visibleApps = React.useMemo(() => {
+    if (visibleAppsById) {
+      return pagedApps.flatMap(app => {
+        const row = visibleAppsById.get(feedRowKey(app));
+        return row ? [row] : [];
+      });
+    }
     const order = new Map<string, number>();
-    pagedIds.forEach((id, i) => order.set(id, i));
+    pagedApps.forEach((app, i) => order.set(feedRowKey(app), i));
     return apps
       .filter((a) => order.has(a.id.toLowerCase()))
       .sort(
         (x, y) =>
           (order.get(x.id.toLowerCase()) ?? 0) - (order.get(y.id.toLowerCase()) ?? 0),
       );
-  }, [apps, pagedIds]);
+  }, [apps, pagedApps, visibleAppsById]);
 
   // 大厅各分类统计与代表作预览：计数仅来源于传入的预过滤 `apps` 属性（绝不二次平台过滤）。
   const categoryStats = useMemo(() => {
@@ -403,33 +336,40 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
         </>
       ) : (
         <div className="app-grid">
-          {visibleApps.map((app, index) => {
-            const appKey = normalizeId(app.id);
-            return (
-              <AppCard
-                key={app.id}
-                app={app}
-                eager={index < 6}
-                platformLoading={isPlatformLoading(app, platformResolvedOtherIds)}
-                isInstalled={selectIsInstalled(app.id, installedIds)}
-                isManaged={selectManagedState(app.id, managedIds)}
-                isInstalling={installingIds?.has(appKey)}
-                isFavorite={favoriteIds.has(appKey)}
-                isWatched={watchedIds?.has(appKey)}
-                onOpenDetail={onOpenDetail}
-                onQuickInstall={onQuickInstall}
-                onToggleFavorite={onToggleFavorite}
-                onToggleWatch={onToggleWatch}
-              />
-            );
-          })}
+          {visibleApps.length > 0 && (
+            <VirtualFeed
+              className="category-feed-rows"
+              items={visibleApps}
+              rowKey={appRowKey}
+              renderRow={(app, index) => {
+                const appKey = normalizeId(app.id);
+                return (
+                  <AppCard
+                    key={app.id}
+                    app={app}
+                    eager={index < 6}
+                    platformLoading={isPlatformLoading(app, platformResolvedOtherIds)}
+                    isInstalled={selectIsInstalled(app.id, installedIds)}
+                    isManaged={selectManagedState(app.id, managedIds)}
+                    isInstalling={installingIds?.has(appKey)}
+                    isFavorite={favoriteIds.has(appKey)}
+                    isWatched={watchedIds?.has(appKey)}
+                    onOpenDetail={onOpenDetail}
+                    onQuickInstall={onQuickInstall}
+                    onToggleFavorite={onToggleFavorite}
+                    onToggleWatch={onToggleWatch}
+                  />
+                );
+              }}
+            />
+          )}
           {catLoading && (
             <div style={{ width: '100%' }}>{t('categories.list_loading')}</div>
           )}
           {catError && !catLoading && (
             <div style={{ width: '100%', display: 'flex', gap: '8px', alignItems: 'center' }}>
               <span>{t('categories.list_error')}</span>
-              <button type="button" className="btn-fluent btn-compact btn-secondary" onClick={handleRetry}>
+              <button type="button" className="btn-fluent btn-compact btn-secondary" onClick={retry}>
                 {t('categories.retry')}
               </button>
             </div>
@@ -451,7 +391,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
               <button
                 type="button"
                 className="btn-fluent btn-secondary"
-                onClick={() => loadMoreRef.current()}
+                onClick={loadMore}
               >
                 {t('categories.load_more')}
               </button>

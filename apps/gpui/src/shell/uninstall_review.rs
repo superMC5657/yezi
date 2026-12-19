@@ -17,6 +17,8 @@ pub(super) struct ReviewLayer {
     focus: FocusHandle,
     previous: Option<WeakFocusHandle>,
     current: Option<String>,
+    #[cfg(test)]
+    open_fixture: Option<fn(&str, usize) -> yezi_core::AppResult<bool>>,
 }
 
 impl ReviewLayer {
@@ -60,7 +62,38 @@ impl ReviewLayer {
             focus: cx.focus_handle(),
             previous: None,
             current: None,
+            #[cfg(test)]
+            open_fixture: None,
         }
+    }
+
+    fn open_directory(&self, token: &str, id: usize, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        let result = self.open_fixture.map(|open| open(token, id));
+        #[cfg(not(test))]
+        let result = None;
+        let Some(result) = result.or_else(|| {
+            crate::app_runtime::YeziGlobal::try_global(cx)
+                .map(|g| g.core.installer().open_leftover_directory(token, id))
+        }) else {
+            return;
+        };
+        let error = match result {
+            Ok(true) => None,
+            Ok(false) => Some(t(Locale::current(cx), "uninstall_review.open_failed").to_owned()),
+            Err(error) => Some(error.to_string()),
+        };
+        self.store.update(cx, |s, cx| {
+            if let Some(review) = s
+                .library
+                .uninstall_reviews
+                .front_mut()
+                .filter(|r| r.token() == token)
+            {
+                review.error = error;
+                cx.notify();
+            }
+        });
     }
 
     fn respond(&self, token: &str, apply: bool, cx: &mut Context<Self>) {
@@ -88,12 +121,20 @@ impl Render for ReviewLayer {
             .overflow_y_scroll()
             .gap_2();
         if let Some(notice) = review.removal_notice() {
+            let uncertain = matches!(
+                review.plan,
+                ReviewPlan::Removal(UninstallOutcome::NeedsReview { .. })
+            );
             body = body.child(
                 div()
                     .id("uninstall-warning")
                     .debug_selector(|| "uninstall-warning".into())
                     .text_color(palette.status_warning)
-                    .child(notice.to_owned()),
+                    .child(if uncertain {
+                        t(locale, "uninstall_review.uninstall_needs_review").to_owned()
+                    } else {
+                        notice.to_owned()
+                    }),
             );
         }
         let mut submit = None;
@@ -154,12 +195,22 @@ impl Render for ReviewLayer {
                             "uninstall_review.impact_path_remove",
                             "uninstall_review.confirm_path_remove",
                         ),
-                        LifecycleAction::Restore | LifecycleAction::DeleteBackup => {
-                            ("uninstall_review.help", "uninstall_review.apply")
-                        }
+                        LifecycleAction::Restore => (
+                            "uninstall_review.impact_restore",
+                            "uninstall_review.confirm_restore",
+                        ),
+                        LifecycleAction::DeleteBackup => (
+                            "uninstall_review.impact_delete_backup",
+                            "uninstall_review.confirm_delete_backup",
+                        ),
                     };
                     body = body
-                        .child(t(locale, impact))
+                        .child(
+                            div()
+                                .id("review-impact")
+                                .debug_selector(move || impact.into())
+                                .child(t(locale, impact)),
+                        )
                         .child(target.clone())
                         .child(detail.clone());
                     submit = (!review.finished()).then_some(confirm);
@@ -302,35 +353,22 @@ impl Render for ReviewLayer {
                                 Button::new(("open-review", id))
                                     .label(t(locale, "uninstall_review.open"))
                                     .disabled(review.busy)
+                                    .debug_selector(move || format!("review-open-{id}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(g) =
-                                            crate::app_runtime::YeziGlobal::try_global(cx)
-                                        {
-                                            let error = g
-                                                .core
-                                                .installer()
-                                                .open_leftover_directory(&token, id)
-                                                .err()
-                                                .map(|e| e.to_string());
-                                            this.store.update(cx, |s, cx| {
-                                                if let Some(r) = s
-                                                    .library
-                                                    .uninstall_reviews
-                                                    .front_mut()
-                                                    .filter(|r| r.token() == token)
-                                                {
-                                                    r.error = error;
-                                                    cx.notify();
-                                                }
-                                            });
-                                        }
+                                        this.open_directory(&token, id, cx)
                                     })),
                             );
                         }
                     }
                 }
-                ReviewPlan::Removal(UninstallOutcome::NeedsReview { .. }) => {
-                    body = body.child(t(locale, "uninstall_review.uncertain_help"));
+                ReviewPlan::Removal(UninstallOutcome::NeedsReview { message }) => {
+                    let detail = message.clone();
+                    body = body.child(
+                        div()
+                            .id("uninstall-review-detail")
+                            .debug_selector(move || detail.clone())
+                            .child(message.clone()),
+                    );
                 }
                 ReviewPlan::Removal(UninstallOutcome::Cancelled) => (),
             }
@@ -360,12 +398,21 @@ impl Render for ReviewLayer {
         if let Some(label) = submit {
             let accept = review.presentation_key().to_owned();
             footer = footer.child(
-                Button::new("review-confirm")
-                    .debug_selector(|| "review-confirm".into())
-                    .primary()
-                    .label(t(locale, label))
-                    .disabled(review.busy || (requires_selection && review.selected.is_empty()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.respond(&accept, true, cx))),
+                div()
+                    .id("review-confirm-action")
+                    .debug_selector(move || format!("review-confirm-{label}"))
+                    .child(
+                        Button::new("review-confirm")
+                            .debug_selector(|| "review-confirm".into())
+                            .primary()
+                            .label(t(locale, label))
+                            .disabled(
+                                review.busy || (requires_selection && review.selected.is_empty()),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.respond(&accept, true, cx)),
+                            ),
+                    ),
             );
         }
         let escape = review.presentation_key().to_owned();
@@ -432,6 +479,114 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+    }
+
+    #[gpui::test]
+    fn history_action_shows_distinct_impact_and_confirmation(cx: &mut TestAppContext) {
+        let mut layer = None;
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                let view = cx.new(|cx| ReviewLayer::new(store.clone(), window, cx));
+                layer = Some(view.clone());
+                (store, Root::new(view, window, cx))
+            });
+        let layer = layer.unwrap();
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        view.simulate_resize(size(px(1240.), px(840.)));
+
+        for (action, impact, confirm) in [
+            (
+                LifecycleAction::Restore,
+                "uninstall_review.impact_restore",
+                "review-confirm-uninstall_review.confirm_restore",
+            ),
+            (
+                LifecycleAction::DeleteBackup,
+                "uninstall_review.impact_delete_backup",
+                "review-confirm-uninstall_review.confirm_delete_backup",
+            ),
+        ] {
+            store.update(&mut view, |s, cx| {
+                s.library.uninstall_reviews.clear();
+                s.library.uninstall_reviews.push_back(UninstallReview::new(
+                    "backup".into(),
+                    "Test app".into(),
+                    ReviewPlan::Action {
+                        token: format!("preview-{action:?}"),
+                        target: "verified target".into(),
+                        detail: "verified backup".into(),
+                        action,
+                        continue_after_consent: false,
+                    },
+                ));
+                cx.notify();
+            });
+            draw(&mut view);
+            assert!(view.debug_bounds(impact).is_some());
+            assert!(view.debug_bounds(confirm).is_some());
+            assert!(view
+                .debug_bounds("review-confirm-uninstall_review.apply")
+                .is_none());
+        }
+
+        store.update(&mut view, |s, cx| {
+            s.library.uninstall_reviews.clear();
+            s.library.uninstall_reviews.push_back(UninstallReview::new(
+                "record".into(),
+                "Folder test".into(),
+                ReviewPlan::Removal(UninstallOutcome::Done {
+                    token: "review-token".into(),
+                    warning: None,
+                    items: vec![],
+                    read_only: vec![],
+                    candidates: vec![UninstallCandidate {
+                        id: 7,
+                        kind: CandidateKind::Directory,
+                        target: "verified folder".into(),
+                        evidence: EvidenceState::Verified,
+                        reason: "verified".into(),
+                        size_bytes: None,
+                        can_clean: false,
+                        can_open: true,
+                    }],
+                }),
+            ));
+            cx.notify();
+        });
+        type Open = fn(&str, usize) -> yezi_core::AppResult<bool>;
+        let scenarios: [(Open, Option<&str>); 3] = [
+            (
+                |token, id| {
+                    assert_eq!((token, id), ("review-token", 7));
+                    Ok(false)
+                },
+                Some(t(Locale::EnUs, "uninstall_review.open_failed")),
+            ),
+            (
+                |_, _| Err("permission denied".into()),
+                Some("permission denied"),
+            ),
+            (|_, _| Ok(true), None),
+        ];
+        for (open, expected) in scenarios {
+            layer.update(&mut view, |layer, cx| {
+                layer.open_fixture = Some(open);
+                cx.notify();
+            });
+            draw(&mut view);
+            let point = view.debug_bounds("review-open-7").unwrap().center();
+            view.simulate_mouse_down(point, MouseButton::Left, Modifiers::none());
+            view.simulate_mouse_up(point, MouseButton::Left, Modifiers::none());
+            store.read_with(&view, |s, _| {
+                let review = &s.library.uninstall_reviews[0];
+                assert_eq!(review.error.as_deref(), expected);
+                assert!(review.selected.is_empty(), "open does not grant deletion");
+            });
+        }
     }
 
     #[gpui::test]
@@ -532,7 +687,10 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         draw(&mut vcx);
         assert!(vcx.debug_bounds("uninstall-warning").is_some());
-        assert!(vcx.debug_bounds("review-confirm").is_none());
+        assert!(vcx.debug_bounds("unknown system outcome").is_some());
+        assert!(vcx
+            .debug_bounds("review-confirm-uninstall_review.clean")
+            .is_none());
         vcx.simulate_keystrokes("escape");
         draw(&mut vcx);
         vcx.update(|window, _| assert!(previous.is_focused(window)));

@@ -33,6 +33,54 @@ tokio::task_local! { pub(crate) static CHECKSUM_HOST_FIXTURE: TargetHost; }
 tokio::task_local! { static PRIVATE_RPM_TRANSACTIONS: bool; }
 tokio::task_local! { static FIXTURE_APPX_DEPLOYMENT: bool; }
 
+/// The durable worker changes task ownership, not the authority of a test
+/// fixture. In particular a synthetic GitHub base must never fall back to
+/// public networking just because its caller's receipt is dropped.
+pub(crate) fn retain_installer_fixture_scope<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let work = Box::pin(work);
+    let host = CHECKSUM_HOST_FIXTURE.try_with(|value| *value).ok();
+    let rpm = PRIVATE_RPM_TRANSACTIONS.try_with(|value| *value).ok();
+    let appx = FIXTURE_APPX_DEPLOYMENT.try_with(|value| *value).ok();
+    let work = Box::pin(async move {
+        match host {
+            Some(host) => CHECKSUM_HOST_FIXTURE.scope(host, work).await,
+            None => work.await,
+        }
+    });
+    let work = Box::pin(async move {
+        match rpm {
+            Some(rpm) => PRIVATE_RPM_TRANSACTIONS.scope(rpm, work).await,
+            None => work.await,
+        }
+    });
+    let work = Box::pin(async move {
+        match appx {
+            Some(appx) => FIXTURE_APPX_DEPLOYMENT.scope(appx, work).await,
+            None => work.await,
+        }
+    });
+    #[cfg(target_os = "linux")]
+    let work = {
+        let api = DEB_API.try_with(Clone::clone).ok();
+        let sandbox = crate::installer::DebSandbox::current();
+        let work = Box::pin(async move {
+            match api {
+                Some(api) => DEB_API.scope(api, work).await,
+                None => work.await,
+            }
+        });
+        Box::pin(async move {
+            match sandbox {
+                Some(sandbox) => sandbox.scope(work).await,
+                None => work.await,
+            }
+        })
+    };
+    work
+}
+
 struct SourcesHost<'a> {
     state: &'a AppState,
     sources: DetailSources<'a>,
@@ -40,8 +88,8 @@ struct SourcesHost<'a> {
 }
 
 impl InstallerHost for SourcesHost<'_> {
-    fn install_environment(&self) -> crate::installer::capabilities::InstallEnvironment {
-        crate::installer::capabilities::InstallEnvironment {
+    fn install_environment_probe(&self) -> crate::installer::capabilities::EnvironmentProbe {
+        let fixture = crate::installer::capabilities::InstallEnvironment {
             windows_app_deployment: FIXTURE_APPX_DEPLOYMENT
                 .try_with(|allowed| *allowed)
                 .unwrap_or(false),
@@ -50,7 +98,8 @@ impl InstallerHost for SourcesHost<'_> {
             private_rpm_transactions: PRIVATE_RPM_TRANSACTIONS.try_with(|b| *b).unwrap_or(false),
             pkexec: self.system_tools,
             ..Default::default()
-        }
+        };
+        Box::new(move || fixture)
     }
     fn uninstaller_source(&self) -> crate::installer::UninstallerSource {
         // This simulated installation reports its own uninstaller. Never scan
@@ -7890,6 +7939,7 @@ async fn exercise_reopened_portable_releases(
             drop(state);
             // New connection: no fault injection, rolls back on exactly the old generation.
             let (check, _, _) = setup_state(tmp.path());
+            let check = Arc::new(check);
             let apps = crate::services::get_installed_apps(&check).await.unwrap();
             assert!(apps.iter().any(|a| a.app_id == ID
                 && a.version == "1.0.0"

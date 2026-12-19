@@ -1,12 +1,13 @@
 //! 分类浏览视图（`CategoriesView`）：10 大官方功能分类大厅与单分类分页子页。
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     featured_grid_columns, AppCard, AppRowList, CountBadge, FeaturedGridVariant, FilterEmptyState,
 };
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType};
+use crate::stores::selectors::count_platform_rows;
+use crate::stores::{AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
@@ -31,6 +32,7 @@ mod tests;
 pub use model::*;
 
 pub struct CategoriesView {
+    page_read: TaskSlot,
     app_store: Entity<AppStore>,
     selected_category: Option<String>,
     paged_ids: Vec<String>,
@@ -59,6 +61,7 @@ impl CategoriesView {
         });
 
         let mut view = Self {
+            page_read: TaskSlot::default(),
             app_store,
             selected_category: None,
             paged_ids: Vec::new(),
@@ -114,6 +117,7 @@ impl CategoriesView {
 
     /// 清空单分类分页态并作废在途请求，回到大厅。
     fn reset_to_hall_state(&mut self) {
+        self.page_read.cancel();
         self.selected_category = None;
         self.gen_seq = self.gen_seq.wrapping_add(1);
         self.paged_ids.clear();
@@ -186,7 +190,7 @@ impl CategoriesView {
         self.loading = true;
         self.error = false;
         cx.notify();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.catalog().get_category_apps(
@@ -197,7 +201,9 @@ impl CategoriesView {
                 )
             },
             move |this, res, cx| {
-                if this.gen_seq != gen {
+                if this.gen_seq != gen
+                    || ViewRoute::from_store(this.app_store.read(cx)) != ViewRoute::Categories
+                {
                     return;
                 }
                 this.loading = false;
@@ -227,32 +233,26 @@ impl CategoriesView {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.page_read.replace(task);
     }
 
     fn sync_sidebar_counts(&mut self, cx: &mut Context<Self>) {
         let next_counts: Option<PlatformCounts> = if let Some(cat) = &self.selected_category {
             let s = self.app_store.read(cx);
-            let rows: Vec<AppSummary> = if let Some(matched) = self.matched_ids.as_deref() {
-                let matched_set: HashSet<String> =
-                    matched.iter().map(|id| canonical_lookup_id(id)).collect();
-                s.catalog
-                    .full_merged_catalog_apps
-                    .iter()
-                    .filter(|a| matched_set.contains(&canonical_lookup_id(&a.core.id)))
-                    .cloned()
-                    .collect()
-            } else {
-                s.catalog
-                    .full_merged_catalog_apps
-                    .iter()
-                    .filter(|a| match_category(a, cat))
-                    .cloned()
-                    .collect()
-            };
-            Some(select_platform_counts(
-                &rows,
+            let matched_set: Option<HashSet<String>> = self
+                .matched_ids
+                .as_deref()
+                .map(|matched| matched.iter().map(|id| canonical_lookup_id(id)).collect());
+            let rows = s.catalog.full_merged_catalog_apps.iter().filter(|row| {
+                if let Some(matched) = &matched_set {
+                    matched.contains(&canonical_lookup_id(&row.core.id))
+                } else {
+                    match_category(row, cat)
+                }
+            });
+            Some(count_platform_rows(
+                rows.map(|row| (row.core.id.as_str(), row.core.platforms.as_slice())),
                 &s.platform_filter.resolved_other_ids,
             ))
         } else {
@@ -281,10 +281,15 @@ impl CategoriesView {
                 .map(|a| (a.core.id.clone(), a.core.icon.trim().to_string()))
                 .collect()
         } else {
-            let (entries, _, _) = compute_category_stats(&s.catalog_platform_filtered_apps());
-            entries
-                .into_iter()
-                .flat_map(|e| e.preview_apps.into_iter())
+            let filter = &s.platform_filter;
+            let stats = s.catalog.category_stats(
+                &CATEGORY_KEYS,
+                &filter.selected_platforms,
+                &filter.resolved_other_ids,
+            );
+            (0..CATEGORY_KEYS.len())
+                .flat_map(|i| stats.preview(i))
+                .filter_map(|&index| s.catalog.full_merged_catalog_apps.get(index))
                 .filter(|a| !a.core.icon.trim().is_empty())
                 .map(|a| (a.core.id.clone(), a.core.icon.trim().to_string()))
                 .collect()

@@ -12,7 +12,7 @@ pub use search_controller::{
 
 use crate::assets::YeziIcon;
 use crate::components::{AppCard, AppCardVariant, CountBadge, FilterEmptyState};
-use crate::i18n::{t, Locale};
+use crate::i18n::{t_static, Locale};
 use crate::stores::{AppEvent, AppStore, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewRoute;
@@ -36,6 +36,7 @@ pub struct SearchResultsView {
     app_store: Entity<AppStore>,
     local_visible_count: usize,
     last_query: String,
+    was_active: bool,
     last_pull_at: Option<(u64, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -43,6 +44,18 @@ pub struct SearchResultsView {
 impl SearchResultsView {
     pub fn new(app_store: Entity<AppStore>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_query = app_store.read(cx).catalog.search_query.clone();
+        let was_active = ViewRoute::from_store(app_store.read(cx)) == ViewRoute::HomeSearch;
+        let reader = cx.entity_id();
+        if was_active {
+            app_store.update(cx, |s, _| s.track_search_reader(reader));
+        }
+        cx.on_release(move |this, cx| {
+            if this.was_active {
+                this.app_store
+                    .update(cx, |s, cx| s.release_search_reader(reader, cx));
+            }
+        })
+        .detach();
         let sub = cx.observe(&app_store, |this, store, cx| {
             this.on_store_changed(store, cx);
         });
@@ -62,6 +75,7 @@ impl SearchResultsView {
             app_store,
             local_visible_count: SEARCH_LOCAL_PAGE,
             last_query: initial_query,
+            was_active,
             last_pull_at: None,
             _subscriptions: vec![sub, sub_ev],
         }
@@ -98,14 +112,31 @@ impl SearchResultsView {
 
     fn on_store_changed(&mut self, store: Entity<AppStore>, cx: &mut Context<Self>) {
         let s = store.read(cx);
-        if ViewRoute::from_store(s) != ViewRoute::HomeSearch {
+        let active = ViewRoute::from_store(s) == ViewRoute::HomeSearch;
+        let was_active = std::mem::replace(&mut self.was_active, active);
+        if !active {
             if s.catalog.search_query != self.last_query {
                 self.last_query.clear();
             }
+            if was_active {
+                let reader = cx.entity_id();
+                store.update(cx, |s, cx| s.release_search_reader(reader, cx));
+            }
             return;
         }
-        if s.catalog.search_query != self.last_query {
-            self.last_query.clone_from(&s.catalog.search_query);
+        let query = &s.catalog.search_query;
+        let query_changed = query != &self.last_query;
+        if query_changed {
+            self.last_query.clone_from(query);
+        }
+        if !was_active {
+            let reader = cx.entity_id();
+            store.update(cx, |s, _| s.track_search_reader(reader));
+            if !query_changed {
+                Self::kick_pending_local_search(&store, cx);
+            }
+        }
+        if query_changed {
             self.local_visible_count = SEARCH_LOCAL_PAGE;
             self.last_pull_at = None;
             if let Some(shell) = crate::views::ViewShell::try_global(cx) {
@@ -202,14 +233,14 @@ impl Render for SearchResultsView {
                 .child(
                     FilterEmptyState::new(
                         "search-platform-reset",
-                        t(locale, "featured.empty_title").to_string(),
-                        t(locale, "featured.reset_device_filter").to_string(),
+                        t_static(locale, "featured.empty_title"),
+                        t_static(locale, "featured.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset.update(cx, |s, cx| s.reset_platform_filter(cx));
                         },
                     )
                     .icon(YeziIcon::Search)
-                    .description(t(locale, "featured.empty_desc").to_string()),
+                    .description(t_static(locale, "featured.empty_desc")),
                 )
                 .into_any_element();
         }
@@ -280,7 +311,7 @@ impl Render for SearchResultsView {
                             .text_color(palette.text_primary)
                             .text_size(theme.typography.base)
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .child(t(locale, "search.local_results").to_string()),
+                            .child(t_static(locale, "search.local_results")),
                     )
                     .when(!is_searching_local, |row| {
                         row.child(CountBadge::new(local_total))
@@ -290,14 +321,14 @@ impl Render for SearchResultsView {
                 this.child(
                     FilterEmptyState::new(
                         "search-local-filter-reset",
-                        t(locale, "featured.empty_title").to_string(),
-                        t(locale, "featured.reset_device_filter").to_string(),
+                        t_static(locale, "featured.empty_title"),
+                        t_static(locale, "featured.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset_local.update(cx, |s, cx| s.reset_platform_filter(cx));
                         },
                     )
                     .icon(YeziIcon::Search)
-                    .description(t(locale, "featured.empty_desc").to_string()),
+                    .description(t_static(locale, "featured.empty_desc")),
                 )
             })
             .when(local_count == 0 && !local_filtered_out, |this| {
@@ -310,7 +341,7 @@ impl Render for SearchResultsView {
                         .text_center()
                         .text_color(palette.text_tertiary)
                         .text_size(theme.typography.xs)
-                        .child(t(locale, "search.local_empty").to_string()),
+                        .child(t_static(locale, "search.local_empty")),
                 )
             })
             .when(local_count > 0, |this| this.child(local_cards))
@@ -328,7 +359,7 @@ impl Render for SearchResultsView {
                                 .h(theme.space(30.0))
                                 .px(px(12.0))
                                 .text_size(theme.typography.base)
-                                .label(t(locale, "search.local_load_more").to_string())
+                                .label(t_static(locale, "search.local_load_more"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.local_visible_count != local_count
                                         || this.app_store.read(cx).search.search_seq != seq
@@ -499,15 +530,17 @@ mod tests {
         use yezi_core::{oauth::OAuthUser, runtime::RuntimeSnapshot};
         let snapshot = |login: &str| RuntimeSnapshot {
             downloads: vec![],
-            cached_updates: vec![],
-            host_quotas: vec![],
-            oauth_user: Some(OAuthUser {
+            generation: if login == "alice" { 1 } else { 2 },
+            cached_updates: Some(vec![]),
+            quota_revision: 0,
+            host_quotas: Some(vec![]),
+            oauth_user: Some(Some(OAuthUser {
                 login: login.into(),
                 avatar_url: String::new(),
                 has_list_scope: true,
                 has_org_scope: true,
                 is_expired: false,
-            }),
+            })),
         };
         let store = cx.update(AppStore::init);
         let (seq, sid) = store.update(cx, |s, cx| {

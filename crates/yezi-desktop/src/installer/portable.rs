@@ -699,13 +699,39 @@ fn open_ordinary_file(path: &Path) -> io::Result<File> {
 pub(super) fn move_directory_without_replacement(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use rustix::fs::{renameat_with, RenameFlags, CWD};
-        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?;
+        use rustix::fs::{openat, renameat_with, Mode, OFlags, RenameFlags, CWD};
+        fn parent(path: &Path) -> io::Result<File> {
+            let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "目录路径无效");
+            let mut fd = openat(CWD, "/", flags, Mode::empty())?;
+            for part in path.parent().ok_or_else(invalid)?.components() {
+                match part {
+                    Component::RootDir => (),
+                    Component::Normal(name) => fd = openat(&fd, name, flags, Mode::empty())?,
+                    _ => return Err(invalid()),
+                }
+            }
+            if !path.is_absolute() {
+                return Err(invalid());
+            }
+            Ok(fd.into())
+        }
+        renameat_with(
+            parent(from)?,
+            from.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            parent(to)?,
+            to.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            RenameFlags::NOREPLACE,
+        )?;
     }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+        let _from =
+            super::leftovers::pin_path(from.parent().ok_or(io::ErrorKind::InvalidInput)?, false)?;
+        let _to =
+            super::leftovers::pin_path(to.parent().ok_or(io::ErrorKind::InvalidInput)?, false)?;
         let wide = |path: &Path| {
             path.as_os_str()
                 .encode_wide()
@@ -715,14 +741,14 @@ pub(super) fn move_directory_without_replacement(from: &Path, to: &Path) -> io::
         let from = wide(from);
         let to = wide(to);
         // SAFETY: both paths are NUL-terminated; no replace and no copy flags.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
             return Err(io::Error::last_os_error());
         }
     }
     Ok(())
 }
 
-fn sync_rename_parents(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn sync_rename_parents(from: &Path, to: &Path) -> Result<(), String> {
     #[cfg(unix)]
     for path in [from, to] {
         use rustix::fs::{open, Mode, OFlags};
@@ -742,11 +768,21 @@ fn publish_directory(
     target: &Path,
     destination: DirectoryDestination,
     journal: &super::review::Previous,
+    program: &Path,
 ) -> Result<Option<PathBuf>, String> {
     let rename = |src: &Path, dst: &Path| {
         rename_with_retry_using(src, dst, move_directory_without_replacement)
     };
     let DirectoryDestination::Upgrade(authorized) = destination else {
+        journal
+            .prepare_switch(
+                super::publication::Object::Portable,
+                target,
+                promote,
+                None,
+                program,
+            )
+            .map_err(|e| e.to_string())?;
         rename(promote, target)
             .map_err(|e| format!("无法提交全新便携目录，未替换现有位置：{e}"))?;
         sync_rename_parents(promote, target)?;
@@ -768,12 +804,22 @@ fn publish_directory(
     #[cfg(windows)]
     super::leftovers::pin_private_command_dir(root.path()).map_err(|e| e.to_string())?;
     let backup = root.path().join("previous");
-    journal.prepare(&backup)?;
+    journal
+        .prepare_switch(
+            super::publication::Object::Portable,
+            target,
+            promote,
+            Some(&backup),
+            program,
+        )
+        .map_err(|e| e.to_string())?;
     rename(target, &backup).map_err(|e| format!("无法保全原目录，未替换：{e}"))?;
     // Never recursively delete the old tree. It can still receive writes
     // through handles opened before the rename, including after DB commit.
     let _ = root.keep();
     sync_rename_parents(target, &backup)?;
+    #[cfg(all(test, target_os = "linux"))]
+    super::publication::test_crash_at("old-parked");
     let result = (|| {
         if checked_snapshot(&backup, &authorized)? != snapshot {
             return Err("原目录内容已变化，未替换".to_owned());
@@ -781,6 +827,9 @@ fn publish_directory(
         rename(promote, target).map_err(|e| format!("无法提交便携升级：{e}"))
     })();
     if let Err(e) = result {
+        if journal.publication.is_some() {
+            return Err(e);
+        }
         return match rename(&backup, target) {
             Ok(()) => {
                 if let Some(parent) = backup.parent() {
@@ -994,7 +1043,13 @@ where
         return Err("未在暂存清单确认主程序".into());
     }
     let proof = serde_json::to_string(&staged).map_err(|e| e.to_string())?;
-    let backup = publish_directory(&promote_dir, app_dir, policy.destination, &policy.journal)?;
+    let backup = publish_directory(
+        &promote_dir,
+        app_dir,
+        policy.destination,
+        &policy.journal,
+        &main_exe,
+    )?;
     if promote_dir == staging_dir {
         staging_guard.disarm();
     }

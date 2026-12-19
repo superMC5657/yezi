@@ -385,3 +385,72 @@ fn snapshots_batch_exposes_platform_shells_and_full_cards() {
             .unwrap()
     );
 }
+
+#[test]
+fn hot_dao_query_plans_use_key_lookups_or_lru_index() {
+    use std::cell::RefCell;
+    thread_local! {static SQL:RefCell<Vec<String>>=const { RefCell::new(Vec::new()) };}
+    let mut db = db();
+    let ids = vec!["owner/repo".to_owned()];
+    db.conn
+        .trace(Some(|s| SQL.with_borrow_mut(|q| q.push(s.to_owned()))));
+    db.is_cataloged_card_id(&ids[0]).unwrap();
+    db.cataloged_card_ids_batch(&ids).unwrap();
+    db.load_signal_briefs(&ids).unwrap();
+    db.delete_repo_etags_for_ids(&ids).unwrap();
+    db.prune_api_etag_cache(10).unwrap();
+    db.conn.trace(None);
+    let queries = SQL
+        .take()
+        .into_iter()
+        .filter(|s| {
+            let s = s.trim_start();
+            s.starts_with("SELECT") || s.starts_with("DELETE")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(queries.len(), 5);
+    for sql in queries {
+        let plan: Vec<String> = db
+            .query_vec(&format!("EXPLAIN QUERY PLAN {sql}"), [], |r| r.get(3))
+            .unwrap();
+        let plan = plan.join("; ");
+        assert!(plan.contains("SEARCH "), "{sql}: {plan}");
+        assert!(
+            !plan.split("; ").any(|row| row.starts_with("SCAN ")
+                && !row.contains("USING INDEX idx_api_etag_last_checked")),
+            "{sql}: {plan}"
+        );
+        if sql.contains("custom_apps") {
+            assert!(plan.contains("idx_custom_apps_library_id_nocase"), "{plan}");
+        }
+        if sql.contains("WHERE repo_id") {
+            assert!(plan.contains("idx_api_etag_repo_id"), "{plan}");
+        }
+    }
+}
+
+#[test]
+fn repo_card_filters_native_display_origins_but_keeps_remote_urls() {
+    let db = db();
+    let id = "fixture/native";
+    let remote = "https://example.invalid/icons/test.png";
+    let mut seed = full(id);
+    seed.core.icon = remote.into();
+    assert!(db.upsert_repo_card(&up(seed, false, None)).unwrap());
+    for display in [
+        "yezi-asset://localhost/icons/test.png?v=0000000000000001",
+        "http://yezi-asset.localhost/icons/test.png?v=0000000000000001",
+        "HTTPS://YEZI-ASSET.LOCALHOST.:8070/icons/test.png",
+        "http:///yezi-asset.localhost/test.png",
+    ] {
+        assert_eq!(sanitize_card_icon(display), "");
+        assert!(!db.sync_repo_card_icon(id, display, false).unwrap());
+        let mut incoming = full(id);
+        incoming.core.icon = display.into();
+        db.upsert_repo_card(&up(incoming, false, None)).unwrap();
+        assert_eq!(
+            db.get_repo_card(id).unwrap().unwrap().summary.core.icon,
+            remote
+        );
+    }
+}

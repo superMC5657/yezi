@@ -25,14 +25,14 @@ interface ShelfCardProps {
 }
 
 /** 精选页推荐货架卡片：纵向排布，整卡可点击打开详情，主操作与反馈菜单不冒泡。 */
-export const ShelfCard: React.FC<ShelfCardProps> = ({
+export const ShelfCard = React.memo(function ShelfCard({
   app,
   reasonText,
   install,
   eager = false,
   actions,
   onDismiss,
-}) => {
+}: ShelfCardProps) {
   const { t, i18n } = useTranslation();
   const { onOpenDetail } = actions;
   const desc = cardDescription(app, i18n.language, t('trends.no_desc'));
@@ -75,4 +75,9 @@ export const ShelfCard: React.FC<ShelfCardProps> = ({
       </div>
     </div>
   );
-};
+}, (a, b) =>
+  a.app === b.app && a.reasonText === b.reasonText && a.eager === b.eager && a.onDismiss === b.onDismiss &&
+  a.install.isInstalled === b.install.isInstalled && a.install.isManaged === b.install.isManaged &&
+  a.install.isInstalling === b.install.isInstalling && a.actions.onOpenDetail === b.actions.onOpenDetail &&
+  a.actions.onQuickInstall === b.actions.onQuickInstall,
+);

@@ -418,13 +418,23 @@ fn is_ignored_node_pkg_entry(name: &str) -> bool {
 }
 
 fn sorted_subdirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    sorted_subdirs_with(dir, false)
+}
+
+fn sorted_subdirs_with(dir: &Path, strict: bool) -> Vec<PathBuf> {
+    let Ok(entries) = crate::scan_io::read_dir(dir) else {
         return Vec::new();
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| {
+            if strict {
+                crate::scan_io::plain_dir(p)
+            } else {
+                p.is_dir()
+            }
+        })
         .collect();
     dirs.sort();
     dirs
@@ -432,6 +442,13 @@ fn sorted_subdirs(dir: &Path) -> Vec<PathBuf> {
 
 /// 扫描单个全局 `node_modules` 目录（仅顶层 `<pkg>` 与 `@scope/<pkg>`，绝不递归包内部 `node_modules`）。
 pub fn scan_node_modules_dir(root: &NodeGlobalRoot) -> Vec<ScannedRawApp> {
+    scan_node_dir(root, false)
+}
+
+pub(super) fn scan_node_dir(root: &NodeGlobalRoot, strict: bool) -> Vec<ScannedRawApp> {
+    if strict && !crate::scan_io::plain_dir(&root.node_modules_dir) {
+        return Vec::new();
+    }
     let bin_dir = root.bin_dir.as_deref();
     let mut out = Vec::new();
     let mut push = |dir: &Path| {
@@ -439,19 +456,19 @@ pub fn scan_node_modules_dir(root: &NodeGlobalRoot) -> Vec<ScannedRawApp> {
             .file_name()
             .and_then(|s| s.to_str())
             .is_none_or(is_ignored_node_pkg_entry);
-        if !ignored {
+        if !ignored && (!strict || crate::scan_io::plain_file(&dir.join("package.json"))) {
             if let Some(app) = parse_package_json_file(dir, bin_dir, root.source_kind) {
                 out.push(app);
             }
         }
     };
-    for entry in sorted_subdirs(&root.node_modules_dir) {
+    for entry in sorted_subdirs_with(&root.node_modules_dir, strict) {
         let is_scope = entry
             .file_name()
             .and_then(|s| s.to_str())
             .is_some_and(|n| n.starts_with('@'));
         if is_scope {
-            for sub in sorted_subdirs(&entry) {
+            for sub in sorted_subdirs_with(&entry, strict) {
                 push(&sub);
             }
         } else {

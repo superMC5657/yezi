@@ -755,7 +755,9 @@ describe('DeveloperProfileModal', () => {
     expect(container.querySelector('.dev-profile-role-tag')).toBeNull();
     expect(screen.getByText('关注者')).toBeTruthy();
 
-    const probeCountBeforeNonFollowable = mockCheckGithubFollowing.mock.calls.length;
+    // The profile DOM can commit before the passive effect starts its follow probe.
+    const expectedProbes = [['spacedriveapp', true], ['alice', false]];
+    await waitFor(() => expect(mockCheckGithubFollowing.mock.calls).toEqual(expectedProbes));
     for (const [login, accountType, label] of [
       ['dependabot', 'bot', '机器人'],
       ['ghost-mannequin', 'mannequin', '占位账号'],
@@ -782,7 +784,7 @@ describe('DeveloperProfileModal', () => {
       expect(screen.queryByRole('button', { name: /关注/ })).toBeNull();
       expect(screen.queryByText('关注者')).toBeNull();
     }
-    expect(mockCheckGithubFollowing).toHaveBeenCalledTimes(probeCountBeforeNonFollowable);
+    expect(mockCheckGithubFollowing.mock.calls).toEqual(expectedProbes);
   });
 
   it('gates org follow probe and button when oauthUser.has_org_scope is false', async () => {

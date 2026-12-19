@@ -91,6 +91,11 @@ function renderHeader(app: AppDetailViewModel) {
 }
 
 describe('Header 官方主页入口：展示', () => {
+  it('shows a valid schemeless homepage as an HTTPS link', () => {
+    renderHeader(fixture({ homepage: 'zed.dev/docs' }));
+    expect(screen.getByTestId('detail-homepage-link').getAttribute('href')).toBe('https://zed.dev/docs');
+  });
+
   it.each([
     ['https://zed.dev', 'zed.dev'],
     ['http://gitup.co', 'gitup.co'],
@@ -132,7 +137,7 @@ describe('Header 官方主页入口：隐藏', () => {
     null,
     '',
     '   ',
-    'zed.dev',
+    'zed',
     'javascript:alert(1)',
     'ftp://files.example.com',
     'mailto:dev@example.com',

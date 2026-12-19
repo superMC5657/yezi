@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::Root;
 use yezi_core::runtime::CoreRuntime;
 use yezi_core::window_size::{
-    compute_startup_window_size, persist_window_size, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT,
+    startup_size_from_inputs, window_size_to_save, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT,
     MIN_WIDTH,
 };
 
@@ -36,14 +36,17 @@ pub fn primary_work_area(cx: &App) -> (f64, f64) {
         .unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT))
 }
 
-/// 根据 SQLite `window_size` / `ui_scale` 与当前屏幕工作区生成主窗口 `WindowOptions`。
-pub fn compute_main_window_options(core: &CoreRuntime, cx: &App) -> WindowOptions {
+/// Compute window options from the prepared settings without querying storage.
+pub fn compute_main_window_options(
+    startup: &yezi_core::services::ShellStartupSettings,
+    cx: &App,
+) -> WindowOptions {
     let work_area = primary_work_area(cx);
-    let (width, height) = core
-        .state
-        .db()
-        .map(|db| compute_startup_window_size(&db, work_area))
-        .unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT));
+    let (width, height) = startup_size_from_inputs(
+        startup.saved_window_size.as_deref(),
+        startup.settings.get("ui_scale").map(String::as_str),
+        work_area,
+    );
     build_main_window_options(width, height, cx)
 }
 
@@ -79,8 +82,10 @@ pub fn persist_main_window_size(window: &Window, core: &CoreRuntime) {
         f32::from(bounds_size.height) as f64,
     );
 
-    if let Ok(db) = core.state.db() {
-        persist_window_size(&db, logical_size, is_maximized, is_minimized);
+    if let Some(value) = window_size_to_save(logical_size, is_maximized, is_minimized) {
+        if let Err(err) = core.settings().save_window_size(&value) {
+            log::warn!(target: "app", "save window size failed: {err}");
+        }
     }
 }
 
@@ -93,8 +98,9 @@ where
     V: Render + 'static,
     F: FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
 {
-    let core = std::sync::Arc::clone(&YeziGlobal::global(cx).core);
-    let options = compute_main_window_options(&core, cx);
+    let global = YeziGlobal::global(cx);
+    let core = std::sync::Arc::clone(&global.core);
+    let options = compute_main_window_options(&global.startup, cx);
 
     cx.open_window(options, move |window, cx| {
         let core_on_close = std::sync::Arc::clone(&core);
@@ -174,7 +180,7 @@ mod tests {
             init_components(cx);
             YeziGlobal::init(cx, std::sync::Arc::clone(&core), tokio);
 
-            let opts = compute_main_window_options(&core, cx);
+            let opts = compute_main_window_options(&YeziGlobal::global(cx).startup, cx);
             assert_eq!(
                 opts.window_min_size,
                 Some(size(px(MIN_WIDTH as f32), px(MIN_HEIGHT as f32)))
@@ -198,7 +204,7 @@ mod tests {
                 .unwrap()
                 .set_setting(SAVED_SIZE_KEY, "1400x900")
                 .unwrap();
-            let restored = compute_main_window_options(&core, cx);
+            let restored = compute_main_window_options(&crate::prepare_startup(&core), cx);
             assert_eq!(
                 restored.window_bounds.unwrap().get_bounds().size,
                 size(px(1400.), px(900.))
@@ -221,17 +227,17 @@ mod tests {
         assert_eq!(cx.windows(), vec![handle.into()]);
 
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1280.), px(790.)));
         vcx.simulate_resize(size(px(1360.), px(880.)));
         vcx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
             assert_eq!(window.viewport_size(), size(px(1360.), px(880.)));
-            persist_main_window_size(window, &core);
         });
+        assert!(vcx.simulate_close());
 
-        let saved = core
-            .state
-            .db()
+        core.settings().flush_window_size().unwrap();
+        let saved = yezi_core::db::Database::open(core.paths.data_dir.join("yezi.db"))
             .unwrap()
             .get_setting(SAVED_SIZE_KEY)
             .unwrap();

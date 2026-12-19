@@ -51,13 +51,17 @@ fn is_insufficient_scopes(err: &serde_json::Value) -> bool {
 /// 拉取当前令牌对应的 GitHub 用户（`login` + `avatar_url` + `has_list_scope` + `has_org_scope`）。
 pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     let client = authed_client()?;
-    let resp = client
+    let headers = auth_headers(token)?;
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
+    let quota_order = quota.order();
+    let req = client
         .get(format!("{}/user", GITHUB_API_BASE))
-        .headers(auth_headers(token)?)
-        .send()
+        .headers(headers);
+    let resp = super::send_api(req)
         .await
         .map_err(|e| format!("获取 GitHub 用户信息失败: {}", e))?;
-    crate::notify_rate_limit("github.com", resp.headers());
+    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
     let scopes: Vec<String> = resp
         .headers()
         .get("x-oauth-scopes")
@@ -68,7 +72,7 @@ pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     let has_org_scope = scopes
         .iter()
         .any(|part| matches!(part.as_str(), "read:org" | "write:org" | "admin:org"));
-    if crate::check_auth_expired(resp.status().as_u16(), "op=fetch_user") {
+    if auth_attempt.check_401(resp.status().as_u16(), "op=fetch_user") {
         // 401 warn：只记结论与操作，不记 token / body。
         return Err("GitHub 授权已失效 (401)，请重新登录".to_string());
     }
@@ -91,7 +95,6 @@ pub async fn fetch_oauth_user(token: &str) -> Result<OAuthUser, String> {
     }
     let body: UserBody = resp
         .json()
-        .await
         .map_err(|e| format!("解析用户信息失败: {}", e))?;
     Ok(OAuthUser {
         login: body.login.clone(),
@@ -220,11 +223,8 @@ async fn post_star_list_graphql(
     payload: &serde_json::Value,
     op_label: &str,
 ) -> Result<Result<serde_json::Value, AddToListOutcome>, String> {
-    let resp = client
-        .post(gql_url)
-        .headers(headers.clone())
-        .json(payload)
-        .send()
+    let req = client.post(gql_url).headers(headers.clone()).json(payload);
+    let resp = super::send_api(req)
         .await
         .map_err(|e| format!("{}: {}", op_label, e))?;
     if !resp.status().is_success() {
@@ -236,7 +236,6 @@ async fn post_star_list_graphql(
     }
     let val: serde_json::Value = resp
         .json()
-        .await
         .map_err(|e| format!("解析{}响应失败: {}", op_label, e))?;
     if let Some(errs) = val.get("errors").and_then(|e| e.as_array()) {
         for err in errs {
@@ -637,11 +636,8 @@ pub(crate) async fn add_repo_to_star_list_with_base(
         }
     });
 
-    let add_resp = client
-        .post(&gql_url)
-        .headers(headers)
-        .json(&add_payload)
-        .send()
+    let req = client.post(&gql_url).headers(headers).json(&add_payload);
+    let add_resp = super::send_api(req)
         .await
         .map_err(|e| format!("更新列表项失败: {}", e))?;
 
@@ -654,7 +650,6 @@ pub(crate) async fn add_repo_to_star_list_with_base(
 
     let add_val: serde_json::Value = add_resp
         .json()
-        .await
         .map_err(|e| format!("解析更新列表响应失败: {}", e))?;
 
     if let Some(errs) = add_val.get("errors").and_then(|e| e.as_array()) {

@@ -46,3 +46,5 @@ Tauri `apps/tauri/src/services/iconTone.ts:15-100`（Canvas2D）与 GPUI `apps/g
 `IconTone` 作为增量可选字段，不得破坏任何现有外部 JSON 消费端或旧数据库升级兼容性。
 
 ## Comments
+
+- 未签收，未改生产路径。39 仍缺实际 WebKitGTK、WKWebView、WebView2 的原生验收；不要把旧版 Base64 回退、headless Chromium 或单独的色调测试当成 39 已通过。待直接前置均签收后再实施本票。

@@ -7,6 +7,7 @@ import type {
   OAuthUser,
 } from '../../types';
 import { DEFAULT_SETTINGS } from '../../services/api';
+import type { StartupSnapshot } from '../../services/api/settings';
 
 // 订阅事件发射器：on 注册 / emit 触发 / size 观测解绑 / clear 跨测试复位。
 const subs = vi.hoisted(() => {
@@ -36,6 +37,7 @@ const subs = vi.hoisted(() => {
     updateCheckProgress: makeEmitter(),
     updateCheckFinished: makeEmitter(),
     oauthExpired: makeEmitter(),
+    resync: makeEmitter(),
   };
   const clearAll = (): void => {
     for (const e of Object.values(emitters)) e.clear();
@@ -57,6 +59,8 @@ const mocks = vi.hoisted(() => ({
   getFavoriteEntries: vi.fn(),
   syncCatalog: vi.fn(),
   consumeStartupCatalogSynced: vi.fn(),
+  getStartupCatalogSyncToken: vi.fn(),
+  acknowledgeStartupCatalogSync: vi.fn(),
 }));
 
 vi.mock('../../services/api', async () => {
@@ -78,6 +82,8 @@ vi.mock('../../services/api', async () => {
           getOAuthUser: mocks.getOAuthUser,
           syncCatalog: mocks.syncCatalog,
           consumeStartupCatalogSynced: mocks.consumeStartupCatalogSynced,
+          getStartupCatalogSyncToken: mocks.getStartupCatalogSyncToken,
+          acknowledgeStartupCatalogSync: mocks.acknowledgeStartupCatalogSync,
           onCatalogSynced: subs.catalogSynced.on,
           onIconReady: subs.searchIconUpgraded.on,
           onWatchUpdated: subs.watchUpdated.on,
@@ -85,6 +91,7 @@ vi.mock('../../services/api', async () => {
           onUpdateCheckProgress: subs.updateCheckProgress.on,
           onUpdateCheckFinished: subs.updateCheckFinished.on,
           onOAuthExpired: subs.oauthExpired.on,
+          onResyncSnapshot: subs.resync.on,
         };
         if (prop in table) return table[prop as string];
         return (target as Record<string | symbol, unknown>)[prop];
@@ -131,7 +138,7 @@ function makeRow(id: string, over: Partial<AppSummary> = {}): AppSummary {
 
 const unmounts: Array<() => void> = [];
 
-import { patchAppIconList } from '../../services/iconStore';
+import { getBufferedIcon } from '../../services/iconStore';
 import {
   clearSearchListCache,
   readSearchListCacheEntry,
@@ -157,6 +164,9 @@ function renderSubs(
     fullCatalogAppsRef?: { current: AppSummary[] };
     localApps?: readonly AppSummary[];
     currentView?: 'home' | 'installed';
+    startupSnapshot?: Promise<StartupSnapshot>;
+    captureSettingsSnapshot?: () => (settings: Record<string, string>) => void;
+    favoriteWrites?: { current: Map<string, number> };
   } = {},
   options: { strict?: boolean } = {},
 ) {
@@ -179,14 +189,6 @@ function renderSubs(
   const uncatalogedExtraAppsRef = { current: [] as AppSummary[] };
   const currentSearchIdRef = { current: '' };
   const localResultSeqRef = { current: 0 };
-  const patchIcons = (tid: string, icon: string) => {
-    const updater = (prev: AppSummary[]) => patchAppIconList(prev, tid, icon);
-    spies.setApps(updater);
-    spies.setFullCatalogApps(updater);
-    spies.setOnlineApps(updater);
-    spies.setRecentlyViewedApps(updater);
-    spies.setUncatalogedExtraApps(updater);
-  };
   const findById = (idLower: string) => {
     const lk = idLower.trim().toLowerCase();
     return (
@@ -203,7 +205,6 @@ function renderSubs(
       setApps: spies.setApps,
       setFullCatalogApps: spies.setFullCatalogApps,
       setRecentlyViewedApps: spies.setRecentlyViewedApps,
-      patchIcons,
       findById,
     },
     searchContext: { currentSearchIdRef, localResultSeqRef, activeQuery: overrides.activeQuery },
@@ -213,7 +214,9 @@ function renderSubs(
       setInstalledApps: spies.setInstalledApps,
       setFavoriteIds: spies.setFavoriteIds,
       setOAuthUser: spies.setOAuthUser,
-      captureSettingsSnapshot: () => spies.applyPersistedSettings,
+      captureSettingsSnapshot: overrides.captureSettingsSnapshot ?? (() => spies.applyPersistedSettings),
+      startupSnapshot: overrides.startupSnapshot,
+      favoriteWrites: overrides.favoriteWrites,
     },
     notify: {
       showToast: spies.showToast,
@@ -281,6 +284,8 @@ beforeEach(() => {
   mocks.checkForUpdates.mockResolvedValue([]);
   mocks.syncCatalog.mockResolvedValue({ updated: false, count: 0, message: '' });
   mocks.consumeStartupCatalogSynced.mockResolvedValue(false);
+  mocks.getStartupCatalogSyncToken.mockResolvedValue(null);
+  mocks.acknowledgeStartupCatalogSync.mockResolvedValue(true);
 });
 
 describe('useAppSubscriptions：初始加载扇出', () => {
@@ -548,7 +553,7 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
     expect(deps.setApps).not.toHaveBeenCalled();
   });
 
-  it('onIconReady：回声窗立期望 + 图标四列表写透', async () => {
+  it('onIconReady adopts the search echo and updates only the icon store', async () => {
     const rows = [makeRow('acme/atlas', { icon: '' })];
     const { deps, currentSearchIdRef } = renderSubs({ appsRef: { current: rows } });
     await flush();
@@ -556,6 +561,9 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     const searchIdRef = currentSearchIdRef;
     searchIdRef.current = '';
+    deps.setApps.mockClear();
+    deps.setFullCatalogApps.mockClear();
+    deps.setRecentlyViewedApps.mockClear();
     await act(async () => {
       searchIconUpgraded.emit({
         id: 'acme/atlas',
@@ -569,13 +577,24 @@ describe('useAppSubscriptions：目录同步与图标升级', () => {
 
     // 回声窗：窗内（期望空）首个搜索回声立期望。
     expect(searchIdRef.current).toBe('sid-77');
-    // 图标写透五列表（真实 admitIconHit → patchAppIconList）。
-    const arg = deps.setApps.mock.calls.at(-1)![0] as (prev: AppSummary[]) => AppSummary[];
-    expect(arg(rows)[0].icon).toBe('https://cdn.example.com/i.png');
+    expect(getBufferedIcon('acme/atlas')).toBe('https://cdn.example.com/i.png');
+    expect(rows[0].icon).toBe('');
+    for (const setter of [deps.setApps, deps.setFullCatalogApps, deps.setOnlineApps, deps.setRecentlyViewedApps, deps.setUncatalogedExtraApps]) {
+      expect(setter).not.toHaveBeenCalled();
+    }
   });
 });
 
 describe('useAppSubscriptions：OAuth / 导入刷新', () => {
+  it('StrictMode startup shares the in-flight identity read across its two effect setups', async () => {
+    const user = { login: 'current', has_list_scope: true, is_expired: false };
+    mocks.getOAuthUser.mockResolvedValue(user);
+    const { deps } = renderSubs({}, { strict: true });
+    await flush();
+    expect(mocks.getOAuthUser).toHaveBeenCalledTimes(1);
+    expect(deps.setOAuthUser.mock.calls).toEqual([[user]]);
+  });
+
   it('OAuth：过期 → warning toast + oauth-changed 派发 + 登录态重载', async () => {
     const user: OAuthUser = { login: 'acme', has_list_scope: true, is_expired: false };
     mocks.getOAuthUser.mockResolvedValue(user);
@@ -596,11 +615,55 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
       });
       expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'warning');
       expect(oauthEvents.length).toBeGreaterThanOrEqual(1);
-      // 单实例语义：初始加载 1 次 + 过期事件直调重载 1 次 + oauth-changed 派发回放 1 次。
-      expect(mocks.getOAuthUser).toHaveBeenCalledTimes(3);
+      expect(mocks.getOAuthUser).toHaveBeenCalledTimes(2);
     } finally {
       window.removeEventListener('yezi:oauth-changed', onEvt);
     }
+  });
+
+  it('recovery distinguishes missing and empty fields, rejects late generations and startup reads', async () => {
+    let finish!: (user: OAuthUser | null) => void;
+    mocks.getOAuthUser.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { deps } = renderSubs();
+    const user = { login: 'new', has_list_scope: true, is_expired: false };
+    const updates = vi.fn();
+    window.addEventListener('yezi:replace-updates', updates);
+    try {
+      act(() => {
+        subs.resync.emit({ generation: 1, oauth_user: user });
+        subs.resync.emit({ generation: 2, cached_updates: [] });
+        subs.resync.emit({ generation: 1, oauth_user: null });
+        oauthExpired.emit(true);
+      });
+      finish(null);
+      await flush();
+      expect(deps.setOAuthUser.mock.calls).toEqual([[user]]);
+      expect(updates).toHaveBeenCalledTimes(1);
+      expect((updates.mock.calls[0][0] as CustomEvent).detail.rows).toEqual([]);
+      act(() => subs.resync.emit({ generation: 3, oauth_user: null }));
+      expect(deps.setOAuthUser).toHaveBeenLastCalledWith(null);
+    } finally {
+      window.removeEventListener('yezi:replace-updates', updates);
+    }
+  });
+
+  it('a login refresh issued during a recovery outranks its delayed logout snapshot', async () => {
+    const { deps } = renderSubs();
+    await flush();
+    const user = { login: 'second-account', has_list_scope: true, is_expired: false };
+    mocks.getOAuthUser.mockResolvedValue(user);
+    act(() => {
+      subs.resync.emit({ generation: 4, pending: true });
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+    });
+    await flush();
+    deps.setOAuthUser.mockClear();
+    act(() => {
+      subs.resync.emit({ generation: 4, oauth_user: null });
+      oauthExpired.emit(true);
+    });
+    expect(deps.setOAuthUser).not.toHaveBeenCalled();
+    expect(mocks.getOAuthUser).toHaveBeenCalledTimes(2);
   });
 
   it('OAuth 401 过期立即清除前端私有内存缓存（@me: Star 记忆、私有搜索列表与私有富卡）且保留公开缓存', async () => {
@@ -782,5 +845,96 @@ describe('useAppSubscriptions：迟到订阅守卫', () => {
     expect(typeof updater).toBe('function');
     const restamped = updater([{ ...recentRow, is_cataloged: false }]);
     expect(restamped[0].is_cataloged).toBe(true);
+  });
+});
+
+function deferredStartup() {
+  let resolve!: (value: StartupSnapshot) => void;
+  const promise = new Promise<StartupSnapshot>(settle => { resolve = settle; });
+  return { promise, resolve };
+}
+
+describe('grouped startup through real shell subscription code', () => {
+  it('does not apply logged-out A after sign-out/new B, preserves new favorite, and acknowledges only after replay', async () => {
+    const startup = deferredStartup();
+    const favoriteWrites = { current: new Map<string, number>() };
+    const original: OAuthUser = { login: 'account-a', avatar_url: '', has_list_scope: false, is_expired: false };
+    const current = { ...original, login: 'account-b' };
+    const { deps } = renderSubs({ startupSnapshot: startup.promise, favoriteWrites });
+    await flush();
+    expect(mocks.getOAuthUser).not.toHaveBeenCalled();
+    expect(mocks.getSettings).not.toHaveBeenCalled();
+    expect(mocks.getFavorites).not.toHaveBeenCalled();
+    expect(mocks.getRecentlyViewedApps).toHaveBeenCalledOnce();
+    expect(mocks.searchApps).toHaveBeenCalledOnce();
+
+    mocks.getOAuthUser.mockResolvedValueOnce(null).mockResolvedValueOnce(current);
+    act(() => window.dispatchEvent(new CustomEvent('yezi:oauth-changed')));
+    await flush();
+    act(() => window.dispatchEvent(new CustomEvent('yezi:oauth-changed')));
+    await flush();
+    favoriteWrites.current.set('new/favorite', 1);
+    const catalogEvents = vi.fn();
+    window.addEventListener('yezi:catalog-synced', catalogEvents);
+    try {
+      mocks.acknowledgeStartupCatalogSync.mockImplementationOnce(async () => {
+        expect(catalogEvents).toHaveBeenCalledOnce();
+        return true;
+      });
+      startup.resolve({
+        generation: 5, downloads: [], oauth_user: original, favorites: ['old/favorite'],
+        startup_catalog_sync_token: 3,
+      });
+      await flush();
+      expect(deps.setOAuthUser.mock.calls.map(([user]) => user)).toEqual([null, current]);
+      const favorites = applySetter(deps.setFavoriteIds, new Set(['new/favorite']));
+      expect(favorites).toEqual(new Set(['new/favorite', 'old/favorite']));
+      expect(deps.applyPersistedSettings).not.toHaveBeenCalled();
+      expect(mocks.acknowledgeStartupCatalogSync).toHaveBeenCalledExactlyOnceWith(3);
+      expect(mocks.consumeStartupCatalogSynced).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('yezi:catalog-synced', catalogEvents);
+    }
+  });
+
+  it('replays a pending startup notice after an unrelated event, but not after its live token', async () => {
+    const listener = vi.fn();
+    window.addEventListener('yezi:catalog-synced', listener);
+    try {
+      const first = deferredStartup();
+      const subscription = renderSubs({ startupSnapshot: first.promise });
+      await flush();
+      act(() => catalogSynced.emit(undefined));
+      first.resolve({ generation: 1, downloads: [], startup_catalog_sync_token: 3 });
+      await flush();
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(mocks.acknowledgeStartupCatalogSync).toHaveBeenCalledExactlyOnceWith(3);
+      subscription.rendered.unmount();
+
+      listener.mockClear();
+      mocks.acknowledgeStartupCatalogSync.mockClear();
+      const second = deferredStartup();
+      renderSubs({ startupSnapshot: second.promise });
+      await flush();
+      act(() => catalogSynced.emit(5));
+      second.resolve({ generation: 2, downloads: [], startup_catalog_sync_token: 5 });
+      await flush();
+      expect(listener).toHaveBeenCalledOnce();
+      expect(mocks.acknowledgeStartupCatalogSync).toHaveBeenCalledExactlyOnceWith(5);
+    } finally {
+      window.removeEventListener('yezi:catalog-synced', listener);
+    }
+  });
+
+  it('does not acknowledge or overwrite after unmount, and missing fields do not manufacture empty state', async () => {
+    const startup = deferredStartup();
+    const { deps, rendered } = renderSubs({ startupSnapshot: startup.promise });
+    await flush();
+    rendered.unmount();
+    startup.resolve({ generation: 1, downloads: [], startup_catalog_sync_token: 3 });
+    await flush();
+    expect(deps.setFavoriteIds).not.toHaveBeenCalled();
+    expect(deps.setOAuthUser).not.toHaveBeenCalled();
+    expect(mocks.acknowledgeStartupCatalogSync).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,7 @@
  */
 import { useMemo, useRef } from 'react';
 import type { AppSummary, TrendBoardId, TrendRepo } from '../../types';
-import { matchCatalogApp } from '../../services/trends';
+import { buildTrendCatalogLookup, matchCatalogApp } from '../../services/trends';
 import { isEnrichedRowLoading } from '../../app/selectors';
 import { matchPlatformSet, matchPlatformSetWithLoading } from '../../lib/platformFilter';
 import { useTrendBoard } from './useTrendBoard';
@@ -40,13 +40,15 @@ export function useTrendSession({
   const board = useTrendBoard(initialBoard);
   const { trendResult, activeBoard, boardReady, refreshEnrichForceRef } = board;
 
+  const matchingIndex = useMemo(() => buildTrendCatalogLookup(matchingBase), [matchingBase]);
+
   // 与本地收录交叉匹配：有则完整卡片，无则名 + 星数。
   const rawDisplayItems = useMemo<DisplayTrendItem[]>(() => {
     if (trendResult === null || trendResult.status === 'error') return [];
     const matchedAppIds = new Set<string>();
     const items: DisplayTrendItem[] = [];
     for (const trend of trendResult.repos) {
-      const matched = matchCatalogApp(trend, matchingBase);
+      const matched = matchCatalogApp(trend, matchingIndex);
       const gain = getStarsGained(trend);
       if (matched && !matchedAppIds.has(matched.id)) {
         matchedAppIds.add(matched.id);
@@ -56,22 +58,22 @@ export function useTrendSession({
       }
     }
     return items;
-  }, [trendResult, matchingBase]);
+  }, [trendResult, matchingIndex]);
 
-  // enrich 按当前可见行排队；可见行又依赖 enrich 结果过滤，故经会话内 ref 读取最新值。
-  const displayItemsRef = useRef<DisplayTrendItem[]>([]);
+  // enrich 队列依赖上轮补齐的平台；经 ref 让会话读取最新候选。
+  const enrichmentItemsRef = useRef<DisplayTrendItem[]>([]);
   const { enrichedApps, combinedConfirmed } = useTrendEnrichment({
     trendResult,
     rawItems: rawDisplayItems,
-    getDisplayItems: () => displayItemsRef.current,
+    getDisplayItems: () => enrichmentItemsRef.current,
     activeBoard,
     boardReady,
     refreshEnrichForceRef,
     globalConfirmed: platformResolvedOtherIds,
   });
 
-  // 全局设备平台过滤接入榜单行（含未收录行）：加载中行恒可见，落定后再走 matchPlatformSet。
-  const displayItems = useMemo<DisplayTrendItem[]>(() => {
+  // 即使空选择也保留未决远端行作为 enrich 候选，以便侧栏按全榜单计数。
+  const enrichmentItems = useMemo<DisplayTrendItem[]>(() => {
     if (!selectedPlatforms) return rawDisplayItems;
     return rawDisplayItems.filter((item) => {
       if (item.type === 'catalog') {
@@ -83,7 +85,8 @@ export function useTrendSession({
       return matchPlatformSet(enriched ?? { platforms: [] }, selectedPlatforms);
     });
   }, [rawDisplayItems, selectedPlatforms, enrichedApps, platformResolvedOtherIds, combinedConfirmed]);
-  displayItemsRef.current = displayItems;
+  enrichmentItemsRef.current = enrichmentItems;
+  const displayItems = selectedPlatforms?.size === 0 ? [] : enrichmentItems;
 
   return {
     setBoard: board.setBoard,

@@ -12,7 +12,9 @@ pub(in crate::installer) use journal::stop_known_blocked_repair;
 pub(super) use journal::{reconcile as reconcile_install, Target};
 #[cfg(test)]
 mod lifecycle_tests;
-pub(super) use install::{deploy, guard_legacy_import, launch, Identity};
+pub(super) use install::{
+    deploy, guard_legacy_import, guard_legacy_import_async, launch, Identity,
+};
 mod policy;
 #[cfg(any(test, feature = "deb-fixture"))]
 pub(super) mod sandbox;
@@ -341,7 +343,7 @@ async fn prepare(
             .map_err(|_| "安装凭据已失配或不可读，请使用系统包管理器")?
     };
     if receipt.is_none() {
-        guard_legacy_import(state, app)?;
+        guard_legacy_import_async(state, app).await?;
     }
     let sys = host(state)?;
     let (plan, direct) = super::run_blocking(move || {

@@ -39,6 +39,13 @@ export interface PlatformsLiteResult {
   is_stale?: boolean | null;
 }
 
+export interface PlatformLiteBatchItem {
+  id: string;
+  input_ids: string[];
+  result?: PlatformsLiteResult;
+  error?: string;
+}
+
 export interface AppIconCycleResult {
   url: string;
   level: number;
@@ -66,6 +73,10 @@ export const CMD = {
   getSearchListCache: 'get_search_list_cache',
   saveSearchListCache: 'save_search_list_cache',
   getPlatformsLite: 'get_platforms_lite',
+  getPlatformsLiteBatch: 'get_platforms_lite_batch',
+  getStartupSnapshot: 'get_startup_snapshot',
+  getStartupCatalogSyncToken: 'get_startup_catalog_sync_token',
+  acknowledgeStartupCatalogSync: 'acknowledge_startup_catalog_sync',
   installedInventoryJson: 'installed_inventory_json',
   getInstalledApps: 'get_installed_apps',
   installApp: 'install_app',
@@ -91,6 +102,10 @@ export const CMD = {
   probeAppVersion: 'probe_app_version',
   setAppVersion: 'set_app_version',
   checkForUpdates: 'check_for_updates',
+  clientUpdateCheck: 'client_update_check',
+  clientUpdateDownload: 'client_update_download',
+  clientUpdateCancel: 'client_update_cancel',
+  clientUpdateRestart: 'client_update_restart',
   getCachedUpdates: 'get_cached_updates',
   switchMirror: 'switch_mirror',
   testProxy: 'test_proxy',
@@ -170,6 +185,11 @@ export const CMD = {
   unfollowGithubUser: 'unfollow_github_user',
   importUserData: 'import_user_data',
   exportBackupFile: 'export_backup_file',
+  exportBackupTo: 'export_backup_to',
+  validateCustomDraft: 'validate_custom_draft',
+  listHostQuotas: 'list_host_quotas',
+  uiPrefsGet: 'ui_prefs_get',
+  uiPrefsSet: 'ui_prefs_set',
   openUrl: 'open_url',
   listCustomApps: 'list_custom_apps',
   moveInToDraft: 'move_in_to_draft',
@@ -227,6 +247,10 @@ export const tauriApi = {
   getSearchListCache: catalogApi.getSearchListCache,
   saveSearchListCache: catalogApi.saveSearchListCache,
   getPlatformsLite: catalogApi.getPlatformsLite,
+  getPlatformsLiteBatch: catalogApi.getPlatformsLiteBatch,
+  getStartupSnapshot: settingsApi.getStartupSnapshot,
+  getStartupCatalogSyncToken: settingsApi.getStartupCatalogSyncToken,
+  acknowledgeStartupCatalogSync: settingsApi.acknowledgeStartupCatalogSync,
   getReadmeVariants: catalogApi.getReadmeVariants,
   fetchOrCacheAssetUrl: catalogApi.fetchOrCacheAssetUrl,
   getCategoryApps: catalogApi.getCategoryApps,
@@ -251,6 +275,7 @@ export const tauriApi = {
   getCustomAppPrUrl: catalogApi.getCustomAppPrUrl,
   getCustomAppPrPayload: catalogApi.getCustomAppPrPayload,
   getLicenseAllowlist: catalogApi.getLicenseAllowlist,
+  validateCustomDraft: catalogApi.validateCustomDraft,
   getOrFetchIcon: catalogApi.getOrFetchIcon,
   cycleAppIcon: catalogApi.cycleAppIcon,
   restoreOrFetchIconCycle: catalogApi.restoreOrFetchIconCycle,
@@ -306,6 +331,11 @@ export const tauriApi = {
   getCliDeepLink: settingsApi.getCliDeepLink,
   importUserData: settingsApi.importUserData,
   exportBackupFile: settingsApi.exportBackupFile,
+  exportBackupTo: settingsApi.exportBackupTo,
+  listHostQuotas: settingsApi.listHostQuotas,
+  onQuotaUpdated: settingsApi.onQuotaUpdated,
+  uiPrefsGet: settingsApi.uiPrefsGet,
+  uiPrefsSet: settingsApi.uiPrefsSet,
   openUrl: settingsApi.openUrl,
 
   // Social / Auth / Watched
@@ -326,6 +356,7 @@ export const tauriApi = {
   getDismissedWatchNotifications: socialApi.getDismissedWatchNotifications,
   restoreWatchNotification: socialApi.restoreWatchNotification,
   onWatchUpdated: socialApi.onWatchUpdated,
+  onResyncSnapshot: socialApi.onResyncSnapshot,
   onOAuthExpired: socialApi.onOAuthExpired,
   oauthDeviceStart: socialApi.oauthDeviceStart,
   oauthDevicePoll: socialApi.oauthDevicePoll,

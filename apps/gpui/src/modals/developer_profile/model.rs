@@ -27,7 +27,7 @@ pub struct PartitionedRepos {
     pub others: Vec<DeveloperRepoItem>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OtherReposFilterOptions {
     pub sort_by: DeveloperRepoSort,
     pub query: String,
@@ -120,6 +120,7 @@ pub fn filter_and_sort_other_repos(
     others: &[DeveloperRepoItem],
     opts: &OtherReposFilterOptions,
 ) -> Vec<DeveloperRepoItem> {
+    crate::frame_trace::count("28.developer.filter");
     let needle = opts.query.trim().to_ascii_lowercase();
     let lang_filter = opts
         .language_filter

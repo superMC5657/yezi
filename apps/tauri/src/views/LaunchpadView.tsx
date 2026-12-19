@@ -1,3 +1,4 @@
+import '../styles/components-launchpad.css';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -7,12 +8,11 @@ import { tauriApi } from '../services/api';
 import { CountBadge } from '../components/CountBadge';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { FlyoutMenu } from '../components/FlyoutMenu';
-import { ShareBadgeModal } from '../components/ShareBadgeModal';
 import { StatusBanner } from '../components/StatusBanner';
 import { EMPTY_IDS, FilterEmptyState, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
-import { useAppContextProps, type AppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps, type AppContextProps } from '../app/AppContext';
+import { useLatestCallback } from '../app/hooks/mountCtx';
 import { LaunchpadCard } from './LaunchpadView/LaunchpadCard';
-import { LaunchpadSubmitModal } from './LaunchpadView/LaunchpadSubmitModal';
 import { lazyNamed } from '../lib/lazyNamed';
 import { sortLaunchpadItems } from './LaunchpadView/sortLaunchpad';
 import {
@@ -34,6 +34,10 @@ import type { LaunchpadEntry, LaunchpadSortMode } from '../types';
 import { hasDiscussion, useLaunchpadFeed } from './LaunchpadView/useLaunchpadFeed';
 import { scrollBehavior } from '../lib/motion';
 
+const LaunchpadSubmitModal = lazyNamed(() => import('./LaunchpadView/LaunchpadSubmitModal'), 'LaunchpadSubmitModal');
+
+const ShareBadgeModal = lazyNamed(() => import('../components/ShareBadgeModal'), 'ShareBadgeModal');
+
 interface LaunchpadViewProps extends AppContextProps {
   /** 深链定位的新品 id（高亮并滚动到卡片后经 `onFocusConsumed` 清除）。 */
   focusAppId?: string | null;
@@ -49,6 +53,8 @@ const LaunchpadDiscussionModal = lazyNamed(
 );
 /** 未提供全局平台选择时视为全选。 */
 const ALL_PLATFORMS: ReadonlySet<string> = new Set<string>(PLATFORM_IDS);
+
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'customIds', 'platformResolvedOtherIds', 'selectedPlatforms', 'oauthUser');
 
 export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
   const {
@@ -67,7 +73,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     onOpenAccount = noopAction,
     onResetPlatformFilter,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const [sortMode, setSortMode] = useState<LaunchpadSortMode>('recommended');
   const [openSubmitMenu, setOpenSubmitMenu] = useState<'header' | 'empty' | null>(null);
@@ -139,37 +145,37 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
 
   const closeDiscussion = useCallback(() => setDiscussionAppId(null), []);
 
-  const handleOpenDiscussion = (entry: LaunchpadEntry) => {
+  const handleOpenDiscussion = useLatestCallback((entry: LaunchpadEntry) => {
     if (hasDiscussion(entry)) setDiscussionAppId(entry.summary.id.toLowerCase());
     else if (entry.discussion_url) void tauriApi.openUrl(entry.discussion_url);
-  };
+  });
 
   // 卡片主点击：有绑定讨论时打开讨论弹窗（详情从讨论内跳转），否则直接打开应用详情。
-  const handleOpenCard = (entry: LaunchpadEntry) => {
+  const handleOpenCard = useLatestCallback((entry: LaunchpadEntry) => {
     if (hasDiscussion(entry)) setDiscussionAppId(entry.summary.id.toLowerCase());
     else onOpenDetail(entry.summary.id);
-  };
+  });
 
-  const handleUpvote = (entry: LaunchpadEntry) => {
+  const handleUpvote = useLatestCallback((entry: LaunchpadEntry) => {
     // 未登录或无讨论绑定时不发写请求：转交讨论入口（弹窗登录引导或外链回落）。
     if (!loggedIn || !hasDiscussion(entry)) {
       handleOpenDiscussion(entry);
       return;
     }
     void launchpad.upvote(entry);
-  };
+  });
 
-  const handleOpenMaker = (entry: LaunchpadEntry) => {
+  const handleOpenMaker = useLatestCallback((entry: LaunchpadEntry) => {
     const login = entry.maker.login || entry.summary.owner;
     if ((entry.summary.forge || 'github') === 'github') onOpenDeveloper(login);
     else if (entry.maker.html_url) void tauriApi.openUrl(entry.maker.html_url);
-  };
+  });
 
-  const handleOpenSource = (entry: LaunchpadEntry) => {
+  const handleOpenSource = useLatestCallback((entry: LaunchpadEntry) => {
     const app = entry.summary;
     const host = app.forge_host || 'github.com';
     void tauriApi.openUrl(`https://${host}/${app.owner}/${app.repo}`);
-  };
+  });
 
   const submitIssueUrl = feed?.submit_issue_url;
   const submitWebUrl = feed?.submit_web_url;
@@ -385,21 +391,25 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
       )}
 
       {submitWizardOpen && (
-        <LaunchpadSubmitModal
-          submitIssueUrl={submitIssueUrl}
-          oauthUser={oauthUser}
-          onClose={() => setSubmitWizardOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <LaunchpadSubmitModal
+            submitIssueUrl={submitIssueUrl}
+            oauthUser={oauthUser}
+            onClose={() => setSubmitWizardOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       {shareEntry && (
-        <ShareBadgeModal
-          id={shareEntry.summary.id}
-          name={shareEntry.summary.name}
-          kind="launchpad"
-          layer="base"
-          onClose={() => setShareEntry(null)}
-        />
+        <React.Suspense fallback={null}>
+          <ShareBadgeModal
+            id={shareEntry.summary.id}
+            name={shareEntry.summary.name}
+            kind="launchpad"
+            layer="base"
+            onClose={() => setShareEntry(null)}
+          />
+        </React.Suspense>
       )}
     </ViewShell>
   );

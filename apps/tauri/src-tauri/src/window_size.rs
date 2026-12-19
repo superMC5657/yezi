@@ -10,7 +10,7 @@ use yezi_core::window_size::{
 
 /// 启动期恢复主窗口尺寸；无记录时按 `ui_scale` 与屏幕可用宽度放宽默认宽度。
 pub fn apply_startup_size<R: Runtime>(app: &App<R>, runtime: &CoreRuntime) {
-    let (saved_size, ui_scale) = yezi_core::services::load_window_size_settings(&runtime.state);
+    let (saved_size, ui_scale) = runtime.settings().window_size_inputs();
 
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
@@ -70,7 +70,7 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
         f64::from(size.width) / scale,
         f64::from(size.height) / scale,
     );
-    if let Err(e) = yezi_core::services::save_window_size_setting(&runtime.state, &value) {
+    if let Err(e) = runtime.settings().save_window_size(&value) {
         log::warn!(target: "app", "save window size failed: {e}");
     }
 }

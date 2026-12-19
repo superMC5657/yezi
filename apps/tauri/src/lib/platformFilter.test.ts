@@ -41,6 +41,8 @@ describe('baseline: single-select matchPlatform (selectors.matchPlatform)', () =
 import {
   PLATFORM_IDS,
   formatPlatformLabels,
+  isPlatformLoading,
+  matchPlatformSetWithLoading,
   matchPlatformSet,
   normalizePlatform,
   parseSelectedPlatformArray,
@@ -49,6 +51,17 @@ import {
 import type { PlatformId } from './platformFilter';
 
 describe('platformFilter: multi-select set semantics', () => {
+  it('hides unresolved rows only when no platform is selected', () => {
+    const app = { id: 'external/pending', platforms: [] };
+    const unresolved = new Set<string>();
+    expect(isPlatformLoading(app, unresolved)).toBe(true);
+    expect(matchPlatformSetWithLoading(app, new Set(), unresolved)).toBe(false);
+    expect(matchPlatformSetWithLoading(app, new Set(['linux']), unresolved)).toBe(true);
+    const confirmed = new Set([app.id]);
+    expect(matchPlatformSetWithLoading(app, new Set(['linux']), confirmed)).toBe(false);
+    expect(matchPlatformSetWithLoading(app, new Set(['other']), confirmed)).toBe(true);
+  });
+
   it('exposes the five OS ids plus the virtual other bucket', () => {
     expect(PLATFORM_IDS).toEqual(['windows', 'macos', 'linux', 'ios', 'android', 'other']);
   });

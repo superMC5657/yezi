@@ -91,8 +91,13 @@ pub(crate) async fn probe_l2_simple(
     owner: &str,
     repo: &str,
 ) -> Option<String> {
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(sig.tasks().icon_network().acquire().await.ok()?),
+        None => None,
+    };
     tokio::time::timeout(
-        crate::config::api_timeout_or(std::time::Duration::from_millis(8000)),
+        crate::config::api_timeout_capped(std::time::Duration::from_secs(8)),
         super::probe::probe_simple_icons(client, owner, repo),
     )
     .await
@@ -110,6 +115,11 @@ pub(crate) async fn probe_l3_trees(
     repo: &str,
 ) -> Option<String> {
     let hdrs = slow_headers?;
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(sig.tasks().icon_network().acquire().await.ok()?),
+        None => None,
+    };
     let branches = super::probe::resolve_probe_branches(client, hdrs, owner, repo).await;
     for branch in &branches {
         if let Some(h) = super::probe::probe_trees(client, hdrs, owner, repo, branch).await {
@@ -178,11 +188,8 @@ pub async fn fetch_icons_stream<C, F, Fut>(
         return;
     }
     // SimpleIcons 走无鉴权 icon_client，Trees 走带 Token 的 api_client。
-    let timeout_secs = crate::config::get_project_config()
-        .network
-        .api_timeout_seconds;
-    let icon_client = crate::forge::http::new_icon_client(timeout_secs).unwrap_or_default();
-    let api_client = crate::forge::http::new_api_client(timeout_secs).unwrap_or_default();
+    let icon_client = crate::forge::http::icon_client();
+    let api_client = crate::forge::http::api_client();
     let slow_headers = token.as_deref().filter(|t| !t.trim().is_empty()).map(|t| {
         crate::forge::http::preset_headers(
             crate::forge::http::ApiPreset::GithubApi,

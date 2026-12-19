@@ -404,21 +404,33 @@ pub fn render_download_task_row(
                                 cx.stop_propagation();
                                 if let Some(global) = crate::app_runtime::YeziGlobal::try_global(cx)
                                 {
-                                    if let Err(err) =
-                                        global.core.installer().show_file_in_folder(&path)
-                                    {
-                                        store_reveal.update(cx, |s, cx| {
-                                            s.emit_toast(
-                                                crate::i18n::t_args(
-                                                    Locale::current(cx),
-                                                    "installed.open_folder_failed",
-                                                    &[("error", err.to_string().as_str())],
-                                                ),
-                                                NoticeTone::Error,
-                                                cx,
-                                            );
-                                        });
-                                    }
+                                    let core = std::sync::Arc::clone(&global.core);
+                                    let installer = core.installer();
+                                    let path = path.clone();
+                                    crate::app_runtime::spawn_core_with(
+                                        cx,
+                                        store_reveal.downgrade(),
+                                        async move {
+                                            core.blocking(move || {
+                                                installer.show_file_in_folder(&path)
+                                            })
+                                            .await
+                                        },
+                                        |store, result, cx| {
+                                            if let Err(error) = result {
+                                                store.emit_toast(
+                                                    crate::i18n::t_args(
+                                                        Locale::current(cx),
+                                                        "installed.open_folder_failed",
+                                                        &[("error", &error.to_string())],
+                                                    ),
+                                                    NoticeTone::Error,
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    )
+                                    .detach();
                                 }
                             }),
                     )

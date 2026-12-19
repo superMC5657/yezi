@@ -2,8 +2,10 @@
 
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
+use yezi_net::executor::{send, success_body, BodyMode};
 
 /// 探测命中结果（SimpleIcons CDN 或 `raw.githubusercontent.com` URL）。
+#[derive(Clone)]
 pub(crate) struct ProbedIcon {
     pub url: String,
     pub source: &'static str,
@@ -229,14 +231,18 @@ async fn verify_image(
     url: &str,
     timeout: std::time::Duration,
 ) -> Option<(usize, String)> {
-    if let Ok(Ok(head_res)) = tokio::time::timeout(
-        timeout,
-        client
-            .head(url)
-            .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
-            .send(),
-    )
-    .await
+    tokio::time::timeout(timeout, verify_image_inner(client, url))
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usize, String)> {
+    if let Ok(head_res) = client
+        .head(url)
+        .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
+        .send()
+        .await
     {
         if is_terminal_http_miss(head_res.status()) {
             return None;
@@ -257,31 +263,36 @@ async fn verify_image(
                 return None;
             }
             if let Some(len) = len {
-                match fetch_range_head(client, url, timeout).await {
+                match fetch_range_head(client, url).await {
                     RangeProbeOutcome::Verified(hit) => return hit,
                     RangeProbeOutcome::NeedFallback => {
                         return Some((len, ctype));
                     }
                 }
             }
-            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url, timeout).await {
+            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
                 return hit;
             }
         } else {
-            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url, timeout).await {
+            if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
                 return hit;
             }
         }
     } else {
-        if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url, timeout).await {
+        if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
             return hit;
         }
     }
-    let req = client
-        .get(url)
-        .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
-        .send();
-    let resp = tokio::time::timeout(timeout, req).await.ok()?.ok()?;
+    let resp = send(
+        client
+            .get(url)
+            .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE),
+        yezi_net::client_registry::api_request_timeout(),
+        5 * 1024 * 1024,
+        success_body,
+    )
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -294,7 +305,7 @@ async fn verify_image(
     if !headers_hit(&ctype, None) {
         return None;
     }
-    let bytes = resp.bytes().await.ok()?;
+    let bytes = &resp.body;
     if bytes.len() < MIN_IMAGE_BYTES {
         return None;
     }
@@ -322,21 +333,28 @@ fn parse_total_len_headers(headers: &HeaderMap) -> Option<usize> {
 }
 
 /// Range 请求拉取首 32KB 验证 content-type 与魔数；服务端忽略 Range 返回全量时仅取首块截断。
-async fn fetch_range_head(
-    client: &reqwest::Client,
-    url: &str,
-    timeout: std::time::Duration,
-) -> RangeProbeOutcome {
-    use futures_util::StreamExt;
-    let req = client
+async fn fetch_range_head(client: &reqwest::Client, url: &str) -> RangeProbeOutcome {
+    let request = client
         .get(url)
         .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
         .header(
             reqwest::header::RANGE,
             format!("bytes=0-{}", PROBE_RANGE_BYTES - 1),
-        )
-        .send();
-    let Ok(Ok(resp)) = tokio::time::timeout(timeout, req).await else {
+        );
+    let Ok(resp) = send(
+        request,
+        yezi_net::client_registry::api_request_timeout(),
+        PROBE_RANGE_BYTES,
+        |resp| {
+            if resp.status().is_success() {
+                BodyMode::PrefixUntil(|bytes| bytes.len() >= MIN_IMAGE_BYTES)
+            } else {
+                BodyMode::Skip
+            }
+        },
+    )
+    .await
+    else {
         return RangeProbeOutcome::NeedFallback;
     };
     let status = resp.status();
@@ -358,13 +376,9 @@ async fn fetch_range_head(
     if !headers_hit(&ctype, total_len) {
         return RangeProbeOutcome::Verified(None);
     }
-    // 只取流首块：即使服务器忽略 Range 返回全量，也仅截取 32KB 窗口避免全量等待。
-    let mut fused = resp.bytes_stream().fuse();
-    let Some(Ok(mut first)) = fused.next().await else {
+    let first = &resp.body;
+    if first.is_empty() {
         return RangeProbeOutcome::NeedFallback;
-    };
-    if first.len() > PROBE_RANGE_BYTES {
-        first.truncate(PROBE_RANGE_BYTES);
     }
     if first.len() < MIN_IMAGE_BYTES && total_len.is_none_or(|n| n < MIN_IMAGE_BYTES) {
         return RangeProbeOutcome::Verified(None);
@@ -383,19 +397,16 @@ async fn fetch_range_head(
 /// D8 首包验图（token-less 图标池）：校验扩展名、HEAD 预检（404/410 短路 + Content-Type/长度），
 /// 再发 `Range: bytes=0-65535` 读取至多 64 KiB，校验长度 ≥300B 与图片魔数。
 pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -> bool {
-    use futures_util::StreamExt;
     if !crate::icons::url_ext_allowed(url) {
         return false;
     }
-    let timeout = crate::config::api_timeout_or(std::time::Duration::from_secs(8));
-    if let Ok(Ok(head_res)) = tokio::time::timeout(
-        timeout,
-        client
-            .head(url)
-            .headers(crate::forge::http::icon_headers())
-            .send(),
-    )
-    .await
+    let timeout = crate::config::api_timeout_capped(std::time::Duration::from_secs(8));
+    if let Ok(head_res) = client
+        .head(url)
+        .headers(crate::forge::http::icon_headers())
+        .timeout(timeout)
+        .send()
+        .await
     {
         if is_terminal_http_miss(head_res.status()) {
             return false;
@@ -423,15 +434,24 @@ pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -
         }
     }
 
-    let req = client
+    let request = client
         .get(url)
         .headers(crate::forge::http::icon_headers())
         .header(
             reqwest::header::RANGE,
             format!("bytes=0-{}", PREFLIGHT_ICON_RANGE_CAP - 1),
-        )
-        .send();
-    let Ok(Ok(resp)) = tokio::time::timeout(timeout, req).await else {
+        );
+    let Ok(resp) = send(request, timeout, PREFLIGHT_ICON_RANGE_CAP, |resp| {
+        if resp.status().is_success() {
+            BodyMode::PrefixUntil(|head| {
+                head.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(head).is_some()
+            })
+        } else {
+            BodyMode::Skip
+        }
+    })
+    .await
+    else {
         return false;
     };
     let status = resp.status();
@@ -451,25 +471,7 @@ pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -
         return false;
     }
 
-    let mut stream = resp.bytes_stream();
-    let mut head = Vec::with_capacity(4096);
-    while let Some(chunk_res) = stream.next().await {
-        let Ok(chunk) = chunk_res else {
-            return false;
-        };
-        let remaining = PREFLIGHT_ICON_RANGE_CAP.saturating_sub(head.len());
-        if remaining == 0 {
-            break;
-        }
-        let take = chunk.len().min(remaining);
-        head.extend_from_slice(&chunk[..take]);
-        if head.len() >= PREFLIGHT_ICON_RANGE_CAP
-            || (head.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(&head).is_some())
-        {
-            break;
-        }
-    }
-    head.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(&head).is_some()
+    resp.body.len() >= MIN_IMAGE_BYTES && crate::icons::sniff_image_mime(&resp.body).is_some()
 }
 
 #[derive(Debug, Deserialize)]
@@ -485,47 +487,61 @@ struct GitTreeNode {
     size: Option<u64>,
 }
 
-/// 快路径 SimpleIcons 单 slug 超时（未配置回退 1500ms）。
+/// 快路径 SimpleIcons 单 slug 最多 1500ms，包含回退与读响应体。
 pub(crate) fn simple_icon_timeout() -> std::time::Duration {
-    crate::config::api_timeout_or(std::time::Duration::from_millis(1500))
+    crate::config::api_timeout_capped(std::time::Duration::from_millis(1500))
 }
+
+fn branch_probe_timeout() -> std::time::Duration {
+    crate::config::api_timeout_capped(std::time::Duration::from_secs(5))
+}
+
 /// 慢路径 Git Trees 超时（未配置回退 12s）。
 fn trees_timeout() -> std::time::Duration {
     crate::config::api_timeout_or(std::time::Duration::from_secs(12))
 }
 
-/// 近期从 GitHub API 获取到的仓库默认分支缓存，避免后台 L3 探测重复请求。
-static KNOWN_DEFAULT_BRANCHES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, String>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
 const MAX_KNOWN_DEFAULT_BRANCHES: usize = 512;
 
-pub(crate) fn remember_repo_default_branch(owner: &str, repo: &str, branch: &str) {
-    let b = branch.trim();
-    if b.is_empty() {
+pub(crate) fn remember_repo_default_branch(
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    token: Option<&str>,
+) {
+    let Some(context) = crate::CatalogContext::scoped() else {
+        return;
+    };
+    let scope = crate::request_scope::CredentialKey::current(token);
+    if !scope.is_current() {
         return;
     }
-    let key = crate::forge::canonical_app_id_from_parts(owner, repo);
-    if key.is_empty() || key == "/" {
+    let branch = branch.trim();
+    let id = crate::forge::canonical_app_id_from_parts(owner, repo);
+    if branch.is_empty() || id.is_empty() || id == "/" {
         return;
     }
-    if let Ok(mut map) = KNOWN_DEFAULT_BRANCHES.lock() {
-        if map.len() >= MAX_KNOWN_DEFAULT_BRANCHES && !map.contains_key(&key) {
-            if let Some(first_key) = map.keys().next().cloned() {
-                map.remove(&first_key);
-            }
+    let key = (scope, id);
+    let mut map = context
+        .probe_branches
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() >= MAX_KNOWN_DEFAULT_BRANCHES && !map.contains_key(&key) {
+        if let Some(first) = map.keys().next().cloned() {
+            map.remove(&first);
         }
-        map.insert(key, b.to_string());
     }
+    map.insert(key, branch.to_owned());
 }
 
-pub(crate) fn known_repo_default_branch(owner: &str, repo: &str) -> Option<String> {
-    let key = crate::forge::canonical_app_id_from_parts(owner, repo);
-    KNOWN_DEFAULT_BRANCHES
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&key).cloned())
+fn known_repo_default_branch(owner: &str, repo: &str, token: Option<&str>) -> Option<String> {
+    let context = crate::CatalogContext::scoped()?;
+    let key = (
+        crate::request_scope::CredentialKey::current(token),
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+    );
+    let map = context.probe_branches.lock().ok()?;
+    map.get(&key).cloned()
 }
 
 /// 归一化探测分支列表，缺失或为空时回退 `["HEAD"]`。
@@ -544,21 +560,55 @@ pub(crate) async fn resolve_probe_branches(
     owner: &str,
     repo: &str,
 ) -> Vec<String> {
-    if let Some(known) = known_repo_default_branch(owner, repo) {
+    struct IconBranch;
+    let Some(signals) = crate::RuntimeSignals::scoped() else {
+        return resolve_probe_branches_once(client, headers, owner, repo).await;
+    };
+    let scope = crate::request_scope::CredentialKey::current(probe_token(Some(headers)));
+    if !scope.is_current() {
+        return Vec::new();
+    }
+    let key = (
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+        scope.clone(),
+    );
+    let table = signals
+        .request_flights()
+        .get::<IconBranch, _, Vec<String>>();
+    let result = table
+        .run(key, || {
+            resolve_probe_branches_once(client, headers, owner, repo)
+        })
+        .await;
+    if !scope.is_current() {
+        return Vec::new();
+    }
+    result.as_ref().clone()
+}
+
+async fn resolve_probe_branches_once(
+    client: &reqwest::Client,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+) -> Vec<String> {
+    if let Some(known) = known_repo_default_branch(owner, repo, probe_token(Some(headers))) {
         return vec![known];
     }
     let repo_api = crate::github::github_repo_endpoint(owner, repo);
-    if let Ok(Ok(resp)) = tokio::time::timeout(
-        crate::config::api_timeout_or(std::time::Duration::from_secs(5)),
-        client.get(&repo_api).headers(headers.clone()).send(),
+    if let Ok(resp) = send(
+        client.get(&repo_api).headers(headers.clone()),
+        branch_probe_timeout(),
+        MAX_TREE_BYTES,
+        success_body,
     )
     .await
     {
         if resp.status().is_success() {
-            if let Ok(v) = resp.json::<serde_json::Value>().await {
+            if let Ok(v) = resp.json::<serde_json::Value>() {
                 let branch = v.get("default_branch").and_then(|x| x.as_str());
                 if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
-                    remember_repo_default_branch(owner, repo, b);
+                    remember_repo_default_branch(owner, repo, b, probe_token(Some(headers)));
                     return normalize_probe_branches(Some(b));
                 }
             }
@@ -584,28 +634,43 @@ pub(crate) const MAX_TREE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_TREE_NODES: usize = 20_000;
 
 /// 判断累加下一分块后是否仍在 `cap` 上限内。
+#[cfg(test)]
 pub(crate) fn tree_body_within_cap(accumulated: usize, next_chunk: usize, cap: usize) -> bool {
     accumulated.saturating_add(next_chunk) <= cap
-}
-
-/// 流式读取 Trees 响应体，超过 `cap` 即中断返回 `None`。
-async fn read_bounded_tree_bytes(resp: reqwest::Response, cap: usize) -> Option<Vec<u8>> {
-    use futures_util::StreamExt;
-    let mut buf = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.ok()?;
-        if !tree_body_within_cap(buf.len(), chunk.len(), cap) {
-            return None;
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Some(buf)
 }
 
 /// 快路径：SimpleIcons 品牌库（免鉴权），每 slug 超时经配置（未设置回退 1500ms），命中即返。
 /// 并发 buffered(3) 验图，按 slug 顺序取首个有效，语义与逐个串行一致（去重后通常 ≤2 个）。
 pub(crate) async fn probe_simple_icons(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+) -> Option<ProbedIcon> {
+    struct PublicProbe;
+    let Some(signals) = crate::RuntimeSignals::scoped() else {
+        return probe_simple_icons_once(client, owner, repo).await;
+    };
+    let scope = crate::request_scope::CredentialKey::current(None);
+    if !scope.is_current() {
+        return None;
+    }
+    let key = (
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+        scope.clone(),
+    );
+    let table = signals
+        .request_flights()
+        .get::<PublicProbe, _, Option<ProbedIcon>>();
+    let result = table
+        .run(key, || probe_simple_icons_once(client, owner, repo))
+        .await;
+    if !scope.is_current() {
+        return None;
+    }
+    result.as_ref().clone()
+}
+
+async fn probe_simple_icons_once(
     client: &reqwest::Client,
     owner: &str,
     repo: &str,
@@ -648,27 +713,50 @@ pub(crate) async fn probe_trees(
     repo: &str,
     branch: &str,
 ) -> Option<ProbedIcon> {
+    struct IconTree;
+    let Some(signals) = crate::RuntimeSignals::scoped() else {
+        return probe_trees_once(client, headers, owner, repo, branch).await;
+    };
+    let scope = crate::request_scope::CredentialKey::current(probe_token(Some(headers)));
+    if !scope.is_current() {
+        return None;
+    }
+    let key = (
+        crate::forge::canonical_app_id_from_parts(owner, repo),
+        scope.clone(),
+        branch.to_owned(),
+    );
+    let table = signals
+        .request_flights()
+        .get::<IconTree, _, Option<ProbedIcon>>();
+    let result = table
+        .run(key, || {
+            probe_trees_once(client, headers, owner, repo, branch)
+        })
+        .await;
+    if !scope.is_current() {
+        return None;
+    }
+    result.as_ref().clone()
+}
+
+async fn probe_trees_once(
+    client: &reqwest::Client,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Option<ProbedIcon> {
     let tree_url = format!(
         "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
         urlencoding::encode(owner),
         urlencoding::encode(repo),
         urlencoding::encode(branch)
     );
-    let req = client.get(&tree_url).headers(headers.clone()).send();
-    if let Ok(Ok(resp)) = tokio::time::timeout(trees_timeout(), req).await {
+    let req = client.get(&tree_url).headers(headers.clone());
+    if let Ok(resp) = send(req, trees_timeout(), MAX_TREE_BYTES, success_body).await {
         if resp.status().is_success() {
-            if let Some(len) = resp
-                .headers()
-                .get(reqwest::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<usize>().ok())
-            {
-                if len > MAX_TREE_BYTES {
-                    return None;
-                }
-            }
-            let bytes = read_bounded_tree_bytes(resp, MAX_TREE_BYTES).await?;
-            let tree: GitTree = serde_json::from_slice(&bytes).ok()?;
+            let tree: GitTree = resp.json().ok()?;
             if tree.tree.len() > MAX_TREE_NODES {
                 return None;
             }
@@ -701,6 +789,15 @@ pub(crate) async fn probe_trees(
     None
 }
 
+fn probe_token(headers: Option<&HeaderMap>) -> Option<&str> {
+    headers?
+        .get(reqwest::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .split_once(' ')
+        .map(|(_, value)| value)
+}
+
 /// 图标探测主入口（Simple Icons 品牌库 → Git Trees 全库评分）。
 /// `icon_client` 专用于 Simple Icons CDN 通道，`api_client` 专用于带鉴权头的 GitHub API Trees 通道；
 /// `headers` 传 `Some` 带 token 鉴权头则含 Trees 级；传 `None` 只做免鉴权级。
@@ -729,3 +826,39 @@ pub(crate) async fn probe_repo_logo(
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn branch_memos_do_not_cross_catalogs_or_login_generations() {
+    let a = std::sync::Arc::new(crate::CatalogContext::default());
+    let b = std::sync::Arc::new(crate::CatalogContext::default());
+    let sa = crate::RuntimeSignals::with_hub(std::sync::Arc::default());
+    let sb = crate::RuntimeSignals::with_hub(std::sync::Arc::default());
+    sa.replace_oauth_session(Some("fixture-shared"));
+    sb.replace_oauth_session(Some("fixture-shared"));
+    let (left, right) = tokio::join!(
+        sa.scope(a.scope(async {
+            remember_repo_default_branch("acme", "tool", "alpha", Some("fixture-shared"));
+            known_repo_default_branch("acme", "tool", Some("fixture-shared"))
+        })),
+        sb.scope(b.scope(async {
+            assert!(known_repo_default_branch("acme", "tool", Some("fixture-shared")).is_none());
+            remember_repo_default_branch("acme", "tool", "bravo", Some("fixture-shared"));
+            known_repo_default_branch("acme", "tool", Some("fixture-shared"))
+        })),
+    );
+    assert_eq!(left.as_deref(), Some("alpha"));
+    assert_eq!(right.as_deref(), Some("bravo"));
+    sa.replace_oauth_session(Some("fixture-shared"));
+    sa.scope(a.scope(async {
+        assert!(known_repo_default_branch("acme", "tool", Some("fixture-shared")).is_none());
+    }))
+    .await;
+    sb.scope(b.scope(async {
+        assert_eq!(
+            known_repo_default_branch("acme", "tool", Some("fixture-shared")).as_deref(),
+            Some("bravo")
+        );
+    }))
+    .await;
+}

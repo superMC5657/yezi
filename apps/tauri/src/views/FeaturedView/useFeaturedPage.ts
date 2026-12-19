@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FeaturedPage, FeedbackScope } from '../../types';
 import { tauriApi } from '../../services/api';
 
@@ -6,13 +6,17 @@ import { tauriApi } from '../../services/api';
 const ALLOWED_IDS_DEBOUNCE_MS = 250;
 
 /** 精选页整页货架数据与负反馈状态：随平台筛选或显式 reload 拉取，不响应实时画像变化。 */
-export function useFeaturedPage(allowedIds: readonly string[], visitSeed: number) {
+export function useFeaturedPage(
+  allowedIds: readonly string[] | undefined,
+  signature: string,
+  hasApps: boolean,
+  visitSeed: number,
+) {
   const [page, setPage] = useState<FeaturedPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [reloadSeq, setReloadSeq] = useState(0);
 
-  const signature = useMemo(() => [...allowedIds].map((id) => id.toLowerCase()).sort().join(','), [allowedIds]);
   const idsRef = useRef(allowedIds);
   idsRef.current = allowedIds;
   const hasPageRef = useRef(false);
@@ -21,10 +25,9 @@ export function useFeaturedPage(allowedIds: readonly string[], visitSeed: number
   const issuedRef = useRef(0);
   const appliedRef = useRef(0);
 
-  const hasIds = allowedIds.length > 0;
   useEffect(() => {
     // 平台筛选为空时页面渲染筛选空态，不发请求。
-    if (!hasIds) {
+    if (!hasApps) {
       setLoading(false);
       return;
     }
@@ -54,7 +57,7 @@ export function useFeaturedPage(allowedIds: readonly string[], visitSeed: number
     }
     const timer = setTimeout(run, ALLOWED_IDS_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [signature, visitSeed, reloadSeq, hasIds]);
+  }, [signature, visitSeed, reloadSeq, hasApps]);
 
   const reload = useCallback(() => setReloadSeq((n) => n + 1), []);
 

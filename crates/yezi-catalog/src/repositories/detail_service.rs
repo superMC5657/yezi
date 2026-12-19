@@ -9,16 +9,17 @@
 use crate::forge::{
     ForgeProvider, ForgeRegistry, ForgeType, RepositoryUrlParser, UniversalRepoCoord,
 };
-use crate::github::catalog_service::CatalogVersion;
+use crate::github::catalog_service::{CatalogProjection, CatalogVersion};
 use crate::github::http::EtagGetOutcome;
 use crate::github::release_fetch::{
     apply_release_cache_effects, decide_shallow_release, extract_release_tag, ShallowError,
     ShallowMiss, ShallowRelease, ShallowSource,
 };
+use crate::github::CatalogService;
 use crate::log_support::HttpDiag;
 use crate::models::{AppCore, AppDetail, PlatformsLiteResult};
 use crate::repositories::{DetailRepository, EtagWrite};
-use crate::CatalogHost;
+use crate::{CatalogHost, RequestCredential};
 
 /// 远端数据源注入点：生产取 `Default`；测试把 GitHub REST 基址指向本地 mock，
 /// 并以 mock adapter 替换多源 `ForgeProvider`（缓存键恒为 `api.github.com` 形态）。
@@ -77,7 +78,17 @@ pub async fn resolve_app_detail(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<AppDetail> {
-    resolve_app_detail_inner(state, sources, clean_id, force_refresh, force_refresh).await
+    resolve_app_detail_shared(
+        state,
+        sources,
+        clean_id,
+        if force_refresh {
+            DetailMode::Force
+        } else {
+            DetailMode::Cached
+        },
+    )
+    .await
 }
 
 /// 跳过 `app_details` TTL 快径、直接走条件请求重验的详情决议（安装/更新下载前使用）：
@@ -88,7 +99,8 @@ pub async fn resolve_app_detail_revalidated(
     sources: DetailSources<'_>,
     clean_id: &str,
 ) -> crate::AppResult<AppDetail> {
-    let detail = resolve_app_detail_inner(state, sources, clean_id, true, false).await?;
+    let detail =
+        resolve_app_detail_shared(state, sources, clean_id, DetailMode::Revalidate).await?;
     if detail.is_stale == Some(true) {
         if let Ok(db) = state.db() {
             if let Some(known_latest) =
@@ -109,13 +121,75 @@ pub async fn resolve_app_detail_revalidated(
     Ok(detail)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum DetailMode {
+    Cached,
+    Revalidate,
+    Force,
+}
+struct DetailFlight;
+
+async fn resolve_app_detail_shared(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    mode: DetailMode,
+) -> crate::AppResult<AppDetail> {
+    let canonical =
+        crate::forge::canonical_app_id(clean_id).unwrap_or_else(|| clean_id.trim().to_owned());
+    let auth = match non_github_coord(&canonical) {
+        Some(coord) => RequestCredential::capture(state, coord.forge, &coord.host)?,
+        None => RequestCredential::github(state)?,
+    };
+    let auth_key = auth.key();
+    let key = (
+        canonical.clone(),
+        mode,
+        auth_key.clone(),
+        sources.github_api_base.map(str::to_owned),
+        sources
+            .forge
+            .map(|provider| provider as *const dyn ForgeProvider as *const () as usize),
+        state.catalog().projection_version(),
+        crate::github::detail_fetch::checksum_host_stamp(state.asset_target_host()),
+    );
+    let table = state
+        .signals()
+        .request_flights()
+        .get::<DetailFlight, _, crate::AppResult<AppDetail>>();
+    auth.scope(
+        state.signals(),
+        crate::request_scope::memo_scope(auth_key, async {
+            let outcome = table
+                .run(key, || {
+                    Box::pin(resolve_app_detail_inner(
+                        state,
+                        sources,
+                        &canonical,
+                        mode != DetailMode::Cached,
+                        mode == DetailMode::Force,
+                        &auth,
+                    ))
+                })
+                .await;
+            if outcome.is_ok() {
+                auth.check_current(state)?;
+            }
+            outcome.as_ref().clone()
+        }),
+    )
+    .await
+}
+
 async fn resolve_app_detail_inner(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
     bypass_ttl: bool,
     force_refresh: bool,
+    auth: &RequestCredential,
 ) -> crate::AppResult<AppDetail> {
+    auth.check_current(state)?;
     let start = std::time::Instant::now();
     if !bypass_ttl {
         if let Some(hit) = project_from_cache(state, clean_id, true) {
@@ -124,17 +198,27 @@ async fn resolve_app_detail_inner(
                 .field("via", "cache:db")
                 .dev("cache_why", "ttl_hit");
             ev.info();
-            return Ok(hit);
+            if let Some(hint) = hit.platform_backfill {
+                persist_cached_platform_backfill(state, hint).await;
+            }
+            return Ok(hit.detail);
         }
     }
     if let Some(coord) = non_github_coord(clean_id) {
-        return Ok(
-            resolve_forge_detail(state, sources, clean_id, coord, force_refresh, start).await?,
-        );
+        return Ok(resolve_forge_detail(
+            state,
+            sources,
+            clean_id,
+            coord,
+            force_refresh,
+            start,
+            auth,
+        )
+        .await?);
     }
-    match resolve_github_detail(state, sources, clean_id, force_refresh, start).await {
+    match resolve_github_detail(state, sources, clean_id, force_refresh, start, auth).await {
         Err(e) if e == RELEASE_CACHE_MOVED => {
-            Ok(resolve_github_detail(state, sources, clean_id, false, start).await?)
+            Ok(resolve_github_detail(state, sources, clean_id, false, start, auth).await?)
         }
         result => Ok(result?),
     }
@@ -220,37 +304,92 @@ fn is_cached_detail_behind_local_truth(
     known_newer_non_node_update(db, clean_id, cached_ver).is_some()
 }
 
-/// 「读 app_details → 叠加目录精校 → 盖章」共享投影；`ttl_gated = false` 时读任意旧行并标 stale。
+struct CachedDetailProjection {
+    detail: AppDetail,
+    platform_backfill: Option<PlatformBackfill>,
+}
+
+struct PlatformBackfill {
+    id: String,
+    revision: u64,
+    platforms: Vec<String>,
+    inputs: crate::db::details::DetailPlatformInputs,
+}
+
+/// Read-only detail projection plus a separate, versioned write hint.
 fn project_from_cache(
     state: &dyn CatalogHost,
     clean_id: &str,
     ttl_gated: bool,
-) -> Option<AppDetail> {
+) -> Option<CachedDetailProjection> {
     let db = state.db().ok()?;
-    let detail = db
-        .in_read_scope(|| {
-            let ttl_seconds = ttl_gated.then(|| detail_ttl_secs(&db));
-            let row = DetailRepository::project_detail(
-                &db,
-                state.catalog(),
-                clean_id,
-                ttl_seconds,
-                !ttl_gated,
-            );
-            // A different SQLite connection may publish after the first SELECT.
-            // Do not combine its new sidecar marker with our old projected SHA.
-            Ok(row.filter(|d| {
-                !ttl_gated || !is_cached_detail_behind_local_truth(state, &db, clean_id, d)
-            }))
-        })
-        .ok()
-        .flatten()?;
-    if ttl_gated && detail.is_stale != Some(true) {
-        state
-            .catalog()
-            .backfill_platforms(&db, clean_id, &detail.core.platforms);
+    db.in_read_scope(|| {
+        let ttl = ttl_gated.then(|| detail_ttl_secs(&db));
+        let before = state.catalog().projection_version();
+        let Some(detail) =
+            DetailRepository::project_detail(&db, state.catalog(), clean_id, ttl, !ttl_gated)
+        else {
+            return Ok(None);
+        };
+        if ttl_gated && is_cached_detail_behind_local_truth(state, &db, clean_id, &detail) {
+            return Ok(None);
+        }
+        let platform_backfill = if ttl_gated
+            && !detail.is_private
+            && detail.is_stale != Some(true)
+            && !detail.core.platforms.is_empty()
+            && state.catalog().is_cataloged(clean_id)
+            && before == state.catalog().projection_version()
+            && db.catalog_projection_revision().ok() == Some(before.revision)
+        {
+            db.detail_platform_inputs(clean_id)
+                .ok()
+                .flatten()
+                .map(|inputs| PlatformBackfill {
+                    id: clean_id.to_owned(),
+                    revision: before.revision,
+                    platforms: detail.core.platforms.clone(),
+                    inputs,
+                })
+        } else {
+            None
+        };
+        Ok(Some(CachedDetailProjection {
+            detail,
+            platform_backfill,
+        }))
+    })
+    .ok()
+    .flatten()
+}
+
+fn commit_cached_platform_backfill(
+    db: &crate::db::Database,
+    hint: PlatformBackfill,
+) -> rusqlite::Result<Option<CatalogProjection>> {
+    db.with_immediate_transaction(|| {
+        if db.catalog_projection_revision()? != hint.revision
+            || db.detail_platform_inputs(&hint.id)?.as_ref() != Some(&hint.inputs)
+        {
+            return Ok(None);
+        }
+        CatalogService::stage_platform_backfill_in_tx(db, &hint.id, &hint.platforms)
+    })
+}
+
+async fn persist_cached_platform_backfill(state: &dyn CatalogHost, hint: PlatformBackfill) {
+    let db = state.db_handle().clone();
+    match tokio::task::spawn_blocking(move || {
+        let db = db.lock().map_err(|e| e.to_string())?;
+        commit_cached_platform_backfill(&db, hint).map_err(|e| e.to_string())
+    })
+    .await
+    {
+        Ok(Ok(Some(projection))) => state.catalog().publish_projection(projection),
+        Ok(Ok(None)) => {}
+        Ok(Err(err)) => log::warn!(target: "detail", "platform cache backfill failed: {err}"),
+        Err(err) => log::warn!(target: "detail", "platform cache backfill worker failed: {err}"),
     }
-    Some(detail)
 }
 
 /// 详情失败的统一降级：有旧行即返回 stale 投影，否则透传错误。
@@ -273,7 +412,7 @@ fn stale_or_fail(
             ev.dev_url("url", ep);
         }
         ev.warn();
-        return Ok(fallback);
+        return Ok(fallback.detail);
     }
     let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
     ev.field("id", clean_id)
@@ -294,9 +433,10 @@ async fn resolve_forge_detail(
     coord: UniversalRepoCoord,
     is_force: bool,
     start: std::time::Instant,
+    auth: &RequestCredential,
 ) -> Result<AppDetail, String> {
     let version = state.catalog().projection_version();
-    let token = host_token(state, &coord);
+    let token = auth.token();
     let cached_detail = if is_force {
         None
     } else {
@@ -308,8 +448,8 @@ async fn resolve_forge_detail(
     let provider = sources.provider(coord.forge);
     let via = format!("forge:{}", coord.forge.as_str());
     let (repo_info, mut release_info) = match tokio::try_join!(
-        provider.fetch_repo(&coord.host, &coord.owner, &coord.repo, token.as_deref()),
-        provider.fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token.as_deref())
+        provider.fetch_repo(&coord.host, &coord.owner, &coord.repo, token),
+        provider.fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token)
     ) {
         Ok(pair) => pair,
         Err(e) => return stale_or_fail(state, clean_id, e, Some(via), None, start),
@@ -355,7 +495,7 @@ async fn resolve_forge_detail(
             version_changed,
             now,
         );
-    let client = crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
+    let client = crate::forge::http::api_client();
     let (chk_step, chk_why) = crate::github::detail_fetch::fill_release_checksums(
         &mut release_info.assets,
         &client,
@@ -441,6 +581,7 @@ async fn resolve_forge_detail(
 
     let mut db_ms: Option<u128> = None;
     if let Ok(db) = state.db() {
+        auth.check(state, &db)?;
         check_catalog_generation(state, version)?;
         state.catalog().stamp_detail(&mut detail);
         let start_db = std::time::Instant::now();
@@ -512,9 +653,10 @@ async fn resolve_github_detail(
     clean_id: &str,
     is_force: bool,
     start: std::time::Instant,
+    auth: &RequestCredential,
 ) -> Result<AppDetail, String> {
     let version = state.catalog().projection_version();
-    let token = state.active_github_token();
+    let token = auth.token();
     let coords = match state.catalog().get_repo_coordinates(clean_id) {
         Ok(c) => c,
         Err(e) => {
@@ -525,7 +667,7 @@ async fn resolve_github_detail(
                     .field("via", "cache:stale")
                     .field("reason", "unknown_coords");
                 ev.warn();
-                return Ok(fallback);
+                return Ok(fallback.detail);
             }
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
             ev.field("id", clean_id).field("reason", "unknown_coords");
@@ -537,9 +679,12 @@ async fn resolve_github_detail(
         crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
     let req_started_secs = crate::now_secs();
     if is_force {
-        crate::github::readme_fetch::invalidate_readme_cache(&coords.owner, &coords.repo, clean_id);
+        state
+            .catalog_ctx()
+            .readme
+            .invalidate_readme_cache(&coords.owner, &coords.repo, clean_id);
     }
-    let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
+    let start_epoch = state.catalog_ctx().readme.current_readme_epoch(clean_id);
     let (prefetch, cached_detail, release_watch) = {
         let db = state.db()?;
         db.in_read_scope(|| {
@@ -568,7 +713,7 @@ async fn resolve_github_detail(
             clean_id,
             prefetch,
             cached_detail,
-            token.as_deref(),
+            token,
             sources.github_api_base,
             state.asset_target_host(),
         )
@@ -587,14 +732,14 @@ async fn resolve_github_detail(
     if !is_force
         && out.detail.readme_variants.is_none()
         && out.detail.is_stale != Some(true)
-        && crate::github::readme_fetch::current_readme_epoch(clean_id) == start_epoch
+        && state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch
     {
         let ttl_secs = state.db().ok().map(|db| detail_ttl_secs(&db)).unwrap_or(0);
         if ttl_secs > 0 {
             let version_changed =
                 prev_version.as_deref() != Some(out.detail.core.latest_version.as_str());
             let min_written_at = version_changed.then_some(req_started_secs);
-            if let Some(memo) = crate::github::readme_fetch::cached_readme_variants_since(
+            if let Some(memo) = state.catalog_ctx().readme.cached_readme_variants_since(
                 clean_id,
                 ttl_secs,
                 min_written_at,
@@ -603,6 +748,18 @@ async fn resolve_github_detail(
             }
         }
     }
+    let icon_cache_probe = if should_skip_persist(out.detail.is_stale) {
+        None
+    } else {
+        probe_detail_icon_cycle(
+            state,
+            clean_id,
+            &out.detail,
+            out.icon_resolution.as_ref(),
+            now,
+        )
+        .await
+    };
     let (persisted, db_ms) = persist_github_detail(
         state,
         clean_id,
@@ -614,6 +771,8 @@ async fn resolve_github_detail(
             version,
             watch: Some(&release_watch),
             clear_validators: out.release_without_validator,
+            icon_cache_probe,
+            auth,
         },
     )?;
     out.diag.steps.push(if persisted {
@@ -727,13 +886,12 @@ fn stage_detail_icon_cycle(
     state: &dyn CatalogHost,
     db: &crate::db::Database,
     clean_id: &str,
-    detail: &mut AppDetail,
+    detail: &AppDetail,
     icon_resolution: Option<&crate::icons::DetailIconResolution>,
     now: i64,
-) -> Option<crate::db::AppIconCycle> {
+) -> Option<(crate::db::AppIconCycle, bool)> {
     let icon_trimmed = detail.core.icon.trim().to_owned();
     if icon_trimmed.is_empty() || crate::icons::is_body_image_url(&icon_trimmed) {
-        restore_existing_cycle_icon(db, clean_id, detail);
         return None;
     }
     let mut cycle = db
@@ -753,24 +911,57 @@ fn stage_detail_icon_cycle(
         r
     });
     let fallback_level = crate::icons::level_for_detail_icon(&icon_trimmed);
-    if crate::icons::apply_detail_icon_resolution(
+    let retain_pin = crate::icons::apply_detail_icon_resolution(
         &mut cycle,
         &icon_trimmed,
         sanitized_res.as_ref(),
         fallback_level,
         state.catalog().is_cataloged(clean_id),
         now,
-    ) {
-        detail.core.icon = cycle.selected_url.clone();
+    );
+    Some((cycle, retain_pin))
+}
+
+#[derive(Debug)]
+struct DetailIconCacheProbe {
+    url: String,
+    filename: String,
+}
+
+fn adopt_detail_icon_probe(
+    cycle: &mut crate::db::AppIconCycle,
+    probe: Option<&DetailIconCacheProbe>,
+) {
+    if let Some(probe) = probe.filter(|probe| {
+        cycle.selected_url.trim() == probe.url && cycle.cache_file.trim().is_empty()
+    }) {
+        cycle.cache_file.clone_from(&probe.filename);
     }
-    let sel = cycle.selected_url.trim().to_string();
-    if !sel.is_empty() && cycle.cache_file.trim().is_empty() {
-        let icons_dir = state.icons_dir();
-        if let Some((_, fname)) = crate::icons::find_cached_icon_by_url(&icons_dir, &sel) {
-            cycle.cache_file = fname;
-        }
+}
+
+async fn probe_detail_icon_cycle(
+    state: &dyn CatalogHost,
+    clean_id: &str,
+    detail: &AppDetail,
+    icon_resolution: Option<&crate::icons::DetailIconResolution>,
+    now: i64,
+) -> Option<DetailIconCacheProbe> {
+    let (cycle, _) = {
+        let db = state.db().ok()?;
+        stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now)?
+    };
+    let url = cycle.selected_url.trim().to_owned();
+    if url.is_empty() || !cycle.cache_file.trim().is_empty() {
+        return None;
     }
-    Some(cycle)
+    let icons_dir = state.icons_dir();
+    tokio::task::spawn_blocking(move || {
+        let (_, filename) = crate::icons::find_cached_icon_by_url(&icons_dir, &url)?;
+        Some(DetailIconCacheProbe { url, filename })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 const CATALOG_CHANGED: &str = "收录清单已更改，请重新打开应用详情";
@@ -789,12 +980,15 @@ fn write_if_current<T>(
     state: &dyn CatalogHost,
     db: &crate::db::Database,
     version: CatalogVersion,
-    apply: impl FnOnce() -> T,
+    apply: impl FnOnce() -> rusqlite::Result<T>,
 ) -> Result<T, String> {
     check_catalog_generation(state, version)?;
     let result = db
         .with_immediate_transaction(|| {
-            Ok((db.catalog_projection_revision()? == version.revision).then(apply))
+            if db.catalog_projection_revision()? != version.revision {
+                return Ok(None);
+            }
+            apply().map(Some)
         })
         .map_err(|e| e.to_string())?;
     match result {
@@ -841,6 +1035,8 @@ struct GithubPersist<'a> {
     version: CatalogVersion,
     watch: Option<&'a ReleaseCacheWatch>,
     clear_validators: bool,
+    icon_cache_probe: Option<DetailIconCacheProbe>,
+    auth: &'a RequestCredential,
 }
 enum PersistGithub {
     Stored,
@@ -864,9 +1060,12 @@ fn persist_github_detail(
         version,
         watch,
         clear_validators,
+        icon_cache_probe,
+        auth,
     } = context;
     let start_db = std::time::Instant::now();
     let db = state.db()?;
+    auth.check(state, &db)?;
     check_catalog_generation(state, version)?;
     state.catalog().stamp_detail(detail);
     if !detail.releases.is_empty() && detail.core.platforms.is_empty() {
@@ -910,8 +1109,17 @@ fn persist_github_detail(
             if state.catalog().get_catalog_item(clean_id).is_none() {
                 heal_placeholder_descriptions(&db, detail);
             }
-            staged_cycle =
-                stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now);
+            if let Some((mut cycle, retain_pin)) =
+                stage_detail_icon_cycle(state, &db, clean_id, detail, icon_resolution, now)
+            {
+                if retain_pin {
+                    detail.core.icon.clone_from(&cycle.selected_url);
+                }
+                adopt_detail_icon_probe(&mut cycle, icon_cache_probe.as_ref());
+                staged_cycle = Some(cycle);
+            } else {
+                restore_existing_cycle_icon(&db, clean_id, detail);
+            }
             let persisted = DetailRepository::persist_detail_bundle_at_revision(
                 &db,
                 clean_id,
@@ -955,8 +1163,7 @@ fn persist_github_detail(
                 && (sel.starts_with("http://") || sel.starts_with("https://"))
             {
                 crate::icons::spawn_cache_selected_icon(
-                    std::sync::Arc::clone(state.db_handle()),
-                    state.icons_dir(),
+                    state,
                     clean_id.to_string(),
                     c.level,
                     sel,
@@ -1001,6 +1208,7 @@ async fn get_release(
 ) -> (EtagGetOutcome, HttpDiag) {
     let token = state.active_github_token();
     let headers = crate::github::http::token_headers(token.as_deref());
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(Some(state.signals()), &headers);
     let (outcome, diag) = crate::github::http::get_with_etag_diag(
         &crate::shared_http_client(),
         endpoint,
@@ -1010,7 +1218,7 @@ async fn get_release(
     )
     .await;
     if matches!(outcome, EtagGetOutcome::Unauthorized) {
-        state.check_auth_expired(401, ctx);
+        auth_attempt.check_401(401, ctx);
     }
     (outcome, diag)
 }
@@ -1140,13 +1348,12 @@ fn write_back_lite_platforms(
     repo: &str,
     platforms: &[String],
     tag: Option<&str>,
-) {
-    state.catalog().backfill_platforms(db, clean_id, platforms);
-    if state.catalog().is_cataloged(clean_id) {
-        return;
+) -> rusqlite::Result<Option<CatalogProjection>> {
+    let projection = CatalogService::stage_platform_backfill_in_tx(db, clean_id, platforms)?;
+    if !state.catalog().is_cataloged(clean_id) {
+        db.patch_repo_card_platforms(clean_id, owner, repo, platforms, tag, platforms.is_empty())?;
     }
-    let _ =
-        db.patch_repo_card_platforms(clean_id, owner, repo, platforms, tag, platforms.is_empty());
+    Ok(projection)
 }
 
 /// `platforms-lite failed` 公共告警发射器。
@@ -1213,16 +1420,23 @@ async fn platforms_lite_from_forge(
     let platforms =
         crate::release_assets::platforms_from_assets_with_gate(&release_info.assets, size_gate);
     if let Ok(db) = state.db() {
-        let _ = db.expire_app_detail_if_version_differs(clean_id, &release_info.tag_name);
-        write_back_lite_platforms(
-            state,
-            &db,
-            clean_id,
-            &coord.owner,
-            &coord.repo,
-            &platforms,
-            Some(&release_info.tag_name),
-        );
+        let result = db.with_immediate_transaction(|| {
+            db.expire_app_detail_if_version_differs(clean_id, &release_info.tag_name)?;
+            write_back_lite_platforms(
+                state,
+                &db,
+                clean_id,
+                &coord.owner,
+                &coord.repo,
+                &platforms,
+                Some(&release_info.tag_name),
+            )
+        });
+        match result {
+            Ok(Some(projection)) => state.catalog().publish_projection(projection),
+            Ok(None) => {}
+            Err(err) => log::warn!(target: "detail", "platform cache backfill failed: {err}"),
+        }
     }
     Ok(lite_result(clean_id, platforms, false, None))
 }
@@ -1318,7 +1532,7 @@ async fn platforms_lite_from_github(
             let stale = rel.stale;
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
-                write_if_current(state, &db, version, || {
+                let projection = write_if_current(state, &db, version, || {
                     let resolved_tag =
                         matches!(rel.source, ShallowSource::Fresh | ShallowSource::Payload)
                             .then_some(rel.tag.as_str())
@@ -1334,7 +1548,7 @@ async fn platforms_lite_from_github(
                     );
                     if stale != Some(true) {
                         let tag = probe.release_text().and_then(extract_release_tag);
-                        write_back_lite_platforms(
+                        return write_back_lite_platforms(
                             state,
                             &db,
                             clean_id,
@@ -1344,7 +1558,11 @@ async fn platforms_lite_from_github(
                             tag.as_deref(),
                         );
                     }
+                    Ok(None)
                 })?;
+                if let Some(projection) = projection {
+                    state.catalog().publish_projection(projection);
+                }
             }
             if stale == Some(true) {
                 let reason = probe.diag.err_reason.as_deref().unwrap_or("stale");
@@ -1371,7 +1589,7 @@ async fn platforms_lite_from_github(
                     let exists = write_if_current(state, &db, version, || {
                         let exists = repo_known_to_exist(state, &db, clean_id);
                         if exists {
-                            write_back_lite_platforms(
+                            let _ = write_back_lite_platforms(
                                 state,
                                 &db,
                                 clean_id,
@@ -1379,9 +1597,9 @@ async fn platforms_lite_from_github(
                                 &probe.repo,
                                 &[],
                                 None,
-                            );
+                            )?;
                         }
-                        exists
+                        Ok(exists)
                     })?;
                     if exists {
                         return Ok(lite_result(clean_id, Vec::new(), false, None));
@@ -1572,6 +1790,7 @@ async fn github_latest_release_lightweight(
                         rel.cache_to_save,
                         crate::now_secs(),
                     );
+                    Ok(())
                 })?;
             }
             let published_at = fresh_text
@@ -1645,20 +1864,65 @@ pub async fn resolve_readme_variants(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+    struct ReadmeProjection;
+    let auth = RequestCredential::github(state)?;
+    let scope = auth.key();
+    let id = crate::forge::canonical_app_id(clean_id).unwrap_or_else(|| clean_id.trim().to_owned());
+    let table = state
+        .signals()
+        .request_flights()
+        .get::<ReadmeProjection, _, crate::AppResult<Vec<crate::models::ReadmeVariant>>>();
+    auth.scope(
+        state.signals(),
+        crate::request_scope::memo_scope(scope.clone(), async {
+            let epoch =
+                (!force_refresh).then(|| state.catalog_ctx().readme.current_readme_epoch(&id));
+            let key = (
+                id.clone(),
+                force_refresh,
+                scope,
+                sources.github_api_base.map(str::to_owned),
+                state.catalog().projection_version(),
+                epoch,
+            );
+            let result = table
+                .run(key, || {
+                    resolve_readme_once(state, sources, &id, force_refresh, &auth)
+                })
+                .await;
+            auth.check_current(state)?;
+            result.as_ref().clone()
+        }),
+    )
+    .await
+}
+
+async fn resolve_readme_once(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    force_refresh: bool,
+    auth: &RequestCredential,
+) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+    auth.check_current(state)?;
     if force_refresh {
         if let Ok(coords) = state.catalog().get_repo_coordinates(clean_id) {
-            crate::github::readme_fetch::invalidate_readme_cache(
+            state.catalog_ctx().readme.invalidate_readme_cache(
                 &coords.owner,
                 &coords.repo,
                 clean_id,
             );
         } else {
-            crate::github::readme_fetch::invalidate_readme_cache("", "", clean_id);
+            state
+                .catalog_ctx()
+                .readme
+                .invalidate_readme_cache("", "", clean_id);
         }
     }
     let ttl_secs = state.db().ok().map(|db| detail_ttl_secs(&db)).unwrap_or(0);
     if !force_refresh && ttl_secs > 0 {
         if let Ok(db) = state.db() {
+            auth.check(state, &db)?;
             if let Ok(Some(cached)) = db.get_app_detail(clean_id, Some(ttl_secs)) {
                 if let Some(variants) = cached.readme_variants {
                     if !variants.is_empty() {
@@ -1666,8 +1930,10 @@ pub async fn resolve_readme_variants(
                     }
                 }
             }
-            if let Some(variants) =
-                crate::github::readme_fetch::cached_readme_variants_since(clean_id, ttl_secs, None)
+            if let Some(variants) = state
+                .catalog_ctx()
+                .readme
+                .cached_readme_variants_since(clean_id, ttl_secs, None)
             {
                 let _ = db.update_detail_readme_variants(clean_id, &variants);
                 return Ok(variants);
@@ -1675,26 +1941,25 @@ pub async fn resolve_readme_variants(
         }
     }
 
-    let start_epoch = crate::github::readme_fetch::current_readme_epoch(clean_id);
-    let token = state.active_github_token();
+    let start_epoch = state.catalog_ctx().readme.current_readme_epoch(clean_id);
+    let token = auth.token();
     let fetch_ttl = if force_refresh { 0 } else { ttl_secs };
     let variants = state
         .catalog()
-        .fetch_readme_variants(
-            clean_id,
-            token.as_deref(),
-            sources.github_api_base,
-            Some(fetch_ttl),
-        )
+        .fetch_readme_variants(clean_id, token, sources.github_api_base, Some(fetch_ttl))
         .await?;
 
-    if crate::github::readme_fetch::current_readme_epoch(clean_id) == start_epoch
+    if state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch
         && !variants.is_empty()
     {
-        if ttl_secs > 0 {
-            crate::github::readme_fetch::store_readme_variants_memo(clean_id, &variants, ttl_secs);
-        }
         if let Ok(db) = state.db() {
+            auth.check(state, &db)?;
+            if ttl_secs > 0 {
+                state
+                    .catalog_ctx()
+                    .readme
+                    .store_readme_variants_memo(clean_id, &variants, ttl_secs);
+            }
             let _ = db.update_detail_readme_variants(clean_id, &variants);
         }
     }

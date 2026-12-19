@@ -1,0 +1,751 @@
+{
+  "urls": [
+    {
+      "case": "literal_self",
+      "input": "https://github.com/Acme/Tool",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "escaped_and_git",
+      "input": "HTTPS://www.github.com./%41cme/To%6Fl.git/?x=1#readme",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "default_https_port",
+      "input": "https://GitHub.Com:443/acme/tool",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "default_http_port",
+      "input": "http://github.com:80/acme/tool",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "duplicate_slashes",
+      "input": "https://github.com/acme//tool/",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "encoded_path_separator",
+      "input": "https://github.com/acme%2Ftool",
+      "canonicalVisible": true,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "repo_deep_link",
+      "input": "https://github.com/acme/tool/releases/tag/v1.0.0",
+      "canonicalVisible": true,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "nondefault_port",
+      "input": "https://github.com:8443/acme/tool",
+      "canonicalVisible": true,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "other_repository",
+      "input": "https://github.com/acme/other",
+      "canonicalVisible": true,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "trailing_dot_real_site",
+      "input": "https://PROJECT.example.org./guide?topic=open#footer",
+      "canonicalVisible": true,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "scheme_less_real_site",
+      "input": "project.example.org/docs",
+      "canonicalVisible": true,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "ipv6_local_web",
+      "input": "http://[::1]:8080/manual",
+      "canonicalVisible": true,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "named_userinfo_rejected",
+      "input": "https://fixture-user:fixture-password@project.example.org/foo",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "percent_in_authority_invalid",
+      "input": "https://broken%ZZ.example.org/foo",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "space_control_rejected",
+      "input": "https://project.example.org/a b",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "unsupported_scheme",
+      "input": "mailto:developer@example.org",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "placeholder_host",
+      "input": "https://None",
+      "canonicalVisible": false,
+      "host": "github.com",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "self_host_same_port",
+      "input": "http://FORGE.Example.org:8443/A%63me/tool.git",
+      "canonicalVisible": false,
+      "host": "forge.example.org:8443",
+      "owner": "acme",
+      "repo": "tool"
+    },
+    {
+      "case": "self_host_different_port",
+      "input": "https://forge.example.org:9443/acme/tool",
+      "canonicalVisible": true,
+      "host": "forge.example.org:8443",
+      "owner": "acme",
+      "repo": "tool"
+    }
+  ],
+  "timestamps": [
+    [
+      "1970-01-01",
+      0
+    ],
+    [
+      "2026-04-10T02:03:04.1239+02:00",
+      1775779384123
+    ],
+    [
+      "2026-04-09T19:00:00-0500",
+      1775779200000
+    ],
+    [
+      "2026-04-10 00:04",
+      1775779440000
+    ],
+    [
+      "2026-04-10T24:00:00+00:00",
+      1775865600000
+    ],
+    [
+      "2026-02-29T00:00:00Z",
+      null
+    ],
+    [
+      "2026-02-30T00:00:00Z",
+      null
+    ],
+    [
+      "2024-02-29T23:59:59.25Z",
+      1709251199250
+    ],
+    [
+      "2026-04-10T12:00:00+24:01",
+      null
+    ],
+    [
+      "2026-04-10T12:60:00Z",
+      null
+    ],
+    [
+      "2026-04-10T24:00:00.0009Z",
+      null
+    ],
+    [
+      "2026-04-10T12:00:61Z",
+      null
+    ],
+    [
+      "2026-04-10W12:00:00Z",
+      null
+    ],
+    [
+      "２０２６-04-10",
+      null
+    ]
+  ],
+  "launchpad": {
+    "nowMs": 1775808000000,
+    "entries": [
+      {
+        "summary": {
+          "id": "a/quiet",
+          "owner": "a",
+          "repo": "quiet",
+          "name": "quiet",
+          "description": "",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 50,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ]
+        },
+        "maker": {
+          "login": "fixture"
+        },
+        "maker_note": "",
+        "launched_at": "2026-04-10T02:03:04.1239+02:00",
+        "stars_7d_delta": 1,
+        "discussion_repo": "x/y",
+        "discussion_number": 1,
+        "discussion_url": "",
+        "discussion_comments_count": 0,
+        "discussion_upvotes": 1,
+        "is_pinned": false,
+        "viewer_has_starred": false
+      },
+      {
+        "summary": {
+          "id": "b/old-hot",
+          "owner": "b",
+          "repo": "old-hot",
+          "name": "old-hot",
+          "description": "",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 200,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ]
+        },
+        "maker": {
+          "login": "fixture"
+        },
+        "maker_note": "",
+        "launched_at": "2026-04-09T19:00:00-0500",
+        "stars_7d_delta": 10,
+        "discussion_repo": "x/y",
+        "discussion_number": 1,
+        "discussion_url": "",
+        "discussion_comments_count": 22,
+        "discussion_upvotes": 18,
+        "is_pinned": false,
+        "viewer_has_starred": false
+      },
+      {
+        "summary": {
+          "id": "c/chatted",
+          "owner": "c",
+          "repo": "chatted",
+          "name": "chatted",
+          "description": "",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 55,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ]
+        },
+        "maker": {
+          "login": "fixture"
+        },
+        "maker_note": "",
+        "launched_at": "2026-04-10 00:04",
+        "stars_7d_delta": 0,
+        "discussion_repo": "x/y",
+        "discussion_number": 1,
+        "discussion_url": "",
+        "discussion_comments_count": 50,
+        "discussion_upvotes": 3,
+        "is_pinned": false,
+        "viewer_has_starred": false
+      },
+      {
+        "summary": {
+          "id": "z/A",
+          "owner": "z",
+          "repo": "A",
+          "name": "A",
+          "description": "",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 50,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ]
+        },
+        "maker": {
+          "login": "fixture"
+        },
+        "maker_note": "",
+        "launched_at": "2026-04-10T02:03:04.1239+02:00",
+        "stars_7d_delta": -5,
+        "discussion_repo": "x/y",
+        "discussion_number": 1,
+        "discussion_url": "",
+        "discussion_comments_count": null,
+        "discussion_upvotes": 0,
+        "is_pinned": false,
+        "viewer_has_starred": false
+      },
+      {
+        "summary": {
+          "id": "z/a2",
+          "owner": "z",
+          "repo": "a2",
+          "name": "a2",
+          "description": "",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 50,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ]
+        },
+        "maker": {
+          "login": "fixture"
+        },
+        "maker_note": "",
+        "launched_at": "2026-04-10T02:03:04.1239+02:00",
+        "stars_7d_delta": -5,
+        "discussion_repo": "x/y",
+        "discussion_number": 1,
+        "discussion_url": "",
+        "discussion_comments_count": null,
+        "discussion_upvotes": 0,
+        "is_pinned": false,
+        "viewer_has_starred": false
+      },
+      {
+        "summary": {
+          "id": "d/future",
+          "owner": "d",
+          "repo": "future",
+          "name": "future",
+          "description": "",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 0,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ]
+        },
+        "maker": {
+          "login": "fixture"
+        },
+        "maker_note": "",
+        "launched_at": "2026-04-10T24:00:00+00:00",
+        "stars_7d_delta": 0,
+        "discussion_repo": "x/y",
+        "discussion_number": 1,
+        "discussion_url": "",
+        "discussion_comments_count": 0,
+        "discussion_upvotes": 0,
+        "is_pinned": false,
+        "viewer_has_starred": false
+      },
+      {
+        "summary": {
+          "id": "e/broken",
+          "owner": "e",
+          "repo": "broken",
+          "name": "broken",
+          "description": "",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 5,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ]
+        },
+        "maker": {
+          "login": "fixture"
+        },
+        "maker_note": "",
+        "launched_at": "2026-02-29T00:00:00Z",
+        "stars_7d_delta": 0,
+        "discussion_repo": "x/y",
+        "discussion_number": 1,
+        "discussion_url": "",
+        "discussion_comments_count": 0,
+        "discussion_upvotes": 0,
+        "is_pinned": false,
+        "viewer_has_starred": false
+      }
+    ],
+    "orders": {
+      "latest": [
+        "d/future",
+        "c/chatted",
+        "a/quiet",
+        "z/A",
+        "z/a2",
+        "b/old-hot",
+        "e/broken"
+      ],
+      "discussions": [
+        "c/chatted",
+        "b/old-hot",
+        "a/quiet",
+        "d/future",
+        "z/A",
+        "z/a2",
+        "e/broken"
+      ],
+      "recommended": [
+        "b/old-hot",
+        "c/chatted",
+        "a/quiet",
+        "z/A",
+        "z/a2",
+        "d/future",
+        "e/broken"
+      ]
+    }
+  },
+  "installed": {
+    "rows": [
+      {
+        "app_id": " https://github.com/Scope/Open.git ",
+        "app_name": " https://github.com/Scope/Open.git ",
+        "version": "1",
+        "installed_at": 0,
+        "install_method": "deb",
+        "install_path": "/tmp/fixture",
+        "asset_name": "",
+        "asset_sha256": ""
+      },
+      {
+        "app_id": "scope/second",
+        "app_name": "scope/second",
+        "version": "1",
+        "installed_at": 0,
+        "install_method": "msi",
+        "install_path": "/tmp/fixture",
+        "asset_name": "",
+        "asset_sha256": ""
+      },
+      {
+        "app_id": "scope/frozen",
+        "app_name": "scope/frozen",
+        "version": "1",
+        "installed_at": 0,
+        "install_method": "portable_zip",
+        "install_path": "/tmp/fixture",
+        "asset_name": "",
+        "asset_sha256": ""
+      },
+      {
+        "app_id": "scope/hidden",
+        "app_name": "scope/hidden",
+        "version": "1",
+        "installed_at": 0,
+        "install_method": "rpm",
+        "install_path": "/tmp/fixture",
+        "asset_name": "",
+        "asset_sha256": ""
+      },
+      {
+        "app_id": "scope/current",
+        "app_name": "scope/current",
+        "version": "1",
+        "installed_at": 0,
+        "install_method": "other",
+        "install_path": "/tmp/fixture",
+        "asset_name": "",
+        "asset_sha256": ""
+      }
+    ],
+    "rules": [
+      {
+        "app_id": "scope/frozen",
+        "skipped_version": null,
+        "is_frozen": true,
+        "is_hidden": false,
+        "updated_at": 0
+      },
+      {
+        "app_id": "scope/hidden",
+        "skipped_version": null,
+        "is_frozen": true,
+        "is_hidden": true,
+        "updated_at": 0
+      }
+    ],
+    "updates": [
+      {
+        "app_id": "scope/open",
+        "app_name": "scope/open",
+        "current_version": "1",
+        "latest_version": "2",
+        "changelog": ""
+      },
+      {
+        "app_id": "scope/second",
+        "app_name": "scope/second",
+        "current_version": "1",
+        "latest_version": "2",
+        "changelog": ""
+      },
+      {
+        "app_id": "scope/frozen",
+        "app_name": "scope/frozen",
+        "current_version": "1",
+        "latest_version": "2",
+        "changelog": ""
+      },
+      {
+        "app_id": "scope/hidden",
+        "app_name": "scope/hidden",
+        "current_version": "1",
+        "latest_version": "2",
+        "changelog": ""
+      },
+      {
+        "app_id": "scope/not-installed",
+        "app_name": "scope/not-installed",
+        "current_version": "1",
+        "latest_version": "2",
+        "changelog": ""
+      }
+    ],
+    "updatable": [
+      "scope/open",
+      "scope/second"
+    ],
+    "stats": {
+      "allCount": 4,
+      "updatableCount": 2,
+      "frozenCount": 1,
+      "hiddenCount": 1
+    }
+  },
+  "formats": [
+    [
+      0,
+      "0 B"
+    ],
+    [
+      1023,
+      "1023 B"
+    ],
+    [
+      1024,
+      "1.0 KB"
+    ],
+    [
+      1280,
+      "1.3 KB"
+    ],
+    [
+      1048576,
+      "1.0 MB"
+    ],
+    [
+      1207959552,
+      "1.13 GB"
+    ]
+  ],
+  "fallbacks": [
+    [
+      " APpIMAGE ",
+      "macos",
+      "linux"
+    ],
+    [
+      "pkg",
+      "windows",
+      "macos"
+    ],
+    [
+      "winget",
+      "linux",
+      "windows"
+    ],
+    [
+      "custom",
+      "macos",
+      "macos"
+    ]
+  ],
+  "labels": [
+    [
+      "setup_exe",
+      "Setup"
+    ],
+    [
+      " PORTABLE_zip ",
+      "Portable"
+    ],
+    [
+      "unknown-method",
+      "unknown-method"
+    ],
+    [
+      "constructor",
+      "constructor"
+    ]
+  ],
+  "badges": [
+    {
+      "input": {
+        "id": " acme/my_app-cli ",
+        "name": "My [App] & <Demo>",
+        "kind": "launchpad",
+        "style": "light",
+        "linkTarget": "deeplink",
+        "landingUrl": "https://example.org/web"
+      },
+      "expect": {
+        "deep": "yezi://launchpad/acme/my_app-cli",
+        "badge": "https://img.shields.io/badge/YeZi-acme%2Fmy__app--cli-f4f4f5?style=flat&labelColor=111111",
+        "htmlAlt": "alt=\"Get My [App] &amp; &lt;Demo&gt; on YeZi\"",
+        "mdLinked": "](yezi://launchpad/acme/my_app-cli)"
+      }
+    },
+    {
+      "input": {
+        "id": "   ",
+        "name": "",
+        "kind": "catalog",
+        "style": "dark",
+        "linkTarget": "landing",
+        "landingUrl": "https://example.org/web"
+      },
+      "expect": {
+        "deep": "yezi://app/",
+        "badge": "https://img.shields.io/badge/YeZi-open--source-111111?style=flat&labelColor=111111&logoColor=ffffff",
+        "htmlAlt": "alt=\"Get YeZi App on YeZi\"",
+        "mdLinked": "](https://example.org/web)"
+      }
+    }
+  ],
+  "collection": {
+    "input": {
+      "title": "  A | list\n",
+      "note": "one\t two",
+      "locale": "en-US",
+      "fallbackHeading": "unused",
+      "deepLinkUrl": "yezi://collection?ids=acme%2Ftool",
+      "apps": [
+        {
+          "id": "acme/tool",
+          "owner": "acme",
+          "repo": "tool",
+          "name": "Tool | 测试",
+          "description": "备用",
+          "icon": "",
+          "icon_bg": "",
+          "stars": 0,
+          "forks": 0,
+          "license": "MIT",
+          "latest_version": "1.0.0",
+          "category": "tools",
+          "category_name": "Tools",
+          "is_verified": false,
+          "forge": "github",
+          "forge_host": "github.com",
+          "platforms": [
+            "linux"
+          ],
+          "description_en": "Fast | clear"
+        }
+      ]
+    },
+    "expected": "# A | list\n\n> one two\n\n| App | Repository | License | Description |\n| --- | --- | --- | --- |\n| Tool \\| 测试 | [acme/tool](https://github.com/acme/tool) | MIT | Fast \\| clear |\n\n> Open in YeZi to preview and batch install: `yezi://collection?ids=acme%2Ftool`"
+  }
+}

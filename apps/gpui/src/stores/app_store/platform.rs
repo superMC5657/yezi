@@ -47,11 +47,7 @@ impl AppStore {
             return false;
         }
         self.catalog.search_revision = self.catalog.search_revision.wrapping_add(1);
-        if self
-            .catalog
-            .merged_by_key(key)
-            .is_some_and(|row| row.core.platforms.is_empty())
-        {
+        if self.catalog.merged_platform_pending(key) {
             self.catalog.platform_revision = self.catalog.platform_revision.wrapping_add(1);
         }
         true
@@ -83,7 +79,7 @@ impl AppStore {
     }
 
     /// 与 [`Self::lazy_backfill_platforms`] 相同，并在回填完成后回传结果，供持有本地列表副本的视图
-    /// （如 `Trends` / `Launchpad`）同步补丁；搜索世代已变时 `outcome.stale = true` 且不写回目录。
+    /// （如 `Trends` / `Launchpad`）同步补丁；搜索或账号世代变化时不交付过期补丁。
     pub fn lazy_backfill_platforms_then(
         &mut self,
         summaries: &[AppSummary],
@@ -115,27 +111,18 @@ impl AppStore {
             async move {
                 let mut patched: HashMap<String, Vec<String>> = HashMap::new();
                 let mut confirmed_empty: Vec<String> = Vec::new();
-                for chunk in targets.chunks(LITE_BATCH_SIZE) {
-                    let mut set = tokio::task::JoinSet::new();
-                    for target in chunk {
-                        let core_cloned = Arc::clone(&core);
-                        let key = target.key.clone();
-                        let lite_id = target.lite_id.clone();
-                        set.spawn(async move {
-                            let res = core_cloned
-                                .detail()
-                                .get_platforms_lite(&lite_id, force_refresh)
-                                .await;
-                            (key, res)
-                        });
-                    }
-                    while let Some(joined) = set.join_next().await {
-                        if let Ok((key, Ok(res))) = joined {
-                            if !res.platforms.is_empty() {
-                                patched.insert(key, res.platforms);
-                            } else if res.is_stale != Some(true) {
-                                confirmed_empty.push(key);
-                            }
+                let ids = targets.into_iter().map(|target| target.lite_id).collect();
+                for item in core
+                    .detail()
+                    .get_platforms_lite_batch(ids, force_refresh)
+                    .await
+                {
+                    if let Some(result) = item.result.filter(|result| result.is_stale != Some(true))
+                    {
+                        if result.platforms.is_empty() {
+                            confirmed_empty.push(item.id);
+                        } else {
+                            patched.insert(item.id, result.platforms);
                         }
                     }
                 }
@@ -147,9 +134,8 @@ impl AppStore {
                 }
                 if this.platform_filter.backfill_seq != seq {
                     let outcome = PlatformBackfillOutcome {
-                        patched,
-                        confirmed_other: confirmed_empty,
                         stale: true,
+                        ..Default::default()
                     };
                     on_done(this, &outcome, cx);
                     return;
@@ -195,4 +181,91 @@ pub struct PlatformBackfillOutcome {
     pub confirmed_other: Vec<String>,
     /// 回填期间搜索世代已变化，结果未写回目录。
     pub stale: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn old_public_platform_batch_cannot_apply_after_same_account_recovery(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (tokio, core) = crate::stores::tests::make_test_core(dir.path());
+        let id = "startup-lane/public-fixture";
+        let mut row = crate::stores::tests::make_summary(id, &[]);
+        row.core.is_cataloged = Some(false);
+        core.state
+            .db()
+            .unwrap()
+            .patch_repo_card_platforms(
+                id,
+                "startup-lane",
+                "public-fixture",
+                &["linux".to_owned()],
+                None,
+                false,
+            )
+            .unwrap();
+        let store = cx.update(|cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::EnUs);
+            YeziGlobal::init(cx, core, tokio);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        crate::test_support::wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+
+        let first = Rc::new(RefCell::new(None));
+        cx.update(|cx| {
+            store.update(cx, |store, cx| {
+                let user = OAuthUser {
+                    login: "same-user".into(),
+                    avatar_url: String::new(),
+                    has_list_scope: false,
+                    has_org_scope: false,
+                    is_expired: false,
+                };
+                store.apply_oauth_user(Some(user), cx);
+                let old = Rc::clone(&first);
+                store.lazy_backfill_platforms_then(
+                    &[row.clone()],
+                    false,
+                    cx,
+                    move |_, result, _| {
+                        old.replace(Some(result.clone()));
+                    },
+                );
+                // Buffered/recovered 401 notification can follow login to the same visible
+                // identity. The event itself invalidates the previous credential generation.
+                store.handle_pumped_event(&CoreEvent::OAuthExpired, true, cx);
+                assert_eq!(store.library.active_login(), Some("same-user"));
+            });
+        });
+        crate::test_support::wait_until(cx, |_| first.borrow().is_some());
+        let old = first.borrow();
+        let old = old.as_ref().unwrap();
+        assert!(old.stale, "old request must not patch the new session");
+        assert!(old.patched.is_empty() && old.confirmed_other.is_empty());
+
+        let fresh = Rc::new(RefCell::new(None));
+        cx.update(|cx| {
+            store.update(cx, |store, cx| {
+                let out = Rc::clone(&fresh);
+                store.lazy_backfill_platforms_then(&[row], false, cx, move |_, result, _| {
+                    out.replace(Some(result.clone()));
+                });
+            });
+        });
+        crate::test_support::wait_until(cx, |_| fresh.borrow().is_some());
+        let fresh = fresh.borrow();
+        let fresh = fresh.as_ref().unwrap();
+        assert!(!fresh.stale);
+        assert_eq!(fresh.patched[id], ["linux"]);
+    }
 }

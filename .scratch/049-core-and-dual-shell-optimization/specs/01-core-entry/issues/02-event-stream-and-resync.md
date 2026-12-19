@@ -1,6 +1,6 @@
 # Issue 02 · 共享事件恢复、Tauri 全量替换与 OAuth 去重
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [S01 · 共享门面与事件恢复](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -34,15 +34,31 @@ Blocked by: none
 
 ## 实施验收清单
 
-- [ ] 新增单元测试复现小容量 `EventHub` 触发 `Lagged`：验证 `CoreEventStream` 补发被淘汰的 `OAuthExpired`、`AffinityUpdated`、`CatalogSynced`、`UpdateCheckFinished` 并返回完整 `RuntimeSnapshot`。
-- [ ] GPUI `app_runtime.rs` 单元测试验证 `Lagged` 后所有错过的信号类事件均被正确分发至监听器，且 `resync_snapshot` 在后台线程执行而非 UI 线程同步阻塞。
-- [ ] Tauri `event_bridge.rs` 复用 `CoreEventStream`，不再重复维护 `SignalMarks` 滞后恢复代码。
-- [ ] `cargo test --locked -p yezi-core --lib`、`cargo test --locked -p yezi-gpui`、`cargo test --locked -p yezi-tauri` 全绿。
-- [ ] 两壳覆盖连续滞后、快照延迟期间的新更新、退出后重新登录、读库失败与真实空值。成功空列表能清掉旧更新，失败不会误登出。
-- [ ] Tauri 冷启动身份信息只获取一次，22 接入后由聚合快照提供。过期事件最多一次刷新，Sidebar 不独立拉取。检查 Demo 与 snake_case 载荷。
+- [x] 新增单元测试复现小容量 `EventHub` 触发 `Lagged`：验证 `CoreEventStream` 补发被淘汰的 `OAuthExpired`、`AffinityUpdated`、`CatalogSynced`、`UpdateCheckFinished` 并返回完整 `RuntimeSnapshot`。
+- [x] GPUI `app_runtime.rs` 单元测试验证 `Lagged` 后所有错过的信号类事件均被正确分发至监听器，且 `resync_snapshot` 在后台线程执行而非 UI 线程同步阻塞。
+- [x] Tauri `event_bridge.rs` 复用 `CoreEventStream`，不再重复维护 `SignalMarks` 滞后恢复代码。
+- [x] `cargo test --locked -p yezi-core --lib`、`cargo test --locked -p yezi-gpui`、`cargo test --locked -p yezi-tauri` 全绿。
+- [x] 两壳覆盖连续滞后、快照延迟期间的新更新、退出后重新登录、读库失败与真实空值。成功空列表能清掉旧更新，失败不会误登出。
+- [x] Tauri 冷启动身份信息只获取一次，22 接入后由聚合快照提供。过期事件最多一次刷新，Sidebar 不独立拉取。检查 Demo 与 snake_case 载荷。
 
 ## 边界与交付
 
 保留原事件名与 `CoreEvent` 变体。新增快照事件按兼容方式扩展。
 
 ## Comments
+
+- 修改前（Linux 云端，HEAD `78bd06c8`）：源代码核对：Tauri 在滞后后先补信号再自行查库；GPUI 裸订阅、在前台同步读取快照；更新缓存两处读取错误折为默认空列表；Sidebar 与 App 独立获取身份，过期回调直接读取后又派发刷新。原有小通道测试只期望最后两个事件，未检查已淘汰信号。
+- 实施路径：`CoreEventStream` 在同一发布边界切换已标记订阅，保留未覆盖的临时事件，先派快照、再补信号、再处理新事件；快照由实例 Tokio 阻塞线程读取，失败字段只重试一次。OAuth 登出是显式 null；列表清空是显式 []；失败不发送该字段。主机配额由实例内最新观察覆盖冷启动读值。两壳分别保留快照读前的界面版本，拒绝迟到覆盖。Tauri 保留旧事件并新增整表替换，Sidebar 改为只读 App 提供的身份。
+- Linux 云端前端：在 `apps/tauri` 运行 `node_modules/.bin/vitest run --maxWorkers 1 src/app/hooks/useAppSubscriptions.test.tsx src/app/hooks/useUpdatesState.test.tsx src/components/Sidebar.test.tsx src/components/OAuthAccountCard.test.tsx src/components/OAuthAccountCard.poll-leak.test.tsx`，5 个文件 62/62 通过。覆盖 StrictMode 双挂载仍共用一次身份启动读取、过期不重复读、快照迟到/读取期间重新登录、缺失字段与明确 null/[]、直播新增行不被迟到快照清除。未运行桌面原生；Demo 构建与工作区门禁由集成验收单列。
+- Core/GPUI 新增针对容量 2、连续溢出、切换瞬间发布事件、SQL/JSON 故障、配额未落库、阻塞读期间 GPUI 主线程继续运行、代际与空值的回归。Rust 第一次运行遇到同期修改导致的 lockfile 漂移；锁修正后的运行因云端执行环境重启而中断。待重新验证后再勾选；当前不计 Rust 通过。
+- 同轮 TypeScript 全前端静态检查 `node_modules/.bin/tsc --noEmit` 返回 0。
+- GPUI 首轮回归：以已编译的测试二进制、三个既定云端过滤项与 `--exact app_runtime::tests::core_event_pump_commits_prefix_before_mid_batch_lag --test-threads=1 --nocapture` 复现失败。栈回溯显示失败来自 GPUI 测试调度器不允许真实 Tokio 阻塞线程唤醒（`Detected activity on thread ... Your test is not deterministic`），不是事件顺序断言。仅让该测试与相邻慢库用例一样显式允许等待外部唤醒；保留 `[1,0,3,4]`、快照终态及后续实时进度的原断言。待主代理统一重建复验。
+- 冻结 01+02 代码快照的 Linux Core `cargo test --locked -p yezi-core --lib` 完成：208 通过、0 失败、11 配置内 ignored。02 的连续容量 2 溢出、跨切换保留新事件、SQL/JSON 三态和未落库配额测试均通过；GPUI 与 Tauri 总门禁仍另行复验。
+- GPUI 冻结二进制两条单例实跑通过（均 `--test-threads=1 --nocapture`，仅应用三个约定 skip）：`core_event_pump_commits_prefix_before_mid_batch_lag` 与 `core_event_pump_triggers_resync_snapshot_on_lagged`；保留原先前缀→恢复→留存 `[1,0,3,4]` 和四信号补发→更新进度顺序；锁库期间界面还能发出新事件。冻结全套仍有独立的 Tokio 栈溢出待定位，不能记为通过。
+- Tauri 设置页与 Sidebar 共用 App 身份，Standalone 卡仍可自己读。真实 App+Settings jsdom 测试通过：StrictMode 下开设置仍共一次初始读取；可见卡片收到过期只触发一次读取；点击设备重登成功后只读一次新身份，随后迟到的旧请求和恢复快照不能覆盖。与卡片独立回归共 8/8，静态 `tsc --noEmit` 通过。新增五文件同树接回冻结集成前端；未跑原生和 22 聚合入口。
+- 设置页修订后相关前端辨析扩大为 7 文件、87/87；冻结 Rust Tauri 测试确认 `oauth_user` / `cached_updates` 的 snake_case 载荷与省略、null、[] 区分。Demo 构建在 01+02 初次冻结执行；22 未来接入聚合快照后需复验当前不重复读取约束，不作为本票前置。
+- 旧 HTTP 401 的请求代际：冻结 v2 的两条真实回环 GitHub 请求带 A 凭据发出，等待 B 登录写库后才返回 401。修复前必现旧 401 发布失效事件；修复后不发事件、不动 B 的内存或 SQLite 凭据，正在补拉身份的旧请求也只返回当前 B 的快照。新登录沿用同一令牌仍推进代际，已经进入队列的旧 401 在库锁内复核后丢弃；当前会话真实 401 仍先吊销并标记过期，再发布原事件。代际绑定实际送出的认证头，不向界面增加身份查询；32 执行器在发送前捕获，重试沿用身份证明。
+- 对 7551b2b2 独立重放包含事件、设置和 401 世代修复的 02 候选。Linux 独立构建目录：cargo test --locked -p yezi-core --lib 211 通过、0 失败、11 原配置 ignored；同命令分别选 yezi-net 为 138/138，yezi-catalog 为 462/462。含两个 Core 世代回归与 32 真实回环 401 回归。以上不是新候选的完整 GPUI/Tauri 验收；两壳合并 05/07 后另验，不复用前一次的 v2 门禁结论。
+
+- 最终联合树 `63eb9a8391137987ca65ba2d5f59deefc4309917`：Linux Core 库 215 通过（11 既有忽略）、架构 15/15、升级桥 5/5；GPUI 454 通过（3 既有忽略、仅本机规定的 3 个 socket 过滤）；Tauri 默认特性于独立真实 dpkg 环境共 10/10；Tauri 前端类型、生产、Demo 与 1868/1868 测试均通过。实际二进制包含并通过旧 A HTTP 401 与队列内同令牌重新登录、迟到快照、缺失和真正空值、事件批次中途滞后回放。测试树复用 07 的启动维护；无 Windows/macOS 或原生 WebView 声明。
+- 实现与关联验证提交：`4329ea52`。

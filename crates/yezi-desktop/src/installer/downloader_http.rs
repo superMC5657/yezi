@@ -1,10 +1,10 @@
 use super::downloader_progress::{
-    persist_stream_to_file_cancellable, sha256_of_file_cancellable, should_skip_download,
-    verify_terminal_state, wait_cancelled, DownloadTraceMeta, PersistError, SkipDone,
+    persist_to_open_file, sha256_of_file_cancellable, should_skip_download, verify_terminal_state,
+    wait_cancelled, DownloadTraceMeta, PersistError, SkipDone,
 };
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Instant;
 use yezi_model::models::{DownloadProgressPayload, DownloadTask};
 use yezi_net::events::DownloadProgressEventExt;
@@ -256,125 +256,110 @@ impl DownloadRegistry {
     }
 }
 
-/// 下载临时文件守卫：持有 `.tmp` 路径直至成功 rename；Future 被取消或任意错误提前返回时
-/// 由 `Drop` 尽力删除，杜绝半成品 `.tmp` 残留。安装包下载与客户端自更新共用。
+/// An armed guard owns only a file that it created exclusively. Normal
+/// failures clean up asynchronously; abrupt future cancellation schedules
+/// cleanup instead of doing a synchronous unlink on the async worker.
 pub(crate) struct TempFileGuard(Option<PathBuf>);
 
 impl TempFileGuard {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    #[cfg(test)]
+    fn new(path: PathBuf) -> Self {
         Self(Some(path))
     }
 
-    pub(crate) fn path(&self) -> &Path {
-        self.0.as_deref().unwrap_or_else(|| Path::new(""))
+    fn reserve(path: PathBuf) -> std::io::Result<(Self, std::fs::File)> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok((Self(Some(path)), file))
     }
 
-    /// 临时文件已转正（rename 成功），不再清理。
+    pub(crate) async fn create_in(dir: &Path) -> std::io::Result<(Self, tokio::fs::File)> {
+        let dir = dir.to_owned();
+        Self::create_on_worker(move || {
+            for _ in 0..4 {
+                let id = super::review::random_id().map_err(std::io::Error::other)?;
+                let path = dir.join(format!(".yezi-download-{id}.tmp"));
+                match Self::reserve(path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+                    result => return result,
+                }
+            }
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        })
+        .await
+    }
+
+    pub(crate) async fn create_exact(path: &Path) -> std::io::Result<(Self, tokio::fs::File)> {
+        let path = path.to_owned();
+        Self::create_on_worker(move || Self::reserve(path)).await
+    }
+
+    async fn create_on_worker(
+        create: impl FnOnce() -> std::io::Result<(Self, std::fs::File)> + Send + 'static,
+    ) -> std::io::Result<(Self, tokio::fs::File)> {
+        // Keep guard and file together in the worker result: aborting the
+        // waiter during create must not leak a file or delete a collision.
+        let (guard, file) = super::run_blocking(create)
+            .await
+            .map_err(std::io::Error::other)??;
+        Ok((guard, tokio::fs::File::from_std(file)))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.0.as_deref().expect("armed temporary file guard")
+    }
+
     pub(crate) fn disarm(&mut self) {
         self.0 = None;
     }
+
+    pub(crate) async fn cleanup(&mut self) {
+        if let Some(path) = &self.0 {
+            match remove_temporary(path).await {
+                Ok(()) => self.disarm(),
+                Err(error) => log::warn!("临时文件清理待核对：{error}"),
+            }
+        }
+    }
+}
+
+async fn remove_temporary(path: &Path) -> std::io::Result<()> {
+    for retry in 0..=3 {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error)
+                if cfg!(windows) && retry < 3 && super::portable::is_windows_lock_error(&error) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("bounded retries always return on their final attempt")
 }
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
-            let _ = std::fs::remove_file(p);
+        if let Some(path) = self.0.take() {
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle) if !std::thread::panicking() => {
+                    handle.spawn(async move {
+                        let _ = remove_temporary(&path).await;
+                    });
+                }
+                _ => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
         }
     }
-}
-
-const DOWNLOAD_CLIENT_POOL_CAP: usize = 8;
-static DOWNLOAD_CLIENTS: OnceLock<Mutex<LruPool<reqwest::Client>>> = OnceLock::new();
-
-/// 有界键值池：满容量插入新键时只驱逐最久未访问的一条，其余活跃条目保留。
-struct LruPool<V> {
-    cap: usize,
-    tick: u64,
-    entries: HashMap<String, (V, u64)>,
-}
-
-impl<V: Clone> LruPool<V> {
-    fn new(cap: usize) -> Self {
-        Self {
-            cap: cap.max(1),
-            tick: 0,
-            entries: HashMap::new(),
-        }
-    }
-
-    fn next_tick(&mut self) -> u64 {
-        self.tick = self.tick.wrapping_add(1);
-        self.tick
-    }
-
-    /// 命中即刷新访问序并返回克隆。
-    fn get(&mut self, key: &str) -> Option<V> {
-        let tick = self.next_tick();
-        let (value, last) = self.entries.get_mut(key)?;
-        *last = tick;
-        Some(value.clone())
-    }
-
-    fn insert(&mut self, key: String, value: V) {
-        if self.entries.len() >= self.cap && !self.entries.contains_key(&key) {
-            yezi_model::evict_oldest_by_order(&mut self.entries);
-        }
-        let tick = self.next_tick();
-        self.entries.insert(key, (value, tick));
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-fn build_download_client(
-    snap: &yezi_net::proxy::ProxySnapshot,
-    dl_extra: &[String],
-) -> Result<reqwest::Client, String> {
-    download_client_builder(snap, dl_extra)
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-fn download_client_builder(
-    snap: &yezi_net::proxy::ProxySnapshot,
-    dl_extra: &[String],
-) -> reqwest::ClientBuilder {
-    let net_conf = &yezi_net::config::get_project_config().network;
-    // 仅保留建连超时与 tcp keepalive，不设整包总超时（防慢速大文件在持续出块时被误杀；
-    // 流卡死由 `chunk_timeout_seconds` 检测，用户主动中止由 `cancel_download` 触发）。
-    let dl_builder = reqwest::Client::builder()
-        .user_agent(concat!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) YeZi/",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .connect_timeout(std::time::Duration::from_secs(net_conf.connect_timeout_seconds))
-        .tcp_keepalive(std::time::Duration::from_secs(15));
-    yezi_net::proxy::apply_proxy_snapshot(dl_builder, snap, dl_extra)
-}
-
-/// 下载池键：含直连豁免 host 的代理签名；系统代理变化即换键重建，上限 8 条，超限驱逐最久未用一条。
-fn download_pool_key(snap: &yezi_net::proxy::ProxySnapshot, dl_extra: &[String]) -> String {
-    // 签名已合并 `dl_extra`（`np=` 段），无需另拼。
-    snap.signature(dl_extra)
 }
 
 fn resolve_download_client(dl_extra: &[String]) -> Result<reqwest::Client, String> {
-    let snap = yezi_net::proxy::current_proxy_snapshot();
-    let key = download_pool_key(&snap, dl_extra);
-    let pool = DOWNLOAD_CLIENTS.get_or_init(|| Mutex::new(LruPool::new(DOWNLOAD_CLIENT_POOL_CAP)));
-    if let Ok(mut guard) = pool.lock() {
-        if let Some(existing) = guard.get(&key) {
-            return Ok(existing);
-        }
-    }
-    let client = build_download_client(&snap, dl_extra)?;
-    if let Ok(mut guard) = pool.lock() {
-        guard.insert(key, client.clone());
-    }
-    Ok(client)
+    yezi_net::client_registry::configured(yezi_net::client_registry::PoolKind::Download, dl_extra)
 }
 
 fn log_download_fail(meta: DownloadTraceMeta<'_>, reason: &str) {
@@ -391,16 +376,12 @@ fn log_download_fail(meta: DownloadTraceMeta<'_>, reason: &str) {
 pub(super) fn use_local_tls_fixture(host: &str, address: std::net::SocketAddr, ca: &[u8]) {
     let snap = yezi_net::proxy::current_proxy_snapshot();
     let bypass = [host.to_string()];
-    let client = download_client_builder(&snap, &bypass)
+    let client = yezi_net::client_registry::download_fixture_builder(&snap, &bypass)
         .resolve(host, address)
         .add_root_certificate(reqwest::Certificate::from_pem(ca).unwrap())
         .build()
         .unwrap();
-    DOWNLOAD_CLIENTS
-        .get_or_init(|| Mutex::new(LruPool::new(DOWNLOAD_CLIENT_POOL_CAP)))
-        .lock()
-        .unwrap()
-        .insert(download_pool_key(&snap, &bypass), client);
+    yezi_net::client_registry::current().install_download_fixture(&snap, &bypass, client);
 }
 
 /// 单次安装包下载请求参数包。
@@ -616,7 +597,9 @@ async fn download_with_idle_timeout(
     let temp_dir = if let Some(custom) = custom_download_dir {
         custom.to_path_buf()
     } else {
-        crate::installer::paths::default_download_dir()
+        super::run_blocking(crate::installer::paths::default_download_dir)
+            .await
+            .map_err(|error| error.to_string())?
     };
     let _ = tokio::fs::create_dir_all(&temp_dir).await;
 
@@ -743,19 +726,21 @@ async fn download_with_idle_timeout(
 
     let total_bytes = resp.content_length().unwrap_or(0);
 
-    // 原子落盘：先写唯一 `.tmp`（进程 id + 纳秒后缀），成功后 rename 到最终路径；
-    // 失败时落盘函数清理半文件。唯一名防并发同名任务互写同一临时文件导致
-    // 字节交错成损坏包（各自哈希自洽但落盘混合）。
-    let tmp_path = {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let mut s = final_path.as_os_str().to_owned();
-        s.push(format!(".{}.{}.tmp", std::process::id(), nanos));
-        PathBuf::from(s)
+    let (mut tmp_guard, file) = match TempFileGuard::create_in(&temp_dir).await {
+        Ok(file) => file,
+        Err(error) => {
+            let message = format!("创建临时文件失败: {error}");
+            log_download_fail(trace_meta, &short_reason(&message));
+            emit(
+                0,
+                0,
+                0,
+                yezi_model::models::DownloadState::Error,
+                Some(message.clone()),
+            );
+            return Err(message.into());
+        }
     };
-    let mut tmp_guard = TempFileGuard::new(tmp_path);
     let tmp_path = tmp_guard.path().to_path_buf();
 
     let mut stream = resp.bytes_stream();
@@ -763,9 +748,9 @@ async fn download_with_idle_timeout(
     let mut last_emit = Instant::now();
     let mut last_bytes: u64 = 0;
 
-    let persist_result = persist_stream_to_file_cancellable(
+    let persist_result = persist_to_open_file(
         &mut stream,
-        &tmp_path,
+        file,
         expected_sha256,
         chunk_timeout,
         cancel_rx.as_deref_mut(),
@@ -791,10 +776,12 @@ async fn download_with_idle_timeout(
     )
     .await;
 
+    if persist_result.is_err() {
+        tmp_guard.cleanup().await;
+    }
     let (downloaded, actual_hash) = match persist_result {
         Ok(ok) => ok,
         Err(PersistError::Cancelled { downloaded }) => {
-            drop(tmp_guard);
             return Err(cancelled_download_err(
                 trace_meta,
                 downloaded,
@@ -885,6 +872,7 @@ async fn download_with_idle_timeout(
     let mut last_rename_err: Option<std::io::Error> = None;
     for _ in 0..5 {
         if cancel_rx.as_deref().is_some_and(|rx| *rx.borrow()) {
+            tmp_guard.cleanup().await;
             return Err(cancelled_download_err(
                 trace_meta,
                 downloaded,
@@ -906,6 +894,7 @@ async fn download_with_idle_timeout(
     if rename_ok {
         tmp_guard.disarm();
     } else {
+        tmp_guard.cleanup().await;
         let err_msg = format!(
             "写入磁盘失败: {}",
             last_rename_err
@@ -948,27 +937,7 @@ async fn download_with_idle_timeout(
 
 #[cfg(test)]
 mod tests {
-    use super::{download_pool_key, LruPool, TempFileGuard};
-
-    #[test]
-    fn lru_pool_evicts_only_least_recently_used_entry_when_full() {
-        let mut pool = LruPool::new(3);
-        pool.insert("a".to_string(), 1);
-        pool.insert("b".to_string(), 2);
-        pool.insert("c".to_string(), 3);
-        // 访问 a：b 成为最久未用。
-        assert_eq!(pool.get("a"), Some(1));
-        pool.insert("d".to_string(), 4);
-        assert_eq!(pool.len(), 3);
-        assert_eq!(pool.get("b"), None, "least recently used entry is evicted");
-        assert_eq!(pool.get("a"), Some(1));
-        assert_eq!(pool.get("c"), Some(3));
-        assert_eq!(pool.get("d"), Some(4));
-        // 已存在键覆盖不驱逐其他条目。
-        pool.insert("a".to_string(), 10);
-        assert_eq!(pool.len(), 3);
-        assert_eq!(pool.get("a"), Some(10));
-    }
+    use super::TempFileGuard;
 
     #[test]
     fn temp_file_guard_removes_file_unless_disarmed() {
@@ -1004,8 +973,53 @@ mod tests {
         }
         task.abort();
         let _ = task.await;
-        assert!(!tmp.exists(), "取消下载 Future 后不得残留 .tmp");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while tokio::fs::try_exists(&tmp).await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("取消 Future 后后台清理临时文件");
     }
+    #[tokio::test(flavor = "current_thread")]
+    async fn concurrent_staging_names_are_exclusive_and_cleanup_is_scoped() {
+        use tokio::io::AsyncWriteExt;
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
+        let foreign = directory.join("kept.tmp");
+        tokio::fs::write(&foreign, b"not ours").await.unwrap();
+        let collision = TempFileGuard::create_exact(&foreign).await.err().unwrap();
+        assert_eq!(collision.kind(), std::io::ErrorKind::AlreadyExists);
+
+        let mut queue = tokio::task::JoinSet::new();
+        for payload in 0..24_u8 {
+            let root = directory.to_owned();
+            queue.spawn(async move {
+                let (guard, mut file) = TempFileGuard::create_in(&root).await.unwrap();
+                file.write_all(&[payload]).await.unwrap();
+                file.flush().await.unwrap();
+                (guard, payload)
+            });
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut reserved = Vec::new();
+        while let Some(item) = queue.join_next().await {
+            let (file, payload) = item.unwrap();
+            assert!(seen.insert(file.path().to_owned()));
+            assert_eq!(file.path().parent(), Some(directory));
+            assert_eq!(file.path().extension().unwrap(), "tmp");
+            assert_eq!(tokio::fs::read(file.path()).await.unwrap(), [payload]);
+            reserved.push(file);
+        }
+        for mut file in reserved {
+            let path = file.path().to_owned();
+            file.cleanup().await;
+            assert!(!tokio::fs::try_exists(path).await.unwrap());
+        }
+        assert_eq!(seen.len(), 24);
+        assert_eq!(tokio::fs::read(foreign).await.unwrap(), b"not ours");
+    }
+
     use yezi_net::proxy::ProxySnapshot;
     use yezi_net::test_support::proxied_snapshot;
 
@@ -1017,24 +1031,12 @@ mod tests {
         // 自定义镜像 host 才改变豁免集合（默认镜像 host 已在默认豁免中，同池复用）。
         let mirror = vec!["mirror.example.com".to_string()];
         let default_mirror = vec![yezi_net::proxy::default_mirror_host()];
-        assert_eq!(
-            download_pool_key(&direct, &none),
-            download_pool_key(&direct, &none)
-        );
-        assert_ne!(
-            download_pool_key(&direct, &none),
-            download_pool_key(&proxied, &none)
-        );
-        assert_ne!(
-            download_pool_key(&proxied, &none),
-            download_pool_key(&proxied, &mirror)
-        );
-        assert_eq!(
-            download_pool_key(&proxied, &none),
-            download_pool_key(&proxied, &default_mirror)
-        );
+        assert_eq!(direct.signature(&none), direct.signature(&none));
+        assert_ne!(direct.signature(&none), proxied.signature(&none));
+        assert_ne!(proxied.signature(&none), proxied.signature(&mirror));
+        assert_eq!(proxied.signature(&none), proxied.signature(&default_mirror));
         // 官方直连（无豁免）的键不含上游 forge host。
-        assert!(!download_pool_key(&proxied, &none).contains("github.com"));
+        assert!(!proxied.signature(&none).contains("github.com"));
     }
 
     #[tokio::test]
@@ -1057,10 +1059,13 @@ mod tests {
                 .unwrap()
                 .parse()
                 .unwrap();
-            let client = super::download_client_builder(&snap, &resolved.bypass_hosts())
-                .resolve("mirror.example.org", mirror_addr)
-                .build()
-                .unwrap();
+            let client = yezi_net::client_registry::download_fixture_builder(
+                &snap,
+                &resolved.bypass_hosts(),
+            )
+            .resolve("mirror.example.org", mirror_addr)
+            .build()
+            .unwrap();
             // 只在本地回环夹具中用 HTTP 代替 TLS，保留真实的域名和重写路径。
             let request = client.get(resolved.url.replacen("https://", "http://", 1));
             async move { request.send().await.unwrap().text().await.unwrap() }

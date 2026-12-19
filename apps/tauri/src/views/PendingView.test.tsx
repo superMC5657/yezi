@@ -1,3 +1,4 @@
+import { isOsiApprovedLicense, normalizeLicense, validatePendingDraft } from '../demo/handlers/draftValidation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
@@ -7,16 +8,13 @@ import { OFFICIAL_CATEGORIES } from '../utils/appHelper';
 import {
   PENDING_EMPTY_DRAFT,
   canonicalDraftId,
-  isOsiApprovedLicense,
-  normalizeLicense,
   pendingDraftToAppSummary,
   resolvePendingDraftDescription,
-  validatePendingDraft,
   type CustomDraftEntry,
 } from './pending/draftModel';
 import { entryToWire, renderPending } from './pending/pendingTestHarness';
 import { selectPendingFilteredCount } from '../app/selectors';
-import type { LicenseAllowlistResult } from '../services/api/catalog';
+import type { DraftValidationIssue, LicenseAllowlistResult } from '../services/api/catalog';
 import {
   PENDING_SECTION_PREFS_STORAGE_KEY,
   PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY,
@@ -51,7 +49,7 @@ function draftEntry(partial: Partial<CustomDraftEntry> & { id: string }): Custom
   };
 }
 
-describe('PendingView validation (backend validate_custom_item UI mirror)', () => {
+describe('Offline validation fixture behavior', () => {
   // 名单唯一源头为后端；单测以快照形态显式传入，不依赖硬编码。
   const gate: LicenseAllowlistResult = {
     enabled: true,
@@ -491,7 +489,7 @@ describe('PendingView 回归（自动派生 canonical id + duplicate 警告 + �
     fireEvent.change(ownerInput, { target: { value: 'o' } });
     fireEvent.change(repoInput, { target: { value: 'a' } });
     fireEvent.click(screen.getByText('保存草稿'));
-    expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('o/a'), 'warning');
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('o/a'), 'warning'));
     expect(onNotify).not.toHaveBeenCalledWith(expect.stringContaining('草稿已保存'), 'success');
   });
 
@@ -543,7 +541,7 @@ describe('PendingView 回归（自动派生 canonical id + duplicate 警告 + �
     fireEvent.change(owner, { target: { value: 'gitlab:team' } });
     fireEvent.change(repo, { target: { value: 'tool' } });
     fireEvent.click(screen.getByText('保存草稿'));
-    expect(screen.getByTestId('pending-error-owner').textContent).toContain('仅支持 GitHub');
+    expect((await screen.findByTestId('pending-error-owner')).textContent).toContain('仅支持 GitHub');
     expect(backend.saveCustomApp).not.toHaveBeenCalled();
   });
 
@@ -555,9 +553,9 @@ describe('PendingView 回归（自动派生 canonical id + duplicate 警告 + �
       PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY,
       JSON.stringify({ optional: false, runtime: true }),
     );
-    // sectionPrefs 兼容迁移：optional 别名字段吸收为 supplemental，并写标准 key
+    // Local fallback understands the legacy field without falsely recording migration.
     expect(getPendingSectionPrefs()).toEqual({ supplemental: false, runtime: true });
-    expect(window.localStorage.getItem(PENDING_SECTION_PREFS_STORAGE_KEY)).toContain('supplemental');
+    expect(window.localStorage.getItem(PENDING_SECTION_PREFS_STORAGE_KEY)).toBeNull();
     window.localStorage.removeItem(PENDING_SECTION_PREFS_STORAGE_KEY);
     window.localStorage.removeItem(PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY);
   });
@@ -585,9 +583,9 @@ describe('PendingView 逐框内联校验（submit 档即时标错，不 toast）
     // 有效态可用
     await waitFor(() => expect(collectBtn.disabled).toBe(false));
     const nameInput = screen.getByDisplayValue('Demo') as HTMLInputElement;
-    // onChange 即时校验：清空即标错（不新增文案，复用 pending.errors.*）
+    // Editing triggers the debounced Core response without a toast.
     fireEvent.change(nameInput, { target: { value: '' } });
-    expect(screen.getByTestId('pending-error-name')).toBeTruthy();
+    expect(await screen.findByTestId('pending-error-name')).toBeTruthy();
     expect(screen.getByText('应用名称不可为空')).toBeTruthy();
     // 缺项仍可点击，title 复用 fix_errors
     await waitFor(() => expect(collectBtn.disabled).toBe(false));
@@ -1282,8 +1280,8 @@ describe('PendingView 写入回执和延迟响应', () => {
     const name = screen.getByPlaceholderText('例如：RustDesk');
     fireEvent.change(name, { target: { value: 'First draft' } });
     fireEvent.click(screen.getByText('保存草稿'));
-    expect(backend.saveCustomApp).toHaveBeenNthCalledWith(1,
-      expect.objectContaining({ id: 'acme/tool', name: 'First draft' }), 'create');
+    await waitFor(() => expect(backend.saveCustomApp).toHaveBeenNthCalledWith(1,
+      expect.objectContaining({ id: 'acme/tool', name: 'First draft' }), 'create'));
     expect(backend.rows).toHaveLength(0);
 
     fireEvent.change(name, { target: { value: 'Keep my newer text' } });
@@ -1733,4 +1731,34 @@ describe('PendingView 四个顶层 Tab + 全局设备平台筛选对齐', () => 
     expect(nums.slice(0, 3).reduce((a, b) => a + b, 0)).toBe(selectPendingFilteredCount(entries, selected));
     expect(nums).toEqual([1, 1, 1, 1]);
   });
+});
+
+it.each([false, true])('does not save or apply a delayed validation result (valid=%s) after switching draft', async (valid) => {
+  await i18n.changeLanguage('zh-CN');
+  const notify = vi.fn();
+  const { backend } = await renderPending({
+    entries: [draftEntry({ id: 'o/first' }), draftEntry({ id: 'o/second' })],
+    onNotify: notify,
+  });
+  type Issues = DraftValidationIssue[];
+  let finish!: (issues: Issues) => void;
+  const late = new Promise<Issues>((resolve) => { finish = resolve; });
+  backend.validateCustomDraft.mockImplementation(async (item, strict) => {
+    if (item.id === 'o/first' && !strict) return late;
+    return [];
+  });
+  fireEvent.click(screen.getByText('o/first'));
+  fireEvent.click(screen.getByText('保存草稿'));
+  await waitFor(() => expect(backend.validateCustomDraft).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'o/first' }), false,
+  ));
+  fireEvent.click(screen.getByText('o/second'));
+  await act(async () => finish(valid ? [] : [{ field: 'owner', code: 'owner_required' }]));
+  expect(backend.saveCustomApp).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'warning');
+  expect(screen.queryByTestId('pending-error-owner')).toBeNull();
+  fireEvent.click(screen.getByText('保存草稿'));
+  await waitFor(() => expect(backend.saveCustomApp).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: 'o/second' }), 'edit',
+  ));
 });

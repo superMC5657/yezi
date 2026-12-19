@@ -368,8 +368,8 @@ export async function getCachedUpdates(): Promise<UpdateItem[]> {
 
 export async function onUpdateItemFound(callback: (item: UpdateItem) => void): Promise<() => void> {
   if (!isTauri) return () => {};
-  return listen<UpdateItem>('yezi://update-item-found', (e) => {
-    callback(e.payload);
+  return listen<UpdateItem & { resync_generation?: number }>('yezi://update-item-found', (e) => {
+    if (e.payload.resync_generation === undefined) callback(e.payload);
   });
 }
 
@@ -393,9 +393,15 @@ export async function onUpdateCheckFinished(
 
 export async function onDownloadProgress(
   callback: (payload: DownloadProgressPayload) => void,
+  startup?: Promise<DownloadProgressPayload[]>,
 ): Promise<() => void> {
   if (!isTauri) return () => {};
   let disposed = false;
+  const startupAttempts = new Map(activeAttempts);
+  const observedLive = new Set<string>();
+  // Capture a rejected startup promise before waiting for event registration.
+  const initial = startup?.catch(() => undefined);
+  let observingStartup = initial !== undefined;
   let racing: Set<string> | undefined;
   const activeKey = (frame: DownloadProgressPayload) => {
     const key = normalizeId(frame.task_id);
@@ -406,6 +412,7 @@ export async function onDownloadProgress(
     const key = activeKey(e.payload);
     if (disposed || !key) return;
     racing?.add(key);
+    if (observingStartup) observedLive.add(key);
     callback(e.payload);
   });
   const resync = async () => {
@@ -428,7 +435,17 @@ export async function onDownloadProgress(
   };
   const onVisibility = () => { if (document.visibilityState === 'visible') void resync(); };
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
-  void resync();
+  if (initial) {
+    void initial.then(snapshot => {
+      if (disposed || !Array.isArray(snapshot)) return;
+      for (const frame of snapshot) {
+        const key = activeKey(frame);
+        if (key && startupAttempts.get(key) === frame.attempt_id && !observedLive.has(key)) callback(frame);
+      }
+    }).finally(() => { observingStartup = false; observedLive.clear(); });
+  } else {
+    void resync();
+  }
   return () => {
     disposed = true;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
