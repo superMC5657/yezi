@@ -12,6 +12,9 @@
 //!    或绕过 `yezi-core` 直连下层内部 Crate，且 `apps/tauri/src-tauri/src/` 文件树受白名单锁死；
 //! 4. 跨端核心 DTO 与 `CoreEvent` 线缆契约保持向后兼容（含穷举变体校验）。
 
+#[path = "architecture_guards/shell_boundaries.rs"]
+mod shell_boundaries;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -616,6 +619,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
         host: "github.com".to_string(),
         rate_limit_remaining: Some(4999),
         rate_limit_limit: Some(5000),
+        revision: 0,
         rate_limit_reset: Some(1_700_000_000),
     };
     assert_eq!(
@@ -711,6 +715,8 @@ const SHARED_RESOURCES: &[&str] = &[
     "assets/brand/preview/app-icon.svg",
     "assets/brand/preview/app-icon-small.svg",
     "assets/data/catalog.json",
+    "assets/locales/en-US.json",
+    "assets/locales/zh-CN.json",
     "config/yezi.toml",
     "crates/yezi-model/data/builtin-alternatives.json",
 ];
@@ -779,16 +785,6 @@ fn is_product_config(path: &Path) -> bool {
     }
 }
 
-fn locale_files(root: &Path) -> Vec<Vec<u8>> {
-    ["apps/tauri/src/locales", "apps/gpui/locales"]
-        .into_iter()
-        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .map(|path| std::fs::read(path).unwrap())
-        .collect()
-}
-
 fn misplaced_resources(root: &Path) -> BTreeSet<PathBuf> {
     const IMAGES: &[&str] = &[
         "svg", "svgz", "png", "apng", "ico", "icns", "jpg", "jpeg", "gif", "webp", "avif", "bmp",
@@ -800,7 +796,6 @@ fn misplaced_resources(root: &Path) -> BTreeSet<PathBuf> {
         .iter()
         .map(|source| std::fs::read(workspace.join(source)).unwrap())
         .collect();
-    let locales = locale_files(&workspace);
     let mut violations = BTreeSet::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -829,20 +824,18 @@ fn misplaced_resources(root: &Path) -> BTreeSet<PathBuf> {
             let reserved = if matches!(name.as_str(), "config.toml" | "yezi.toml") {
                 dir == root || (kind.is_file() && is_product_config(&path))
             } else {
-                SHARED_RESOURCES
-                    .iter()
-                    .any(|source| Path::new(source).file_name() == Some(name.as_ref()))
+                SHARED_RESOURCES.iter().any(|source| {
+                    Path::new(source).file_name().is_some_and(|basename| {
+                        basename.to_string_lossy().eq_ignore_ascii_case(&name)
+                    })
+                })
             };
             // 仅对长度相同的候选文件读取内容，改名或更换扩展名也能识别副本。
             let copy = kind.is_file() && {
                 let len = entry.metadata().unwrap().len();
-                let root_json = dir == root && name.ends_with(".json");
-                shared
-                    .iter()
-                    .chain(locales.iter().filter(|_| root_json))
-                    .any(|bytes| {
-                        bytes.len() as u64 == len && std::fs::read(&path).unwrap() == *bytes
-                    })
+                shared.iter().any(|bytes| {
+                    bytes.len() as u64 == len && std::fs::read(&path).unwrap() == *bytes
+                })
             };
             if root_image || reserved || copy {
                 violations.insert(relative.to_owned());
@@ -1005,8 +998,9 @@ fn resource_guard_detects_renamed_copies_and_root_product_json() {
             "crates/yezi-model/data/builtin-alternatives.json",
             "apps/tauri/public/alternatives.json",
         ),
-        ("apps/tauri/src/locales/zh-CN.json", "zh-CN.json"),
-        ("apps/gpui/locales/en-US.json", "strings.json"),
+        ("assets/locales/zh-CN.json", "zh-CN.json"),
+        ("assets/locales/en-US.json", "strings.json"),
+        ("assets/locales/en-US.json", "scripts/renamed-locale.bin"),
     ];
     for (source, copy) in copies {
         let path = root.join(copy);
@@ -1039,6 +1033,22 @@ fn static_assets_stay_single_source() {
     }
     let violations = misplaced_resources(&root);
     assert!(violations.is_empty(), "misplaced resources: {violations:?}");
+    for old_dir in ["apps/tauri/src/locales", "apps/gpui/locales"] {
+        assert!(
+            !root.join(old_dir).exists(),
+            "stale shell locale directory {old_dir}"
+        );
+    }
+    let locales: BTreeSet<_> = std::fs::read_dir(root.join("assets/locales"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        locales,
+        ["en-US.json", "zh-CN.json"]
+            .map(std::ffi::OsString::from)
+            .into()
+    );
     let icons = root.join("assets/brand/icons");
     let tauri = root.join("apps/tauri/src-tauri");
     let config: serde_json::Value =

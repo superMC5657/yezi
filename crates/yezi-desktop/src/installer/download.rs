@@ -66,16 +66,30 @@ pub fn check_unverified_asset_gate(
     Ok(())
 }
 
+fn download_dir_setting(state: &dyn InstallerHost) -> Option<String> {
+    let raw = state
+        .db()
+        .ok()?
+        .get_setting("download_dir")
+        .ok()
+        .flatten()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 pub fn resolve_download_dir(state: &dyn InstallerHost) -> Option<std::path::PathBuf> {
-    if let Ok(db) = state.db() {
-        if let Ok(Some(s)) = db.get_setting("download_dir") {
-            let t = s.trim();
-            if !t.is_empty() {
-                return Some(super::paths::expand_env_path(t));
-            }
-        }
-    }
-    None
+    download_dir_setting(state)
+        .as_deref()
+        .map(super::paths::expand_env_path)
+}
+
+pub(super) async fn resolve_download_dir_async(
+    state: &dyn InstallerHost,
+) -> AppResult<Option<std::path::PathBuf>> {
+    let Some(setting) = download_dir_setting(state) else {
+        return Ok(None);
+    };
+    super::run_blocking(move || Some(super::paths::expand_env_path(&setting))).await
 }
 
 pub(crate) fn into_app_error(err: DownloadFailure) -> AppError {
@@ -229,7 +243,10 @@ pub async fn select_download_asset_with_plan(
             kind_hint: Some(super::AssetKind::Rpm),
             ..
         }
-    ) && !state.install_environment().permits_bound_rpm_update()
+    ) && !super::capabilities::for_host(state)
+        .await
+        .map_err(|e| e.to_string())?
+        .permits_bound_rpm_update()
     {
         return Err(super::capabilities::RPM_SYSTEM_UPDATE.into());
     }
@@ -260,7 +277,9 @@ pub async fn select_download_asset_with_plan(
     };
     // Do not acquire or download a payload that we know the host cannot install.
     // The download-only path deliberately does not call this planner.
-    let environment = state.install_environment();
+    let environment = super::capabilities::for_host(state)
+        .await
+        .map_err(|e| e.to_string())?;
     if let Some(requested) = explicit_asset_name {
         if let Some(a) = detail.releases.iter().find(|a| a.name == requested) {
             let availability = environment.actions(a, host).install;
@@ -596,7 +615,7 @@ pub(crate) async fn prepare_and_download_asset(
             missing_asset_err,
         ))
         .await?;
-    let custom_download_dir = resolve_download_dir(state);
+    let custom_download_dir = resolve_download_dir_async(state).await?;
 
     let (dest_path, actual_sha256) = session
         .transfer(&asset, custom_download_dir.as_deref(), false)
@@ -618,15 +637,16 @@ pub async fn download_only(
     app_id: &str,
     asset_name: Option<&str>,
 ) -> AppResult<DownloadAssetResult> {
-    let _lock = state.install_locks().try_acquire(app_id)?;
-    let prep = prepare_and_download_asset(
-        Some(hub),
-        state,
-        app_id,
-        asset_name,
-        "该 Release 未提供可下载的产物资产",
-    )
-    .await?;
+    let guard = super::blocking_io::acquire(state, app_id).await?;
+    let prep = guard
+        .scope(prepare_and_download_asset(
+            Some(hub),
+            state,
+            app_id,
+            asset_name,
+            "该 Release 未提供可下载的产物资产",
+        ))
+        .await?;
 
     let verified = prep
         .asset

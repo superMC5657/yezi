@@ -147,7 +147,7 @@ fn claim(state: &dyn InstallerHost, token: &str) -> AppResult<Permit> {
 
 /// A confirmed update consumes the file ticket under the installer lock.
 /// A manual binding, removal grant or checksum approval cannot resume a different operation.
-pub(super) fn bind_for_update(
+pub(super) async fn bind_for_update(
     state: &dyn InstallerHost,
     guard: super::engine::InstallLockGuard,
     id: &str,
@@ -157,7 +157,12 @@ pub(super) fn bind_for_update(
     if permit.action != LifecycleAction::BindFile || permit.id != id || !permit.for_update {
         return Err("升级确认与目标不符，请重新确认".into());
     }
-    super::tools::apply_locked(state, id, permit.action, &permit.proof, guard)
+    let access = super::blocking_io::FileContext::capture(state)?;
+    let id = id.to_owned();
+    super::run_blocking(move || {
+        super::tools::apply_grant_locked(&access, &id, permit.action, &permit.proof, &guard)
+    })
+    .await?
 }
 
 pub async fn apply(state: &dyn InstallerHost, token: String) -> AppResult<()> {

@@ -414,6 +414,46 @@ pub fn draft_field_errors(
     crate::db::custom_apps::draft_field_errors(item, mode, &gate)
 }
 
+/// Stable UI field and translation code for a shared validation error.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DraftValidationIssue {
+    pub field: String,
+    pub code: String,
+}
+
+pub(crate) fn validate_custom_draft(item: &CatalogItem, strict: bool) -> Vec<DraftValidationIssue> {
+    use DraftFieldError::*;
+    let gate = strict.then(get_license_allowlist);
+    draft_field_errors(item, gate.as_ref())
+        .into_iter()
+        .map(|error| {
+            let (field, code) = match error {
+                ForgeUnsupported(_) if item.owner.contains(':') => ("owner", "forge_unsupported"),
+                ForgeUnsupported(_) if item.repo.contains(':') => ("repo", "forge_unsupported"),
+                ForgeUnsupported(_) => ("id", "forge_unsupported"),
+                OwnerRequired => ("owner", "owner_required"),
+                RepoRequired => ("repo", "repo_required"),
+                CoordSlash => ("owner", "coord_slash"),
+                CoordWhitespace => ("owner", "coord_whitespace"),
+                InvalidId(_) => ("id", "id_required"),
+                NonCanonical(..) | IdMismatch(..) => ("id", "id_mismatch"),
+                NameRequired => ("name", "name_required"),
+                DescriptionRequired => ("description", "description_required"),
+                CategoryRequired => ("category", "category_required"),
+                InvalidCategory(..) => ("category", "category_invalid"),
+                HomepageRequired => ("homepage", "homepage_required"),
+                HomepageScheme => ("homepage", "homepage_scheme"),
+                LicenseRequired => ("license", "license_required"),
+                LicenseOsi(_) => ("license", "license_osi"),
+            };
+            DraftValidationIssue {
+                field: field.into(),
+                code: code.into(),
+            }
+        })
+        .collect()
+}
+
 /// 查询编译时开源许可白名单与门禁开关。
 pub fn get_license_allowlist() -> LicenseAllowlist {
     let gate = crate::db::custom_apps::resolve_license_gate();

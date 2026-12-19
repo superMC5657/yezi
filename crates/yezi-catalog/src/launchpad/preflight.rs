@@ -417,9 +417,8 @@ pub async fn preflight_submission(
         (in_lp, gh_tok, host_tok)
     };
 
-    let timeout_secs = cfg.network.api_timeout_seconds;
-    let icon_client = crate::forge::http::new_icon_client(timeout_secs)?;
-    let api_client = crate::forge::http::new_api_client(timeout_secs)?;
+    let icon_client = crate::forge::http::new_icon_client()?;
+    let api_client = crate::forge::http::new_api_client()?;
 
     let token_ref = host_token.as_deref();
     let (repo_res, release_res, icon_outcome) = tokio::join!(
@@ -440,6 +439,7 @@ pub async fn preflight_submission(
                 &coord.owner,
                 &coord.repo,
                 &repo_info.default_branch,
+                token_ref,
             );
         }
     }

@@ -2,6 +2,7 @@
 //! never grants removal; consent is tied to the installation and object proof.
 use super::{
     actions::LifecycleAction,
+    blocking_io::FileAccess,
     engine::InstallLockGuard,
     plan,
     protected::{self, Files},
@@ -37,11 +38,11 @@ fn locked_installation(
 }
 
 fn read_installation(
-    state: &dyn InstallerHost,
+    state: &(impl FileAccess + ?Sized),
     id: &str,
     revoke: bool,
 ) -> AppResult<(InstalledApp, Installation)> {
-    let db = state.db()?;
+    let db = state.file_db()?;
     Ok((
         (if revoke {
             db.get_managed_record(id)?
@@ -53,20 +54,23 @@ fn read_installation(
     ))
 }
 
-pub(super) fn reject_package_entry(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<()> {
+pub(super) fn reject_package_entry(
+    state: &(impl FileAccess + ?Sized),
+    app: &InstalledApp,
+) -> AppResult<()> {
     let path = Path::new(&app.install_path);
     if plan::detect_external_pm(path, None).is_some()
         || (path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
             && !matches!(std::fs::symlink_metadata(path.with_extension("shim")),Err(e) if e.kind()==std::io::ErrorKind::NotFound))
-        || (state.package_probe())(&app.install_path).is_some()
+        || (state.file_package_probe())(&app.install_path).is_some()
     {
         return Err("文件存在包管理器归属或无法核实，请使用原安装器".into());
     }
     Ok(())
 }
-fn exact(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
+fn exact(state: &(impl FileAccess + ?Sized), app: &InstalledApp) -> AppResult<String> {
     reject_package_entry(state, app)?;
     let path = Path::new(&app.install_path);
     if app
@@ -121,7 +125,7 @@ fn exact(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
 }
 
 pub(super) fn removal_files(
-    state: &dyn InstallerHost,
+    state: &(impl FileAccess + ?Sized),
     app: &InstalledApp,
     instance: &Installation,
 ) -> AppResult<Files> {
@@ -220,7 +224,7 @@ pub fn options(state: &dyn InstallerHost, id: &str) -> AppResult<ToolOptions> {
 }
 
 /// Recheck the surrounding layout even for a previously bound executable.
-fn standalone_proof(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<String> {
+fn standalone_proof(state: &(impl FileAccess + ?Sized), app: &InstalledApp) -> AppResult<String> {
     if !standalone_candidate(state, app)? {
         return Err("此安装不是独立程序，请使用原安装方式管理".into());
     }
@@ -228,7 +232,7 @@ fn standalone_proof(state: &dyn InstallerHost, app: &InstalledApp) -> AppResult<
 }
 
 pub(super) fn standalone_candidate(
-    state: &dyn InstallerHost,
+    state: &(impl FileAccess + ?Sized),
     app: &InstalledApp,
 ) -> AppResult<bool> {
     let path = Path::new(&app.install_path);
@@ -236,7 +240,7 @@ pub(super) fn standalone_candidate(
         return Ok(false);
     }
     let (portable, scan) = {
-        let db = state.db()?;
+        let db = state.file_db()?;
         (
             db.get_setting("portable_dir")?,
             db.get_setting("custom_scan_dirs")?,
@@ -285,7 +289,7 @@ pub(super) fn standalone_candidate(
 /// Bind an imported image to its original location for updates only.
 /// Neither the binding nor a later successful update authorizes removal.
 fn image_layout(
-    state: &dyn InstallerHost,
+    state: &(impl FileAccess + ?Sized),
     app: &InstalledApp,
     instance: &Installation,
 ) -> Option<&'static str> {
@@ -303,7 +307,7 @@ fn image_layout(
     let extension = Path::new(&app.install_path).extension()?;
     let layout = if cfg!(target_os = "linux") && extension.eq_ignore_ascii_case("appimage") {
         "appimage"
-    } else if super::supports_mac_bundles(state) && extension.eq_ignore_ascii_case("app") {
+    } else if state.file_supports_bundles() && extension.eq_ignore_ascii_case("app") {
         "bundle"
     } else {
         return None;
@@ -315,13 +319,13 @@ fn image_layout(
 /// bundle root. Resolve that exact main entry only for an unbound external
 /// macOS app; defer database changes to the ordinary confirmed update.
 fn binding_record(
-    state: &dyn InstallerHost,
+    state: &(impl FileAccess + ?Sized),
     guard: &InstallLockGuard,
     app: &InstalledApp,
     instance: &Installation,
     action: LifecycleAction,
 ) -> AppResult<Option<InstalledApp>> {
-    if super::supports_mac_bundles(state)
+    if state.file_supports_bundles()
         && action == BindFile
         && app.install_method == "system_import"
         && app.install_scope == Some(InstallScope::ExternalInplace)
@@ -437,6 +441,15 @@ fn review_file(
         }
         return command_path::preview(state, instance, Path::new(&app.install_path), remove);
     }
+    review_grant(state, app, instance, action)
+}
+
+fn review_grant(
+    state: &(impl FileAccess + ?Sized),
+    app: &InstalledApp,
+    instance: &Installation,
+    action: LifecycleAction,
+) -> AppResult<(String, String, String)> {
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     if let Some(layout) = (action == BindFile)
         .then(|| image_layout(state, app, instance))
@@ -479,7 +492,7 @@ fn review_file(
         ),
         AllowRemoval => {
             {
-                let db = state.db()?;
+                let db = state.file_db()?;
                 require_path_detached(&db, instance)?;
             }
             (
@@ -550,39 +563,53 @@ pub(super) fn apply(
     )
 }
 
-pub(super) fn apply_locked(
+fn apply_locked(
     state: &dyn InstallerHost,
     id: &str,
     action: LifecycleAction,
     expected: &str,
     guard: InstallLockGuard,
 ) -> AppResult<()> {
-    let (app, instance) = read_installation(
-        state,
-        id,
-        matches!(action, RevokeRemoval | LifecycleAction::PathRemove),
-    )?;
-    let rebound = binding_record(state, &guard, &app, &instance, action)?;
+    if !matches!(
+        action,
+        LifecycleAction::PathAdd | LifecycleAction::PathRemove
+    ) {
+        return apply_grant_locked(state, id, action, expected, &guard);
+    }
+    let remove = action == LifecycleAction::PathRemove;
+    let (app, instance) = read_installation(state, id, remove)?;
     guard.lock_installed(&app)?;
-    let binding = rebound.as_ref().unwrap_or(&app);
-    let (_, _, proof) = review_file(state, binding, &instance, action)?;
+    let (_, _, proof) = review_file(state, &app, &instance, action)?;
     if identity(&guard, &app, &instance, &proof)? != expected {
         return Err("程序、权限或安装记录已变化，请重新确认".into());
     }
     guard.invalidate()?;
-    if matches!(
-        action,
-        LifecycleAction::PathAdd | LifecycleAction::PathRemove
-    ) {
-        return command_path::apply(
-            state,
-            &instance,
-            Path::new(&app.install_path),
-            action == LifecycleAction::PathRemove,
-            &proof,
-        );
+    command_path::apply(
+        state,
+        &instance,
+        Path::new(&app.install_path),
+        remove,
+        &proof,
+    )
+}
+
+pub(super) fn apply_grant_locked(
+    state: &(impl FileAccess + ?Sized),
+    id: &str,
+    action: LifecycleAction,
+    expected: &str,
+    guard: &InstallLockGuard,
+) -> AppResult<()> {
+    let (app, instance) = read_installation(state, id, action == RevokeRemoval)?;
+    let rebound = binding_record(state, guard, &app, &instance, action)?;
+    guard.lock_installed(&app)?;
+    let binding = rebound.as_ref().unwrap_or(&app);
+    let (_, _, proof) = review_grant(state, binding, &instance, action)?;
+    if identity(guard, &app, &instance, &proof)? != expected {
+        return Err("程序、权限或安装记录已变化，请重新确认".into());
     }
-    let db = state.db()?;
+    guard.invalidate()?;
+    let db = state.file_db()?;
     db.durable(|| {
         db.advance_preview(&instance)?;
         if let Some(bound) = rebound.as_ref() {

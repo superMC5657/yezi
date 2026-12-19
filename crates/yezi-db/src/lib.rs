@@ -37,6 +37,10 @@ pub use settings::*;
 pub use update_results::UpdateCheckRow;
 
 #[cfg(test)]
+mod dao_scope_tests;
+#[cfg(test)]
+mod maintenance_tests;
+#[cfg(test)]
 mod tests;
 
 use rusqlite::{Connection, Result};
@@ -116,6 +120,30 @@ impl Database {
         &self.conn
     }
 
+    pub(crate) fn query_row_opt_cached<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        use rusqlite::OptionalExtension;
+        self.conn
+            .prepare_cached(sql)?
+            .query_row(params, read)
+            .optional()
+    }
+
+    pub(crate) fn scoped_write_with_error<T, E: From<rusqlite::Error>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        if self.conn.is_autocommit() {
+            self.write_transaction(f)
+        } else {
+            f()
+        }
+    }
+
     /// 静态 SQL 查询：语句经 `prepare_cached` 复用（LRU 容量见 [`STATEMENT_CACHE_CAPACITY`]）。
     pub(crate) fn query_vec<T, P, F>(&self, sql: &str, params: P, f: F) -> Result<Vec<T>>
     where
@@ -162,8 +190,40 @@ impl Database {
         Ok(out)
     }
 
+    /// Take a consistent local read without acquiring a writer reservation.
+    pub fn with_read_snapshot<T>(&self, read: impl FnOnce() -> T) -> Result<T> {
+        let transaction = self.conn.unchecked_transaction()?;
+        let result = read();
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// A conservative connection-local version for reusing a prepared read.
+    /// Own changes and commits by other connections both invalidate the seed.
+    pub fn read_revision(&self) -> Result<(u64, i64)> {
+        let external = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        Ok((self.conn.total_changes(), external))
+    }
+
     /// 以 `BEGIN IMMEDIATE` 包裹一组写操作，失败时回滚并返回错误。
     pub fn with_immediate_transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.write_transaction(f)
+    }
+
+    /// Same owning transaction, preserving typed application/validation errors.
+    pub fn with_immediate_app_transaction<T>(
+        &self,
+        f: impl FnOnce() -> AppResult<T>,
+    ) -> AppResult<T> {
+        self.write_transaction(f)
+    }
+
+    fn write_transaction<T, E: From<rusqlite::Error>>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let inventory = self.inventory.clone();
         let restore = || self.inventory.restore(&inventory);
@@ -175,7 +235,7 @@ impl Database {
                 if let Err(e) = self.conn.execute_batch("COMMIT") {
                     restore();
                     let _ = self.conn.execute_batch("ROLLBACK");
-                    return Err(e);
+                    return Err(e.into());
                 }
                 Ok(v)
             }
@@ -261,20 +321,22 @@ impl Database {
     }
 
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        let _ = conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;",
-        );
-        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
-        let db = Self::from_connection(conn);
-        db.init_schema()?;
-        Ok(db)
+        Self::open_connection(Connection::open(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        Self::open_connection(Connection::open_in_memory()?)
+    }
+
+    fn open_connection(conn: Connection) -> Result<Self> {
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA cache_size = -16000;
+             PRAGMA temp_store = MEMORY;",
+        )?;
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         let db = Self::from_connection(conn);
         db.init_schema()?;

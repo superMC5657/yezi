@@ -1214,21 +1214,33 @@ impl AppScanner {
         Self::match_with_index(scanned_apps, &CatalogMatchIndex::build(catalog))
     }
 
+    #[cfg(test)]
     pub(super) fn match_with_index(
         scanned_apps: &[ScannedRawApp],
         index: &CatalogMatchIndex<'_>,
+    ) -> Vec<AppMatchResult> {
+        Self::match_index_ctx(
+            scanned_apps,
+            index,
+            &crate::executable::ScanContext::default(),
+        )
+    }
+    fn match_index_ctx(
+        scanned_apps: &[ScannedRawApp],
+        index: &CatalogMatchIndex<'_>,
+        ctx: &crate::executable::ScanContext,
     ) -> Vec<AppMatchResult> {
         index
             .assign_grouped(scanned_apps)
             .into_iter()
             .map(|g| {
                 let primary =
-                    Self::build_candidate(&scanned_apps[g.primary.0], g.catalog, g.primary.1);
+                    Self::build_candidate(&scanned_apps[g.primary.0], g.catalog, g.primary.1, ctx);
                 let alternatives = g
                     .alternatives
                     .into_iter()
                     .map(|(s_idx, pair)| {
-                        Self::build_candidate(&scanned_apps[s_idx], g.catalog, pair)
+                        Self::build_candidate(&scanned_apps[s_idx], g.catalog, pair, ctx)
                     })
                     .collect();
                 Self::assemble_match_result(primary, g.catalog, alternatives)
@@ -1240,6 +1252,7 @@ impl AppScanner {
         scanned: &ScannedRawApp,
         cat: &CatalogItem,
         pair: PairScore,
+        ctx: &crate::executable::ScanContext,
     ) -> MatchedSourceCandidate {
         let confidence = pair.score;
         let tier = ConfidenceTier::from_score(confidence);
@@ -1277,17 +1290,19 @@ impl AppScanner {
                 .filter(|p| !p.is_empty() && std::path::Path::new(p).exists())
                 .map(str::to_string)
                 .or_else(|| {
-                    Self::resolve_executable_path(
+                    Self::resolve_executable_path_with(
                         scanned.install_location.as_deref(),
                         scanned.display_icon.as_deref(),
-                        cat,
+                        cat.into(),
+                        ctx,
                     )
                 })
         } else {
-            Self::resolve_executable_path(
+            Self::resolve_executable_path_with(
                 scanned.install_location.as_deref(),
                 scanned.display_icon.as_deref(),
-                cat,
+                cat.into(),
+                ctx,
             )
         };
 
@@ -1358,6 +1373,19 @@ impl AppScanner {
         catalog: &[CatalogItem],
         installed_ids: impl IntoIterator<Item = String>,
     ) -> Vec<AppMatchResult> {
+        Self::match_unmanaged_with(
+            scanned_apps,
+            catalog,
+            installed_ids,
+            &crate::executable::ScanContext::default(),
+        )
+    }
+    pub(super) fn match_unmanaged_with(
+        scanned_apps: &[ScannedRawApp],
+        catalog: &[CatalogItem],
+        installed_ids: impl IntoIterator<Item = String>,
+        ctx: &crate::executable::ScanContext,
+    ) -> Vec<AppMatchResult> {
         let managed: HashSet<String> = installed_ids
             .into_iter()
             .map(|id| yezi_model::canonical_lookup_id(&id))
@@ -1372,6 +1400,6 @@ impl AppScanner {
                         .iter()
                         .any(|p| p.eq_ignore_ascii_case(platform)))
         });
-        Self::match_with_index(scanned_apps, &CatalogMatchIndex::build(eligible))
+        Self::match_index_ctx(scanned_apps, &CatalogMatchIndex::build(eligible), ctx)
     }
 }

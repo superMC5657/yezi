@@ -1,8 +1,9 @@
 import type { AppSummary, DownloadTaskItem, InstalledApp, UpdateItem, UpdateRule } from '../../types';
 import { resolveInstalledAppName } from '../../utils/appHelper';
+import { normalizeId } from '../../services/normalizeId';
 import type { PlatformId } from '../../lib/platformFilter';
 
-export type InstalledFilterTabId = 'all' | 'updatable' | 'frozen' | 'downloads';
+export type InstalledFilterTabId = 'all' | 'updatable' | 'frozen' | 'hidden' | 'downloads';
 export type InstalledSortOrder = 'recent' | 'name';
 
 const INSTALL_METHOD_LABELS: Readonly<Record<string, string>> = {
@@ -32,7 +33,8 @@ export function formatInstallMethodLabel(method?: string): string {
   if (!method) return '';
   const key = method.trim().toLowerCase();
   if (!key) return '';
-  return INSTALL_METHOD_LABELS[key] ?? method.trim();
+  return Object.prototype.hasOwnProperty.call(INSTALL_METHOD_LABELS, key)
+    ? INSTALL_METHOD_LABELS[key] : method.trim();
 }
 
 const INSTALL_METHOD_PLATFORMS: Readonly<Record<string, PlatformId>> = {
@@ -52,7 +54,8 @@ export function inferInstalledFallbackPlatforms(
   hostPlatform: PlatformId = 'windows',
 ): string[] {
   const key = installMethod?.trim().toLowerCase() ?? '';
-  return [INSTALL_METHOD_PLATFORMS[key] ?? hostPlatform];
+  return [Object.prototype.hasOwnProperty.call(INSTALL_METHOD_PLATFORMS, key)
+    ? INSTALL_METHOD_PLATFORMS[key] : hostPlatform];
 }
 
 interface InstalledRuleStats {
@@ -60,6 +63,7 @@ interface InstalledRuleStats {
   allCount: number;
   updatableCount: number;
   frozenCount: number;
+  hiddenCount: number;
 }
 
 /** 选出有已装行、未隐藏且未锁定的可用更新项（保持已装列表顺序）。 */
@@ -70,7 +74,7 @@ export function selectUpdatableInstalled(
 ): UpdateItem[] {
   const out: UpdateItem[] = [];
   for (const app of installedApps) {
-    const key = app.app_id.toLowerCase();
+    const key = normalizeId(app.app_id);
     const rule = rulesByAppId.get(key);
     if (rule?.is_hidden || rule?.is_frozen) continue;
     const update = updatesById.get(key);
@@ -87,32 +91,35 @@ export function computeInstalledStats(
 ): InstalledRuleStats {
   let allCount = 0;
   let frozenCount = 0;
+  let hiddenCount = 0;
+  let updatableCount = 0;
 
   for (const app of installedApps) {
-    const key = app.app_id.toLowerCase();
+    const key = normalizeId(app.app_id);
     const rule = rulesByAppId.get(key);
-    // 已隐藏的应用不计入「我的应用」各筛选签，与 filterAndSortInstalledApps 同口径
-    if (rule?.is_hidden) continue;
+    if (rule?.is_hidden) {
+      hiddenCount++;
+      continue;
+    }
     allCount++;
     if (rule?.is_frozen) frozenCount++;
+    else if (updatesById.has(key)) updatableCount++;
   }
-
-  const updatableCount = selectUpdatableInstalled(installedApps, rulesByAppId, updatesById).length;
-  return { allCount, updatableCount, frozenCount };
+  return { allCount, updatableCount, frozenCount, hiddenCount };
 }
 
 /** 按规则表生成大小写归一的规则查找索引。 */
 export function buildRulesMap(updateRules: UpdateRule[] = []): Map<string, UpdateRule> {
   const map = new Map<string, UpdateRule>();
   for (const rule of updateRules) {
-    map.set(rule.app_id.toLowerCase(), rule);
+    map.set(normalizeId(rule.app_id), rule);
   }
   return map;
 }
 
 /** 按可用更新列表生成小写规范 app_id → 更新项索引，供已装行就地呈现版本差与升级动作。 */
 export function buildUpdatesMap(updates: UpdateItem[] = []): Map<string, UpdateItem> {
-  return new Map(updates.map((u) => [u.app_id.toLowerCase(), u]));
+  return new Map(updates.map((u) => [normalizeId(u.app_id), u]));
 }
 
 /** 按目录应用列表生成小写规范 id 查找索引，供各管理视图复用。 */
@@ -121,11 +128,11 @@ export function buildCatalogLookup(apps: readonly AppSummary[] = []): Map<string
 }
 
 /** 页内搜索词命中判定：显示名、原始名、app_id 或安装路径包含关键词（大小写不敏感，空词恒命中）。 */
-export function matchesInstalledSearch(app: InstalledApp, apps: AppSummary[], query: string): boolean {
+export function matchesInstalledSearch(app: InstalledApp, catalogById: ReadonlyMap<string, AppSummary>, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return (
-    resolveInstalledAppName(app, apps).toLowerCase().includes(q) ||
+    resolveInstalledAppName(app, catalogById).toLowerCase().includes(q) ||
     app.app_name.toLowerCase().includes(q) ||
     app.app_id.toLowerCase().includes(q) ||
     Boolean(app.install_path && app.install_path.toLowerCase().includes(q))
@@ -135,7 +142,7 @@ export function matchesInstalledSearch(app: InstalledApp, apps: AppSummary[], qu
 /** 已安装列表筛选 + 搜索 + 排序纯函数。 */
 export function filterAndSortInstalledApps(
   installedApps: InstalledApp[],
-  apps: AppSummary[],
+  catalogById: ReadonlyMap<string, AppSummary>,
   rulesByAppId: ReadonlyMap<string, UpdateRule>,
   tab: InstalledFilterTabId,
   searchQuery: string,
@@ -143,17 +150,17 @@ export function filterAndSortInstalledApps(
   updatesById: ReadonlyMap<string, UpdateItem> = new Map(),
 ): InstalledApp[] {
   const filtered = installedApps.filter((app) => {
-    const rule = rulesByAppId.get(app.app_id.toLowerCase());
-    // 已隐藏的应用不在「我的应用」出现，可在规则管理中查看与恢复
-    if (rule?.is_hidden) return false;
-    if (tab === 'updatable' && (rule?.is_frozen || !updatesById.has(app.app_id.toLowerCase()))) return false;
+    const key = normalizeId(app.app_id);
+    const rule = rulesByAppId.get(key);
+    if (Boolean(rule?.is_hidden) !== (tab === 'hidden')) return false;
+    if (tab === 'updatable' && (rule?.is_frozen || !updatesById.has(key))) return false;
     if (tab === 'frozen' && !rule?.is_frozen) return false;
-    return matchesInstalledSearch(app, apps, searchQuery);
+    return matchesInstalledSearch(app, catalogById, searchQuery);
   });
 
   if (sortOrder === 'name') {
     return [...filtered].sort((a, b) =>
-      resolveInstalledAppName(a, apps).localeCompare(resolveInstalledAppName(b, apps)),
+      resolveInstalledAppName(a, catalogById).localeCompare(resolveInstalledAppName(b, catalogById)),
     );
   }
 

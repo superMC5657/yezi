@@ -39,10 +39,14 @@ fn dir_name_string(path: &Path) -> String {
 }
 
 fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::scan_io::read_dir(dir) else {
         return Vec::new();
     };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| crate::scan_io::plain_metadata(p).is_some())
+        .collect();
     paths.sort();
     paths
 }
@@ -154,7 +158,9 @@ fn extract_macos_app_bundle(bundle: &Path, source_kind: SourceKind) -> Option<Sc
     }
     let bundle_str = bundle.to_string_lossy().to_string();
     let plist_path = bundle.join("Contents").join("Info.plist");
-    let meta = super::macos::read_info_plist(&plist_path);
+    let meta = crate::scan_io::plain_dir(&bundle.join("Contents"))
+        .then(|| super::macos::read_info_plist(&plist_path))
+        .flatten();
     let title = meta
         .as_ref()
         .and_then(|m| m.title())
@@ -219,7 +225,7 @@ fn detect_version_for_binary(binary_path: &str) -> String {
 
 /// 扫描 YeZi 内置 `portable_dir`（一级 `<owner>-<repo>` 子目录）。
 pub fn scan_portable_dir(base_dir: &Path) -> Vec<ScannedRawApp> {
-    if !base_dir.is_dir() || AppScanner::is_cache_or_temp_directory(base_dir) {
+    if !crate::scan_io::plain_dir(base_dir) || AppScanner::is_cache_or_temp_directory(base_dir) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -261,6 +267,9 @@ pub fn scan_portable_dir(base_dir: &Path) -> Vec<ScannedRawApp> {
 
 /// 目录根直接包含 `package.json` 的单个 Node 工具目录，与全局 `node_modules` 内的包同一解析口径。
 fn parse_single_package_json_dir(dir: &Path) -> Option<ScannedRawApp> {
+    if !crate::scan_io::plain_file(&dir.join("package.json")) {
+        return None;
+    }
     super::node_pm::parse_package_json_file(dir, None, SourceKind::CustomDir)
 }
 
@@ -293,13 +302,14 @@ fn probe_desktop_entry_in_dir(sub: &Path) -> Option<ScannedRawApp> {
                 .exec_bin
                 .as_deref()
                 .or(parsed.try_exec.as_deref())
-                .map(|exec| {
+                .and_then(|exec| {
                     let p = Path::new(exec);
-                    if p.is_absolute() {
-                        p.to_path_buf()
+                    let relative = if p.is_absolute() {
+                        p.strip_prefix(sub).ok()?
                     } else {
-                        sub.join(p)
-                    }
+                        p
+                    };
+                    crate::scan_io::plain_child(sub, relative)
                 })
                 .filter(|p| p.is_file())
                 .map(|p| p.to_string_lossy().to_string());
@@ -397,13 +407,13 @@ fn emit_bare_cli_candidates(direct_clis: &[PathBuf]) -> Vec<ScannedRawApp> {
 /// 判定顺序：形态 4（Node 全局目录）→ 形态 2（单应用目录）→ 形态 1（多应用父目录）→ 形态 3（裸 CLI 目录）。
 /// 父目录同时平铺了可执行文件时，形态 1 的子目录应用与形态 3 的裸 CLI 一并保留。
 pub fn scan_custom_dir(dir: &Path) -> Vec<ScannedRawApp> {
-    if !dir.is_dir() || AppScanner::is_cache_or_temp_directory(dir) {
+    if !crate::scan_io::plain_dir(dir) || AppScanner::is_cache_or_temp_directory(dir) {
         return Vec::new();
     }
 
     // 形态 4：自定义 Node 全局目录（目录本身为 node_modules 或直接包含 node_modules/）
     if let Some(root) = super::node_pm::resolve_custom_node_root(dir) {
-        return super::node_pm::scan_node_modules_dir(&root);
+        return super::node_pm::scan_node_dir(&root, true);
     }
 
     // 形态 2：目录本身为 macOS *.app bundle，或目录根直接包含 package.json

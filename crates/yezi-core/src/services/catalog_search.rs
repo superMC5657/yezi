@@ -51,9 +51,8 @@ fn spawn_search_icon_stream(
     gen: u64,
 ) {
     crate::icons::spawn_icon_fetch_lane(
-        std::sync::Arc::clone(&state.db),
+        state,
         state.events.as_ref(),
-        state.icons_dir(),
         IconFetchCtx::Search {
             search_id: search_id.to_string(),
             gen,
@@ -246,7 +245,7 @@ async fn search_apps_online_inner(
 ) -> crate::AppResult<OnlineSearchResult> {
     let is_force = force_refresh;
     let search_start = std::time::Instant::now();
-    let current_gen = IconLane::Search.advance();
+    let current_gen = state.catalog.context.icon_lanes.advance(IconLane::Search);
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
     let eff_page = crate::config::LimitsConfig::normalize_online_search_page(page);
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
@@ -400,7 +399,7 @@ async fn search_apps_online_inner(
         }
     }
 
-    let token = crate::services::resolve_active_github_token(state);
+    let auth = yezi_catalog::RequestCredential::github(state)?;
 
     // 关键词搜索走 ETag 条件请求，await 期间不持 DB 锁。
     let endpoint = crate::github::search::online_search_endpoint(&query, page, per_page);
@@ -415,16 +414,19 @@ async fn search_apps_online_inner(
         }
         _ => (None, None),
     };
-    let fetched = match state
-        .catalog
-        .search_github_online(
-            &query,
-            token.as_deref(),
-            page,
-            per_page,
-            cached_etag.as_deref(),
-            cached_payload.as_deref(),
-            None,
+    let fetched = match auth
+        .scope(
+            &state.signals,
+            state.catalog.search_github_online(
+                &query,
+                auth.token(),
+                page,
+                per_page,
+                cached_etag.as_deref(),
+                cached_payload.as_deref(),
+                None,
+                is_force,
+            ),
         )
         .await
     {
@@ -473,7 +475,7 @@ async fn search_apps_online_inner(
         .collect();
     let etag_write = fetched.etag_write;
     let touched_url = fetched.touched_url;
-    let hydrated = card_hydrator::write_through(state, rows, None, |db| {
+    let hydrated = card_hydrator::write_through_authorized(state, rows, &auth, |db| {
         let now = crate::now_secs();
         if let Some((url, etag, text)) = &etag_write {
             let _ = db.save_etag(url, etag, text, now);
@@ -485,7 +487,7 @@ async fn search_apps_online_inner(
             let _ = db.seed_repo_payloads_batch(&repo_seeds, now);
         }
     })
-    .await;
+    .await?;
     let confirmed_other_set: std::collections::HashSet<String> = hydrated
         .iter()
         .filter(|h| h.confirmed_other)
@@ -523,7 +525,16 @@ async fn search_apps_online_inner(
             .collect()
     };
 
-    spawn_search_icon_stream(state, candidates, token, &actual_search_id, current_gen);
+    auth.scope(&state.signals, async {
+        spawn_search_icon_stream(
+            state,
+            candidates,
+            auth.token().map(str::to_owned),
+            &actual_search_id,
+            current_gen,
+        );
+    })
+    .await;
 
     let row_ids: Vec<String> = filtered_results
         .iter()
@@ -702,9 +713,8 @@ pub async fn enrich_trend_repos(
             |token, jobs| fetch_enrich_batch(&state.catalog, token, timeout_each, jobs),
             |board, gen, coords, token| {
                 crate::icons::spawn_icon_fetch_lane(
-                    std::sync::Arc::clone(&state.db),
+                    state,
                     state.events.as_ref(),
-                    state.icons_dir(),
                     IconFetchCtx::Trend { board, gen },
                     coords,
                     token,
@@ -735,7 +745,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
 ) -> crate::AppResult<Vec<Option<TrendEnrichedCard>>> {
     let enrich_start = std::time::Instant::now();
     let board_name = normalize_trend_board_name(board.as_deref());
-    let current_gen = IconLane::Trend.advance();
+    let current_gen = state.catalog.context.icon_lanes.advance(IconLane::Trend);
     let slots = enrich_targets(repos);
     let requested = slots.len();
     let targets: Vec<RepoCoord> = slots.iter().flatten().cloned().collect();
@@ -1018,6 +1028,7 @@ mod tests {
                     ["acme/late-private", "acme/unverified"]
                 );
                 crate::oauth::revoke_oauth_session(
+                    &state.catalog.context,
                     &state.db().unwrap(),
                     &state.github_token,
                     crate::oauth::RevokeReason::ManualLogout,
@@ -1150,6 +1161,7 @@ mod tests {
                     match change {
                         Some(false) => {
                             crate::oauth::revoke_oauth_session(
+                                &state.catalog.context,
                                 &state.db().unwrap(),
                                 &state.github_token,
                                 crate::oauth::RevokeReason::ManualLogout,

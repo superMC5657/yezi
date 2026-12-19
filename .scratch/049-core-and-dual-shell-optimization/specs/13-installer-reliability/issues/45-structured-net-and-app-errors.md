@@ -49,3 +49,5 @@ Blocked by: 32, 41
 严格遵守 ADR-0037：`yezi-db` 绝不依赖 `yezi-net`，`NetError -> AppError` 转换实现放在 `yezi-catalog`/`yezi-desktop` 的本地映射函数中完成。
 
 ## Comments
+
+- 未签收，未实施全面结构化错误迁移。32 已通过；41 仍受 39 阻塞。保持现有错误行为，不把已有分类器和安装回归算成本票。

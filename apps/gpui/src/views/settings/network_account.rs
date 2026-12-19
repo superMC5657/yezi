@@ -147,7 +147,7 @@ impl NetworkAccountSection {
                 &app_store,
                 window,
                 |this, store, ev: &AppEvent, window, cx| {
-                    if matches!(ev, AppEvent::DataImported) {
+                    if matches!(ev, AppEvent::ImportedSettingsReady) {
                         let settings = store.read(cx).library.settings.clone();
                         this.reset_mirror_from_settings(&settings, window, cx);
                     }
@@ -182,7 +182,14 @@ impl NetworkAccountSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = YeziGlobal::try_global(cx).and_then(|g| g.core.network().active_mirror().ok());
+        let active = Some(
+            self.app_store
+                .read(cx)
+                .library
+                .settings
+                .active_mirror
+                .clone(),
+        );
         let mirror = mirror_input_value(active.as_deref().unwrap_or(&settings.active_mirror));
         self.mirror_notice.update(cx, |n, cx| n.clear(cx));
         self.latency_result.update(cx, |n, cx| n.clear(cx));
@@ -206,42 +213,56 @@ impl NetworkAccountSection {
 
     fn apply_mirror(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let setting = mirror_setting(&self.proxy_input.read(cx).value());
-        let result = YeziGlobal::try_global(cx)
-            .ok_or_else(|| "CoreRuntime unavailable".to_string())
-            .and_then(|global| {
-                global
-                    .core
-                    .network()
-                    .switch_mirror(&setting)
-                    .map_err(|e| e.to_string())
-            });
-        let locale = Locale::current(cx);
-        let (msg, tone) = match result {
-            Ok(true) => {
-                self.proxy_input.update(cx, |i, cx| {
-                    i.set_value(mirror_input_value(&setting), window, cx)
-                });
-                self.app_store.update(cx, |s, cx| {
-                    s.library.settings.active_mirror = setting;
+        let Some(global) = YeziGlobal::try_global(cx).cloned() else {
+            return;
+        };
+        let network = global.core.network();
+        let requested = setting.clone();
+        self.mirror_notice.update(cx, |n, cx| n.clear(cx));
+        let pending = global.writes.enqueue(
+            &global.tokio,
+            Arc::clone(&global.core),
+            "setting:active_mirror".to_owned(),
+            move || network.switch_mirror(&requested),
+        );
+        let store = self.app_store.downgrade();
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = pending.await else { return };
+            if matches!(&result, Ok(true)) {
+                let _ = store.update(cx, |s, cx| s.note_persisted_mirror(setting.clone(), cx));
+            }
+            let _ = cx.update_window(handle, |_, window, cx| {
+                let _ = this.update(cx, |section, cx| {
+                    let locale = Locale::current(cx);
+                    let (msg, tone) = match result {
+                        Ok(true) => {
+                            section.proxy_input.update(cx, |i, cx| {
+                                i.set_value(mirror_input_value(&setting), window, cx)
+                            });
+                            (
+                                t(locale, "settings.proxy_saved").to_string(),
+                                NoticeTone::Success,
+                            )
+                        }
+                        other => {
+                            let err = other.err().map(|e| e.to_string()).unwrap_or_else(|| {
+                                t(locale, "settings.mirror_replay_rejected").to_string()
+                            });
+                            (
+                                t_args(locale, "settings.proxy_save_failed", &[("error", &err)]),
+                                NoticeTone::Error,
+                            )
+                        }
+                    };
+                    section
+                        .mirror_notice
+                        .update(cx, |n, cx| n.show(msg, tone, cx));
                     cx.notify();
                 });
-                (
-                    t(locale, "settings.proxy_saved").to_string(),
-                    NoticeTone::Success,
-                )
-            }
-            other => {
-                let err = other
-                    .err()
-                    .unwrap_or_else(|| t(locale, "settings.mirror_replay_rejected").to_string());
-                (
-                    t_args(locale, "settings.proxy_save_failed", &[("error", &err)]),
-                    NoticeTone::Error,
-                )
-            }
-        };
-        self.mirror_notice.update(cx, |n, cx| n.show(msg, tone, cx));
-        cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn handle_test_speed(&mut self, cx: &mut Context<Self>) {
@@ -450,6 +471,7 @@ impl Render for NetworkAccountSection {
                             ),
                     )
                     .when(self.catalog_advanced_open, |this| {
+                        let this = this.debug_selector(|| "settings-catalog-expanded".into());
                         this.child(self.render_catalog_editor(locale, theme, cx))
                     })
                     .when_some(
@@ -544,6 +566,9 @@ mod tests {
                         .update(cx, |i, cx| i.set_value(input, window, cx));
                     s.apply_mirror(window, cx);
                 });
+            });
+            crate::test_support::wait_until(cx, |cx| {
+                section.read(cx).mirror_notice.read(cx).feedback().is_some()
             });
             vcx.update(|_, cx| {
                 let s = section.read(cx);

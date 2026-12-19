@@ -1,6 +1,6 @@
 # Issue 06 · 修复 `api_timeout_or` 覆盖短超时并接入 `connect_timeout`
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 [S02 · 交互对齐、短超时与启动维护](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -29,13 +29,20 @@ Blocked by: none
 
 ## 实施验收清单
 
-- [ ] 新增单测：在默认 `api_timeout_seconds = 12` 配置下，`api_timeout_capped(Duration::from_millis(1500))` 返回 `1500ms`；当配置为 `1s` 时被夹紧为 `1s`。
-- [ ] `simple_icon_timeout()` 与 `resolve_probe_branches()` 生效超时不再被 12s 覆盖。
-- [ ] `forge/http.rs` 与 `mirror.rs` 均使用 `config::connect_timeout()`。
-- [ ] `cargo test --locked -p yezi-net --lib`、`cargo test --locked -p yezi-catalog --lib -- icons::probe` 全绿。
+- [x] 新增单测：在默认 `api_timeout_seconds = 12` 配置下，`api_timeout_capped(Duration::from_millis(1500))` 返回 `1500ms`；当配置为 `1s` 时被夹紧为 `1s`。
+- [x] `simple_icon_timeout()` 与 `resolve_probe_branches()` 生效超时不再被 12s 覆盖。
+- [x] `forge/http.rs` 与 `mirror.rs` 均使用 `config::connect_timeout()`。
+- [x] `cargo test --locked -p yezi-net --lib`、`cargo test --locked -p yezi-catalog --lib -- icons::probe` 全绿。
 
 ## 边界与交付
 
 不更改 `config/yezi.toml` 的字段名与默认值语义，仅修正运行期读取逻辑。
 
 ## Comments
+
+- Dot 云端 Debian Linux，工作树基线 `78bd06c8`。改前以 `rg -n 'api_timeout_or|connect_timeout' crates config` 并读取嵌入 TOML 复核：12 s 配置覆盖了单 slug 的 1500 ms 和分支探测的 5 s；Forge 两处固定 5 s，镜像测速未设建连超时。这是配置路径基线，不是网络延迟实测。
+- 快路径、README 图标、D8、分支探测取局部时限与配置的较小值；单 slug 的 HEAD/Range/回退和响应体共享时限。常规 Git Trees、趋势详情和按批估算总时限仍用配置缺省。Forge、镜像测速共用建连时限（默认配置 15 s，显式 0 回退 5 s，最大 120 s）。
+- 已添加默认/低值/零值、建连上界及本地停滞响应体的回归用例。定向 `git diff --check` 通过。初次执行本票两条 Cargo 命令均返回 127（无 cargo）；Rust 测试未计通过，待工具链就绪后按清单复验。
+- 恢复工具链后，rustc 1.100.1，`cargo test --locked -p yezi-net --lib` 131/131；`cargo test --locked -p yezi-catalog --lib` 449/449，其中 `icons::probe` 11/11（含默认时限、停滞 Range 响应体与 404/405 请求回退）。两套均无忽略、无过滤；Rust 格式和本票差异检查通过。
+
+- 独立实施提交：`461e317c`。

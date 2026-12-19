@@ -320,14 +320,14 @@ impl InstallLockGuard {
 }
 
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<String> {
+pub(super) fn identity(path: &Path) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(path)?;
     Ok(format!("inode:{}:{}", meta.dev(), meta.ino()))
 }
 
 #[cfg(windows)]
-fn identity(path: &Path) -> io::Result<String> {
+pub(super) fn identity(path: &Path) -> io::Result<String> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,

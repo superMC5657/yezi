@@ -2,14 +2,18 @@
 //! 零数据库（`rusqlite`）、零 UI 依赖，供桌面端与未来移动端（iOS / Android）共用。
 
 pub mod app_dirs;
+pub mod client_registry;
 pub mod config;
+pub mod context;
 pub mod events;
+pub mod executor;
 pub mod forge;
 pub mod log_support;
 pub mod minisign_util;
 pub mod mirror;
 pub mod proxy;
 pub mod signals;
+pub mod singleflight;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod z_log;
@@ -27,3 +31,5 @@ pub use signals::{
 pub use yezi_model::{
     evict_oldest_by_order, models, now_ms, now_secs, sha256_digest_hex, verify_sha256_str,
 };
+
+pub mod lifecycle;

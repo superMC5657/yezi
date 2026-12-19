@@ -340,3 +340,24 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     expect(iconContainer?.style.background).toBe('var(--bg-fill-control)');
   });
 });
+
+
+it('does not reserialize the same allowed-id projection on an unrelated render', async () => {
+  const rows = [makeApp('fixture/memo-id', 'dev', ['windows'])];
+  const originalJoin = Array.prototype.join;
+  let keyJoins = 0;
+  const join = vi.spyOn(Array.prototype, 'join').mockImplementation(function (this: unknown[], separator?: string) {
+    if (this.length === 1 && this[0] === 'fixture/memo-id' && separator === '\n') keyJoins++;
+    return originalJoin.call(this, separator);
+  });
+  try {
+    const view = render(<CategoriesView apps={rows} />);
+    await act(async () => {});
+    expect(keyJoins).toBe(1);
+    view.rerender(<CategoriesView apps={rows} installedIds={new Set(['fixture/memo-id'])} />);
+    await act(async () => {});
+    expect(keyJoins).toBe(1);
+  } finally {
+    join.mockRestore();
+  }
+});

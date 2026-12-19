@@ -1,8 +1,9 @@
+import type { QuotaStore } from '../app/hooks/useHostQuotas';
 import React, { useState, useEffect } from 'react';
 import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
-import { AppSettings } from '../types';
+import { AppSettings, OAuthUser } from '../types';
 import { tauriApi } from '../services/api';
 import { ViewShell } from './ViewShell';
 import { AppearanceSection } from './SettingsView/sections/AppearanceSection';
@@ -35,6 +36,8 @@ const SettingsSection: React.FC<SettingsSectionProps> = ({ title, children }) =>
 );
 
 interface SettingsViewProps {
+  oauthUser?: OAuthUser | null;
+  hostQuotas?: QuotaStore;
   catalogSync: CatalogSync;
   onSelectMirror: (id: string) => Promise<void>;
   theme: 'light' | 'dark' | 'system';
@@ -47,6 +50,8 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  oauthUser,
+  hostQuotas,
   catalogSync,
   onSelectMirror,
   theme,
@@ -194,6 +199,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     t('settings.affinity_profile'),
     t('affinity_privacy.title'),
     t('affinity_privacy.interests_title'),
+    t('affinity_privacy.interests_search_alias'),
     '画像', '推荐', '偏好', '隐私', 'GitHub', 'Stars', 'Forks', '兴趣', '方向', '重新选择', '语言', '分类',
     'profile', 'affinity', 'recommendation', 'personalized', 'privacy', 'interests', 'directions', 'reselect',
   ]);
@@ -280,6 +286,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {showNetwork && (
         <SettingsSection title={t('settings.network_data')}>
           <NetworkDataSection
+            oauthUser={oauthUser}
+            hostQuotas={hostQuotas}
             proxyInput={proxyInput}
             setProxyInput={(value) => {
               editingMirror.current = true;

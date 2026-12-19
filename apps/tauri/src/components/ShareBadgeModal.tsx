@@ -1,3 +1,4 @@
+import '../styles/components-share-badge.css';
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy } from 'lucide-react';

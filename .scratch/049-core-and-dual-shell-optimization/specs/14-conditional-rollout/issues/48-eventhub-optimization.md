@@ -50,3 +50,5 @@ Gate: EventHub: adopt
 保持 `CoreEvent` 全部变体及序列化 JSON 格式完全兼容，不改变前端事件名。
 
 ## Comments
+
+- 30（`f6af5594`）的最终判断是 **EventHub: keep**；四订阅者压力档不能代替目前每壳单订阅的场景。本票保持条件未触发，没有替换生产事件总线。

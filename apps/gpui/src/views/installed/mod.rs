@@ -93,6 +93,7 @@ pub struct InstalledView {
     layout: ManageLayout,
     rows: Option<Rc<ManageRows>>,
     downloads: Option<DownloadRows>,
+    offscreen_dirty: bool,
     changelog: Option<(String, MarkdownDocument)>,
     active_tab: InstalledFilterTabId,
     search_query: String,
@@ -130,8 +131,13 @@ impl InstalledView {
         );
 
         let sub_store = cx.observe_in(&app_store, window, |this, _, window, cx| {
-            this.rows = None;
-            this.downloads = None;
+            if this.app_store.read(cx).current_view() != ViewType::Installed {
+                this.offscreen_dirty = true;
+                // The store clears sidebar counts when navigating away.
+                this.last_reported_counts = None;
+                return;
+            }
+            this.invalidate_rows();
             this.consume_updates_focus_if_pending(window, cx);
             this.report_counts_if_needed(cx);
             cx.notify();
@@ -151,6 +157,7 @@ impl InstalledView {
             layout: ManageLayout::default(),
             rows: None,
             downloads: None,
+            offscreen_dirty: false,
             changelog: None,
             active_tab: InstalledFilterTabId::All,
             search_query: String::new(),
@@ -221,6 +228,12 @@ impl InstalledView {
             s.set_value(q, window, cx);
         });
         cx.notify();
+    }
+
+    fn invalidate_rows(&mut self) {
+        self.offscreen_dirty = false;
+        self.rows = None;
+        self.downloads = None;
     }
 
     fn consume_updates_focus_if_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1052,6 +1065,9 @@ impl InstalledView {
 impl Render for InstalledView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.installed");
+        if self.offscreen_dirty {
+            self.invalidate_rows();
+        }
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
 

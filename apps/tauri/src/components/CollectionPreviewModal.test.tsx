@@ -116,7 +116,11 @@ describe('CollectionPreviewModal', () => {
     expect(screen.getByText('已选 2 款')).toBeTruthy();
   });
 
-  it('installs selected apps sequentially and continues if one fails', async () => {
+  it.each([
+    ['zh-CN', '安装选中项', '合集安装：成功 1 款，失败 1 款，跳过或取消 0 款'],
+    ['en-US', 'Install Selected', 'Collection install: 1 succeeded · 1 failed · 0 skipped or cancelled'],
+  ] as const)('installs selected apps sequentially and interpolates a partial result in %s', async (language, button, notice) => {
+    await i18n.changeLanguage(language);
     const order: string[] = [];
     const onInstallApp = vi.fn(async (id: string) => {
       order.push(id);
@@ -140,16 +144,13 @@ describe('CollectionPreviewModal', () => {
     );
 
     await screen.findByText('LocalSend');
-    fireEvent.click(screen.getByRole('button', { name: /安装选中项/ }));
+    fireEvent.click(screen.getByRole('button', { name: button }));
 
     await waitFor(() => {
       expect(onInstallApp).toHaveBeenCalledTimes(2);
     });
     expect(order).toEqual(['localsend/localsend', 'acme/cold-tool']);
-    expect(showToast).toHaveBeenCalledWith(
-      expect.stringContaining('成功 1 款，失败或跳过 1 款'),
-      'warning',
-    );
+    expect(showToast).toHaveBeenCalledExactlyOnceWith(notice, 'warning');
   });
 
   it('favorites only unfavorited items and supports select-all toggle and detail open', async () => {
@@ -380,7 +381,7 @@ it('only counts confirmed installation results and skips a newly installed item'
   );
   release();
   await waitFor(() => {
-    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('成功 0 款，失败或跳过 2 款'), 'warning');
+    expect(showToast).toHaveBeenCalledWith('批量结果：成功 0，待核对 0，失败 1，跳过或取消 1', 'warning');
   });
   expect(onInstallApp).toHaveBeenCalledTimes(1);
   expect(showToast).toHaveBeenCalledTimes(1);

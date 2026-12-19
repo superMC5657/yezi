@@ -102,8 +102,12 @@ describe('resolveExternalHomepageUrl：非法输入返回 null', () => {
     }
   });
 
-  it('无协议、相对路径、语法损坏与内部空白', () => {
-    for (const v of ['zed.dev', '/docs', 'https://', 'http://[bad', 'https://zed.dev (official)']) {
+  it('与 Core 一样将无协议域名补为 HTTPS', () => {
+    expect(resolveExternalHomepageUrl('zed.dev/docs', repo)).toBe('https://zed.dev/docs');
+  });
+
+  it('拒绝相对路径、语法损坏与内部空白', () => {
+    for (const v of ['zed', '/docs', 'https://', 'http://[bad', 'https://zed.dev (official)']) {
       expect(resolveExternalHomepageUrl(v, repo)).toBeNull();
     }
   });

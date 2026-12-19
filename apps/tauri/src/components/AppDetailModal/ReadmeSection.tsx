@@ -11,18 +11,19 @@ interface ReadmeSectionProps {
   onRetry?: (id: string) => void;
 }
 
-export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
+export const ReadmeSection = React.memo(function ReadmeSection({
   app,
   displayDesc,
   showSkeleton,
   onRetry,
-}) => {
+}: ReadmeSectionProps) {
   const { t } = useTranslation();
 
   // README 文档渲染（见 useDetailReadme，含 zh-CN / en-US 变体局部切换）
   // AppDetail 若已带 readme_variants 则直接复用，不重调 getReadmeVariants；语言切换只切 activeMarkdown
   const {
-    readmeHtml,
+    readmeHtmlProps,
+    readmeContainerRef,
     handleReadmeClick,
     handleReadmeImageErrorCapture,
     readmeLang,
@@ -127,7 +128,7 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
               </button>
             </div>
           </div>
-          {app.isLoading && !readmeHtml ? (
+          {app.isLoading && !readmeHtmlProps.__html ? (
             showSkeleton ? (
               <div style={{ padding: '28px 24px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div className="skeleton-box" style={{ width: '38%', height: '24px' }} />
@@ -148,7 +149,8 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
           ) : (
             <div
               className="readme-markdown-body"
-              dangerouslySetInnerHTML={{ __html: readmeHtml }}
+              ref={readmeContainerRef}
+              dangerouslySetInnerHTML={readmeHtmlProps}
               onClick={handleReadmeClick}
               onErrorCapture={handleReadmeImageErrorCapture}
             />
@@ -157,4 +159,4 @@ export const ReadmeSection: React.FC<ReadmeSectionProps> = ({
       )}
     </div>
   );
-};
+});

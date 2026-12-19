@@ -72,21 +72,18 @@ pub(crate) fn repo_real_description_from_etag(
             Ok(Some(p)) => p,
             _ => continue,
         };
-        let desc_opt = serde_json::from_str::<serde_json::Value>(&payload)
-            .ok()
-            .and_then(|v| {
-                v.get("description")
-                    .and_then(|d| d.as_str())
-                    .map(|s| s.to_string())
-            })
-            .map(|s: String| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .filter(|s| !is_placeholder_description(s));
-        if let Some(real) = desc_opt {
+        if let Some(real) = real_description_from_payload(&payload) {
             return Some(real);
         }
     }
     None
+}
+
+pub(crate) fn real_description_from_payload(payload: &str) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let description = doc.get("description")?.as_str()?.trim();
+    (!description.is_empty() && !is_placeholder_description(description))
+        .then(|| description.to_owned())
 }
 
 /// 详情页内部解析的仓库基础信息与收录项。
@@ -138,6 +135,7 @@ async fn fetch_repo_info(
     Option<EtagWrite>,
     crate::log_support::HttpDiag,
 ) {
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, base_headers);
     let (outcome, diag) = crate::github::http::get_with_etag_diag(
         client,
         repo_url,
@@ -162,7 +160,7 @@ async fn fetch_repo_info(
         }
         other => {
             if matches!(other, EtagGetOutcome::Unauthorized) {
-                crate::check_auth_expired(401, &format!("op=detail-repo id={}", id));
+                auth_attempt.check_401(401, &format!("op=detail-repo id={}", id));
             }
             (parse_repo_payload(repo_payload.as_ref()), None, diag)
         }
@@ -317,6 +315,7 @@ async fn fetch_readme_markdown(req: ReadmeFetch<'_>) -> (String, Option<EtagWrit
             return (r.clone(), None, "readme:cached".to_string());
         }
     }
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, req.headers);
     let (outcome, diag) = crate::github::http::get_with_etag_diag(
         req.client,
         req.url,
@@ -355,7 +354,7 @@ async fn fetch_readme_markdown(req: ReadmeFetch<'_>) -> (String, Option<EtagWrit
             }
         }
         EtagGetOutcome::Unauthorized => {
-            crate::check_auth_expired(401, &format!("op=detail-readme id={}", req.log_id));
+            auth_attempt.check_401(401, &format!("op=detail-readme id={}", req.log_id));
             if let Some(r) = req.cached_readme {
                 r.clone()
             } else {
@@ -383,12 +382,7 @@ async fn probe_repo_icon(
     branch: &str,
     has_token: bool,
 ) -> Option<crate::icons::ProbedIcon> {
-    let icon_client = crate::forge::http::new_icon_client(
-        crate::config::get_project_config()
-            .network
-            .api_timeout_seconds,
-    )
-    .unwrap_or_default();
+    let icon_client = crate::forge::http::icon_client();
     if !has_token {
         return crate::icons::probe_l2_simple(&icon_client, owner, repo)
             .await
@@ -599,12 +593,13 @@ impl CatalogService {
         } = resolve_detail_identity(self, id)?;
 
         // 详情请求可能携带 Token，固定使用 API 连接池。
-        let client = &crate::forge::http::api_client(crate::github::http::api_timeout().as_secs());
+        let client = &crate::forge::http::api_client();
 
         let base_headers = crate::github::http::token_headers(token);
 
         let release_url = crate::github::github_latest_release_endpoint(&owner, &repo);
         let repo_url = crate::github::github_repo_endpoint(&owner, &repo);
+        let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &base_headers);
         let ((release_outcome, rel_diag), (repo_info, repo_etag_write, repo_diag)) = tokio::join!(
             crate::github::http::get_with_etag_diag(
                 client,
@@ -634,7 +629,7 @@ impl CatalogService {
         // get_with_etag_diag 已做限流上报。
         let is_auth_unauthorized = matches!(release_outcome, EtagGetOutcome::Unauthorized);
         if is_auth_unauthorized {
-            crate::notify_auth_expired();
+            auth_attempt.check_401(401, &format!("op=detail-release id={id}"));
         }
 
         if matches!(release_outcome, EtagGetOutcome::NotModified) {

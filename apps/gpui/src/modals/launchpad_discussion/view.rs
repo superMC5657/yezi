@@ -515,6 +515,7 @@ impl Render for LaunchpadDiscussionModal {
             .and_then(|id| store_snap.catalog.find_by_id(id))
             .cloned();
         let can_write = self.can_write(cx);
+        let preview_doc = can_write.then(|| self.preview_document()).flatten();
         let asset_cache = AssetImageCache::try_global(cx);
         let repo_ctx = self.markdown_repo_context();
         let now_secs = crate::utils::time::now_epoch_secs();
@@ -1650,24 +1651,18 @@ impl Render for LaunchpadDiscussionModal {
                                                 .overflow_y_scrollbar()
                                                 .id("lp-composer-preview-scroll")
                                                 .p(px(10.0))
-                                                .child(if self.draft_text.trim().is_empty() {
-                                                    div()
+                                                .child(match preview_doc {
+                                                    Some(doc) => MarkdownView::new("lp-composer-preview-md", doc)
+                                                        .repo_context(repo_ctx.clone())
+                                                        .compact(true)
+                                                        .when_some(asset_cache.clone(), |v,c| v.asset_cache(c))
+                                                        .scrollable(false)
+                                                        .into_any_element(),
+                                                    None => div()
                                                         .text_size(theme.typography.sm)
                                                         .text_color(palette.text_tertiary)
                                                         .child(t(locale, "launchpad.preview_empty"))
-                                                        .into_any_element()
-                                                } else {
-                                                    MarkdownView::new(
-                                                        "lp-composer-preview-md",
-                                                        self.draft_text.clone(),
-                                                    )
-                                                    .repo_context(repo_ctx.clone())
-                                                    .compact(true)
-                                                    .when_some(asset_cache.clone(), |v, c| {
-                                                        v.asset_cache(c)
-                                                    })
-                                                    .scrollable(false)
-                                                    .into_any_element()
+                                                        .into_any_element(),
                                                 })
                                                 .into_any_element()
                                         } else {

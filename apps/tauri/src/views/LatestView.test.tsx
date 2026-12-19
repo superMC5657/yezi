@@ -452,3 +452,26 @@ describe('LatestView component', () => {
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
   });
 });
+
+
+it('does not reserialize the same allowed-id projection on an unrelated render', async () => {
+  mockGetLatestCatalogApps.mockResolvedValue({ items: [], total: 0, has_more: false });
+  const rows = [makeSummary('fixture/memo-id', 'Memo fixture')];
+  const originalJoin = Array.prototype.join;
+  let keyJoins = 0;
+  const join = vi.spyOn(Array.prototype, 'join').mockImplementation(function (this: unknown[], separator?: string) {
+    if (this.length === 1 && this[0] === 'fixture/memo-id' && separator === '\n') keyJoins++;
+    return originalJoin.call(this, separator);
+  });
+  try {
+    const view = render(<LatestView apps={rows} />);
+    await act(async () => {});
+    expect(keyJoins).toBe(1);
+    view.rerender(<LatestView apps={rows} installedIds={new Set(['fixture/memo-id'])} />);
+    await act(async () => {});
+    expect(keyJoins).toBe(1);
+  } finally {
+    join.mockRestore();
+    cleanup();
+  }
+});

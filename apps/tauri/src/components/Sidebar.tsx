@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { CountBadge } from './CountBadge';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { OAuthUser, VIEW_TYPES, ViewType } from '../types';
-import { tauriApi } from '../services/api';
 import { GitHubIcon, PlatformIcon } from './icons/PlatformIcons';
 import { PLATFORM_IDS, PLATFORM_META, type PlatformId } from '../lib/platformFilter';
 import { CachedAvatar } from './CachedAvatar';
 
 interface SidebarProps {
+  oauthUser?: OAuthUser | null;
   currentView: ViewType;
   onSelectView: (view: ViewType) => void;
+  onPreloadView?: (view: ViewType) => void;
   /** 「我的应用」角标：可用更新数（可操作的数字比已装总数更有用）；缺席/0 时不渲染。 */
   updatesCount?: number;
   /** 收藏应用计数；>0 时以数字徽标渲染，缺席/0 时不渲染。 */
@@ -143,9 +144,10 @@ const NAV_ITEM_META = {
   },
 } satisfies Record<ViewType, Omit<NavItemConfig, 'id' | 'label' | 'badge'>>;
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar = React.memo(function Sidebar({
   currentView,
   onSelectView,
+  onPreloadView,
   updatesCount = 0,
   favoritesCount = 0,
   onOpenAccount,
@@ -155,27 +157,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onResetPlatforms,
   platformCounts,
   pendingCount = 0,
-}) => {
-  const [oauthUser, setOauthUser] = useState<OAuthUser | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      tauriApi.getOAuthUser().then((u) => {
-        if (!cancelled) setOauthUser(u);
-      }).catch(() => {
-        if (!cancelled) setOauthUser(null);
-      });
-    };
-    load();
-    window.addEventListener('yezi:oauth-changed', load);
-    window.addEventListener('yezi:data-imported', load);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('yezi:oauth-changed', load);
-      window.removeEventListener('yezi:data-imported', load);
-    };
-  }, []);
+  oauthUser = null,
+}: SidebarProps) {
   const { t } = useTranslation();
   const selectedCount = PLATFORM_IDS.filter((id) => selectedPlatforms.has(id)).length;
   const isAllPlatforms = selectedCount === PLATFORM_IDS.length;
@@ -212,6 +195,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         className={`nav-item ${isSelected ? 'active' : ''}`}
         data-view-id={item.id}
         onClick={() => onSelectView(item.id)}
+        onPointerEnter={() => onPreloadView?.(item.id)}
+        onFocus={() => onPreloadView?.(item.id)}
         title={isCollapsed ? item.label : undefined}
         aria-label={item.label}
       >
@@ -374,4 +359,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});

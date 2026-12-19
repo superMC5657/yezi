@@ -1,3 +1,4 @@
+import { controlledPlatformBatch } from '../../test/controlledPlatformBatch';
 /** 测试 `usePlatformBackfill` 的平台批量回填、防重与超时落定。 */
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +7,7 @@ import { LOADING_SETTLE_MS } from '../../lib/platformFilter';
 
 const mocks = vi.hoisted(() => ({
   getPlatformsLite: vi.fn(),
+  batchIds: vi.fn(),
 }));
 
 vi.mock('../../services/api', async () => {
@@ -14,7 +16,12 @@ vi.mock('../../services/api', async () => {
     ...actual,
     tauriApi: new Proxy(actual.tauriApi, {
       get: (target, prop) => {
-        if (prop === 'getPlatformsLite') return mocks.getPlatformsLite;
+        if (prop === 'getPlatformsLiteBatch') return async (ids: string[], force: boolean) => {
+          mocks.batchIds(ids, force);
+          return controlledPlatformBatch(
+            ids, id => mocks.getPlatformsLite(id, force),
+          );
+        };
         return (target as Record<string | symbol, unknown>)[prop];
       },
     }),
@@ -365,6 +372,7 @@ describe('useListPlatformBackfill：独立分页列表通用回填通道', () =>
     });
 
     expect(mocks.getPlatformsLite).toHaveBeenCalledTimes(24);
+    expect(mocks.batchIds.mock.calls.map(([ids]) => ids.length)).toEqual([20, 4]);
     expect(result.current.rows[0].platforms).toEqual([]);
     expect(result.current.rows[23].platforms).toEqual(['linux']);
   });

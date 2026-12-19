@@ -3,6 +3,7 @@
 use super::*;
 
 pub const CATEGORY_APPS_PER_PAGE: u32 = 20;
+#[cfg(test)]
 pub(super) const PREVIEW_APPS_PER_CATEGORY: usize = 3;
 
 #[derive(Debug, Clone, Copy)]
@@ -77,12 +78,23 @@ pub const CATEGORY_DEFINITIONS: [CategoryMeta; 10] = [
     },
 ];
 
+pub(super) const CATEGORY_KEYS: [&str; CATEGORY_DEFINITIONS.len()] = {
+    let mut keys = [""; CATEGORY_DEFINITIONS.len()];
+    let mut index = 0;
+    while index < keys.len() {
+        keys[index] = CATEGORY_DEFINITIONS[index].id;
+        index += 1;
+    }
+    keys
+};
+
 pub fn match_category(app: &AppSummary, category: &str) -> bool {
     let c = category.trim().to_ascii_lowercase();
     app.core.category.trim().to_ascii_lowercase() == c
         || app.core.category_name.trim().to_ascii_lowercase() == c
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct CategoryStat {
     pub meta: CategoryMeta,
@@ -90,6 +102,7 @@ pub struct CategoryStat {
     pub preview_apps: Vec<AppSummary>,
 }
 
+#[cfg(test)]
 pub fn compute_category_stats(filtered_apps: &[AppSummary]) -> (Vec<CategoryStat>, usize, usize) {
     let mut max_count = 0usize;
     let mut total_count = 0usize;

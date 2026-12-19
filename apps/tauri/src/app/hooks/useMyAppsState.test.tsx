@@ -272,7 +272,7 @@ describe('批量更新逐项授权', () => {
     await waitFor(()=>expect(result.current.updates).toHaveLength(3));
     await act(async()=>{await result.current.handleBatchUpdateAll(targets);});
     expect(result.current.updates).toEqual(targets.slice(0,2));
-    const pendingTasks = result.current.downloadTasks.filter(task => task.status === 'restart_required' || task.status === 'install_needs_verification');
+    const pendingTasks = result.current.downloadTasksStore.getTasks().filter(task => task.status === 'restart_required' || task.status === 'install_needs_verification');
     expect(pendingTasks.map(task => [task.rawAppId, task.status]).sort()).toEqual([
       ['acme/a','restart_required'], ['acme/b','install_needs_verification'],
     ]);
@@ -342,7 +342,7 @@ describe('批量更新逐项授权', () => {
     });
     expect(mocks.installApp.mock.calls.map(args => args[0])).toEqual(['acme/b', 'acme/c']);
     expect(result.current.updates).toEqual(targets.slice(0, 2));
-    expect(result.current.downloadTasksById.get('acme/b')).toMatchObject({ status: 'error', message: 'expired binding' });
+    expect(result.current.downloadTasksStore.getTask('acme/b')).toMatchObject({ status: 'error', message: 'expired binding' });
     expect(result.current.isUpdatingAll).toBe(false);
     expect(mocks.showToast.mock.calls).toEqual([[['toast.batch_update_partial', { success: 1, failed: 1, skipped: 1 }], 'warning']]);
   });

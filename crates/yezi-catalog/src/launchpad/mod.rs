@@ -28,7 +28,8 @@ use std::collections::{HashMap, HashSet};
 /// 顶部置顶推荐坑位硬上限。
 pub const SPOTLIGHT_MAX_SLOTS: usize = 4;
 pub use yezi_model::launchpad_models::{
-    canonical_id, normalize_platforms, parse_manifest, sanitize_icon, LAUNCHPAD_MANIFEST_VERSION,
+    canonical_id, days_since_launch, normalize_platforms, parse_manifest, sanitize_icon,
+    sort_launchpad_entries, LaunchpadSortMode, LAUNCHPAD_MANIFEST_VERSION,
 };
 
 /// RFC3339 时间戳转 Unix 秒；无法解析返回 `None`。

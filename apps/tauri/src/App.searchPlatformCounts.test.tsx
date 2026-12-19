@@ -71,8 +71,10 @@ vi.mock('./services/api', () => {
         if (prop === 'searchAppsOnline') {
           return async () => ({ rows: ONLINE_ZCODE_RESULTS, sid: 'sid-1' });
         }
-        if (prop === 'getPlatformsLite') {
-          return async () => ({ platforms: [], is_stale: false });
+        if (prop === 'getPlatformsLiteBatch') {
+          return async (ids: string[]) => ids.map(id => ({
+            id, input_ids: [id], result: { id, platforms: [], is_stale: false },
+          }));
         }
         if (prop === 'recordSearchQuery') return async () => undefined;
         if (listMethods.has(prop)) return async () => [];

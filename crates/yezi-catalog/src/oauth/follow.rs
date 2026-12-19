@@ -202,7 +202,6 @@ async fn post_follow_graphql(
     }
     let val: serde_json::Value = resp
         .json()
-        .await
         .map_err(|e| format!("{}响应解析失败: {}", action_label, e))?;
     if let Some(errs) = val.get("errors").and_then(|e| e.as_array()) {
         if let Some(first) = errs.first() {

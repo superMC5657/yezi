@@ -213,7 +213,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
         const app = targets[i];
         if (!mountedRef.current || batch.signal.aborted) break;
         if (installedRef.current.has(normalizeId(app.id))) {
-          failed += 1;
+          skipped += 1;
           continue;
         }
         setInstallingAppId(normalizeId(app.id));
@@ -249,7 +249,7 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
       showToast?.(t('collection.preview.batch_install_done', { success }), 'success');
     } else {
       showToast?.(
-        t('collection.preview.batch_install_partial', { success, failed }),
+        t('collection.preview.batch_install_partial', { success, failed, skipped }),
         'warning',
       );
     }

@@ -65,7 +65,7 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
         has_org_scope: true,
         is_expired: false,
     };
-    save_oauth_session(db, "gho_account_a", Some(&user));
+    save_oauth_session(db, "gho_account_a", Some(&user)).unwrap();
     if let Some(pat) = host_pat {
         db.exec_write(
             "INSERT INTO host_tokens (host, token, updated_at) VALUES ('github.com', ?1, 1)",
@@ -197,12 +197,17 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
 
 #[test]
 fn manual_logout_purges_all_private_caches_even_when_host_pat_exists() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = Database::open_in_memory().unwrap();
     seed_private_and_public_caches(&db, Some("ghp_account_b_pat"));
     let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
 
-    let fallback = revoke_oauth_session(&db, &cache, RevokeReason::ManualLogout).unwrap();
+    let fallback = revoke_oauth_session(
+        &crate::CatalogContext::default(),
+        &db,
+        &cache,
+        RevokeReason::ManualLogout,
+    )
+    .unwrap();
     assert_eq!(fallback.as_deref(), Some("ghp_account_b_pat"));
     assert_eq!(cache.lock().unwrap().as_deref(), Some("ghp_account_b_pat"));
 
@@ -278,12 +283,17 @@ fn manual_logout_purges_all_private_caches_even_when_host_pat_exists() {
 
 #[test]
 fn auth_expired_401_purges_private_details_repo_etags_and_search_etags() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = Database::open_in_memory().unwrap();
     seed_private_and_public_caches(&db, None);
     let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
 
-    let fallback = revoke_oauth_session(&db, &cache, RevokeReason::AuthExpired401).unwrap();
+    let fallback = revoke_oauth_session(
+        &crate::CatalogContext::default(),
+        &db,
+        &cache,
+        RevokeReason::AuthExpired401,
+    )
+    .unwrap();
     assert!(fallback.is_none());
 
     assert!(db.get_starred_feed_cache("@me:alice").unwrap().is_none());
@@ -320,7 +330,7 @@ fn auth_expired_401_purges_private_details_repo_etags_and_search_etags() {
 
 #[test]
 fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
+    let context = crate::CatalogContext::default();
     let variants = vec![crate::models::ReadmeVariant {
         lang: "en-US".to_string(),
         path: "README.md".to_string(),
@@ -331,48 +341,56 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
         let db = Database::open_in_memory().unwrap();
         seed_private_and_public_caches(&db, Some("ghp_fallback_pat"));
         let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
-        crate::github::readme_fetch::store_readme_variants_memo("org/secret", &variants, 3600);
-        crate::github::readme_fetch::store_default_branch("org", "secret", "main", 3600);
-        crate::github::readme_fetch::store_root_paths(
-            "org",
-            "secret",
-            "main",
-            &["README.md".into()],
-            3600,
-        );
-        let epoch_before = crate::github::readme_fetch::current_readme_epoch("org/secret");
-        assert!(crate::github::readme_fetch::cached_readme_variants_since(
-            "org/secret",
-            3600,
-            None
-        )
-        .is_some());
-        assert!(
-            crate::github::readme_fetch::cached_default_branch("org", "secret", 3600).is_some()
-        );
-        assert!(
-            crate::github::readme_fetch::cached_root_paths("org", "secret", "main", 3600).is_some()
-        );
+        context
+            .readme
+            .store_readme_variants_memo("org/secret", &variants, 3600);
+        context
+            .readme
+            .store_default_branch("org", "secret", "main", 3600);
+        context
+            .readme
+            .store_root_paths("org", "secret", "main", &["README.md".into()], 3600);
+        let epoch_before = context.readme.current_readme_epoch("org/secret");
+        assert!(context
+            .readme
+            .cached_readme_variants_since("org/secret", 3600, None)
+            .is_some());
+        assert!(context
+            .readme
+            .cached_default_branch("org", "secret", 3600)
+            .is_some());
+        assert!(context
+            .readme
+            .cached_root_paths("org", "secret", "main", 3600)
+            .is_some());
 
-        revoke_oauth_session(&db, &cache, reason).unwrap();
+        revoke_oauth_session(&context, &db, &cache, reason).unwrap();
         assert!(
-            crate::github::readme_fetch::cached_readme_variants_since("org/secret", 3600, None)
+            context
+                .readme
+                .cached_readme_variants_since("org/secret", 3600, None)
                 .is_none(),
             "README_VARIANTS_MEMO must be purged on {:?}",
             reason
         );
         assert!(
-            crate::github::readme_fetch::cached_default_branch("org", "secret", 3600).is_none(),
+            context
+                .readme
+                .cached_default_branch("org", "secret", 3600)
+                .is_none(),
             "DEFAULT_BRANCH_CACHE must be purged on {:?}",
             reason
         );
         assert!(
-            crate::github::readme_fetch::cached_root_paths("org", "secret", "main", 3600).is_none(),
+            context
+                .readme
+                .cached_root_paths("org", "secret", "main", 3600)
+                .is_none(),
             "ROOT_PATHS_CACHE must be purged on {:?}",
             reason
         );
         assert!(
-            crate::github::readme_fetch::current_readme_epoch("org/secret") > epoch_before,
+            context.readme.current_readme_epoch("org/secret") > epoch_before,
             "epoch must advance on {:?}",
             reason
         );
@@ -381,7 +399,6 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
 
 #[test]
 fn persist_detail_bundle_persists_is_private_and_roundtrips_json() {
-    let _memo_guard = crate::github::readme_fetch::README_MEMO_TEST_LOCK.blocking_lock();
     let db = Database::open_in_memory().unwrap();
     let detail = sample_detail("org/private-app", false);
     let etags = vec![EtagWrite {
@@ -401,6 +418,7 @@ fn persist_detail_bundle_persists_is_private_and_roundtrips_json() {
     assert_eq!(serialized["is_private"], true);
 
     revoke_oauth_session(
+        &crate::CatalogContext::default(),
         &db,
         &std::sync::Mutex::new(None),
         RevokeReason::ManualLogout,

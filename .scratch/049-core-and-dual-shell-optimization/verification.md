@@ -2,26 +2,38 @@
 
 [执行计划](executor.md) · [测量方法](executor.md#measure) · [验证命令](executor.md#test-commands) · [结束条件](executor.md#release)
 
-尚未实施。下表仅汇总受测提交与证据，`—` 表示尚无记录。工单中的 `Status`、验收清单和 `## Comments` 是进度依据。每轮复验保留前次结论，注明受测环境和未覆盖平台。
+实施基线为 `78bd06c87d54540b2165e88e027f20af736dbdb8`（在规格所述 `712eed82` 之后，已包含 048）。只核验 049 增量。下表仅汇总受测提交与证据，`—` 表示尚无记录。工单中的 `Status`、验收清单和 `## Comments` 是进度依据。每轮复验保留前次结论，注明受测环境和未覆盖平台。
 
 ## 分规格验收
 
 | 分规格 | 工单 | 受测提交 | 验证结果与未完成项 |
 |---|---|---|---|
-| [S01 · 共享门面与事件恢复](specs/01-core-entry/spec.md) | 01–03 | — | — |
-| [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | — | — |
-| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | — | — |
-| [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | — | — |
-| [S05 · Tauri 订阅、图标与首屏](specs/05-tauri-render/spec.md) | 15–18 | — | — |
-| [S06 · GPUI 目录索引、图像与离屏视图](specs/06-gpui-render/spec.md) | 19–21 | — | — |
-| [S07 · 启动聚合、视图取消与稳定版自更新](specs/07-shared-capabilities/spec.md) | 22–25 | — | — |
-| [S08 · 共享资源、领域规则与长列表](specs/08-shared-models/spec.md) | 26–28 | — | — |
-| [S09 · 数据库、目录与事件性能评估](specs/09-performance-evaluation/spec.md) | 29–30 | — | — |
-| [S10 · HTTP 连接池、重试与请求合并](specs/10-http-requests/spec.md) | 31–33 | — | — |
-| [S11 · 任务关停、实例隔离与缓存维护](specs/11-runtime-lifecycle/spec.md) | 34–37 | — | — |
-| [S12 · 本地资产协议、色调与分页缓存](specs/12-assets-and-caches/spec.md) | 38–41 | — | — |
-| [S13 · 安装恢复、扫描与错误分类](specs/13-installer-reliability/spec.md) | 42–45 | — | — |
-| [S14 · 按实测启用的核心重构](specs/14-conditional-rollout/spec.md) | 46–48 | — | — |
+| [S01 · 共享门面与事件恢复](specs/01-core-entry/spec.md) | 01–03 | `7551b2b2`（01）、`4329ea52`（02）、`0e8e5e55`（01 日志）、`079162ea`（03） | 两壳共用实例门面，128 个 Tauri 命令的名称和参数不变；直接带状态调用 109→0。独立拆分的 01 门面回归 6/6。Linux 冻结集成树：Core 208 通过（11 原有忽略）；GPUI 451 通过（3 原有忽略、仅 3 个本机 socket 过滤），两个默认栈溢出回归分别 1/1。Tauri 全部 10 项 Rust harness 均在私有真实 dpkg 数据库中通过；非真实系统 GUI。前端 1866/1866。02 联合复测（含 05、07）：Core 235 通过（11 既有忽略）；GPUI 454 通过（3 既有忽略、3 本机过滤）；私有 dpkg 中 Tauri Rust 10/10，Tauri 前端 1868/1868。旧会话的迟到 401 不再撤销新账号，当前有效请求的真实 401 仍先撤销再通知。01 的日志目录创建/导出两条真实调度回归在旧版均红；改后私有 dpkg 中 Tauri 21/21，系统文件对话框与原生 WebView 不在这次验证内。03 架构门禁 24/24，严格工作区 Clippy 全 targets 通过；它当时精确约束 GPUI 的两条旧同步读，12 已移除这两条例外。 |
+| [S02 · 交互对齐、短超时与启动维护](specs/02-shell-correctness/spec.md) | 04–07 | `05020139`（04）、`bf7bf285`（05）、`461e317c`（06）、`3738e4e5`（07） | 04 单票干净重放：8 个测试文件 179/179；生产构建通过，26 个 JS 中无开发态 IPC 残留。06：Net 131/131，Catalog 449/449，含 11 个图标探测测试；07 单票干净重放：启动维护延迟 3 秒，禁用时不启动，未开始可取消；Core 211 通过（11 原有忽略）、Catalog 定向 5/5 + 独立回环首屏徽章 1/1。05：单票 Tauri 1863/1863；联合树 GPUI 454 通过，3 既有忽略、仅本机 3 个 socket 过滤。确切验证修复/删除动作区分、残留目录不可打开时的提示、历史操作和末页、真实本地时区及动态 UTC。 |
+| [S03 · 旧库迁移、查询与推荐](specs/03-sqlite-queries/spec.md) | 08–11 | `00463397`（08）、`0e303a65`（09）、`0fe2c7b9`（10）、`5c5af0f3`（11） | 08 在云端 Linux 执行 `cargo test --locked -p yezi-db --lib`：123/123；`cargo test --locked -p yezi-core --test tauri_upgrade_bridge`：5/5。包含旧库重开、回滚和重试，不代表原生桌面验收。09：DB 128/128，包括 SQLite 实际绑定上限 999 下处理 1,201 项。11：推荐 32/32、Catalog 449/449；366 款目录测试的 546 份排序及理由快照逐字一致；30 遍分词与中文链分配 1,642,830→827,970，9 轮中位 237.6→140.8 ms。10：同样 20 条未收录记录使用的真实 SQLite 语句数 63→5；隔离候选 Catalog 453/453、旧库升级 5/5、Core 多清单 HTTP 9/9，覆盖缓存损坏后不发条件请求、修复后恢复。冻结 `0fe2c7b9` 加 `5b7f3c33` 的单行严格 lint 修正：工作区 all-targets、严格 Clippy、DB 130/130、Catalog 453/453、Recommend 32/32、升级桥 5/5、架构 15/15 均通过。前端 1861/1861 及两种构建通过。整仓一次运行 1972 通过、1 失败、21 已有忽略、3 云端 socket 过滤（exit 101）；同一 Scanner 二进制在仓库内可写 HOME 全量 78 通过、3 已有忽略、0 过滤。前次唯一失败是只读 HOME 无法创建目录；/tmp 又被既有路径过滤排除。未把拆分复验写成原整仓命令通过。 |
+| [S04 · GPUI 主线程与本地库事务](specs/04-ui-and-transactions/spec.md) | 12–14 | `0e62299c`（12）、`c36c0d8e`（13）、`7da5e47e`（14） | 13 独立 Linux：DB 133/133、Catalog 456/456；文件删除时可获取数据库锁，事务回滚不删盘。14 独立：Catalog 462/462、DB 133/133、Core 203 通过（11 原有 ignored）。六个本地库入口的事务、回滚、跨连接修订、重启加载错误与重试均有生产路径测试。12：同一块被锁住的真实 SQLite 库中，点击保存旧版阻塞 1506.28 ms，心跳只能等解锁；新版 1.99 ms 即返回、解锁前已有 UI 心跳，重开库复核写入。使用相同配置与离屏 GPUI 窗口做 16 组常规 + 3 组旧配置 A/B；38 次都有实际 CPU 首次绘制。首屏前 UI 的两次完整设置、五次设置点查、两次额外软件源点查、三次偏好点查，收敛为建 UI 前一次完整设置和一次偏好批读；建 UI 至首画间的前台 SQL 为零。常规样本首画中位 304.32→282.35 ms，尾部波动大；剔除离线夹具后中位 42.14→46.79 ms，不能宣称稳定提升帧率或原生首画速度。冻结候选 GPUI 458 通过、0 失败、3 已有 ignored、仅 3 个本机 socket 被过滤；架构 24/24、格式通过。 |
+| [S05 · Tauri 订阅、图标与首屏](specs/05-tauri-render/spec.md) | 15–18 | `e877ed7b`（15）、`de2a1ea2`（16）、`1dfa8095`（17）、`9504116a`（18） | 十次等间隔 200 ms 的下载或更新推送，3 轮中 App、Sidebar 重渲染各 10→0，目标进度条仍各更新 10 次。在相同 Chromium Demo 中，20 个图标仍全部出现，既不更改五个目录数组，也不触发根组件或侧栏重绘；五次实际按键不再使根组件连续提交五个查询，只在停顿后提交最终词一次。干净单票前端 172 文件、1871/1871，两种构建均通过；非真实 Tauri WebView。16：相同的图标通知原先唤醒 49 个无关订阅，修复后为 0；可见区的预加载/行任务峰值从 40 降为 8/4，20 个目标图标都返回。单票前端 1898/1898，两种构建通过。17：Chromium 156 上，两个真实延迟到达的 256×192 PNG 各使旧版阅读位置偏移 176 px，选区 `[2,10]` 丢失；修复后两次偏移均 0，选区和节点保持，用户开始滚动后不会被强拉回。重复的索引查询从 509,994／32,391 降为预建后 0／0；48 项缓存有界。单票前端 1904/1904，两种构建通过。18：独立树前端 1893/1893；含 16/17 的最终组合 176 文件、1915/1915。旧冷路由导入真实耗时曾达 1208 ms，测试在真实侧栏 focus 预热后等待模块就绪，未延长断言时限；另测慢导入正反例。相同离屏 Chromium、冷配置、回环、实际首页首卡，前后各 3 次：稳定版发布资产 + 注入 Demo IPC（不是原生）由 1,094,133 降到 822,940 字节，减 24.79%；Demo 1,500,107→1,237,403 字节，减 17.51%。四次绑定同源的构建通过；未达到建议的 40%，也没有声称 GPU 或原生 WebView 提速。 |
+| [S06 · GPUI 目录索引、图像与离屏视图](specs/06-gpui-render/spec.md) | 19–21 | `e9a6f5f2`（19）、`e5a47acf`（20）、`1ef6c691`（21） | 21：离屏的四个视图各 24 次通知→0，同列 resize 24→0，跨列仍为 1；五路弹窗的 Tab、Escape 和焦点恢复实测通过。首轮被拒绝方案不交付。最终常驻方案在七对测试中的设置页整回合 p95 配对差 +16.08 ms；另做 15 个独立进程的预热分段对照，旧槽与常驻槽各段差均在同 ELF 的 A/A 波动内。未宣称零延迟回退或原生 FPS。Linux GPUI TestPlatform：相同 1,000 行滚动并接收无关通知，90 帧的全目录克隆从 180,180 次降至 0；无其他编译的静默轮，CPU 16.29→15.14 s，峰值 RSS 87.0→83.7 MiB，p95 225.9→192.7 ms，但两边 90/90 帧均超过 16.7 ms。19 净源 GPUI 462 通过、0 失败、3 既有忽略、3 指定沙箱排除。20 透明 PNG 2048×1024 的 BGRA 保留体积由 8 MiB 到 128 KiB，后台缩图增加 CPU 时间；同一静态文件在 305 秒、24 小时不再重读，显式失效仍读新图。20 的三个额外临时探针各自运行通过；覆盖集完整 GPUI 462 通过、0 失败、6 ignored（含这 3 个探针）、3 指定排除。原生窗口/GPU 和阶段终验另计。 |
+| [S07 · 启动聚合、视图取消与稳定版自更新](specs/07-shared-capabilities/spec.md) | 22–25 | `28162870`（22）、`3ec96b36`（23）、`30285a80`（24）、`5216f0bf`（25 有限候选，未签收） | 22：同输入的稳定版冷启动 3 次监控 IPC 均 13→6；20 个缺失平台回填 20→1。实跑 SQLite 设置全表读取：首帧前 1、同修订聚合 0、修改后 1。两壳真实同名重登迟到先红后绿，新会话同一项仍正常。Web 1,951/1,951、GPUI 468 通过（3 原 ignored、3 云端过滤）、Tauri 与 39 勘误组合 27/27、Core 223 通过（11 原 ignored）、Net 138/138，架构 24/24，双构建通过。未把 IPC 数当作原生首绘耗时。23：备份由 5 次 IPC 降为 1 次；两端互相恢复实际文件并重开两份 SQLite，凭据与私有偏好均未导出。Core 223 通过（11 既有忽略）、DB 134/134、Tauri 29/29、架构 24/24，Web 1958/1958、两种构建通过。24：两个视图共享一个图标只发一次回环 HTTP；关闭视图立即取消其读取，丢弃回执后两笔持久写仍顺序完成。60 项图标预热峰值 60→12，60 项均结算。真实 GPUI 全量 481 通过、0 失败、3 既有 ignored、仅 3 项云端过滤；原 V5 两个真失败保留在工单，最终同一测试二进制均通过。精确受测组合含 23，工作区全目标检查和差异检查均通过；未进行原生窗口或系统对话框验收。25：稳定版默认仍走原 updater，候选通过同一 Core 门面。两种构建各编出不同 Linux ELF：真实注册的 Tauri MockRuntime IPC 各 1/1；GPUI 自更新定向 5/5、Core 2/2、Desktop 18/18、架构 24/24、严格 Clippy 通过。前端同一候选全量单 worker 1894/1894；先前并行轮有两条旧设置页超时（1892/1894），未放宽时限。含 18 的冷设置页中/英均进入正确分支；Demo 实际完成取消、原 offer 重试与模拟重启。未验证三平台正式签名产物的原生升级及失败恢复链，未启用切换或修改 CI，不算 25 关闭。 |
+| [S08 · 共享资源、领域规则与长列表](specs/08-shared-models/spec.md) | 26–28 | `88b2fbd8`（26）、`b1269d84`（27）、`df6ad41b`（28） | 26：两壳从一个资源目录使用中/英文；每种语言 1,367 个键、对应占位零差异，只移除已证实不再使用的 43 键。CSS 两种画布颜色、字重、别名的四个真实修改都能触发对应回归，恢复后通过。保留旧设置搜索词，前端按语言分包。GPUI 477 通过（3 既有忽略、仅 3 云端过滤）、架构 24/24、Web 1964/1964，稳定与 Demo 均构建。 27：Core 对真实 SQLite 详情预排序，保留实际扁平资产、下载能力和手动选择；GPUI 实际详情六次重绘的重复排序 12→0。Core 223 通过（11 既有忽略），Model 53、Assets 24、Catalog 463、架构 24、Tauri 30、GPUI 485（3 既有忽略、仅 3 个云 socket 过滤），Web 1971/1971，双构建和严格 Clippy 通过。 28：200 项时五个列表的首屏实际挂载由 200 降到 16–19，保留远处键盘导航与搜索回焦。GPUI 六次构造从 1,200 降到推广 72、作者 24；20 次进度帧详情重建 40→0。 |
+| [S09 · 数据库、目录与事件性能评估](specs/09-performance-evaluation/spec.md) | 29–30 | `83275eda`（29）、`f6af5594`（30） | 在 12 和更早前置均签收后的 `0e62299c` 固定库上，WAL/内存 × 3 种实现 6/6 正反例；两档各 7 轮配对（42 个正式进程，另 6 个热身）。在忙档，原锁／串行／只读池的读等待 p95 中位数为 127.621 / 82.255 / 69.632 ms；按同轮比较，池仅 4/7 优于原锁，低于事前 6/7 门槛。忙档部分请求被拒，权威库存读仍为 89.023 ms，小档写 p95 又超预算。完整逐轮表和离线命令随票；不启用连接池。30：目录 70 个正式进程，事件 112 个正式进程；都未达到生产采用条件，详见下表。 |
+| [S10 · HTTP 连接池、重试与请求合并](specs/10-http-requests/spec.md) | 31–33 | `1095f2c3`（31）、`ec01f3a8`（32）、`4f3349f9`（33）、`6a159dcc`（严格 lint） | 31：六次交替超时请求的 TCP 连接 6→1；20 个并发传输错误，系统代理探测 20→1，三轮一致。Net 132 通过，Desktop 376 通过（4 已有 ignored），趋势 18 通过。32：同一回环慢响应，80 ms 总预算三轮在 81、83、82 ms 中止；无 Content-Length 的 1 MiB 响应，三轮均在读取时拒绝超过 64 KiB 的正文。Net 137/137、Catalog 462/462；安装包仍沿用独立流式下载。33：相同 TLS 回环、完整路径计数，三个配对中 5 个并发详情读取上游 25 次降到 5 次（每一类资源各取一次），5 个并发日报降为 1 次；首位退出后接手、末位退出断开、不同实例/账号隔离、迟到 200/401 与强制路径分流实测通过。Catalog 459、Core 224（11 原有忽略）、Net 143，合计 826 通过、0 失败；独立冻结 `4f3349f9` 后工作区全目标编译、格式、差异检查均通过。 34 的合并检查暴露 33 的重复属性与过多参数；独立勘误后，三包 strict Clippy、force/非 force SQLite、实际 HTTP 401 与 ETag/304 均重新验证。 |
+| [S11 · 任务关停、实例隔离与缓存维护](specs/11-runtime-lifecycle/spec.md) | 34–37 | `76ea970c`（34）、`ee0d6c28`（35）、`439e87d5`（36）、`fca9fd1a`（37） | 34：共享实例图标 HTTP 活跃响应体峰值 12→8、跨详情 checksum 峰值 6；旧两代真实慢连接断开。已受理的 5 MB 安装及 SQLite 写入即使丢弃回执仍完成，重启读回。真实 Tauri mock 的建桥/不建桥两组各仍有 1 个由 Mock 保留的 Core 引用，桥自身额外引用实际释放，不冒称整个原生进程已清空。Core 226 通过（11 既有忽略）、Catalog 462、Net 143、Tauri 31、GPUI 486（3 既有忽略、仅 3 个云 socket 过滤），架构 24/24、工作区全目标编译、相关 strict Clippy 和格式通过。 35：修复按实例选择传输、告警、README 与目录缓存；最终双 Runtime 测试并行启动、本地数据独立，不需要凭据或串行全局锁。冻结最终 Net 145、Catalog 465、Core 226（11 既有忽略），合计 836 通过、0 失败。 36：同一暂停时钟中即时广播 0→50 条，候选两个真实 SQLite 提交（含退出），设置、启动和 Lagged 能读到未落盘的最新值。修复默认深 README 栈红、清除两种配额时的精确事件顺序；最终 Core 234、DB 134、Net 145、Catalog 465、GPUI 491、Tauri 33、架构 24、Web 1,980 均通过，双 Web 构建、工作区 strict Clippy 与格式通过。 37：实际锁外扫描和发布使用同一实例的互斥边界，保护新发表、手选图标。暂停钟 3 秒/6 小时边界与退出复验，实际文件和 SQLite 子进程重开后保持恢复记录。四类 DAO、部分扫描、锁竞争和回滚有定向回归。 |
+| [S12 · 本地资产协议、色调与分页缓存](specs/12-assets-and-caches/spec.md) | 38–41 | `f89e0ab1`（38）、`06b71b07`（前端 CSP 守卫）、`b4c9a318`（39，原生门禁）、`ad832d27`（39，latest IPC 勘误） | 366 张同图、31 轮：IPC JSON 24,099,271→23,059 字节，构造中位 177.305→1.923 ms；冷开图片的 18,066,858 字节另计，非端到端页面性能。Tauri 实际 crate 本地协议 7/7，架构 15/15，Tauri 包编译/严格 Clippy/格式通过。Linux 裸宿主包归属不可证，原全部测试 exit 101；同一批测试二进制在私有真实 dpkg 数据库 17/17。前端旧 CSP 守卫在合并树误拒本地图标，保留该红测；修正后 9 文件 64/64，两个本地图标来源只允许在 img-src，放进 connect-src 的冻结配置负控按预期被拒；TypeScript 编译通过。39 的真实 Tauri IPC：366 张图片的图标批量返回，兼容路径 24,036,319 B，协议候选 23,425 B；独立的空词搜索仍是 284,802 B。Chromium 5 次/模式，保留 120 个缓存项后，兼容路径 7,950,384 B、候选 85,556 B，反向重访两者均没有追加 IPC。Tauri 23/23、数据库定向 1/1、Web 1,943/1,943，稳定与 Demo 构建均通过；Windows WebView2、macOS WKWebView 及 Linux WebKitGTK 仍未原生验收，所以默认保留旧路径，39 保持 needs-triage，其下游 40、41 不签收。 |
+| [S13 · 安装恢复、扫描与错误分类](specs/13-installer-reliability/spec.md) | 42–45 | `bf8c785b`（42）、`f29e2a42`（43）、`4ce7f99a`（44）；组合门 `439e87d5` | 42：真实第二 SQLite 连接写入冲突后恢复可运行旧版；四个 SIGKILL 时点、受阻回滚和重复重启验证通过。Desktop 安装 354 通过（4 既有忽略）、Core 安装 E2E 59 通过（11 既有忽略）、DB 133/133；Windows GNU 含测试交叉编译通过，不代表 Windows/macOS 原生。43：52 MiB AppImage、含 32 个子目录的 ZIP 夹具（含 8 MiB 文件）在原版大文件校验时阻塞单线程 Tokio；修复后 22 次真实校验期间均能响应心跳。未宣称哈希本身更快。Desktop 安装 358 通过、Core 211 通过；Windows GNU 含测试交叉编译。44：Linux scanner 78 通过，3 个既有 ignored，0 filtered。Windows GNU `cargo check --locked -p yezi-scanner --all-targets --target x86_64-pc-windows-gnu` 通过，未在 Windows 上运行。 阶段独立同源全仓 2,125 通过、0 失败，Web 1,980/1,980 和双构建通过。45 因 41→39 未签收，没有实施。 |
+| [S14 · 按实测启用的核心重构](specs/14-conditional-rollout/spec.md) | 46–48 | 评估见 29、30；最终源码 `fca9fd1a` | 三项均 keep，46–48 不实施；同源终检结果见下。无 adopt 实施或平台放行声明。 |
+
+## 运行环境与基线
+
+- 改动前：Linux / Rust 1.100.1 / pnpm 10.33.0。原始提交 `78bd06c8` 的 Tauri TypeScript 类型检查通过；Vitest 单 worker 170 文件、1,856 个用例全部通过。仓库未定义 `pnpm test` 脚本，实际执行包内 Vitest。
+- 原始 Demo 冷启动：Chromium 156 新配置目录、回环 HTTP，三次均加载 11 个 JS（1,340,065 字节）与 2 个 CSS（147,389 字节）。10 次、每次间隔 200 ms 的下载进度或更新进度均导致 App、Sidebar 各 10 次渲染；抽查的四张 AppCard 合计 0 次。浏览器中的稳定版门禁页不代表原生 WebView。
+- S04/S05 纯提交 `f2f4b15f`：工作区格式、`cargo check --locked --workspace --all-targets`、相对初始提交的差异检查均通过；两阶段 Rust 源完全相同。check 留下一处测试闭包未用参数，随后由 `b5321817` 清除；12 的两个 GPUI strict Clippy 问题（末尾 return 与设置回执 tuple）由 `2248d222` 单独修正，精确修正后的格式和 GPUI 全目标 strict Clippy 均过。
+- 此云环境的私有 AF_UNIX 监听返回 EPERM；普通/获准隔离运行的 Xorg/dummy 均无法创建监听。尚无原生 GPUI 帧时、滚动或窗口峰值内存实测。GPUI/全工作区测试只应用本地覆盖文件规定的三项 socket 过滤，其他机器和 CI 不修改。
+
+- S06 组合源码 `1ef6c691`（含 22 与 39 的独立勘误），新导出、重新编译本仓库包；格式、全目标编译、全工作区 strict Clippy、架构守卫 24/24、相对基线差异检查通过。Cargo 全工作区 32 个测试/文档目标，按各目标末次摘要去除递归子进程重复统计：**2,079 通过、0 失败、21 既有 ignored、仅 3 条云端 socket 过滤**；其中 GPUI 474 通过、3 既有 ignored、3 过滤。manual_archive 的实际二进制在真实私有 dpkg 库执行；未在用户系统安装。独立前端 180 文件/1,951 用例通过，稳定和 Demo 两个构建通过。
+- S09 精确签收快照 `0247e2b1` 的格式、冻结全工作区 all-targets 编译以及差异检查均通过。
+
+- S08：冻结组合源码 `df6ad41b`，重新编译工作区包，格式、全目标编译、严格 Clippy、架构 24/24、差异检查全过；Cargo 全仓 34 个二进制或文档目标，按各目标最终摘要计 2,109 通过、0 失败、21 既有忽略、只过滤 3 个本机 Unix socket 用例。GPUI 490 通过、3 既有忽略、同样 3 项过滤。Tauri 系统包夹具使用私有真实 dpkg 数据库。前端同一冻结源码 186 文件、1,979/1,979 通过，锁定依赖离线安装，稳定版和 Demo 构建均通过。
 
 ## 条件实施结论
 
@@ -29,10 +41,27 @@
 
 | 项目 | 评估 | 条件工单 | 结论与复测证据 |
 |---|---|---|---|
-| 数据库连接池 | [29](specs/09-performance-evaluation/issues/29-db-concurrency-evaluation.md) | [46](specs/14-conditional-rollout/issues/46-dbpool-rollout.md) | — |
-| 目录快照 | [30](specs/09-performance-evaluation/issues/30-event-and-catalog-evaluation.md) | [47](specs/14-conditional-rollout/issues/47-catalog-snapshot.md) | — |
-| 事件总线 | [30](specs/09-performance-evaluation/issues/30-event-and-catalog-evaluation.md) | [48](specs/14-conditional-rollout/issues/48-eventhub-optimization.md) | — |
+| 数据库连接池 | [29](specs/09-performance-evaluation/issues/29-db-concurrency-evaluation.md) | [46](specs/14-conditional-rollout/issues/46-dbpool-rollout.md) | **DbPool: keep**。上述收益未过预设门槛，46 保持 `needs-triage`，不作生产改造，不算作已实施。 |
+| 目录快照 | [30](specs/09-performance-evaluation/issues/30-event-and-catalog-evaluation.md) | [47](specs/14-conditional-rollout/issues/47-catalog-snapshot.md) | **Catalog: keep**。大档搜索单项 13.870→10.124 ms（7/7），但混合读 91.346→100.951 ms、同步 90.904→110.308 ms，未通过预设综合及同步门槛。保留现有目录路径，未实施 47。 |
+| 事件总线 | [30](specs/09-performance-evaluation/issues/30-event-and-catalog-evaluation.md) | [48](specs/14-conditional-rollout/issues/48-eventhub-optimization.md) | **EventHub: keep**。四订阅压力场景有收益；双壳实际各用一条流。忙档单订阅的每次投递 p95 只减 1.878 µs，未到 2 µs；包含消费时仅 3/7 轮改善。保留现有事件路径，未实施 48。 |
 
-## 最终候选
+## 最终候选与未完成项
 
-记录候选 SHA、构建模式、平台、执行命令、通过与跳过项、性能对照以及仍需验证的行为。隔离测试和目标平台实测分别记录。
+**状态：可交付 049 增量，但不满足专题发布条件。** 48 张票中 40 张已签收（其中 29、30 是评估，不是两项新运行时架构）：
+
+| 状态 | 工单 | 判定和下一步 |
+|---|---|---|
+| 已签收（40） | 01–24、26–38、42–44 | 各票 Comments 记录实际提交、基线、测试和限制。048 已经在基线上，不是本次新增。 |
+| 已做兼容候选，原生环境未验（2） | 25、39 | 25 仍需签名的 Windows NSIS、macOS 两架构、Linux AppImage 与已装正式 deb 的真实升级、失败和恢复；39 仍需 WebView2、WKWebView、WebKitGTK 的实际 CSP、离线图片与刷新行为。见两票的复验说明。保留旧默认路径，不因云端测试放行。 |
+| 直接前置未满足（3） | 40、41、45 | 40、41 等 39，45 等 41。本次未做这些生产迁移。 |
+| 实测保留（3） | 46、47、48 | 独立测量均未达到预设启用条件：DbPool、Catalog 快照和 EventHub 三项均 keep。未实施，不算作失败或已完成。 |
+
+### 同源门禁
+
+- 精确起点：`78bd06c87d54540b2165e88e027f20af736dbdb8`；最终受测生产/测试源码提交：`fca9fd1a2e5de6c3dda0c4e994088c4280b803cd`，树 `a9a769da14855cdf1be7a71b0f4f3d733a002df4`。其后的提交只补工单与验收文档。
+- Linux x86_64，Rust 1.100.1、pnpm 10.33.0。两套独立源码归档均按 Git 清单核对，不复用受测工作区包；Cargo 只复用已有外部依赖。运行 `cargo fmt --all -- --check`、`cargo check --locked --offline --workspace --all-targets`、`cargo clippy --locked --offline --workspace --all-targets -- -D warnings`、`cargo test --locked --offline -p yezi-core --test architecture_guards` 及 `git diff --check`，全部通过。
+- `cargo test --locked --offline --workspace --no-fail-fast` 在独立可写用户目录、私有真实 dpkg fixture、默认栈下串行执行（附 3 项下述过滤）：34 个 Rust 测试或文档目标，按每个目标最终摘要避免自启子进程重复计数。**2,137 通过、0 失败、21 既有 ignored、3 项云端过滤**。其中 Core 238、Catalog 468、DB 139、Net 145、GPUI 491 通过。
+- 仅在这次云环境过滤 GPUI 的 `single_instance::tests::dropping_guard_wakes_blocked_server_thread`、`single_instance::tests::secondary_forwards_deeplink_and_oversized_frame_is_dropped`、`single_instance::tests::stale_unix_socket_is_cleaned_up_and_rebound`。未提交本地覆盖规则，未修改 CI，未把这些用例算作通过。
+- 同一最终源码锁定依赖离线安装，`pnpm --dir apps/tauri check`（单 worker，含 TypeScript 与 Vitest）**186 文件、1,980/1,980 通过**；`build` 和 `build:demo` 均成功。项目没有另一个 `test` 脚本，没有虚报执行。
+- 已完成的 S13 票也曾在 `439e87d5` 的独立整仓门得到 2,125/0、Web 1,980/1,980。以上最后同源整仓对 S11、已完成的安装路径与 S14 三项 keep 后的实际源码复测，**不代替 25、39 或被阻塞的 45**。
+- 双壳的结构约束、业务数据/顺序与性能指标分别核对；已覆盖成果用真实 SQLite、受控回环响应、GPUI TestPlatform、隔离 Chromium、Tauri MockRuntime 等明确区分。没有在真实 Windows、macOS 或 Linux 桌面 WebView 完成原生验收，未实测全部平台帧时或生产分发。未推送、未发 PR、未发布。

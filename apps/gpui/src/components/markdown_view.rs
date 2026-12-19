@@ -1512,6 +1512,7 @@ impl MarkdownDocument {
                 return doc.clone();
             }
         }
+        crate::frame_trace::count("28.markdown.prepare");
         let mut urls = Vec::new();
         let mut seen = HashSet::new();
         let prepared =

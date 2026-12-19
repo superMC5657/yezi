@@ -1,7 +1,7 @@
 //! `repo_card_cache` 持久化 DAO：未收录应用的单仓轻量富卡缓存。
 
 use super::{clean, now_secs, Database, BATCH_CHUNK};
-use rusqlite::{params, OptionalExtension, Result};
+use rusqlite::{params, Result};
 use std::collections::{HashMap, HashSet};
 use yezi_model::catalog_models::{
     is_placeholder_description, is_placeholder_license, is_placeholder_version,
@@ -139,7 +139,7 @@ pub(crate) fn sanitize_card_icon(icon: &str) -> String {
     if lower.starts_with("data:") || yezi_model::icon_meta::is_readme_body_image(t) {
         return String::new();
     }
-    if lower.starts_with("https://") || lower.starts_with("http://") {
+    if yezi_model::CatalogItem::is_remote_http_icon(&lower) {
         t.to_string()
     } else {
         String::new()
@@ -413,16 +413,14 @@ fn dedup_canonical_ids<'a>(raws: impl IntoIterator<Item = &'a str>) -> Vec<Strin
 impl Database {
     fn get_card_row(&self, id: &str) -> Result<Option<CardRow>> {
         let sql = format!("SELECT {SELECT_COLS} FROM repo_card_cache WHERE id = ?1 LIMIT 1");
-        self.conn
-            .query_row(&sql, params![id], row_to_card)
-            .optional()
+        self.query_row_opt_cached(&sql, params![id], row_to_card)
     }
 
     fn is_cataloged_card_id(&self, id: &str) -> Result<bool> {
         self.record_exists(
-            "SELECT 1 FROM catalog_apps WHERE lower(id) = ?1
+            "SELECT 1 FROM catalog_apps WHERE id = ?1
              UNION ALL
-             SELECT 1 FROM custom_apps WHERE lower(id) = ?1 AND archived = 0
+             SELECT 1 FROM custom_apps WHERE id COLLATE NOCASE = ?1 AND archived = 0
                 AND status IN ('collected', 'local_collected', 'submitted')
              LIMIT 1",
             params![id],
@@ -528,8 +526,8 @@ impl Database {
         for chunk in ids.chunks(BATCH_CHUNK / 2) {
             let ph = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
-                "SELECT lower(id) FROM catalog_apps WHERE lower(id) IN ({ph}) \
-                 UNION SELECT lower(id) FROM custom_apps WHERE lower(id) IN ({ph}) \
+                "SELECT lower(id) FROM catalog_apps WHERE id IN ({ph}) \
+                 UNION SELECT lower(id) FROM custom_apps WHERE id COLLATE NOCASE IN ({ph}) \
                  AND archived = 0 AND status IN ('collected', 'local_collected', 'submitted')"
             );
             let params = chunk.iter().chain(chunk.iter());
@@ -756,6 +754,7 @@ impl Database {
         raw_ids: &[String],
         now: i64,
     ) -> Result<HashMap<String, StoredRepoCard>> {
+        self.in_write_scope(|| {
         let ids = dedup_canonical_ids(raw_ids.iter().map(String::as_str));
         let mut out = HashMap::new();
         for chunk in ids.chunks(BATCH_CHUNK) {
@@ -788,6 +787,7 @@ impl Database {
             }
         }
         Ok(out)
+        })
     }
 
     /// 清除已转正 / 已入本地库的单仓富卡行。

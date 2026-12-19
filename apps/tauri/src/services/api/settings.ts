@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 import type {
   CustomScanDirEntry,
   DeepLinkAction,
@@ -52,6 +53,39 @@ export async function exportBackupFile(fileName: string, content: string): Promi
   return tauriInvoke<string | null>(CMD.exportBackupFile, { fileName, content });
 }
 
+export interface BackupExport {
+  path: string;
+  favorites: number;
+  watched: number;
+}
+
+export function exportBackupTo(fileName: string) {
+  return tauriInvoke<BackupExport | null>(CMD.exportBackupTo, { fileName });
+}
+
+export interface HostQuota {
+  host: string;
+  rate_limit_remaining: number | null;
+  rate_limit_limit: number | null;
+  rate_limit_reset: number | null;
+}
+
+export function listHostQuotas() {
+  return tauriInvoke<HostQuota[]>(CMD.listHostQuotas);
+}
+
+export function onQuotaUpdated(handler: (quota: HostQuota) => void) {
+  return listen<HostQuota>('yezi://quota-updated', ({ payload }) => handler(payload));
+}
+
+export function uiPrefsGet(key: string) {
+  return tauriInvoke<string | null>(CMD.uiPrefsGet, { key });
+}
+
+export function uiPrefsSet(key: string, value: string, onlyIfMissing = false) {
+  return tauriInvoke<string>(CMD.uiPrefsSet, { key, value, onlyIfMissing });
+}
+
 export async function getLogDir(): Promise<string> {
   return tauriInvoke<string>(CMD.zlogGetDir);
 }
@@ -66,4 +100,33 @@ export async function openUrl(url: string): Promise<void> {
   if (!trimmed) throw new Error('empty url');
   if (!/^https?:\/\//i.test(trimmed)) throw new Error(`unsupported url scheme: ${trimmed}`);
   await tauriInvoke(CMD.openUrl, { url: trimmed });
+}
+
+/** Local snapshot with independent optional slices; omitted does not mean empty. */
+export interface StartupSnapshot {
+  generation: number;
+  settings?: Record<string, string>;
+  favorites?: string[];
+  watched?: { app_id: string }[];
+  watch_notifications?: import('../../types').WatchUpdatedPayload[];
+  update_rules?: import('../../types').UpdateRule[];
+  custom_apps?: import('../custom').DraftEntryWire[];
+  cached_updates?: import('../../types').UpdateItem[];
+  oauth_user?: import('../../types').OAuthUser | null;
+  oauth_refresh_needed?: boolean;
+  downloads: (import('../../types').DownloadProgressPayload & { updated_at: number })[];
+  host_quotas?: HostQuota[];
+  startup_catalog_sync_token?: number;
+}
+
+export function getStartupSnapshot() {
+  return tauriInvoke<StartupSnapshot>(CMD.getStartupSnapshot);
+}
+
+export function getStartupCatalogSyncToken() {
+  return tauriInvoke<number | null>(CMD.getStartupCatalogSyncToken);
+}
+
+export function acknowledgeStartupCatalogSync(token: number) {
+  return tauriInvoke<boolean>(CMD.acknowledgeStartupCatalogSync, { token });
 }

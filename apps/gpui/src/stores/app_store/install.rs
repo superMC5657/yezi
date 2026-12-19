@@ -853,34 +853,51 @@ impl AppStore {
             return;
         };
         let app_name = self.installed_display_name(app_id);
-        let locale = Locale::current(cx);
-        match global.core.installer().unmanage_app(app_id) {
-            Ok(_) => {
-                self.library.remove_installed_key(&key);
-                self.library.remove_updates_for(app_id);
-                self.push_toast_internal(
-                    t_args(
-                        locale,
-                        "toast.unmanage_success",
-                        &[("name", app_name.as_str())],
+        let app_id = app_id.to_owned();
+        let requested = app_id.clone();
+        let core = Arc::clone(&global.core);
+        let installer = core.installer();
+        self.inventory_mutations_pending += 1;
+        self.library.begin_inventory();
+        spawn_core(
+            cx,
+            async move {
+                core.blocking(move || installer.unmanage_app(&requested))
+                    .await
+            },
+            move |store, result, cx| {
+                store.inventory_mutations_pending -= 1;
+                let locale = Locale::current(cx);
+                match result {
+                    Ok(_) => {
+                        store.library.remove_installed_key(&key);
+                        store.updates_revision = store.updates_revision.wrapping_add(1);
+                        store.library.remove_updates_for(&app_id);
+                        store.push_toast_internal(
+                            t_args(locale, "toast.unmanage_success", &[("name", &app_name)]),
+                            NoticeTone::Success,
+                            cx,
+                        );
+                    }
+                    Err(error) => store.push_toast_internal(
+                        t_args(
+                            locale,
+                            "toast.uninstall_failed",
+                            &[("error", &error.to_string())],
+                        ),
+                        NoticeTone::Error,
+                        cx,
                     ),
-                    NoticeTone::Success,
-                    cx,
-                );
+                }
+                if store.inventory_mutations_pending == 0
+                    && (store.library.check_after_inventory || store.inventory_refresh_deferred)
+                {
+                    store.refresh_installed_apps(cx);
+                }
                 cx.notify();
-            }
-            Err(err) => {
-                self.push_toast_internal(
-                    t_args(
-                        locale,
-                        "toast.uninstall_failed",
-                        &[("error", err.to_string().as_str())],
-                    ),
-                    NoticeTone::Error,
-                    cx,
-                );
-            }
-        }
+            },
+        )
+        .detach();
     }
 
     pub fn probe_app_version(&mut self, app_id: &str, cx: &mut Context<Self>) {
@@ -982,6 +999,40 @@ impl AppStore {
         .detach();
     }
 
+    pub(crate) fn persist_rule_change(
+        &mut self,
+        app_id: String,
+        change: impl FnOnce(yezi_core::services::UpdatesFacade, &str) -> yezi_core::AppResult<bool>
+            + Send
+            + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<tokio::sync::oneshot::Receiver<yezi_core::AppResult<bool>>> {
+        let global = YeziGlobal::try_global(cx)?;
+        let updates = global.core.updates();
+        let pending = global.writes.enqueue(
+            &global.tokio,
+            Arc::clone(&global.core),
+            format!("rules:{}", canonical_lookup_id(&app_id)),
+            move || change(updates, &app_id),
+        );
+        self.update_rules_revision = self.update_rules_revision.wrapping_add(1);
+        let (ack, result) = tokio::sync::oneshot::channel();
+        cx.spawn(async move |this, cx| {
+            let result = pending
+                .await
+                .unwrap_or_else(|error| Err(yezi_core::AppError::new(error.to_string())));
+            if result.is_ok() {
+                let _ = this.update(cx, |store, cx| {
+                    store.refresh_update_rules(cx);
+                    store.refresh_cached_updates(cx);
+                });
+            }
+            let _ = ack.send(result);
+        })
+        .detach();
+        Some(result)
+    }
+
     pub fn set_app_frozen(
         &mut self,
         app_id: &str,
@@ -989,37 +1040,25 @@ impl AppStore {
         silent_toast: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+        let Some(result) = self.persist_rule_change(
+            app_id.to_owned(),
+            move |updates, id| updates.set_app_frozen(id, is_frozen),
+            cx,
+        ) else {
             return;
         };
-        let locale = Locale::current(cx);
-        match global.core.updates().set_app_frozen(app_id, is_frozen) {
-            Ok(_) => {
-                if let Ok(rules) = global.core.updates().get_update_rules() {
-                    self.library.update_rules = rules;
-                }
-                if let Ok(cached) = global.core.updates().get_cached_updates() {
-                    self.library.replace_updates(cached);
-                }
-                if !silent_toast {
-                    let key = if is_frozen {
-                        "toast.rule_locked"
-                    } else {
-                        "toast.rule_unlocked"
-                    };
-                    self.push_toast_internal(
-                        t_args(locale, key, &[("id", app_id)]),
-                        NoticeTone::Success,
-                        cx,
-                    );
-                }
-                cx.notify();
-            }
-            Err(err) => {
-                if !silent_toast {
-                    self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
-                }
-            }
+        if !silent_toast {
+            let app_id = app_id.to_owned();
+            let key = if is_frozen {
+                "toast.rule_locked"
+            } else {
+                "toast.rule_unlocked"
+            };
+            self.rule_toast(
+                result,
+                move |locale| t_args(locale, key, &[("id", &app_id)]),
+                cx,
+            );
         }
     }
 
@@ -1030,37 +1069,48 @@ impl AppStore {
         silent_toast: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+        let version = version.map(str::to_owned);
+        let requested = version.clone();
+        let Some(result) = self.persist_rule_change(
+            app_id.to_owned(),
+            move |updates, id| updates.set_app_skip_version(id, requested.as_deref()),
+            cx,
+        ) else {
             return;
         };
-        let locale = Locale::current(cx);
-        match global.core.updates().set_app_skip_version(app_id, version) {
-            Ok(_) => {
-                if let Ok(rules) = global.core.updates().get_update_rules() {
-                    self.library.update_rules = rules;
-                }
-                if let Ok(cached) = global.core.updates().get_cached_updates() {
-                    self.library.replace_updates(cached);
-                }
-                if !silent_toast {
-                    let msg = match version {
-                        Some(v) => t_args(
-                            locale,
-                            "toast.skip_version",
-                            &[("id", app_id), ("version", v)],
-                        ),
-                        None => t_args(locale, "toast.restore_rules", &[("id", app_id)]),
-                    };
-                    self.push_toast_internal(msg, NoticeTone::Success, cx);
-                }
-                cx.notify();
-            }
-            Err(err) => {
-                if !silent_toast {
-                    self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
-                }
-            }
+        if !silent_toast {
+            let app_id = app_id.to_owned();
+            self.rule_toast(
+                result,
+                move |locale| match version {
+                    Some(version) => t_args(
+                        locale,
+                        "toast.skip_version",
+                        &[("id", &app_id), ("version", &version)],
+                    ),
+                    None => t_args(locale, "toast.restore_rules", &[("id", &app_id)]),
+                },
+                cx,
+            );
         }
+    }
+
+    fn rule_toast(
+        &mut self,
+        result: tokio::sync::oneshot::Receiver<yezi_core::AppResult<bool>>,
+        success: impl FnOnce(Locale) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = result.await else { return };
+            let _ = this.update(cx, |store, cx| match result {
+                Ok(_) => {
+                    store.push_toast_internal(success(Locale::current(cx)), NoticeTone::Success, cx)
+                }
+                Err(error) => store.push_toast_internal(error.to_string(), NoticeTone::Error, cx),
+            });
+        })
+        .detach();
     }
 }
 

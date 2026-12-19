@@ -7,6 +7,7 @@ import { closeWindow, minimizeWindow, toggleMaximizeWindow, watchWindowMaximized
 
 interface TitleBarProps {
   searchQuery: string;
+  onSearchFocus?: () => void;
   onSearchDraft?: (q: string) => void;
   onSearchChange: (q: string) => void;
   theme: 'light' | 'dark';
@@ -17,8 +18,9 @@ interface TitleBarProps {
   onToggleSidebar?: () => void;
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({
+export const TitleBar = React.memo(function TitleBar({
   searchQuery,
+  onSearchFocus,
   onSearchDraft,
   onSearchChange,
   theme,
@@ -27,7 +29,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onToggleLanguage,
   isSidebarCollapsed = false,
   onToggleSidebar,
-}) => {
+}: TitleBarProps) {
   const { t, i18n } = useTranslation();
   const currentLang = language || i18n.language || 'zh-CN';
   const [localQuery, setLocalQuery] = useState(searchQuery);
@@ -69,7 +71,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   }, []);
 
   useEffect(() => {
-    setLocalQuery(searchQuery);
+    if (debounceTimerRef.current === null) setLocalQuery(searchQuery);
   }, [searchQuery]);
 
   useEffect(() => watchWindowMaximized(setIsMaximized), []);
@@ -103,14 +105,15 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       debounceTimerRef.current = null;
     }
     if (!val.trim()) {
-      onSearchChange('');
+      React.startTransition(() => onSearchChange(''));
       return;
     }
-    // 立即通知上层清空旧在线残留并同步当前输入词，再防抖执行本地检索
+    // Invalidate obsolete work immediately, but keep the draft here until committed.
     onSearchDraft?.(val);
     // 250ms 防抖响应（纯本地内存搜索，不写/读历史）
     debounceTimerRef.current = setTimeout(() => {
-      onSearchChange(val);
+      debounceTimerRef.current = null;
+      React.startTransition(() => onSearchChange(val));
     }, 250);
   };
 
@@ -137,7 +140,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       setIsDropdownOpen(false);
       const query = localQuery.trim();
       // 搜索框回车仅立即执行本地搜索并记录搜索历史，在线搜索由用户在结果页显式点击触发
-      onSearchChange(localQuery);
+      React.startTransition(() => onSearchChange(localQuery));
       if (query) {
         tauriApi.recordSearchQuery(query).then(loadSearchHistory).catch(() => {});
       }
@@ -153,7 +156,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       debounceTimerRef.current = null;
     }
     setLocalQuery(query);
-    onSearchChange(query);
+    React.startTransition(() => onSearchChange(query));
     setIsDropdownOpen(false);
     tauriApi.recordSearchQuery(query).then(loadSearchHistory).catch(() => {});
   };
@@ -278,6 +281,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             onCompositionEnd={handleCompositionEnd}
             onKeyDown={handleKeyDown}
             onFocus={() => {
+              onSearchFocus?.();
               loadSearchHistory();
               setIsDropdownOpen(true);
             }}
@@ -405,4 +409,4 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
     </header>
   );
-};
+});

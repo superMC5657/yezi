@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::components::app_card::CardFocus as _;
+use crate::i18n::t_static;
 
 impl Render for CategoriesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -15,25 +16,34 @@ impl Render for CategoriesView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let (platform_empty, filtered_apps) = {
-            let s = self.app_store.read(cx);
-            (
-                s.platform_filter.is_empty(),
-                s.catalog_platform_filtered_apps(),
-            )
-        };
-        let (stats, max_count, total_count) = compute_category_stats(&filtered_apps);
         let selected_cat = self.selected_category.clone();
-        let current_meta = selected_cat.as_deref().and_then(|cid| {
+        let current_slot = selected_cat.as_deref().and_then(|cid| {
             CATEGORY_DEFINITIONS
                 .iter()
-                .find(|m| m.id.eq_ignore_ascii_case(cid))
-                .copied()
+                .position(|meta| meta.id.eq_ignore_ascii_case(cid))
         });
-        let selected_count = selected_cat
-            .as_deref()
-            .and_then(|cid| stats.iter().find(|e| e.meta.id == cid).map(|e| e.count))
-            .unwrap_or(0);
+        let current_meta = current_slot.map(|slot| CATEGORY_DEFINITIONS[slot]);
+        let (platform_empty, selected_count, hall) = {
+            let store = self.app_store.read(cx);
+            let filter = &store.platform_filter;
+            let selected_count = current_slot.map_or(0, |slot| {
+                store.catalog.category_count(
+                    &CATEGORY_KEYS,
+                    &filter.selected_platforms,
+                    &filter.resolved_other_ids,
+                    slot,
+                )
+            });
+            let hall = selected_cat.is_none().then(|| {
+                store.catalog.category_stats(
+                    &CATEGORY_KEYS,
+                    &filter.selected_platforms,
+                    &filter.resolved_other_ids,
+                )
+            });
+            (filter.is_empty(), selected_count, hall)
+        };
+        let total_count = hall.as_ref().map_or(0, |stats| stats.total_count);
         let cols_for_probe = cols_state.clone();
         let width_probe = canvas(
             move |bounds, _, cx| {
@@ -85,8 +95,8 @@ impl Render for CategoriesView {
                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                             .child(
                                 current_meta
-                                    .map(|m| t(locale, m.name_key).to_string())
-                                    .unwrap_or_else(|| t(locale, "categories.title").to_string()),
+                                    .map(|m| t_static(locale, m.name_key))
+                                    .unwrap_or_else(|| t_static(locale, "categories.title")),
                             ),
                     )
                     .child(CountBadge::new(if selected_cat.is_some() {
@@ -103,7 +113,7 @@ impl Render for CategoriesView {
                         .px(px(8.0))
                         .text_size(theme.typography.sm)
                         .icon(Icon::new(YeziIcon::ArrowLeft).size(px(13.0)))
-                        .label(t(locale, "categories.back_to_hall").to_string())
+                        .label(t_static(locale, "categories.back_to_hall"))
                         .on_click(move |_, _, cx| {
                             let _ = view_back.update(cx, |this, cx| {
                                 this.select_category(None, cx);
@@ -112,36 +122,43 @@ impl Render for CategoriesView {
                 )
             });
 
-        if selected_cat.is_none() {
-            // 分类大厅态：12 栅格 Bento（4 列时 2+4+4，前两张 Featured 加大规格）
-            let stats_len = stats.len();
-            let card_elements: Vec<AnyElement> = stats
-                .into_iter()
+        if let Some(stats) = hall {
+            // 分类大厅态：Bento 预览只查最高的几行，不复制目录。
+            let stats_len = CATEGORY_DEFINITIONS.len();
+            let max_count = stats.max_count;
+            let store = self.app_store.read(cx);
+            let card_elements: Vec<AnyElement> = CATEGORY_DEFINITIONS
+                .iter()
                 .enumerate()
-                .map(|(idx, stat)| {
-                    let cat_id = stat.meta.id;
+                .map(|(idx, meta)| {
+                    let cat_id = meta.id;
+                    let count = stats.count(idx);
+                    let previews = || {
+                        stats
+                            .preview(idx)
+                            .iter()
+                            .filter_map(|&i| store.catalog.full_merged_catalog_apps.get(i))
+                    };
                     let is_featured = idx < 2;
                     let is_featured_wide = is_featured && cols == 4;
                     let view_pick = cx.entity().downgrade();
-                    let count_text: SharedString = if stat.count > 0 {
+                    let count_text: SharedString = if count > 0 {
                         t_args(
                             locale,
                             "categories.apps_available",
-                            &[("count", &stat.count.to_string())],
+                            &[("count", &count.to_string())],
                         )
                         .into()
                     } else {
                         t(locale, "categories.no_apps_for_platform").into()
                     };
-                    let share_pct = if max_count > 0 && stat.count > 0 {
-                        (stat.count as f32 / max_count as f32).clamp(0.14, 1.0)
+                    let share_pct = if max_count > 0 && count > 0 {
+                        (count as f32 / max_count as f32).clamp(0.14, 1.0)
                     } else {
                         0.0
                     };
                     let name_limit = if is_featured { 3 } else { 2 };
-                    let preview_names: SharedString = stat
-                        .preview_apps
-                        .iter()
+                    let preview_names: SharedString = previews()
                         .take(name_limit)
                         .map(|a| a.core.name.clone())
                         .collect::<Vec<_>>()
@@ -164,7 +181,7 @@ impl Render for CategoriesView {
                     v_flex()
                         .id(SharedString::from(format!("category-card-{cat_id}")))
                         .group(card_group.clone())
-                        .card_focus(palette.brand_primary, t(locale, stat.meta.name_key))
+                        .card_focus(palette.brand_primary, t(locale, meta.name_key))
                         .w_full()
                         .h_full()
                         .min_h(px(card_min_h))
@@ -176,7 +193,7 @@ impl Render for CategoriesView {
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
                         .when(!theme.is_dark(), |d| d.shadow_2xs())
-                        .when(stat.count == 0, |this| this.opacity(0.58))
+                        .when(count == 0, |this| this.opacity(0.58))
                         .cursor_pointer()
                         .hover(|s| {
                             s.bg(palette.bg_card_hover)
@@ -212,8 +229,7 @@ impl Render for CategoriesView {
                                                         .text_color(palette.text_primary)
                                                 })
                                                 .child(
-                                                    Icon::new(stat.meta.icon)
-                                                        .size(px(tile_icon_size)),
+                                                    Icon::new(meta.icon).size(px(tile_icon_size)),
                                                 ),
                                         )
                                         .child(
@@ -226,10 +242,7 @@ impl Render for CategoriesView {
                                                         .text_color(palette.text_primary)
                                                         .text_size(title_size)
                                                         .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                        .child(
-                                                            t(locale, stat.meta.name_key)
-                                                                .to_string(),
-                                                        ),
+                                                        .child(t_static(locale, meta.name_key)),
                                                 )
                                                 .child(
                                                     div()
@@ -281,7 +294,7 @@ impl Render for CategoriesView {
                                 .text_size(theme.typography.sm)
                                 .line_height(relative(1.5))
                                 .line_clamp(2)
-                                .child(t(locale, stat.meta.desc_key).to_string()),
+                                .child(t_static(locale, meta.desc_key)),
                         )
                         .child(
                             h_flex()
@@ -298,35 +311,32 @@ impl Render for CategoriesView {
                                         .gap(px(6.0))
                                         .flex_1()
                                         .min_w_0()
-                                        .when(!stat.preview_apps.is_empty(), |this| {
+                                        .when(!stats.preview(idx).is_empty(), |this| {
                                             this.child(h_flex().items_center().children(
-                                                stat.preview_apps.into_iter().enumerate().map(
-                                                    |(i, app)| {
-                                                        let src = app.core.icon.trim();
-                                                        let mut icon =
-                                                            crate::components::AppIcon::new(
-                                                                app.core.name.clone(),
-                                                            )
-                                                            .app_id(app.core.id.clone())
-                                                            .size(px(22.0))
-                                                            .radius(theme.radii.sm);
-                                                        if crate::stores::is_remote_http_url(src) {
-                                                            icon = icon
-                                                                .remote_url_hint(src.to_string());
-                                                        } else if !src.is_empty() {
-                                                            icon = icon.local_path(
-                                                                std::path::PathBuf::from(src),
-                                                            );
-                                                        }
-                                                        div()
-                                                            .when(i > 0, |d| d.ml(px(-6.0)))
-                                                            .rounded(theme.radii.sm)
-                                                            .border_1()
-                                                            .border_color(palette.bg_card)
-                                                            .overflow_hidden()
-                                                            .child(icon)
-                                                    },
-                                                ),
+                                                previews().enumerate().map(|(i, app)| {
+                                                    let src = app.core.icon.trim();
+                                                    let mut icon = crate::components::AppIcon::new(
+                                                        app.core.name.clone(),
+                                                    )
+                                                    .app_id(app.core.id.clone())
+                                                    .size(px(22.0))
+                                                    .radius(theme.radii.sm);
+                                                    if crate::stores::is_remote_http_url(src) {
+                                                        icon =
+                                                            icon.remote_url_hint(src.to_string());
+                                                    } else if !src.is_empty() {
+                                                        icon = icon.local_path(
+                                                            std::path::PathBuf::from(src),
+                                                        );
+                                                    }
+                                                    div()
+                                                        .when(i > 0, |d| d.ml(px(-6.0)))
+                                                        .rounded(theme.radii.sm)
+                                                        .border_1()
+                                                        .border_color(palette.bg_card)
+                                                        .overflow_hidden()
+                                                        .child(icon)
+                                                }),
                                             ))
                                             .child(
                                                 div()
@@ -338,7 +348,7 @@ impl Render for CategoriesView {
                                                     .child(preview_names),
                                             )
                                         })
-                                        .when(stat.count == 0, |this| {
+                                        .when(count == 0, |this| {
                                             this.child(
                                                 div()
                                                     .size(px(6.0))
@@ -384,21 +394,19 @@ impl Render for CategoriesView {
                 .w_full()
                 .child(width_probe)
                 .child(header)
-                .when(platform_empty || filtered_apps.is_empty(), |this| {
+                .when(platform_empty || stats.visible_count == 0, |this| {
                     this.child(
                         div().mb(px(16.0)).child(
                             FilterEmptyState::new(
                                 "categories-hall-filter-reset",
-                                t(locale, "categories.no_apps_device_filter").to_string(),
-                                t(locale, "categories.reset_device_filter").to_string(),
+                                t_static(locale, "categories.no_apps_device_filter"),
+                                t_static(locale, "categories.reset_device_filter"),
                                 move |_, _, cx| {
                                     store_reset_hall
                                         .update(cx, |s, cx| s.reset_platform_filter(cx));
                                 },
                             )
-                            .description(
-                                t(locale, "categories.no_apps_device_filter_desc").to_string(),
-                            ),
+                            .description(t_static(locale, "categories.no_apps_device_filter_desc")),
                         ),
                     )
                 })
@@ -418,14 +426,15 @@ impl Render for CategoriesView {
 
         // 单分类详情态
         let store = self.app_store.read(cx);
-        let visible_apps: Vec<AppSummary> = self
+        let visible_keys: Vec<String> = self
             .paged_ids
             .iter()
-            .filter_map(|id| self.candidates.lookup(store, id).cloned())
+            .filter(|id| self.candidates.lookup(store, id).is_some())
+            .cloned()
             .collect();
         let settled = !self.loading && !self.error;
-        let show_empty = platform_empty || (settled && !self.has_more && visible_apps.is_empty());
-        let visible_rc = Rc::new(visible_apps);
+        let show_empty = platform_empty || (settled && !self.has_more && visible_keys.is_empty());
+        let visible_rc = Rc::new(visible_keys);
         let row_count = visible_rc.len();
 
         v_flex()
@@ -436,8 +445,8 @@ impl Render for CategoriesView {
                 this.child(
                     FilterEmptyState::new(
                         "categories-sub-filter-reset",
-                        t(locale, "categories.category_empty_for_platform").to_string(),
-                        t(locale, "categories.reset_device_filter").to_string(),
+                        t_static(locale, "categories.category_empty_for_platform"),
+                        t_static(locale, "categories.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset_sub.update(cx, |s, cx| s.reset_platform_filter(cx));
                             let _ = view_reset.update(cx, |this, cx| {
@@ -454,14 +463,16 @@ impl Render for CategoriesView {
                 let keys = visible_rc.clone();
                 this.child(
                     AppRowList::new("categories-app-row-list", row_count, move |ix, _, cx| {
-                        let app = apps_clone[ix].clone();
+                        let key = &apps_clone[ix];
+                        let app = store_clone.read(cx).catalog.merged_by_key(key).cloned()
+                            .unwrap_or_else(|| crate::views::favorites::uncataloged_join::make_favorite_placeholder_summary(key, true));
                         AppCard::new(
                             SharedString::from(format!("cat-row-{ix}-{}", app.core.id)),
                             app,
                         )
                         .bind_app_store(store_clone.clone(), cx)
                     })
-                    .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
+                    .row_key(move |ix| keys[ix].clone())
                     .sizing_behavior(ListSizingBehavior::Infer),
                 )
             })
@@ -474,7 +485,7 @@ impl Render for CategoriesView {
                         .justify_center()
                         .text_color(palette.text_secondary)
                         .text_size(theme.typography.base)
-                        .child(t(locale, "categories.list_loading").to_string()),
+                        .child(t_static(locale, "categories.list_loading")),
                 )
             })
             .when(self.error && !self.loading, |this| {
@@ -489,7 +500,7 @@ impl Render for CategoriesView {
                             div()
                                 .text_color(palette.text_primary)
                                 .text_size(theme.typography.base)
-                                .child(t(locale, "categories.list_error").to_string()),
+                                .child(t_static(locale, "categories.list_error")),
                         )
                         .child(
                             Button::new("categories-retry-btn")
@@ -497,7 +508,7 @@ impl Render for CategoriesView {
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
                                 .text_size(theme.typography.sm)
-                                .label(t(locale, "categories.retry").to_string())
+                                .label(t_static(locale, "categories.retry"))
                                 .on_click(move |_, _, cx| {
                                     let _ = view_retry.update(cx, |this, cx| this.retry(cx));
                                 }),
@@ -518,7 +529,7 @@ impl Render for CategoriesView {
                                 .h(theme.space(30.0))
                                 .px(px(12.0))
                                 .text_size(theme.typography.base)
-                                .label(t(locale, "categories.load_more").to_string())
+                                .label(t_static(locale, "categories.load_more"))
                                 .on_click(move |_, _, cx| {
                                     let _ = view_more.update(cx, |this, cx| this.load_more(cx));
                                 }),

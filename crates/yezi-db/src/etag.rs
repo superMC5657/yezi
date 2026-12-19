@@ -87,14 +87,20 @@ impl Database {
     ) -> Result<()> {
         self.exec_write(
             r#"
-            INSERT INTO api_etag_cache (endpoint_url, etag, payload_json, last_checked_at)
-            VALUES (?1, ?2, ?3, ?4)
+            INSERT INTO api_etag_cache (endpoint_url, etag, payload_json, last_checked_at,repo_id)
+            VALUES (?1, ?2, ?3, ?4,?5)
             ON CONFLICT(endpoint_url) DO UPDATE SET
                 etag = excluded.etag,
                 payload_json = excluded.payload_json,
-                last_checked_at = excluded.last_checked_at;
+                repo_id=excluded.repo_id, last_checked_at = excluded.last_checked_at;
             "#,
-            params![endpoint_url, etag, payload_json, timestamp],
+            params![
+                endpoint_url,
+                etag,
+                payload_json,
+                timestamp,
+                yezi_model::coord::repo_id_from_api_endpoint(endpoint_url)
+            ],
         )?;
         Ok(())
     }
@@ -108,14 +114,14 @@ impl Database {
         if entries.is_empty() {
             return Ok(());
         }
-        self.with_immediate_transaction(|| {
+        self.in_write_scope(|| {
             let mut stmt = self.conn.prepare_cached(
                 r#"
-                INSERT INTO api_etag_cache (endpoint_url, etag, payload_json, last_checked_at)
-                VALUES (?1, '', ?2, ?3)
+                INSERT INTO api_etag_cache (endpoint_url, etag, payload_json, last_checked_at,repo_id)
+                VALUES (?1, '', ?2, ?3,?4)
                 ON CONFLICT(endpoint_url) DO UPDATE SET
                     payload_json = excluded.payload_json,
-                    last_checked_at = excluded.last_checked_at
+                    repo_id=excluded.repo_id, last_checked_at = excluded.last_checked_at
                 WHERE api_etag_cache.etag = '';
                 "#,
             )?;
@@ -123,7 +129,7 @@ impl Database {
                 if url.is_empty() || payload.is_empty() {
                     continue;
                 }
-                stmt.execute(params![url, payload, timestamp])?;
+                stmt.execute(params![url, payload, timestamp,yezi_model::coord::repo_id_from_api_endpoint(url)])?;
             }
             Ok(())
         })
@@ -136,6 +142,21 @@ impl Database {
             params![endpoint_url, timestamp],
         )?;
         Ok(())
+    }
+
+    /// Compare-and-touch only the representation validated by a 304 response.
+    pub fn touch_etag_if_matches(
+        &self,
+        url: &str,
+        etag: &str,
+        payload: &str,
+        timestamp: i64,
+    ) -> Result<bool> {
+        Ok(self.exec_write(
+            "UPDATE api_etag_cache SET last_checked_at=?4
+             WHERE endpoint_url=?1 AND etag=?2 AND payload_json=?3",
+            params![url, etag, payload, timestamp],
+        )? != 0)
     }
 
     /// 删除指定端点的 ETag 缓存记录（如分页收缩时清理不再存在的尾页缓存）。
@@ -191,32 +212,26 @@ impl Database {
     /// 清理指定仓库 id 对应的 `/repos/{owner}/{repo}` 及其子路径/查询参数 ETag 缓存（大小写不敏感）。
     /// 仅匹配精确端点、`/{owner}/{repo}/...` 与 `/{owner}/{repo}?...`，不误删同名长前缀仓库。
     pub fn delete_repo_etags_for_ids(&self, ids: &[String]) -> Result<usize> {
-        let mut deleted = 0usize;
         let mut seen = std::collections::HashSet::new();
-        for raw_id in ids {
-            let Some((owner, repo)) = raw_id.trim().split_once('/') else {
-                continue;
-            };
-            let owner = owner.trim();
-            let repo = repo.trim();
-            if owner.is_empty() || repo.is_empty() || owner.contains(':') || repo.contains('/') {
-                continue;
-            }
-            let exact = yezi_model::github_meta::github_repo_endpoint(owner, repo).to_lowercase();
-            if !seen.insert(exact.clone()) {
-                continue;
-            }
-            let slash_prefix = format!("{}/", exact);
-            let query_prefix = format!("{}?", exact);
-            deleted += self.exec_write(
-                "DELETE FROM api_etag_cache \
-                 WHERE LOWER(endpoint_url) = ?1 \
-                    OR substr(LOWER(endpoint_url), 1, length(?2)) = ?2 \
-                    OR substr(LOWER(endpoint_url), 1, length(?3)) = ?3",
-                params![exact, slash_prefix, query_prefix],
-            )?;
+        let ids: Vec<_> = ids
+            .iter()
+            .filter_map(|id| yezi_model::canonical_app_id(id))
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        if ids.is_empty() {
+            return Ok(0);
         }
-        Ok(deleted)
+        self.in_write_scope(|| {
+            let mut removed = 0;
+            for chunk in ids.chunks(super::BATCH_CHUNK) {
+                let ph = vec!["?"; chunk.len()].join(",");
+                removed += self.exec_write_uncached(
+                    &format!("DELETE FROM api_etag_cache WHERE repo_id IN ({ph})"),
+                    rusqlite::params_from_iter(chunk),
+                )?;
+            }
+            Ok(removed)
+        })
     }
 
     /// 按 `last_checked_at DESC` 保留最新 `max_rows` 条 ETag 缓存，清理超限陈旧行。
@@ -227,10 +242,10 @@ impl Database {
         let deleted = self.conn.execute(
             r#"
             DELETE FROM api_etag_cache
-            WHERE endpoint_url NOT IN (
-                SELECT endpoint_url FROM api_etag_cache
+            WHERE rowid IN (
+                SELECT rowid FROM api_etag_cache
                 ORDER BY last_checked_at DESC, endpoint_url ASC
-                LIMIT ?1
+                LIMIT -1 OFFSET ?1
             )
             "#,
             params![max_rows as i64],

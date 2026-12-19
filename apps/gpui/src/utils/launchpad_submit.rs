@@ -132,7 +132,9 @@ pub fn build_preview_launchpad_entry(
                 .unwrap_or_default(),
             html_url: format!("https://{forge_host}/{owner}"),
         },
-        launched_at: "2026-01-01T00:00:00Z".to_string(),
+        launched_at: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into()),
         latest_release_at: None,
         stars_7d_delta: 0,
         discussion_repo: cfg.launchpad.discussions_repo.clone(),
@@ -146,5 +148,26 @@ pub fn build_preview_launchpad_entry(
         pin_tier: pinned.then(|| "sponsor".to_string()),
         viewer_has_starred: false,
         viewer_has_upvoted: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
+
+    #[test]
+    fn preview_entry_uses_current_utc_iso_timestamp() {
+        let before = OffsetDateTime::now_utc();
+        let entry = build_preview_launchpad_entry(&LaunchpadSubmitForm::default(), None, None);
+        let after = OffsetDateTime::now_utc();
+        let shown = OffsetDateTime::parse(&entry.launched_at, &Rfc3339).unwrap();
+        assert_eq!(shown.offset(), UtcOffset::UTC);
+        assert!(entry.launched_at.ends_with('Z'));
+        assert!(
+            before <= shown && shown <= after,
+            "outdated preview: {}",
+            entry.launched_at
+        );
     }
 }

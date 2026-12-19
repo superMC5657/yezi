@@ -10,19 +10,18 @@ mod lanes;
 mod probe;
 mod quota_throttle;
 mod service;
-mod singleflight;
 
 #[cfg(test)]
 mod cycle_db_tests;
 #[cfg(test)]
 mod tests;
 
-pub use cache::enforce_icon_quota_lru;
 #[cfg(test)]
 pub(crate) use cache::{
     base64_decode, cache_icon_url_shared, hash_icon_candidate_filenames, load_or_new_cycle,
     load_split_cached_path, write_icon_file, IconRef, KNOWN_ICON_EXTS,
 };
+pub use cache::{enforce_icon_quota_lru, prune_icon_dir, prune_icon_dir_with_inventory};
 pub(crate) use cache::{find_cached_icon_by_url, read_valid_image_file, spawn_cache_selected_icon};
 #[cfg(test)]
 pub(crate) use confirmed::materialize_icons_inline;
@@ -54,7 +53,7 @@ pub use image_sniff::{
 pub(crate) use lanes::record_stream_hit_with;
 pub use lanes::{
     spawn_icon_fetch_lane, spawn_launchpad_icon_stream, spawn_starred_icon_stream, IconEventSink,
-    IconLane,
+    IconLane, LaneGenerations,
 };
 pub(crate) use probe::{
     probe_repo_logo, remember_repo_default_branch, verify_custom_icon_d8, ProbedIcon,
@@ -65,4 +64,3 @@ pub(crate) use service::get_or_fetch_icon_in;
 pub use service::{
     cycle_app_icon, get_or_fetch_icon, restore_or_fetch_icon_cycle, IconCycleResult, IconHit,
 };
-pub(crate) use singleflight::Flights;

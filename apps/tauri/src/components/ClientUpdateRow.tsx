@@ -6,7 +6,10 @@ import { notifyToast } from '../useToasts';
 import type { NoticeTone } from '../types';
 import { getAppRepo } from '../config/projectConfig';
 import { isTauri } from '../services/api';
-import { restartApp } from '../services/desktop';
+import {
+  cancelClientUpdate, checkClientUpdate, downloadClientUpdate, restartClientUpdate,
+  type ClientUpdateOffer,
+} from '../services/clientUpdate';
 import { InlineNotice } from './InlineNotice';
 
 type UpdatePhase =
@@ -14,16 +17,22 @@ type UpdatePhase =
   | { kind: 'checking' }
   | { kind: 'latest'; currentVersion: string }
   | { kind: 'available'; version: string; currentVersion: string; notes: string }
-  | { kind: 'downloading'; version: string; percent: number | null }
+  | { kind: 'downloading'; version: string; percent: number | null; offerId?: number; cancelPending?: boolean }
+  | { kind: 'manual'; path: string }
+  | { kind: 'installer_launched' }
   | { kind: 'ready'; version: string }
-  | { kind: 'error'; message: string; fallback?: { label: string; url: string } };
+  | { kind: 'error'; message: string; retry?: ClientUpdateOffer; fallback?: { label: string; url: string } };
 
-// 客户端自更新面板（check/downloadAndInstall，配置见 tauri.conf.json plugins.updater，状态机见上方本地 UpdatePhase）。
+type UpdateHandle = { backend: 'legacy'; update: Update } | { backend: 'core'; update: ClientUpdateOffer };
+
+// Stable uses the retained plugin unless the binary was built for Core acceptance.
 export const ClientUpdateRow: React.FC = () => {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<UpdatePhase>({ kind: 'idle' });
-  const [updateHandle, setUpdateHandle] = useState<Update | null>(null);
-  const [manualRestartHint, setManualRestartHint] = useState(false);
+  const [updateHandle, setUpdateHandle] = useState<UpdateHandle | null>(null);
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const busy = useRef(false);
+  const releasePage = useRef(`https://github.com/${getAppRepo().replace(/^\/+|\/+$/g, '')}/releases/latest`);
   // 设置页仅在当前视图渲染：结果落地时若本行已卸载（用户已离开设置页），行内状态无人可见，改由 Toast 告知。
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -36,9 +45,16 @@ export const ClientUpdateRow: React.FC = () => {
     if (!mountedRef.current) notifyToast(message, type);
   };
 
-  const fail = (message: string, fallback?: { label: string; url: string }) => {
-    setPhase({ kind: 'error', message, ...(fallback ? { fallback } : {}) });
+  const fallback = () => releasePage.current
+    ? { label: t('client_update.open_releases_page'), url: releasePage.current }
+    : undefined;
+  const fail = (message: string, link?: { label: string; url: string }, retry?: ClientUpdateOffer) => {
+    setPhase({ kind: 'error', message, fallback: link, retry });
     notifyIfAway(message, 'error');
+  };
+
+  const showAvailable = (version: string, currentVersion: string, notes: string) => {
+    setPhase({ kind: 'available', version, currentVersion, notes });
   };
 
   const handleCheck = async () => {
@@ -46,9 +62,31 @@ export const ClientUpdateRow: React.FC = () => {
       fail(t('client_update.tauri_only'));
       return;
     }
+    if (busy.current) return;
+    busy.current = true;
     setPhase({ kind: 'checking' });
-    setManualRestartHint(false);
+    setRestartError(null);
+    setUpdateHandle(null);
     try {
+      const backend = await checkClientUpdate();
+      if (backend.kind === 'core') {
+        releasePage.current = backend.releases_url;
+        const update = backend.result;
+        if (update.kind === 'ready') {
+          setPhase({ kind: 'ready', version: update.version });
+          return;
+        }
+        if (update.kind === 'latest') {
+          setPhase({ kind: 'latest', currentVersion: update.current_version });
+          notifyIfAway(t('client_update.latest'), 'success');
+          return;
+        }
+        setUpdateHandle({ backend: 'core', update });
+        showAvailable(update.version, update.current_version, update.notes);
+        notifyIfAway(t('client_update.available', { version: update.version }), 'info');
+        return;
+      }
+
       const { check } = await import('@tauri-apps/plugin-updater');
       const update = await check();
       if (!update) {
@@ -56,61 +94,100 @@ export const ClientUpdateRow: React.FC = () => {
         notifyIfAway(t('client_update.latest'), 'success');
         return;
       }
-      setUpdateHandle(update);
-      setPhase({
-        kind: 'available',
-        version: update.version,
-        currentVersion: update.currentVersion,
-        notes: update.body || '',
-      });
+      if (!mountedRef.current) {
+        await update.close().catch(() => undefined);
+      } else {
+        setUpdateHandle({ backend: 'legacy', update });
+        showAvailable(update.version, update.currentVersion, update.body || '');
+      }
       notifyIfAway(t('client_update.available', { version: update.version }), 'info');
     } catch (e) {
-      const cleanRepo = getAppRepo().replace(/^\/+|\/+$/g, '');
-      fail(t('client_update.check_failed', { error: String(e) }), {
-        label: t('client_update.open_releases_page'),
-        url: `https://github.com/${cleanRepo}/releases/latest`,
-      });
+      fail(t('client_update.check_failed', { error: String(e) }), fallback());
+    } finally {
+      busy.current = false;
     }
   };
 
   const handleDownloadAndInstall = async () => {
-    if (!updateHandle) return;
-    const version = updateHandle.version;
-    setPhase({ kind: 'downloading', version, percent: null });
+    if (!updateHandle || busy.current) return;
+    busy.current = true;
+    const version = updateHandle.update.version;
+    const offerId = updateHandle.backend === 'core' ? updateHandle.update.id : undefined;
+    setPhase({ kind: 'downloading', version, percent: null, offerId });
+    const onProgress = (downloaded: number, total: number | null) => {
+      const percent = total && total > 0 ? Math.min(99, Math.floor(downloaded * 100 / total)) : null;
+      setPhase(previous => previous.kind === 'downloading' ? { ...previous, percent } : previous);
+    };
+
     try {
-      let total: number | null = null;
-      let downloaded = 0;
-      await updateHandle.downloadAndInstall((event: DownloadEvent) => {
-        if (event.event === 'Started') {
-          total = event.data.contentLength ?? null;
-          downloaded = 0;
-        } else if (event.event === 'Progress') {
-          downloaded += event.data.chunkLength;
+      if (updateHandle.backend === 'core') {
+        const update = updateHandle.update;
+        const result = await downloadClientUpdate(update.id, ({ downloaded, total }) => onProgress(downloaded, total));
+        if (result.kind === 'cancelled') {
+          showAvailable(version, update.current_version, update.notes);
+          notifyIfAway(t('client_update.cancelled'), 'info');
+          return;
         }
-        const percent = total ? Math.min(99, Math.round((downloaded / total) * 100)) : null;
-        setPhase({ kind: 'downloading', version, percent });
-      });
+        if (result.kind === 'manual') {
+          setPhase({ kind: 'manual', path: result.path });
+          notifyIfAway(t('client_update.manual_install_deb', { path: result.path }), 'info');
+          return;
+        }
+        if (result.kind === 'installer_launched') {
+          setPhase({ kind: 'installer_launched' });
+          return;
+        }
+      } else {
+        let total: number | null = null;
+        let downloaded = 0;
+        await updateHandle.update.downloadAndInstall((event: DownloadEvent) => {
+          if (event.event === 'Started') total = event.data.contentLength ?? null;
+          if (event.event === 'Progress') downloaded += event.data.chunkLength;
+          onProgress(downloaded, total);
+        });
+      }
       setPhase({ kind: 'ready', version });
       notifyIfAway(t('client_update.ready_toast', { version }), 'success');
     } catch (e) {
-      fail(t('client_update.download_failed', { error: String(e) }));
+      fail(t('client_update.download_failed', { error: String(e) }), fallback(),
+        updateHandle.backend === 'core' ? updateHandle.update : undefined);
     } finally {
-      try {
-        await updateHandle.close();
-      } catch {
-        // 忽略资源释放异常
+      if (updateHandle.backend === 'legacy') {
+        await updateHandle.update.close().catch(() => undefined);
+        setUpdateHandle(null);
       }
-      setUpdateHandle(null);
+      busy.current = false;
+    }
+  };
+
+  const handleCancel = async (offerId: number) => {
+    setPhase(previous => previous.kind === 'downloading' ? { ...previous, cancelPending: true } : previous);
+    try {
+      // False means the verified package already crossed the handoff boundary.
+      // The download result must still report install or failure; never show a false cancellation.
+      if (!await cancelClientUpdate(offerId)) {
+        setPhase(previous => previous.kind === 'downloading' ? { ...previous, cancelPending: false } : previous);
+      }
+    } catch {
+      setPhase(previous => previous.kind === 'downloading' ? { ...previous, cancelPending: false } : previous);
     }
   };
 
   const handleRestart = async () => {
-    setManualRestartHint(false);
+    if (busy.current) return;
+    busy.current = true;
+    setRestartError(null);
     try {
-      await restartApp();
-    } catch {
-      // 未注册 plugin-process（本仓库未引入该依赖）：提示用户手动重启
-      setManualRestartHint(true);
+      const result = await restartClientUpdate();
+      if (result?.kind === 'simulated' && phase.kind === 'ready') {
+        setPhase({ kind: 'latest', currentVersion: phase.version });
+      }
+    } catch (e) {
+      const message = t('client_update.relaunch_failed', { error: String(e) });
+      setRestartError(message);
+      notifyIfAway(message, 'error');
+    } finally {
+      busy.current = false;
     }
   };
 
@@ -130,12 +207,36 @@ export const ClientUpdateRow: React.FC = () => {
             <span>{t('client_update.download_and_install', { version: phase.version })}</span>
           </button>
         );
-      case 'downloading':
+      case 'downloading': {
+        const { offerId } = phase;
         return (
-          <button type="button" className="btn-fluent btn-fill btn-compact" disabled>
-            <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
-            <span>{phase.percent !== null ? t('client_update.downloading_percent', { percent: phase.percent }) : t('client_update.downloading_btn')}</span>
-          </button>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" className="btn-fluent btn-fill btn-compact" disabled>
+              <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
+              <span>{phase.percent !== null ? t('client_update.downloading_percent', { percent: phase.percent }) : t('client_update.downloading_btn')}</span>
+            </button>
+            {offerId !== undefined && (
+              <button type="button" className="btn-fluent btn-compact"
+                disabled={phase.cancelPending} onClick={() => void handleCancel(offerId)}>
+                {t('client_update.cancel_btn')}
+              </button>
+            )}
+          </div>
+        );
+      }
+      case 'installer_launched':
+        return null;
+      case 'error':
+        if (!phase.retry) break;
+        return (
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" className="btn-fluent btn-fill btn-compact" onClick={handleDownloadAndInstall}>
+              {t('client_update.retry_btn')}
+            </button>
+            <button type="button" className="btn-fluent btn-compact" onClick={handleCheck}>
+              {t('client_update.check_btn')}
+            </button>
+          </div>
         );
       case 'ready':
         return (
@@ -144,14 +245,13 @@ export const ClientUpdateRow: React.FC = () => {
             <span>{t('client_update.restart_btn')}</span>
           </button>
         );
-      default:
-        return (
-          <button type="button" className="btn-fluent btn-fill btn-compact" onClick={handleCheck}>
-            <Search size={13} strokeWidth={1.5} />
-            <span>{t('client_update.check_btn')}</span>
-          </button>
-        );
     }
+    return (
+      <button type="button" className="btn-fluent btn-fill btn-compact" onClick={handleCheck}>
+        <Search size={13} strokeWidth={1.5} />
+        <span>{t('client_update.check_btn')}</span>
+      </button>
+    );
   };
 
   const renderStatus = () => {
@@ -176,13 +276,19 @@ export const ClientUpdateRow: React.FC = () => {
             {t('client_update.downloading_package', { percent: phase.percent !== null ? ` (${phase.percent}%)` : '' })}
           </InlineNotice>
         );
+      case 'manual':
+        return <InlineNotice tone="warning">{t('client_update.manual_install_deb', { path: phase.path })}</InlineNotice>;
+      case 'installer_launched':
+        return null;
       case 'ready':
-        return (
-          <InlineNotice tone="success">
-            {t('client_update.ready', { version: phase.version })}
-            {manualRestartHint ? t('client_update.manual_restart_hint') : t('client_update.click_restart_hint')}
-          </InlineNotice>
-        );
+        return restartError
+          ? <InlineNotice tone="error" role="alert">{restartError}</InlineNotice>
+          : (
+            <InlineNotice tone="success">
+              {t('client_update.ready', { version: phase.version })}
+              {t('client_update.click_restart_hint')}
+            </InlineNotice>
+          );
       case 'error':
         return (
           <InlineNotice

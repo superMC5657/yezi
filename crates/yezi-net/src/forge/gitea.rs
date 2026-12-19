@@ -1,12 +1,11 @@
 use futures_util::future::BoxFuture;
 
 use super::coord::ForgeType;
-use super::http::{
-    api_headers, get_with_d7_retry, new_api_client, AuthScheme, HttpSpan, JSON_ACCEPT_VALUE,
-};
+use super::http::{api_headers, AuthScheme, JSON_ACCEPT_VALUE};
 use super::provider::{
     extract_license_value, parse_assets, ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo,
 };
+use crate::executor::{HttpExecutor, HttpRequestSpec};
 use serde::Deserialize;
 
 pub struct GiteaProvider {
@@ -32,10 +31,6 @@ impl ForgeProvider for GiteaProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
             // owner/repo 统一 percent-encoding，防止非 coord 来源的特殊字符污染路径。
@@ -45,12 +40,14 @@ impl ForgeProvider for GiteaProvider {
                 urlencoding::encode(owner),
                 urlencoding::encode(repo)
             );
-            let span = HttpSpan::start();
-            let resp = get_with_d7_retry(&client, &url, &headers)
+            let spec = HttpRequestSpec {
+                observe_host_quota: Some(host),
+                ..HttpRequestSpec::api_get()
+            };
+            let resp = HttpExecutor::get(spec, &url, &headers)
                 .await
+                .result
                 .map_err(|e| e.to_string())?;
-            // 三家限流口径对齐：x-ratelimit 头存在即上报配额事件（无头时为 no-op）。
-            span.notify(&resp, host);
 
             if !resp.status().is_success() {
                 return Err(format!(
@@ -81,7 +78,7 @@ impl ForgeProvider for GiteaProvider {
                 owner: Option<GiteaOwner>,
             }
 
-            let payload: GiteaRepoPayload = resp.json().await.map_err(|e| e.to_string())?;
+            let payload: GiteaRepoPayload = resp.json().map_err(|e| e.to_string())?;
             let license = payload
                 .licenses
                 .and_then(|list| {
@@ -112,10 +109,6 @@ impl ForgeProvider for GiteaProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
             let url = format!(
@@ -124,11 +117,14 @@ impl ForgeProvider for GiteaProvider {
                 urlencoding::encode(owner),
                 urlencoding::encode(repo)
             );
-            let span = HttpSpan::start();
-            let resp = get_with_d7_retry(&client, &url, &headers)
+            let spec = HttpRequestSpec {
+                observe_host_quota: Some(host),
+                ..HttpRequestSpec::api_get()
+            };
+            let resp = HttpExecutor::get(spec, &url, &headers)
                 .await
+                .result
                 .map_err(|e| e.to_string())?;
-            span.notify(&resp, host);
 
             if !resp.status().is_success() {
                 return Err(format!(
@@ -153,7 +149,7 @@ impl ForgeProvider for GiteaProvider {
                 assets: Option<Vec<GiteaAsset>>,
             }
 
-            let release: GiteaRelease = resp.json().await.map_err(|e| e.to_string())?;
+            let release: GiteaRelease = resp.json().map_err(|e| e.to_string())?;
 
             let assets = parse_assets(
                 release

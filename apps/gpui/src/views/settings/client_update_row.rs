@@ -1,5 +1,5 @@
 //! 客户端自更新行（`ClientUpdateRow`）：
-//! 直接调用 `yezi_core::self_update`（check -> download_and_verify -> install_verified_update -> relaunch），
+//! 通过 CoreRuntime 门面检查、下载、取消并重启客户端，
 //! 下载进度经 `watch` 通道实时回传、可随时取消；安装器接管或重启时经 `cx.quit()` 正常退出。
 //! 异步完成后若已离开设置页（视图失活或被销毁）自动退回全局 `Toast` 提示（`client_update.ready_toast`）。
 
@@ -18,10 +18,8 @@ use gpui::{
 use gpui_component::{h_flex, v_flex};
 use std::path::PathBuf;
 use tokio::sync::watch;
-use yezi_core::self_update::{
-    check_for_update_for_channel, current_app_version, download_and_verify, fallback_releases_url,
-    install_verified_update, relaunch_current_app, ClientUpdateProgress, InstallOutcome,
-    PendingClientUpdate, SelfUpdateError,
+use yezi_core::services::{
+    ClientUpdateCheck, ClientUpdateOffer, ClientUpdateProgress, InstallOutcome, SelfUpdateError,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,8 +131,8 @@ pub fn dispatch_client_update_toast_if_left(
 pub struct ClientUpdateRow {
     app_store: Entity<AppStore>,
     stage: ClientUpdateStage,
-    pending: Option<PendingClientUpdate>,
-    cancel_tx: Option<watch::Sender<bool>>,
+    pending: Option<ClientUpdateOffer>,
+    cancel_requested: bool,
     progress_task: Option<Task<()>>,
     feedback: Entity<FeedbackState>,
     _sub: Subscription,
@@ -148,7 +146,7 @@ impl ClientUpdateRow {
             app_store,
             stage: ClientUpdateStage::Idle,
             pending: None,
-            cancel_tx: None,
+            cancel_requested: false,
             progress_task: None,
             feedback,
             _sub: sub,
@@ -159,27 +157,35 @@ impl ClientUpdateRow {
         self.feedback.update(cx, |f, cx| f.show(text, tone, cx));
     }
 
-    /// 取消在途下载：经 `cancel_tx` 通知 core 中止并清理临时文件，结果在下载任务收尾时回落。
     pub fn handle_cancel(&mut self, cx: &mut Context<Self>) {
-        if let Some(tx) = self.cancel_tx.as_ref() {
-            tx.send_replace(true);
+        let core = YeziGlobal::try_global(cx).map(|global| global.core.client_update());
+        if let (Some(core), Some(offer)) = (core, &self.pending) {
+            self.cancel_requested = core.cancel(offer.id);
             cx.notify();
         }
     }
 
     pub fn is_cancel_requested(&self) -> bool {
-        self.cancel_tx.as_ref().is_some_and(|tx| *tx.borrow())
+        self.cancel_requested
     }
 
     fn handle_restart(&mut self, cx: &mut Context<Self>) {
-        match relaunch_current_app() {
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        match global.core.client_update().request_restart_on_exit() {
             Ok(()) => cx.quit(),
-            Err(err) => {
-                self.stage = ClientUpdateStage::Failed {
-                    kind: ClientUpdateFailure::Relaunch,
-                    message: err.to_string(),
-                };
-                cx.notify();
+            Err(error) => {
+                let locale = Locale::current(cx);
+                self.show_feedback(
+                    NoticeTone::Error,
+                    t_args(
+                        locale,
+                        ClientUpdateFailure::Relaunch.message_key(),
+                        &[("error", &error.to_string())],
+                    ),
+                    cx,
+                );
             }
         }
     }
@@ -207,7 +213,7 @@ impl ClientUpdateRow {
             return;
         };
         let handle = global.tokio.handle().clone();
-        let channel = global.core.channel;
+        let updater = global.core.client_update();
         let app_store = self.app_store.clone();
         let weak = cx.entity().downgrade();
         self.stage = ClientUpdateStage::Checking;
@@ -216,19 +222,15 @@ impl ClientUpdateRow {
 
         cx.spawn(async move |_, cx: &mut AsyncApp| {
             let res = handle
-                .spawn(async move { check_for_update_for_channel(channel).await })
+                .spawn(async move { updater.check().await })
                 .await
-                .unwrap_or_else(|e| {
-                    Err(yezi_core::self_update::SelfUpdateError::ManifestFetch(
-                        e.to_string(),
-                    ))
-                });
+                .unwrap_or_else(|e| Err(SelfUpdateError::ManifestFetch(e.to_string())));
 
             cx.update(|cx| {
                 let locale = Locale::current(cx);
                 let alive_on_settings = Self::is_row_on_settings(&weak, &app_store, cx);
                 match res {
-                    Ok(Some(upd)) => {
+                    Ok(ClientUpdateCheck::Available(upd)) => {
                         let ver = upd.version.clone();
                         let _ = weak.update(cx, |this, cx| {
                             this.pending = Some(upd);
@@ -249,7 +251,15 @@ impl ClientUpdateRow {
                             );
                         }
                     }
-                    Ok(None) => {
+                    Ok(ClientUpdateCheck::Ready { version }) => {
+                        let msg = ready_message(locale, &version);
+                        let _ = weak.update(cx, |this, cx| {
+                            this.stage = ClientUpdateStage::ReadyToRestart;
+                            this.show_feedback(NoticeTone::Success, msg, cx);
+                            cx.notify();
+                        });
+                    }
+                    Ok(ClientUpdateCheck::Latest { .. }) => {
                         let msg = t(locale, "client_update.latest").to_string();
                         let _ = weak.update(cx, |this, cx| {
                             this.pending = None;
@@ -295,26 +305,18 @@ impl ClientUpdateRow {
             return;
         };
         let handle = global.tokio.handle().clone();
-        let data_dir = global.core.paths.data_dir.clone();
-        let download_dir = {
-            let s = self
-                .app_store
-                .read(cx)
-                .library
-                .settings
-                .download_dir
-                .clone();
-            if s.trim().is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(s))
-            }
-        };
-        if matches!(self.stage, ClientUpdateStage::Downloading { .. }) {
+        let updater = global.core.client_update();
+        if !matches!(
+            self.stage,
+            ClientUpdateStage::Available
+                | ClientUpdateStage::Failed {
+                    kind: ClientUpdateFailure::Download,
+                    ..
+                }
+        ) {
             return;
         }
-        let (tx, rx) = watch::channel(false);
-        self.cancel_tx = Some(tx);
+        self.cancel_requested = false;
         self.stage = ClientUpdateStage::Downloading { percent: Some(0) };
         self.feedback.update(cx, |f, cx| f.clear(cx));
 
@@ -346,28 +348,21 @@ impl ClientUpdateRow {
         let version = update.version.clone();
 
         cx.spawn(async move |_, cx: &mut AsyncApp| {
-            let upd_clone = update.clone();
             let dl_res = handle
                 .spawn(async move {
                     let on_progress = move |p: ClientUpdateProgress| {
                         progress_tx.send_replace((p.downloaded, p.total));
                     };
-                    let verified =
-                        download_and_verify(&upd_clone, &data_dir, Some(rx), on_progress).await?;
-                    install_verified_update(&verified, download_dir.as_deref())
+                    updater.download_and_install(update.id, on_progress).await
                 })
                 .await
-                .unwrap_or_else(|e| {
-                    Err(yezi_core::self_update::SelfUpdateError::Download(
-                        e.to_string(),
-                    ))
-                });
+                .unwrap_or_else(|e| Err(SelfUpdateError::Download(e.to_string())));
 
             cx.update(|cx| {
                 let locale = Locale::current(cx);
                 let alive_on_settings = Self::is_row_on_settings(&weak, &app_store, cx);
                 let _ = weak.update(cx, |this, _| {
-                    this.cancel_tx = None;
+                    this.cancel_requested = false;
                     this.progress_task = None;
                 });
                 match dl_res {
@@ -453,7 +448,7 @@ impl Render for ClientUpdateRow {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let cur_ver = current_app_version();
+        let cur_ver = env!("CARGO_PKG_VERSION");
 
         let status_node: Option<AnyElement> = match &self.stage {
             ClientUpdateStage::Idle => None,
@@ -535,7 +530,11 @@ impl Render for ClientUpdateRow {
                     .underline()
                     .cursor_pointer()
                     .on_click(|_, _, cx| {
-                        crate::utils::external::open_external_url(&fallback_releases_url(), cx);
+                        if let Some(url) = YeziGlobal::try_global(cx)
+                            .map(|global| global.core.client_update().releases_url())
+                        {
+                            crate::utils::external::open_external_url(&url, cx);
+                        }
                     })
                     .child(t(locale, "client_update.open_releases_page").to_string());
                 Some(
@@ -561,7 +560,11 @@ impl Render for ClientUpdateRow {
                 theme,
                 |_, _, _| {},
             ),
-            ClientUpdateStage::Available => {
+            ClientUpdateStage::Available
+            | ClientUpdateStage::Failed {
+                kind: ClientUpdateFailure::Download,
+                ..
+            } => {
                 let ver = self
                     .pending
                     .as_ref()
@@ -708,18 +711,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cancel_button_signals_cancel_tx(cx: &mut TestAppContext) {
+    fn cancel_without_an_active_runtime_is_not_reported_as_success(cx: &mut TestAppContext) {
         let store = cx.new(|cx| AppStore::new(cx));
         let row = cx.new(|cx| ClientUpdateRow::new(store, cx));
-        let rx = row.update(cx, |r, cx| {
-            let (tx, rx) = watch::channel(false);
-            r.cancel_tx = Some(tx);
+        row.update(cx, |r, cx| {
             r.stage = ClientUpdateStage::Downloading { percent: Some(10) };
             r.handle_cancel(cx);
-            rx
         });
-        assert!(*rx.borrow());
-        assert!(row.read_with(cx, |r, _| r.is_cancel_requested()));
+        assert!(!row.read_with(cx, |r, _| r.is_cancel_requested()));
     }
 
     #[gpui::test]

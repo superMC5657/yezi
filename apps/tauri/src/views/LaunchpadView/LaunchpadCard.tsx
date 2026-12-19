@@ -108,7 +108,7 @@ function isRedundantDescription(desc: string, note: string): boolean {
   return d === n || n.includes(d) || d.includes(n);
 }
 
-export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
+export const LaunchpadCard = React.memo(function LaunchpadCard({
   entry,
   variant,
   highlighted = false,
@@ -131,7 +131,7 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
   onOpenSource,
   onMoveInApp,
   onShareBadge,
-}) => {
+}: LaunchpadCardProps) {
   const { t, i18n } = useTranslation();
   const app = entry.summary;
   const isGithub = (app.forge || 'github') === 'github';
@@ -370,4 +370,4 @@ export const LaunchpadCard: React.FC<LaunchpadCardProps> = ({
       </div>
     </div>
   );
-};
+});

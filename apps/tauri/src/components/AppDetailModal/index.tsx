@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cancellationLabel } from '../../utils/downloadFeedback';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
 import {
   AppDetailViewModel,
   DownloadAssetResult,
-  DownloadProgressPayload,
   DownloadTaskItem,
   OAuthUser,
   ReleaseAsset,
@@ -18,6 +16,7 @@ import { Header, handleOpenExternal } from './Header';
 import { InstallLocation } from './InstallLocation';
 import { InstallActions } from './InstallActions';
 import { AssetList } from './AssetList';
+import { useDownloadTaskDetail, type DownloadTasksStore } from '../../services/downloadTasksStore';
 import { ReadmeSection } from './ReadmeSection';
 import { SimilarAppsSection } from './SimilarAppsSection';
 import { ModalShell } from '../ModalShell';
@@ -35,6 +34,7 @@ interface AppDetailModalProps {
   isInstallingGlobal?: boolean;
   isUninstallingGlobal?: boolean;
   activeDownloadTask?: DownloadTaskItem | null;
+  downloadTasksStore?: DownloadTasksStore;
   onDownloadAsset?: (id: string, assetName?: string) => Promise<DownloadAssetResult | undefined>;
   onCancelDownload?: (id: string) => Promise<void> | void;
   /** 加载中态（summary 为空且详情尚未落定）：loading-empty 展示骨架占位，已确认-empty 展示 Other。 */
@@ -68,7 +68,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   isWatched = false,
   isInstallingGlobal = false,
   isUninstallingGlobal = false,
-  activeDownloadTask = null,
+  activeDownloadTask: suppliedTask = null,
+  downloadTasksStore,
   onDownloadAsset,
   onCancelDownload,
   platformLoading,
@@ -101,7 +102,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     const v = asset?.actions?.observed_package_choice;
     return v?.length === 32 ? 'appx-choice:' + v.map(b => b.toString(16).padStart(2, '0')).join('') : undefined;
   };
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressPayload | null>(null);
+  const [progressReset, setProgressReset] = useState(0);
   const [installError, setInstallError] = useState<string | null>(null);
   const [locationAsset, setLocationAsset] = useState<{ name: string; revision: number }>();
   const [isInstalling, setIsInstalling] = useState(false);
@@ -113,6 +114,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const currentAppIdRef = useRef(normalizeId(app.id));
   currentAppIdRef.current = normalizeId(app.id);
   const isMountedRef = useRef(true);
+  const activeDownloadTask = useDownloadTaskDetail(downloadTasksStore, app.id) ?? suppliedTask;
   const isTaskDownloading = activeDownloadTask?.status === 'downloading';
   const isTaskInstalling = activeDownloadTask?.status === 'installing';
   const effectiveIsDownloadingOnly =
@@ -124,25 +126,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const effectiveIsBusy = effectiveIsInstalling || effectiveIsDownloadingOnly;
   const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading && !activeDownloadTask?.isTampered);
   const isCancellingDownload = Boolean(activeDownloadTask?.isCancelling);
-  const effectiveDownloadProgress: DownloadProgressPayload | null = useMemo(() => {
-    if (activeDownloadTask && activeDownloadTask.status !== 'completed') {
-      return {
-        task_id: activeDownloadTask.rawAppId,
-        downloaded_bytes: activeDownloadTask.downloadedBytes,
-        total_bytes: activeDownloadTask.totalBytes,
-        speed_bytes_per_sec: activeDownloadTask.speedBytesPerSec,
-        state: activeDownloadTask.isTampered ? 'tampered'
-          : activeDownloadTask.status === 'downloading' && activeDownloadTask.fileVerdict
-          ? activeDownloadTask.fileVerdict : activeDownloadTask.isVerifying ? 'verifying' : activeDownloadTask.status,
-        message: activeDownloadTask.status === 'cancelled' && activeDownloadTask.cancellationStage
-          ? t(cancellationLabel[activeDownloadTask.cancellationStage])
-          : activeDownloadTask.message,
-        file_name: activeDownloadTask.assetName,
-      };
-    }
-    return downloadProgress;
-  }, [activeDownloadTask, downloadProgress, t]);
-
   const showInstallErrorForApp = useCallback(
     (reqAppId: string, message: string) => {
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
@@ -165,7 +148,6 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     setSelectedPackage(null);
     setInstallError(null);
     setIsInstalling(false);
-    setDownloadProgress(null);
     setDownloadedFile(null);
     setIsDownloadingOnly(false);
     setIsRevealingFolder(false);
@@ -208,60 +190,19 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     }
   }, [app.isLoading]);
 
-  // 监听实时下载进度事件（仅当未由全局任务驱动时，作为独立渲染兜底）
-  useEffect(() => {
-    if (activeDownloadTask !== null || onDownloadAsset) return;
-    let cleanup: (() => void) | undefined;
-    let isMounted = true;
-    let progressClearTimer: ReturnType<typeof setTimeout> | null = null;
-    const expectedAppId = normalizeId(app.id);
-    tauriApi.onDownloadProgress((payload) => {
-      if (!isMounted) return;
-      // 任务隔离：仅消费归属当前应用的事件
-      if (payload.task_id && normalizeId(payload.task_id) !== expectedAppId) {
-        return;
-      }
-      if (progressClearTimer !== null) {
-        clearTimeout(progressClearTimer);
-        progressClearTimer = null;
-      }
-      setDownloadProgress(payload);
-      if (payload.state === 'verified' || payload.state === 'completed_unverified') {
-        progressClearTimer = setTimeout(() => {
-          progressClearTimer = null;
-          if (isMounted) setDownloadProgress(null);
-        }, 3500);
-      } else if (payload.state === 'error' || payload.state === 'tampered') {
-        progressClearTimer = setTimeout(() => {
-          progressClearTimer = null;
-          if (isMounted) setDownloadProgress(null);
-        }, 6000);
-      }
-    }).then((fn) => {
-      if (!isMounted) {
-        fn();
-      } else {
-        cleanup = fn;
-      }
-    });
-
-    return () => {
-      isMounted = false;
-      if (progressClearTimer !== null) {
-        clearTimeout(progressClearTimer);
-      }
-      if (cleanup) cleanup();
-    };
-  }, [app.id, activeDownloadTask, onDownloadAsset]);
-
   const currentOs = useMemo(() => detectHostOs(), []);
   const currentArch = useMemo(() => detectHostArch(), []);
 
   // 资产抽屉仅展示真实产物：过滤签名（.sig/.asc）、校验和与汇总文件、元数据（latest.json 等），
   // 并按宿主相关度（系统/架构/类型档位）降序，宿主最相关的排最前
   const releases = useMemo(() => {
-    const products = Array.isArray(app.releases) ? app.releases.filter((r) => isProductAssetName(r?.name)) : [];
-    return sortAssetsByRelevance(products, currentOs, currentArch, app.repo);
+    const assets = Array.isArray(app.releases) ? app.releases : [];
+    const products = assets.filter((r) => isProductAssetName(r?.name));
+    // The native facade publishes host order together with the local actions.
+    // Demo and legacy snapshots do not carry that projection.
+    return assets.every(asset => asset?.actions != null)
+      ? products
+      : sortAssetsByRelevance(products, currentOs, currentArch, app.repo);
   }, [app.releases, currentOs, currentArch, app.repo]);
 
   const hasNoReleases = !releases || releases.length === 0;
@@ -312,16 +253,21 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
 
   // A refresh can change the default, URL, digest, or capability without changing
   // the app ID. A previous command may finish, but must not populate this choice.
-  const choiceKey = JSON.stringify([app.id, app.latest_version, primaryAsset?.upstream_id, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
-    primaryAsset?.size_bytes, primaryAsset?.sha256, primaryAsset?.actions]);
+  const choiceKey = useMemo(() => JSON.stringify([
+    app.id, app.latest_version, primaryAsset?.upstream_id, selectedAssetName, primaryAsset?.name, primaryAsset?.download_url,
+    primaryAsset?.size_bytes, primaryAsset?.sha256, primaryAsset?.actions,
+  ]), [app.id, app.latest_version, primaryAsset, selectedAssetName]);
   const currentChoiceRef = useRef({ key: choiceKey, revision: 0 });
   if (currentChoiceRef.current.key !== choiceKey) {
     currentChoiceRef.current = { key: choiceKey, revision: currentChoiceRef.current.revision + 1 };
   }
   const choiceRevision = currentChoiceRef.current.revision;
-  const originInput = app.latest_version && primaryAsset?.upstream_id && /^[1-9][0-9]*$/.test(primaryAsset.upstream_id) && primaryAsset.download_url
-    ? JSON.stringify([app.latest_version,primaryAsset.upstream_id,primaryAsset.name,primaryAsset.download_url,String(primaryAsset.size_bytes),primaryAsset.sha256?.trim().toLowerCase() ?? ''])
-    : null;
+  const originInput = useMemo(() =>
+    app.latest_version && primaryAsset?.upstream_id && /^[1-9][0-9]*$/.test(primaryAsset.upstream_id) && primaryAsset.download_url
+      ? JSON.stringify([app.latest_version, primaryAsset.upstream_id, primaryAsset.name, primaryAsset.download_url, String(primaryAsset.size_bytes), primaryAsset.sha256?.trim().toLowerCase() ?? ''])
+      : null,
+    [app.latest_version, primaryAsset],
+  );
   const [origin, setOrigin] = useState<{ input:string; token:string } | null>(null);
   useEffect(() => {
     if (!originInput || !globalThis.crypto?.subtle) return;
@@ -444,7 +390,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
         setIsInstalling(false);
-        setDownloadProgress(null);
+        setProgressReset((n) => n + 1);
       }
     }
   };
@@ -489,7 +435,10 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           currentArch={currentArch}
           selectedAssetName={selectedAssetName}
           showSkeleton={showSkeleton}
-          downloadProgress={effectiveDownloadProgress}
+          observeStandaloneProgress={!onDownloadAsset}
+          progressReset={progressReset}
+          suppliedTask={suppliedTask}
+          downloadTasksStore={downloadTasksStore}
           installError={installError}
           showAllAssets={showAllAssets}
           onToggleShowAllAssets={() => setShowAllAssets((prev) => !prev)}

@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import zhCN from '../locales/zh-CN.json';
-import enUS from '../locales/en-US.json';
+import zhCN from '../../../../assets/locales/zh-CN.json';
+import enUS from '../../../../assets/locales/en-US.json';
 
 const CJK = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
 

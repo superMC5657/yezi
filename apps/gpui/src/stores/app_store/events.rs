@@ -10,6 +10,9 @@ pub(super) struct CoreChanges {
 }
 
 impl AppStore {
+    pub(crate) fn recovery_versions(&self) -> (u64, u64) {
+        (self.oauth_load_seq, self.updates_revision)
+    }
     pub(crate) fn track_task(&self, id: &str, window: &mut gpui::Window) {
         self.track(Resource::Task(canonical_lookup_id(id)), window);
     }
@@ -68,6 +71,7 @@ impl AppStore {
         });
         match event {
             CoreEvent::QuotaUpdated(ev) => {
+                self.quota_events_revision = self.quota_events_revision.wrapping_add(1);
                 changes.resources.insert(Resource::Quotas);
                 self.library.upsert_host_quota(ev.clone());
             }
@@ -92,7 +96,19 @@ impl AppStore {
                 );
                 self.push_toast_internal(msg, NoticeTone::Info, cx);
             }
+            // Recovery has already applied (or deliberately omitted) the identity.
+            CoreEvent::OAuthExpired if covered => {
+                self.platform_filter.advance_backfill_seq();
+                self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
+                // The identity snapshot is authoritative. Still evict private data if
+                // the same account logged in again, or its identity was unreadable.
+                self.starred_session.note_login(None);
+                self.starred_session.note_login(self.library.active_login());
+                self.repository_stars.reset();
+                self.clear_private_search_cache(cx);
+            }
             CoreEvent::OAuthExpired => {
+                self.platform_filter.advance_backfill_seq();
                 changes.structural = true;
                 self.library.oauth_user = None;
                 self.starred_session.note_login(None);
@@ -109,10 +125,14 @@ impl AppStore {
             }
             CoreEvent::CatalogSynced => {
                 changes.structural = true;
-                self.live_catalog_sync_received = true;
-                self.reload_catalog_and_custom(cx);
-                cx.emit(AppEvent::CatalogSynced);
-                cx.emit(AppEvent::CustomAppsChanged { app_id: None });
+                let core = YeziGlobal::try_global(cx).map(|global| Arc::clone(&global.core));
+                let token = core
+                    .as_ref()
+                    .and_then(|core| core.startup_catalog_sync_token());
+                self.deliver_catalog_sync(token, cx);
+                if let (Some(core), Some(token)) = (core, token) {
+                    core.acknowledge_startup_catalog_sync(token);
+                }
             }
             CoreEvent::IconReady(payload) => {
                 self.bind_icon_writes(cx);
@@ -131,6 +151,11 @@ impl AppStore {
                         )
                     })
                 {
+                    self.download_events_revision = self.download_events_revision.wrapping_add(1);
+                    if self.startup_lanes != 0 {
+                        self.download_events_by_id
+                            .insert(key.clone(), self.download_events_revision);
+                    }
                     changes.resources.insert(Resource::Task(key));
                     if list_changed {
                         self.downloads_revision = self.downloads_revision.wrapping_add(1);
@@ -154,10 +179,8 @@ impl AppStore {
                 changes.resources.insert(Resource::Updates);
                 self.library.is_checking_updates = false;
                 self.library.update_check_progress = None;
-                if let Some(global) = YeziGlobal::try_global(cx) {
-                    if let Ok(cached) = global.core.updates().get_cached_updates() {
-                        self.library.replace_updates(cached);
-                    }
+                if !covered {
+                    self.refresh_cached_updates(cx);
                 }
             }
         }
@@ -165,19 +188,41 @@ impl AppStore {
         self.pending_changes = Some(changes);
     }
 
+    pub(super) fn deliver_catalog_sync(&mut self, token: Option<u64>, cx: &mut Context<Self>) {
+        if token.is_some() && self.delivered_startup_catalog_token == token {
+            return;
+        }
+        if token.is_some() {
+            self.delivered_startup_catalog_token = token;
+        }
+        self.reload_catalog_and_custom(cx);
+        cx.emit(AppEvent::CatalogSynced);
+        cx.emit(AppEvent::CustomAppsChanged { app_id: None });
+    }
+
     /// 消费事件泵 `Lagged` 触发的 `RuntimeSnapshot`：重建下载终态、更新快照、配额与 OAuth 用户态。
     pub fn handle_resync_snapshot(&mut self, snapshot: &RuntimeSnapshot, cx: &mut Context<Self>) {
+        if snapshot.generation <= self.last_resync_generation {
+            return;
+        }
+        self.last_resync_generation = snapshot.generation;
         let catalog_ref = &self.catalog;
         let library_ref = &self.library;
         self.downloads
             .apply_resync_snapshot(&snapshot.downloads, |key| {
                 resolve_download_meta_from(catalog_ref, library_ref, key, key)
             });
-        self.library
-            .replace_updates(snapshot.cached_updates.clone());
-        self.library
-            .replace_host_quotas(snapshot.host_quotas.clone());
-        self.apply_oauth_user(snapshot.oauth_user.clone(), cx);
+        if let Some(updates) = &snapshot.cached_updates {
+            self.updates_revision = self.updates_revision.wrapping_add(1);
+            self.library.replace_updates(updates.clone());
+        }
+        if let Some(quotas) = &snapshot.host_quotas {
+            self.quota_events_revision = self.quota_events_revision.wrapping_add(1);
+            self.library.replace_host_quotas(quotas.clone());
+        }
+        if let Some(user) = &snapshot.oauth_user {
+            self.apply_oauth_user(user.clone(), cx);
+        }
         crate::frame_trace::count("notify.store");
         cx.notify();
     }
@@ -195,6 +240,7 @@ impl AppStore {
                 self.reload_after_data_import(cx);
             }
             AppEvent::OAuthChanged => {
+                self.platform_filter.advance_backfill_seq();
                 self.repository_stars.reset();
                 if self.library.oauth_user.is_none() {
                     self.clear_private_search_cache(cx);
@@ -219,7 +265,9 @@ impl AppStore {
             AppEvent::CatalogSynced => {
                 self.reload_catalog_and_custom(cx);
             }
-            AppEvent::AffinityUpdated | AppEvent::RepositoryStar { .. } => {}
+            AppEvent::AffinityUpdated
+            | AppEvent::ImportedSettingsReady
+            | AppEvent::RepositoryStar { .. } => {}
             AppEvent::ViewNearBottom { .. } => {}
         }
         let notify = !matches!(

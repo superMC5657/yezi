@@ -23,7 +23,7 @@ import {
   selectPlatformCounts,
 } from '../../app/selectors';
 import { useOnlinePullToLoadMore } from '../SearchResultsView/useOnlinePullToLoadMore';
-import { FilterEmptyState, resolvePlatformReset } from '../ViewShell';
+import { EMPTY_IDS, FilterEmptyState, resolvePlatformReset } from '../ViewShell';
 import type { AppActions, AppContextProps, LibraryState } from '../../app/AppContext';
 import { useStarredFeed } from './useStarredFeed';
 
@@ -126,12 +126,13 @@ export const StarredFeed: React.FC<StarredFeedProps> = ({
     resetOnUnmount: true,
   });
 
-  const favoriteIdsLower = normalizeIdLowerSet(favoriteIds);
-  const watchedIdsLower = normalizeIdLowerSet(watchedIds || new Set<string>());
+  const favoriteIdsLower = useMemo(() => normalizeIdLowerSet(favoriteIds), [favoriteIds]);
+  const watchedIdsLower = useMemo(() => normalizeIdLowerSet(watchedIds ?? EMPTY_IDS), [watchedIds]);
   const [isBatchFavoriting, setIsBatchFavoriting] = useState(false);
   const batchFavRef = useRef(false);
-  const unfavoritedCataloged = filteredRows.filter(
-    (app) => isAppCataloged(app) && !favoriteIdsLower.has(normalizeId(app.id)),
+  const unfavoritedCataloged = useMemo(
+    () => filteredRows.filter((app) => isAppCataloged(app) && !favoriteIdsLower.has(normalizeId(app.id))),
+    [filteredRows, favoriteIdsLower],
   );
   const handleFavoriteLoadedCataloged = async () => {
     if (batchFavRef.current || unfavoritedCataloged.length === 0) return;

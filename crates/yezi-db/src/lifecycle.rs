@@ -15,7 +15,7 @@ pub struct Installation {
 
 impl Database {
     pub fn deb_pending_intents(&self) -> Result<Vec<(String, String, String, String)>> {
-        let mut stmt=self.conn.prepare("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed') ORDER BY rowid")?;
+        let mut stmt=self.conn.prepare_cached("SELECT id,app_id,snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND status IN ('deb_wait','deb_partial','deb_observed','deb_unattributed') ORDER BY rowid")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect()
     }
@@ -25,12 +25,10 @@ impl Database {
     /// A scanner selection may resolve a finished-but-unattributed install;
     /// it must never replace an operation whose producer still owns recovery.
     pub fn deb_entry_intent(&self, app: &str) -> Result<Option<(String, String)>> {
-        use rusqlite::OptionalExtension;
-        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations o WHERE kind='deb_install' AND app_id=?1 AND (status IN ('deb_wait','deb_observed','deb_partial','deb_unattributed') OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE i.app_id=?1 AND i.installation_id=o.installation_id AND i.generation=o.generation))) ORDER BY rowid DESC LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+        self.query_row_opt_cached("SELECT snapshot,status FROM lifecycle_operations o WHERE kind='deb_install' AND app_id=?1 AND (status IN ('deb_wait','deb_observed','deb_partial','deb_unattributed') OR ((o.status='deb_entry_selected' OR (o.status='deb_done' AND CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot,'$.observed[1]') END LIKE '%|choice:%|unbound')) AND EXISTS(SELECT 1 FROM installation_instances i WHERE i.app_id=?1 AND i.installation_id=o.installation_id AND i.generation=o.generation))) ORDER BY rowid DESC LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?)))
     }
     pub fn deb_repair_intent(&self, app: &str) -> Result<Option<(String, String)>> {
-        use rusqlite::OptionalExtension;
-        self.conn.query_row("SELECT snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status IN ('deb_partial','deb_unattributed') ORDER BY rowid LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?))).optional()
+        self.query_row_opt_cached("SELECT snapshot,status FROM lifecycle_operations WHERE kind='deb_install' AND app_id=?1 AND status IN ('deb_partial','deb_unattributed') ORDER BY rowid LIMIT 1",[app],|r|Ok((r.get(0)?,r.get(1)?)))
     }
     /// A release build belongs to the exact active instance, not the catalog id.
     pub fn deployed_deb_release(
@@ -60,9 +58,9 @@ impl Database {
         .flatten())
     }
     pub fn installation(&self, id: &str) -> Result<Installation> {
-        self.conn.query_row(
+        self.conn.prepare_cached(
             "SELECT installation_id,generation,preview_epoch,layout,ownership,file_proof,removal_grant
-             FROM installation_instances WHERE app_id=?1", [id],
+             FROM installation_instances WHERE app_id=?1")?.query_row([id],
             |r| Ok(Installation {
                 installation_id: r.get(0)?, generation: r.get(1)?, preview_epoch: r.get(2)?,
                 layout: r.get(3)?, ownership: r.get(4)?, file_proof: r.get(5)?, removal_grant: r.get(6)?,
@@ -140,17 +138,13 @@ impl Database {
     }
 
     pub fn in_write_scope<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        if self.conn.is_autocommit() {
-            self.with_immediate_transaction(f)
-        } else {
-            f()
-        }
+        self.scoped_write_with_error(f)
     }
 }
 
 impl Database {
     pub fn next_action_epoch(&self, resource: &str) -> Result<i64> {
-        self.conn.query_row("INSERT INTO lifecycle_previews VALUES(?1,1) ON CONFLICT(resource) DO UPDATE SET epoch=epoch+1 RETURNING epoch",[resource],|r|r.get(0))
+        self.conn.prepare_cached("INSERT INTO lifecycle_previews VALUES(?1,1) ON CONFLICT(resource) DO UPDATE SET epoch=epoch+1 RETURNING epoch")?.query_row([resource],|r|r.get(0))
     }
     pub fn claim_action_epoch(&self, resource: &str, epoch: i64) -> Result<bool> {
         Ok(self.exec_write(
@@ -181,5 +175,129 @@ impl Database {
                 id:r.get(0)?,app_id:r.get(1)?,installation_id:r.get(2)?,generation:r.get(3)?,
                 kind:r.get(4)?,status:r.get(5)?,snapshot:r.get(6)?,created:r.get(7)?,detail:r.get(8)?
             }))
+    }
+}
+
+impl Database {
+    pub fn install_publication_state(
+        &self,
+        id: &str,
+        app: &str,
+    ) -> Result<Option<(String, String)>> {
+        self.query_row_opt_cached(
+            "SELECT status,snapshot FROM lifecycle_operations WHERE id=?1 AND app_id=?2 AND kind='install_publication'",
+            params![id, app], |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
+    pub fn pending_install_publications(&self, app: &str) -> Result<Vec<String>> {
+        self.query_vec(
+            "SELECT id FROM lifecycle_operations WHERE kind='install_publication' AND status='publishing' AND app_id=?1 ORDER BY rowid",
+            [app], |r| r.get(0),
+        )
+    }
+
+    pub fn apps_with_pending_publications(&self) -> Result<Vec<String>> {
+        self.query_vec(
+            "SELECT DISTINCT app_id FROM lifecycle_operations WHERE kind='install_publication' AND status='publishing'",
+            [], |r| r.get(0),
+        )
+    }
+}
+
+pub const UNINSTALL_HISTORY_MAX_ROWS: usize = 500;
+pub const TERMINAL_LIFECYCLE_MAX_ROWS: usize = 500;
+
+// Explicit terminal producer states only. In particular, 'committed'
+// still drives interrupted single-file publication, and shortcut recovery
+// can carry its only evidence inside the snapshot before history exists.
+const TERMINAL_HISTORY_POLICY: &str = r#"
+    WITH terminal_ops AS MATERIALIZED (
+        SELECT o.id,o.created,o.installation_id,o.app_id,o.generation
+        FROM lifecycle_operations o
+        WHERE CASE WHEN json_valid(o.snapshot) THEN
+              (o.kind='uninstall' AND (o.status IN ('cancelled','restored') OR
+                  (o.status='removed' AND json_type(o.snapshot,'$[2]')='null')))
+           OR (o.kind IN ('single_install','single_upgrade') AND o.status IN ('done','rolled_back'))
+           OR (o.kind='install_publication' AND (
+                   o.status='publication_rolled_back' OR
+                   (o.status='published' AND COALESCE(json_type(o.snapshot,'$.backup'),'null')='null')))
+           OR (o.kind='deb_install' AND o.status IN ('deb_done','deb_superseded'))
+           OR (o.kind='rpm_deploy' AND o.status='rpm_done')
+           OR (o.kind='appx_deploy' AND o.status='appx_done')
+           OR (o.kind IN ('rpm_observation','appx_observation') AND o.status='observed')
+        ELSE 0 END
+    ), scanned_operations AS MATERIALIZED (
+        SELECT CASE WHEN json_valid(payload) THEN json_extract(payload,'$.operation') END AS id
+        FROM (
+            SELECT CASE WHEN json_valid(detail) THEN json_extract(detail,'$.digest') END AS payload
+            FROM uninstall_history WHERE kind='scan'
+        )
+    ), protected_ops AS MATERIALIZED (
+        SELECT t.id FROM terminal_ops t
+        WHERE EXISTS(SELECT 1 FROM installation_instances i
+                         WHERE i.app_id=t.app_id AND i.installation_id=t.installation_id AND i.generation=t.generation)
+           OR EXISTS(SELECT 1 FROM receipt_bindings r
+                         WHERE r.app_id=t.app_id AND r.installation_id=t.installation_id AND r.generation=t.generation)
+           OR EXISTS(SELECT 1 FROM backup_bindings b
+                         WHERE b.installation_id=t.installation_id OR b.backup_id=t.id OR b.scan_id=t.id)
+           OR t.id IN (SELECT id FROM scanned_operations WHERE id IS NOT NULL)
+    )
+"#;
+
+impl Database {
+    /// Trim only history outside the newest window with no remaining recovery
+    /// consumer. Keep related rows together in one SQLite write transaction.
+    pub fn prune_terminal_history_tables(
+        &self,
+        max_uninstall_rows: usize,
+        max_lifecycle_ops: usize,
+    ) -> Result<(usize, usize)> {
+        let history_cap = i64::try_from(max_uninstall_rows).unwrap_or(i64::MAX);
+        let operation_cap = i64::try_from(max_lifecycle_ops).unwrap_or(i64::MAX);
+        self.with_immediate_transaction(|| {
+            let history = self.exec_write(
+                &format!(r#"{TERMINAL_HISTORY_POLICY}
+                    DELETE FROM uninstall_history WHERE id IN (
+                        SELECT id FROM uninstall_history ORDER BY created DESC,id DESC
+                        LIMIT -1 OFFSET ?1
+                    )
+                    AND CASE WHEN json_valid(detail) THEN
+                        COALESCE(json_type(detail,'$.backup'),'null')='null'
+                        AND (
+                            (kind='operation' AND (
+                                json_extract(detail,'$.status') IN ('cancelled','restored','completed','failed','deleted')
+                                OR (json_extract(detail,'$.status')='removed'
+                                    AND COALESCE(json_type(detail,'$.digest'),'null')='null')))
+                            OR (kind='external_install_check' AND json_extract(detail,'$.status')
+                                 IN ('cancelled','failed'))
+                            OR (kind='scan' AND json_extract(detail,'$.status')='scan'
+                                AND NOT EXISTS(
+                                    SELECT 1 FROM uninstall_history h WHERE h.kind='operation'
+                                    AND CASE WHEN json_valid(h.detail) THEN json_extract(h.detail,'$.digest') END
+                                        =uninstall_history.id))
+                            OR (kind='backup' AND json_extract(detail,'$.status')='deleted')
+                        )
+                    ELSE 0 END
+                    AND NOT EXISTS (SELECT 1 FROM backup_bindings b
+                        WHERE b.backup_id=uninstall_history.id OR b.scan_id=uninstall_history.id)
+                    AND NOT EXISTS (SELECT 1 FROM lifecycle_operations o
+                        WHERE o.id=uninstall_history.id AND (
+                            NOT EXISTS(SELECT 1 FROM terminal_ops t WHERE t.id=o.id)
+                            OR EXISTS(SELECT 1 FROM protected_ops p WHERE p.id=o.id)
+                        ))"#),
+                [history_cap],
+            )?;
+            let operations = self.exec_write(
+                &format!(r#"{TERMINAL_HISTORY_POLICY}
+                    DELETE FROM lifecycle_operations WHERE id IN (
+                        SELECT id FROM terminal_ops ORDER BY created DESC,id DESC LIMIT -1 OFFSET ?1
+                    )
+                    AND NOT EXISTS (SELECT 1 FROM protected_ops p WHERE p.id=lifecycle_operations.id)
+                    AND NOT EXISTS (SELECT 1 FROM uninstall_history h WHERE h.id=lifecycle_operations.id)"#),
+                [operation_cap],
+            )?;
+            Ok((history, operations))
+        })
     }
 }

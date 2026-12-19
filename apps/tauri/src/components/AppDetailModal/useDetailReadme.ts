@@ -42,6 +42,7 @@ function defaultLangFromI18n(lng?: string): ReadmeLang {
 // README 变体内存缓存：appId（小写）维度存 variants + mtime，TTL 复用详情 30min。
 // 命中且未过期直接复用，不调 getReadmeVariants；语言切换只切 activeMarkdown，不触发重拉。
 const README_VARIANTS_TTL_MS = 30 * 60 * 1000;
+const README_VARIANTS_LIMIT = 48;
 
 interface ReadmeVariantsCacheEntry {
   variants: ReadmeVariant[];
@@ -49,6 +50,14 @@ interface ReadmeVariantsCacheEntry {
 }
 
 const readmeVariantsCache = new Map<string, ReadmeVariantsCacheEntry>();
+
+function rememberVariants(key: string, entry: ReadmeVariantsCacheEntry) {
+  readmeVariantsCache.delete(key);
+  readmeVariantsCache.set(key, entry);
+  if (readmeVariantsCache.size > README_VARIANTS_LIMIT) {
+    readmeVariantsCache.delete(readmeVariantsCache.keys().next().value!);
+  }
+}
 
 function readmeCacheKey(appId: string): string {
   return normalizeId(appId);
@@ -163,16 +172,18 @@ export function useDetailReadme(opts: {
     if (!forceBypass && preset.length > 0) {
       setVariants(preset);
       setVariantsLoading(false);
-      readmeVariantsCache.set(cacheKey, { variants: preset, mtime: Date.now() });
+      rememberVariants(cacheKey, { variants: preset, mtime: Date.now() });
       return;
     }
     // 2. 内存缓存命中且未过期 → 直接复用（仅缓存非空变体）
     const cached = readmeVariantsCache.get(cacheKey);
     if (!forceBypass && cached && cached.variants.length > 0 && Date.now() - cached.mtime < ttl) {
+      rememberVariants(cacheKey, cached);
       setVariants(cached.variants);
       setVariantsLoading(false);
       return;
     }
+    if (cached) readmeVariantsCache.delete(cacheKey);
     // README 页签挂载即拉取变体（语言切换只改 activeMarkdown，不重拉）。
     setVariants([]);
     setVariantsLoading(true);
@@ -189,7 +200,7 @@ export function useDetailReadme(opts: {
         const list = normalizeReadmeVariants(res);
         setVariants(list);
         if (list.length > 0) {
-          readmeVariantsCache.set(cacheKey, { variants: list, mtime: Date.now() });
+          rememberVariants(cacheKey, { variants: list, mtime: Date.now() });
         }
       } catch {
         if (!cancelled) setVariants([]);
@@ -265,7 +276,7 @@ export function useDetailReadme(opts: {
   }, [activeMarkdown, rawBaseUrl, repoBaseUrl, t]);
 
   // 图片收敛：真实 Tauri 下首屏不挂远端图片，经后端缓存解析为 data: 后回填（动态徽章保持原链）。
-  const readmeHtml = useResolvedMarkdownImages(baseReadmeHtml, appId);
+  const { htmlProps: readmeHtmlProps, containerRef: readmeContainerRef } = useResolvedMarkdownImages(baseReadmeHtml, appId);
 
   const setReadmeLang = (lang: ReadmeLang) => {
     hasUserSelectedRef.current = true;
@@ -335,7 +346,8 @@ export function useDetailReadme(opts: {
   };
 
   return {
-    readmeHtml,
+    readmeHtmlProps,
+    readmeContainerRef,
     handleReadmeClick,
     handleReadmeImageErrorCapture,
     readmeLang,

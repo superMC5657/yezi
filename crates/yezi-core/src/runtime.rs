@@ -5,11 +5,14 @@ use crate::db::Database;
 use crate::events::{CoreEvent, EventHub};
 use crate::github::CatalogService;
 use crate::mirror::MirrorManager;
-use crate::{models, now_secs, z_log, AppState};
+use crate::{models, z_log, AppState};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
+
+#[path = "startup_maintenance.rs"]
+mod startup_maintenance;
 
 pub use yezi_net::{
     resolve_platform_app_data_dir, resolve_platform_app_data_dir_for_os, RuntimePaths,
@@ -30,7 +33,7 @@ pub struct BootstrapOptions {
     pub channel: Option<ReleaseChannel>,
     /// 派生后台工作协程所使用的 Tokio 运行时句柄。
     pub tokio: tokio::runtime::Handle,
-    /// 是否启动联网后台协程（静默清单同步、限额探针与画像同步）。
+    /// 是否启动延迟缓存维护与联网后台协程（静默清单同步、限额探针与画像同步）。
     /// 配额落库与 401 吊销信号协程不受此开关影响，始终随运行时启动，避免信号静默空转。
     pub background_tasks: bool,
     /// 是否在启动期尝试注册 `yezi://` 深链协议（默认仅 `channel == "stable"` 为 `true`）。
@@ -76,10 +79,15 @@ pub fn effective_app_config(opts: &BootstrapOptions) -> AppConfig {
 /// 滞后重同步权威快照（订阅者收到 `RecvError::Lagged` 后调用 [`CoreRuntime::resync_snapshot`] 获取）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeSnapshot {
+    pub generation: u64,
     pub downloads: Vec<models::DownloadTask>,
-    pub cached_updates: Vec<models::UpdateItem>,
-    pub host_quotas: Vec<models::HostQuotaEvent>,
-    pub oauth_user: Option<crate::oauth::OAuthUser>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_updates: Option<Vec<models::UpdateItem>>,
+    pub host_quotas: Option<Vec<models::HostQuotaEvent>>,
+    #[serde(skip)]
+    pub quota_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oauth_user: Option<Option<crate::oauth::OAuthUser>>,
 }
 
 /// [`CoreRuntime::bootstrap`] 初始化失败错误。
@@ -173,14 +181,16 @@ pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
 
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
 pub struct CoreRuntime {
+    window_writes: crate::services::window_writes::WindowWrites,
+    client_update_tasks: Arc<crate::services::client_update::ClientUpdateTasks>,
+    pub(crate) tokio: tokio::runtime::Handle,
+    generation: std::sync::atomic::AtomicU64,
     pub state: Arc<AppState>,
     pub events: Arc<EventHub>,
     pub paths: RuntimePaths,
     pub channel: ReleaseChannel,
     signals: RuntimeSignals,
     protocol_registered: bool,
-    /// 关停信号：随 `CoreRuntime` Drop 关闭，联网后台协程据此提前退出并释放 `AppState`。
-    _shutdown: tokio::sync::watch::Sender<()>,
     _logger_guard: Option<z_log::LoggerGuard>,
 }
 
@@ -200,9 +210,111 @@ fn saved_download_mirror(
     }
 }
 
+impl Drop for CoreRuntime {
+    fn drop(&mut self) {
+        self.signals.tasks().close_on_drop();
+    }
+}
+
+/// No shutdown depends on the last sender disappearing: process fallback
+/// and concurrent requests can keep RuntimeSignals clones alive.
+async fn next_drained<T>(
+    rx: &mut mpsc::UnboundedReceiver<T>,
+    stop: &yezi_net::lifecycle::CancellationToken,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => {
+            rx.close();
+            rx.recv().await
+        }
+        value = rx.recv() => value,
+    }
+}
+
+pub type DurableAdmission = yezi_net::lifecycle::TaskAdmission;
+
 impl CoreRuntime {
+    /// Shell event observers are runtime-owned reads. Cancelling them at exit
+    /// breaks the bridge's AppHandle/CoreRuntime reference cycle.
+    pub fn spawn_observer(
+        &self,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        self.signals.spawn_managed(&self.tokio, work)
+    }
+
+    /// Reserve at the point the UI or a shell accepts a write, before any FIFO wait.
+    pub fn admit_durable(&self) -> crate::AppResult<DurableAdmission> {
+        self.signals
+            .tasks()
+            .admit_durable()
+            .ok_or_else(|| crate::AppError::new("runtime is shutting down"))
+    }
+
+    /// A false result is an incomplete drain, never a successful shutdown.
+    pub async fn shutdown(&self) -> bool {
+        self.shutdown_within(std::time::Duration::from_secs(2))
+            .await
+    }
+
+    pub async fn shutdown_within(&self, maximum: std::time::Duration) -> bool {
+        let tasks = self.signals.tasks();
+        tasks.begin_shutdown();
+        self.window_writes.close();
+        tokio::time::timeout(maximum, tasks.drain()).await.is_ok()
+    }
+
+    /// Short cache/network exit budget. A durable operation that exceeded
+    /// it is allowed to finish off the UI loop, not silently abandoned.
+    pub async fn finish_shell_shutdown(&self) -> bool {
+        if self.shutdown().await {
+            return true;
+        }
+        if self.has_durable_work() {
+            log::warn!(target: "app", "waiting for accepted writes before exit");
+            self.signals.tasks().wait_for_durable_work().await;
+            return self.shutdown().await;
+        }
+        false
+    }
+
+    /// Desktop final-exit paths no longer run a live UI loop. Keep the last
+    /// runtime wait in Core; normal event handling must use the async entry.
+    pub fn finish_after_ui_exit(&self) -> bool {
+        self.tokio.block_on(self.finish_shell_shutdown())
+    }
+
+    pub fn has_durable_work(&self) -> bool {
+        self.signals.tasks().has_durable_work()
+    }
+
+    /// Move a shell's synchronous write off the UI thread without coupling
+    /// its completion to the IPC receipt or to cancellable background reads.
+    pub async fn durable_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> crate::AppResult<T> + Send + 'static,
+    ) -> crate::AppResult<T> {
+        self.admit_durable()?
+            .spawn_blocking(&self.tokio, work)
+            .await
+            .map_err(|err| crate::AppError::new(err.to_string()))?
+    }
+
+    /// Run a synchronous facade operation on the runtime's blocking pool.
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> crate::AppResult<T> + Send + 'static,
+    ) -> crate::AppResult<T> {
+        self.tokio
+            .spawn_blocking(operation)
+            .await
+            .map_err(|error| crate::AppError::new(error.to_string()))?
+    }
+
     /// 引导并构造隔离的核心运行时实例。
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
+        let startup_time = std::time::SystemTime::now();
         z_log::install_panic_hook();
 
         let app = effective_app_config(&opts);
@@ -254,7 +366,12 @@ impl CoreRuntime {
         };
 
         // 冻结启动期外部 env 代理并取首个快照摘要；此后运行期按快照实时感知系统代理变化。
-        let proxy_summary = crate::proxy::capture_initial_env_proxy();
+        let tasks = Arc::<yezi_net::lifecycle::RuntimeTasks>::default();
+        let net = Arc::new(yezi_net::context::NetContext::with_runtime(
+            opts.tokio.clone(),
+            tasks.clone(),
+        ));
+        let proxy_summary = net.capture_startup_proxy(opts.background_tasks);
 
         let _ = std::fs::create_dir_all(&data_dir);
         let db_path = data_dir.join("yezi.db");
@@ -277,21 +394,6 @@ impl CoreRuntime {
             }
         };
 
-        // 趋势榜与 ETag/详情缓存：启动后 best-effort 清扫过期/超量快照（吞错，不阻塞启动）。
-        {
-            let _ = db.prune_expired_trend_board_cache(now_secs());
-            let _ = db.prune_starred_feed_cache(now_secs());
-            let _ = db.prune_bounded_caches(
-                crate::db::cache::API_ETAG_CACHE_MAX_ROWS,
-                crate::db::cache::APP_DETAILS_CACHE_MAX_ROWS,
-            );
-            let assets_dir = cache_dir.join("assets");
-            let _ = db.enforce_asset_quota_lru(&assets_dir);
-            crate::github::asset_fetch::purge_dynamic_asset_dir_in_cache_dir(&cache_dir);
-            // 运行期图标写入按节流触发淘汰，启动期补一次全量。
-            crate::icons::enforce_icon_quota_lru(Some(&db), &data_dir.join("icons"));
-        }
-
         let saved_token = crate::oauth::resolve_github_token(&db, &Mutex::new(None));
         let saved_mirror = saved_download_mirror(&db, crate::config::legacy_mirror_for_migration);
 
@@ -309,13 +411,21 @@ impl CoreRuntime {
         let mirror_summary = mirror.active_summary();
 
         let events = Arc::new(EventHub::default());
-        let (quota_tx, mut quota_rx) = mpsc::unbounded_channel::<models::HostQuotaEvent>();
-        let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<()>();
-        let signals = RuntimeSignals::with_channels(Arc::clone(&events), quota_tx, auth_tx);
-        if !cfg!(any(test, feature = "test-isolated-config")) {
-            signals.install_process_default();
-        }
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+        let (quota_tx, quota_rx) = mpsc::unbounded_channel::<yezi_net::signals::QuotaWrite>();
+        let (auth_tx, mut auth_rx) = mpsc::unbounded_channel::<u64>();
+        let signals = RuntimeSignals::with_channels_in(Arc::clone(&events), quota_tx, auth_tx, net)
+            .with_runtime_tasks(tasks);
+        let saved_oauth = db
+            .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)
+            .ok()
+            .flatten();
+        signals.replace_oauth_session_with_fallback(
+            saved_oauth
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            saved_token.as_deref(),
+        );
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
@@ -329,7 +439,10 @@ impl CoreRuntime {
             social_clock: Mutex::default(),
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
-            startup_catalog_synced: std::sync::atomic::AtomicBool::new(false),
+            startup_catalog_synced: Default::default(),
+            platform_lite_slots: tokio::sync::Semaphore::new(
+                crate::services::PLATFORM_LITE_CONCURRENCY,
+            ),
             downloads: crate::installer::DownloadRegistry::new(),
             // Stable, preview and custom databases operate on the same OS resources.
             // Do not silently fall back to process-local locking on filesystem errors.
@@ -388,151 +501,192 @@ impl CoreRuntime {
             false
         };
 
-        // 信号工作协程：发送端仅存于 `AppState`/`CoreRuntime` 的 `RuntimeSignals`，
-        // 二者释放后通道关闭、协程退出；吊销协程只持 `Weak<AppState>`，不构成引用环。
+        // Signal processors are drainable, not cancellable: the last
+        // durable operation can still enqueue a quota or OAuth update.
         {
-            let quota_hub = Arc::clone(&events);
-            let db_for_quota = Arc::clone(&db_arc);
-            opts.tokio.spawn(async move {
-                while let Some(ev) = quota_rx.recv().await {
-                    if let Ok(db) = db_for_quota.lock() {
-                        let _ = db.update_host_rate_limit(
-                            &ev.host,
-                            ev.rate_limit_remaining,
-                            ev.rate_limit_limit,
-                            ev.rate_limit_reset,
-                        );
-                    }
-                    quota_hub.emit(CoreEvent::QuotaUpdated(ev));
-                }
-            });
+            let tasks = signals.tasks();
+            tasks.spawn_signal_processor(
+                &opts.tokio,
+                crate::quota_writer::run(
+                    quota_rx,
+                    tasks.signal_shutdown(),
+                    Arc::clone(&db_arc),
+                    signals.clone(),
+                ),
+            );
 
+            let auth_stop = tasks.signal_shutdown();
             let auth_hub = Arc::clone(&events);
             let weak_state: Weak<AppState> = Arc::downgrade(&state);
-            opts.tokio.spawn(async move {
-                while auth_rx.recv().await.is_some() {
+            tasks.spawn_signal_processor(&opts.tokio, async move {
+                while let Some(generation) = next_drained(&mut auth_rx, &auth_stop).await {
                     let Some(state) = weak_state.upgrade() else {
                         break;
                     };
-                    if let Ok(db) = state.db.lock() {
-                        state
-                            .social_clock
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .reset();
-                        let _ = crate::oauth::revoke_oauth_session(
+                    let auth_hub = Arc::clone(&auth_hub);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let Ok(db) = state.db.lock() else { return };
+                        // Recheck under the credential-write lock: a queued 401
+                        // may belong to a superseded OAuth session.
+                        if !state.signals.is_auth_generation(generation) {
+                            return;
+                        }
+                        if let Ok(fallback) = crate::oauth::revoke_oauth_session(
+                            &state.catalog.context,
                             &db,
                             &state.github_token,
                             crate::oauth::RevokeReason::AuthExpired401,
-                        );
-                    }
-                    drop(state);
-                    auth_hub.emit(CoreEvent::OAuthExpired);
+                        ) {
+                            state
+                                .signals
+                                .replace_oauth_session_with_fallback(None, fallback.as_deref());
+                            state
+                                .social_clock
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .reset();
+                            auth_hub.emit(CoreEvent::OAuthExpired);
+                        }
+                    })
+                    .await;
                 }
             });
         }
 
         if opts.background_tasks {
+            let maintenance = startup_maintenance::CacheMaintenance {
+                db: Arc::downgrade(&db_arc),
+                data_dir: paths.data_dir.clone(),
+                cache_dir: paths.cache_dir.clone(),
+                startup_time,
+                context: Arc::clone(&state.catalog.context),
+                tasks: Arc::clone(signals.tasks()),
+                cancel: signals.tasks().cancellation(),
+            };
+            startup_maintenance::spawn_periodic_maintenance(&opts.tokio, &signals, move |first| {
+                maintenance.run(first);
+            });
+
             let sync_hub = Arc::clone(&events);
             let state_for_sync = Arc::clone(&state);
-            let signals_for_sync = signals.clone();
-            let mut shutdown_sync = shutdown_rx.clone();
-            opts.tokio.spawn(async move {
-                let work = signals_for_sync.scope(async move {
-                    if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await
-                    {
-                        if res.updated {
-                            state_for_sync
-                                .startup_catalog_synced
-                                .store(true, std::sync::atomic::Ordering::Release);
-                            sync_hub.emit(CoreEvent::CatalogSynced);
-                        }
+            signals.spawn_managed(&opts.tokio, async move {
+                if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await {
+                    if res.updated {
+                        state_for_sync.startup_catalog_synced.mark();
+                        sync_hub.emit(CoreEvent::CatalogSynced);
                     }
-                });
-                tokio::select! {
-                    _ = work => {}
-                    _ = shutdown_sync.changed() => {}
                 }
             });
 
             let init_token = saved_token;
             let db_for_startup_affinity = Arc::clone(&db_arc);
             let signals_for_probe = signals.clone();
-            let mut shutdown_probe = shutdown_rx;
-            opts.tokio.spawn(async move {
-                let probe_scope = signals_for_probe.clone();
-                let work = probe_scope.scope(async move {
-                    crate::probe_and_announce_rate_limit_with(
-                        Some(&signals_for_probe),
-                        init_token.as_deref(),
-                    )
-                    .await;
-                    if let Some(ref tok) = init_token {
-                        let should_sync = db_for_startup_affinity
-                            .lock()
-                            .ok()
-                            .map(|db| {
-                                crate::recommend::should_sync_affinity(&db, crate::now_secs())
-                            })
-                            .unwrap_or(false);
-                        if should_sync
-                            && crate::recommend::sync_github_affinity_signals_bg(
-                                &db_for_startup_affinity,
-                                tok,
-                                None,
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            signals_for_probe.notify_affinity_updated();
-                        }
+            signals.spawn_managed(&opts.tokio, async move {
+                crate::probe_and_announce_rate_limit_with(
+                    Some(&signals_for_probe),
+                    init_token.as_deref(),
+                )
+                .await;
+                if let Some(ref tok) = init_token {
+                    let should_sync = db_for_startup_affinity.lock().ok().is_some_and(|db| {
+                        crate::recommend::should_sync_affinity(&db, crate::now_secs())
+                    });
+                    if should_sync
+                        && crate::recommend::sync_github_affinity_signals_bg(
+                            &db_for_startup_affinity,
+                            tok,
+                            None,
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        signals_for_probe.notify_affinity_updated();
                     }
-                });
-                tokio::select! {
-                    _ = work => {}
-                    _ = shutdown_probe.changed() => {}
                 }
             });
         }
 
         Ok(Arc::new(Self {
+            window_writes: Default::default(),
+            client_update_tasks: Arc::default(),
+            tokio: opts.tokio,
+            generation: 0.into(),
             state,
             events,
             paths,
             channel,
             signals,
             protocol_registered,
-            _shutdown: shutdown_tx,
             _logger_guard: logger_guard,
         }))
     }
 
+    /// Aggregate local startup data off the shell thread; inventory and catalog are independent.
+    pub async fn startup_snapshot(
+        &self,
+        prepared_settings: Option<Arc<crate::services::ShellStartupSettings>>,
+    ) -> crate::AppResult<crate::services::StartupSnapshot> {
+        let state = Arc::clone(&self.state);
+        let generation = self.next_snapshot_generation();
+        self.blocking(move || {
+            Ok(crate::services::startup::read(
+                &state,
+                generation,
+                prepared_settings.as_deref(),
+            ))
+        })
+        .await
+    }
+
+    /// Recheck after the shell listener is registered; the initial read can precede that listener.
+    pub fn startup_catalog_sync_token(&self) -> Option<u64> {
+        self.state.startup_catalog_synced.pending()
+    }
+
+    /// Clear only the marker successfully delivered to a live shell.
+    pub fn acknowledge_startup_catalog_sync(&self, token: u64) -> bool {
+        self.state.startup_catalog_synced.acknowledge(token)
+    }
+
     /// 在订阅端收到 `RecvError::Lagged(n)` 后重建权威状态快照。
     pub fn resync_snapshot(&self) -> RuntimeSnapshot {
+        self.read_snapshot(self.next_snapshot_generation())
+    }
+
+    pub(crate) fn next_snapshot_generation(&self) -> u64 {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    pub(crate) fn read_snapshot(&self, generation: u64) -> RuntimeSnapshot {
         let downloads = self.state.downloads.snapshot();
-        let cached_updates =
-            crate::services::updates_check::get_cached_updates(&self.state).unwrap_or_default();
-        let (host_quotas, oauth_user) = self
-            .state
-            .db()
-            .ok()
-            .map(|db| {
-                let quotas = db.list_host_quotas().unwrap_or_default();
-                let (user, _) = crate::oauth::load_oauth_user_snapshot(&db);
-                (quotas, user)
-            })
-            .unwrap_or_default();
+        let cached_updates = crate::services::updates_check::get_cached_updates(&self.state).ok();
+        let (host_quotas, quota_revision) = self
+            .signals
+            .quota_snapshot_marked(|| self.state.db().ok()?.list_host_quotas().ok())
+            .map_or((None, 0), |(rows, revision)| (Some(rows), revision));
+        let oauth_user = self.state.db().ok().and_then(|db| {
+            let (user, token) = crate::oauth::read_oauth_user_snapshot(&db).ok()?;
+            if user.is_none() && token {
+                None
+            } else {
+                Some(user)
+            }
+        });
         RuntimeSnapshot {
+            generation,
             downloads,
             cached_updates,
             host_quotas,
+            quota_revision,
             oauth_user,
         }
     }
 
     /// 在当前运行时的任务局部信号作用域内执行异步操作。
     pub async fn scope<F: std::future::Future>(&self, fut: F) -> F::Output {
-        self.signals.scope(fut).await
+        self.state.scope(fut).await
     }
 
     /// 触发 401 会话吊销并广播 `CoreEvent::OAuthExpired`。
@@ -580,6 +734,17 @@ impl CoreRuntime {
     pub fn installer(&self) -> crate::services::InstallerFacade {
         crate::services::InstallerFacade {
             state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 客户端二进制自更新（与目录应用更新独立）。
+    pub fn client_update(&self) -> crate::services::ClientUpdateFacade {
+        crate::services::ClientUpdateFacade {
+            state: Arc::clone(&self.state),
+            tasks: Arc::clone(&self.client_update_tasks),
+            channel: self.channel,
+            data_dir: self.paths.data_dir.clone(),
+            tokio: self.tokio.clone(),
         }
     }
 
@@ -642,6 +807,7 @@ impl CoreRuntime {
     /// 应用设置、运行期配置与独立 `ui_prefs` 存储门面。
     pub fn settings(&self) -> crate::services::SettingsFacade {
         crate::services::SettingsFacade {
+            window_writes: self.window_writes.clone(),
             state: Arc::clone(&self.state),
         }
     }
@@ -788,56 +954,187 @@ mod tests {
         opts
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn parallel_bootstraps_in_same_process_are_completely_isolated() {
+        use crate::icons::IconLane;
+        use crate::models::{AppDetail, ReadmeVariant};
+        use reqwest::header::{HeaderMap, HeaderValue};
+
+        const PUBLIC_REPO: &str = "fixture/project";
+        const TREND_KEY: &str = "daily||";
+        const QUOTA_HOST: &str = "quota.example.test";
         let dir1 = tempfile::tempdir().unwrap();
         let dir2 = tempfile::tempdir().unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let bootstrap = |dir: &std::path::Path| {
+            let opts = opts_with_dir(dir, false);
+            let barrier = Arc::clone(&barrier);
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                CoreRuntime::bootstrap(opts).unwrap()
+            })
+        };
+        let (rt1, rt2) = tokio::join!(bootstrap(dir1.path()), bootstrap(dir2.path()));
+        let (rt1, rt2) = (rt1.unwrap(), rt2.unwrap());
+        assert!(dir1.path().join("yezi.db").is_file());
+        assert!(dir2.path().join("yezi.db").is_file());
+        assert_ne!(rt1.icons().icons_dir(), rt2.icons().icons_dir());
+        assert_ne!(rt1.signals.instance_id(), rt2.signals.instance_id());
+        assert!(!std::ptr::eq(rt1.signals.net(), rt2.signals.net()));
+        assert!(RuntimeSignals::current().is_none());
 
-        let rt1 = CoreRuntime::bootstrap(opts_with_dir(dir1.path(), false)).unwrap();
-        let rt2 = CoreRuntime::bootstrap(opts_with_dir(dir2.path(), false)).unwrap();
+        let seed = |rt: &CoreRuntime, label: &str| {
+            let db = rt.state.db().unwrap();
+            db.set_setting("detail_cache_ttl_minutes", "60").unwrap();
+            let detail: AppDetail = serde_json::from_value(serde_json::json!({
+                "id": PUBLIC_REPO, "name": "project", "owner": "fixture", "repo": "project",
+                "icon": "", "icon_bg": "", "description": "",
+                "stars": 0, "forks": 0, "license": "MIT", "latest_version": "v1",
+                "category": "external", "category_name": "", "is_verified": false,
+                "platforms": [], "changelog": "", "readme_markdown": label, "releases": []
+            }))
+            .unwrap();
+            db.save_app_detail(PUBLIC_REPO, &detail).unwrap();
+            assert!(db
+                .update_detail_readme_variants(
+                    PUBLIC_REPO,
+                    &[ReadmeVariant {
+                        lang: "en-US".into(),
+                        path: "README.md".into(),
+                        markdown: label.into(),
+                    }],
+                )
+                .unwrap());
+            let board =
+                serde_json::json!({"v": 2, "items": [{"id": PUBLIC_REPO, "stars": label.len()}]});
+            db.save_trend_board_cache(TREND_KEY, "daily", &board.to_string())
+                .unwrap();
+            board
+        };
+        let trend1 = seed(&rt1, "public first");
+        let trend2 = seed(&rt2, "public second");
 
-        assert_eq!(rt1.paths.data_dir, dir1.path());
-        assert_eq!(rt2.paths.data_dir, dir2.path());
-        assert_ne!(rt1.paths.data_dir, rt2.paths.data_dir);
-
-        // 两个运行时各自持有独立的 SQLite 与 EventHub，互不串扰。
-        {
-            let db1 = rt1.state.db().unwrap();
-            db1.set_setting("isolated_key", "val1").unwrap();
-        }
         assert_eq!(
-            rt2.state.db().unwrap().get_setting("isolated_key").unwrap(),
-            None
+            rt1.state
+                .catalog
+                .context
+                .icon_lanes
+                .advance(IconLane::Search),
+            1
+        );
+        assert_eq!(rt1.icons().lane_generation(IconLane::Search), 1);
+        assert_eq!(rt2.icons().lane_generation(IconLane::Search), 0);
+        assert_eq!(
+            rt2.state
+                .catalog
+                .context
+                .icon_lanes
+                .advance(IconLane::Search),
+            1
         );
 
         let mut rec1 = EventRecorder::new(&rt1.events);
         let mut rec2 = EventRecorder::new(&rt2.events);
-
         rt1.notify_affinity_updated();
-        let ev1 = rec1.recv_timeout(Duration::from_millis(200)).await;
-        assert!(matches!(ev1, Some(CoreEvent::AffinityUpdated)));
+        assert!(matches!(
+            rec1.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::AffinityUpdated)
+        ));
         assert!(rec2.drain().is_empty());
 
-        // 经 task-local scope 触发的 401 仅路由到对应运行时。
-        {
-            let db2 = rt2.state.db().unwrap();
-            crate::oauth::save_oauth_session(&db2, "gho_secret_rt2", None);
-        }
-        *rt2.state.github_token.lock().unwrap() = Some("gho_secret_rt2".to_string());
+        // Only opaque local session generations and quota metadata leave
+        // these in-memory calls. A barrier holds both task scopes live.
+        let scoped = tokio::sync::Barrier::new(2);
+        let quota = |remaining| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-ratelimit-remaining", HeaderValue::from_static(remaining));
+            headers.insert("x-ratelimit-limit", HeaderValue::from_static("10"));
+            headers
+        };
+        tokio::join!(
+            rt1.scope(async {
+                scoped.wait().await;
+                assert_eq!(
+                    RuntimeSignals::current().unwrap().instance_id(),
+                    rt1.signals.instance_id()
+                );
+                rt1.notify_rate_limit(QUOTA_HOST, &quota("1"));
+            }),
+            rt2.scope(async {
+                scoped.wait().await;
+                assert_eq!(
+                    RuntimeSignals::current().unwrap().instance_id(),
+                    rt2.signals.instance_id()
+                );
+                rt2.notify_rate_limit(QUOTA_HOST, &quota("9"));
+            })
+        );
+        let (one, two) = tokio::join!(
+            rec1.recv_timeout(Duration::from_secs(2)),
+            rec2.recv_timeout(Duration::from_secs(2))
+        );
+        assert!(
+            matches!(one, Some(CoreEvent::QuotaUpdated(q)) if q.host == QUOTA_HOST && q.rate_limit_remaining == Some(1))
+        );
+        assert!(
+            matches!(two, Some(CoreEvent::QuotaUpdated(q)) if q.host == QUOTA_HOST && q.rate_limit_remaining == Some(9))
+        );
 
+        let gen1 = rt1.signals.auth_generation();
+        let gen2 = rt2.signals.auth_generation();
         rt1.scope(async {
-            crate::check_auth_expired(401, "isolated-rt1");
+            assert!(crate::check_auth_expired(401, "local session fixture"));
         })
         .await;
-
-        let got1 = rec1.recv_timeout(Duration::from_millis(500)).await;
-        assert!(matches!(got1, Some(CoreEvent::OAuthExpired)));
-        assert!(rec2.drain().is_empty());
-        assert_eq!(
-            rt2.state.github_token.lock().unwrap().as_deref(),
-            Some("gho_secret_rt2"),
-            "rt1 401 must not revoke rt2 token"
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut rec1,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(
+            rec1.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::OAuthExpired)
+        ));
+        assert!(!rt1.signals.is_auth_generation(gen1));
+        assert!(
+            rec1.recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
         );
+        assert!(rt2.signals.is_auth_generation(gen2));
+        assert!(rec2.drain().is_empty());
+
+        for (rt, expected) in [(&rt1, 1), (&rt2, 9)] {
+            assert!(rt
+                .resync_snapshot()
+                .host_quotas
+                .unwrap()
+                .iter()
+                .any(|q| q.host == QUOTA_HOST && q.rate_limit_remaining == Some(expected)));
+        }
+        let (stopped1, stopped2) = tokio::join!(rt1.shutdown(), rt2.shutdown());
+        assert!(stopped1 && stopped2);
+        // Reopen the real files after both shutdowns: each stable cache and
+        // persisted quota mark must belong to the same profile.
+        for (dir, markdown, board, expected) in [
+            (dir1, "public first", trend1, 1),
+            (dir2, "public second", trend2, 9),
+        ] {
+            let db = Database::open(dir.path().join("yezi.db")).unwrap();
+            let detail = db.get_app_detail(PUBLIC_REPO, Some(3600)).unwrap().unwrap();
+            assert_eq!(detail.readme_variants.unwrap()[0].markdown, markdown);
+            let (actual, _) = db.get_trend_board_cache(TREND_KEY).unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&actual).unwrap(),
+                board
+            );
+            assert!(db
+                .list_host_quotas()
+                .unwrap()
+                .iter()
+                .any(|q| q.host == QUOTA_HOST && q.rate_limit_remaining == Some(expected)));
+        }
     }
 
     #[tokio::test]
@@ -947,13 +1244,210 @@ mod tests {
         assert!(done.is_terminal());
         assert_eq!(done.state, "verified");
 
-        assert_eq!(snap.cached_updates.len(), 1);
-        assert_eq!(snap.cached_updates[0].latest_version, "v1.1.0");
-        assert_eq!(snap.host_quotas.len(), 1);
-        assert_eq!(snap.host_quotas[0].rate_limit_remaining, Some(42));
+        assert_eq!(snap.cached_updates.as_ref().unwrap().len(), 1);
         assert_eq!(
-            snap.oauth_user.as_ref().map(|u| u.login.as_str()),
+            snap.cached_updates.as_ref().unwrap()[0].latest_version,
+            "v1.1.0"
+        );
+        assert_eq!(snap.host_quotas.as_ref().unwrap().len(), 1);
+        assert_eq!(
+            snap.host_quotas.as_ref().unwrap()[0].rate_limit_remaining,
+            Some(42)
+        );
+        assert_eq!(
+            snap.oauth_user
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .map(|u| u.login.as_str()),
             Some("octocat")
+        );
+    }
+
+    #[tokio::test]
+    async fn late_old_github_http_401_does_not_revoke_the_new_oauth_login() {
+        use tokio::sync::Semaphore;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        let write_session = |token: &str, login: &str| {
+            crate::services::oauth::store_oauth_login(
+                &rt.state,
+                token,
+                Some(&crate::oauth::OAuthUser {
+                    login: login.to_string(),
+                    avatar_url: String::new(),
+                    has_list_scope: true,
+                    has_org_scope: false,
+                    is_expired: false,
+                }),
+            )
+            .unwrap();
+        };
+        write_session("synthetic-session-a", "alice");
+        let requested = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let srv = crate::test_support::serve_concurrent({
+            let requested = Arc::clone(&requested);
+            let release = Arc::clone(&release);
+            move |request| {
+                let requested = Arc::clone(&requested);
+                let release = Arc::clone(&release);
+                async move {
+                    if request
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer synthetic-session-a")
+                    {
+                        requested.add_permits(1);
+                        release.acquire().await.unwrap().forget();
+                    }
+                    crate::test_support::Reply::status("401 Unauthorized")
+                }
+            }
+        })
+        .await;
+        let strict = |token| {
+            rt.scope(rt.state.catalog.fetch_developer_profile_with_cache(
+                "octocat",
+                Some(token),
+                Default::default(),
+                Default::default(),
+                Some(&srv.base),
+            ))
+        };
+        let mut recorded = EventRecorder::new(&rt.events);
+        let identity_started = Semaphore::new(0);
+        let finish_identity = Semaphore::new(0);
+        let refresh = crate::services::oauth::get_oauth_user_with(&rt.state, |token| {
+            let identity_started = &identity_started;
+            let finish_identity = &finish_identity;
+            async move {
+                assert!(
+                    token == "synthetic-session-a",
+                    "must fetch the captured identity"
+                );
+                identity_started.add_permits(1);
+                finish_identity.acquire().await.unwrap().forget();
+                Err("401 Unauthorized".to_string())
+            }
+        });
+        let (old, identity, ()) = tokio::join!(strict("synthetic-session-a"), refresh, async {
+            tokio::time::timeout(Duration::from_secs(3), requested.acquire_many(2))
+                .await
+                .expect("both old requests must be sent")
+                .unwrap()
+                .forget();
+            identity_started.acquire().await.unwrap().forget();
+            write_session("synthetic-session-b", "bob");
+            finish_identity.add_permits(1);
+            release.add_permits(2);
+        });
+        let _ = old;
+        assert!(identity
+            .unwrap()
+            .is_some_and(|u| u.login == "bob" && !u.is_expired));
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut recorded,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(
+            recorded
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "a stale 401 must not emit an expiry notification"
+        );
+        assert!(rt.state.active_github_token().as_deref() == Some("synthetic-session-b"));
+        assert!(
+            rt.state
+                .db()
+                .unwrap()
+                .get_setting(crate::oauth::SETTING_OAUTH_TOKEN)
+                .unwrap()
+                .as_deref()
+                == Some("synthetic-session-b")
+        );
+        let (user, has_oauth) = crate::oauth::load_oauth_user_snapshot(&rt.state.db().unwrap());
+        assert!(has_oauth);
+        assert!(user.is_some_and(|u| u.login == "bob" && !u.is_expired));
+
+        let _ = strict("synthetic-session-b").await;
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut recorded,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(
+            recorded.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::OAuthExpired)
+        ));
+        let (user, has_oauth) = crate::oauth::load_oauth_user_snapshot(&rt.state.db().unwrap());
+        assert!(!has_oauth);
+        assert!(user.is_some_and(|u| u.login == "bob" && u.is_expired));
+        assert!(
+            recorded
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_401_is_rechecked_after_a_same_token_login() {
+        use yezi_net::signals::AuthAttempt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
+        let fixture = "synthetic-reused-credential";
+        let user = crate::oauth::OAuthUser {
+            login: "octocat".into(),
+            avatar_url: String::new(),
+            has_list_scope: true,
+            has_org_scope: true,
+            is_expired: false,
+        };
+        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user)).unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            "Bearer synthetic-reused-credential".parse().unwrap(),
+        );
+        let mut events = EventRecorder::new(&rt.events);
+        let attempt = AuthAttempt::for_headers(Some(&rt.state.signals), &headers);
+        assert!(attempt.check_401(401, "queued-401-fixture"));
+        // On the current-thread runtime no worker can receive this until the
+        // first await, after the new generation is already committed.
+        crate::services::oauth::store_oauth_login(&rt.state, fixture, Some(&user)).unwrap();
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut events,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(events
+            .recv_timeout(Duration::from_millis(250))
+            .await
+            .is_none());
+        assert!(rt.state.active_github_token().as_deref() == Some(fixture));
+
+        let attempt = AuthAttempt::for_headers(Some(&rt.state.signals), &headers);
+        assert!(attempt.check_401(401, "current-401-fixture"));
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut events,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)).await,
+            Some(CoreEvent::OAuthExpired)
+        ));
+        assert!(rt.state.active_github_token().is_none());
+        assert!(
+            events
+                .recv_timeout(Duration::from_millis(250))
+                .await
+                .is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
         );
     }
 
@@ -962,21 +1456,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
 
-        {
-            let db = rt.state.db().unwrap();
-            crate::oauth::save_oauth_session(
-                &db,
-                "gho_expired_token",
-                Some(&crate::oauth::OAuthUser {
-                    login: "alice".to_string(),
-                    avatar_url: "https://example.com/alice.png".to_string(),
-                    has_list_scope: true,
-                    has_org_scope: false,
-                    is_expired: false,
-                }),
-            );
-        }
-        *rt.state.github_token.lock().unwrap() = Some("gho_expired_token".to_string());
+        let fixture = "gho_expired_token";
+        crate::services::oauth::store_oauth_login(
+            &rt.state,
+            fixture,
+            Some(&crate::oauth::OAuthUser {
+                login: "alice".to_string(),
+                avatar_url: "https://example.com/alice.png".to_string(),
+                has_list_scope: true,
+                has_org_scope: false,
+                is_expired: false,
+            }),
+        )
+        .unwrap();
+        rt.state.signals.notify_rate_limit_event(
+            serde_json::from_value(serde_json::json!({
+                "host": "github.com", "rate_limit_remaining": 12, "rate_limit_limit": 60,
+            }))
+            .unwrap(),
+        );
 
         let mut rec = EventRecorder::new(&rt.events);
 
@@ -987,14 +1485,21 @@ mod tests {
                 .header("x-ratelimit-limit", "60")
         })
         .await;
-        let client = reqwest::Client::new();
-        let resp = client
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
             .get(format!("{}/user", srv.base))
             .send()
             .await
             .unwrap();
         rt.scope(async {
-            crate::notify_rate_limit("github.com", resp.headers());
+            let attempt = yezi_net::signals::QuotaAttempt::for_headers(
+                None,
+                "github.com",
+                &reqwest::header::HeaderMap::new(),
+            );
+            attempt.observe(attempt.order(), resp.status().as_u16(), resp.headers());
             assert!(crate::check_auth_expired(
                 resp.status().as_u16(),
                 "test-401-order"
@@ -1026,22 +1531,17 @@ mod tests {
                 }
                 CoreEvent::QuotaUpdated(q) => {
                     saw_quota = true;
-                    assert_eq!(q.rate_limit_remaining, Some(59));
-                    let db = rt.state.db().unwrap();
-                    let quotas = db.list_host_quotas().unwrap();
-                    assert!(
-                        quotas
-                            .iter()
-                            .any(|row| row.host == "github.com"
-                                && row.rate_limit_remaining == Some(59)),
-                        "quota must be persisted in DB before QuotaUpdated"
+                    assert_eq!(
+                        q.rate_limit_remaining, None,
+                        "401 headers cannot publish stale OAuth quotas"
                     );
                 }
                 _ => {}
             }
         }
         assert!(saw_expired, "expected CoreEvent::OAuthExpired");
-        assert!(saw_quota, "expected CoreEvent::QuotaUpdated");
+        assert!(saw_quota, "expected session quota invalidation");
+        assert!(rt.network().list_host_quotas().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1076,12 +1576,17 @@ mod tests {
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), false)).unwrap();
         {
             let db = rt.state.db().unwrap();
-            crate::oauth::save_oauth_session(&db, "gho_no_bg", None);
+            crate::oauth::save_oauth_session(&db, "gho_no_bg", None).unwrap();
         }
         *rt.state.github_token.lock().unwrap() = Some("gho_no_bg".to_string());
         let mut rec = EventRecorder::new(&rt.events);
 
         rt.notify_auth_expired();
+        crate::quota_consistency_tests::assert_github_quota_tombstones(
+            &mut rec,
+            Duration::from_millis(500),
+        )
+        .await;
         let ev = rec.recv_timeout(Duration::from_millis(500)).await;
         assert!(matches!(ev, Some(CoreEvent::OAuthExpired)));
         assert!(rt.state.github_token.lock().unwrap().is_none());
@@ -1093,6 +1598,10 @@ mod tests {
         let ev = rec.recv_timeout(Duration::from_millis(500)).await;
         assert!(
             matches!(ev, Some(CoreEvent::QuotaUpdated(q)) if q.rate_limit_remaining == Some(7))
+        );
+        assert!(
+            rec.recv_timeout(Duration::from_millis(250)).await.is_none(),
+            "one live auth transition must not publish a duplicate expiry or quota clear"
         );
     }
 
@@ -1320,7 +1829,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bootstrap_purges_leftover_dynamic_asset_dir() {
+    async fn bootstrap_without_background_tasks_keeps_leftover_dynamic_assets() {
         let dir = tempfile::tempdir().unwrap();
         let custom_cache = dir.path().join("sandbox-cache");
         let dynamic_dir = custom_cache.join("assets-dynamic");
@@ -1332,9 +1841,138 @@ mod tests {
         opts.cache_dir = Some(custom_cache.clone());
         let rt = CoreRuntime::bootstrap(opts).unwrap();
         assert_eq!(rt.state.cache_dir(), custom_cache);
-        assert!(
-            !leftover.exists() && !dynamic_dir.exists(),
-            "CoreRuntime::bootstrap must purge leftover <cache_dir>/assets-dynamic files"
-        );
+        assert_eq!(std::fs::read(&leftover).unwrap(), b"<svg/>");
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn issue34_shutdown_cancels_reads_drains_real_sqlite_and_tracks_running_blocking_work() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+    opts.data_dir = Some(dir.path().into());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    opts.register_protocol = false;
+    let runtime = CoreRuntime::bootstrap(opts).unwrap();
+    runtime
+        .state
+        .db()
+        .unwrap()
+        .set_setting(crate::oauth::SETTING_OAUTH_TOKEN, "fixture-oauth")
+        .unwrap();
+    runtime.signals.replace_oauth_session(Some("fixture-oauth"));
+    let before_oauth = runtime.signals.auth_generation();
+    let task_state = runtime.signals.tasks().clone();
+    let signals = runtime.signals.clone();
+    let db_weak = Arc::downgrade(&runtime.state.db);
+    let (read_started, read_ready) = tokio::sync::oneshot::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    struct Acknowledge(Arc<AtomicBool>);
+    impl Drop for Acknowledge {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+    assert!(signals.spawn_managed(&runtime.tokio, {
+        let cancelled = cancelled.clone();
+        async move {
+            let _drop = Acknowledge(cancelled);
+            read_started.send(()).unwrap();
+            std::future::pending().await
+        }
+    }));
+    read_ready.await.unwrap();
+
+    let (prune_started, prune_ready) = tokio::sync::oneshot::channel();
+    let (release_prune, prune_wait) = std::sync::mpsc::channel();
+    let guard = task_state.try_icon_prune().unwrap();
+    let prune = task_state
+        .spawn_blocking_background(&runtime.tokio, move || {
+            let _guard = guard;
+            prune_started.send(()).unwrap();
+            prune_wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        })
+        .unwrap();
+    prune_ready.await.unwrap();
+    assert!(task_state.try_icon_prune().is_none());
+
+    let (write_started, write_ready) = tokio::sync::oneshot::channel();
+    let (release_write, write_wait) = std::sync::mpsc::channel();
+    let receipt = tokio::spawn({
+        let runtime = runtime.clone();
+        let settings = runtime.settings();
+        let signals = signals.clone();
+        async move {
+            runtime
+                .durable_blocking(move || {
+                    write_started.send(()).unwrap();
+                    write_wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                    settings.ui_prefs_set("ui.trends.opts", r#"{"board":"weekly"}"#)?;
+                    signals.notify_rate_limit_event(models::HostQuotaEvent {
+                        host: "fixture.invalid".into(),
+                        rate_limit_remaining: Some(23),
+                        rate_limit_limit: Some(60),
+                        revision: 0,
+                        rate_limit_reset: Some(90),
+                    });
+                    signals.notify_auth_expired();
+                    Ok(())
+                })
+                .await
+        }
+    });
+    write_ready.await.unwrap();
+    receipt.abort();
+    assert!(receipt.await.unwrap_err().is_cancelled());
+    runtime.settings().save_window_size("946x702").unwrap();
+
+    assert!(!runtime.shutdown_within(Duration::from_millis(25)).await);
+    assert!(cancelled.load(SeqCst));
+    assert!(runtime.has_durable_work());
+    assert!(!task_state.is_empty());
+    assert!(runtime.admit_durable().is_err());
+    assert!(!signals.spawn_managed(&runtime.tokio, async {}));
+    release_write.send(()).unwrap();
+    // Completing the write alone must not misreport a still-running prune.
+    task_state.wait_for_durable_work().await;
+    assert!(!runtime.shutdown_within(Duration::from_millis(25)).await);
+    release_prune.send(()).unwrap();
+    prune.await.unwrap().unwrap();
+    assert!(runtime.shutdown().await);
+    assert!(task_state.is_empty());
+    assert!(signals.auth_generation() > before_oauth);
+    drop(runtime);
+    assert!(
+        db_weak.upgrade().is_none(),
+        "the surviving sender cannot pin SQLite"
+    );
+
+    let db = Database::open(dir.path().join("yezi.db")).unwrap();
+    assert_eq!(
+        db.get_ui_pref("ui.trends.opts").unwrap().as_deref(),
+        Some(r#"{"board":"weekly"}"#)
+    );
+    assert_eq!(
+        db.get_setting(crate::window_size::SAVED_SIZE_KEY)
+            .unwrap()
+            .as_deref(),
+        Some("946x702")
+    );
+    assert_eq!(
+        db.get_setting(crate::oauth::SETTING_OAUTH_TOKEN).unwrap(),
+        None
+    );
+    assert_eq!(
+        db.list_host_quotas()
+            .unwrap()
+            .iter()
+            .find(|q| q.host == "fixture.invalid")
+            .unwrap()
+            .rate_limit_remaining,
+        Some(23)
+    );
+    println!("YEZI34_SHUTDOWN timed_out_while_held=true cancelled_read=1 final_empty=true reopened_preference_window_quota_and_revocation=true");
 }

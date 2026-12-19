@@ -1,6 +1,6 @@
 # Issue 14 · 本地库单事务与目录修订号一致性
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 09, 13
 
 [S04 · GPUI 主线程与本地库事务](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -30,14 +30,21 @@ Blocked by: 09, 13
 
 ## 实施验收清单
 
-- [ ] 6 个本地库变更路径均在单次 `BEGIN IMMEDIATE` 事务内原子提交，并递增 SQLite `catalog_projection_revision` 与内存快照 `revision` 保持一致。
-- [ ] 新增故障注入测试：模拟事务中途失败回滚时，SQLite 与内存目录均保持变更前一致状态。
-- [ ] `project_from_cache` 仅读取已有数据，不再在读路径直接写库；平台回填在独立异步写路径中正常生效。
-- [ ] `cargo test --locked -p yezi-catalog --lib` 全绿。
-- [ ] 在现有数据库与目录锁实现下覆盖并发提交、回滚、重新加载失败及重试。
+- [x] 6 个本地库变更路径均在单次 `BEGIN IMMEDIATE` 事务内原子提交，并递增 SQLite `catalog_projection_revision` 与内存快照 `revision` 保持一致。
+- [x] 新增故障注入测试：模拟事务中途失败回滚时，SQLite 与内存目录均保持变更前一致状态。
+- [x] `project_from_cache` 仅读取已有数据，不再在读路径直接写库；平台回填在独立异步写路径中正常生效。
+- [x] `cargo test --locked -p yezi-catalog --lib` 全绿。
+- [x] 在现有数据库与目录锁实现下覆盖并发提交、回滚、重新加载失败及重试。
 
 ## 边界与交付
 
 保持本地库状态机（草稿/本地收录/已提交/转正归档）对外语义不变。
 
 ## Comments
+
+- 修改前（Linux 云端，HEAD `c36c0d8e`）：六个 Core façade 写入口均经 `CatalogService`；核对发现数据库的个别状态变更内部已有事务，但图标、富卡、收藏/关注与目录发布位于外面且部分吞错；本地写未增加 SQLite 目录修订。TTL 命中先完成 read scope，再在原读入口调用两次平台补写。并发回滚和副作用按真实 SQLite 触发器/独立连接验证，不把静态确认当耗时测量。
+- 实施：SQLite BEGIN IMMEDIATE 串行同库独立连接；6 条本地变更在域入口同一事务内写行、需变动时同步图标槽、校准收藏/关注、清理已收录单仓富卡并推进 revision，先预载完整视图再提交。事务失败不发布，成功后仅短暂交换内存；较旧 revision 发布被拒绝，SQLite 重载失败返回错误且可重试。没有为本票改变同源清单元数据刷新原有的 ownership revision 行为。
+- TTL 命中只读：投影返回 `Option<PlatformBackfill>`，带目录 revision 和产生平台的原始详情输入；外层交给 Tokio 阻塞线程，在写前核对 revision、版本、基础平台、派生资产、forge/仓库及缓存时间，同一事务补齐远端/本地空平台、推进 revision 并准备视图。实际写入失败回滚但不影响缓存详情回包；Lite 原确定性 Other 及不在读侧写库的契约不变。
+- 初轮现有 Lite 测试直接调用分阶段写助手，其调用更新为与生产相同的显式事务，原平台断言保留。现有跨连接删除测试保护已知同源 ownership 修订行为，没有修改其断言。新增 TTL 回归的本地收录夹具已补必填主页后重跑。独立冻结 DB 全量已 133/133；Catalog 最终整套正在重跑。
+- 最终独立冻结：`c36c0d8e + 14`、单独 Cargo target，Linux `cargo test --locked -p yezi-catalog --lib` 462/462、`-p yezi-db --lib` 133/133、`-p yezi-core --lib` 203 通过、0 失败、11 原有 ignored，全部退出 0。在真实 TTL 读取中先确认没有回填；注入本地库 UPDATE 失败后远端行及修订均回滚，移除故障后双方同版落库；另测同标签换输入、较新本地库修订导致旧提示失效。原 Lite Other/跨连接删除功能断言保持并通过。六条新回归含两个独立 SQLite 连接并发、晚发布拒绝、读坏数据重载失败并重试。未运行原生 Windows/macOS；不报告性能数字。
+- 实施提交：`7da5e47e`。

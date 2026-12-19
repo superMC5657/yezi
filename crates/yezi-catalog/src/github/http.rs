@@ -81,8 +81,14 @@ async fn get_with_etag_diag_inner(
     }
     let start = std::time::Instant::now();
     let mut rate_summary: Option<String> = None;
-    let got = crate::forge::http::get_with_d7_retry_observed(client, &url, &headers, |r| {
-        crate::notify_rate_limit("github.com", r.headers());
+    let mut seen_status = None;
+    use yezi_net::executor::{HttpError, HttpExecutor, HttpRequestSpec};
+    let spec = HttpRequestSpec {
+        observe_host_quota: Some("github.com"),
+        ..HttpRequestSpec::api_get()
+    };
+    let got = HttpExecutor::get_with_client(spec, client, &url, &headers, |r| {
+        seen_status = Some(r.status().as_u16());
         if let Some(rs) = crate::log_support::rate_limit_summary(r.headers()) {
             rate_summary = Some(rs);
         }
@@ -92,11 +98,14 @@ async fn get_with_etag_diag_inner(
         Ok(r) => r,
         Err(e) => {
             let diag = crate::log_support::HttpDiag {
-                status: None,
+                status: seen_status,
                 elapsed_ms: start.elapsed().as_millis(),
                 retries: got.retries,
                 bytes: 0,
-                err_reason: Some(crate::log_support::http_err_reason(&e)),
+                err_reason: Some(match e {
+                    HttpError::Transport(e) => crate::log_support::http_err_reason(&e),
+                    e => crate::log_support::short_reason(&e.to_string()),
+                }),
                 rate_summary,
             };
             return (EtagGetOutcome::Failed, diag, false);
@@ -132,18 +141,10 @@ async fn get_with_etag_diag_inner(
         .get("etag")
         .and_then(|h| h.to_str().ok())
         .map(|s| s.to_string());
-    match res.text().await {
-        Ok(text) => {
-            diag.bytes = text.len();
-            diag.elapsed_ms = start.elapsed().as_millis();
-            (EtagGetOutcome::Fresh { text, etag }, diag, has_next)
-        }
-        Err(e) => {
-            diag.elapsed_ms = start.elapsed().as_millis();
-            diag.err_reason = Some(crate::log_support::short_reason(&e.to_string()));
-            (EtagGetOutcome::Failed, diag, false)
-        }
-    }
+    let text = res.text();
+    diag.bytes = text.len();
+    diag.elapsed_ms = start.elapsed().as_millis();
+    (EtagGetOutcome::Fresh { text, etag }, diag, has_next)
 }
 
 /// UA 常量统一在 `forge::http` SSOT；ACCEPT 由 `ApiPreset::GithubApi` 表驱动。
@@ -165,7 +166,7 @@ pub(crate) fn api_timeout() -> std::time::Duration {
 
 /// 统一 API 客户端构造（委托 `forge::http` SSOT）。
 pub(crate) fn build_api_client() -> Result<reqwest::Client, String> {
-    crate::forge::http::new_api_client(api_timeout().as_secs())
+    crate::forge::http::new_api_client()
 }
 
 /// `token {}` 方案（含 ACCEPT）。
@@ -378,8 +379,7 @@ pub(crate) async fn fallback_summary(
         let hdrs_opt = token
             .filter(|t| !t.trim().is_empty())
             .map(|tok| token_headers(Some(tok)));
-        let icon_client =
-            crate::forge::http::new_icon_client(api_timeout().as_secs()).unwrap_or_default();
+        let icon_client = crate::forge::http::icon_client();
         crate::icons::probe_single_live(&icon_client, client, hdrs_opt.as_ref(), &owner, &repo)
             .await
             .map(|(url, _level)| url)

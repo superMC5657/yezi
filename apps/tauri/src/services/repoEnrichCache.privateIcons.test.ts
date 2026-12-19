@@ -113,3 +113,21 @@ describe('趋势私有卡仅在当前会话展示', () => {
     expect(getOrFetchIcon).not.toHaveBeenCalled();
   });
 });
+
+it('keeps verified protocol handles out of shared repo card entries while allowing scoped presentation', async () => {
+  const local = 'http://yezi-asset.localhost/icons/a.png?v=0123456789abcdef';
+  vi.mocked(tauriApi.getRepoCardsBatch).mockResolvedValueOnce(
+    ['org/private', 'org/public'].map(id => ({
+      summary: makeEnrichedApp({id, icon: local}),
+      is_private: id === 'org/private',
+      confirmed_other: false,
+      updated_at: Math.floor(Date.now() / 1000),
+    })),
+  );
+  const result = await hydrateCardsByIds(['org/private', 'org/public'], trendOptions);
+  expect(result.rows.map(row => row.icon)).toEqual([local, local]);
+  expect(peekFreshRepoCard('org/private')).toBeUndefined();
+  expect(peekFreshRepoCard('org/public')?.icon).toBe('');
+  expect(getBufferedIcon('org/private')).toBeUndefined();
+  expect(getOrFetchIcon).not.toHaveBeenCalled();
+});

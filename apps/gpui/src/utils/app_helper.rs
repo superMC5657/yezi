@@ -44,70 +44,10 @@ pub const fn host_arch() -> &'static str {
     }
 }
 
-/// 格式化字节大小为可读字符串。
-pub fn format_bytes(bytes: u64) -> String {
-    if bytes == 0 {
-        return "0 B".to_string();
-    }
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let f = bytes as f64;
-    if bytes < 1024 * 1024 {
-        return format!("{:.1} KB", f / 1024.0);
-    }
-    if bytes < 1024 * 1024 * 1024 {
-        return format!("{:.1} MB", f / (1024.0 * 1024.0));
-    }
-    format!("{:.2} GB", f / (1024.0 * 1024.0 * 1024.0))
-}
-
-const NON_PRODUCT_SUFFIXES: &[&str] = &[
-    ".sig",
-    ".asc",
-    ".pem",
-    ".gpg",
-    ".sign",
-    ".signature",
-    ".sha256",
-    ".sha512",
-    ".sha1",
-    ".md5",
-    ".checksum",
-    ".hash",
-    ".sbom",
-    ".blockmap",
-    ".zsync",
-    ".json",
-    ".yml",
-    ".yaml",
-    ".txt",
-    ".md",
-];
-
-const NON_PRODUCT_NAME_HINTS: &[&str] = &[
-    "checksum",
-    "checksums",
-    "sha256sums",
-    "sha512sums",
-    "md5sums",
-];
-
-/// 判断 Release 资产是否为真实产物（排除签名、校验和与元数据文件）。
-pub fn is_product_asset_name(name: &str) -> bool {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if NON_PRODUCT_SUFFIXES.iter().any(|s| lower.ends_with(s)) {
-        return false;
-    }
-    if NON_PRODUCT_NAME_HINTS.iter().any(|h| lower.contains(h)) {
-        return false;
-    }
-    true
-}
+pub use yezi_core::models::homepage::homepage_display as format_homepage_display;
+pub use yezi_core::models::homepage::repository_url as build_app_repo_url;
+pub use yezi_core::models::installed_view::format_bytes;
+pub use yezi_core::release_assets::is_product_display_asset as is_product_asset_name;
 
 /// 判断资产类型是否属于免安装便携系列。
 pub fn is_portable_asset_kind(kind: &str) -> bool {
@@ -149,258 +89,29 @@ pub fn classify_asset_action(asset: &ReleaseAsset, current_os: &str) -> AssetAct
     }
 }
 
-fn asset_kind_tier_score(kind: &str, current_os: &str) -> i32 {
-    let k = kind.trim().to_ascii_lowercase();
-    match k.as_str() {
-        "portable_binary" => return 3,
-        "portable_tarball" => return 5,
-        "portable_zip" => return 10,
-        _ => {}
-    }
-    match current_os.trim().to_ascii_lowercase().as_str() {
-        "windows" => match k.as_str() {
-            "msi" => 20,
-            "setup_exe" => 15,
-            _ => 0,
-        },
-        "macos" => match k.as_str() {
-            "dmg" => 20,
-            "pkg" => 15,
-            _ => 0,
-        },
-        "linux" => match k.as_str() {
-            "appimage" => 20,
-            "deb" => 15,
-            "rpm" => 12,
-            _ => 0,
-        },
-        _ => 0,
-    }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DETAIL_SORT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn contains_asset_word(name_lower: &str, word: &str) -> bool {
-    if word.is_empty() {
-        return false;
-    }
-    let bytes = name_lower.as_bytes();
-    let is_delim = |b: u8| matches!(b, b'-' | b'_' | b'.');
-    let mut start = 0;
-    while let Some(pos) = name_lower[start..].find(word) {
-        let abs = start + pos;
-        let end = abs + word.len();
-        let before_ok = abs == 0 || is_delim(bytes[abs - 1]);
-        let after_ok = end == bytes.len() || is_delim(bytes[end]);
-        if before_ok && after_ok {
-            return true;
-        }
-        start = abs + 1;
-    }
-    false
-}
-
-const COMPANION_PHRASES: &[&str] = &[
-    "remote-server",
-    "remote_server",
-    "native-host",
-    "native_host",
-    "helper",
-    "daemon",
-    "agent",
-    "cli",
-    "symbols",
-    "debug",
-    "pdb",
-    "sdk",
-    "headless",
-    "updater",
-];
-
-const HEAVY_OR_ALT_VARIANTS: &[&str] = &[
-    "fixed_webview2",
-    "fixed-webview2",
-    "standalone-webview2",
-    "musl",
-    "musllinux",
-];
-
-/// 计算构建资产相对宿主环境的匹配分。
-pub fn score_asset_relevance(
-    asset: &ReleaseAsset,
-    current_os: &str,
-    current_arch: &str,
-    repo_name: Option<&str>,
-) -> i32 {
-    let os = current_os.trim().to_ascii_lowercase();
-    let arch = current_arch.trim().to_ascii_lowercase();
-    let a_os = asset.os.trim().to_ascii_lowercase();
-    let a_arch = asset.arch.trim().to_ascii_lowercase();
-
-    let mut score = 0;
-    if a_os == os {
-        score += 100;
-    } else if a_os == "all" {
-        score += 30;
-    } else {
-        score -= 100;
-    }
-
-    if a_arch == arch {
-        score += 50;
-    } else if a_arch == "universal" {
-        score += 25;
-    } else if arch == "x86_64" && a_arch == "x86" {
-        score += 10;
-    } else {
-        score -= 50;
-    }
-
-    score += asset_kind_tier_score(&asset.kind, &os);
-
-    let name_lower = asset.name.to_ascii_lowercase();
-    let repo_lower = repo_name.unwrap_or("").to_ascii_lowercase();
-    if COMPANION_PHRASES.iter().any(|tok| {
-        contains_asset_word(&name_lower, tok)
-            && (repo_lower.is_empty() || !contains_asset_word(&repo_lower, tok))
-    }) {
-        score -= 8;
-    }
-    if HEAVY_OR_ALT_VARIANTS
-        .iter()
-        .any(|tok| contains_asset_word(&name_lower, tok))
-    {
-        score -= 2;
-    }
-    score
-}
-
-/// 按宿主 OS/Arch 相关度降序排列构建资产（同分时 `recommended` 优先，其次按文件名排序）。
+/// Legacy/injected releases have no host action projection; use shared ranking.
 pub fn sort_assets_by_relevance(
     assets: &[ReleaseAsset],
     current_os: &str,
     current_arch: &str,
     repo_name: Option<&str>,
 ) -> Vec<ReleaseAsset> {
-    let mut out = assets.to_vec();
-    out.sort_by(|x, y| {
-        let sx = score_asset_relevance(x, current_os, current_arch, repo_name);
-        let sy = score_asset_relevance(y, current_os, current_arch, repo_name);
-        sy.cmp(&sx)
-            .then_with(|| y.recommended.cmp(&x.recommended))
-            .then_with(|| x.name.cmp(&y.name))
-    });
-    out
-}
+    #[cfg(test)]
+    DETAIL_SORT_CALLS.with(|calls| calls.set(calls.get() + 1));
 
-/// 构造代码托管仓网页 URL（缺失 `owner`/`repo` 返回空串）。
-pub fn build_app_repo_url(forge_host: Option<&str>, owner: &str, repo: &str) -> String {
-    let host = forge_host
-        .unwrap_or("")
-        .trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/');
-    let host = if host.is_empty() { "github.com" } else { host };
-    let owner = owner.trim().trim_matches('/');
-    let repo = repo.trim().trim_matches('/');
-    if owner.is_empty() || repo.is_empty() {
-        return String::new();
-    }
-    format!("https://{host}/{owner}/{repo}")
-}
-
-/// 校验并解析「官方主页」外链：拒绝非 `http(s)`、含凭据或与仓库同址的 URL。
-pub fn resolve_external_homepage_url(homepage: Option<&str>, repo_url: &str) -> Option<String> {
-    let raw = homepage?.trim();
-    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
-        return None;
-    }
-    let normalized = if raw
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-    {
-        format!("https://{}", &raw[8..])
-    } else if raw
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-    {
-        format!("http://{}", &raw[7..])
-    } else {
-        return None;
-    };
-
-    let after_scheme = normalized.split_once("://")?.1;
-    let (authority, path_rest) = match after_scheme.find(['/', '?', '#']) {
-        Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
-        None => (after_scheme, ""),
-    };
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let host_no_port = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host_no_port.is_empty() || host_no_port.starts_with('.') {
-        return None;
-    }
-    if !host_no_port.contains('.')
-        && host_no_port != "localhost"
-        && !(host_no_port.starts_with('[') && host_no_port.ends_with(']'))
-    {
-        return None;
-    }
-
-    if !repo_url.trim().is_empty() {
-        let hp_comp = comparable_host_and_path(&normalized);
-        let rp_comp = comparable_host_and_path(repo_url);
-        if let (Some(h), Some(r)) = (hp_comp, rp_comp) {
-            if h == r {
-                return None;
-            }
-        }
-    }
-    let _ = path_rest;
-    Some(normalized)
-}
-
-fn comparable_host_and_path(url: &str) -> Option<(String, String)> {
-    let after = url.trim().split_once("://")?.1;
-    let (auth, rest) = match after.find(['/', '?', '#']) {
-        Some(idx) => (&after[..idx], &after[idx..]),
-        None => (after, ""),
-    };
-    let host = auth
-        .trim_start_matches("www.")
-        .trim_start_matches("WWW.")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    let path_only = rest.split(['?', '#']).next().unwrap_or("");
-    let clean_path = path_only
-        .trim_end_matches('/')
-        .strip_suffix(".git")
-        .unwrap_or(path_only.trim_end_matches('/'))
-        .to_ascii_lowercase();
-    Some((host, clean_path))
-}
-
-/// 格式化主页显示文案（剥除协议头、`www.`、query/fragment 与尾部斜杠）。
-pub fn format_homepage_display(url: &str) -> String {
-    let no_scheme = url
-        .trim()
-        .strip_prefix("https://")
-        .or_else(|| url.trim().strip_prefix("http://"))
-        .or_else(|| url.trim().strip_prefix("HTTPS://"))
-        .or_else(|| url.trim().strip_prefix("HTTP://"))
-        .unwrap_or(url.trim());
-    let no_query = no_scheme.split(['?', '#']).next().unwrap_or(no_scheme);
-    no_query
-        .strip_prefix("www.")
-        .or_else(|| no_query.strip_prefix("WWW."))
-        .unwrap_or(no_query)
-        .trim_end_matches('/')
-        .to_string()
+    use yezi_core::release_assets::{rank, DetectedArch, DetectedOs, TargetHost};
+    let host = TargetHost::new(
+        DetectedOs::parse_exact(current_os).unwrap_or(DetectedOs::Unknown),
+        DetectedArch::parse_alias(current_arch).unwrap_or(DetectedArch::Universal),
+    );
+    let mut sorted = assets.to_vec();
+    rank::order_projected_assets(&mut sorted, repo_name.unwrap_or(""), host);
+    sorted
 }
 
 /// 将 Unix 秒级时间戳格式化为 UTC `HH:MM`。
@@ -423,6 +134,19 @@ pub fn strip_version_prefix(v: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_external_homepage(homepage: Option<&str>, repo_url: &str) -> Option<String> {
+        let repo = repo_url
+            .split_once("://")
+            .map_or(repo_url, |(_, rest)| rest);
+        let mut parts = repo.split('/');
+        yezi_core::models::homepage::external_homepage(
+            homepage,
+            parts.next(),
+            parts.next().unwrap_or(""),
+            parts.next().unwrap_or(""),
+        )
+    }
 
     fn asset(name: &str, os: &str, arch: &str, kind: &str, recommended: bool) -> ReleaseAsset {
         ReleaseAsset {
@@ -523,19 +247,29 @@ mod tests {
         let repo = build_app_repo_url(Some("github.com"), "Acme", "Demo");
         assert_eq!(repo, "https://github.com/Acme/Demo");
         assert_eq!(
-            resolve_external_homepage_url(Some("https://github.com/acme/demo"), &repo),
+            test_external_homepage(Some("https://github.com/acme/demo"), &repo),
+            None
+        );
+        for same_repo in [
+            "https://www.github.com:443/%41cme/D%65mo.git/#readme",
+            "http://github.com:80/Acme/Demo",
+        ] {
+            assert_eq!(test_external_homepage(Some(same_repo), &repo), None);
+        }
+        assert_eq!(
+            test_external_homepage(Some("https://github.com:8443/Acme/Demo"), &repo).as_deref(),
+            Some("https://github.com:8443/Acme/Demo"),
+        );
+        assert_eq!(
+            test_external_homepage(Some("javascript:alert(1)"), &repo),
             None
         );
         assert_eq!(
-            resolve_external_homepage_url(Some("javascript:alert(1)"), &repo),
+            test_external_homepage(Some("https://user:pass@acme.dev"), &repo),
             None
         );
         assert_eq!(
-            resolve_external_homepage_url(Some("https://user:pass@acme.dev"), &repo),
-            None
-        );
-        assert_eq!(
-            resolve_external_homepage_url(Some("HTTPS://www.acme.dev/docs/"), &repo).as_deref(),
+            test_external_homepage(Some("HTTPS://www.acme.dev/docs/"), &repo).as_deref(),
             Some("https://www.acme.dev/docs/")
         );
         assert_eq!(

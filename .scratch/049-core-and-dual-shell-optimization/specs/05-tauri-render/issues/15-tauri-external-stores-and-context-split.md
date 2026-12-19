@@ -1,6 +1,6 @@
 # Issue 15 · 解耦 `App.tsx` 高频流式状态、拆分 `AppContext` 与搜索防抖
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, 02
 
 [S05 · Tauri 订阅、图标与首屏](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -33,13 +33,28 @@ Blocked by: 01, 02
 
 ## 实施验收清单
 
-- [ ] 组件渲染计数单测验证：连续推送 10 次 `yezi://download-progress` 与 `yezi://update-check-progress` 时，`App`、`Sidebar` 与目录列表 `AppCard` 重渲染次数均为 **0**，仅目标进度组件更新。
-- [ ] 单测验证：连续到达 20 条 `yezi://icon-ready` 时，不触发 `useAppSelectors` 重算与目录数组引用变化，而对应 `<AppIcon>` 正常展示图标。
-- [ ] 单测验证：在 `TitleBar` 连续键入 5 个字符（防抖窗口内）不触发 `App` 级别 `searchQuery` 重渲染，防抖到期后正确触发本地与在线搜索。
-- [ ] `pnpm --dir apps/tauri check` 全绿（含所有 `App.*.test.tsx` 与 `noDirectInvoke.test.ts`）。
+- [x] 组件渲染计数单测验证：连续推送 10 次 `yezi://download-progress` 与 `yezi://update-check-progress` 时，`App`、`Sidebar` 与目录列表 `AppCard` 重渲染次数均为 **0**，仅目标进度组件更新。
+- [x] 单测验证：连续到达 20 条 `yezi://icon-ready` 时，不触发 `useAppSelectors` 重算与目录数组引用变化，而对应 `<AppIcon>` 正常展示图标。
+- [x] 单测验证：在 `TitleBar` 连续键入 5 个字符（防抖窗口内）不触发 `App` 级别 `searchQuery` 重渲染，防抖到期后正确触发本地与在线搜索。
+- [x] `pnpm --dir apps/tauri check` 全绿（含所有 `App.*.test.tsx` 与 `noDirectInvoke.test.ts`）。
 
 ## 边界与交付
 
 不改变下载/更新/搜索对外交互语义及 Tauri 事件契约；Demo 模式同步兼容。
 
 ## Comments
+
+### 实现与对照测量
+
+- 高频下载帧保存在当前壳实例的外部 store；下载行/详情安装区按应用 ID 订阅，列表、详情外壳和收据对账只读取各自的结构/语义快照。卡片仍按 ID 读取进度状态，开始、完成、失败、取消、校验与安装收据判定不变。更新检查进度只推送给实际进度条。
+- `icon-ready` 保留准入、世代过滤、图标 store 与搜索缓存更新，不写回目录/在线/最近浏览等五份 React 数组。首次目录加载、显式同步/详情刷新走原有路径。动作 Context 与库状态字段订阅分离；目录索引集中复用，目标视图与卡片回调保持稳定。
+- TitleBar 保有输入草稿；首个异词草稿废弃旧搜索工作，已有在线态只清一次。250ms 到期、回车或历史选择时再提交根级搜索词。本地搜索自动执行，在线搜索仍须用户显式触发。
+
+历史基线 `78bd06c8` 与直接父提交 `4329ea52` 均复现相同重渲染；下列直接对照仅叠加 15 的前端文件。Chromium 156 下，每轮 20 个实际 Demo 事件均正确显示 20 个目标图标（各 3 轮）：五数组引用变更从 `[20,20,0,0,0]` 降为全零，App/Sidebar/TitleBar/选择器调用各从 40 降为零，四项选择器计算各从 20 降为零，目标 AppCard 从 20 降为零。五个 Chromium 可信输入事件中，App 搜索词更新从 5 次降为零；最后一键后 251.0–253.3ms 发起一次本地搜索，仅提交最终词一次；点击在线按钮后才发起一次在线请求。
+
+固定四条目录 fixture，真实 App/hooks 接模拟 Tauri IPC，控制、下载、更新各分别投递十个 200ms 周期、前后各 3 轮。下载与更新两个通道的 [App, Sidebar, 四个 AppCard 合计] 都从 `[10,10,0]` 变成 `[0,0,0]`；空载两端均为零。另在真实 App 页面断言 DownloadTaskRow 和更新进度条各实际更新十次，另一通道与外层不重绘。目标 AppIcon 在真实 Demo 事件下仍全部显示，组件调用 59–60 → 41。
+
+范围：进度测量为 jsdom + 模拟 Tauri 回调；图标与输入为 Chromium + 本地 HTTP 打包 Demo。未运行原生 WebView 或远程图标/真实网络延迟测量。
+
+干净 `4329ea52 + 15` 导出源：`pnpm --dir apps/tauri check --maxWorkers=1` 172 文件、1871/1871 通过（包含 `App.*.test.tsx` 与 `noDirectInvoke.test.ts`）；`build`、`build:demo` 均通过。主工作树在中途额外合入 38 后的一次组合检查为 1870/1871，唯一失败是 38 新增本机资源协议源与旧 CSP 断言不符；此失败不计入独立 15 验收，也未在本票更改该断言。
+- 实现与关联验证提交：`e877ed7b`。

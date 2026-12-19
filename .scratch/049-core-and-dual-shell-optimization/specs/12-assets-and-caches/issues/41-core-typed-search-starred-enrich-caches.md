@@ -49,3 +49,5 @@ Blocked by: 22, 24, 33, 35, 39
 严格维护 ADR-0027 物理隔离边界：`repo_card_cache` 永不写入 `catalog_apps` / `custom_apps`，持久化层仅存远端 URL。
 
 ## Comments
+
+- 未签收，未实施本票的统一缓存策略。35 的实例隔离已完成，但不能代替 39 的实际三类 WebView 验收。待 39 通过后再执行。

@@ -146,3 +146,52 @@ pub fn resolve_homepage(
         (c, r) => c.or(r),
     }
 }
+
+/// Build the public repository URL from a ref's display coordinates.
+pub fn repository_url(forge_host: Option<&str>, owner: &str, repo: &str) -> String {
+    let host = forge_host.unwrap_or("").trim();
+    let host = lowercase_http_scheme(host)
+        .and_then(|url| {
+            url.split_once("://")
+                .map(|(_, authority)| authority.to_owned())
+        })
+        .unwrap_or_else(|| host.to_owned());
+    let host = host.trim_end_matches('/');
+    let host = if host.is_empty() { "github.com" } else { host };
+    let owner = owner.trim().trim_matches('/');
+    let repo = repo.trim().trim_matches('/');
+    if owner.is_empty() || repo.is_empty() {
+        return String::new();
+    }
+    format!("https://{host}/{owner}/{repo}")
+}
+
+/// Only display a homepage action for a valid web URL distinct from the repository page.
+pub fn external_homepage(
+    homepage: Option<&str>,
+    forge_host: Option<&str>,
+    owner: &str,
+    repo: &str,
+) -> Option<String> {
+    let normalized = normalize_http_homepage(homepage?)?;
+    (!is_same_repo_homepage(&normalized, forge_host.unwrap_or(""), owner, repo))
+        .then_some(normalized)
+}
+
+/// Preserve display spelling while omitting scheme, leading WWW and query/fragment.
+pub fn homepage_display(url: &str) -> String {
+    let url = url.trim();
+    let raw = lowercase_http_scheme(url)
+        .and_then(|value| value.split_once("://").map(|(_, rest)| rest.to_owned()));
+    let url = raw.as_deref().unwrap_or(url);
+    let url = url.split(['?', '#']).next().unwrap_or(url);
+    let url = if url
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("www."))
+    {
+        &url[4..]
+    } else {
+        url
+    };
+    url.trim_end_matches('/').to_owned()
+}

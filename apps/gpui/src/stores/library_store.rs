@@ -553,8 +553,15 @@ impl LibraryStore {
     }
 
     pub fn upsert_host_quota(&mut self, ev: HostQuotaEvent) {
-        self.host_quotas
-            .insert(ev.host.trim().to_ascii_lowercase(), ev);
+        let host = ev.host.to_ascii_lowercase();
+        if ev.rate_limit_remaining.is_none()
+            && ev.rate_limit_limit.is_none()
+            && ev.rate_limit_reset.is_none()
+        {
+            self.host_quotas.remove(&host);
+        } else {
+            self.host_quotas.insert(host, ev);
+        }
     }
 
     pub fn replace_host_quotas(&mut self, quotas: Vec<HostQuotaEvent>) {

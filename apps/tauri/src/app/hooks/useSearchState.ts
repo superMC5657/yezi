@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState, type MutableRefObject } from 'react';
+import { useLatestCallback } from './mountCtx';
 import type { TFunction } from 'i18next';
 import type { AppSummary, Navigate, ViewType } from '../../types';
 import { tauriApi } from '../../services/api';
@@ -111,6 +112,7 @@ export function useSearchState({
   } = catalogLists;
   const [searchQuery, setSearchQuery] = useState('');
   const searchQueryRef = useRef('');
+  const draftDirtyRef = useRef(false);
   const localCompletedQueryRef = useRef<string | null>(null);
   const localInFlightQueryRef = useRef<string | null>(null);
   const [isSearchingLocal, setIsSearchingLocal] = useState(false);
@@ -135,8 +137,10 @@ export function useSearchState({
 
   // 清空当前在线结果集与翻页游标（同步更新 state 与 ref，避免 stale 读）。
   const clearOnlineResults = () => {
-    onlineAppsRef.current = [];
-    setOnlineApps([]);
+    if (onlineAppsRef.current.length > 0) {
+      onlineAppsRef.current = [];
+      setOnlineApps([]);
+    }
     isOnlineResultSetRef.current = false;
     setIsOnlineResultSet(false);
     onlineHasMoreRef.current = false;
@@ -168,29 +172,28 @@ export function useSearchState({
     return false;
   };
 
-  // 输入防抖预备态：键入新词时立即同步 searchQuery、标记本地搜索中并清空上一词残留在线结果，
-  // 避免 250ms 防抖窗口内继续展示旧在线列表或按钮误提交旧词。
-  const handleSearchDraft = (q: string) => {
-    const trimmed = q.trim();
-    const prevTrimmed = searchQueryRef.current.trim();
-    if (!trimmed) return;
-    if (trimmed === prevTrimmed) {
-      searchQueryRef.current = q;
-      setSearchQuery(q);
-      return;
-    }
-    searchQueryRef.current = q;
+  // Draft stays in TitleBar. Invalidate the old async lanes once, before their
+  // callbacks can repaint results or adopt an old icon echo for the new word.
+  const handleSearchDraft = useLatestCallback((q: string) => {
+    if (!q.trim() || q.trim() === searchQueryRef.current.trim() || draftDirtyRef.current) return;
+    draftDirtyRef.current = true;
     localCompletedQueryRef.current = null;
     localInFlightQueryRef.current = null;
-    setSearchQuery(q);
-    setIsSearchingLocal(true);
     const seq = ++searchSeqRef.current;
     ++localResultSeqRef.current;
-    resetOnlineState(seq);
-  };
+    const hasOnlineState = isSearchingOnlineRef.current || isOnlineResultSetRef.current ||
+      isLoadingOnlineMoreRef.current || onlineSearchPerformed || onlineAppsRef.current.length > 0;
+    if (hasOnlineState) {
+      resetOnlineState(seq);
+      setIsSearchingLocal(true);
+    } else {
+      currentSearchIdRef.current = `local-${seq}`;
+    }
+  });
 
-      // 本地搜索（输入防抖、回车、历史点击或深链触发，同时清空上一轮在线状态）
-  const handleSearchChange = async (q: string) => {
+  // Local search commits only on debounce, explicit submission, or navigation.
+  const handleSearchChange = useLatestCallback(async (q: string) => {
+    draftDirtyRef.current = false;
     const trimmed = q.trim();
     const prevTrimmed = searchQueryRef.current.trim();
     // 同词且本地已完成/进行中（或已处于该词在线结果集/请求中）：不重复发本地请求，也不冲掉当前词已主动触发的在线结果。
@@ -233,10 +236,11 @@ export function useSearchState({
         setIsSearchingLocal(false);
       }
     }
-  };
+  });
 
   // 在线搜索：`forceRefresh` 为 true 时跳过列表缓存直探远端。
-  const handleSearchSubmit = async (queryToSubmit?: string, opts?: { forceRefresh?: boolean }) => {
+  const handleSearchSubmit = useLatestCallback(async (queryToSubmit?: string, opts?: { forceRefresh?: boolean }) => {
+    if (draftDirtyRef.current) return;
     const forceRefresh = opts?.forceRefresh === true;
     const q = (queryToSubmit !== undefined ? queryToSubmit : searchQueryRef.current).trim();
     if (!q) return;
@@ -396,9 +400,10 @@ export function useSearchState({
         isSearchingOnlineRef.current = false;
       }
     }
-  };
+  });
 
   const handleOnlineLoadMore = useCallback(async () => {
+    if (draftDirtyRef.current) return;
     if (isLoadingOnlineMoreRef.current || isSearchingOnlineRef.current || isSearchingOnline) return;
     if (!isOnlineResultSetRef.current || !onlineHasMoreRef.current) return;
     const q = (onlineQueryRef.current || searchQuery.trim()).trim();

@@ -1,6 +1,6 @@
 # Issue 09 · 统一 `prepare_cached`、消除 `LOWER(id)` 全表扫描与补齐事务分片
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 08
 
 [S03 · 旧库迁移、查询与推荐](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -31,14 +31,21 @@ Blocked by: 08
 
 ## 实施验收清单
 
-- [ ] 新增 `EXPLAIN QUERY PLAN` 单元测试，断言 `is_cataloged_card_id`、`cataloged_card_ids_batch`、`load_signal_briefs`、`delete_repo_etags_for_ids`、`prune_api_etag_cache` 均命中主键或二级索引（无 `SCAN` 全表扫描）。
-- [ ] 构造 >1,000 条 ID 输入测试 `get_detail_etag_rows`、`prune_update_results_not_in`、`get_launchpad_discussion_states_batch`，验证分片成功不触发 SQLite 999 参数上限报错。
-- [ ] 本单涉及的多步写方法与并发读快照测试通过。
-- [ ] `cargo test --locked -p yezi-db --lib` 全绿。
-- [ ] 超过一批的保留 ID、混合大小写与空集均能保持正确删除范围。
+- [x] 新增 `EXPLAIN QUERY PLAN` 单元测试，断言 `is_cataloged_card_id`、`cataloged_card_ids_batch`、`load_signal_briefs`、`delete_repo_etags_for_ids`、`prune_api_etag_cache` 均命中主键或二级索引（无 `SCAN` 全表扫描）。
+- [x] 构造 >1,000 条 ID 输入测试 `get_detail_etag_rows`、`prune_update_results_not_in`、`get_launchpad_discussion_states_batch`，验证分片成功不触发 SQLite 999 参数上限报错。
+- [x] 本单涉及的多步写方法与并发读快照测试通过。
+- [x] `cargo test --locked -p yezi-db --lib` 全绿。
+- [x] 超过一批的保留 ID、混合大小写与空集均能保持正确删除范围。
 
 ## 边界与交付
 
 保持全部 DAO 公开方法签名与业务语义向后兼容。
 
 ## Comments
+
+- 基线 `00463397`：Python SQLite 3.55 的 EXPLAIN 对规范键提交前实测：`lower(catalog_apps.id)` 遍历整个主键索引，`lower(app_details.app_id)` 和 ETag 删除全表扫描，LRU 删除额外扫描全表。变量上限 999 时，旧排除列表含 1,001 个占位符直接报 `too many SQL variables`。
+- 目录表 DAO 原有写侧已规范键；历史本地库/备份导入仍可能保留大小写，因此对已收录本地行建立窄的 NOCASE 索引，避免直接假设磁盘键都小写。详情读写按小写，08 的 Forge 端点归属供 ETag 写侧共用。分片排除按完整保留集先取差再删除；不因空集删所有行。
+- 文件扫描与删除没有移入事务；本票仅线性过滤已移除的磁盘路径。事务内后续失败、两连接切换与快照、实际生产 SQL 的跟踪/查询计划，以及 999 变量上限下 1,201 个讨论和端点的回归均已编写，待 Cargo 验证。
+
+- Dot Linux，Rust 1.100.1：首轮 127 passed / 1 failed，1,201 项夹具遗漏历史必填 `synced_at`，补齐数据不改断言。重跑 `cargo test --locked -p yezi-db --lib` 128 passed / 0 failed / 0 ignored / 0 filtered（3.07 s，exit 0）。跟踪实际执行的五条 DAO SQL 再跑 EXPLAIN：目录/详情主键、历史本地库 NOCASE 和 ETag repo_id 均走 SEARCH，LRU 按时间索引顺序遍历后按 rowid 定位删除，无裸表扫描。实跑上限 999、跨 1,201 输入和竞争访问/快照/回滚通过。
+- 实施提交：`0e303a65`。

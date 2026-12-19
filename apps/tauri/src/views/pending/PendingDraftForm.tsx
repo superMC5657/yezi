@@ -27,7 +27,6 @@ interface PendingDraftFormProps {
   onField: <K extends keyof PendingDraftItem>(key: K, value: PendingDraftItem[K]) => void;
   /** 文本态字段（aliases/platforms/identifiers）变更。 */
   onTextField: (key: 'aliases' | 'platforms' | 'identifiers', value: string) => void;
-  onFieldBlur: () => void;
   formErrors: PendingDraftErrors;
   /** 文本态字段当前值（受控编辑）。 */
   aliasesText: string;
@@ -51,18 +50,17 @@ interface PendingDraftFormProps {
 type FormHeaderProps = Pick<PendingDraftFormProps, 'isCreating' | 'editing' | 'formErrors'>;
 type CoordsSectionProps = Pick<
   PendingDraftFormProps,
-  'form' | 'onField' | 'onFieldBlur' | 'formErrors'
+  'form' | 'onField' | 'formErrors'
 >;
 type CoreSectionProps = Pick<
   PendingDraftFormProps,
-  'form' | 'onField' | 'onFieldBlur' | 'formErrors'
+  'form' | 'onField' | 'formErrors'
 >;
 type SupplementalSectionProps = Pick<
   PendingDraftFormProps,
   | 'form'
   | 'onField'
   | 'onTextField'
-  | 'onFieldBlur'
   | 'aliasesText'
   | 'openSections'
   | 'onToggleSection'
@@ -70,7 +68,6 @@ type SupplementalSectionProps = Pick<
 type RuntimeSectionProps = Pick<
   PendingDraftFormProps,
   | 'onTextField'
-  | 'onFieldBlur'
   | 'platformsText'
   | 'identifiersText'
   | 'openSections'
@@ -102,28 +99,24 @@ export const PendingDraftForm: React.FC<PendingDraftFormProps> = (props) => {
         <CoordsSection
           form={props.form}
           onField={props.onField}
-          onFieldBlur={props.onFieldBlur}
           formErrors={props.formErrors}
         />
       )}
       <CoreSection
         form={props.form}
         onField={props.onField}
-        onFieldBlur={props.onFieldBlur}
         formErrors={props.formErrors}
       />
       <SupplementalSection
         form={props.form}
         onField={props.onField}
         onTextField={props.onTextField}
-        onFieldBlur={props.onFieldBlur}
         aliasesText={props.aliasesText}
         openSections={props.openSections}
         onToggleSection={props.onToggleSection}
       />
       <RuntimeSection
         onTextField={props.onTextField}
-        onFieldBlur={props.onFieldBlur}
         platformsText={props.platformsText}
         identifiersText={props.identifiersText}
         openSections={props.openSections}
@@ -184,7 +177,7 @@ function FormHeader({ isCreating, editing, formErrors }: FormHeaderProps) {
 
 /** 分节 D：仓库坐标（仅新建态展示 owner/repo 输入，id 由系统按小写 owner/repo 自动生成）。 */
 function CoordsSection({
-  form, onField, onFieldBlur, formErrors,
+  form, onField, formErrors,
 }: CoordsSectionProps) {
   const { t } = useTranslation();
   return (
@@ -202,7 +195,6 @@ function CoordsSection({
           className="input-fluent input-mono"
           value={form.owner}
           onChange={(e) => onField('owner', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder="rustdesk"
           autoComplete="off"
           autoCorrect="off"
@@ -223,7 +215,6 @@ function CoordsSection({
           className="input-fluent input-mono"
           value={form.repo}
           onChange={(e) => onField('repo', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder="rustdesk"
           autoComplete="off"
           autoCorrect="off"
@@ -248,7 +239,7 @@ function CoordsSection({
 
 /** 分节 A：核心信息（核心必填，恒定展开，不可隐藏）。 */
 function CoreSection({
-  form, onField, onFieldBlur, formErrors,
+  form, onField, formErrors,
 }: CoreSectionProps) {
   const { t } = useTranslation();
   return (
@@ -266,7 +257,6 @@ function CoreSection({
           className="input-fluent"
           value={form.name}
           onChange={(e) => onField('name', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder={t('pending.placeholders.name')}
           aria-invalid={Boolean(formErrors.name) || undefined}
         />
@@ -283,7 +273,6 @@ function CoreSection({
           className="input-fluent"
           value={form.description}
           onChange={(e) => onField('description', e.target.value)}
-          onBlur={onFieldBlur}
           rows={2}
           placeholder={t('pending.placeholders.description')}
           aria-invalid={Boolean(formErrors.description) || undefined}
@@ -302,7 +291,6 @@ function CoreSection({
           data-testid="pending-select-category"
           value={form.category}
           onChange={(e) => onField('category', e.target.value)}
-          onBlur={onFieldBlur}
           aria-invalid={Boolean(formErrors.category) || undefined}
         >
           {!OFFICIAL_CATEGORIES.includes(
@@ -331,7 +319,6 @@ function CoreSection({
           className="input-fluent input-mono"
           value={form.license}
           onChange={(e) => onField('license', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder="MIT"
           autoComplete="off"
           autoCorrect="off"
@@ -352,7 +339,6 @@ function CoreSection({
           className="input-fluent"
           value={form.homepage}
           onChange={(e) => onField('homepage', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder="https://example.com"
           inputMode="url"
           autoCorrect="off"
@@ -373,7 +359,6 @@ function CoreSection({
           className="input-fluent input-mono"
           value={form.default_version}
           onChange={(e) => onField('default_version', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder="v0.1.0"
           autoComplete="off"
           autoCorrect="off"
@@ -387,7 +372,7 @@ function CoreSection({
 
 /** 分节 B：补充信息（可选补充，默认展开，允许折叠）。 */
 function SupplementalSection({
-  form, onField, onTextField, onFieldBlur, aliasesText, openSections, onToggleSection,
+  form, onField, onTextField, aliasesText, openSections, onToggleSection,
 }: SupplementalSectionProps) {
   const { t } = useTranslation();
   return (
@@ -422,7 +407,6 @@ function SupplementalSection({
           className="input-fluent"
           value={form.category_name}
           onChange={(e) => onField('category_name', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder={t('pending.placeholders.category_name')}
         />
       </label>
@@ -433,7 +417,6 @@ function SupplementalSection({
           className="input-fluent"
           value={form.description_en}
           onChange={(e) => onField('description_en', e.target.value)}
-          onBlur={onFieldBlur}
           rows={2}
           placeholder={t('pending.placeholders.description_en')}
         />
@@ -445,7 +428,6 @@ function SupplementalSection({
           className="input-fluent"
           value={form.icon}
           onChange={(e) => onField('icon', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder="https://…"
           inputMode="url"
           autoCorrect="off"
@@ -460,7 +442,6 @@ function SupplementalSection({
           className="input-fluent"
           value={aliasesText}
           onChange={(e) => onTextField('aliases', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder={t('pending.placeholders.csv')}
         />
       </label>
@@ -470,7 +451,7 @@ function SupplementalSection({
 
 /** 分节 C：高级运行时（默认折叠，允许展开）。 */
 function RuntimeSection({
-  onTextField, onFieldBlur, platformsText, identifiersText, openSections, onToggleSection,
+  onTextField, platformsText, identifiersText, openSections, onToggleSection,
 }: RuntimeSectionProps) {
   const { t } = useTranslation();
   return (
@@ -505,7 +486,6 @@ function RuntimeSection({
           className="input-fluent input-mono"
           value={platformsText}
           onChange={(e) => onTextField('platforms', e.target.value)}
-          onBlur={onFieldBlur}
           placeholder="windows, linux"
           autoComplete="off"
           autoCorrect="off"
@@ -520,7 +500,6 @@ function RuntimeSection({
           className="input-fluent input-mono"
           value={identifiersText}
           onChange={(e) => onTextField('identifiers', e.target.value)}
-          onBlur={onFieldBlur}
           rows={2}
           placeholder="windows=rustdesk.exe"
           autoCorrect="off"

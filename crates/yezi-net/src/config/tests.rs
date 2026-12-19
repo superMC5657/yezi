@@ -186,6 +186,26 @@ fn api_timeout_or_returns_configured_secs() {
 }
 
 #[test]
+fn probe_budget_is_never_lengthened_by_api_default() {
+    let preferred = Duration::from_millis(1500);
+    assert_eq!(get_project_config().network.api_timeout_seconds, 12);
+    assert_eq!(api_timeout_capped(preferred), preferred);
+    assert_eq!(capped_timeout(1, preferred), Duration::from_secs(1));
+    assert_eq!(capped_timeout(0, preferred), preferred);
+}
+
+#[test]
+fn connect_timeout_uses_config_with_fallback_and_ceiling() {
+    assert_eq!(connect_timeout(), Duration::from_secs(15));
+    for (configured, effective) in [(0, 5), (1, 1), (30, 30), (u64::MAX, 120)] {
+        assert_eq!(
+            effective_connect_timeout(configured),
+            Duration::from_secs(effective)
+        );
+    }
+}
+
+#[test]
 fn icon_fetch_payload_deserializes_pool_and_total_timeout() {
     // IconFetchConfig 契约：仅 `pool` / `total_timeout_secs` 两个字段。
     let payload = r#"

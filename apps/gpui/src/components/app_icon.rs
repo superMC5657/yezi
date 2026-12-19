@@ -11,7 +11,7 @@ use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, img, prelude::FluentBuilder as _, px, relative, AnyElement, App, ClickEvent, ElementId,
     Entity, Hsla, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels,
-    RenderOnce, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     Window,
 };
 use gpui_component::tooltip::Tooltip;
@@ -21,6 +21,8 @@ use std::rc::Rc;
 
 /// 生成应用名称的首字母缩写徽章（如 `"RustDesk" -> "RD"`、`"Visual Studio Code" -> "VS"`）。
 pub fn get_initials(name: &str) -> String {
+    #[cfg(test)]
+    crate::frame_trace::count("21.icon_initials");
     let clean: String = name
         .chars()
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
@@ -81,45 +83,6 @@ pub fn resolve_active_local_path(
     None
 }
 
-/// 解析目录 `icon_bg`（`linear-gradient(<angle>, <c1>, <c2>)` 或单个 `#rgb` / `#rrggbb`）为徽章渐变起止色。
-///
-/// 无法识别的取值返回 `None`，调用方回退主题默认徽章底色。
-pub fn parse_icon_bg(raw: &str) -> Option<(Hsla, Hsla)> {
-    let colors: Vec<Hsla> = raw
-        .split(|c: char| c == ',' || c == '(' || c == ')' || c.is_whitespace())
-        .filter_map(parse_hex_color)
-        .collect();
-    match colors.as_slice() {
-        [single] => Some((*single, *single)),
-        [start, .., end] => Some((*start, *end)),
-        [] => None,
-    }
-}
-
-fn parse_hex_color(token: &str) -> Option<Hsla> {
-    let hex = token.trim().strip_prefix('#')?;
-    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let channel = |s: &str| u8::from_str_radix(s, 16).ok().map(|v| f32::from(v) / 255.0);
-    let (r, g, b) = match hex.len() {
-        3 => {
-            let expand = |i: usize| {
-                let c = &hex[i..i + 1];
-                channel(&format!("{c}{c}"))
-            };
-            (expand(0)?, expand(1)?, expand(2)?)
-        }
-        6 => (
-            channel(&hex[0..2])?,
-            channel(&hex[2..4])?,
-            channel(&hex[4..6])?,
-        ),
-        _ => return None,
-    };
-    Some(Hsla::from(Rgba { r, g, b, a: 1.0 }))
-}
-
 fn render_initials_tile(
     initials: SharedString,
     bg: Hsla,
@@ -167,7 +130,6 @@ pub struct AppIcon {
     radius: Option<Pixels>,
     badge_font_size: Option<Pixels>,
     bg_override: Option<Hsla>,
-    icon_bg: Option<(Hsla, Hsla)>,
 }
 
 impl AppIcon {
@@ -187,7 +149,6 @@ impl AppIcon {
             radius: None,
             badge_font_size: None,
             bg_override: None,
-            icon_bg: None,
         }
     }
 
@@ -276,9 +237,8 @@ impl AppIcon {
         self
     }
 
-    /// 保留目录 `icon_bg` 解析入口以兼容调用方；渲染时按 D4 去彩规范忽略该值，首字母徽章统一使用中性底色（除非显式设置 [`Self::bg`]）。
-    pub fn icon_bg(mut self, icon_bg: &str) -> Self {
-        self.icon_bg = parse_icon_bg(icon_bg);
+    /// Keep compatibility with catalog callers; the D4 badge uses a neutral background.
+    pub fn icon_bg(self, _icon_bg: &str) -> Self {
         self
     }
 }
@@ -297,7 +257,6 @@ impl RenderOnce for AppIcon {
             .badge_font_size
             .unwrap_or_else(|| px((f32::from(self.size) * 0.42).max(10.0)));
         // Tauri AppIcon.tsx D4 去彩规范：首字母徽章恒用中性 `--bg-fill-control` 与 `--text-secondary`
-        let _ = self.icon_bg;
         let badge_bg = self.bg_override.unwrap_or(palette.bg_fill_control);
         let badge_text_color = palette.text_secondary;
         let icon_text_color = palette.text_secondary;
@@ -383,13 +342,19 @@ impl RenderOnce for AppIcon {
             }
         };
 
-        let initials: SharedString = get_initials(&self.name).into();
-
         let has_image = decoded.is_some();
         let plate =
             dark_plate.filter(|_| decoded.as_ref().is_some_and(|image| image.is_dark_icon()));
+        let fallback = move || {
+            render_initials_tile(
+                get_initials(&self.name).into(),
+                badge_bg,
+                badge_text_color,
+                badge_font,
+                inner_radius,
+            )
+        };
         let content: AnyElement = if let Some(decoded) = decoded {
-            let fb_initials = initials.clone();
             let banner = decoded.svg_aspect_ratio.filter(|&ratio| {
                 matches!(self.fit, ObjectFit::Contain | ObjectFit::Cover)
                     && (ratio >= 4.0 || ratio <= 0.25)
@@ -409,46 +374,22 @@ impl RenderOnce for AppIcon {
             };
             image
                 .rounded(inner_radius)
-                .with_fallback(move || {
-                    render_initials_tile(
-                        fb_initials.clone(),
-                        badge_bg,
-                        badge_text_color,
-                        badge_font,
-                        inner_radius,
-                    )
-                })
+                .with_fallback(fallback)
                 .into_any_element()
-        } else if !is_badge_forced {
-            if let Some(builtin) = self.builtin_icon {
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(builtin)
-                            .size(self.size * 0.56)
-                            .text_color(icon_text_color),
-                    )
-                    .into_any_element()
-            } else {
-                render_initials_tile(
-                    initials,
-                    badge_bg,
-                    badge_text_color,
-                    badge_font,
-                    inner_radius,
+        } else if let Some(builtin) = self.builtin_icon.filter(|_| !is_badge_forced) {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(builtin)
+                        .size(self.size * 0.56)
+                        .text_color(icon_text_color),
                 )
-            }
+                .into_any_element()
         } else {
-            render_initials_tile(
-                initials,
-                badge_bg,
-                badge_text_color,
-                badge_font,
-                inner_radius,
-            )
+            fallback()
         };
 
         div()
@@ -520,7 +461,6 @@ pub struct AppIconFrame {
     force_badge: bool,
     remote_url_hint: Option<SharedString>,
     icon_store: Option<Entity<IconStore>>,
-    icon_bg: Option<SharedString>,
     size: AppIconFrameSize,
     selected: bool,
     title: Option<SharedString>,
@@ -538,7 +478,6 @@ impl AppIconFrame {
             force_badge: false,
             remote_url_hint: None,
             icon_store: None,
-            icon_bg: None,
             size: AppIconFrameSize::Md,
             selected: false,
             title: None,
@@ -596,10 +535,8 @@ impl AppIconFrame {
         self
     }
 
-    /// 透传目录 `icon_bg` 字段以保持调用接口兼容（渲染时遵循 D4 去彩规范使用中性底色）。
-    pub fn icon_bg(mut self, icon_bg: impl Into<SharedString>) -> Self {
-        let bg: SharedString = icon_bg.into();
-        self.icon_bg = (!bg.trim().is_empty()).then_some(bg);
+    /// Retain the builder API without allocating for the ignored catalog background.
+    pub fn icon_bg(self, _icon_bg: impl Into<SharedString>) -> Self {
         self
     }
 
@@ -667,9 +604,6 @@ impl RenderOnce for AppIconFrame {
         }
         if let Some(url) = self.remote_url_hint {
             icon = icon.remote_url_hint(url);
-        }
-        if let Some(bg) = &self.icon_bg {
-            icon = icon.icon_bg(bg);
         }
 
         let clickable = self.on_click.is_some();
@@ -928,22 +862,6 @@ mod tests {
         assert_eq!(get_initials("LocalSend"), "LS");
         assert_eq!(get_initials("abc"), "AB");
         assert_eq!(get_initials("A"), "A");
-    }
-
-    #[test]
-    fn parse_icon_bg_reads_gradient_stops_and_hex_and_rejects_garbage() {
-        let (start, end) = parse_icon_bg("linear-gradient(135deg, #e11d48, #be123c)").unwrap();
-        let rgba = Rgba::from(start);
-        assert!((rgba.r - 225.0 / 255.0).abs() < 0.01);
-        assert!((rgba.g - 29.0 / 255.0).abs() < 0.01);
-        assert!((rgba.b - 72.0 / 255.0).abs() < 0.01);
-        assert_ne!(start, end);
-        let (a, b) = parse_icon_bg("#fff").unwrap();
-        assert_eq!(a, b);
-        assert!(a.l > 0.99);
-        assert!(parse_icon_bg("g").is_none());
-        assert!(parse_icon_bg("").is_none());
-        assert!(parse_icon_bg("#12345").is_none());
     }
 
     #[test]

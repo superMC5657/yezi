@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { CountLabel } from './CountBadge';
 import { ModalShell } from './ModalShell';
 import { ModalHeader } from './ModalHeader';
@@ -127,13 +127,30 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
     });
   };
 
+  const { catalogById, catalogByCanonicalId, installedByCanonicalId } = useMemo(() => {
+    const byId = new Map<string, AppSummary>();
+    const byCanonical = new Map<string, AppSummary>();
+    const installed = new Map<string, InstalledApp>();
+    for (const row of apps) {
+      const raw = row.id.toLowerCase();
+      const canonical = normalizeId(row.id);
+      if (!byId.has(raw)) byId.set(raw, row);
+      if (!byCanonical.has(canonical)) byCanonical.set(canonical, row);
+    }
+    for (const row of installedApps) {
+      const canonical = normalizeId(row.app_id);
+      if (!installed.has(canonical)) installed.set(canonical, row);
+    }
+    return { catalogById: byId, catalogByCanonicalId: byCanonical, installedByCanonicalId: installed };
+  }, [apps, installedApps]);
+
   const resolveIdentity = (appId: string) => {
     const idNorm = normalizeId(appId);
-    const matchedApp = installedApps.find((a) => normalizeId(a.app_id) === idNorm);
-    const catalogApp = apps.find((a) => normalizeId(a.id) === idNorm);
-    const iconInfo = resolveAppIconInfo(catalogApp?.id || appId, apps, matchedApp?.icon);
+    const matchedApp = installedByCanonicalId.get(idNorm);
+    const catalogApp = catalogByCanonicalId.get(idNorm);
+    const iconInfo = resolveAppIconInfo(catalogApp?.id || appId, catalogById, matchedApp?.icon);
     const displayName = matchedApp
-      ? resolveInstalledAppName(matchedApp, apps)
+      ? resolveInstalledAppName(matchedApp, catalogById)
       : (catalogApp?.name || appId);
     return { iconInfo, displayName, showId: Boolean(matchedApp) || appId !== displayName };
   };

@@ -7,6 +7,7 @@ pub mod deeplink_router;
 mod frame_trace;
 pub mod i18n;
 pub mod modals;
+mod ordered_writes;
 pub mod shell;
 pub mod single_instance;
 pub mod stores;
@@ -74,7 +75,7 @@ fn main() -> ExitCode {
 
     // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
     let mut single_instance_warn: Option<String> = None;
-    let (_single_instance_guard, ipc_tx, ipc_rx) = match single_instance::acquire_or_forward(
+    let (single_instance_guard, ipc_tx, ipc_rx) = match single_instance::acquire_or_forward(
         &data_dir,
         effective_app.channel,
         cli_arg_link.as_deref(),
@@ -108,6 +109,11 @@ fn main() -> ExitCode {
         );
     }
 
+    let startup = prepare_startup(&core);
+    let initial_locale = locale_from_settings_map(&startup.settings);
+    let writes = ordered_writes::OrderedWrites::default();
+    let writes_for_run = writes;
+    let tokio_for_run = Arc::clone(&tokio);
     let app = gpui_platform::application().with_assets(assets::YeziAssets);
     if let Some(tx_urls) = ipc_tx {
         app.on_open_urls(move |urls| {
@@ -119,9 +125,8 @@ fn main() -> ExitCode {
         });
     }
 
-    // 首帧前同步读取持久化语言，避免英文用户启动时先闪中文。
-    let initial_locale = initial_locale_from_settings(&core);
-
+    let core_on_exit = Arc::clone(&core);
+    let update_on_exit = core.client_update();
     let core_for_run = Arc::clone(&core);
     app.run(move |cx| {
         frame_trace::milestone("platform_ready");
@@ -135,7 +140,13 @@ fn main() -> ExitCode {
         }
         window::init_components(cx);
         i18n::Locale::init(cx, initial_locale);
-        app_runtime::YeziGlobal::init(cx, core, tokio);
+        app_runtime::YeziGlobal::init_with_startup(
+            cx,
+            core,
+            tokio_for_run,
+            startup,
+            writes_for_run,
+        );
         theme::init(cx);
         app_runtime::spawn_core_event_pump(cx).detach();
         let app_store = stores::AppStore::init(cx);
@@ -164,6 +175,15 @@ fn main() -> ExitCode {
             frame_trace::milestone("window_opened");
             cx.update(|cx| {
                 theme::attach_window(&handle, cx);
+                let core_on_quit = Arc::clone(&core_for_run);
+                cx.on_app_quit(move |cx| {
+                    // A menu/keyboard quit can bypass a platform close request.
+                    let _ = handle.update(cx, |_, window, _| {
+                        window::persist_main_window_size(window, &core_on_quit);
+                    });
+                    std::future::ready(())
+                })
+                .detach();
 
                 // 主窗口就绪后一次性消费冷启动 CLI 深链
                 if let Some(cli_url) = core_for_run.system().get_cli_deep_link() {
@@ -187,18 +207,40 @@ fn main() -> ExitCode {
         .detach();
     });
 
+    // The window quit callback has already queued its last sample. All
+    // accepted UI FIFO nodes and window writes are tracked in Core at enqueue.
+    if !core_on_exit.finish_after_ui_exit() {
+        log::warn!(target: "app", "runtime still had background work after the shutdown budget");
+    }
+    drop(single_instance_guard);
+    if let Err(error) = update_on_exit.finish_requested_restart_after_loop() {
+        log::error!(target: "app", "restart after self-update failed: {error}");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
-/// 从已持久化设置中读取界面语言；读取失败或缺失时回退默认语言。
-fn initial_locale_from_settings(core: &yezi_core::runtime::CoreRuntime) -> i18n::Locale {
-    match core.settings().get_settings() {
-        Ok(map) => locale_from_settings_map(&map),
-        Err(err) => {
-            log::warn!(target: "app", "Failed to read persisted language, using default: {err}");
-            i18n::Locale::default()
-        }
-    }
+/// Prepare the first window's inputs before creating the GPUI application.
+fn prepare_startup(
+    core: &yezi_core::runtime::CoreRuntime,
+) -> yezi_core::services::ShellStartupSettings {
+    use yezi_core::db::{
+        UI_PREF_PENDING_SECTIONS, UI_PREF_PLATFORM_FILTER, UI_PREF_RECENT_VIEWS_MASK,
+        UI_PREF_STARRED_OPTS, UI_PREF_TRENDS_OPTS,
+    };
+    core.settings()
+        .shell_startup_settings(&[
+            UI_PREF_PLATFORM_FILTER,
+            stores::platform_filter::LEGACY_UI_PREF_PLATFORM_FILTER_KEY,
+            UI_PREF_RECENT_VIEWS_MASK,
+            UI_PREF_TRENDS_OPTS,
+            UI_PREF_STARRED_OPTS,
+            UI_PREF_PENDING_SECTIONS,
+        ])
+        .unwrap_or_else(|error| {
+            log::warn!(target: "app", "Failed to read startup settings: {error}");
+            Default::default()
+        })
 }
 
 fn locale_from_settings_map(map: &std::collections::HashMap<String, String>) -> i18n::Locale {
@@ -248,4 +290,69 @@ mod tests {
             assert!(!gpui_opts.register_protocol);
         }
     }
+}
+
+#[cfg(test)]
+mod render_regressions;
+
+#[cfg(test)]
+#[gpui::test]
+fn issue34_gpui_quit_drains_fifo_and_the_actual_window_sample(cx: &mut gpui::TestAppContext) {
+    use std::time::Duration;
+    let data = tempfile::tempdir().unwrap();
+    let tokio = app_runtime::build_tokio_runtime().unwrap();
+    let mut opts = yezi_core::runtime::BootstrapOptions::new(tokio.handle().clone());
+    opts.data_dir = Some(data.path().into());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let writes = ordered_writes::OrderedWrites::default();
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |_, _| gpui::Empty);
+    cx.update(|cx| {
+        let core = core.clone();
+        cx.on_app_quit(move |cx| {
+            handle
+                .update(cx, |_, window, _| {
+                    window::persist_main_window_size(window, &core)
+                })
+                .unwrap();
+            std::future::ready(())
+        })
+        .detach();
+    });
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let settings = core.settings();
+    let discard_first = writes.enqueue(
+        &tokio,
+        core.clone(),
+        "pref:ui.trends.opts".into(),
+        move || {
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(5)).unwrap();
+            settings.ui_prefs_set("ui.trends.opts", r#"{"board":"daily"}"#)
+        },
+    );
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    let discard_last = writes.enqueue_ui_pref(
+        &tokio,
+        core.clone(),
+        "ui.trends.opts".into(),
+        r#"{"board":"weekly"}"#.into(),
+        None,
+    );
+    drop((discard_first, discard_last));
+    cx.update(gpui::App::shutdown);
+    release.send(()).unwrap();
+    assert!(core.finish_after_ui_exit());
+    drop(core);
+    let db = yezi_core::db::Database::open(data.path().join("yezi.db")).unwrap();
+    assert_eq!(
+        db.get_ui_pref("ui.trends.opts").unwrap().as_deref(),
+        Some(r#"{"board":"weekly"}"#)
+    );
+    assert!(db
+        .get_setting(yezi_core::window_size::SAVED_SIZE_KEY)
+        .unwrap()
+        .is_some());
 }

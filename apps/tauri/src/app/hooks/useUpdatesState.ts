@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createUpdateProgressStore } from '../../services/updateProgressStore';
+import type { StartupSnapshot } from '../../services/api/settings';
 import type { TFunction } from 'i18next';
 import type {
   InstalledApp,
-  UpdateCheckProgressPayload,
   UpdateItem,
   UpdateRule,
   ViewType,
@@ -12,7 +13,7 @@ import { installErrorMessage, installPendingKind } from '../../services/api/inst
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
-import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestRef } from './mountCtx';
+import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, useLatestCallback, useLatestRef } from './mountCtx';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 
 interface UpdateInstallExecutor {
@@ -28,6 +29,7 @@ export interface RuleMutationOptions {
 }
 
 interface UseUpdatesStateParams {
+  startupSnapshot?: Promise<StartupSnapshot>;
   catalogLists: Pick<CatalogListsStore, 'setApps' | 'setFullCatalogApps'>;
   setInstalledApps: React.Dispatch<React.SetStateAction<InstalledApp[]>>;
   searchQuery: string;
@@ -41,6 +43,7 @@ interface UseUpdatesStateParams {
 
 /** 更新与规则状态管理：收口更新列表、规则、检查进度与相关事件订阅。 */
 export function useUpdatesState({
+  startupSnapshot,
   catalogLists,
   setInstalledApps,
   searchQuery,
@@ -59,12 +62,14 @@ export function useUpdatesState({
   }, [inventory, rows]);
   const ownsInventory = inventory !== undefined;
   const snapshotSeq = useRef(0);
+  const rulesSeq = useRef(0);
   const [updateRules, setUpdateRules] = useState<UpdateRule[]>([]);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
   const isUpdatingAllRef = useRef(false);
   const mounted = useRef(true);
-  const [updateCheckProgress, setUpdateCheckProgress] = useState<UpdateCheckProgressPayload | null>(null);
+  const [updateProgressStore] = useState(createUpdateProgressStore);
+  const setUpdateCheckProgress = updateProgressStore.publish;
 
   const updatesRef = useLatestRef(updates);
   const searchQueryRef = useLatestRef(searchQuery);
@@ -87,18 +92,27 @@ export function useUpdatesState({
     const ctx = newMountCtx();
     const close = () => { mounted.current = false; };
     window.addEventListener('pagehide', close);
-    tauriApi
-      .getUpdateRules()
-      .then((rules) => {
-        if (ctx.mounted) setUpdateRules(rules);
-      })
-      .catch(() => {});
-    if (!ownsInventory) refreshUpdatesSnapshotFromDb();
+    const ruleRead = rulesSeq.current;
+    if (startupSnapshot) {
+      const updateRead = snapshotSeq.current;
+      void startupSnapshot.then(snapshot => {
+        if (!ctx.mounted) return;
+        if (ruleRead === rulesSeq.current && Array.isArray(snapshot.update_rules)) setUpdateRules(snapshot.update_rules);
+        if (updateRead === snapshotSeq.current && Array.isArray(snapshot.cached_updates)) setUpdates(snapshot.cached_updates);
+      }).catch(() => {});
+    } else {
+      void tauriApi.getUpdateRules().then(rules => {
+        if (ctx.mounted && ruleRead === rulesSeq.current) setUpdateRules(rules);
+      }).catch(() => {});
+      if (!ownsInventory) refreshUpdatesSnapshotFromDb();
+    }
+
 
     trackSubscription(
       ctx,
       tauriApi.onUpdateItemFound((item) => {
         if (!ctx.mounted) return;
+        ++snapshotSeq.current;
         invalidateDetailMemoryCache([item.app_id]);
         setUpdates((prev) => {
           const idx = prev.findIndex((u) => u.app_id.toLowerCase() === item.app_id.toLowerCase());
@@ -129,7 +143,19 @@ export function useUpdatesState({
       }),
     );
 
-    listenWindowEvent(ctx, 'yezi:oauth-changed', refreshUpdatesSnapshotFromDb);
+    let recovery: { generation: number; seq: number } | undefined;
+    listenWindowEvent(ctx, 'yezi:recovery-started', (event) => {
+      recovery = { generation: (event as CustomEvent<number>).detail, seq: snapshotSeq.current };
+    });
+    listenWindowEvent(ctx, 'yezi:replace-updates', (event) => {
+      const { generation, rows } = (event as CustomEvent<{ generation: number; rows: UpdateItem[] }>).detail;
+      if (recovery?.generation === generation && recovery.seq !== snapshotSeq.current) return;
+      snapshotSeq.current += 1;
+      setUpdates(rows);
+    });
+    listenWindowEvent(ctx, 'yezi:oauth-changed', (event) => {
+      if (!(event as CustomEvent).detail?.recovered) refreshUpdatesSnapshotFromDb();
+    });
 
     return () => {
       window.removeEventListener('pagehide', close);
@@ -137,12 +163,12 @@ export function useUpdatesState({
       snapshotSeq.current += 1;
       releaseMountCtx(ctx);
     };
-  }, [ownsInventory, refreshUpdatesSnapshotFromDb]);
+  }, [ownsInventory, startupSnapshot, refreshUpdatesSnapshotFromDb]);
 
   // 集成域通过 onInventoryReady 在盘点落定后读快照；独立使用时由视图触发。
   useEffect(() => {
     if (currentView === 'installed' && !ownsInventory) refreshUpdatesSnapshotFromDb();
-  }, [currentView, ownsInventory, refreshUpdatesSnapshotFromDb]);
+  }, [currentView, ownsInventory, startupSnapshot, refreshUpdatesSnapshotFromDb]);
 
   const handleInstalledAppRemoved = useCallback((id: string) => {
     const key = normalizeId(id);
@@ -166,13 +192,15 @@ export function useUpdatesState({
     },
   ): Promise<boolean> => {
     try {
+      const revision = ++rulesSeq.current;
+      ++snapshotSeq.current;
       await rpcCall();
       if (opts.removeUpdateId) {
         const key = normalizeId(opts.removeUpdateId);
         setUpdates((prev) => prev.filter((u) => normalizeId(u.app_id) !== key));
       }
       const rules = await tauriApi.getUpdateRules();
-      setUpdateRules(rules);
+      if (revision === rulesSeq.current) setUpdateRules(rules);
       if (opts.refreshUpdates) {
         const freshUpdates = await tauriApi.checkForUpdates();
         setUpdates(freshUpdates);
@@ -196,7 +224,7 @@ export function useUpdatesState({
     }
   };
 
-  const handleApplyUpdate = async (id: string) => {
+  const handleApplyUpdate = useLatestCallback(async (id: string) => {
     if (installExecutorRef.current) {
       await installExecutorRef.current.applyUpdate(id);
       return;
@@ -211,9 +239,9 @@ export function useUpdatesState({
       const error = installErrorMessage(err, tRef.current('install_confirm.unverified_source'));
       showToastRef.current(tRef.current('toast.update_failed', { error }), 'error');
     }
-  };
+  });
 
-  const handleSkipVersion = async (
+  const handleSkipVersion = useLatestCallback(async (
     id: string,
     version: string,
     opts?: RuleMutationOptions,
@@ -223,9 +251,9 @@ export function useUpdatesState({
       toastMsg: tRef.current('toast.skip_version', { id, version }),
       ...opts,
     });
-  };
+  });
 
-  const handleClearRuleSkip = async (
+  const handleClearRuleSkip = useLatestCallback(async (
     appId: string,
     opts?: RuleMutationOptions,
   ): Promise<boolean> => {
@@ -235,9 +263,9 @@ export function useUpdatesState({
       toastType: 'success',
       ...opts,
     });
-  };
+  });
 
-  const handleToggleRuleFrozen = async (
+  const handleToggleRuleFrozen = useLatestCallback(async (
     appId: string,
     isFrozen: boolean,
     opts?: RuleMutationOptions,
@@ -247,9 +275,9 @@ export function useUpdatesState({
       toastMsg: isFrozen ? tRef.current('toast.rule_locked', { id: appId }) : tRef.current('toast.rule_unlocked', { id: appId }),
       ...opts,
     });
-  };
+  });
 
-  const handleToggleRuleHidden = async (
+  const handleToggleRuleHidden = useLatestCallback(async (
     appId: string,
     isHidden: boolean,
     opts?: RuleMutationOptions,
@@ -260,9 +288,9 @@ export function useUpdatesState({
       toastMsg: isHidden ? tRef.current('toast.rule_hidden', { id: appId }) : tRef.current('toast.rule_unhidden', { id: appId }),
       ...opts,
     });
-  };
+  });
 
-  const handleBatchUpdateAll = async (targets: UpdateItem[] = updatesRef.current) => {
+  const handleBatchUpdateAll = useLatestCallback(async (targets: UpdateItem[] = updatesRef.current) => {
     if (isUpdatingAllRef.current) return;
     isUpdatingAllRef.current = true;
     setIsUpdatingAll(true);
@@ -321,12 +349,14 @@ export function useUpdatesState({
       isUpdatingAllRef.current = false;
       if (mounted.current) setIsUpdatingAll(false);
     }
-  };
+  });
 
-  const handleCheckUpdates = async (
+  const handleCheckUpdates = useLatestCallback(async (
     countVisibleUpdatable?: (updates: UpdateItem[], rules: UpdateRule[]) => number,
     fromInventory = false,
   ) => {
+    ++snapshotSeq.current;
+    const ruleRead = ++rulesSeq.current;
     setIsCheckingUpdates(true);
     setUpdateCheckProgress({ checked: 0, total: 0, app_id: '', app_name: '' });
     try {
@@ -349,7 +379,7 @@ export function useUpdatesState({
       let rules: UpdateRule[] = [];
       try {
         rules = await tauriApi.getUpdateRules();
-        setUpdateRules(rules);
+        if (ruleRead === rulesSeq.current) setUpdateRules(rules);
       } catch {
         // 规则读取失败时按无规则计数
       }
@@ -371,14 +401,14 @@ export function useUpdatesState({
       setIsCheckingUpdates(false);
       setUpdateCheckProgress(null);
     }
-  };
+  });
 
-  return {
+  return useMemo(() => ({
     updates,
     updateRules,
     isCheckingUpdates,
     isUpdatingAll,
-    updateCheckProgress,
+    updateProgressStore,
     handleInstalledAppRemoved,
     refreshUpdatesSnapshotFromDb,
     handleApplyUpdate,
@@ -388,5 +418,10 @@ export function useUpdatesState({
     handleToggleRuleHidden,
     handleBatchUpdateAll,
     handleCheckUpdates,
-  };
+  }), [
+    updates, updateRules, isCheckingUpdates, isUpdatingAll, updateProgressStore,
+    handleInstalledAppRemoved, refreshUpdatesSnapshotFromDb, handleApplyUpdate, handleSkipVersion,
+    handleClearRuleSkip, handleToggleRuleFrozen, handleToggleRuleHidden, handleBatchUpdateAll,
+    handleCheckUpdates,
+  ]);
 }

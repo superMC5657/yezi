@@ -4,14 +4,11 @@ use futures_util::StreamExt;
 use minisign_verify::{PublicKey, Signature};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
-static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
-
 /// 客户端更新下载进度快照。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct ClientUpdateProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -113,6 +110,29 @@ where
     download_and_verify_with_pubkey(update, data_dir, pubkey, cancel_rx, on_progress).await
 }
 
+/// On a mirror transport failure only, try the same signed artifact directly.
+pub async fn download_release_artifact<F>(
+    update: &PendingClientUpdate,
+    channel: yezi_model::ReleaseChannel,
+    data_dir: &Path,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    mut on_progress: F,
+) -> Result<PathBuf, SelfUpdateError>
+where
+    F: FnMut(ClientUpdateProgress) + Send,
+{
+    let first = download_and_verify(update, data_dir, cancel_rx.clone(), &mut on_progress).await;
+    let Some(direct) = super::manifest::direct_mirrored_asset_url(&update.url, channel) else {
+        return first;
+    };
+    if !matches!(first, Err(SelfUpdateError::Download(_))) {
+        return first;
+    }
+    let mut direct_update = update.clone();
+    direct_update.url = direct.into();
+    download_and_verify(&direct_update, data_dir, cancel_rx, on_progress).await
+}
+
 /// 使用指定 base64 minisign 公钥流式下载更新包至 `<data_dir>/cache/self-update/` 并验签；
 /// 验签失败、取消或传输失败时清理临时文件，不留未验签产物。
 pub async fn download_and_verify_with_pubkey<F>(
@@ -137,11 +157,7 @@ where
     tokio::fs::create_dir_all(&cache_dir).await?;
 
     let file_name = sanitize_asset_filename(update.asset_name.as_deref(), &update.url);
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = cache_dir.join(format!("{file_name}.tmp.{}.{}", std::process::id(), nonce));
     let final_path = cache_dir.join(&file_name);
-
-    let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
 
     let client = self_update_download_client(&update.url)?;
     let resp = tokio::select! {
@@ -180,51 +196,64 @@ where
         .chunk_timeout_seconds;
     let chunk_timeout = Duration::from_secs(if chunk_secs > 0 { chunk_secs } else { 30 });
 
-    let mut file = tokio::fs::File::create(&tmp_path).await?;
-    let mut stream = resp.bytes_stream();
+    let (mut tmp_guard, mut file) = TempFileGuard::create_in(&cache_dir).await?;
+    let tmp_path = tmp_guard.path().to_owned();
     let mut downloaded: u64 = 0;
-
-    loop {
-        let next_chunk = tokio::select! {
-            biased;
-            _ = crate::installer::downloader_progress::wait_cancelled(cancel_rx.as_mut()) => {
-                drop(file);
-                return Err(SelfUpdateError::Cancelled);
-            }
-            res = tokio::time::timeout(chunk_timeout, stream.next()) => {
-                match res {
-                    Ok(Some(Ok(bytes))) => Some(bytes),
-                    Ok(Some(Err(err))) => {
-                        drop(file);
-                        return Err(SelfUpdateError::Download(format!("读取数据流失败: {err}")));
-                    }
-                    Ok(None) => None,
-                    Err(_) => {
-                        drop(file);
-                        return Err(SelfUpdateError::Download("下载分片空闲超时".to_string()));
+    let result = async move {
+        let mut stream = resp.bytes_stream();
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                _ = crate::installer::downloader_progress::wait_cancelled(cancel_rx.as_mut()) => {
+                    drop(file);
+                    return Err(SelfUpdateError::Cancelled);
+                }
+                res = tokio::time::timeout(chunk_timeout, stream.next()) => {
+                    match res {
+                        Ok(Some(Ok(bytes))) => Some(bytes),
+                        Ok(Some(Err(err))) => {
+                            drop(file);
+                            return Err(SelfUpdateError::Download(format!("读取数据流失败: {err}")));
+                        }
+                        Ok(None) => None,
+                        Err(_) => {
+                            drop(file);
+                            return Err(SelfUpdateError::Download("下载分片空闲超时".to_string()));
+                        }
                     }
                 }
-            }
-        };
+            };
 
-        let Some(chunk) = next_chunk else {
-            break;
-        };
-        file.write_all(&chunk).await?;
-        downloaded += chunk.len() as u64;
-        on_progress(ClientUpdateProgress { downloaded, total });
+            let Some(chunk) = next_chunk else {
+                break;
+            };
+            file.write_all(&chunk).await?;
+            downloaded += chunk.len() as u64;
+            on_progress(ClientUpdateProgress { downloaded, total });
+        }
+
+        file.flush().await?;
+        drop(file);
+
+        verify_file_async(&tmp_path, pubkey_b64, &update.signature).await?;
+
+        if tokio::fs::try_exists(&final_path).await.unwrap_or(false) {
+            let _ = tokio::fs::remove_file(&final_path).await;
+        }
+        tokio::fs::rename(&tmp_path, &final_path).await?;
+        Ok::<_, SelfUpdateError>((downloaded, final_path))
     }
-
-    file.flush().await?;
-    drop(file);
-
-    verify_file_async(&tmp_path, pubkey_b64, &update.signature).await?;
-
-    if final_path.exists() {
-        let _ = tokio::fs::remove_file(&final_path).await;
-    }
-    tokio::fs::rename(&tmp_path, &final_path).await?;
-    tmp_guard.disarm();
+    .await;
+    let (downloaded, final_path) = match result {
+        Ok(done) => {
+            tmp_guard.disarm();
+            done
+        }
+        Err(error) => {
+            tmp_guard.cleanup().await;
+            return Err(error);
+        }
+    };
 
     let mut ev = yezi_net::z_log::WideEvent::new("self_update", "verified");
     ev.field("version", &update.version)
@@ -247,32 +276,11 @@ pub(crate) fn self_update_bypass_hosts(url: &str) -> Vec<String> {
 
 /// 按代理签名（含镜像 `no_proxy` 豁免）池化复用的自更新下载 Client；系统代理变化即换键重建。
 fn self_update_download_client(url: &str) -> Result<reqwest::Client, SelfUpdateError> {
-    static SLOT: yezi_net::proxy::ClientSlot = yezi_net::proxy::ClientSlot::new();
-    let snap = yezi_net::proxy::current_proxy_snapshot();
-    let extra = self_update_bypass_hosts(url);
-    SLOT.get_or_build(&snap.signature(&extra), || {
-        build_self_update_download_client(&snap, &extra)
-    })
+    yezi_net::client_registry::configured(
+        yezi_net::client_registry::PoolKind::SelfUpdate,
+        &self_update_bypass_hosts(url),
+    )
     .map_err(|e| SelfUpdateError::Download(format!("构建下载客户端失败: {e}")))
-}
-
-fn build_self_update_download_client(
-    snap: &yezi_net::proxy::ProxySnapshot,
-    extra: &[String],
-) -> Result<reqwest::Client, String> {
-    let net_conf = &yezi_net::config::get_project_config().network;
-    let connect_secs = if net_conf.connect_timeout_seconds > 0 {
-        net_conf.connect_timeout_seconds
-    } else {
-        15
-    };
-    let builder = reqwest::Client::builder()
-        .user_agent(yezi_net::forge::http::USER_AGENT_VALUE)
-        .connect_timeout(Duration::from_secs(connect_secs))
-        .tcp_keepalive(Duration::from_secs(15));
-    yezi_net::proxy::apply_proxy_snapshot(builder, snap, extra)
-        .build()
-        .map_err(|e| e.to_string())
 }
 
 fn sanitize_asset_filename(asset_name: Option<&str>, url: &str) -> String {

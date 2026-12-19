@@ -1,3 +1,4 @@
+use super::blocking_io::FileContext;
 use super::leftovers::Outcome;
 #[cfg(test)]
 use super::paths::is_owned_portable_dir;
@@ -275,11 +276,15 @@ fn official_binding_digest(plan: &Official) -> Result<String, String> {
 /// succeeds. Neither cached commands nor the first uninstall preview mint
 /// ownership for a legacy application.
 #[cfg(windows)]
-pub(super) fn official_proof(state: &dyn InstallerHost, app: &InstalledApp) -> Option<String> {
-    if !state.windows_discovery() {
+pub(super) fn official_proof(
+    resolve: super::UninstallerSource,
+    native: bool,
+    app: &InstalledApp,
+) -> Option<String> {
+    if !native {
         return None;
     }
-    let plan = identify_official(state.uninstaller_source(), true, app).ok()?;
+    let plan = identify_official(resolve, true, app).ok()?;
     official_binding_digest(&plan).ok()
 }
 
@@ -344,13 +349,18 @@ async fn windows_binding(
             Ok(plan)
         })
         .await??;
-        if let Some(registration) = &plan.registration {
-            guard.lock_registry(&registration.resource())?;
-        }
-        if let Some(product) = super::platform::windows::msi_product(&plan.arguments) {
-            guard.lock_package(product)?;
-        }
-        guard.lock_path(Path::new(&plan.executable))?;
+        let guard = guard.clone();
+        let plan = super::run_blocking(move || -> AppResult<_> {
+            if let Some(registration) = &plan.registration {
+                guard.lock_registry(&registration.resource())?;
+            }
+            if let Some(product) = super::platform::windows::msi_product(&plan.arguments) {
+                guard.lock_package(product)?;
+            }
+            guard.lock_path(Path::new(&plan.executable))?;
+            Ok(plan)
+        })
+        .await??;
         Some(plan)
     } else {
         None
@@ -373,7 +383,8 @@ async fn windows_binding(
         _ => None,
     };
     if let Some(link) = &link {
-        guard.lock_path(&link.path)?;
+        let path = link.path.clone();
+        super::run_blocking(move || guard.lock_path(&path)).await??;
     }
     serde_json::to_string(&WindowsBinding { official, link }).map_err(Into::into)
 }
@@ -391,7 +402,9 @@ async fn cleanup_desktop_shortcuts(
         return Ok(());
     };
     let data = state.installer_data_dir().ok_or("无恢复目录")?;
-    let directory = super::protected::private_root(&data, &format!("shortcut-{operation}"))?;
+    let folder = format!("shortcut-{operation}");
+    let directory =
+        super::run_blocking(move || super::protected::private_root(&data, &folder)).await??;
     let dest = directory.join("shortcut.lnk");
     let snapshot = serde_json::to_string(&(&link, &dest))?;
     let id = super::review::random_id()?;
@@ -523,12 +536,21 @@ async fn run_official_uninstaller(
                 Ok(Err(e)) => (true, Err(e.to_string())),
                 Ok(Ok(pair)) => pair,
             };
-        let result = result.and_then(|success| {
-            if success && super::managed::installed_path_present(app).map_err(|e| e.to_string())? {
-                return Err("应用主程序仍存在".into());
+        let result = match result {
+            Ok(true) => {
+                let app = app.clone();
+                super::run_blocking(move || {
+                    if super::managed::installed_path_present(&app).map_err(|e| e.to_string())? {
+                        return Err("应用主程序仍存在".into());
+                    }
+                    Ok(true)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|result| result)
             }
-            Ok(success)
-        });
+            other => other,
+        };
         official_completion(started_or_unknown, result, review)
     }
     #[cfg(not(windows))]
@@ -556,11 +578,16 @@ pub(super) async fn uninstall_app_by_scope(
         super::tools::require_path_detached(&db, &instance)?;
         (app, instance, db.get_setting("portable_dir")?)
     };
-    let owned_portable_dirs =
-        resolve_owned_portable_dirs(&app.app_id, custom_portable_dir.as_deref());
-    let scope = app
-        .install_scope
-        .unwrap_or_else(|| plan::infer_legacy_scope(&app, &owned_portable_dirs));
+    let scope = if let Some(scope) = app.install_scope {
+        scope
+    } else {
+        let app = app.clone();
+        super::run_blocking(move || {
+            let dirs = resolve_owned_portable_dirs(&app.app_id, custom_portable_dir.as_deref());
+            plan::infer_legacy_scope(&app, &dirs)
+        })
+        .await?
+    };
 
     if cfg!(target_os = "linux")
         && scope == InstallScope::YeziPortable
@@ -578,30 +605,38 @@ pub(super) async fn uninstall_app_by_scope(
     }
 
     let guard = super::coordination::current_guard().ok_or("缺少安装操作锁")?;
-    let single = if instance.removal_grant.is_some()
-        || matches!(instance.layout.as_str(), "single_file" | "appimage")
-    {
-        Some(super::tools::removal_files(state, &app, &instance)?)
-    } else {
-        None
+    let (single, directory) = {
+        let access = FileContext::capture(state)?;
+        let (app, instance, guard) = (app.clone(), instance.clone(), guard.clone());
+        super::run_blocking(move || -> AppResult<_> {
+            let single = if instance.removal_grant.is_some()
+                || matches!(instance.layout.as_str(), "single_file" | "appimage")
+            {
+                Some(super::tools::removal_files(&access, &app, &instance)?)
+            } else {
+                None
+            };
+            let directory = if instance.layout == "directory" {
+                let files = super::protected::Files::checked(&app, instance.file_proof.as_deref())?;
+                guard.lock_path(&files.root)?;
+                super::protected::owned(&access, &app.app_id, &files.root)?;
+                Some(files)
+            } else {
+                None
+            };
+            guard.lock_installed(&app)?;
+            #[cfg(target_os = "macos")]
+            if scope == InstallScope::MacosApp
+                && (instance.layout != "bundle"
+                    || instance.ownership != "yezi"
+                    || instance.file_proof.as_ref() != Some(&super::bundle::prove(&app)?))
+            {
+                return Err("应用包缺少原安装凭据或已变化，请手动核对".into());
+            }
+            Ok((single, directory))
+        })
+        .await??
     };
-    let directory = if instance.layout == "directory" {
-        let files = super::protected::Files::checked(&app, instance.file_proof.as_deref())?;
-        guard.lock_path(&files.root)?;
-        super::protected::owned(state, &app.app_id, &files.root)?;
-        Some(files)
-    } else {
-        None
-    };
-    guard.lock_installed(&app)?;
-    #[cfg(target_os = "macos")]
-    if scope == InstallScope::MacosApp
-        && (instance.layout != "bundle"
-            || instance.ownership != "yezi"
-            || instance.file_proof.as_ref() != Some(&super::bundle::prove(&app)?))
-    {
-        return Err("应用包缺少原安装凭据或已变化，请手动核对".into());
-    }
     #[cfg(not(any(windows, target_os = "linux")))]
     let (package, binding): (Option<String>, String) = (None, String::new());
     #[cfg(windows)]
@@ -662,17 +697,24 @@ pub(super) async fn uninstall_app_by_scope(
         return Err("没有该文件的移除授权，请选择「从列表移除」".into());
     }
 
-    if let Some(label) = &package {
-        guard.lock_package(label)?;
-    }
-    let proof = serde_json::to_string(&(&binding, guard.revision()?)).map_err(|e| e.to_string())?;
+    let stamp = {
+        let (package, guard) = (package.clone(), guard.clone());
+        super::run_blocking(move || -> AppResult<_> {
+            if let Some(label) = &package {
+                guard.lock_package(label)?;
+            }
+            Ok(guard.revision()?)
+        })
+        .await??
+    };
+    let proof = serde_json::to_string(&(&binding, stamp)).map_err(|e| e.to_string())?;
     let reviews = &state.install_locks().leftovers.reviews;
     let Some(token) = token else {
         let outcome = reviews.begin(state, &app, instance, purge, package, proof)?;
         return Ok((outcome, app.install_method));
     };
     let mut operation = reviews.claim(state, &token, &app, &instance, purge, &proof)?;
-    guard.invalidate()?;
+    super::run_blocking(move || guard.invalidate()).await??;
     let mut uncertain = None;
     let result: AppResult<bool> = async {
         if let Some(files) = single {
@@ -720,16 +762,16 @@ pub(super) async fn uninstall_app_by_scope(
     }
     .await;
     if let Some(message) = uncertain {
-        let _ = operation.finish(state, "needs_review", false);
+        let _ = operation.finish(state, "needs_review", false).await;
         return Ok((Outcome::NeedsReview { message }, app.install_method));
     }
     match result {
         Ok(false) => {
-            operation.finish(state, "cancelled", false)?;
+            operation.finish(state, "cancelled", false).await?;
             return Ok((Outcome::Cancelled, app.install_method));
         }
         Err(err) => {
-            let _ = operation.finish(state, "needs_review", false);
+            let _ = operation.finish(state, "needs_review", false).await;
             return Err(err);
         }
         Ok(true) => {}
@@ -741,7 +783,7 @@ pub(super) async fn uninstall_app_by_scope(
         cleanup_desktop_shortcuts(state, &binding, &operation.record.id).await
     };
 
-    if let Err(error) = operation.finish(state, "removed", true) {
+    if let Err(error) = operation.finish(state, "removed", true).await {
         return Ok((
             Outcome::completed(Some(format!(
                 "程序已移除，记录待核对：{error}；请先核对历史和原位置，不要重新卸载。"

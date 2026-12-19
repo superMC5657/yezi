@@ -16,6 +16,18 @@ pub struct InstallEnvironment {
     pub foreign_deb_arches: Vec<String>,
 }
 
+pub type EnvironmentProbe = Box<dyn FnOnce() -> InstallEnvironment + Send>;
+
+pub(super) fn local_probe() -> EnvironmentProbe {
+    // Snapshot the selecting shell's channel before crossing to the worker.
+    let channel = yezi_net::config::active_process_app_config().channel;
+    Box::new(move || InstallEnvironment::local_for(channel))
+}
+
+pub async fn for_host(state: &dyn super::InstallerHost) -> crate::AppResult<InstallEnvironment> {
+    super::run_blocking(state.install_environment_probe()).await
+}
+
 pub(super) const WINDOWS_APP_INSTALLER_REQUIRED: &str =
     "YeZi 无法核实此 Windows 应用包的注册和部署结果，请仅下载，再由 Windows 应用安装程序手动安装";
 
@@ -89,10 +101,14 @@ impl InstallEnvironment {
     }
 
     pub fn local() -> Self {
+        Self::local_for(yezi_net::config::active_process_app_config().channel)
+    }
+
+    pub(super) fn local_for(_channel: yezi_model::ReleaseChannel) -> Self {
         #[cfg(target_os = "linux")]
         {
             let tool = |p| super::deb::system::trusted(p, true).is_ok();
-            let guard = match yezi_net::config::active_process_app_config().channel {
+            let guard = match _channel {
                 yezi_model::ReleaseChannel::Stable => "/usr/libexec/yezi-deb-guard",
                 yezi_model::ReleaseChannel::Preview => "/usr/libexec/yezi-deb-guard-preview",
             };

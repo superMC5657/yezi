@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn short_probe_timeouts_survive_default_api_settings() {
+    use std::time::Duration;
+    assert_eq!(simple_icon_timeout(), Duration::from_millis(1500));
+    assert_eq!(branch_probe_timeout(), Duration::from_secs(5));
+    assert_eq!(trees_timeout(), Duration::from_secs(12));
+}
+
+#[test]
 fn test_derive_slugs() {
     assert_eq!(
         derive_slugs("SeriousSamClassic-VK"),
@@ -174,6 +182,40 @@ fn test_normalize_probe_branches_falls_back_to_head() {
         vec!["HEAD".to_string()]
     );
     assert_eq!(normalize_probe_branches(None), vec!["HEAD".to_string()]);
+}
+
+#[tokio::test]
+async fn slug_deadline_includes_stalled_range_body() {
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    async fn reply(listener: &tokio::net::TcpListener, headers: &[u8]) -> tokio::net::TcpStream {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.is_empty() {
+                break;
+            }
+        }
+        socket.write_all(headers).await.unwrap();
+        socket
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/slow.png", listener.local_addr().unwrap());
+    let server = async {
+        drop(reply(&listener, b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await);
+        reply(&listener, b"HTTP/1.1 206 Partial Content\r\nContent-Type: image/png\r\nContent-Length: 400\r\n\r\n").await
+    };
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let probe = verify_image(&client, &url, simple_icon_timeout());
+    // join! keeps the open body socket alive while verify_image waits for bytes.
+    let (_, hit) = tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(server, probe)
+    })
+    .await
+    .expect("the single-slug deadline must include body reads");
+    assert!(hit.is_none());
 }
 
 #[tokio::test]

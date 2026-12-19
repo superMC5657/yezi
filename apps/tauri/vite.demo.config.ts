@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { brandIcon } from './vite.shared';
+import { brandIcon, vendorChunk } from './vite.shared';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,7 @@ export default defineConfig({
   },
 
   build: {
+    rollupOptions: { output: { manualChunks: vendorChunk } },
     target: 'es2021',
     outDir: process.env.DEMO_OUT_DIR || defaultOutDir,
     emptyOutDir: true,

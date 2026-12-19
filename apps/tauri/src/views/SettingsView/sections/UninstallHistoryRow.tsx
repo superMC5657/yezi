@@ -1,11 +1,11 @@
 import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { tauriApi } from '../../../services/api';
 import type { UninstallHistory } from '../../../services/api/installer';
 import { ReviewContext, reviewToken, revokeUnused, type UninstallReview } from '../../../app/hooks/useReviewQueue';
 import { InlineNotice } from '../../../components/InlineNotice';
-import { formatBytes } from '../../../utils/appHelper';
+import { copyTextToClipboard, formatBytes } from '../../../utils/appHelper';
 
 const PAGE = 20;
 type HistoryAction = 'rescan' | 'restore' | 'delete_backup';
@@ -25,6 +25,8 @@ export function UninstallHistoryRow() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [refreshError, setRefreshError] = useState('');
+  const [copied, setCopied] = useState<{ id: string; path: string; ok: boolean }>();
+  const copyRequest = useRef(0);
   const request = useRef(0);
   const live = useRef(true);
   useEffect(() => {
@@ -47,6 +49,13 @@ export function UninstallHistoryRow() {
     } finally {
       if (seq === request.current) setBusy(false);
     }
+  };
+
+  const copyBackup = async (id: string, path: string) => {
+    const seq = ++copyRequest.current;
+    setCopied(undefined);
+    const ok = await copyTextToClipboard(path);
+    if (live.current && seq === copyRequest.current) setCopied({ id, path, ok });
   };
 
   const preview = async (row: UninstallHistory, action: HistoryAction) => {
@@ -96,8 +105,11 @@ export function UninstallHistoryRow() {
         </button>}
         <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy} aria-expanded={open}
           onClick={() => {
-            if (open) setRows(undefined);
-            else void refresh(0);
+            if (open) {
+              copyRequest.current++;
+              setCopied(undefined);
+              setRows(undefined);
+            } else void refresh(0);
           }}>
           {open ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
           <span>{open ? t('common.collapse') : t('common.expand')}</span>
@@ -133,6 +145,15 @@ export function UninstallHistoryRow() {
           <div className="text-mono" style={metaStyle}><bdi>{row.target}</bdi></div>
           {row.backup && <div className="text-mono" style={metaStyle}><bdi>{row.backup}</bdi>
             {row.size_bytes != null && <> · {formatBytes(row.size_bytes)}</>}
+            {row.installation_id && <button type="button" className="btn-fluent btn-compact btn-ghost btn-icon-only"
+              title={t('uninstall_review.copy')} aria-label={t('uninstall_review.copy')}
+              onClick={() => { if (row.backup) void copyBackup(row.id, row.backup); }}>
+              <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
+            </button>}
+            {copied?.id === row.id && copied.path === row.backup && <InlineNotice
+              tone={copied.ok ? 'success' : 'error'} role={copied.ok ? 'status' : 'alert'}>
+              {t(copied.ok ? 'uninstall_review.copied' : 'uninstall_review.copy_failed')}
+            </InlineNotice>}
           </div>}
           {actions.length > 0 && <div style={{ display: 'flex', gap: '6px', marginTop: 4, flexWrap: 'wrap' }}>
             {actions.map(action => <button key={action} type="button" className="btn-fluent btn-compact btn-secondary"

@@ -1,13 +1,14 @@
 //! 最新入库视图（`LatestView`）：7d / 30d / 90d 时间窗、后端 `allowed_ids` 预过滤分页、
 //! `matched_ids` 侧栏平台分布上报、精确 `CountBadge` 与空态分流。
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
 };
-use crate::i18n::{t, Locale};
-use crate::stores::{select_platform_counts, AppEvent, AppStore, PlatformCounts, ViewType};
+use crate::i18n::{t_static, Locale};
+use crate::stores::selectors::count_platform_rows;
+use crate::stores::{AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
@@ -58,18 +59,20 @@ pub fn compute_window_platform_counts(
         .map(|id| canonical_lookup_id(id))
         .filter(|id| !id.is_empty())
         .collect();
-    let rows: Vec<AppSummary> = full_merged
+    let rows = full_merged
         .iter()
-        .filter(|a| matched_set.contains(&canonical_lookup_id(&a.core.id)))
-        .cloned()
-        .collect();
-    select_platform_counts(&rows, resolved_other_ids)
+        .filter(|a| matched_set.contains(&canonical_lookup_id(&a.core.id)));
+    count_platform_rows(
+        rows.map(|row| (row.core.id.as_str(), row.core.platforms.as_slice())),
+        resolved_other_ids,
+    )
 }
 
 pub struct LatestView {
+    page_read: TaskSlot,
     app_store: Entity<AppStore>,
     active_window: LatestTimeWindow,
-    fetched_apps: Vec<AppSummary>,
+    fetched_apps: Rc<Vec<Rc<AppSummary>>>,
     total_count: Option<usize>,
     has_more: bool,
     loading: bool,
@@ -96,9 +99,10 @@ impl LatestView {
         });
 
         let mut view = Self {
+            page_read: TaskSlot::default(),
             app_store,
             active_window: LatestTimeWindow::Days30,
-            fetched_apps: Vec::new(),
+            fetched_apps: Rc::new(Vec::new()),
             total_count: None,
             has_more: false,
             loading: false,
@@ -118,7 +122,7 @@ impl LatestView {
     #[cfg(test)]
     pub(crate) fn seed_rows(&mut self, rows: Vec<AppSummary>) {
         self.total_count = Some(rows.len());
-        self.fetched_apps = rows;
+        self.fetched_apps = Rc::new(rows.into_iter().map(Rc::new).collect());
         self.loading = false;
         self.error = false;
     }
@@ -168,7 +172,7 @@ impl LatestView {
     fn reset_and_fetch(&mut self, cx: &mut Context<Self>) {
         self.gen_seq = self.gen_seq.wrapping_add(1);
         let gen = self.gen_seq;
-        self.fetched_apps.clear();
+        self.fetched_apps = Rc::new(Vec::new());
         self.total_count = None;
         self.matched_ids = None;
         self.next_page = 2;
@@ -199,7 +203,7 @@ impl LatestView {
         cx.notify();
 
         let core_win = win.to_core();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.catalog().get_latest_catalog_apps(
@@ -210,14 +214,17 @@ impl LatestView {
                 )
             },
             move |this, res, cx| {
-                if this.gen_seq != gen {
+                if this.gen_seq != gen
+                    || ViewRoute::from_store(this.app_store.read(cx)) != ViewRoute::Latest
+                {
                     return;
                 }
                 this.loading = false;
                 match res {
                     Ok(feed) => {
                         if page == 1 {
-                            this.fetched_apps = feed.items;
+                            this.fetched_apps =
+                                Rc::new(feed.items.into_iter().map(Rc::new).collect());
                         } else {
                             let mut seen: HashSet<String> = this
                                 .fetched_apps
@@ -227,7 +234,7 @@ impl LatestView {
                             for item in feed.items {
                                 let k = canonical_lookup_id(&item.core.id);
                                 if seen.insert(k) {
-                                    this.fetched_apps.push(item);
+                                    Rc::make_mut(&mut this.fetched_apps).push(Rc::new(item));
                                 }
                             }
                         }
@@ -249,8 +256,8 @@ impl LatestView {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.page_read.replace(task);
     }
 
     fn sync_sidebar_counts(&mut self, cx: &mut Context<Self>) {
@@ -299,6 +306,7 @@ impl LatestView {
             RouteChange::CountsChanged => self.sync_sidebar_counts(cx),
             RouteChange::Left => {
                 self.last_reported_counts = None;
+                self.page_read.cancel();
                 self.gen_seq = self.gen_seq.wrapping_add(1);
                 self.loading = false;
             }
@@ -313,16 +321,16 @@ impl Render for LatestView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        let (platform_empty, visible_apps) = {
+        let (platform_empty, visible_rows) = {
             let s = self.app_store.read(cx);
-            let rows: Vec<AppSummary> = self
+            let rows: Vec<_> = self
                 .fetched_apps
                 .iter()
-                .filter_map(|row| {
-                    self.candidates
-                        .lookup(s, &canonical_lookup_id(&row.core.id))
-                        .or_else(|| self.matched_ids.is_some().then_some(row))
-                        .cloned()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    let key = canonical_lookup_id(&row.core.id);
+                    let use_live = self.candidates.lookup(s, &key).is_some();
+                    (use_live || self.matched_ids.is_some()).then_some((key, index, use_live))
                 })
                 .collect();
             (s.platform_filter.is_empty(), rows)
@@ -331,7 +339,7 @@ impl Render for LatestView {
         let settled = !self.loading && !self.error;
         let window_empty = settled && self.matched_ids.as_ref().is_some_and(|ids| ids.is_empty());
         let filter_empty =
-            !window_empty && (platform_empty || (settled && visible_apps.is_empty()));
+            !window_empty && (platform_empty || (settled && visible_rows.is_empty()));
 
         let show_count_badge = settled && self.total_count.is_some();
         let badge_val = self.total_count.unwrap_or(0);
@@ -339,15 +347,15 @@ impl Render for LatestView {
         let window_options = vec![
             SegmentedOption::new(
                 LatestTimeWindow::Days7,
-                t(locale, "latest.filter_7d").to_string(),
+                t_static(locale, "latest.filter_7d"),
             ),
             SegmentedOption::new(
                 LatestTimeWindow::Days30,
-                t(locale, "latest.filter_30d").to_string(),
+                t_static(locale, "latest.filter_30d"),
             ),
             SegmentedOption::new(
                 LatestTimeWindow::Days90,
-                t(locale, "latest.filter_90d").to_string(),
+                t_static(locale, "latest.filter_90d"),
             ),
         ];
 
@@ -359,7 +367,7 @@ impl Render for LatestView {
         let view_retry = cx.entity().downgrade();
         let view_more = cx.entity().downgrade();
 
-        let visible_rc = Rc::new(visible_apps);
+        let visible_rc = Rc::new(visible_rows);
         let row_count = visible_rc.len();
 
         v_flex()
@@ -386,7 +394,7 @@ impl Render for LatestView {
                                     .text_color(palette.text_primary)
                                     .text_size(theme.typography.base)
                                     .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .child(t(locale, "latest.title").to_string()),
+                                    .child(t_static(locale, "latest.title")),
                             )
                             .when(show_count_badge, |this| {
                                 this.child(CountBadge::new(badge_val))
@@ -414,20 +422,20 @@ impl Render for LatestView {
                 this.child(
                     FilterEmptyState::new(
                         "latest-filter-reset",
-                        t(locale, "categories.no_apps_device_filter").to_string(),
-                        t(locale, "categories.reset_device_filter").to_string(),
+                        t_static(locale, "categories.no_apps_device_filter"),
+                        t_static(locale, "categories.reset_device_filter"),
                         move |_, _, cx| {
                             store_reset.update(cx, |s, cx| s.reset_platform_filter(cx));
                         },
                     )
-                    .description(t(locale, "categories.no_apps_device_filter_desc").to_string()),
+                    .description(t_static(locale, "categories.no_apps_device_filter_desc")),
                 )
             })
             .when(window_empty, |this| {
                 let desc = if self.active_window == LatestTimeWindow::Days90 {
-                    t(locale, "latest.empty_desc_90d").to_string()
+                    t_static(locale, "latest.empty_desc_90d")
                 } else {
-                    t(locale, "latest.empty_desc").to_string()
+                    t_static(locale, "latest.empty_desc")
                 };
                 this.child(
                     v_flex()
@@ -456,7 +464,7 @@ impl Render for LatestView {
                                     * theme.font_scale.factor()))
                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                 .text_color(palette.text_primary)
-                                .child(t(locale, "latest.empty_title").to_string()),
+                                .child(t_static(locale, "latest.empty_title")),
                         )
                         .child(
                             div()
@@ -478,7 +486,7 @@ impl Render for LatestView {
                                             .h(theme.space(28.0))
                                             .px(px(8.0))
                                             .text_size(theme.typography.sm)
-                                            .label(t(locale, "latest.switch_to_30d").to_string())
+                                            .label(t_static(locale, "latest.switch_to_30d"))
                                             .on_click(move |_, _, cx| {
                                                 let _ = v30.update(cx, |this, cx| {
                                                     this.set_window(LatestTimeWindow::Days30, cx);
@@ -494,7 +502,7 @@ impl Render for LatestView {
                                             .h(theme.space(28.0))
                                             .px(px(8.0))
                                             .text_size(theme.typography.sm)
-                                            .label(t(locale, "latest.switch_to_90d").to_string())
+                                            .label(t_static(locale, "latest.switch_to_90d"))
                                             .on_click(move |_, _, cx| {
                                                 let _ = v90.update(cx, |this, cx| {
                                                     this.set_window(LatestTimeWindow::Days90, cx);
@@ -509,9 +517,7 @@ impl Render for LatestView {
                                             .h(theme.space(28.0))
                                             .px(px(8.0))
                                             .text_size(theme.typography.sm)
-                                            .label(
-                                                t(locale, "latest.explore_categories").to_string(),
-                                            )
+                                            .label(t_static(locale, "latest.explore_categories"))
                                             .on_click(move |_, _, cx| {
                                                 store_cat.update(cx, |s, cx| {
                                                     s.navigate(ViewType::Categories, cx);
@@ -526,16 +532,22 @@ impl Render for LatestView {
                 let apps_clone = Rc::clone(&visible_rc);
                 let store_clone = self.app_store.clone();
                 let keys = visible_rc.clone();
+                let fetched = self.fetched_apps.clone();
                 this.child(
                     AppRowList::new("latest-app-row-list", row_count, move |ix, _, cx| {
-                        let app = apps_clone[ix].clone();
+                        let (key, index, use_live) = &apps_clone[ix];
+                        let app = use_live
+                            .then(|| store_clone.read(cx).catalog.merged_by_key(key))
+                            .flatten()
+                            .unwrap_or_else(|| fetched[*index].as_ref())
+                            .clone();
                         AppCard::new(
                             SharedString::from(format!("latest-row-{ix}-{}", app.core.id)),
                             app,
                         )
                         .bind_app_store(store_clone.clone(), cx)
                     })
-                    .row_key(move |ix| yezi_core::forge::canonical_lookup_id(&keys[ix].core.id))
+                    .row_key(move |ix| keys[ix].0.clone())
                     .sizing_behavior(ListSizingBehavior::Infer),
                 )
             })
@@ -548,7 +560,7 @@ impl Render for LatestView {
                         .justify_center()
                         .text_color(palette.text_secondary)
                         .text_size(theme.typography.base)
-                        .child(t(locale, "latest.list_loading").to_string()),
+                        .child(t_static(locale, "latest.list_loading")),
                 )
             })
             .when(self.error && !self.loading, |this| {
@@ -563,7 +575,7 @@ impl Render for LatestView {
                             div()
                                 .text_color(palette.text_primary)
                                 .text_size(theme.typography.base)
-                                .child(t(locale, "latest.list_error").to_string()),
+                                .child(t_static(locale, "latest.list_error")),
                         )
                         .child(
                             Button::new("latest-retry-btn")
@@ -571,7 +583,7 @@ impl Render for LatestView {
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
                                 .text_size(theme.typography.sm)
-                                .label(t(locale, "latest.retry").to_string())
+                                .label(t_static(locale, "latest.retry"))
                                 .on_click(move |_, _, cx| {
                                     let _ = view_retry.update(cx, |this, cx| this.retry(cx));
                                 }),
@@ -594,7 +606,7 @@ impl Render for LatestView {
                                     .h(theme.space(30.0))
                                     .px(px(12.0))
                                     .text_size(theme.typography.base)
-                                    .label(t(locale, "latest.load_more").to_string())
+                                    .label(t_static(locale, "latest.load_more"))
                                     .on_click(move |_, _, cx| {
                                         let _ = view_more.update(cx, |this, cx| this.load_more(cx));
                                     }),

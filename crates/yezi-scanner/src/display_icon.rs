@@ -154,15 +154,15 @@ impl AppScanner {
     /// 在目录 `dir` 中按配置的主程序名逐个查找。
     fn find_target_in(dir: &Path, config: &ScanConfig) -> Option<String> {
         config.target_executables.iter().find_map(|name| {
-            let candidate = dir.join(name);
-            (candidate.is_file()
+            let candidate = crate::scan_io::plain_child(dir, Path::new(name))?;
+            (crate::scan_io::plain_file(&candidate)
                 && Self::is_valid_app_executable(&candidate, &config.target_executables))
             .then(|| candidate.to_string_lossy().to_string())
         })
     }
 
     pub fn find_exe_in_directory(dir: &Path, config: &ScanConfig) -> Option<String> {
-        if !dir.is_dir() || Self::is_cache_or_temp_directory(dir) {
+        if !crate::scan_io::plain_dir(dir) || Self::is_cache_or_temp_directory(dir) {
             return None;
         }
 
@@ -181,8 +181,13 @@ impl AppScanner {
                     .or_else(|| name.strip_suffix(".EXE"))
                     .unwrap_or(name);
                 if stripped != name {
-                    let candidate = dir.join(stripped);
-                    if candidate.is_file() && Self::has_exec_permission(&candidate) {
+                    let Some(candidate) = crate::scan_io::plain_child(dir, Path::new(stripped))
+                    else {
+                        continue;
+                    };
+                    if crate::scan_io::plain_file(&candidate)
+                        && Self::has_exec_permission(&candidate)
+                    {
                         return Some(candidate.to_string_lossy().to_string());
                     }
                 }
@@ -191,8 +196,10 @@ impl AppScanner {
 
         // 2. 常见子目录匹配（配置的 search_subdirs 或标准子目录）
         for sub in &config.search_subdirs {
-            let sub_dir = dir.join(sub);
-            if sub_dir.is_dir() {
+            let Some(sub_dir) = crate::scan_io::plain_child(dir, Path::new(sub)) else {
+                continue;
+            };
+            if crate::scan_io::plain_dir(&sub_dir) {
                 if let Some(found) = Self::find_target_in(&sub_dir, config) {
                     return Some(found);
                 }
@@ -205,15 +212,19 @@ impl AppScanner {
             .is_some_and(|e| e.eq_ignore_ascii_case("app"))
         {
             let macos_dir = dir.join("Contents").join("MacOS");
-            if macos_dir.is_dir() {
+            if crate::scan_io::plain_dir(&dir.join("Contents"))
+                && crate::scan_io::plain_dir(&macos_dir)
+            {
                 if let Some(found) = Self::find_target_in(&macos_dir, config) {
                     return Some(found);
                 }
-                if let Ok(entries) = std::fs::read_dir(&macos_dir) {
+                if let Ok(entries) = crate::scan_io::read_dir(&macos_dir) {
                     let mut files: Vec<PathBuf> = entries
                         .flatten()
                         .map(|e| e.path())
-                        .filter(|p| p.is_file() && !Self::is_installer_or_cache_path(p))
+                        .filter(|p| {
+                            crate::scan_io::plain_file(p) && !Self::is_installer_or_cache_path(p)
+                        })
                         .collect();
                     files.sort();
                     if files.len() == 1 {
@@ -226,10 +237,10 @@ impl AppScanner {
         // 3. 一级子目录：Squirrel `app-<ver>` 按版本降序优先，其余子目录随后
         let mut squirrel_dirs: Vec<(Vec<u64>, PathBuf)> = Vec::new();
         let mut other_dirs: Vec<PathBuf> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(dir) {
+        if let Ok(entries) = crate::scan_io::read_dir(dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if !p.is_dir() || Self::is_cache_or_temp_directory(&p) {
+                if !crate::scan_io::plain_dir(&p) || Self::is_cache_or_temp_directory(&p) {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().to_lowercase();
@@ -267,12 +278,12 @@ impl AppScanner {
 
     /// 根目录 `.exe` 回退选择（唯一文件直接采纳，多文件时仅匹配配置词元）。
     fn pick_root_exe(dir: &Path, config: &ScanConfig) -> Option<String> {
-        let mut exes: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut exes: Vec<PathBuf> = crate::scan_io::read_dir(dir)
             .ok()?
             .flatten()
             .map(|e| e.path())
             .filter(|p| {
-                p.is_file()
+                crate::scan_io::plain_file(p)
                     && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
                     && !Self::is_installer_or_cache_path(p)
             })
@@ -334,10 +345,10 @@ impl AppScanner {
                 wanted.push(lower[..lower.len() - 4].to_string());
             }
         }
-        if let Ok(entries) = std::fs::read_dir(dir) {
+        if let Ok(entries) = crate::scan_io::read_dir(dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if !p.is_file() || Self::is_installer_or_cache_path(&p) {
+                if !crate::scan_io::plain_file(&p) || Self::is_installer_or_cache_path(&p) {
                     continue;
                 }
                 let fname = p

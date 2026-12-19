@@ -1,5 +1,6 @@
 pub mod actions;
 mod approval;
+mod blocking_io;
 #[cfg(any(target_os = "macos", all(unix, test)))]
 mod bundle;
 pub mod capabilities;
@@ -33,6 +34,7 @@ pub mod plan;
 pub mod platform;
 pub mod portable;
 mod protected;
+mod publication;
 mod recovery;
 mod review;
 pub mod rpm_deployment;
@@ -45,6 +47,8 @@ pub mod version_probe;
 #[cfg(any(windows, test))]
 mod windows_path;
 
+#[cfg(all(test, target_os = "linux"))]
+mod offload_tests;
 #[cfg(test)]
 mod tests;
 
@@ -65,6 +69,9 @@ pub use yezi_model::models::DownloadTask;
 
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
+    #[cfg(test)]
+    fn after_install_publication(&self, _app: &str, _path: &std::path::Path) {}
+
     #[cfg(all(test, unix))]
     fn bundle_test_root(&self) -> Option<&std::path::Path> {
         None
@@ -76,9 +83,12 @@ pub trait InstallerHost: Sync {
     }
 
     fn install_environment(&self) -> capabilities::InstallEnvironment {
+        self.install_environment_probe()()
+    }
+    fn install_environment_probe(&self) -> capabilities::EnvironmentProbe {
         #[cfg(all(feature = "deb-fixture", target_os = "linux"))]
         if let Some(sandbox) = self.deb_test_system() {
-            return capabilities::InstallEnvironment {
+            return Box::new(move || capabilities::InstallEnvironment {
                 deb_tools: true,
                 pkexec: true,
                 deb_removal_helper: true,
@@ -90,9 +100,9 @@ pub trait InstallerHost: Sync {
                 .map(str::to_owned)
                 .collect(),
                 ..Default::default()
-            };
+            });
         }
-        capabilities::InstallEnvironment::local()
+        capabilities::local_probe()
     }
     #[cfg(windows)]
     fn windows_discovery(&self) -> bool {
@@ -140,6 +150,7 @@ pub trait InstallerHost: Sync {
 
 #[cfg(test)]
 pub(crate) struct TestInstallerHost {
+    pub after_publication: fn(&TestInstallerHost, &str, &std::path::Path),
     #[cfg(unix)]
     pub bundle_root: Option<std::path::PathBuf>,
     #[cfg(target_os = "linux")]
@@ -159,6 +170,7 @@ pub(crate) struct TestInstallerHost {
 impl TestInstallerHost {
     pub(crate) fn new(db: yezi_db::Database) -> Self {
         Self {
+            after_publication: |_, _, _| (),
             #[cfg(unix)]
             bundle_root: None,
             #[cfg(target_os = "linux")]
@@ -178,22 +190,26 @@ impl TestInstallerHost {
 
 #[cfg(test)]
 impl InstallerHost for TestInstallerHost {
+    fn after_install_publication(&self, app: &str, path: &std::path::Path) {
+        (self.after_publication)(self, app, path);
+    }
+
     #[cfg(unix)]
     fn bundle_test_root(&self) -> Option<&std::path::Path> {
         self.bundle_root.as_deref()
     }
 
-    fn install_environment(&self) -> capabilities::InstallEnvironment {
+    fn install_environment_probe(&self) -> capabilities::EnvironmentProbe {
         #[cfg(target_os = "linux")]
         if self.deb.is_some() {
-            return capabilities::InstallEnvironment {
+            return Box::new(|| capabilities::InstallEnvironment {
                 deb_tools: true,
                 pkexec: true,
                 deb_removal_helper: true,
                 ..Default::default()
-            };
+            });
         }
-        capabilities::InstallEnvironment::local()
+        capabilities::local_probe()
     }
 
     #[cfg(target_os = "linux")]
@@ -210,7 +226,6 @@ impl InstallerHost for TestInstallerHost {
     fn history_db(&self) -> Option<std::sync::Arc<std::sync::Mutex<yezi_db::Database>>> {
         Some(self.db.clone())
     }
-    #[cfg(windows)]
     fn desktop_dir(&self) -> Option<std::path::PathBuf> {
         self.data_dir.as_ref().map(|p| p.join("Desktop"))
     }
@@ -254,16 +269,6 @@ impl InstallerHost for TestInstallerHost {
     }
 }
 
-/// The non-native adapter exists only for in-crate Unix tests with their own
-/// disposable application root. No IPC or runtime setting can supply it.
-pub(super) fn supports_mac_bundles(_state: &dyn InstallerHost) -> bool {
-    #[cfg(all(test, unix))]
-    if _state.bundle_test_root().is_some() {
-        return true;
-    }
-    cfg!(target_os = "macos")
-}
-
 /// 同步阻塞闭包卸到 Tokio 阻塞线程池（注册表枚举、文件系统探测、解压、进程启动等）。
 pub async fn run_blocking<T, F>(f: F) -> crate::AppResult<T>
 where
@@ -271,8 +276,9 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     let guard = coordination::current_guard();
+    let stages = blocking_io::current_stages();
     tokio::task::spawn_blocking(move || {
-        let _guard = guard;
+        let _lifetime = (guard, stages);
         f()
     })
     .await

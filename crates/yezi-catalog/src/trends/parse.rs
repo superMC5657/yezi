@@ -286,6 +286,11 @@ pub fn parse_github_search_json(text: &str) -> Result<Vec<TrendRepoItem>, String
 
     let mut out = Vec::new();
     for item in items {
+        if item.get("private").and_then(|v| v.as_bool()) == Some(true)
+            || item.get("visibility").and_then(|v| v.as_str()) == Some("private")
+        {
+            continue;
+        }
         let full_name = item
             .get("full_name")
             .and_then(|v| v.as_str())

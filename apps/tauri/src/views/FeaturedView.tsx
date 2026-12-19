@@ -1,3 +1,4 @@
+import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -19,7 +20,7 @@ import { StatusBanner } from '../components/StatusBanner';
 import type { AppSummary, FeaturedPick, FeaturedShelf, FeedbackScope } from '../types';
 import type { AppActionHandlers, InstallStatus } from '../components/InstallActionButton';
 import { EMPTY_IDS, FilterEmptyState, ViewAppActions, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { isInstalled as selectIsInstalled, selectManagedState } from '../app/selectors';
 import { normalizeId } from '../services/normalizeId';
 import { tauriApi } from '../services/api';
@@ -49,9 +50,13 @@ interface FeaturedViewProps extends ViewAppActions {
   onOpenAffinitySettings: () => void;
 }
 
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'localApps', 'visibleAppsById', 'selectedPlatforms');
+
 export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   const {
     apps,
+    visibleAppsById,
+    selectedPlatforms,
     installedIds = EMPTY_IDS,
     installingIds,
     managedIds = null,
@@ -64,21 +69,22 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
     onOpenCategory,
     onNavigateLatest,
     onOpenAffinitySettings,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const seed = useMemo(() => visitSeed(), []);
-  const allowedIds = useMemo(() => apps.map((a) => a.id), [apps]);
-  const { page, loading, failed, reload, dismissedIds, dismiss } = useFeaturedPage(allowedIds, seed);
+  const { allowedIds, key: allowedKey } = useCatalogFeedFilter(apps, selectedPlatforms);
+  const { page, loading, failed, reload, dismissedIds, dismiss } = useFeaturedPage(allowedIds, allowedKey, apps.length > 0, seed);
   const annotate = useRowAnnotator(apps, localApps);
 
   const appById = useMemo(() => {
+    if (visibleAppsById) return visibleAppsById;
     const m = new Map<string, AppSummary>();
     for (const a of apps) {
       const k = a.id.toLowerCase();
       if (!m.has(k)) m.set(k, a);
     }
     return m;
-  }, [apps]);
+  }, [apps, visibleAppsById]);
 
   const state = page?.profile_state ?? 'off';
   const personalized = state === 'warm' || state === 'rich';

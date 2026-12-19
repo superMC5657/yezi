@@ -140,7 +140,6 @@ async fn rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_ca
         modal.update(cx, |m, cx| {
             // 锁定 & 跳过版本仅写页脚 InlineNotice，零全局 Toast
             assert!(m.set_rule_frozen(seed_app, true, cx));
-            assert!(m.notice.read(cx).text().is_some());
             assert!(m.set_rule_skip_version(seed_app, Some("v1.0.0"), cx));
             m.set_rule_hidden(seed_app, false, cx);
         });
@@ -153,6 +152,16 @@ async fn rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_ca
             .any(|a| canonical_lookup_id(&a.core.id) == seed_app)
     })
     .await;
+
+    crate::test_support::wait_until(cx, |cx| {
+        modal.read(cx).notice.read(cx).text().is_some()
+            && store
+                .read(cx)
+                .library
+                .update_rules
+                .iter()
+                .any(|rule| canonical_lookup_id(&rule.app_id) == seed_app && rule.is_frozen)
+    });
 
     let toast_count_after = cx.update(|cx| {
         store

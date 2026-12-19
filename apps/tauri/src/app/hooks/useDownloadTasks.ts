@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { StartupSnapshot } from '../../services/api/settings';
 import type { TFunction } from 'i18next';
 import type {
   AppSummary,
@@ -14,8 +15,10 @@ import type {
 import { tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { useLatestRef } from './mountCtx';
+import { createDownloadTasksStore } from '../../services/downloadTasksStore';
 
 interface UseDownloadTasksParams {
+  startupSnapshot?: Promise<StartupSnapshot>;
   apps: AppSummary[];
   appsById?: ReadonlyMap<string, AppSummary>;
   installedApps: InstalledApp[];
@@ -25,6 +28,7 @@ interface UseDownloadTasksParams {
 
 /** 全局下载任务状态域：单一进度事件订阅源，统一驱动「我的应用 → 下载」与「应用详情」。 */
 export function useDownloadTasks({
+  startupSnapshot,
   apps,
   appsById,
   installedApps,
@@ -32,23 +36,12 @@ export function useDownloadTasks({
   t,
 }: UseDownloadTasksParams) {
   const nextCommandGeneration = useRef(0);
-  const [downloadTasks, setDownloadTasks] = useState<DownloadTaskItem[]>([]);
-  // Native events and promise receipts can arrive before React renders.
-  const downloadTasksRef = useRef<DownloadTaskItem[]>([]);
-  const updateTasks = useCallback((update: (previous: DownloadTaskItem[]) => DownloadTaskItem[]) => {
-    const next = update(downloadTasksRef.current);
-    if (next === downloadTasksRef.current) return;
-    downloadTasksRef.current = next;
-    setDownloadTasks(next);
-  }, []);
-  const currentDownloadTask = useCallback(
-    (key: string) => downloadTasksRef.current.find(item => item.appId === key),
-    [],
-  );
+  const [downloadTasksStore] = useState(createDownloadTasksStore);
+  const { update: updateTasks, getTask: currentDownloadTask } = downloadTasksStore;
   const observedIntegrityFailure = useCallback((key: string) => {
-    const task = downloadTasksRef.current.find((item) => item.appId === key);
+    const task = currentDownloadTask(key);
     return task?.isTampered ? task.message || t('detail.install.tamper_blocked') : undefined;
-  }, [t]);
+  }, [currentDownloadTask, t]);
   const appsRef = useLatestRef(apps);
   const appsByIdRef = useLatestRef(appsById);
   const installedAppsRef = useLatestRef(installedApps);
@@ -181,7 +174,7 @@ export function useDownloadTasks({
 
   // A file verdict or a previously installed version is not deployment proof.
   // Inventory refresh can commit an earlier pending install after its invoke has settled.
-  const pendingKey = downloadTasks.filter(t => t.pendingAttempt !== undefined).map(t => t.pendingAttempt).join(',');
+  const pendingKey = useSyncExternalStore(downloadTasksStore.subscribePending, downloadTasksStore.getPending);
   useEffect(() => {
     if (!pendingKey) return;
     let current = true;
@@ -291,7 +284,7 @@ export function useDownloadTasks({
     void tauriApi
       .onDownloadProgress((payload) => {
         if (active) applyPayload(payload);
-      })
+      }, startupSnapshot?.then(snapshot => snapshot.downloads))
       .then((unlisten) => {
         if (!active) {
           unlisten();
@@ -304,13 +297,13 @@ export function useDownloadTasks({
       active = false;
       cleanup?.();
     };
-  }, [upsertTask]);
+  }, [upsertTask, startupSnapshot]);
 
   const handleCancelDownload = useCallback(
     async (id: string): Promise<void> => {
       const key = normalizeId(id);
       if (!key) return;
-      const cur = downloadTasksRef.current.find((item) => item.appId === key);
+      const cur = currentDownloadTask(key);
       if (!cur || cur.status !== 'downloading' || cur.isCancelling || cur.isTampered) return;
       upsertTask(key, (item) => (item ? { ...item, isCancelling: true } : null));
       const resetCancelling = () => {
@@ -325,7 +318,7 @@ export function useDownloadTasks({
         resetCancelling();
       }
     },
-    [downloadTasksRef, upsertTask],
+    [currentDownloadTask, upsertTask],
   );
 
   const handleDismissDownloadTask = useCallback((id: string) => {
@@ -354,17 +347,8 @@ export function useDownloadTasks({
     [showToast, t],
   );
 
-  const downloadTasksById = useMemo(() => {
-    const map = new Map<string, DownloadTaskItem>();
-    for (const task of downloadTasks) {
-      map.set(task.appId, task);
-    }
-    return map;
-  }, [downloadTasks]);
-
-  return {
-    downloadTasks,
-    downloadTasksById,
+  return useMemo(() => ({
+    downloadTasksStore,
     observedIntegrityFailure,
     currentDownloadTask,
     beginDownloadTask,
@@ -377,5 +361,7 @@ export function useDownloadTasks({
     handleDismissDownloadTask,
     handleClearFinishedDownloads,
     handleRevealDownloadFile,
-  };
+  }), [downloadTasksStore, observedIntegrityFailure, currentDownloadTask, beginDownloadTask, removeDownloadTask,
+    markTaskCompleted, markTaskCancelled, markTaskError, markTaskPending, handleCancelDownload,
+    handleDismissDownloadTask, handleClearFinishedDownloads, handleRevealDownloadFile]);
 }

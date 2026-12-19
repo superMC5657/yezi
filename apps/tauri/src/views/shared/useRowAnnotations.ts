@@ -38,25 +38,68 @@ export function useRowAnnotator(
   );
 }
 
-/** 为空图标行按需拉取远端图标（按 id 去重）并入队缓存已知图标。 */
+const MAX_ROW_ICON_BACKFILLS = 4;
+type BackfillJob = { id: string; owners: Set<Set<string>>; started: boolean };
+const rowIconJobs = new Map<string, BackfillJob>();
+const rowIconQueue = new Set<string>();
+let rowIconInFlight = 0;
+
+function drainRowIcons(): void {
+  while (rowIconInFlight < MAX_ROW_ICON_BACKFILLS) {
+    const key = rowIconQueue.values().next().value;
+    if (key === undefined) return;
+    rowIconQueue.delete(key);
+    const job = rowIconJobs.get(key);
+    if (!job || job.owners.size === 0) continue;
+    job.started = true;
+    for (const fetched of job.owners) fetched.add(key);
+    rowIconInFlight += 1;
+    void (async () => {
+      try {
+        const cycle = await tauriApi.restoreOrFetchIconCycle(job.id);
+        admitIconCycleResult(job.id, cycle);
+      } catch {
+        // An individual failure doesn't block the pool or cause an automatic retry.
+      } finally {
+        rowIconJobs.delete(key);
+        rowIconInFlight -= 1;
+        drainRowIcons();
+      }
+    })();
+  }
+}
+
+/** Limit row backfills across overlapping views; discard abandoned queued rows, not running IPCs. */
 export function useRowIconBackfill(rows: readonly AppSummary[]): void {
-  const fetchedRef = useRef<Set<string>>(new Set<string>());
+  const fetchedRef = useRef(new Set<string>());
   useEffect(() => {
+    const fetched = fetchedRef.current;
+    const owned = new Set<string>();
     for (const row of rows) {
-      const icon = typeof row.icon === 'string' ? row.icon.trim() : '';
-      if (icon !== '') continue;
+      if (typeof row.icon === 'string' && row.icon.trim() !== '') continue;
       const key = normalizeId(row.id);
-      if (!key || fetchedRef.current.has(key)) continue;
-      fetchedRef.current.add(key);
-      void (async () => {
-        try {
-          const cycle = await tauriApi.restoreOrFetchIconCycle(row.id);
-          admitIconCycleResult(row.id, cycle);
-        } catch {
-          // 单行失败不阻塞其余（下次渲染不重试，由详情进入时再治愈）
-        }
-      })();
+      if (!key || fetched.has(key) || owned.has(key)) continue;
+      const existing = rowIconJobs.get(key);
+      if (existing?.started) {
+        fetched.add(key);
+      } else {
+        const job = existing ?? { id: row.id, owners: new Set<Set<string>>(), started: false };
+        job.owners.add(fetched);
+        rowIconJobs.set(key, job);
+        rowIconQueue.add(key);
+        owned.add(key);
+      }
     }
-    if (rows.length > 0) queueAssembledRowIcons(rows as AppSummary[]);
+    drainRowIcons();
+    if (rows.length > 0) queueAssembledRowIcons(rows);
+    return () => {
+      for (const key of owned) {
+        const job = rowIconJobs.get(key);
+        if (job && !job.started && job.owners.delete(fetched) && job.owners.size === 0) {
+          rowIconJobs.delete(key);
+          rowIconQueue.delete(key);
+        }
+      }
+    };
   }, [rows]);
 }

@@ -1,4 +1,5 @@
-//! Startup reconciliation never runs a program or mutates the filesystem.
+//! Startup never launches a program. Only engine-owned publication may
+//! automatically reverse a journaled switch with independent identity proof.
 //! An interrupted operation is not a successful uninstall. Offer a new,
 //! separately confirmed recovery only for completely verified files.
 use super::{leftovers::History, protected::Files, single_file::proof, InstallerHost};
@@ -14,6 +15,7 @@ pub fn refresh_deb(state: &dyn InstallerHost) -> AppResult<()> {
 }
 
 pub fn reconcile(state: &dyn InstallerHost) -> AppResult<()> {
+    super::publication::reconcile(state)?;
     if let Err(error) = super::terminal::reconcile(state) {
         log::warn!("命令入口待核对：{error}");
     }

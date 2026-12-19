@@ -826,7 +826,7 @@ async fn linked_portable_directories_keep_complete_versions_and_recovery_after_r
                     .unwrap()
                     .set_setting("portable_dir", &parent.to_string_lossy())
                     .unwrap();
-                state
+                Arc::new(state)
             };
             let mut location: Option<PathBuf> = None;
             let mut stale_preview: Option<(Arc<AppState>, String)> = None;
@@ -867,7 +867,7 @@ async fn linked_portable_directories_keep_complete_versions_and_recovery_after_r
                 };
                 let state = stale_preview
                     .as_ref()
-                    .map_or_else(|| Arc::new(prepare()), |(state, _)| state.clone());
+                    .map_or_else(prepare, |(state, _)| state.clone());
                 if let Some(dir) = &location {
                     // Reopen SQLite independently even while keeping the session's
                     // old preview alive to test invalidation by the new generation.

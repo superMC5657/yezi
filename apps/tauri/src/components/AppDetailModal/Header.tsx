@@ -1,3 +1,5 @@
+import { isResolvedLocalAssetUrl, isVersionedAssetUrl } from '../../services/localAssetUrl';
+import { lazyNamed } from '../../lib/lazyNamed';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
@@ -14,7 +16,6 @@ import { tauriApi, type AppIconCycleResult } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { formatStars } from '../../services/trends';
 import { AppIconFrame } from '../AppIconFrame';
-import { ShareBadgeModal } from '../ShareBadgeModal';
 import { admitIconCycleResult, pickCyclePersistIconUrl } from '../../services/iconStore';
 import { notifyToast } from '../../useToasts';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../VerifiedBadge';
@@ -32,6 +33,8 @@ import { useDetailStarVerify } from './useDetailStarVerify';
 import { IconLevelBadge, ICON_LEVEL_NAME_KEYS } from './IconLevelBadge';
 import { zlogWarn } from '../../lib/z-log';
 import { BookmarkGlyph, StarGlyph } from '../icons/AccentGlyphs';
+
+const ShareBadgeModal = lazyNamed(() => import('../ShareBadgeModal'), 'ShareBadgeModal');
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -182,8 +185,8 @@ export const Header: React.FC<HeaderProps> = ({
         // data: 仅供弹窗即时展示；可持久化 URL 与 L5 徽标经 iconStore 准入写透（同 id+url 只准入一次）
         const persistUrl = pickCyclePersistIconUrl(data);
         const curIcon = typeof app.icon === 'string' ? app.icon.trim() : '';
-        if (persistUrl !== '' && persistUrl === curIcon) return;
-        const dedupKey = `${reqAppId}::${persistUrl}`;
+        if (persistUrl !== '' && persistUrl === curIcon && !isVersionedAssetUrl(data.url)) return;
+        const dedupKey = `${reqAppId}::${isVersionedAssetUrl(data.url) ? data.url : persistUrl}`;
         if (iconSyncDispatchedRef.current.has(dedupKey)) return;
         iconSyncDispatchedRef.current.add(dedupKey);
         admitIconCycleResult(rawAppId, data, { patch: iconPatch });
@@ -217,7 +220,7 @@ export const Header: React.FC<HeaderProps> = ({
     // 其余情况回落 undefined 让 AppIcon 直显官方图。
     if (isCataloged && typeof app.icon === 'string' && app.icon.trim() !== '') {
       const rawUrl = typeof iconCycle.url === 'string' ? iconCycle.url.trim() : '';
-      if (rawUrl.startsWith('data:') || rawUrl === app.icon.trim()) return rawUrl;
+      if (isResolvedLocalAssetUrl(rawUrl) || rawUrl === app.icon.trim()) return rawUrl;
       return undefined;
     }
     if (iconCycle.level === 5 || iconCycle.is_fallback) {
@@ -467,13 +470,15 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {shareBadgeOpen && (
-        <ShareBadgeModal
-          id={app.id}
-          name={displayName}
-          kind="catalog"
-          layer="confirm"
-          onClose={() => setShareBadgeOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <ShareBadgeModal
+            id={app.id}
+            name={displayName}
+            kind="catalog"
+            layer="confirm"
+            onClose={() => setShareBadgeOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       <AppIconFrame

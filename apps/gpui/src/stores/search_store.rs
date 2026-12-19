@@ -332,6 +332,14 @@ impl SearchStore {
         self.local_search_seq
     }
 
+    pub(super) fn leave_route(&mut self) {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.local_search_seq = self.local_search_seq.wrapping_add(1);
+        self.is_searching_online = false;
+        self.is_loading_online_more = false;
+        self.current_search_id = format!("local-{}", self.search_seq);
+    }
+
     pub(super) fn is_local_search_current(&self, seq: u64) -> bool {
         self.local_search_seq == seq
     }

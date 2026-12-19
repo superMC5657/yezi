@@ -45,28 +45,11 @@ pub fn parse_install_date_to_unix(s: &str) -> Option<i64> {
 /// 读取 Windows 注册表项本身的最后写入时间戳（FILETIME 转 Unix 秒级时间戳）
 #[cfg(target_os = "windows")]
 pub fn get_reg_key_last_write_time(key: &winreg::RegKey) -> Option<i64> {
-    #[repr(C)]
-    struct Filetime {
-        low: u32,
-        high: u32,
-    }
-    extern "system" {
-        fn RegQueryInfoKeyW(
-            hKey: *mut std::ffi::c_void,
-            lpClass: *mut u16,
-            lpcchClass: *mut u32,
-            lpReserved: *mut u32,
-            lpcSubKeys: *mut u32,
-            lpcbMaxSubKeyLen: *mut u32,
-            lpcbMaxClassLen: *mut u32,
-            lpcValues: *mut u32,
-            lpcbMaxValueNameLen: *mut u32,
-            lpcbMaxValueLen: *mut u32,
-            lpcbSecurityDescriptor: *mut u32,
-            lpftLastWriteTime: *mut Filetime,
-        ) -> i32;
-    }
-    let mut ft = Filetime { low: 0, high: 0 };
+    use windows_sys::Win32::{Foundation::FILETIME, System::Registry::RegQueryInfoKeyW};
+    let mut ft = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     let ret = unsafe {
         RegQueryInfoKeyW(
             key.raw_handle() as _,
@@ -84,7 +67,7 @@ pub fn get_reg_key_last_write_time(key: &winreg::RegKey) -> Option<i64> {
         )
     };
     if ret == 0 {
-        let intervals = ((ft.high as u64) << 32) | (ft.low as u64);
+        let intervals = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
         // 1601-01-01 到 1970-01-01 之间的 100 纳秒间隔数（116444736000000000）
         if intervals > 116_444_736_000_000_000 {
             let unix_secs = (intervals - 116_444_736_000_000_000) / 10_000_000;
@@ -288,7 +271,7 @@ fn scoop_manifest_exe(manifest: &serde_json::Value) -> Option<String> {
 /// 扫描一个 Scoop `apps` 目录：每个 `<slug>/current/manifest.json` 生成一条记录。
 pub fn scan_scoop_apps_in_dir(apps_dir: &Path) -> Vec<ScannedRawApp> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(apps_dir) else {
+    let Ok(entries) = crate::scan_io::read_dir(apps_dir) else {
         return out;
     };
     let mut slugs: Vec<_> = entries.flatten().collect();
@@ -351,11 +334,20 @@ fn is_auxiliary_shortcut_name(lower_name: &str) -> bool {
         .any(|w| lower_name.contains(w))
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+pub(super) struct RegistrySnapshot {
+    pub(super) raw: Vec<ScannedRawApp>,
+    apps: Vec<ScannedRawApp>,
+}
+
 impl AppScanner {
     /// Windows 系统已安装应用：三棵卸载注册表根合并 + Scoop + 未登记注册表的开始菜单快捷方式。
     #[cfg(target_os = "windows")]
-    pub(crate) fn scan_windows_registry() -> Vec<ScannedRawApp> {
-        let mut apps = Self::scan_uninstall_registry();
+    pub(crate) fn scan_windows_registry(
+        ctx: &crate::executable::ScanContext,
+    ) -> Vec<ScannedRawApp> {
+        let mut apps = ctx.registry().apps.clone();
         let mut covered_index = CoveredPaths::from_apps(&apps);
         for root in Self::scoop_app_roots() {
             for app in scan_scoop_apps_in_dir(&root) {
@@ -369,7 +361,7 @@ impl AppScanner {
                 }
             }
         }
-        let shortcuts = Self::scan_unregistered_shortcuts(covered_index);
+        let shortcuts = Self::scan_unregistered_shortcuts(covered_index, ctx);
         apps.extend(shortcuts);
         apps
     }
@@ -407,34 +399,12 @@ impl AppScanner {
     /// 开始菜单 `.lnk`（根 + 一级子目录）中未被注册表/Scoop 覆盖的便携软件；
     /// `covered` 为注册表 + Scoop 条目的覆盖索引，本函数内随新增条目同步追加。
     #[cfg(target_os = "windows")]
-    fn scan_unregistered_shortcuts(mut covered: CoveredPaths) -> Vec<ScannedRawApp> {
-        let roots = [
-            std::env::var("APPDATA")
-                .ok()
-                .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
-            std::env::var("ProgramData")
-                .ok()
-                .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs")),
-        ];
-        let mut lnks: Vec<PathBuf> = Vec::new();
-        for root in roots.into_iter().flatten() {
-            let Ok(entries) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    if let Ok(sub) = std::fs::read_dir(&p) {
-                        lnks.extend(sub.flatten().map(|e| e.path()));
-                    }
-                } else {
-                    lnks.push(p);
-                }
-            }
-        }
-
-        let mut out: Vec<ScannedRawApp> = Vec::new();
-        for lnk in lnks {
+    fn scan_unregistered_shortcuts(
+        mut covered: CoveredPaths,
+        ctx: &crate::executable::ScanContext,
+    ) -> Vec<ScannedRawApp> {
+        let mut out = Vec::new();
+        for lnk in ctx.start_links() {
             if !lnk
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
@@ -448,7 +418,7 @@ impl AppScanner {
             if stem.is_empty() || is_auxiliary_shortcut_name(&stem.to_lowercase()) {
                 continue;
             }
-            let Some(target) = Self::resolve_lnk_target(&lnk) else {
+            let Some(target) = Self::resolve_lnk_target(lnk) else {
                 continue;
             };
             if !target
@@ -488,11 +458,12 @@ impl AppScanner {
     /// 三棵卸载注册表根：同名同版本条目合并字段，缺 InstallLocation 时由 UninstallString
     /// 或 WiX 子组件回填。
     #[cfg(target_os = "windows")]
-    fn scan_uninstall_registry() -> Vec<ScannedRawApp> {
+    pub(super) fn scan_uninstall_registry() -> RegistrySnapshot {
         use std::collections::{BTreeMap, HashMap};
         use winreg::enums::*;
         use winreg::RegKey;
 
+        let mut raw = Vec::new();
         let mut scanned_list: Vec<ScannedRawApp> = Vec::new();
         let mut index_by_key: HashMap<String, usize> = HashMap::new();
         let mut component_locations: BTreeMap<String, String> = BTreeMap::new();
@@ -528,6 +499,14 @@ impl AppScanner {
                 let Ok(app_key) = uninstall_key.open_subkey(&key_name) else {
                     continue;
                 };
+                raw.push(ScannedRawApp {
+                    display_name: read(&app_key, "DisplayName").unwrap_or_default(),
+                    display_icon: read(&app_key, "DisplayIcon"),
+                    install_location: read(&app_key, "InstallLocation"),
+                    uninstall_string: read(&app_key, "UninstallString"),
+                    registry_key: Some(key_name.clone()),
+                    ..Default::default()
+                });
                 // 系统组件或子更新：记下可能存在的实际安装路径（如 WiX MSI 载荷），然后忽略条目本身
                 if app_key.get_value::<u32, _>("SystemComponent").ok() == Some(1) {
                     if let (Some(disp), Some(loc)) = (
@@ -606,7 +585,10 @@ impl AppScanner {
             }
         }
 
-        scanned_list
+        RegistrySnapshot {
+            raw,
+            apps: scanned_list,
+        }
     }
 }
 

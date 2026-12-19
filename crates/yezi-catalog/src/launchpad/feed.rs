@@ -17,6 +17,7 @@ pub(crate) struct LaunchpadManifestLoad {
 }
 
 /// 一次广场清单读取的产物：响应体与仍缺图标、需后台补图的 GitHub 条目。
+#[derive(Clone)]
 pub struct LaunchpadFeed {
     pub response: LaunchpadFeedResponse,
     pub missing_icons: Vec<crate::icons::RepoCoord>,
@@ -282,11 +283,44 @@ pub async fn load_feed(
         .lock()
         .ok()
         .and_then(|m| m.active_mirror_prefix());
+    struct FeedFlight;
+    let auth = crate::RequestCredential::github(state).map_err(|e| e.to_string())?;
+    let key = (
+        url.clone(),
+        mirror_prefix.clone(),
+        force_refresh,
+        auth.key(),
+        state.catalog().projection_version(),
+    );
+    let table = state
+        .signals()
+        .request_flights()
+        .get::<FeedFlight, _, Result<LaunchpadFeed, String>>();
+    auth.scope(state.signals(), async {
+        let result = table
+            .run(key, || {
+                load_feed_once(state, force_refresh, &url, mirror_prefix.as_deref(), &auth)
+            })
+            .await;
+        auth.check_current(state)?;
+        result.as_ref().clone()
+    })
+    .await
+}
+
+async fn load_feed_once(
+    state: &dyn CatalogHost,
+    force_refresh: bool,
+    url: &str,
+    mirror_prefix: Option<&str>,
+    auth: &crate::RequestCredential,
+) -> Result<LaunchpadFeed, String> {
+    let cfg = &crate::config::get_project_config().launchpad;
     let load = load_launchpad_manifest(
         state.db_handle(),
         &crate::forge::http::manifest_client(),
-        &url,
-        mirror_prefix.as_deref(),
+        url,
+        mirror_prefix,
         force_refresh,
     )
     .await?;
@@ -299,9 +333,10 @@ pub async fn load_feed(
         .unwrap_or(0);
     let (mut spotlight, mut items) =
         partition_spotlight_and_recent(&load.manifest, crate::now_secs());
-    let logged_in = state.active_github_token().is_some();
+    let logged_in = auth.token().is_some();
     let jobs: Vec<_> = {
         let db = state.db()?;
+        auth.check(state, &db)?;
         let mut jobs =
             hydrate_entries_deferred(&db, state.catalog(), &mut spotlight, logged_in, manifest_ts);
         jobs.extend(hydrate_entries_deferred(

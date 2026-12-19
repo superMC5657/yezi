@@ -279,12 +279,35 @@ impl LaunchpadSubmitModal {
     }
 
     pub fn submit_to_github(&mut self, cx: &mut Context<Self>) {
-        self.submit_with(cx, |url, cx| {
-            YeziGlobal::try_global(cx)
-                .is_some_and(|global| matches!(global.core.system().open_url(url), Ok(true)))
-        });
+        let Some(preflight) = self.preflight.as_ref().filter(|_| self.can_submit()) else {
+            return;
+        };
+        let issue = yezi_core::services::build_launchpad_issue_url(
+            None,
+            &self.form(),
+            &LaunchpadIssueTarget::from(preflight),
+        );
+        let Ok(url) = issue else {
+            self.open_failed = true;
+            cx.notify();
+            return;
+        };
+        let open = crate::utils::external::try_open_external_url(&url, cx);
+        cx.spawn(async move |this, cx| {
+            let opened = open.await;
+            let _ = this.update(cx, |modal, cx| {
+                modal.open_failed = !opened;
+                if opened {
+                    modal.close(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
+    #[cfg(test)]
     fn submit_with(&mut self, cx: &mut Context<Self>, open: impl FnOnce(&str, &App) -> bool) {
         let Some(pf) = self.preflight.as_ref().filter(|_| self.can_submit()) else {
             return;

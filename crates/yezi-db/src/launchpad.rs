@@ -1,5 +1,5 @@
 use super::{clean, now_secs, Database};
-use rusqlite::{params, OptionalExtension, Result};
+use rusqlite::{params, Result};
 use std::collections::HashMap;
 
 /// 广场清单快照单条至多 512 KiB，超限拒绝落盘。
@@ -53,6 +53,15 @@ struct ManifestDiscussionBaseline {
     upvotes: u64,
     comments: Option<u64>,
 }
+
+// Filter to the newest feeds before filtering by project/discussion. Older
+// cached feeds must not win merely because the newest three lack the project.
+const TOP_FEEDS: &str = "WITH feeds AS (
+    SELECT source_url, cached_at, rowid AS feed_order FROM launchpad_feed_cache
+    ORDER BY cached_at DESC, feed_order ASC LIMIT ?1
+)";
+const BASELINE_ORDER: &str =
+    "ORDER BY f.cached_at DESC, f.feed_order ASC, b.item_order ASC LIMIT 1";
 
 fn resolve_node_id(
     incoming: Option<&str>,
@@ -131,15 +140,7 @@ impl Database {
         if key.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT payload_json, cached_at FROM launchpad_feed_cache WHERE source_url = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![key])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some((row.get(0)?, row.get(1)?)))
-        } else {
-            Ok(None)
-        }
+        self.query_row_opt_cached("SELECT payload_json, cached_at FROM launchpad_feed_cache WHERE source_url = ?1 LIMIT 1", params![key], |r|Ok((r.get(0)?,r.get(1)?)))
     }
 
     /// 写入（覆盖）某清单源快照；载荷超过 `LAUNCHPAD_FEED_CACHE_MAX_BYTES` 时拒绝。
@@ -156,17 +157,58 @@ impl Database {
                 ),
             )));
         }
-        self.exec_write(
-            r#"
-            INSERT INTO launchpad_feed_cache (source_url, payload_json, payload_bytes, cached_at)
-            VALUES (?1, ?2, ?3, ?4)
-            ON CONFLICT(source_url) DO UPDATE SET
-                payload_json = excluded.payload_json,
-                payload_bytes = excluded.payload_bytes,
-                cached_at = excluded.cached_at
-            "#,
-            params![key, payload_json, payload_json.len() as i64, now_secs()],
-        )?;
+        self.in_write_scope(|| {
+            self.exec_write(
+                "INSERT INTO launchpad_feed_cache (source_url, payload_json, payload_bytes, cached_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(source_url) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    payload_bytes = excluded.payload_bytes,
+                    cached_at = excluded.cached_at",
+                params![key, payload_json, payload_json.len() as i64, now_secs()],
+            )?;
+            self.exec_write("DELETE FROM launchpad_feed_baselines WHERE feed_key=?1", [key])?;
+            self.index_launchpad_feed(key, payload_json)
+        })
+    }
+
+    pub(crate) fn backfill_launchpad_feed_baselines(&self) -> Result<()> {
+        self.require_transaction()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT source_url, payload_json FROM launchpad_feed_cache")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            self.index_launchpad_feed(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?)?;
+        }
+        Ok(())
+    }
+
+    fn index_launchpad_feed(&self, key: &str, payload_json: &str) -> Result<()> {
+        let Ok(manifest) = yezi_model::launchpad_models::parse_manifest(payload_json) else {
+            return Ok(()); // historically invalid/unsupported feeds were skipped at read time
+        };
+        for (order, item) in manifest.items.into_iter().enumerate() {
+            let Some((repo, num)) =
+                norm_discussion_key(&item.discussion_repo, item.discussion_number)
+            else {
+                continue;
+            };
+            let forge = item.forge.trim();
+            let repo_id = if forge.is_empty() || forge.eq_ignore_ascii_case("github") {
+                yezi_model::launchpad_models::canonical_id(&item.id)
+            } else {
+                None
+            };
+            self.exec_write(
+                "INSERT INTO launchpad_feed_baselines (feed_key,item_order,repo_id,discussion_repo,
+                 discussion_number,node_id,base_upvotes,base_comments,base_stars,base_forks,latest_version)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![key, order as i64, repo_id, repo, num, item.discussion_node_id.as_deref().unwrap_or(""),
+                    item.discussion_upvotes as i64, item.snapshot_comments_count().map(|n| n as i64),
+                    item.stars as i64, item.forks as i64, clean_version(Some(&item.latest_version))],
+            )?;
+        }
         Ok(())
     }
 
@@ -192,19 +234,17 @@ impl Database {
         let Some((repo_key, num)) = norm_discussion_key(discussion_repo, discussion_number) else {
             return Ok(None);
         };
-        self.conn
-            .query_row(
-                r#"
+        self.query_row_opt_cached(
+            r#"
                 SELECT discussion_repo, discussion_number, node_id, upvote_count, comments_count,
                        viewer_has_upvoted, stars, forks, latest_version, synced_at, repo_synced_at
                 FROM launchpad_discussion_cache
                 WHERE discussion_repo = ?1 AND discussion_number = ?2
                 LIMIT 1
                 "#,
-                params![repo_key, num],
-                row_to_discussion_state,
-            )
-            .optional()
+            params![repo_key, num],
+            row_to_discussion_state,
+        )
     }
 
     /// 批量读取讨论脉冲缓存，键为 `(小写 discussion_repo, discussion_number)`。
@@ -219,27 +259,24 @@ impl Database {
         if normalized.is_empty() {
             return Ok(HashMap::new());
         }
-        let mut repos: Vec<&str> = normalized.iter().map(|(r, _)| r.as_str()).collect();
-        repos.sort_unstable();
-        repos.dedup();
-        let placeholders = std::iter::repeat_n("?", repos.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT discussion_repo, discussion_number, node_id, upvote_count, comments_count, \
-                    viewer_has_upvoted, stars, forks, latest_version, synced_at, repo_synced_at \
-             FROM launchpad_discussion_cache WHERE discussion_repo IN ({placeholders})"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(repos), row_to_discussion_state)?;
-        let wanted: std::collections::HashSet<(String, u64)> =
-            normalized.into_iter().map(|(r, n)| (r, n as u64)).collect();
-        let mut out = HashMap::with_capacity(wanted.len());
-        for row in rows {
-            let st = row?;
-            let key = (st.discussion_repo.clone(), st.discussion_number);
-            if wanted.contains(&key) {
-                out.insert(key, st);
+        let mut out = HashMap::with_capacity(normalized.len());
+        for chunk in normalized.chunks(super::BATCH_CHUNK / 2) {
+            let pairs = vec!["(?,?)"; chunk.len()].join(",");
+            let sql = format!("SELECT discussion_repo, discussion_number, node_id, upvote_count, comments_count,
+                    viewer_has_upvoted, stars, forks, latest_version, synced_at, repo_synced_at
+                FROM launchpad_discussion_cache WHERE (discussion_repo,discussion_number) IN (VALUES {pairs})");
+            let args = chunk.iter().flat_map(|(repo, num)| {
+                [repo as &dyn rusqlite::ToSql, num as &dyn rusqlite::ToSql]
+            });
+            for state in self.query_vec_uncached(
+                &sql,
+                rusqlite::params_from_iter(args),
+                row_to_discussion_state,
+            )? {
+                out.insert(
+                    (state.discussion_repo.clone(), state.discussion_number),
+                    state,
+                );
             }
         }
         Ok(out)
@@ -251,34 +288,29 @@ impl Database {
         repo_key: &str,
         number: u64,
     ) -> Option<ManifestDiscussionBaseline> {
-        let payloads: Vec<String> = self
-            .query_vec(
-                "SELECT payload_json FROM launchpad_feed_cache ORDER BY cached_at DESC LIMIT ?1",
-                params![LAUNCHPAD_FEED_CACHE_MAX_ROWS as i64],
-                |row| row.get(0),
-            )
-            .ok()?;
-        for raw in payloads {
-            let Ok(manifest) = yezi_model::launchpad_models::parse_manifest(&raw) else {
-                continue;
-            };
-            for item in manifest.items {
-                if item.discussion_number == number
-                    && item.discussion_repo.trim().eq_ignore_ascii_case(repo_key)
-                {
-                    return Some(ManifestDiscussionBaseline {
-                        comments: item.snapshot_comments_count(),
-                        node_id: item
-                            .discussion_node_id
-                            .unwrap_or_default()
-                            .trim()
-                            .to_string(),
-                        upvotes: item.discussion_upvotes,
-                    });
-                }
-            }
-        }
-        None
+        self.query_row_opt_cached(
+            &format!(
+                "{TOP_FEEDS}
+                SELECT b.node_id, b.base_upvotes, b.base_comments
+                FROM feeds f JOIN launchpad_feed_baselines b ON b.feed_key=f.source_url
+                WHERE b.discussion_repo=?2 AND b.discussion_number=?3 {BASELINE_ORDER}"
+            ),
+            params![
+                LAUNCHPAD_FEED_CACHE_MAX_ROWS as i64,
+                repo_key,
+                number as i64
+            ],
+            |r| {
+                let node_id: String = r.get(0)?;
+                Ok(ManifestDiscussionBaseline {
+                    node_id: node_id.trim().to_owned(),
+                    upvotes: r.get::<_, i64>(1)? as u64,
+                    comments: r.get::<_, Option<i64>>(2)?.map(|n| n as u64),
+                })
+            },
+        )
+        .ok()
+        .flatten()
     }
 
     fn prev_and_baseline(
@@ -485,65 +517,53 @@ impl Database {
             clean(owner).to_ascii_lowercase(),
             clean(repo).to_ascii_lowercase()
         );
-        let payloads: Vec<String> = self.query_vec(
-            "SELECT payload_json FROM launchpad_feed_cache ORDER BY cached_at DESC LIMIT ?1",
-            params![LAUNCHPAD_FEED_CACHE_MAX_ROWS as i64],
-            |row| row.get(0),
-        )?;
-        let now = now_secs();
-        for raw in payloads {
-            let Ok(manifest) = yezi_model::launchpad_models::parse_manifest(&raw) else {
-                continue;
-            };
-            for item in manifest.items {
-                let forge = item.forge.trim();
-                let is_gh = forge.is_empty() || forge.eq_ignore_ascii_case("github");
-                if !is_gh || item.discussion_number == 0 {
-                    continue;
+        self.in_write_scope(|| {
+            let now = now_secs();
+            let baseline = self.query_row_opt_cached(
+                &format!(
+                    "{TOP_FEEDS}
+                    SELECT b.discussion_repo, b.discussion_number, b.node_id, b.base_upvotes,
+                           b.base_comments, b.base_stars, b.base_forks, b.latest_version
+                    FROM feeds f JOIN launchpad_feed_baselines b ON b.feed_key=f.source_url
+                    WHERE b.repo_id=?2 {BASELINE_ORDER}"
+                ),
+                params![LAUNCHPAD_FEED_CACHE_MAX_ROWS as i64, target_id],
+                |r| {
+                    Ok(LaunchpadDiscussionState {
+                        discussion_repo: r.get(0)?,
+                        discussion_number: r.get::<_, i64>(1)? as u64,
+                        node_id: r.get(2)?,
+                        upvote_count: r.get::<_, i64>(3)? as u64,
+                        comments_count: r.get::<_, Option<i64>>(4)?.map(|n| n as u64),
+                        stars: Some(r.get::<_, i64>(5)? as u64),
+                        forks: Some(r.get::<_, i64>(6)? as u64),
+                        latest_version: r.get(7)?,
+                        viewer_has_upvoted: None,
+                        synced_at: 0,
+                        repo_synced_at: now,
+                    })
+                },
+            )?;
+            if let Some(mut st) = baseline {
+                if let Some(prev) =
+                    self.get_launchpad_discussion_state(&st.discussion_repo, st.discussion_number)?
+                {
+                    if !prev.node_id.is_empty() {
+                        st.node_id = prev.node_id;
+                    }
+                    st.upvote_count = prev.upvote_count;
+                    st.comments_count = prev.comments_count;
+                    st.viewer_has_upvoted = prev.viewer_has_upvoted;
+                    st.stars = prev.stars.or(st.stars);
+                    st.forks = prev.forks.or(st.forks);
+                    st.latest_version = prev.latest_version.or(st.latest_version);
+                    st.synced_at = prev.synced_at;
                 }
-                let item_id =
-                    yezi_model::launchpad_models::canonical_id(&item.id).unwrap_or_default();
-                if item_id != target_id {
-                    continue;
-                }
-                let Some((repo_key, num)) =
-                    norm_discussion_key(&item.discussion_repo, item.discussion_number)
-                else {
-                    continue;
-                };
-                let prev =
-                    self.get_launchpad_discussion_state(&repo_key, item.discussion_number)?;
-                let prev_ref = prev.as_ref();
-                let base_stars = prev_ref.and_then(|p| p.stars).unwrap_or(item.stars);
-                let next_stars = update(base_stars);
-                let snapshot_comments = item.snapshot_comments_count();
-                let st = LaunchpadDiscussionState {
-                    discussion_repo: repo_key,
-                    discussion_number: num as u64,
-                    node_id: prev_ref
-                        .map(|p| p.node_id.clone())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| item.discussion_node_id.unwrap_or_default()),
-                    upvote_count: prev_ref
-                        .map(|p| p.upvote_count)
-                        .unwrap_or(item.discussion_upvotes),
-                    comments_count: prev_ref
-                        .map(|p| p.comments_count)
-                        .unwrap_or(snapshot_comments),
-                    viewer_has_upvoted: prev_ref.and_then(|p| p.viewer_has_upvoted),
-                    stars: Some(next_stars),
-                    forks: prev_ref.and_then(|p| p.forks).or(Some(item.forks)),
-                    latest_version: prev_ref
-                        .and_then(|p| p.latest_version.clone())
-                        .or_else(|| clean_version(Some(&item.latest_version))),
-                    synced_at: prev_ref.map(|p| p.synced_at).unwrap_or(0),
-                    repo_synced_at: now,
-                };
+                st.stars = Some(update(st.stars.unwrap_or(0)));
                 self.write_discussion_state(&st)?;
-                return Ok(());
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// 登出时清除本人顶帖态，保留公开讨论与星数计数。
@@ -813,5 +833,112 @@ mod tests {
         assert_eq!(st.upvote_count, 5);
         assert_eq!(st.comments_count, Some(4));
         assert_eq!(st.viewer_has_upvoted, None);
+    }
+}
+
+#[cfg(test)]
+mod baseline_tests {
+    use super::*;
+
+    fn feed(number: u64, stars: u64) -> String {
+        serde_json::json!({"version":1,"items":[{
+            "id":"Example/Tool","owner":"Example","repo":"Tool",
+            "discussion_repo":"Board/Feed","discussion_number":number,
+            "discussion_node_id":" D_fixture ","discussion_upvotes":8,
+            "discussion_comments_count":4,"stars":stars,"forks":12,"latest_version":" v2 "
+        }]})
+        .to_string()
+    }
+
+    #[test]
+    fn interactions_follow_newest_feed_without_parsing_manifest_again() {
+        let db = Database::open_in_memory().unwrap();
+        let now = now_secs();
+        for (key, offset, payload) in [
+            ("oldest", 40, feed(1, 10)),
+            ("newest-valid", 30, feed(2, 20)),
+            ("invalid", 20, "not json".to_owned()),
+            ("latest", 10, feed(3, 30)),
+        ] {
+            db.save_launchpad_feed_cache(key, &payload).unwrap();
+            db.exec_write(
+                "UPDATE launchpad_feed_cache SET cached_at=?2 WHERE source_url=?1",
+                params![key, now - offset],
+            )
+            .unwrap();
+        }
+        // Keep the persisted index but make the body unreadable: first vote,
+        // first comment, and Star must not depend on loading/parsing the body.
+        db.exec_write(
+            "UPDATE launchpad_feed_cache SET payload_json='deliberately unreadable' WHERE source_url='latest'", [],
+        ).unwrap();
+        db.record_launchpad_upvote("BOARD/feed", 3, "", 2, true, now)
+            .unwrap();
+        db.record_launchpad_comment_added("board/feed", 3, None, now)
+            .unwrap();
+        db.adjust_launchpad_repo_stars("EXAMPLE", "tool", 1)
+            .unwrap();
+        let observed = db
+            .get_launchpad_discussion_state("board/feed", 3)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (observed.comments_count, observed.stars, observed.forks),
+            (Some(5), Some(31), Some(12))
+        );
+        assert_eq!(observed.node_id, "D_fixture");
+        assert_eq!(observed.latest_version.as_deref(), Some("v2"));
+        assert!(db
+            .manifest_baseline_for_discussion("board/feed", 1)
+            .is_none()); // outside top three
+
+        // A touch promotes an existing feed and makes its baseline win.
+        db.touch_launchpad_feed_cache("newest-valid").unwrap();
+        db.set_launchpad_repo_stars("example", "tool", 0).unwrap();
+        assert_eq!(
+            db.get_launchpad_discussion_state("board/feed", 2)
+                .unwrap()
+                .unwrap()
+                .stars,
+            Some(0)
+        );
+        assert!(db
+            .get_launchpad_discussion_state("board/feed", 1)
+            .unwrap()
+            .is_none());
+
+        // Replacing the feed/failed replacement cannot leave stale or half-written index rows.
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER fail_feed_index BEFORE INSERT ON launchpad_feed_baselines
+             WHEN NEW.discussion_number=7 BEGIN SELECT RAISE(ABORT, 'index failure'); END;",
+            )
+            .unwrap();
+        assert!(db
+            .save_launchpad_feed_cache("newest-valid", &feed(7, 70))
+            .is_err());
+        assert_eq!(
+            db.get_launchpad_feed_cache("newest-valid")
+                .unwrap()
+                .unwrap()
+                .0,
+            feed(2, 20)
+        );
+        assert!(db
+            .manifest_baseline_for_discussion("board/feed", 2)
+            .is_some());
+
+        db.save_launchpad_feed_cache("newest-valid", "bad replacement")
+            .unwrap();
+        assert!(db
+            .manifest_baseline_for_discussion("board/feed", 2)
+            .is_none());
+        db.prune_launchpad_feed_cache(now).unwrap();
+        assert!(!db
+            .record_exists(
+                "SELECT 1 FROM launchpad_feed_baselines WHERE feed_key='oldest'",
+                []
+            )
+            .unwrap());
     }
 }

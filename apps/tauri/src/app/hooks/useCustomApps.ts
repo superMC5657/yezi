@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppSummary } from '../../types';
 import { tauriApi } from '../../services/api';
+import type { StartupSnapshot } from '../../services/api/settings';
 import type { LicenseAllowlistResult } from '../../services/api/catalog';
 import {
   entryFromWire,
@@ -24,6 +25,7 @@ const CUSTOM_APPS_CHANGED_EVENT = 'yezi:custom-apps-changed';
 interface UseCustomAppsOptions {
   /** 缺省取构建期 `VITE_DEMO`。 */
   demoMode?: boolean;
+  startupSnapshot?: Promise<StartupSnapshot>;
 }
 
 /**
@@ -43,11 +45,11 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
   const [customApps, setCustomApps] = useState<DraftEntry[] | null>(null);
 
   const reloadSeqRef = useRef(0);
-  const reloadCustomApps = useCallback(async () => {
+  const reloadCustomApps = useCallback(async (startup?: Promise<StartupSnapshot>) => {
     const seq = ++reloadSeqRef.current;
     try {
-      const wires = await tauriApi.listCustomApps(true);
-      if (seq !== reloadSeqRef.current) return null;
+      const wires = await (startup ? startup.then(snapshot => snapshot.custom_apps) : tauriApi.listCustomApps(true));
+      if (seq !== reloadSeqRef.current || !Array.isArray(wires)) return null;
       setCustomApps(wires.map(entryFromWire));
       setMovedInIds((prev) => (prev.size === 0 ? prev : new Set<string>()));
       return null;
@@ -62,7 +64,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
 
   // 挂载拉取并监听跨视图草稿变更事件（事件可携带 `detail.id` 作乐观移入）。
   useEffect(() => {
-    void reloadCustomApps();
+    void reloadCustomApps(options.startupSnapshot);
     const onChanged = (e: Event) => {
       const id = (e as CustomEvent<{ id?: unknown } | undefined>).detail?.id;
       const keys = rowAliasKeys({ id });
@@ -78,9 +80,10 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     };
     window.addEventListener(CUSTOM_APPS_CHANGED_EVENT, onChanged);
     return () => {
+      ++reloadSeqRef.current;
       window.removeEventListener(CUSTOM_APPS_CHANGED_EVENT, onChanged);
     };
-  }, [reloadCustomApps]);
+  }, [reloadCustomApps, options.startupSnapshot]);
 
   // 侧栏「收录」角标按平台过滤口径由 `useAppSelectors().pendingFilteredCount` 派生。
   const customAppEntries = useMemo(() => customApps ?? undefined, [customApps]);
@@ -178,7 +181,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     return out;
   }, [customApps]);
 
-  return {
+  return useMemo(() => ({
     customApps,
     customAppEntries,
     customIds,
@@ -192,7 +195,11 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     loadLicenseGate,
     getPrUrl,
     getPrPayload,
-  };
+  }), [
+    customApps, customAppEntries, customIds, localLibrarySummaries, handleSaveCustomApp,
+    handleDeleteCustomApp, handleMarkCustomSubmitted, handleCollectLocalApp, handleWithdrawSubmitted,
+    handleRevertCollectedApp, loadLicenseGate, getPrUrl, getPrPayload,
+  ]);
 }
 
 export type CustomAppsStore = ReturnType<typeof useCustomApps>;

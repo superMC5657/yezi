@@ -5,10 +5,10 @@ use crate::assets::YeziIcon;
 use crate::components::{EmptyState, FilterEmptyState};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{
-    annotate_online_cataloged, is_private_starred_key, is_remote_http_url,
-    match_platform_set_with_loading, select_platform_counts, AppEvent, AppStore, PlatformCounts,
-    StarredCacheEnvelope, StarredOpts, StarredPageIds, StarredQueryMemory, StarredTarget, ViewType,
-    STARRED_L2_TTL_MS, STARRED_OPTS_PREF_KEY, STARRED_PER_PAGE,
+    is_private_starred_key, is_remote_http_url, match_platform_set_with_loading,
+    select_platform_counts, AppEvent, AppStore, PlatformCounts, StarredCacheEnvelope, StarredOpts,
+    StarredPageIds, StarredQueryMemory, StarredTarget, ViewType, STARRED_L2_TTL_MS,
+    STARRED_OPTS_PREF_KEY, STARRED_PER_PAGE,
 };
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::time::now_epoch_ms;
@@ -138,12 +138,7 @@ impl StarredFeed {
 
     fn load_saved_opts(cx: &App) -> Option<StarredOpts> {
         let global = YeziGlobal::try_global(cx)?;
-        let raw = global
-            .core
-            .settings()
-            .ui_prefs_get(STARRED_OPTS_PREF_KEY)
-            .ok()
-            .flatten();
+        let raw = global.ui_pref(STARRED_OPTS_PREF_KEY);
         StarredOpts::parse_json(raw.as_deref())
     }
 
@@ -157,10 +152,7 @@ impl StarredFeed {
             },
             None => StarredOpts::SelfAccount,
         };
-        let _ = global
-            .core
-            .settings()
-            .ui_prefs_set(STARRED_OPTS_PREF_KEY, &opts.to_json());
+        drop(global.set_ui_pref(cx, STARRED_OPTS_PREF_KEY, opts.to_json()));
     }
 
     fn can_read_query(key: &str, login: Option<&str>) -> bool {
@@ -285,11 +277,7 @@ impl StarredFeed {
     }
 
     fn annotated_rows(&self, store: &AppStore) -> Vec<AppSummary> {
-        annotate_online_cataloged(
-            &self.rows,
-            &store.catalog.full_merged_catalog_apps,
-            &store.catalog.local_library_summaries,
-        )
+        store.catalog.annotate_online(&self.rows)
     }
 
     pub fn filtered_rows(&self, cx: &gpui::App) -> Vec<AppSummary> {
@@ -340,11 +328,15 @@ impl StarredFeed {
             return;
         };
         if let Some(global) = YeziGlobal::try_global(cx) {
-            let _ = global.core.forge().save_starred_feed_cache(
-                &target.key,
-                &target.owner_scope(),
-                &json,
-            );
+            let forge = global.core.forge();
+            let key = target.key.clone();
+            let owner = target.owner_scope();
+            drop(global.writes.enqueue(
+                &global.tokio,
+                Arc::clone(&global.core),
+                format!("starred-cache:{key}"),
+                move || forge.save_starred_feed_cache(&key, &owner, &json),
+            ));
         }
     }
 
@@ -450,9 +442,10 @@ impl StarredFeed {
         spawn_core(
             cx,
             async move {
+                let forge = core.forge();
                 let cache = core
-                    .forge()
-                    .get_starred_feed_cache(&cache_key)
+                    .blocking(move || forge.get_starred_feed_cache(&cache_key))
+                    .await
                     .ok()
                     .flatten();
                 let Some(entry) = cache else {
@@ -624,7 +617,7 @@ impl StarredFeed {
                         force_refresh,
                     )
                     .await;
-                (res, IconLane::Starred.current())
+                (res, core.icons().lane_generation(IconLane::Starred))
             },
             move |this, (res, lane_gen), cx| {
                 if this.query_gen != gen

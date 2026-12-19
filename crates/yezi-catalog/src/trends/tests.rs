@@ -1,7 +1,7 @@
 use super::http::{
-    check_trends_text_url, decode_truncated_utf8, parse_retry_after_ms,
-    resolve_retry_after_delay_ms, send_direct_first, should_notify_trends_auth_expired,
-    trends_auth_headers, TrendSend, TrendVia, DOFORCE_RETRY_DEFAULT_WAIT_MS,
+    check_trends_text_url, decode_truncated_utf8, resolve_retry_after_delay_ms, send_direct_first,
+    should_notify_trends_auth_expired, trends_auth_headers, TrendSend, TrendVia,
+    DOFORCE_RETRY_DEFAULT_WAIT_MS,
 };
 use super::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind, TrendRepoItem};
 use super::parse::{
@@ -11,8 +11,8 @@ use super::parse::{
 use super::service::{
     build_doforce_cache_key, build_trending_url, build_trends_cache_key, check_l2_freshness,
     decode_trend_l2_payload, encode_trend_l2_payload, trend_db_ttl_secs,
-    trend_l2_effective_ttl_secs, trend_l2_jitter_secs, wait_inflight_receiver, DoforceWatchVal,
-    InflightCleanup, TrendCacheTarget, DOFORCE_INFLIGHT, TREND_DB_PAYLOAD_MAX_BYTES,
+    trend_l2_effective_ttl_secs, trend_l2_jitter_secs, TrendCacheTarget,
+    TREND_DB_PAYLOAD_MAX_BYTES,
 };
 use crate::test_support::{dead_addr, serve, Reply};
 use std::time::Duration;
@@ -43,7 +43,7 @@ async fn run_against(url: String, with_proxy: bool) -> (Option<u16>, String, Tre
     match outcome {
         TrendSend::Resp(r) => {
             let s = r.status().as_u16();
-            (Some(s), r.text().await.unwrap_or_default(), via)
+            (Some(s), r.text(), via)
         }
         _ => (None, String::new(), via),
     }
@@ -257,10 +257,13 @@ fn parses_doforce_and_github_search_and_sorts_boards() {
 
 #[test]
 fn retry_after_parses_seconds_http_date_and_caps() {
-    assert_eq!(parse_retry_after_ms(Some("30")), Some(30_000));
-    assert_eq!(parse_retry_after_ms(Some("0")), Some(0));
-    assert_eq!(parse_retry_after_ms(Some("nope")), None);
-    assert_eq!(parse_retry_after_ms(None), None);
+    assert_eq!(
+        yezi_net::executor::parse_retry_after_ms(Some("30")),
+        Some(30_000)
+    );
+    assert_eq!(yezi_net::executor::parse_retry_after_ms(Some("0")), Some(0));
+    assert_eq!(yezi_net::executor::parse_retry_after_ms(Some("nope")), None);
+    assert_eq!(yezi_net::executor::parse_retry_after_ms(None), None);
     assert_eq!(
         resolve_retry_after_delay_ms(None),
         Some(DOFORCE_RETRY_DEFAULT_WAIT_MS)
@@ -270,7 +273,7 @@ fn retry_after_parses_seconds_http_date_and_caps() {
     let future = (time::OffsetDateTime::now_utc() + time::Duration::seconds(20))
         .format(&time::format_description::well_known::Rfc2822)
         .unwrap();
-    let ms = parse_retry_after_ms(Some(&future)).unwrap();
+    let ms = yezi_net::executor::parse_retry_after_ms(Some(&future)).unwrap();
     assert!(ms > 0 && ms <= 21_000);
 }
 
@@ -379,62 +382,23 @@ fn parsers_normalize_ids_via_canonical_app_id() {
 }
 
 #[tokio::test]
-async fn inflight_waiter_preserves_stale_and_handles_early_drop() {
-    let (tx, rx) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    let waiter = tokio::spawn(wait_inflight_receiver(rx));
-    let item = TrendRepoItem {
-        id: "acme/atlas".to_string(),
-        name: "acme/atlas".to_string(),
-        owner: "acme".to_string(),
-        repo: "atlas".to_string(),
-        stars: 10,
-        stars_gained: None,
-        forks: None,
-        description: None,
-        url: None,
-    };
-    let _ = tx.send(Some(Ok((vec![item], true))));
-    let res = waiter.await.unwrap().unwrap().unwrap();
-    assert_eq!(res.0.len(), 1);
-    assert!(res.1, "waiter must observe stale=true from leader");
-
-    let (tx2, rx2) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    let waiter2 = tokio::spawn(wait_inflight_receiver(rx2));
-    drop(tx2);
-    assert!(waiter2.await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn inflight_cleanup_does_not_evict_newer_generation() {
-    let key = "test|inflight|gen".to_string();
-    let (_tx1, rx1) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    let (_tx2, rx2) = tokio::sync::watch::channel::<DoforceWatchVal>(None);
-    {
-        let mut guard = DOFORCE_INFLIGHT.lock().await;
-        guard.insert(key.clone(), (101, rx1));
-    }
-    let old_cleanup = InflightCleanup {
-        key: key.clone(),
-        id: 101,
-    };
-    {
-        let mut guard = DOFORCE_INFLIGHT.lock().await;
-        guard.insert(key.clone(), (102, rx2));
-    }
-    let new_cleanup = InflightCleanup {
-        key: key.clone(),
-        id: 102,
-    };
-
-    drop(old_cleanup);
-    {
-        let guard = DOFORCE_INFLIGHT.lock().await;
-        assert_eq!(guard.get(&key).map(|(id, _)| *id), Some(102));
-    }
-
-    drop(new_cleanup);
-    {
-        let guard = DOFORCE_INFLIGHT.lock().await;
-        assert!(!guard.contains_key(&key));
-    }
+async fn shared_trend_result_retains_stale_status_and_business_failure() {
+    use yezi_net::singleflight::Flights;
+    let flights = Flights::default();
+    let (a, b) = tokio::join!(
+        flights.run("doforce", || async {
+            tokio::task::yield_now().await;
+            TrendBoardResponse::ok(vec![], true)
+        }),
+        flights.run("doforce", || async {
+            panic!("a second loader must not run");
+        }),
+    );
+    assert!(a.stale && b.stale);
+    let next = flights
+        .run("doforce", || async {
+            TrendBoardResponse::error(TrendErrorKind::Unavailable)
+        })
+        .await;
+    assert_eq!(next.error_kind, Some(TrendErrorKind::Unavailable));
 }

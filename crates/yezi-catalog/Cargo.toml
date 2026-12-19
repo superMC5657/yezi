@@ -33,6 +33,7 @@ urlencoding.workspace = true
 base64 = "0.22"
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["trace"] }
 yezi-catalog = { path = ".", features = ["test-isolated-config"] }
 yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
 tempfile.workspace = true

@@ -1,16 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Package } from 'lucide-react';
 import { DEFAULT_ICON_SENTINEL } from '../styles/tokens';
 import {
-  getBufferedIcon,
+  getCachedIconDataRevision,
+  getIconWriteSnapshot,
   getCachedIconDataUri,
   isIconInPreloadBackoff,
   isRemoteHttpIconUrl,
   requestIconLocalCache,
   subscribeIconDataReady,
-  subscribeIconWrites,
+  subscribeIconWriteKey,
 } from '../services/iconStore';
 import { getIconPlateTone, iconToneKey, measureIconTone } from '../services/iconTone';
+import { isReservedAssetOrigin, isResolvedLocalAssetUrl } from '../services/localAssetUrl';
 import { normalizeId } from '../services/normalizeId';
 import { isRealTauriRuntime } from '../services/tauriRuntime';
 
@@ -37,10 +39,11 @@ const IMAGE_EXTENSIONS = ['.png', '.svg', '.jpg', '.webp', '.ico'];
 export function isRemoteIcon(icon: string | undefined | null): boolean {
   if (!icon) return false;
   const value = icon.trim().toLowerCase();
+  if (isReservedAssetOrigin(icon.trim())) return isResolvedLocalAssetUrl(icon.trim());
   if (
     value.startsWith('http://') ||
     value.startsWith('https://') ||
-    value.startsWith('data:')
+    isResolvedLocalAssetUrl(icon.trim())
   ) {
     return true;
   }
@@ -69,7 +72,7 @@ export function resolveDisplaySrc(
   appIdNorm: string,
 ): string {
   if (!activeIcon) return '';
-  if (activeIcon.startsWith('data:')) return activeIcon;
+  if (isResolvedLocalAssetUrl(activeIcon)) return activeIcon;
   if (hasIconOverride) return activeIcon;
   const fromUrlCache = getCachedIconDataUri(activeIcon);
   if (fromUrlCache) return fromUrlCache;
@@ -101,6 +104,30 @@ export function getInitials(name: string): string | null {
 /** 无图时的中性底板：首字母与包裹图标铺在同一块控件灰上，不使用数据里的 `icon_bg` 配色。 */
 const FALLBACK_TILE_BG = 'var(--bg-fill-control)';
 
+const viewportRequests = new Map<Element, () => void>();
+let viewportObserver: IntersectionObserver | undefined;
+
+function requestWhenNear(element: Element, request: () => void): () => void {
+  viewportObserver ??= new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const start = viewportRequests.get(entry.target);
+      if (start) {
+        viewportRequests.delete(entry.target);
+        viewportObserver?.unobserve(entry.target);
+        start();
+      }
+    }
+  }, { rootMargin: '240px' });
+  viewportRequests.set(element, request);
+  viewportObserver.observe(element);
+  return () => {
+    if (viewportRequests.get(element) !== request) return;
+    viewportRequests.delete(element);
+    viewportObserver?.unobserve(element);
+  };
+}
+
 export const AppIcon: React.FC<AppIconProps> = ({
   icon,
   name,
@@ -113,48 +140,46 @@ export const AppIcon: React.FC<AppIconProps> = ({
   insetPadding,
   loading = 'lazy',
 }) => {
-  // 图标读侧订阅：店内 `admitIconHit` 受理后经 `subscribeIconWrites` 扇出，
-  // 本组件经 `appId` 归一（`normalizeId`）跟进同键写（覆盖父 prop 迟到/stale）。
-  const appIdNorm = typeof appId === 'string' ? normalizeId(appId) : '';
-  const [storeIcon, setStoreIcon] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    setStoreIcon(undefined);
-  }, [appIdNorm]);
-  useEffect(() => {
-    if (!appIdNorm) return;
-    return subscribeIconWrites(({ targets, icon: nextIcon }) => {
-      if (targets.includes(appIdNorm)) {
-        setStoreIcon(nextIcon);
-      }
-    });
-  }, [appIdNorm]);
+  const appIdNorm = appId ? normalizeId(appId) : '';
+  const containerRef = useRef<HTMLDivElement>(null);
+  const subscribeWrite = useCallback((listener: () => void) =>
+    subscribeIconWriteKey(appIdNorm, listener), [appIdNorm]);
+  const readWrite = useCallback(() => getIconWriteSnapshot(appIdNorm), [appIdNorm]);
+  const storeIcon = useSyncExternalStore(subscribeWrite, readWrite);
+  const activeIcon = resolveActiveIcon(iconOverride, storeIcon, undefined, icon);
+  const overridden = iconOverride !== undefined;
+  // Payload data: URIs are not subscription keys; the write channel owns those updates.
+  const remoteKey = isRemoteHttpIconUrl(activeIcon) ? activeIcon : '';
+  const subscribeData = useCallback((listener: () => void) =>
+    subscribeIconDataReady([appIdNorm, remoteKey], listener), [appIdNorm, remoteKey]);
+  const realTauri = isRealTauriRuntime();
+  const readData = useCallback(() => {
+    const src = resolveDisplaySrc(activeIcon, overridden, appIdNorm);
+    // null distinct from an unchanged remote URL: wake up to show the failure badge.
+    return realTauri && !overridden && remoteKey && !isResolvedLocalAssetUrl(src) &&
+      isIconInPreloadBackoff(remoteKey) ? null : src;
+  }, [activeIcon, overridden, appIdNorm, realTauri, remoteKey]);
+  const snapshot = useSyncExternalStore(subscribeData, readData);
+  const displaySrc = snapshot ?? activeIcon;
+  const dataRevision = isResolvedLocalAssetUrl(displaySrc) && !overridden
+    ? getCachedIconDataRevision(isResolvedLocalAssetUrl(activeIcon) ? appIdNorm : activeIcon, displaySrc)
+      ?? getCachedIconDataRevision(appIdNorm, displaySrc)
+    : undefined;
+  const toneKey = useMemo(
+    () => iconToneKey(displaySrc, remoteKey || appIdNorm, dataRevision),
+    [displaySrc, remoteKey, appIdNorm, dataRevision],
+  );
 
-  const bufferedFirstPaint = appIdNorm ? getBufferedIcon(appIdNorm) : undefined;
-  const activeIcon = resolveActiveIcon(iconOverride, storeIcon, bufferedFirstPaint, icon);
-  const [, setDataTick] = useState(0);
   useEffect(() => {
-    const activeTrim = typeof activeIcon === 'string' ? activeIcon.trim() : '';
-    const activeLower = activeTrim.toLowerCase();
-    return subscribeIconDataReady((keys) => {
-      if (
-        (appIdNorm && keys.includes(appIdNorm)) ||
-        (activeTrim && keys.includes(activeTrim)) ||
-        (activeLower && keys.includes(activeLower))
-      ) {
-        setDataTick((c) => c + 1);
-      }
-    });
-  }, [appIdNorm, activeIcon]);
-
-  const displaySrc = resolveDisplaySrc(activeIcon, iconOverride !== undefined, appIdNorm);
-  const toneKey = useMemo(() => iconToneKey(displaySrc), [displaySrc]);
-
-  // 按需触发本地磁盘缓存读取（解除前 30 项预热上限，使任意滚动位置的卡片均能优先走本地缓存）
-  useEffect(() => {
-    if (iconOverride !== undefined) return;
-    if (!activeIcon || displaySrc.startsWith('data:')) return;
-    requestIconLocalCache(appIdNorm || undefined, activeIcon);
-  }, [appIdNorm, activeIcon, displaySrc, iconOverride]);
+    if (overridden || !remoteKey || isResolvedLocalAssetUrl(displaySrc)) return;
+    const request = () => requestIconLocalCache(appIdNorm || undefined, remoteKey);
+    const element = containerRef.current;
+    if (loading === 'eager' || typeof IntersectionObserver !== 'function' || !element) {
+      request();
+      return;
+    }
+    return requestWhenNear(element, request);
+  }, [appIdNorm, remoteKey, displaySrc, overridden, loading]);
 
   // 判断是否为网络图片 URL（复用模块级唯一谓词，禁止内联重复形状）
   const isUrl = isRemoteIcon(activeIcon);
@@ -169,8 +194,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
 
   // 真实 Tauri 下远端图标统一由后端落盘后以 data: 渲染：未命中 data: 且未失败时显示占位等待后端；
   // 后端失败进入退避期后直接定格首字母徽章，绝不回退 WebView 直连远端 <img>。
-  const realTauri = isRealTauriRuntime();
-  const inBackoff = realTauri && isIconInPreloadBackoff(activeIcon);
+  const inBackoff = snapshot === null;
   // 粘滞记录当前 activeIcon 的后端失败态，避免退避过期后在已挂载状态下退回等待底板
   const [backendFailedIcon, setBackendFailedIcon] = useState('');
   useEffect(() => {
@@ -181,7 +205,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
     realTauri &&
     iconOverride === undefined &&
     isRemoteHttpIconUrl(activeIcon) &&
-    !displaySrc.startsWith('data:');
+    !isResolvedLocalAssetUrl(displaySrc);
   const awaitingBackend = blockedRemoteInTauri && !backendFailed;
 
   const handleError = () => {
@@ -267,6 +291,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
 
   return (
     <div
+      ref={containerRef}
       className={`app-icon-container ${className}`}
       style={containerStyle}
       data-tone={tone}

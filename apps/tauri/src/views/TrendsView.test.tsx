@@ -1,3 +1,4 @@
+import { controlledPlatformBatch } from '../test/controlledPlatformBatch';
 /** 测试趋势榜前端调度、L1 缓存契约与视图交互。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
@@ -11,6 +12,7 @@ import {
   fetchTrendsResult,
   formatStars,
   matchCatalogApp,
+  buildTrendCatalogLookup,
   putTrendEnrichMemory,
   resolveTrendBoard,
 } from '../services/trends';
@@ -53,6 +55,9 @@ let boardCalls: TrendCall[];
 let nextBoardResponse: TrendBoardResponse | Error;
 
 beforeEach(() => {
+  vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
   clearTrendsCache();
   boardCalls = [];
   nextBoardResponse = trendBoardResponseFixture();
@@ -182,8 +187,8 @@ describe('门面辅助函数与抓取入口', () => {
       makeApp({ id: 'acme/atlas', name: 'Atlas', owner: 'acme', repo: 'atlas', category: 'dev' }),
     ];
     const atlas = makeTrendRepo({ id: 'acme/atlas', stars: 12000 });
-    expect(matchCatalogApp(atlas, catalog)?.id).toBe('acme/atlas');
-    expect(matchCatalogApp(makeTrendRepo({ id: 'unknown/void', stars: 1 }), catalog)).toBeUndefined();
+    expect(matchCatalogApp(atlas, buildTrendCatalogLookup(catalog))?.id).toBe('acme/atlas');
+    expect(matchCatalogApp(makeTrendRepo({ id: 'unknown/void', stars: 1 }), buildTrendCatalogLookup(catalog))).toBeUndefined();
   });
 });
 
@@ -321,6 +326,14 @@ describe('TrendsView 平台过滤与榜单口径计数', () => {
     await waitFor(() => {
       expect(container.querySelectorAll('.trend-uncataloged-row')).toHaveLength(3);
     });
+  });
+
+  it('空选择不放行平台未决的裸远端行', async () => {
+    enrichSpy = vi.spyOn(tauriApi, 'enrichTrendRepos').mockRejectedValue(new Error('offline'));
+    const { container } = renderBoard({ selectedPlatforms: new Set() });
+    await clickTrendsRefresh();
+    await waitFor(() => expect(container.querySelector('.trends-empty:not(.trends-error) .filter-empty-reset')).not.toBeNull());
+    expect(container.querySelectorAll('.trend-uncataloged-row, .app-card')).toHaveLength(0);
   });
 
   it('不传 selectedPlatforms 时不过滤（3 个裸行保留）', async () => {
@@ -666,6 +679,9 @@ describe('TrendsView L2可信分档：具平台免验，loading后台补验', ()
     clearTrendsCache();
     clearTrendEnrichCache();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     trendSpy = vi.spyOn(tauriApi, 'getTrendBoard').mockImplementation(async (board, opts) => {
       boardCalls.push({ board, opts });
       if (nextBoardResponse instanceof Error) throw nextBoardResponse;
@@ -789,6 +805,9 @@ describe('图标唯一通道：icon-ready → admitIconHit（无窗口总线）'
     clearTrendsCache();
     clearTrendEnrichCache();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     trendSpy = vi.spyOn(tauriApi, 'getTrendBoard').mockImplementation(async (board, opts) => {
       boardCalls.push({ board, opts });
       if (nextBoardResponse instanceof Error) throw nextBoardResponse;

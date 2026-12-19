@@ -1,6 +1,6 @@
 # Issue 17 · README 图片原地 DOM 回填、消列表 O(M×N) 与缓存 LRU 限幅
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 15
 
 [S05 · Tauri 订阅、图标与首屏](../spec.md) · [049 执行入口](../../../executor.md) · [验证命令](../../../executor.md#test-commands)
@@ -38,13 +38,22 @@ Blocked by: 15
 
 ## 实施验收清单
 
-- [ ] 单测验证 `ReadmeSection` 在多张图片分批异步返回时，容器内的文本节点与非目标 DOM 引用（`===`）保持不变，无整树卸载重建。
-- [ ] 单测验证 `FavoritesView` 输入搜索词时不再重复调用无关的 `queueAssembledRowIcons`，且 `TrendsView` 刷新时未变化 `AppCard` 不触发多余重渲染。
-- [ ] 单测验证向 `appDetailMemoryCache` / `readmeVariantsCache` 写入 80 个不同应用后，缓存尺寸稳定 ≤ 48 且最久未访问条目被淘汰。
-- [ ] `pnpm --dir apps/tauri check` 全部通过。
+- [x] 单测验证 `ReadmeSection` 在多张图片分批异步返回时，容器内的文本节点与非目标 DOM 引用（`===`）保持不变，无整树卸载重建。
+- [x] 单测验证 `FavoritesView` 输入搜索词时不再重复调用无关的 `queueAssembledRowIcons`，且 `TrendsView` 刷新时未变化 `AppCard` 不触发多余重渲染。
+- [x] 单测验证向 `appDetailMemoryCache` / `readmeVariantsCache` 写入 80 个不同应用后，缓存尺寸稳定 ≤ 48 且最久未访问条目被淘汰。
+- [x] `pnpm --dir apps/tauri check` 全部通过。
 
 ## 边界与交付
 
 保持 `sanitize.ts` XSS 白名单与 ADR-0025 禁止 WebView 直连远端图片契约不变（解析失败保持透明占位）。
 
 ## Comments
+
+基线与独立验收源：固定 `e877ed7baf1760493e422bf07f388c4a095478ae`（tree `275580a1d5fbfb5b9588c798449c480ea43431d9`）；改后仅叠加 17 的生产与单测文件，未并入并行票。Linux Node 24.24/Vitest 3.2.7；真实 Chromium 156.0.8078.79 采用 1280×800，每侧 3 个冷 profile。真实 `ReadmeSection` → `marked` → 净化 → 生产前端 API，仅 mock Tauri IPC；PNG 字节、Markdown 和代理调用序列相同。不是原生 Tauri WebView。
+
+- README 的两张 256×192 PNG 分批实解码：两次原先的阅读行均从视口 Y=99.88 跳到 275.88 px（各 +176 px），现在都保持 99.88 px。每批额外 DOMParser 与子节点替换各由 1 变 0，文字、链接与两张图均保留引用，原选择 `[2,10]` 不再丢失。第三条失败继续显示透明占位，也不重挂；无直连远端图片请求。收图期间主动再滚 42 px 的独立样本中，锚定逻辑未调用程序滚动。讨论只需净化与预处理两次解析，点击已回填图片仍打开原链接；更新日志使用同一回填方式。
+- 1,200 目录行、80 个已安装行按名滤排、40 条趋势匹配，单次目录 ID 读取分别从 509,994/32,391 降为 0/0，另各一次预建 1,200 行；输出顺序与身份映射摘要不变。收藏三个结果不变的输入重复入队 `2,2,2 → 0,0,0`，真正变化的子列表仍入队；趋势只切换刷新状态时未变的卡片额外渲染 `1 → 0`。独立详情下载的三个字节帧只更新进度组件，不重算详情选择序列化或替换 README。分类统计原已 memo；分类及最新页过滤签名在同目录引用的重绘中各只序列化一次。
+- 80 个应用后，详情由 320 键/80 个完整快照降到 48 个规范主键/快照，别名仅指向规范键且随驱逐清理；README 变体由 80 命中降到严格 48 命中。提前重访问的旧项目保留，未访问的最旧项目淘汰，异构 forge 不串别名；切换正文不会把旧异步结果写入新节点。未落定详情请求序号亦限 48，结束清除。
+
+验证：同输入对照 4/4；定向 8 文件 108/108；`pnpm --dir apps/tauri check --maxWorkers=2` 通过（173 文件，1,904/1,904）；生产与 Demo 构建、纯补丁干净重放均通过。未执行 Windows/macOS/Linux 原生 WebView 或真实公网图片端到端。
+- 实现与关联验证提交：`1dfa8095`。

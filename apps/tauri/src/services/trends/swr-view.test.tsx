@@ -1,3 +1,4 @@
+import { controlledPlatformBatch } from '../../test/controlledPlatformBatch';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from '../../i18n';
@@ -80,10 +81,14 @@ describe('SWR 组件直展：重挂首屏即见已确认 Other 富卡，不闪�
   (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
   beforeEach(async () => {
+    // Restore first, then route per-row controls through the new batch mock.
     clearTrendsCache();
     clearTrendEnrichCache();
     __resetIconStoreForTests();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     await i18n.changeLanguage('zh-CN');
     vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
     vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
@@ -130,10 +135,14 @@ describe('平台随富卡缓存：L2 新鲜免验，过期才补验', () => {
   (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
   beforeEach(async () => {
+    // Restore first, then route per-row controls through the new batch mock.
     clearTrendsCache();
     clearTrendEnrichCache();
     __resetIconStoreForTests();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     await i18n.changeLanguage('zh-CN');
     vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
     vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
@@ -398,10 +407,14 @@ describe('已确认Other落盘：重挂零lite直展Other卡、具平台可升�
   (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
   beforeEach(async () => {
+    // Restore first, then route per-row controls through the new batch mock.
     clearTrendsCache();
     clearTrendEnrichCache();
     __resetIconStoreForTests();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     await i18n.changeLanguage('zh-CN');
     vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
     vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
@@ -509,10 +522,14 @@ describe('重挂图标自愈：SWR 空图标经 DB-only 回填，不走网络', 
   (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
   beforeEach(async () => {
+    // Restore first, then route per-row controls through the new batch mock.
     clearTrendsCache();
     clearTrendEnrichCache();
     __resetIconStoreForTests();
     vi.restoreAllMocks();
+    vi.spyOn(tauriApi, 'getPlatformsLiteBatch').mockImplementation((ids, force = false) =>
+      controlledPlatformBatch(ids, id => tauriApi.getPlatformsLite(id, force)),
+    );
     await i18n.changeLanguage('zh-CN');
     vi.spyOn(tauriApi, 'getSettings').mockResolvedValue({});
     vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);

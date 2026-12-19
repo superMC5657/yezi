@@ -257,7 +257,7 @@ describe('useSearchState：本地搜索路由', () => {
     expect(rendered.result.current.isOnlineResultSet).toBe(false);
   });
 
-  it('handleSearchDraft 防抖窗口内立即同步新词、清空旧在线结果并标记本地搜索中', async () => {
+  it('invalidates old online results once without committing drafts or allowing an old search', async () => {
     const { rendered, deps } = renderSearch('home');
     mocks.searchApps.mockResolvedValueOnce([]);
     mocks.searchAppsOnline.mockResolvedValueOnce({
@@ -273,10 +273,20 @@ describe('useSearchState：本地搜索路由', () => {
     act(() => {
       rendered.result.current.handleSearchDraft('codex');
     });
-    expect(rendered.result.current.searchQuery).toBe('codex');
+    expect(rendered.result.current.searchQuery).toBe('claude');
     expect(rendered.result.current.isSearchingLocal).toBe(true);
     expect(rendered.result.current.onlineApps).toEqual([]);
     expect(rendered.result.current.isOnlineResultSet).toBe(false);
+    const afterFirstDraft = rendered.result.current;
+    const searchId = afterFirstDraft.currentSearchIdRef.current;
+    await act(async () => {
+      rendered.result.current.handleSearchDraft('code');
+      rendered.result.current.handleSearchDraft('codex');
+      await rendered.result.current.handleSearchSubmit('claude', { forceRefresh: true });
+    });
+    expect(rendered.result.current).toBe(afterFirstDraft);
+    expect(rendered.result.current.currentSearchIdRef.current).toBe(searchId);
+    expect(mocks.searchAppsOnline).toHaveBeenCalledTimes(1);
 
     // 防抖到达后执行本地 searchApps('codex')
     mocks.searchApps.mockResolvedValueOnce([makeApp('openai/codex')]);

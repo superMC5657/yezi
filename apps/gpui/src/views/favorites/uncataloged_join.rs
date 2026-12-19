@@ -3,7 +3,9 @@
 //! 零网络调用 `get_cached_app_details_batch`（带 `CatalogService` 回退与确认图标叠加）与 `get_repo_cards_batch`
 //! 补全富卡元数据，保证被 `is_hidden` 隐藏的收录项不退化为空壳。
 
-use crate::stores::{annotate_is_cataloged, build_catalog_id_set};
+#[cfg(test)]
+use crate::stores::selectors::build_catalog_id_set;
+use crate::stores::selectors::{annotate_is_cataloged, LocalAliasStatus};
 use crate::theme::DEFAULT_ICON_BG;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use yezi_core::forge::canonical_lookup_id;
@@ -138,9 +140,8 @@ pub fn build_record_cataloged_map(
 pub fn find_missing_uncataloged_ids(
     favorite_ids: &BTreeSet<String>,
     watched_ids: &BTreeSet<String>,
-    catalog_apps: &[AppSummary],
+    catalog_set: &HashSet<String>,
 ) -> Vec<String> {
-    let catalog_set = build_catalog_id_set(catalog_apps);
     let mut seen = HashSet::new();
     let mut missing = Vec::new();
     for raw in favorite_ids.iter().chain(watched_ids.iter()) {
@@ -159,20 +160,14 @@ pub fn find_missing_uncataloged_ids(
 
 /// 将 `get_cached_app_details_batch` 与 `get_repo_cards_batch` 的水合结果合并，
 /// 优先采用更富元数据（平台、星标、简介、名称、图标），缺省回退占位卡，确保被隐藏收录项不退化为空壳。
-pub fn merge_hydrated_uncataloged_rows(
+fn merge_hydrated_indexed(
     missing_ids: &[String],
     detail_rows: &[Option<AppSummary>],
     repo_cards: &[Option<HydratedRepoCard>],
     record_cataloged: &HashMap<String, bool>,
-    catalog_apps: &[AppSummary],
+    catalog_ids: &HashSet<String>,
+    local_lookup: &LocalAliasStatus,
 ) -> Vec<AppSummary> {
-    let catalog_ids = build_catalog_id_set(catalog_apps);
-    let local_lookup: Vec<AppSummary> = catalog_apps
-        .iter()
-        .filter(|a| a.core.source.as_deref() == Some("local"))
-        .cloned()
-        .collect();
-
     let mut out = Vec::with_capacity(missing_ids.len());
     for (idx, raw_id) in missing_ids.iter().enumerate() {
         let key = canonical_lookup_id(raw_id);
@@ -219,39 +214,53 @@ pub fn merge_hydrated_uncataloged_rows(
         };
 
         let tagged = mark_favorite_row_by_record(base, is_cataloged);
-        out.push(annotate_is_cataloged(&tagged, &catalog_ids, &local_lookup));
+        out.push(annotate_is_cataloged(&tagged, catalog_ids, local_lookup));
     }
     out
 }
 
-/// 异步零网络水合所有不在 `catalog_apps` 内的收藏/关注条目。
-pub async fn hydrate_uncataloged_union(
-    core: &CoreRuntime,
-    missing_ids: Vec<String>,
-    catalog_apps: Vec<AppSummary>,
-) -> Vec<AppSummary> {
-    if missing_ids.is_empty() {
-        return Vec::new();
+pub(crate) struct FavoriteHydration {
+    ids: Vec<String>,
+    details: Vec<Option<AppSummary>>,
+    cards: Vec<Option<HydratedRepoCard>>,
+    records: HashMap<String, bool>,
+}
+
+impl FavoriteHydration {
+    pub(crate) fn apply(self, catalog: &crate::stores::CatalogStore) -> Vec<AppSummary> {
+        // All IO has completed. Re-test winners against the current catalog;
+        // a concurrent successful library commit can consume a missing ID.
+        merge_hydrated_indexed(
+            &self.ids,
+            &self.details,
+            &self.cards,
+            &self.records,
+            catalog.merged_catalog_id_set(),
+            catalog.merged_local_alias_status(),
+        )
     }
+}
+
+/// Request only unlisted IDs; no catalog payload goes to the async worker.
+pub(crate) async fn fetch_uncataloged_union(
+    core: &CoreRuntime,
+    ids: Vec<String>,
+) -> FavoriteHydration {
     let fav_entries = core.social().get_favorite_entries().unwrap_or_default();
     let watch_entries = core.social().get_watched_apps().unwrap_or_default();
-    let record_map = build_record_cataloged_map(&fav_entries, &watch_entries);
+    let records = build_record_cataloged_map(&fav_entries, &watch_entries);
 
     let detail = core.detail();
-    let (details_res, cards_res) = tokio::join!(
-        detail.get_cached_app_details_batch(missing_ids.clone()),
-        detail.get_repo_cards_batch(missing_ids.clone()),
+    let (details, cards) = tokio::join!(
+        detail.get_cached_app_details_batch(ids.clone()),
+        detail.get_repo_cards_batch(ids.clone()),
     );
-    let detail_rows = details_res.unwrap_or_default();
-    let repo_cards = cards_res.unwrap_or_default();
-
-    merge_hydrated_uncataloged_rows(
-        &missing_ids,
-        &detail_rows,
-        &repo_cards,
-        &record_map,
-        &catalog_apps,
-    )
+    FavoriteHydration {
+        ids,
+        details: details.unwrap_or_default(),
+        cards: cards.unwrap_or_default(),
+        records,
+    }
 }
 
 #[cfg(test)]
@@ -336,10 +345,16 @@ mod tests {
 
         let mut favs = BTreeSet::new();
         favs.insert("acme/hidden-tool".to_string());
-        let missing = find_missing_uncataloged_ids(&favs, &BTreeSet::new(), &visible_catalog);
+        let missing = find_missing_uncataloged_ids(
+            &favs,
+            &BTreeSet::new(),
+            &build_catalog_id_set(&visible_catalog),
+        );
         assert_eq!(missing, vec!["acme/hidden-tool".to_string()]);
 
-        let hydrated = hydrate_uncataloged_union(&rt, missing, visible_catalog).await;
+        let mut store = crate::stores::CatalogStore::new();
+        store.set_full_catalog_apps(visible_catalog);
+        let hydrated = fetch_uncataloged_union(&rt, missing).await.apply(&store);
         assert_eq!(hydrated.len(), 1);
         let row = &hydrated[0];
         assert_eq!(row.core.id, "acme/hidden-tool");

@@ -1,9 +1,9 @@
 //! Recoverable removal of *listed* files only. A portable directory may contain
 //! unrelated state; directory ownership is not permission to remove its contents.
 use super::{
+    blocking_io::FileAccess,
     portable::{manifest_path, PortableManifest, YEZI_MANIFEST_FILE},
     single_file::proof,
-    InstallerHost,
 };
 use crate::AppResult;
 use serde::{Deserialize, Serialize};
@@ -24,8 +24,12 @@ fn failure(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-pub(super) fn owned(state: &dyn InstallerHost, app_id: &str, root: &Path) -> AppResult<()> {
-    let all = state.db()?.get_managed_records()?;
+pub(super) fn owned(
+    state: &(impl FileAccess + ?Sized),
+    app_id: &str,
+    root: &Path,
+) -> AppResult<()> {
+    let all = state.file_db()?.get_managed_records()?;
     let normalize = |p: &Path| {
         let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         if cfg!(windows) {

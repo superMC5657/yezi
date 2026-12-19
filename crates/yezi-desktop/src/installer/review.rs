@@ -1,5 +1,6 @@
 //! A preview is a session-only capability. SQLite holds a generation, never its secret.
 use super::{
+    blocking_io::{FileAccess, FileContext},
     leftovers::{History, Outcome},
     InstallerHost,
 };
@@ -167,11 +168,11 @@ impl Operation {
         app: &InstalledApp,
     ) -> AppResult<()> {
         let expected = self.instance.file_proof.clone().ok_or("缺少原始包证明")?;
-        let dest = super::protected::private_root(
-            &state.installer_data_dir().ok_or("无恢复目录")?,
-            &self.record.id,
-        )?
-        .join("Application.app");
+        let root = state.installer_data_dir().ok_or("无恢复目录")?;
+        let id = self.record.id.clone();
+        let dest = super::run_blocking(move || super::protected::private_root(&root, &id))
+            .await??
+            .join("Application.app");
         self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
         let detail = serde_json::to_string(&self.record)?;
         {
@@ -188,10 +189,16 @@ impl Operation {
         files: super::protected::Files,
     ) -> AppResult<()> {
         let root = state.installer_data_dir().ok_or("没有可用的恢复目录")?;
-        let dest = super::protected::private_root(&root, &self.record.id)?;
-        self.record.size_bytes = files.entries.keys().try_fold(0u64, |total, rel| {
-            total.checked_add(files.root.join(rel).metadata().ok()?.len())
-        });
+        let id = self.record.id.clone();
+        let (dest, size, files) = super::run_blocking(move || -> AppResult<_> {
+            let dest = super::protected::private_root(&root, &id)?;
+            let size = files.entries.keys().try_fold(0u64, |total, rel| {
+                total.checked_add(files.root.join(rel).metadata().ok()?.len())
+            });
+            Ok((dest, size, files))
+        })
+        .await??;
+        self.record.size_bytes = size;
         self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
         self.record.digest = Some(serde_json::to_string(&files).map_err(|e| e.to_string())?);
         let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
@@ -202,41 +209,51 @@ impl Operation {
         super::run_blocking(move || files.move_to(&dest)).await?
     }
 
-    pub(super) fn finish(
+    pub(super) async fn finish(
         &mut self,
         state: &dyn InstallerHost,
         status: &str,
         remove: bool,
     ) -> AppResult<()> {
         #[cfg(any(windows, test))]
-        let stamp = super::coordination::current_guard()
-            .ok_or("缺少卸载锁")?
-            .app_revision(&self.record.app_id)?;
-        let db = state.db()?;
+        let guard = super::coordination::current_guard().ok_or("缺少卸载锁")?;
         self.record.status = status.into();
         let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
-        db.durable(|| {
-            if remove {
-                let current = db.installation(&self.record.app_id)?;
-                if current.installation_id != self.instance.installation_id
-                    || current.generation != self.instance.generation
-                {
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
+        let access = FileContext::capture(state)?;
+        let app_id = self.record.app_id.clone();
+        let operation_id = self.record.id.clone();
+        let instance = self.instance.clone();
+        let status = status.to_owned();
+        super::run_blocking(move || {
+            #[cfg(any(windows, test))]
+            let stamp = guard.app_revision(&app_id)?;
+            let db = access.file_db()?;
+            db.durable(|| {
+                if remove {
+                    let current = db.installation(&app_id)?;
+                    if current.installation_id != instance.installation_id
+                        || current.generation != instance.generation
+                    {
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                    db.remove_installed_app(&app_id)?;
+                    #[cfg(any(windows, test))]
+                    if db.exec_write(
+                        "UPDATE lifecycle_operations SET removed_revision=?1,resource_stamp=?2 WHERE id=?3 AND status='pending'",
+                        params![db.installation_revision(&app_id)?, stamp, operation_id],
+                    )? != 1
+                    {
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
                 }
-                db.remove_installed_app(&self.record.app_id)?;
-                #[cfg(any(windows,test))]
-                if db.exec_write("UPDATE lifecycle_operations SET removed_revision=?1,resource_stamp=?2 WHERE id=?3 AND status='pending'",
-                    params![db.installation_revision(&self.record.app_id)?,stamp,self.record.id])?!=1{
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
-                }
-            }
-            db.exec_write(
-                "UPDATE lifecycle_operations SET status=?1 WHERE id=?2 AND status='pending'",
-                params![status, self.record.id],
-            )?;
-            db.save_uninstall_history(&self.record.id, "operation", &detail)
-        })?;
-        Ok(())
+                db.exec_write(
+                    "UPDATE lifecycle_operations SET status=?1 WHERE id=?2 AND status='pending'",
+                    params![status, operation_id],
+                )?;
+                db.save_uninstall_history(&operation_id, "operation", &detail)
+            })?;
+            Ok(())
+        }).await?
     }
 }
 
@@ -284,7 +301,12 @@ pub(super) fn removed_evidence(
 /// before moving the old object, and make the receipt final only together
 /// with the installation it belongs to. Uncertain entries stay read-only.
 #[derive(Clone, Default)]
-pub(super) struct Previous(Option<std::sync::Arc<PreviousIntent>>, #[cfg(test)] bool);
+pub(super) struct Previous {
+    intent: Option<std::sync::Arc<PreviousIntent>>,
+    #[cfg(test)]
+    fixture: bool,
+    pub(super) publication: Option<super::publication::Publication>,
+}
 struct PreviousIntent {
     db: std::sync::Arc<Mutex<yezi_db::Database>>,
     row: History,
@@ -315,52 +337,110 @@ impl Previous {
             can_rescan: false,
             can_delete: false,
         };
-        Ok(Self(
-            Some(std::sync::Arc::new(PreviousIntent {
+        Ok(Self {
+            intent: Some(std::sync::Arc::new(PreviousIntent {
                 db: state.history_db().ok_or("缺少恢复数据库")?,
                 row,
                 instance,
             })),
-            #[cfg(test)]
-            false,
-        ))
+            ..Self::default()
+        })
     }
 
     #[cfg(test)]
     pub(super) fn fixture() -> Self {
-        Self(None, true)
+        Self {
+            fixture: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn for_publication(
+        state: &dyn InstallerHost,
+        app_id: &str,
+        existing: Option<&InstalledApp>,
+        revision: i64,
+        replaces_instance: bool,
+        shortcut: Option<(std::path::PathBuf, String)>,
+    ) -> AppResult<Self> {
+        let mut previous = Self::new(state, existing)?;
+        previous.publication = Some(super::publication::Publication::new(
+            state,
+            app_id,
+            revision,
+            replaces_instance,
+            shortcut,
+        )?);
+        Ok(previous)
+    }
+
+    pub(super) fn prepare_switch(
+        &self,
+        kind: super::publication::Object,
+        target: &std::path::Path,
+        staged: &std::path::Path,
+        backup: Option<&std::path::Path>,
+        program: &std::path::Path,
+    ) -> AppResult<()> {
+        let Some(publication) = &self.publication else {
+            return match backup {
+                Some(path) => self.prepare(path).map_err(Into::into),
+                None => Ok(()),
+            };
+        };
+        let proven = super::publication::Proven {
+            kind,
+            target,
+            new: kind.prepare(staged)?,
+            backup: backup
+                .map(|path| {
+                    let old = self.intent.as_ref().ok_or("缺少原安装及恢复凭据")?;
+                    Ok::<_, crate::AppError>((path, kind.proof(target)?, old.row.id.clone()))
+                })
+                .transpose()?,
+            shortcut: publication.shortcut_for(program),
+        };
+        publication.begin(proven, |db| {
+            if let Some(path) = backup {
+                self.prepare_in(db, path)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn prepare(&self, path: &std::path::Path) -> Result<(), String> {
-        let Some(intent) = &self.0 else {
+        let Some(intent) = &self.intent else {
             #[cfg(test)]
-            if self.1 {
+            if self.fixture {
                 return Ok(());
             }
             return Err("缺少原安装及恢复凭据".into());
         };
-        let mut row = intent.row.clone();
-        row.backup = Some(path.to_str().ok_or("恢复路径不可记录")?.into());
-        let raw = serde_json::to_string(&row).map_err(|e| e.to_string())?;
         let db = intent.db.lock().map_err(|_| "恢复数据库不可用")?;
-        db.durable(|| {
-            if db.installation(&row.app_id)? != intent.instance {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            db.exec_write(
-                "INSERT INTO uninstall_history VALUES(?1,'previous',?2,unixepoch())",
-                params![row.id, raw],
-            )?;
-            Ok(())
-        })
-        .map_err(|e| format!("无法保全恢复记录，未替换：{e}"))
+        db.durable(|| self.prepare_in(&db, path))
+            .map_err(|e| format!("无法保全恢复记录，未替换：{e}"))
+    }
+
+    fn prepare_in(&self, db: &yezi_db::Database, path: &std::path::Path) -> rusqlite::Result<()> {
+        let intent = self.intent.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        let mut row = intent.row.clone();
+        row.backup = Some(path.to_str().ok_or(rusqlite::Error::InvalidQuery)?.into());
+        let raw = serde_json::to_string(&row).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if db.installation(&row.app_id)? != intent.instance {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        db.exec_write(
+            "INSERT INTO uninstall_history VALUES(?1,'previous',?2,unixepoch())",
+            params![row.id, raw],
+        )?;
+        Ok(())
     }
     pub(super) fn finish(
         &self,
         db: &yezi_db::Database,
         path: &std::path::Path,
     ) -> rusqlite::Result<()> {
-        let intent = self.0.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
+        let intent = self.intent.as_ref().ok_or(rusqlite::Error::InvalidQuery)?;
         let mut row = intent.row.clone();
         row.backup = Some(path.to_str().ok_or(rusqlite::Error::InvalidQuery)?.into());
         let json =

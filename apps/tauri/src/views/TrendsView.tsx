@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { CountBadge } from '../components/CountBadge';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +17,7 @@ import {
   noopAction,
   resolvePlatformReset,
 } from './ViewShell';
-import { useAppContextProps } from '../app/AppContext';
+import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { TREND_BOARD_IDS, formatStars } from '../services/trends';
 import { useMoveInToDraft } from '../app/hooks/useMoveInToDraft';
 import { normalizeId } from '../services/normalizeId';
@@ -76,6 +76,18 @@ const ERROR_DESC_KEY: Record<TrendsErrorKind, TrendsErrorDescKey> = {
   unavailable: 'trends.error_unavailable',
 };
 
+/** Keep the action stable across trend refresh states without losing the row's exact upstream URL. */
+function EnrichedTrendCard({ repoUrl, ...props }: Omit<React.ComponentProps<typeof AppCard>, 'onQuickInstall'> & {
+  repoUrl?: string;
+}) {
+  const openRepo = useCallback(() => {
+    if (repoUrl) void tauriApi.openUrl(repoUrl);
+  }, [repoUrl]);
+  return <AppCard {...props} onQuickInstall={openRepo} />;
+}
+
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'customIds', 'localApps', 'platformResolvedOtherIds', 'selectedPlatforms');
+
 export const TrendsView: React.FC<TrendsViewProps> = (props) => {
   const {
     apps,
@@ -95,7 +107,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
     onDisplayPlatformCounts,
     customIds,
     localApps,
-  } = useAppContextProps(props);
+  } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const matchingBase = allApps ?? apps;
   const {
@@ -261,7 +273,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
               const enrichedLoading =
                 !hasPlatforms && isEnrichedRowLoading(repoKey, enriched, combinedConfirmed);
               return (
-                <AppCard
+                <EnrichedTrendCard
                   key={`uncataloged-${item.repo.id || item.repo.name}-${index}`}
                   app={enriched}
                   iconOverride={isSharedPrivateRepo(repoKey) || isSharedPrivateRepo(enriched.id)
@@ -281,11 +293,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
                   onOpenDetail={onOpenDetail}
                   onToggleFavorite={onToggleFavorite}
                   onToggleWatch={onToggleWatch}
-                  onQuickInstall={() => {
-                    if (item.repo.url) {
-                      void tauriApi.openUrl(item.repo.url);
-                    }
-                  }}
+                  repoUrl={item.repo.url}
                   onMoveInApp={handleTrendMoveIn}
                   isMovingIn={isTrendMovingIn(enriched.id)}
                   isCustomExisting={hasIdAliasMatch(enriched, customIds)}

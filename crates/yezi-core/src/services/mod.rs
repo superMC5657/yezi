@@ -4,6 +4,7 @@ pub mod catalog_draft;
 pub mod catalog_feed;
 pub mod catalog_search;
 pub mod catalog_sync;
+pub(crate) mod client_update;
 pub mod facades;
 pub mod forge;
 pub mod history;
@@ -17,15 +18,18 @@ pub mod oauth;
 pub mod recommend;
 pub mod scanner;
 pub mod settings;
+pub(crate) mod startup;
 pub mod system;
 pub mod trends_cache;
 pub mod updates_check;
 pub mod updates_rules;
+pub(crate) mod window_writes;
 
 #[cfg(test)]
 mod tests;
 
 pub use catalog_custom::*;
+pub(crate) use catalog_detail::PLATFORM_LITE_CONCURRENCY;
 pub use catalog_detail::*;
 pub use catalog_feed::*;
 pub use catalog_search::*;
@@ -43,6 +47,7 @@ pub use oauth::*;
 pub use recommend::*;
 pub use scanner::*;
 pub use settings::*;
+pub use startup::StartupSnapshot;
 pub use system::*;
 pub use trends_cache::*;
 pub use updates_check::*;

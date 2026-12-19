@@ -71,6 +71,97 @@ pub fn parse_ymd_to_days(s: &str) -> Option<i64> {
     Some(ymd_to_days(y, m, d))
 }
 
+/// Parse date-only or ISO wall time with an optional offset. A missing offset is UTC.
+/// Fractions are truncated to milliseconds, matching the browser timestamp precision.
+pub fn parse_iso_timestamp_ms(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if !raw.is_ascii() {
+        return None;
+    }
+    fn number(text: &str) -> Option<u32> {
+        if text.is_empty() || !text.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok()
+    }
+    let bytes = raw.as_bytes();
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let year = number(raw.get(..4)?)? as i32;
+    let month = number(raw.get(5..7)?)?;
+    let day = number(raw.get(8..10)?)?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = ymd_to_days(year, month, day);
+    if days_to_ymd(days) != (year, month, day) {
+        return None;
+    }
+    if raw.len() == 10 {
+        return Some(days * 86_400_000);
+    }
+    if !matches!(bytes.get(10), Some(b'T' | b't' | b' ')) || bytes.get(13) != Some(&b':') {
+        return None;
+    }
+    let hour = number(raw.get(11..13)?)?;
+    let minute = number(raw.get(14..16)?)?;
+    let (second, mut rest) = if bytes.get(16) == Some(&b':') {
+        (number(raw.get(17..19)?)?, raw.get(19..)?)
+    } else {
+        (0, raw.get(16..)?)
+    };
+    let mut fraction = 0;
+    if let Some(f) = rest.strip_prefix('.') {
+        if bytes.get(16) != Some(&b':') {
+            return None;
+        }
+        let digits = f.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        for c in f
+            .bytes()
+            .take(digits.min(3))
+            .chain(std::iter::repeat(b'0'))
+            .take(3)
+        {
+            fraction = fraction * 10 + u32::from(c - b'0');
+        }
+        if hour == 24 && f[..digits].contains(|c| c != '0') {
+            return None;
+        }
+        rest = &f[digits..];
+    }
+    if hour > 24 || minute > 59 || second > 59 || (hour == 24 && (minute != 0 || second != 0)) {
+        return None;
+    }
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let (h, m) = match rest.len() {
+                5 => (&rest[1..3], &rest[3..5]),
+                6 if rest.as_bytes()[3] == b':' => (&rest[1..3], &rest[4..6]),
+                _ => return None,
+            };
+            let (h, m) = (number(h)?, number(m)?);
+            if h > 23 || m > 59 {
+                return None;
+            }
+            sign * i64::from(h * 60 + m) * 60
+        }
+    };
+    Some(
+        (days * 86_400 + i64::from(hour * 3600 + minute * 60 + second) - offset) * 1000
+            + i64::from(fraction),
+    )
+}
+
 /// 当前 UTC 对应的天数（基于 [`now_secs`]）。
 pub fn today_days() -> i64 {
     now_secs().div_euclid(86400)

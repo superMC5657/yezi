@@ -7,9 +7,12 @@ pub mod lnk_target;
 pub mod macos;
 pub mod matcher;
 pub mod node_pm;
+#[cfg(target_os = "linux")]
+mod package_query;
 pub mod paths;
 pub mod registry;
 pub mod scan_dirs;
+mod scan_io;
 pub mod types;
 pub mod version;
 
@@ -28,13 +31,18 @@ pub struct AppScanner;
 impl AppScanner {
     /// 扫描系统已安装应用列表
     pub fn scan_system_apps() -> Vec<ScannedRawApp> {
+        Self::system_with(&executable::ScanContext::default())
+    }
+    fn system_with(ctx: &executable::ScanContext) -> Vec<ScannedRawApp> {
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let _ = ctx;
         #[cfg(target_os = "windows")]
         {
-            Self::scan_windows_registry()
+            Self::scan_windows_registry(ctx)
         }
         #[cfg(target_os = "linux")]
         {
-            Self::scan_linux_desktop()
+            Self::scan_linux_with(ctx)
         }
         #[cfg(target_os = "macos")]
         {
@@ -53,7 +61,18 @@ impl AppScanner {
         portable_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],
     ) -> Vec<ScannedRawApp> {
-        let mut sources = SourceAccumulator::new(Self::scan_system_apps());
+        Self::sources_with(
+            portable_dir,
+            custom_scan_dirs,
+            &executable::ScanContext::default(),
+        )
+    }
+    fn sources_with(
+        portable_dir: Option<&std::path::Path>,
+        custom_scan_dirs: &[std::path::PathBuf],
+        ctx: &executable::ScanContext,
+    ) -> Vec<ScannedRawApp> {
+        let mut sources = SourceAccumulator::new(Self::system_with(ctx));
         if let Some(p_dir) = portable_dir {
             sources.extend(custom_paths::scan_portable_dir(p_dir));
         }
@@ -71,11 +90,12 @@ impl AppScanner {
         portable_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],
     ) -> ScanOutcome {
-        let scanned = Self::scan_all_sources(portable_dir, custom_scan_dirs);
+        let ctx = executable::ScanContext::default();
+        let scanned = Self::sources_with(portable_dir, custom_scan_dirs, &ctx);
         let scanned_count = scanned.len();
-        let unmanaged = Self::match_unmanaged(&scanned, catalog, installed_ids)
+        let unmanaged = Self::match_unmanaged_with(&scanned, catalog, installed_ids, &ctx)
             .into_iter()
-            .filter_map(Self::ensure_import_path)
+            .filter_map(|m| Self::ensure_import_path(m, &ctx))
             .collect();
         ScanOutcome {
             scanned_count,
@@ -85,11 +105,14 @@ impl AppScanner {
 
     /// 确保匹配结果的每个来源都带有磁盘上存在的导入路径：路径失效的来源被剔除，
     /// 主来源失效时由下一个有效来源顶上；全部失效返回 `None`。
-    fn ensure_import_path(mut m: AppMatchResult) -> Option<AppMatchResult> {
+    fn ensure_import_path(
+        mut m: AppMatchResult,
+        ctx: &executable::ScanContext,
+    ) -> Option<AppMatchResult> {
         let alternatives = std::mem::take(&mut m.alternative_sources);
         let primary = m.primary_candidate();
         let repaired_primary = Self::ensure_candidate_import_path(primary, || {
-            Self::resolve_installed_app_path(&m.name, &m.catalog_id, Some(&m.repo))
+            Self::resolve_installed_app_path_with_ctx(&m.name, &m.catalog_id, Some(&m.repo), ctx)
         });
         let mut valid: Vec<MatchedSourceCandidate> = repaired_primary
             .into_iter()

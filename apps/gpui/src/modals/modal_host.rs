@@ -291,6 +291,27 @@ impl ModalStack {
             }
         }
 
+        for entry in old_slots.into_iter().flatten() {
+            match entry.view {
+                ModalViewInstance::AppDetail(view) => view.update(cx, |view, _| view.close_reads()),
+                ModalViewInstance::DeveloperProfile(view) => {
+                    view.update(cx, |view, _| view.close_reads())
+                }
+                ModalViewInstance::LaunchpadDiscussion(view) => {
+                    // A pending write may cause two equal specs to share a
+                    // controller. Only remove the last visible subscription.
+                    if !next_entries.iter().any(|entry| {
+                        matches!(
+                            &entry.view, ModalViewInstance::LaunchpadDiscussion(other)
+                                if other.entity_id() == view.entity_id()
+                        )
+                    }) {
+                        view.update(cx, |view, _| view.close_reads());
+                    }
+                }
+                _ => {}
+            }
+        }
         self.entries = next_entries;
         top_changed
     }
@@ -398,6 +419,7 @@ fn build_modal_entry(
                     LaunchpadDiscussionModal::new(store, source.clone(), repo, num, aid, window, cx)
                 })
             });
+            entity.update(cx, |dialog, _| dialog.reopen_reads());
             ModalViewInstance::LaunchpadDiscussion(entity)
         }
         OpenModal::LaunchpadSubmit => {
@@ -734,6 +756,131 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+    }
+
+    #[gpui::test]
+    fn issue24_modal_close_aborts_retained_read_but_commits_accepted_writes(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::app_runtime::{bootstrap_core, build_tokio_runtime, YeziGlobal};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use yezi_core::runtime::BootstrapOptions;
+        struct DropProbe(Arc<AtomicBool>);
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                self.0.store(true, SeqCst);
+            }
+        }
+        cx.executor().allow_parking();
+        // Open a real ModalHost with no runtime, so construction cannot make a
+        // GitHub request. Attach a controlled real Tokio read to the detail slot.
+        let (store, host, mut vcx) = modal_window(cx);
+        store.update(&mut vcx, |s, cx| {
+            s.replace_or_open_app_detail("fixture/modal".into(), false, cx);
+        });
+        draw(&mut vcx);
+        let retained = host.read_with(&vcx, |host, _| app_detail_entity(host));
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = build_tokio_runtime().unwrap();
+        let mut opts = BootstrapOptions::new(runtime.handle().clone());
+        opts.data_dir = Some(temp.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let core = bootstrap_core(&runtime, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
+        let global = vcx.update(|_, cx| {
+            YeziGlobal::init(cx, core.clone(), runtime.clone());
+            YeziGlobal::global(cx).clone()
+        });
+
+        let started = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let delivered = Rc::new(Cell::new(false));
+        let (release_read, held) = tokio::sync::oneshot::channel::<()>();
+        retained.update(&mut vcx, |modal, cx| {
+            let started = started.clone();
+            let dropped = dropped.clone();
+            modal.attach_pending_detail_read(
+                async move {
+                    let _guard = DropProbe(dropped);
+                    started.store(true, SeqCst);
+                    let _ = held.await;
+                },
+                delivered.clone(),
+                cx,
+            );
+        });
+        crate::test_support::wait_until(cx, |_| started.load(SeqCst));
+
+        core.state
+            .db()
+            .unwrap()
+            .conn()
+            .execute_batch(
+                "CREATE TABLE issue24_write_audit (value TEXT NOT NULL);
+             CREATE TRIGGER issue24_audit_insert AFTER INSERT ON ui_prefs
+               WHEN NEW.key = 'ui.trends.opts'
+               BEGIN INSERT INTO issue24_write_audit VALUES (NEW.value); END;
+             CREATE TRIGGER issue24_audit_update AFTER UPDATE ON ui_prefs
+               WHEN NEW.key = 'ui.trends.opts'
+               BEGIN INSERT INTO issue24_write_audit VALUES (NEW.value); END;",
+            )
+            .unwrap();
+        let db = core.state.db.clone();
+        let (locked, ready) = std::sync::mpsc::channel();
+        let (unlock, held_db) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _lock = db.lock().unwrap();
+            locked.send(()).unwrap();
+            held_db.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        const KEY: &str = "ui.trends.opts";
+        const DAILY: &str = r#"{"board":"daily"}"#;
+        const WEEKLY: &str = r#"{"board":"weekly"}"#;
+        vcx.update(|_, cx| {
+            drop(global.set_ui_pref(cx, KEY, DAILY.into()));
+            drop(global.set_ui_pref(cx, KEY, WEEKLY.into()));
+            crate::frame_trace::enable_for_test();
+        });
+        store.update(&mut vcx, |s, cx| {
+            s.close_top_modal(cx);
+        });
+        draw(&mut vcx);
+        crate::test_support::wait_until(cx, |_| dropped.load(SeqCst));
+        assert!(
+            release_read.send(()).is_err(),
+            "Tokio read must already be dropped"
+        );
+        assert!(
+            !delivered.get(),
+            "retained entity must not receive old result"
+        );
+        assert!(!host.read_with(&vcx, |h, _| h.is_open()));
+        assert!(vcx.update(|_, _| crate::frame_trace::value("24.read.abort")) >= 1);
+
+        unlock.send(()).unwrap();
+        worker.join().unwrap();
+        global.writes.flush(&runtime);
+        let persisted = yezi_core::db::Database::open(temp.path().join("yezi.db")).unwrap();
+        assert_eq!(persisted.get_ui_pref(KEY).unwrap().as_deref(), Some(WEEKLY));
+        let mut audit = persisted
+            .conn()
+            .prepare("SELECT value FROM issue24_write_audit ORDER BY rowid")
+            .unwrap();
+        let writes = audit
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(writes, [DAILY, WEEKLY]);
+        eprintln!("YEZI24_MODAL retained=1 read_aborted=1 late_apply=0 committed=daily,weekly");
     }
 
     #[cfg(debug_assertions)]

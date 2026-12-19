@@ -1,5 +1,5 @@
 import type { Window } from '@tauri-apps/api/window';
-import { isTauri, tauriInvokePlugin } from './api/client';
+import { isTauri } from './api/client';
 
 /** 桌面原生窗口与进程控制出口（视图层禁止直接调用 `@tauri-apps/api/window`）。 */
 
@@ -66,9 +66,4 @@ export async function startWindowResizeDragging(direction: WindowResizeDirection
   } catch {
     // 非 Tauri 演示模式 / WebView2 降级：空操作。
   }
-}
-
-/** 客户端自更新完成后的进程重启（官方 `plugin:process|restart`，未启用时由调用方提示手动重启）。 */
-export async function restartApp(): Promise<void> {
-  await tauriInvokePlugin('plugin:process|restart');
 }

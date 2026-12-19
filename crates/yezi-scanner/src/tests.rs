@@ -1519,8 +1519,11 @@ fn invalid_primary_source_is_replaced_by_valid_alternative() {
     assert_eq!(grouped.len(), 1);
     assert_eq!(grouped[0].scanned.source_kind, Some(SourceKind::Registry));
 
-    let kept = AppScanner::ensure_import_path(grouped.into_iter().next().unwrap())
-        .expect("valid npm alternative must survive an invalid primary");
+    let kept = AppScanner::ensure_import_path(
+        grouped.into_iter().next().unwrap(),
+        &crate::executable::ScanContext::default(),
+    )
+    .expect("valid npm alternative must survive an invalid primary");
     assert_eq!(kept.scanned.source_kind, Some(SourceKind::Npm));
     assert_eq!(kept.local_version, "1.2.3");
     assert!(kept.alternative_sources.is_empty());
@@ -1598,5 +1601,33 @@ fn scan_custom_dir_reads_desktop_entries_in_app_subdirs() {
     assert_eq!(
         motrix.display_icon.as_deref(),
         Some(app.join("motrix").to_string_lossy().as_ref())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn custom_directory_does_not_import_from_linked_directories() {
+    let temp = temp_test_dir(".scan-links-");
+    let inside = temp.path().join("inside");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("OnlyOutside.exe"), []).unwrap();
+    std::os::unix::fs::symlink(&outside, inside.join("linked")).unwrap();
+    std::fs::write(inside.join("Inside.AppImage"), []).unwrap();
+    let apps = super::custom_paths::scan_custom_dir(&inside);
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].display_name, "Inside");
+}
+
+#[test]
+fn crowded_custom_directory_stops_at_the_entry_budget() {
+    let dir = temp_test_dir(".scan-crowded-");
+    for i in 0..(super::scan_io::DIR_LIMIT + 7) {
+        std::fs::write(dir.path().join(format!("app{i}.AppImage")), []).unwrap();
+    }
+    assert_eq!(
+        super::custom_paths::scan_custom_dir(dir.path()).len(),
+        super::scan_io::DIR_LIMIT
     );
 }

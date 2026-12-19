@@ -1,4 +1,5 @@
 use super::*;
+use crate::stores::select_platform_counts;
 use crate::test_support::wait_until;
 use crate::theme;
 use gpui::{size, AppContext as _, TestAppContext, VisualTestContext};

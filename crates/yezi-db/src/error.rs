@@ -1,4 +1,5 @@
 use serde::{Serialize, Serializer};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// 结构化应用错误分类，供 GPUI 识别门禁（如 [`AppErrorKind::UnverifiedChecksum`]）与差异化提示。
@@ -21,7 +22,7 @@ pub enum AppErrorKind {
 }
 
 /// 应用统一错误类型（实现 `thiserror` + `Serialize` + `From` 转换链）。
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum AppError {
     #[error("{0}")]
     Message(String),
@@ -66,13 +67,13 @@ pub enum AppError {
     DebRepairDetails { message: String, choice: String },
 
     #[error(transparent)]
-    Database(#[from] rusqlite::Error),
+    Database(Arc<rusqlite::Error>),
 
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(Arc<std::io::Error>),
 
     #[error(transparent)]
-    Json(#[from] serde_json::Error),
+    Json(Arc<serde_json::Error>),
 
     #[error("{0}")]
     Http(String),
@@ -128,6 +129,22 @@ impl AppError {
 
     pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled(_) | Self::AuthorizationCancelled)
+    }
+}
+
+impl From<rusqlite::Error> for AppError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(Arc::new(error))
+    }
+}
+impl From<std::io::Error> for AppError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(Arc::new(error))
+    }
+}
+impl From<serde_json::Error> for AppError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Json(Arc::new(error))
     }
 }
 

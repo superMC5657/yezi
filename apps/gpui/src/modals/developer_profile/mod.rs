@@ -4,12 +4,13 @@ pub mod model;
 pub mod profile_header;
 pub mod repos_list;
 
-use crate::app_runtime::{spawn_core, YeziGlobal};
+use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{skeleton_box, EmptyState};
 use crate::i18n::{t, Locale};
 use crate::modals::developer_profile::model::{
-    partition_developer_repos, DeveloperRepoSort, OtherReposFilterOptions,
+    filter_and_sort_other_repos, partition_developer_repos, DeveloperRepoSort,
+    OtherReposFilterOptions, PartitionedRepos,
 };
 use crate::modals::developer_profile::profile_header::{render_profile_header, FollowUiState};
 use crate::modals::developer_profile::repos_list::{
@@ -26,14 +27,23 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 use yezi_core::models::{DeveloperProfile, GitHubAccountType};
 
+type FilteredRepos = Rc<Vec<yezi_core::models::DeveloperRepoItem>>;
+
 pub struct DeveloperProfileModal {
+    profile_read: TaskSlot,
+    following_read: TaskSlot,
     app_store: Entity<AppStore>,
     login: String,
+    reads_closed: bool,
     req_seq: u64,
-    profile: Option<DeveloperProfile>,
+    profile: Option<Rc<DeveloperProfile>>,
+    repos: Option<PartitionedRepos>,
+    has_forks: bool,
+    visible_repos: Option<(OtherReposFilterOptions, FilteredRepos)>,
+    list_revision: u64,
     is_loading: bool,
     load_error: Option<String>,
     is_following: bool,
@@ -79,10 +89,17 @@ impl DeveloperProfileModal {
         let subs = vec![sub_input, sub_store];
 
         let mut modal = Self {
+            profile_read: TaskSlot::default(),
+            following_read: TaskSlot::default(),
             app_store,
             login,
+            reads_closed: false,
             req_seq: 0,
             profile: None,
+            repos: None,
+            has_forks: false,
+            visible_repos: None,
+            list_revision: 0,
             is_loading: true,
             load_error: None,
             is_following: false,
@@ -104,18 +121,53 @@ impl DeveloperProfileModal {
     }
 
     pub fn profile(&self) -> Option<&DeveloperProfile> {
-        self.profile.as_ref()
+        self.profile.as_deref()
     }
 
     /// 注入档案载荷（供单测与 headless 验证离线横幅、截断提示及仓库点击切换）。
     pub fn set_profile_for_test(&mut self, profile: DeveloperProfile, cx: &mut Context<Self>) {
         self.is_loading = false;
         self.load_error = None;
-        self.profile = Some(profile);
+        self.replace_profile(profile);
         cx.notify();
     }
 
+    fn replace_profile(&mut self, profile: DeveloperProfile) {
+        let repos = partition_developer_repos(&profile.repos);
+        self.has_forks = repos.others.iter().any(|r| r.is_fork);
+        self.repos = Some(repos);
+        self.visible_repos = None;
+        self.profile = Some(Rc::new(profile));
+    }
+
+    fn visible_repos(&mut self) -> FilteredRepos {
+        if let Some((_, visible)) = self
+            .visible_repos
+            .as_ref()
+            .filter(|(key, _)| key == &self.filter_opts)
+        {
+            return visible.clone();
+        }
+        self.list_revision = self.list_revision.wrapping_add(1);
+        let visible = Rc::new(filter_and_sort_other_repos(
+            self.repos.as_ref().map_or(&[], |r| r.others.as_slice()),
+            &self.filter_opts,
+        ));
+        self.visible_repos = Some((self.filter_opts.clone(), visible.clone()));
+        visible
+    }
+
+    pub(crate) fn close_reads(&mut self) {
+        self.reads_closed = true;
+        self.profile_read.cancel();
+        self.following_read.cancel();
+    }
+
     pub fn load_profile(&mut self, cx: &mut Context<Self>) {
+        if self.reads_closed {
+            return;
+        }
+        self.following_read.cancel();
         let Some(global) = YeziGlobal::try_global(cx) else {
             self.is_loading = false;
             return;
@@ -132,11 +184,11 @@ impl DeveloperProfileModal {
 
         let core = Arc::clone(&global.core);
         let dev = self.login.clone();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move { core.forge().get_developer_profile(&dev).await },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.req_seq != seq {
                     return;
                 }
                 this.is_loading = false;
@@ -145,7 +197,7 @@ impl DeveloperProfileModal {
                         let is_org = profile.account_type == GitHubAccountType::Organization;
                         let is_offline = profile.is_offline_fallback;
                         let login_for_follow = profile.login.clone();
-                        this.profile = Some(profile);
+                        this.replace_profile(profile);
                         if !is_offline {
                             this.check_following(&login_for_follow, is_org, seq, cx);
                         }
@@ -156,8 +208,8 @@ impl DeveloperProfileModal {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.profile_read.replace(task);
     }
 
     fn check_following(
@@ -180,7 +232,7 @@ impl DeveloperProfileModal {
         self.follow_checking = true;
         let core = Arc::clone(&global.core);
         let login_owned = target_login.to_string();
-        spawn_core(
+        let task = spawn_core(
             cx,
             async move {
                 core.oauth()
@@ -188,7 +240,7 @@ impl DeveloperProfileModal {
                     .await
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if this.reads_closed || this.req_seq != seq {
                     return;
                 }
                 this.follow_checking = false;
@@ -197,8 +249,8 @@ impl DeveloperProfileModal {
                 }
                 cx.notify();
             },
-        )
-        .detach();
+        );
+        self.following_read.replace(task);
     }
 
     pub fn handle_follow_click(&mut self, cx: &mut Context<Self>) {
@@ -568,7 +620,11 @@ impl Render for DeveloperProfileModal {
                     .title(t(locale, "developer_profile.empty_repos"))
                     .into_any_element()
             } else {
-                let part = partition_developer_repos(&profile.repos);
+                let visible = self.visible_repos();
+                let part = self
+                    .repos
+                    .as_ref()
+                    .expect("profile and repo partition are replaced together");
                 v_flex()
                     .w_full()
                     .gap(px(20.0))
@@ -579,7 +635,10 @@ impl Render for DeveloperProfileModal {
                     ))
                     .child(render_public_repos_list(
                         PublicReposListProps {
-                            others: &part.others,
+                            others_len: part.others.len(),
+                            visible,
+                            revision: self.list_revision,
+                            has_forks: self.has_forks,
                             has_cataloged: !part.cataloged.is_empty(),
                             repos_truncated: profile.repos_truncated,
                             public_repos: profile.public_repos,
@@ -613,6 +672,132 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use gpui_component::Root;
     use yezi_core::models::DeveloperRepoItem;
+
+    #[gpui::test]
+    fn issue28_developer_profile_bounded_rows_and_sort(cx: &mut TestAppContext) {
+        use crate::frame_trace as trace;
+        let (modal, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                let modal =
+                    cx.new(|cx| DeveloperProfileModal::new(store, "alice".into(), window, cx));
+                modal.update(cx, |m, cx| {
+                    let mut p = sample_profile(false);
+                    let base = p.repos.pop().unwrap();
+                    p.repos.extend((0..200).map(|i| {
+                        let mut r = base.clone();
+                        r.name = format!("helper-{i:03}");
+                        r.id = format!("alice/{}", r.name);
+                        r.full_name = r.id.clone();
+                        r.stars = (200 - i) as u64;
+                        r.description = (i % 2 == 0).then(|| "A row with a description".repeat(3));
+                        r
+                    }));
+                    p.public_repos = 201;
+                    m.set_profile_for_test(p, cx);
+                });
+                (modal.clone(), Root::new(modal, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(gpui::size(px(1050.), px(720.)));
+        let draw = |v: &mut VisualTestContext| {
+            v.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+        };
+        for _ in 0..3 {
+            draw(&mut vcx);
+            vcx.run_until_parked();
+        }
+        trace::enable_for_test();
+        for _ in 0..6 {
+            draw(&mut vcx);
+        }
+        let repeat = trace::value("28.developer.filter");
+        let rows = trace::value("28.developer.row");
+        modal.update(&mut vcx, |m, cx| {
+            m.set_sort_by(DeveloperRepoSort::Stars, cx)
+        });
+        draw(&mut vcx);
+        let sort_changes = trace::value("28.developer.filter") - repeat;
+        eprintln!("28 developer frames=6 entries=200 filter={repeat} rows={rows} after_sort={sort_changes}");
+        assert!(rows > 0);
+        assert_eq!(repeat, 0);
+        assert!(rows < 150, "visible row bound violated: {rows}");
+        assert_eq!(sort_changes, 1);
+        use crate::components::app_card::press_card_key;
+        vcx.update(|window, cx| {
+            let search = modal.read(cx).search_input.clone();
+            window.focus(&search.read(cx).focus_handle(cx), cx);
+        });
+        let mut keyboard_row = 0;
+        for _ in 0..60 {
+            press_card_key(&mut vcx, "tab");
+            vcx.run_until_parked();
+            let rows = crate::views::viewport::record(|| draw(&mut vcx));
+            keyboard_row = rows
+                .iter()
+                .find(|row| row.y + row.height > row.clip.top() && row.y < row.clip.bottom())
+                .map_or(0, |row| row.start);
+            if keyboard_row > 10 {
+                break;
+            }
+        }
+        assert!(
+            (11..40).contains(&keyboard_row),
+            "Tab must focus and reveal repo rows after the initial virtual slice: {keyboard_row}"
+        );
+        let visible_row = |rows: &[crate::views::viewport::BuiltRow]| {
+            rows.iter()
+                .find(|row| row.y + row.height > row.clip.top() && row.y < row.clip.bottom())
+                .map_or(0, |row| row.start)
+        };
+        let mut keyboard_back = keyboard_row;
+        for _ in 0..60 {
+            press_card_key(&mut vcx, "shift-tab");
+            vcx.run_until_parked();
+            keyboard_back = visible_row(&crate::views::viewport::record(|| draw(&mut vcx)));
+            if keyboard_back + 3 < keyboard_row {
+                break;
+            }
+        }
+        assert!(
+            keyboard_back + 3 < keyboard_row,
+            "Shift+Tab must go back through real earlier virtual rows: {keyboard_back}"
+        );
+        eprintln!("28 developer keyboard reveal first row={keyboard_row}, back={keyboard_back}");
+        use gpui::{point, ScrollDelta, ScrollEvent};
+        let drawn = crate::views::viewport::record(|| draw(&mut vcx));
+        let first = drawn
+            .iter()
+            .find(|row| {
+                row.y + row.height / 2. > row.clip.top()
+                    && row.y + row.height / 2. < row.clip.bottom()
+            })
+            .expect("visible mouse target");
+        vcx.simulate_event(ScrollEvent {
+            position: point(first.clip.center().x, first.y + first.height / 2.),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-2600.))),
+            ..Default::default()
+        });
+        let rows = crate::views::viewport::record(|| draw(&mut vcx));
+        assert!(
+            rows.iter().any(|row| row.count == 200 && row.start > 15),
+            "wheel must paint later repository rows using the modal scroll: {rows:?}"
+        );
+        assert!(rows.len() < 35, "scroll must not build all rows");
+        let new_profile = sample_profile(false);
+        modal.update(&mut vcx, |m, cx| m.set_profile_for_test(new_profile, cx));
+        draw(&mut vcx);
+        assert_eq!(
+            modal.read_with(&vcx, |m, _| m.visible_repos.as_ref().unwrap().1.len()),
+            1
+        );
+    }
 
     fn sample_profile(is_offline_fallback: bool) -> DeveloperProfile {
         DeveloperProfile {
@@ -830,9 +1015,7 @@ mod tests {
         // Feed offline cached profile and verify offline status, partition, and filter toggles
         vcx.update(|window, cx| {
             modal.update(cx, |m, cx| {
-                m.is_loading = false;
-                m.load_error = None;
-                m.profile = Some(sample_profile(true));
+                m.set_profile_for_test(sample_profile(true), cx);
                 m.toggle_language_filter("Rust", cx);
                 assert_eq!(m.filter_opts.language_filter.as_deref(), Some("Rust"));
                 m.toggle_language_filter("Rust", cx);

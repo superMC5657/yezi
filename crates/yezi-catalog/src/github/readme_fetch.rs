@@ -3,59 +3,57 @@ use crate::github::models::GitHubRepoResponse;
 use crate::github::{CatalogService, GITHUB_API_BASE};
 use crate::models::ReadmeVariant;
 use reqwest::header::{HeaderValue, ACCEPT};
-use std::sync::LazyLock;
 
 /// README 变体复用缓存：`default_branch` 按 `owner/repo` 缓存，
 /// 根目录列表按 `owner/repo@branch` 缓存，TTL 与详情缓存挡位一致。
 /// 内存一次、无新表、无 schema 变更；失败静默降级（锁失败即视为未命中）。
-static DEFAULT_BRANCH_CACHE: LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, (String, i64)>>,
-> = LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+type BranchMemo = std::collections::HashMap<String, (String, i64)>;
 type RootPathsCache = std::collections::HashMap<String, (Vec<String>, i64)>;
-static ROOT_PATHS_CACHE: LazyLock<std::sync::Mutex<RootPathsCache>> =
-    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 type ReadmeVariantsMemo = std::collections::HashMap<String, (Vec<ReadmeVariant>, i64)>;
-static README_VARIANTS_MEMO: LazyLock<std::sync::Mutex<ReadmeVariantsMemo>> =
-    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-static README_EPOCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-static README_FLOOR_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static README_EPOCHS: LazyLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
-    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-#[cfg(test)]
-pub(crate) static README_MEMO_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) struct ReadmeMemo {
+    branches: std::sync::Mutex<BranchMemo>,
+    roots: std::sync::Mutex<RootPathsCache>,
+    variants: std::sync::Mutex<ReadmeVariantsMemo>,
+    sequence: std::sync::atomic::AtomicU64,
+    floor: std::sync::atomic::AtomicU64,
+    epochs: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+}
+
+impl Default for ReadmeMemo {
+    fn default() -> Self {
+        Self {
+            branches: Default::default(),
+            roots: Default::default(),
+            variants: Default::default(),
+            sequence: std::sync::atomic::AtomicU64::new(1),
+            floor: Default::default(),
+            epochs: Default::default(),
+        }
+    }
+}
 
 /// 内存表各自条目上限（分支、根目录、变体备忘与世代映射），避免长时运行无限增长。
 const README_MEMO_CAP: usize = 512;
 /// 根目录列举响应体字节上限（2 MiB），防止异常超大响应导致内存峰值。
 const MAX_ROOT_LIST_BYTES: usize = 2 * 1024 * 1024;
 
-/// 流式读取有限大小响应体：超过 `max_bytes` 或超时即返回 `None`。
-async fn read_bounded_bytes(
-    resp: reqwest::Response,
-    max_bytes: usize,
+async fn readme_api_get(
+    request: reqwest::RequestBuilder,
+    headers: &reqwest::header::HeaderMap,
     timeout: std::time::Duration,
-) -> Option<Vec<u8>> {
-    use futures_util::StreamExt;
-    if resp
-        .content_length()
-        .is_some_and(|len| len > max_bytes as u64)
-    {
-        return None;
-    }
-    let mut buf = Vec::with_capacity(8 * 1024);
-    let mut stream = resp.bytes_stream();
-    let res = tokio::time::timeout(timeout, async {
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res.ok()?;
-            if buf.len().saturating_add(chunk.len()) > max_bytes {
-                return None;
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Some(buf)
+    cap: usize,
+    ctx: &str,
+) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
+    use yezi_net::executor::{send, success_body};
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", headers);
+    let quota_order = quota.order();
+    send(request.headers(headers.clone()), timeout, cap, |resp| {
+        quota.observe(quota_order, resp.status().as_u16(), resp.headers());
+        auth_attempt.check_401(resp.status().as_u16(), ctx);
+        success_body(resp)
     })
-    .await;
-    res.ok().flatten()
+    .await
 }
 
 /// 有界写入：表满且为新键时先清过期条目，仍满则驱逐写入时间最早的一条。
@@ -95,252 +93,276 @@ fn readme_list_ttl_secs() -> i64 {
     d * 60
 }
 
+fn memo_app_key(app_id: &str) -> String {
+    format!("{}{}", crate::request_scope::memo_prefix(), app_id)
+}
+
 fn branch_cache_key(owner: &str, repo: &str) -> String {
-    format!(
+    memo_app_key(&format!(
         "{}/{}",
         owner.trim().to_lowercase(),
         repo.trim().to_lowercase()
-    )
+    ))
 }
 
 fn root_cache_key(owner: &str, repo: &str, branch: &str) -> String {
-    format!(
-        "{}/{}@{}",
-        owner.trim().to_lowercase(),
-        repo.trim().to_lowercase(),
-        branch.trim()
-    )
+    format!("{}@{}", branch_cache_key(owner, repo), branch.trim())
 }
 
-pub(crate) fn cached_default_branch(owner: &str, repo: &str, ttl_secs: i64) -> Option<String> {
-    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
-        return None;
-    }
-    let key = branch_cache_key(owner, repo);
-    let guard = DEFAULT_BRANCH_CACHE.lock().ok()?;
-    let (branch, at) = guard.get(&key)?.clone();
-    if branch.trim().is_empty() {
-        return None;
-    }
-    if crate::github::http::now_secs().saturating_sub(at) >= ttl_secs {
-        return None;
-    }
-    Some(branch)
-}
-
-pub(crate) fn store_default_branch(owner: &str, repo: &str, branch: &str, ttl_secs: i64) {
-    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
-        return;
-    }
-    let branch = branch.trim();
-    if branch.is_empty() {
-        return;
-    }
-    let key = branch_cache_key(owner, repo);
-    if let Ok(mut guard) = DEFAULT_BRANCH_CACHE.lock() {
-        insert_bounded(
-            &mut guard,
-            README_MEMO_CAP,
-            ttl_secs,
-            key,
-            branch.to_string(),
-            crate::github::http::now_secs(),
-        );
-    }
-}
-
-pub(crate) fn cached_root_paths(
-    owner: &str,
-    repo: &str,
-    branch: &str,
-    ttl_secs: i64,
-) -> Option<Vec<String>> {
-    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
-        return None;
-    }
-    let key = root_cache_key(owner, repo, branch);
-    let guard = ROOT_PATHS_CACHE.lock().ok()?;
-    let (paths, at) = guard.get(&key)?.clone();
-    if crate::github::http::now_secs().saturating_sub(at) >= ttl_secs {
-        return None;
-    }
-    Some(paths)
-}
-
-pub(crate) fn store_root_paths(
-    owner: &str,
-    repo: &str,
-    branch: &str,
-    paths: &[String],
-    ttl_secs: i64,
-) {
-    if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
-        return;
-    }
-    let key = root_cache_key(owner, repo, branch);
-    if let Ok(mut guard) = ROOT_PATHS_CACHE.lock() {
-        insert_bounded(
-            &mut guard,
-            README_MEMO_CAP,
-            ttl_secs,
-            key,
-            paths.to_vec(),
-            crate::github::http::now_secs(),
-        );
-    }
-}
-
-/// 读取当前应用的 README 缓存世代；在途请求完成后须校验世代未变才可回写缓存/DB。
-pub(crate) fn current_readme_epoch(clean_id: &str) -> u64 {
-    let floor = README_FLOOR_EPOCH.load(std::sync::atomic::Ordering::Acquire);
-    let key = clean_id.trim().to_lowercase();
-    if key.is_empty() {
-        return floor;
-    }
-    README_EPOCHS
-        .lock()
-        .ok()
-        .and_then(|g| g.get(&key).copied())
-        .unwrap_or(floor)
-        .max(floor)
-}
-
-/// 读取内存 README 变体备忘（TTL 命中且满足可选的最低写入时间戳 `min_written_at`）。
-/// 用于衔接并发 `get_app_details` 与 `get_readme_variants` 竞态，避免详情晚于变体落盘时把变体覆写为 NULL。
-pub(crate) fn cached_readme_variants_since(
-    clean_id: &str,
-    ttl_secs: i64,
-    min_written_at: Option<i64>,
-) -> Option<Vec<ReadmeVariant>> {
-    if ttl_secs <= 0 {
-        return None;
-    }
-    let key = clean_id.trim().to_lowercase();
-    if key.is_empty() {
-        return None;
-    }
-    let guard = README_VARIANTS_MEMO.lock().ok()?;
-    let (variants, at) = guard.get(&key)?;
-    if variants.is_empty() {
-        return None;
-    }
-    if crate::github::http::now_secs().saturating_sub(*at) >= ttl_secs {
-        return None;
-    }
-    if let Some(min_ts) = min_written_at {
-        if *at < min_ts {
+impl ReadmeMemo {
+    pub(crate) fn cached_default_branch(
+        &self,
+        owner: &str,
+        repo: &str,
+        ttl_secs: i64,
+    ) -> Option<String> {
+        if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
             return None;
         }
-    }
-    Some(variants.clone())
-}
-
-pub(crate) fn store_readme_variants_memo(
-    clean_id: &str,
-    variants: &[ReadmeVariant],
-    ttl_secs: i64,
-) {
-    store_readme_variants_memo_with_ts(
-        clean_id,
-        variants,
-        ttl_secs,
-        crate::github::http::now_secs(),
-    );
-}
-
-#[cfg(test)]
-pub(crate) fn store_readme_variants_memo_at(
-    clean_id: &str,
-    variants: &[ReadmeVariant],
-    ttl_secs: i64,
-    written_at: i64,
-) {
-    store_readme_variants_memo_with_ts(clean_id, variants, ttl_secs, written_at);
-}
-
-fn store_readme_variants_memo_with_ts(
-    clean_id: &str,
-    variants: &[ReadmeVariant],
-    ttl_secs: i64,
-    written_at: i64,
-) {
-    if variants.is_empty() || ttl_secs <= 0 {
-        return;
-    }
-    let key = clean_id.trim().to_lowercase();
-    if key.is_empty() {
-        return;
-    }
-    if let Ok(mut guard) = README_VARIANTS_MEMO.lock() {
-        insert_bounded(
-            &mut guard,
-            README_MEMO_CAP,
-            ttl_secs,
-            key,
-            variants.to_vec(),
-            written_at,
-        );
-    }
-}
-
-/// 强制刷新详情时清理该仓库的分支、根目录与变体内存缓存并推进世代，确保随后重拉直探远端且旧请求不回流。
-pub(crate) fn invalidate_readme_cache(owner: &str, repo: &str, clean_id: &str) {
-    let repo_key = (!owner.trim().is_empty() && !repo.trim().is_empty())
-        .then(|| branch_cache_key(owner, repo));
-    if let Some(ref repo_key) = repo_key {
-        let root_prefix = format!("{repo_key}@");
-        if let Ok(mut guard) = DEFAULT_BRANCH_CACHE.lock() {
-            guard.remove(repo_key);
+        let key = branch_cache_key(owner, repo);
+        let guard = self.branches.lock().ok()?;
+        let (branch, at) = guard.get(&key)?.clone();
+        if branch.trim().is_empty() {
+            return None;
         }
-        if let Ok(mut guard) = ROOT_PATHS_CACHE.lock() {
-            guard.retain(|k, _| !k.starts_with(&root_prefix));
+        if crate::github::http::now_secs().saturating_sub(at) >= ttl_secs {
+            return None;
+        }
+        Some(branch)
+    }
+
+    pub(crate) fn store_default_branch(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        ttl_secs: i64,
+    ) {
+        if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
+            return;
+        }
+        let branch = branch.trim();
+        if branch.is_empty() {
+            return;
+        }
+        let key = branch_cache_key(owner, repo);
+        if let Ok(mut guard) = self.branches.lock() {
+            insert_bounded(
+                &mut guard,
+                README_MEMO_CAP,
+                ttl_secs,
+                key,
+                branch.to_string(),
+                crate::github::http::now_secs(),
+            );
         }
     }
-    let id_key = clean_id.trim().to_lowercase();
-    if let Ok(mut guard) = README_VARIANTS_MEMO.lock() {
-        if !id_key.is_empty() {
-            guard.remove(&id_key);
+
+    pub(crate) fn cached_root_paths(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        ttl_secs: i64,
+    ) -> Option<Vec<String>> {
+        if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
+            return None;
         }
-        if let Some(ref repo_key) = repo_key {
-            guard.remove(repo_key);
+        let key = root_cache_key(owner, repo, branch);
+        let guard = self.roots.lock().ok()?;
+        let (paths, at) = guard.get(&key)?.clone();
+        if crate::github::http::now_secs().saturating_sub(at) >= ttl_secs {
+            return None;
+        }
+        Some(paths)
+    }
+
+    pub(crate) fn store_root_paths(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        paths: &[String],
+        ttl_secs: i64,
+    ) {
+        if ttl_secs <= 0 || owner.trim().is_empty() || repo.trim().is_empty() {
+            return;
+        }
+        let key = root_cache_key(owner, repo, branch);
+        if let Ok(mut guard) = self.roots.lock() {
+            insert_bounded(
+                &mut guard,
+                README_MEMO_CAP,
+                ttl_secs,
+                key,
+                paths.to_vec(),
+                crate::github::http::now_secs(),
+            );
         }
     }
-    let next_epoch = README_EPOCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    if let Ok(mut guard) = README_EPOCHS.lock() {
-        if guard.len() >= README_MEMO_CAP {
-            if let Some((oldest_key, oldest_epoch)) = guard
-                .iter()
-                .min_by_key(|(_, e)| *e)
-                .map(|(k, e)| (k.clone(), *e))
-            {
-                guard.remove(&oldest_key);
-                README_FLOOR_EPOCH.fetch_max(oldest_epoch, std::sync::atomic::Ordering::AcqRel);
+
+    /// 读取当前应用的 README 缓存世代；在途请求完成后须校验世代未变才可回写缓存/DB。
+    pub(crate) fn current_readme_epoch(&self, clean_id: &str) -> u64 {
+        let floor = self.floor.load(std::sync::atomic::Ordering::Acquire);
+        let key = clean_id.trim().to_lowercase();
+        if key.is_empty() {
+            return floor;
+        }
+        self.epochs
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&memo_app_key(&key)).copied())
+            .unwrap_or(floor)
+            .max(floor)
+    }
+
+    /// 读取内存 README 变体备忘（TTL 命中且满足可选的最低写入时间戳 `min_written_at`）。
+    /// 用于衔接并发 `get_app_details` 与 `get_readme_variants` 竞态，避免详情晚于变体落盘时把变体覆写为 NULL。
+    pub(crate) fn cached_readme_variants_since(
+        &self,
+        clean_id: &str,
+        ttl_secs: i64,
+        min_written_at: Option<i64>,
+    ) -> Option<Vec<ReadmeVariant>> {
+        if ttl_secs <= 0 {
+            return None;
+        }
+        let key = clean_id.trim().to_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        let guard = self.variants.lock().ok()?;
+        let (variants, at) = guard.get(&memo_app_key(&key))?;
+        if variants.is_empty() {
+            return None;
+        }
+        if crate::github::http::now_secs().saturating_sub(*at) >= ttl_secs {
+            return None;
+        }
+        if let Some(min_ts) = min_written_at {
+            if *at < min_ts {
+                return None;
             }
         }
-        if !id_key.is_empty() {
-            guard.insert(id_key, next_epoch);
-        }
-        if let Some(repo_key) = repo_key {
-            guard.insert(repo_key, next_epoch);
-        }
+        Some(variants.clone())
     }
-}
 
-/// 登出 / 401 吊销 OAuth 会话时清空全部内存 README 缓存并提升全局基线世代，防止私有内容残留。
-pub(crate) fn clear_readme_memo_caches() {
-    let next_epoch = README_EPOCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    README_FLOOR_EPOCH.fetch_max(next_epoch, std::sync::atomic::Ordering::AcqRel);
-    if let Ok(mut guard) = DEFAULT_BRANCH_CACHE.lock() {
-        guard.clear();
+    pub(crate) fn store_readme_variants_memo(
+        &self,
+        clean_id: &str,
+        variants: &[ReadmeVariant],
+        ttl_secs: i64,
+    ) {
+        self.store_readme_variants_memo_with_ts(
+            clean_id,
+            variants,
+            ttl_secs,
+            crate::github::http::now_secs(),
+        );
     }
-    if let Ok(mut guard) = ROOT_PATHS_CACHE.lock() {
-        guard.clear();
+
+    #[cfg(test)]
+    pub(crate) fn store_readme_variants_memo_at(
+        &self,
+        clean_id: &str,
+        variants: &[ReadmeVariant],
+        ttl_secs: i64,
+        written_at: i64,
+    ) {
+        self.store_readme_variants_memo_with_ts(clean_id, variants, ttl_secs, written_at);
     }
-    if let Ok(mut guard) = README_VARIANTS_MEMO.lock() {
-        guard.clear();
+
+    fn store_readme_variants_memo_with_ts(
+        &self,
+        clean_id: &str,
+        variants: &[ReadmeVariant],
+        ttl_secs: i64,
+        written_at: i64,
+    ) {
+        if variants.is_empty() || ttl_secs <= 0 {
+            return;
+        }
+        let key = clean_id.trim().to_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.variants.lock() {
+            insert_bounded(
+                &mut guard,
+                README_MEMO_CAP,
+                ttl_secs,
+                memo_app_key(&key),
+                variants.to_vec(),
+                written_at,
+            );
+        }
     }
-    if let Ok(mut guard) = README_EPOCHS.lock() {
-        guard.clear();
+
+    /// 强制刷新详情时清理该仓库的分支、根目录与变体内存缓存并推进世代，确保随后重拉直探远端且旧请求不回流。
+    pub(crate) fn invalidate_readme_cache(&self, owner: &str, repo: &str, clean_id: &str) {
+        let repo_key = (!owner.trim().is_empty() && !repo.trim().is_empty())
+            .then(|| branch_cache_key(owner, repo));
+        if let Some(ref repo_key) = repo_key {
+            let root_prefix = format!("{repo_key}@");
+            if let Ok(mut guard) = self.branches.lock() {
+                guard.remove(repo_key);
+            }
+            if let Ok(mut guard) = self.roots.lock() {
+                guard.retain(|k, _| !k.starts_with(&root_prefix));
+            }
+        }
+        let id_key = clean_id.trim().to_lowercase();
+        if let Ok(mut guard) = self.variants.lock() {
+            if !id_key.is_empty() {
+                guard.remove(&memo_app_key(&id_key));
+            }
+            if let Some(ref repo_key) = repo_key {
+                guard.remove(repo_key);
+            }
+        }
+        let next_epoch = self
+            .sequence
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut guard) = self.epochs.lock() {
+            if guard.len() >= README_MEMO_CAP {
+                if let Some((oldest_key, oldest_epoch)) = guard
+                    .iter()
+                    .min_by_key(|(_, e)| *e)
+                    .map(|(k, e)| (k.clone(), *e))
+                {
+                    guard.remove(&oldest_key);
+                    self.floor
+                        .fetch_max(oldest_epoch, std::sync::atomic::Ordering::AcqRel);
+                }
+            }
+            if !id_key.is_empty() {
+                guard.insert(memo_app_key(&id_key), next_epoch);
+            }
+            if let Some(repo_key) = repo_key {
+                guard.insert(repo_key, next_epoch);
+            }
+        }
+    }
+
+    /// 登出 / 401 吊销 OAuth 会话时清空全部内存 README 缓存并提升全局基线世代，防止私有内容残留。
+    pub(crate) fn clear_readme_memo_caches(&self) {
+        let next_epoch = self
+            .sequence
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.floor
+            .fetch_max(next_epoch, std::sync::atomic::Ordering::AcqRel);
+        if let Ok(mut guard) = self.branches.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.roots.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.variants.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.epochs.lock() {
+            guard.clear();
+        }
     }
 }
 
@@ -354,19 +376,19 @@ async fn fetch_repo_default_branch(
 ) -> Option<String> {
     let canonical = crate::github::github_repo_endpoint(owner, repo);
     let url = CatalogService::request_url(&canonical, api_base);
-    let span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&url).headers(headers.clone()).send();
-    let resp = tokio::time::timeout(api_timeout, req).await.ok()?.ok()?;
-    span.notify(&resp, "github.com");
-    crate::check_auth_expired(
-        resp.status().as_u16(),
+    let resp = readme_api_get(
+        client.get(&url),
+        headers,
+        api_timeout,
+        MAX_ROOT_LIST_BYTES,
         &format!("op=readme-repo owner={owner} repo={repo}"),
-    );
+    )
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }
     resp.json::<GitHubRepoResponse>()
-        .await
         .ok()
         .and_then(|r| r.default_branch)
         .map(|b| b.trim().to_string())
@@ -391,17 +413,32 @@ async fn list_root_paths(
         urlencoding::encode(branch)
     );
     let contents_url = CatalogService::request_url(&canonical_contents, api_base);
-    let span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&contents_url).headers(headers.clone()).send();
-    if let Ok(Ok(resp)) = tokio::time::timeout(api_timeout, req).await {
-        span.notify(&resp, "github.com");
-        crate::check_auth_expired(
-            resp.status().as_u16(),
-            &format!("op=readme-contents owner={owner} repo={repo}"),
-        );
+    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", headers);
+    let quota_order = quota.order();
+    let mut got_success = false;
+    let contents = yezi_net::executor::send(
+        client.get(&contents_url).headers(headers.clone()),
+        api_timeout,
+        MAX_ROOT_LIST_BYTES,
+        |resp| {
+            got_success = resp.status().is_success();
+            quota.observe(quota_order, resp.status().as_u16(), resp.headers());
+            auth_attempt.check_401(
+                resp.status().as_u16(),
+                &format!("op=readme-contents owner={owner} repo={repo}"),
+            );
+            yezi_net::executor::success_body(resp)
+        },
+    )
+    .await;
+    // A successful listing with an unreadable body is not a missing endpoint.
+    if contents.is_err() && got_success {
+        return None;
+    }
+    if let Ok(resp) = contents {
         if resp.status().is_success() {
-            let bytes = read_bounded_bytes(resp, MAX_ROOT_LIST_BYTES, api_timeout).await?;
-            if let Ok(entries) = serde_json::from_slice::<Vec<ContentsEntry>>(&bytes) {
+            if let Ok(entries) = resp.json::<Vec<ContentsEntry>>() {
                 let mut paths = Vec::new();
                 for e in entries {
                     if e.entry_type.as_deref() == Some("dir") {
@@ -427,19 +464,19 @@ async fn list_root_paths(
         urlencoding::encode(branch)
     );
     let tree_url = CatalogService::request_url(&canonical_tree, api_base);
-    let tree_span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&tree_url).headers(headers.clone()).send();
-    let resp = tokio::time::timeout(api_timeout, req).await.ok()?.ok()?;
-    tree_span.notify(&resp, "github.com");
-    crate::check_auth_expired(
-        resp.status().as_u16(),
+    let resp = readme_api_get(
+        client.get(&tree_url),
+        headers,
+        api_timeout,
+        MAX_ROOT_LIST_BYTES,
         &format!("op=readme-trees owner={owner} repo={repo}"),
-    );
+    )
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let bytes = read_bounded_bytes(resp, MAX_ROOT_LIST_BYTES, api_timeout).await?;
-    match serde_json::from_slice::<GitTreeResponse>(&bytes) {
+    match resp.json::<GitTreeResponse>() {
         Ok(tree) => {
             let paths = tree
                 .tree
@@ -482,19 +519,20 @@ async fn fetch_readme_text(
         ACCEPT,
         HeaderValue::from_static("application/vnd.github.v3.raw"),
     );
-    let span = crate::forge::http::HttpSpan::start();
-    let req = client.get(&url).headers(raw_headers).send();
-    if let Ok(Ok(resp)) = tokio::time::timeout(api_timeout, req).await {
-        span.notify(&resp, "github.com");
-        crate::check_auth_expired(
-            resp.status().as_u16(),
-            &format!("op=readme-raw owner={owner} repo={repo}"),
-        );
+    use yezi_net::executor::{send, success_body, MAX_TEXT_BYTES};
+    if let Ok(resp) = readme_api_get(
+        client.get(&url),
+        &raw_headers,
+        api_timeout,
+        MAX_TEXT_BYTES,
+        &format!("op=readme-raw owner={owner} repo={repo}"),
+    )
+    .await
+    {
         if resp.status().is_success() {
-            if let Ok(text) = resp.text().await {
-                if !text.trim().is_empty() {
-                    return Some(text);
-                }
+            let text = resp.text();
+            if !text.trim().is_empty() {
+                return Some(text);
             }
         }
     }
@@ -514,14 +552,14 @@ async fn fetch_readme_text(
         reqwest::header::USER_AGENT,
         crate::forge::http::USER_AGENT_VALUE,
     );
-    let resp = tokio::time::timeout(api_timeout, req.send())
+    let resp = send(req, api_timeout, MAX_TEXT_BYTES, success_body)
         .await
-        .ok()?
         .ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    resp.text().await.ok().filter(|t| !t.trim().is_empty())
+    let text = resp.text();
+    (!text.trim().is_empty()).then_some(text)
 }
 
 impl CatalogService {
@@ -535,12 +573,47 @@ impl CatalogService {
         api_base: Option<&str>,
         ttl_secs: Option<i64>,
     ) -> Result<Vec<ReadmeVariant>, String> {
+        struct ReadmeText;
+        let credential = crate::request_scope::CredentialKey::current(token);
+        let id = crate::forge::canonical_app_id(app_id).unwrap_or_else(|| app_id.trim().to_owned());
+        crate::request_scope::memo_scope(credential.clone(), async {
+            let key = (
+                id.clone(),
+                credential.clone(),
+                api_base.map(str::to_owned),
+                ttl_secs,
+                self.context.readme.current_readme_epoch(&id),
+            );
+            let table = self
+                .context
+                .flights
+                .get::<ReadmeText, _, Result<Vec<ReadmeVariant>, String>>();
+            let result = table
+                .run(key, || {
+                    self.fetch_readme_variants_once(&id, token, api_base, ttl_secs)
+                })
+                .await;
+            if !credential.is_current() {
+                return Err("登录会话已更改，忽略旧请求结果".into());
+            }
+            result.as_ref().clone()
+        })
+        .await
+    }
+
+    async fn fetch_readme_variants_once(
+        &self,
+        app_id: &str,
+        token: Option<&str>,
+        api_base: Option<&str>,
+        ttl_secs: Option<i64>,
+    ) -> Result<Vec<ReadmeVariant>, String> {
         // canonical 归一 + 目录外坐标合成（external_synth），未知标识直接拒绝。
         let coords = self.get_repo_coordinates(app_id)?;
         let (owner, repo) = (coords.owner, coords.repo);
         let clean_key = crate::forge::canonical_app_id(app_id)
-            .unwrap_or_else(|| branch_cache_key(&owner, &repo));
-        let start_epoch = current_readme_epoch(&clean_key);
+            .unwrap_or_else(|| format!("{owner}/{repo}").to_lowercase());
+        let start_epoch = self.context.readme.current_readme_epoch(&clean_key);
 
         // 测试覆写 api_base 或调用方传入 ttl <= 0 时跳过复用缓存。
         let list_ttl = if api_base.is_some_and(|b| !b.trim().is_empty()) {
@@ -551,12 +624,16 @@ impl CatalogService {
         let use_cache = list_ttl > 0;
 
         let api_timeout = crate::github::http::api_timeout();
-        let client = crate::forge::http::api_client(api_timeout.as_secs());
+        let client = crate::forge::http::api_client();
         let headers = crate::github::http::token_headers(token);
 
         // default_branch 在 TTL 内复用，key 按 repo（大小写收敛）。
         let default_branch = if use_cache {
-            if let Some(cached) = cached_default_branch(&owner, &repo, list_ttl) {
+            if let Some(cached) = self
+                .context
+                .readme
+                .cached_default_branch(&owner, &repo, list_ttl)
+            {
                 Some(cached)
             } else {
                 let fetched = fetch_repo_default_branch(
@@ -569,8 +646,10 @@ impl CatalogService {
                 )
                 .await;
                 if let Some(ref b) = fetched {
-                    if current_readme_epoch(&clean_key) == start_epoch {
-                        store_default_branch(&owner, &repo, b, list_ttl);
+                    if self.context.readme.current_readme_epoch(&clean_key) == start_epoch {
+                        self.context
+                            .readme
+                            .store_default_branch(&owner, &repo, b, list_ttl);
                     }
                 }
                 fetched
@@ -594,7 +673,11 @@ impl CatalogService {
         for branch in &branches {
             // contents 列表结果在 TTL 内复用，key 按 repo+branch。
             let paths_opt = if use_cache {
-                if let Some(cached) = cached_root_paths(&owner, &repo, branch, list_ttl) {
+                if let Some(cached) = self
+                    .context
+                    .readme
+                    .cached_root_paths(&owner, &repo, branch, list_ttl)
+                {
                     Some(cached)
                 } else {
                     let fetched = list_root_paths(
@@ -608,8 +691,10 @@ impl CatalogService {
                     )
                     .await;
                     if let Some(ref paths) = fetched {
-                        if current_readme_epoch(&clean_key) == start_epoch {
-                            store_root_paths(&owner, &repo, branch, paths, list_ttl);
+                        if self.context.readme.current_readme_epoch(&clean_key) == start_epoch {
+                            self.context
+                                .readme
+                                .store_root_paths(&owner, &repo, branch, paths, list_ttl);
                         }
                     }
                     fetched
@@ -996,12 +1081,12 @@ mod tests {
 
     #[test]
     fn readme_variants_memo_respects_ttl_min_written_at_and_invalidate() {
-        let _guard = super::README_MEMO_TEST_LOCK.blocking_lock();
+        let memo = super::ReadmeMemo::default();
         let id = "memo-owner/memo-repo";
-        super::invalidate_readme_cache("memo-owner", "memo-repo", id);
-        let initial_epoch = super::current_readme_epoch(id);
-        super::store_readme_variants_memo(id, &[], 3600);
-        assert!(super::cached_readme_variants_since(id, 3600, None).is_none());
+        memo.invalidate_readme_cache("memo-owner", "memo-repo", id);
+        let initial_epoch = memo.current_readme_epoch(id);
+        memo.store_readme_variants_memo(id, &[], 3600);
+        assert!(memo.cached_readme_variants_since(id, 3600, None).is_none());
 
         let before = crate::github::http::now_secs();
         let variants = vec![crate::models::ReadmeVariant {
@@ -1010,16 +1095,20 @@ mod tests {
             markdown: "# 中文".to_string(),
         }];
         // ttl_secs = 0 不入缓存也不命中（含 branch 与 root_paths）
-        super::store_readme_variants_memo(id, &variants, 0);
-        super::store_default_branch("memo-owner", "memo-repo", "main", 0);
-        super::store_root_paths("memo-owner", "memo-repo", "main", &["README.md".into()], 0);
-        assert!(super::cached_readme_variants_since(id, 3600, None).is_none());
-        assert!(super::cached_default_branch("memo-owner", "memo-repo", 3600).is_none());
-        assert!(super::cached_root_paths("memo-owner", "memo-repo", "main", 3600).is_none());
+        memo.store_readme_variants_memo(id, &variants, 0);
+        memo.store_default_branch("memo-owner", "memo-repo", "main", 0);
+        memo.store_root_paths("memo-owner", "memo-repo", "main", &["README.md".into()], 0);
+        assert!(memo.cached_readme_variants_since(id, 3600, None).is_none());
+        assert!(memo
+            .cached_default_branch("memo-owner", "memo-repo", 3600)
+            .is_none());
+        assert!(memo
+            .cached_root_paths("memo-owner", "memo-repo", "main", 3600)
+            .is_none());
 
-        super::store_readme_variants_memo(id, &variants, 3600);
-        super::store_default_branch("memo-owner", "memo-repo", "main", 3600);
-        super::store_root_paths(
+        memo.store_readme_variants_memo(id, &variants, 3600);
+        memo.store_default_branch("memo-owner", "memo-repo", "main", 3600);
+        memo.store_root_paths(
             "memo-owner",
             "memo-repo",
             "main",
@@ -1028,44 +1117,54 @@ mod tests {
         );
 
         assert!(
-            super::cached_readme_variants_since(id, 0, None).is_none(),
+            memo.cached_readme_variants_since(id, 0, None).is_none(),
             "ttl=0 must bypass memo"
         );
-        let hit = super::cached_readme_variants_since("Memo-Owner/Memo-Repo", 3600, Some(before))
+        let hit = memo
+            .cached_readme_variants_since("Memo-Owner/Memo-Repo", 3600, Some(before))
             .expect("memo written at or after min_written_at must hit");
         assert_eq!(hit.len(), 1);
         assert_eq!(hit[0].lang, "zh-CN");
         assert!(
-            super::cached_readme_variants_since(id, 3600, Some(before + 60)).is_none(),
+            memo.cached_readme_variants_since(id, 3600, Some(before + 60))
+                .is_none(),
             "memo older than min_written_at must not be reused across version bumps"
         );
 
-        super::invalidate_readme_cache("memo-owner", "memo-repo", id);
-        assert!(super::current_readme_epoch(id) > initial_epoch);
-        assert!(super::cached_readme_variants_since(id, 3600, None).is_none());
-        assert!(super::cached_default_branch("memo-owner", "memo-repo", 3600).is_none());
-        assert!(super::cached_root_paths("memo-owner", "memo-repo", "main", 3600).is_none());
+        memo.invalidate_readme_cache("memo-owner", "memo-repo", id);
+        assert!(memo.current_readme_epoch(id) > initial_epoch);
+        assert!(memo.cached_readme_variants_since(id, 3600, None).is_none());
+        assert!(memo
+            .cached_default_branch("memo-owner", "memo-repo", 3600)
+            .is_none());
+        assert!(memo
+            .cached_root_paths("memo-owner", "memo-repo", "main", 3600)
+            .is_none());
 
-        super::store_readme_variants_memo(id, &variants, 3600);
-        super::store_default_branch("memo-owner", "memo-repo", "main", 3600);
-        super::store_root_paths(
+        memo.store_readme_variants_memo(id, &variants, 3600);
+        memo.store_default_branch("memo-owner", "memo-repo", "main", 3600);
+        memo.store_root_paths(
             "memo-owner",
             "memo-repo",
             "main",
             &["README.md".into()],
             3600,
         );
-        let pre_clear_epoch = super::current_readme_epoch(id);
-        super::clear_readme_memo_caches();
-        assert!(super::current_readme_epoch(id) > pre_clear_epoch);
-        assert!(super::cached_readme_variants_since(id, 3600, None).is_none());
-        assert!(super::cached_default_branch("memo-owner", "memo-repo", 3600).is_none());
-        assert!(super::cached_root_paths("memo-owner", "memo-repo", "main", 3600).is_none());
+        let pre_clear_epoch = memo.current_readme_epoch(id);
+        memo.clear_readme_memo_caches();
+        assert!(memo.current_readme_epoch(id) > pre_clear_epoch);
+        assert!(memo.cached_readme_variants_since(id, 3600, None).is_none());
+        assert!(memo
+            .cached_default_branch("memo-owner", "memo-repo", 3600)
+            .is_none());
+        assert!(memo
+            .cached_root_paths("memo-owner", "memo-repo", "main", 3600)
+            .is_none());
 
         // 空 owner/repo 兜底调用不得往 README_EPOCHS 写入 "/" 键
-        let fallback_epoch = super::current_readme_epoch("acme/fallback");
-        super::invalidate_readme_cache("", "", "acme/fallback");
-        assert!(super::current_readme_epoch("acme/fallback") > fallback_epoch);
-        assert!(!super::README_EPOCHS.lock().unwrap().contains_key("/"));
+        let fallback_epoch = memo.current_readme_epoch("acme/fallback");
+        memo.invalidate_readme_cache("", "", "acme/fallback");
+        assert!(memo.current_readme_epoch("acme/fallback") > fallback_epoch);
+        assert!(!memo.epochs.lock().unwrap().contains_key("/"));
     }
 }

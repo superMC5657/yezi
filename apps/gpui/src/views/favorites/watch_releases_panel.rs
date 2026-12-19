@@ -12,12 +12,14 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{AppSummary, WatchUpdatedPayload};
 
 /// 按关注签相同的 `selected_platforms` 与页内 `search_query` 过滤待处理提醒；
 /// 已在 `pool_apps` 内的提醒必须出现在当前可见的 `watched_apps` 中，不在池内的按搜索词匹配。
+#[cfg(test)]
 pub fn filter_visible_watch_notifications(
     notifications: &[WatchUpdatedPayload],
     pool_apps: &[AppSummary],
@@ -34,13 +36,27 @@ pub fn filter_visible_watch_notifications(
         .map(|a| canonical_lookup_id(&a.core.id))
         .filter(|k| !k.is_empty())
         .collect();
+    filter_watch_notifications_by(
+        notifications,
+        |key| pool_ids.contains(key),
+        &visible_ids,
+        search_query,
+    )
+}
+
+pub(super) fn filter_watch_notifications_by(
+    notifications: &[WatchUpdatedPayload],
+    in_pool: impl Fn(&str) -> bool,
+    visible_ids: &HashSet<String>,
+    search_query: &str,
+) -> Vec<WatchUpdatedPayload> {
     let q = search_query.trim().to_lowercase();
 
     notifications
         .iter()
         .filter(|n| {
             let key = canonical_lookup_id(&n.app_id);
-            if pool_ids.contains(&key) {
+            if in_pool(&key) {
                 return visible_ids.contains(&key);
             }
             if q.is_empty() {
@@ -52,9 +68,9 @@ pub fn filter_visible_watch_notifications(
         .collect()
 }
 
-pub fn render_watch_releases_panel(
+pub fn render_watch_releases_panel<'a>(
     notifications: &[WatchUpdatedPayload],
-    pool_apps: &[AppSummary],
+    lookup: impl Fn(&str) -> Option<Cow<'a, AppSummary>>,
     app_store: Entity<AppStore>,
     locale: Locale,
     theme: &YeziTheme,
@@ -63,10 +79,6 @@ pub fn render_watch_releases_panel(
         return None;
     }
     let palette = &theme.palette;
-    let pool_by_id: HashMap<String, &AppSummary> = pool_apps
-        .iter()
-        .map(|a| (canonical_lookup_id(&a.core.id), a))
-        .collect();
     let total = notifications.len();
 
     Some(
@@ -103,12 +115,13 @@ pub fn render_watch_releases_panel(
                     .overflow_hidden()
                     .children(notifications.iter().enumerate().map(|(ix, n)| {
                         let key = canonical_lookup_id(&n.app_id);
-                        let entry = pool_by_id.get(&key).copied();
+                        let entry = lookup(&key);
                         let display_name = entry
+                            .as_deref()
                             .map(|e| e.core.name.clone())
                             .filter(|s| !s.trim().is_empty())
                             .unwrap_or_else(|| n.app_id.clone());
-                        let raw_icon = entry.map(|e| e.core.icon.as_str()).unwrap_or("");
+                        let raw_icon = entry.as_deref().map(|e| e.core.icon.as_str()).unwrap_or("");
                         let mut icon_frame = AppIconFrame::new(display_name.clone())
                             .app_id(n.app_id.clone())
                             .size(AppIconFrameSize::Sm);

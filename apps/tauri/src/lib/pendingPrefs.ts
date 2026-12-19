@@ -1,86 +1,45 @@
-/** Pending 草稿表单折叠分节偏好读写（兼容旧存储键与 `optional` 字段别名迁移）。 */
+/** The SQLite wire uses the same section keys as GPUI: b and c. */
+import { createUiPreference, readLegacyPreference } from '../services/uiPreferences';
 
 export const PENDING_SECTION_PREFS_STORAGE_KEY = 'yezi:pending.sectionPrefs';
-/** 兼容读取用的存储键别名。 */
 export const PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY = 'yezi:pending_section_prefs';
 
-function readStored(key: string): string | null {
+type PendingSectionPrefs = { supplemental: boolean; runtime: boolean };
+const DEFAULTS = { supplemental: true, runtime: false };
+
+function parse(raw: string | null): PendingSectionPrefs | null {
+  if (raw === null) return null;
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(key);
-    }
-  } catch {
-    // localStorage 不可用时回退默认值
-  }
-  return null;
-}
-
-function writeStored(key: string, value: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(key, value);
-    }
-  } catch {
-    // 持久化失败静默忽略（预览/隐私模式）
-  }
-}
-
-function removeStored(key: string): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.removeItem(key);
-    }
-  } catch {
-    // 忽略
-  }
-}
-
-/** 表单 B/C 分节展开偏好（A 核心必填恒展开，不进持久化）。 */
-interface PendingSectionPrefs {
-  /** B 补充信息（默认展开）。 */
-  supplemental: boolean;
-  /** C 运行时与目录（默认折叠）。 */
-  runtime: boolean;
-}
-
-const DEFAULT_SECTION_PREFS: PendingSectionPrefs = { supplemental: true, runtime: false };
-
-function normalizeSectionPrefs(parsed: unknown): PendingSectionPrefs {
-  const obj = (parsed ?? {}) as Record<string, unknown>;
-  // 兼容别名字段 `optional`（按 supplemental 语义解析）。
-  const supplemental =
-    typeof obj.supplemental === 'boolean'
-      ? obj.supplemental
-      : typeof obj.optional === 'boolean'
-        ? obj.optional
-        : DEFAULT_SECTION_PREFS.supplemental;
-  const runtime = typeof obj.runtime === 'boolean' ? obj.runtime : DEFAULT_SECTION_PREFS.runtime;
-  return { supplemental, runtime };
-}
-
-function parseSectionPrefs(raw: string | null): PendingSectionPrefs | null {
-  if (!raw) return null;
-  try {
-    return normalizeSectionPrefs(JSON.parse(raw));
+    const row = JSON.parse(raw);
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) return null;
+    return {
+      supplemental: [row.b, row.supplemental, row.optional].find((v) => typeof v === 'boolean') ?? DEFAULTS.supplemental,
+      runtime: [row.c, row.runtime].find((v) => typeof v === 'boolean') ?? DEFAULTS.runtime,
+    };
   } catch {
     return null;
   }
 }
 
-/** 读分节偏好：标准 key 优先，别名 key 命中则迁移写标准 key，缺省回退默认值。 */
-export function getPendingSectionPrefs(): PendingSectionPrefs {
-  const fresh = parseSectionPrefs(readStored(PENDING_SECTION_PREFS_STORAGE_KEY));
-  if (fresh) return fresh;
-  const legacy = parseSectionPrefs(readStored(PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY));
-  if (legacy) {
-    setPendingSectionPrefs(legacy);
-    return legacy;
-  }
-  return { ...DEFAULT_SECTION_PREFS };
+function encode({ supplemental, runtime }: PendingSectionPrefs) {
+  return JSON.stringify({ b: supplemental, c: runtime });
 }
 
-/** 写分节偏好到标准 key（同步清理别名 key）。 */
+const pendingPreference = createUiPreference(
+  'ui.pending.section_prefs', PENDING_SECTION_PREFS_STORAGE_KEY, () => {
+    const legacy = parse(readLegacyPreference(PENDING_SECTION_PREFS_STORAGE_KEY))
+      ?? parse(readLegacyPreference(PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY));
+    return legacy ? encode(legacy) : null;
+  },
+);
+
+export const hydratePendingSectionPrefs = pendingPreference.hydrate;
+export const pendingSectionPrefsReady = pendingPreference.isReady;
+
+export function getPendingSectionPrefs(): PendingSectionPrefs {
+  return parse(pendingPreference.read()) ?? DEFAULTS;
+}
+
 export function setPendingSectionPrefs(prefs: PendingSectionPrefs): void {
-  writeStored(PENDING_SECTION_PREFS_STORAGE_KEY, JSON.stringify(prefs));
-  removeStored(PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY);
+  pendingPreference.write(encode(prefs));
 }

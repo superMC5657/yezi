@@ -1,7 +1,9 @@
 /** 测试 App 级平台筛选状态、localStorage 持久化与跨视图计数一致性。 */
-import { describe, expect, it, afterEach, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { AppSummary } from './types';
+import { describe, expect, it, afterEach, onTestFinished, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { memo, type NamedExoticComponent } from 'react';
+import type { AppSummary, DownloadAssetResult, DownloadProgressPayload, UpdateCheckProgressPayload, UpdateItem } from './types';
+import type { MyAppsState } from './app/hooks/useMyAppsState';
 import {
   PLATFORM_FILTER_STORAGE_KEY,
   PLATFORM_IDS,
@@ -357,14 +359,88 @@ vi.mock('./services/api/catalog', async (importOriginal) => {
       _page?: number,
       _perPage?: number,
       allowedIds?: readonly string[],
-    ) => feedPage(APP_CATALOG, allowedIds),
+    ) => {
+      activity.latestFeed(allowedIds);
+      return feedPage(APP_CATALOG, allowedIds);
+    },
     getCategoryApps: async (
       category: string,
       _page?: number,
       _perPage?: number,
       allowedIds?: readonly string[],
-    ) => feedPage(APP_CATALOG.filter((a) => a.category === category), allowedIds),
+    ) => {
+      activity.categoryFeed(allowedIds);
+      return feedPage(APP_CATALOG.filter((a) => a.category === category), allowedIds);
+    },
   };
+});
+
+// Count real hook/component invocations, not a wrapper above React.memo.
+const activity = vi.hoisted(() => ({
+  featuredFeed: vi.fn(),
+  latestFeed: vi.fn(),
+  categoryFeed: vi.fn(),
+  selectors: vi.fn(),
+  sidebar: vi.fn(),
+  card: vi.fn(),
+  downloads: vi.fn(),
+  updateBanner: vi.fn(),
+  local: vi.fn(),
+  online: vi.fn(),
+  events: new Map<string, (payload: unknown) => void>(),
+  domains: null as MyAppsState | null,
+  downloadResult: null as Promise<DownloadAssetResult> | null,
+  updateResult: null as Promise<UpdateItem[]> | null,
+}));
+
+vi.mock('./app/selectors', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./app/selectors')>();
+  return {
+    ...actual,
+    useAppSelectors: (...args: Parameters<typeof actual.useAppSelectors>) => {
+      activity.selectors(...args);
+      return actual.useAppSelectors(...args);
+    },
+  };
+});
+vi.mock('./components/Sidebar', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./components/Sidebar')>();
+  return { ...actual, Sidebar: memo((props: Parameters<typeof actual.Sidebar>[0]) => {
+    activity.sidebar();
+    return (actual.Sidebar as typeof actual.Sidebar & { type: typeof actual.Sidebar }).type(props);
+  }) };
+});
+vi.mock('./components/AppCard', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./components/AppCard')>();
+  // AppCard's exported annotation hides its memo wrapper type.
+  type Props = React.ComponentProps<typeof actual.AppCard>;
+  const card = actual.AppCard as unknown as NamedExoticComponent<Props> & { type: React.FC<Props>; compare: (previous: Props, next: Props) => boolean };
+  return { ...actual, AppCard: memo((props: Props) => {
+    activity.card();
+    return card.type(props);
+  }, card.compare) };
+});
+vi.mock('./views/InstalledView/DownloadTaskRow', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./views/InstalledView/DownloadTaskRow')>();
+  return { ...actual, DownloadTaskRow: memo((props: Parameters<typeof actual.DownloadTaskRow>[0]) => {
+    activity.downloads();
+    return (actual.DownloadTaskRow as typeof actual.DownloadTaskRow & { type: typeof actual.DownloadTaskRow }).type(props);
+  }) };
+});
+vi.mock('./views/InstalledView/CheckProgressBanner', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./views/InstalledView/CheckProgressBanner')>();
+  return { ...actual, CheckProgressBanner: (props: React.ComponentProps<typeof actual.CheckProgressBanner>) => {
+    activity.updateBanner();
+    return actual.CheckProgressBanner(props);
+  } };
+});
+vi.mock('./app/hooks/useMyAppsState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./app/hooks/useMyAppsState')>();
+  return { ...actual, useMyAppsState: (...args: Parameters<typeof actual.useMyAppsState>) => {
+    const domains = actual.useMyAppsState(...args);
+    activity.domains = domains;
+    return domains;
+  } };
 });
 
 vi.mock('./services/api', () => {
@@ -388,11 +464,16 @@ vi.mock('./services/api', () => {
         if (prop === 'getOAuthUser' || prop === 'getCliDeepLink') return async () => null;
         if (prop === 'searchApps') {
           return async (q: string) => {
+            activity.local(q);
             const trimmed = q.trim().toLowerCase();
             if (!trimmed) return APP_CATALOG;
             return APP_CATALOG.filter((a) => a.id.toLowerCase().includes(trimmed));
           };
         }
+        if (prop === 'getFeaturedPage') return async (_seed: number, allowedIds?: readonly string[]) => {
+          activity.featuredFeed(allowedIds);
+          return { hero: [], shelves: [], profile_state: 'off' };
+        };
         if (prop === 'getFavorites') return async () => [...FAVORITE_IDS];
         if (prop === 'getWatchedApps') {
           return async () => WATCHED_IDS.map((app_id) => ({ app_id, is_cataloged: true }));
@@ -421,10 +502,24 @@ vi.mock('./services/api', () => {
             is_stale: false,
           });
         }
-        if (prop === 'getPlatformsLite') {
-          return async (id: string) => ({ id, platforms: [], is_stale: false });
+        if (prop === 'getPlatformsLiteBatch') {
+          return async (ids: string[]) => ids.map(id => ({
+            id, input_ids: [id], result: { id, platforms: [], is_stale: id === 'acme/win-tool' },
+          }));
         }
         if (prop === 'recordSearchQuery') return async () => undefined;
+        if (prop === 'searchAppsOnline') return async (query: string) => {
+          activity.online(query);
+          return { rows: [], sid: 'explicit', has_more: false };
+        };
+        if (prop === 'downloadAsset' && activity.downloadResult) return () => activity.downloadResult;
+        if (prop === 'checkForUpdates' && activity.updateResult) return () => activity.updateResult;
+        if (['onDownloadProgress', 'onUpdateCheckProgress', 'onIconReady'].includes(prop)) {
+          return async (listener: (payload: unknown) => void) => {
+            activity.events.set(prop, listener);
+            return () => { if (activity.events.get(prop) === listener) activity.events.delete(prop); };
+          };
+        }
         if (emptyLists.has(prop)) return async () => [];
         if (prop.startsWith('on')) return async () => () => {};
         return async () => undefined;
@@ -458,10 +553,16 @@ function badgeText(el: Element | null | undefined): string | null {
   return el?.querySelector('.count-badge')?.textContent ?? null;
 }
 
-function navigate(viewId: string): void {
+async function navigate(viewId: string): Promise<void> {
   const item = document.querySelector(`[data-view-id="${viewId}"]`) as HTMLElement | null;
   if (!item) throw new Error(`nav item ${viewId} missing`);
-  fireEvent.click(item);
+  // Warm the same lazy chunk the real Sidebar warms on keyboard focus. Wait
+  // for the module (not a timer) before checking that the routed view paints.
+  await act(async () => {
+    item.focus();
+    await vi.dynamicImportSettled();
+  });
+  await act(async () => { fireEvent.click(item); });
 }
 
 function viewRoot(viewClass: string): Element {
@@ -479,7 +580,7 @@ function cardNames(root: Element): string[] {
 
 /** 断言「最新」标题角标与可见卡片同源。 */
 async function expectLatest(expected: string[]): Promise<void> {
-  navigate('latest');
+  await navigate('latest');
   await waitFor(() => {
     const root = viewRoot('latest-view');
     expect(badgeText(root.querySelector('.section-title'))).toBe(String(expected.length));
@@ -489,7 +590,7 @@ async function expectLatest(expected: string[]): Promise<void> {
 
 /** 进入「分类 / 开发工具」子页，断言标题角标与可见卡片同源。 */
 async function expectDevCategory(expected: string[]): Promise<void> {
-  navigate('categories');
+  await navigate('categories');
   const devCard = await waitFor(() => {
     const card = [...document.querySelectorAll('.category-bento-card')].find((el) =>
       el.textContent?.includes('/dev'),
@@ -507,7 +608,7 @@ async function expectDevCategory(expected: string[]): Promise<void> {
 
 /** 收藏页两个签：签上角标 = 该签可见卡片数。 */
 async function expectFavorites(local: string[], watched: string[]): Promise<void> {
-  navigate('favorites');
+  await navigate('favorites');
   const tabs = () => [...viewRoot('favorites-view').querySelectorAll('.segmented-item')];
   await waitFor(() => {
     expect(badgeText(tabs()[0])).toBe(String(local.length));
@@ -522,7 +623,7 @@ async function expectFavorites(local: string[], watched: string[]): Promise<void
 
 /** 我的应用「全部」筛选签角标 = 可见行数。 */
 async function expectInstalled(expectedCount: number): Promise<void> {
-  navigate('installed');
+  await navigate('installed');
   await waitFor(() => {
     const root = viewRoot('installed-view');
     const allTab = root.querySelector('.manage-filter-tab');
@@ -538,11 +639,13 @@ describe('App cross-view counts match visible content', () => {
   });
 
   it('a residual top-bar search does not trim Latest / Categories / Favorites / Installed', async () => {
-    render(<App />);
+    // This case characterizes searching an already loaded catalog, not startup.
+    await act(async () => { render(<App />); });
+    expect(activity.selectors.mock.lastCall?.[0].fullCatalogApps).toEqual(APP_CATALOG);
 
     const input = screen.getByRole('textbox') as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'win-tool' } });
-    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    await act(async () => { fireEvent.change(input, { target: { value: 'win-tool' } }); });
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' }); });
     await screen.findByText('WinTool');
 
     await expectLatest(['WinTool', 'DroidTool', 'CrossKit', 'MacPlayer']);
@@ -558,7 +661,7 @@ describe('App cross-view counts match visible content', () => {
     await expectLatest(['WinTool', 'CrossKit']);
     await expectDevCategory(['WinTool', 'CrossKit']);
 
-    navigate('pending');
+    await navigate('pending');
     await waitFor(() => {
       expect(badgeText(screen.getByTestId('pending-tab-draft'))).toBe('1');
       expect(badgeText(screen.getByTestId('pending-tab-to_submit'))).toBe('1');
@@ -571,7 +674,10 @@ describe('App cross-view counts match visible content', () => {
     await expectFavorites(['WinTool'], ['CrossKit']);
   });
 
-  it('an empty sidebar selection (0/6) shows the reset entry in every view', async () => {
+  it('an empty sidebar selection shows the reset entry even for unresolved platform rows', async () => {
+    const original = APP_CATALOG[0];
+    APP_CATALOG[0] = { ...original, platforms: [] };
+    onTestFinished(() => { APP_CATALOG[0] = original; });
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify([]));
     render(<App />);
 
@@ -583,15 +689,21 @@ describe('App cross-view counts match visible content', () => {
       });
     };
 
-    navigate('latest');
+    const search = screen.getByRole('textbox');
+    fireEvent.change(search, { target: { value: 'win-tool' } });
+    fireEvent.keyDown(search, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(document.querySelector('.search-empty-state .filter-empty-reset')).not.toBeNull());
+    expect(screen.queryByText('WinTool')).toBeNull();
+
+    await navigate('latest');
     await expectReset('latest-view');
     expect(badgeText(viewRoot('latest-view').querySelector('.section-title'))).toBe('0');
 
-    navigate('categories');
+    await navigate('categories');
     await expectReset('categories-view');
     expect(badgeText(viewRoot('categories-view').querySelector('.section-title'))).toBe('0');
 
-    navigate('pending');
+    await navigate('pending');
     await waitFor(() => {
       for (const id of ['draft', 'to_submit', 'submitted', 'archived']) {
         expect(badgeText(screen.getByTestId(`pending-tab-${id}`))).toBe('0');
@@ -600,10 +712,10 @@ describe('App cross-view counts match visible content', () => {
       expect(document.querySelectorAll('.pending-list-item')).toHaveLength(0);
     });
 
-    navigate('installed');
+    await navigate('installed');
     await expectReset('installed-view');
 
-    navigate('favorites');
+    await navigate('favorites');
     await expectReset('favorites-view');
     const tabs = [...viewRoot('favorites-view').querySelectorAll('.segmented-item')];
     expect(badgeText(tabs[0])).toBe('0');
@@ -623,7 +735,7 @@ describe('App cross-view counts match visible content', () => {
     });
 
     // Navigate to installed first (windows: win-tool, cross-kit = 2)
-    navigate('installed');
+    await navigate('installed');
     await waitFor(() => expect(winCount()).toBe('2'));
 
     // Observe every DOM mutation across view switches: must NEVER jump back to full-catalog '3'
@@ -633,13 +745,13 @@ describe('App cross-view counts match visible content', () => {
     });
     observer.observe(winChip(), { childList: true, subtree: true, characterData: true });
 
-    navigate('pending');
+    await navigate('pending');
     await waitFor(() => expect(winCount()).toBe('1'));
 
-    navigate('favorites');
+    await navigate('favorites');
     await waitFor(() => expect(winCount()).toBe('1'));
 
-    navigate('launchpad');
+    await navigate('launchpad');
     await waitFor(() => expect(winCount()).toBe('0'));
 
     observer.disconnect();
@@ -680,4 +792,150 @@ describe('App cross-view counts match visible content', () => {
     fireEvent.click(resetBtn2);
     await screen.findByText('WinTool');
   });
+});
+
+
+describe('App: high-frequency streams are isolated from directory and search state', () => {
+  const appId = 'acme/win-tool';
+  const batch = async <T,>(event: string, at: (index: number) => T, after?: (index: number) => void) => {
+    const listener = activity.events.get(event);
+    expect(listener).toBeDefined();
+    for (let index = 1; index <= 10; index++) {
+      await act(async () => listener!(at(index)));
+      after?.(index);
+    }
+  };
+  const counts = (...spies: Array<typeof activity.selectors>) => spies.map(spy => spy.mock.calls.length);
+
+  it('ten real IPC callbacks per progress stream only repaint the target progress components', async () => {
+    let downloaded!: (result: DownloadAssetResult) => void;
+    let checked!: (rows: UpdateItem[]) => void;
+    activity.downloadResult = new Promise(resolve => { downloaded = resolve; });
+    activity.updateResult = new Promise(resolve => { checked = resolve; });
+    onTestFinished(() => { activity.downloadResult = activity.updateResult = null; cleanup(); });
+
+    render(<App />);
+    await expectLatest(['WinTool','DroidTool','CrossKit','MacPlayer']);
+    let pendingDownload!: Promise<unknown>;
+    await act(async () => { pendingDownload = activity.domains!.handleDownloadAsset(appId, 'sample.zip'); });
+    const mkDownload = (i: number): DownloadProgressPayload => ({
+      task_id: appId,
+      file_name: 'sample.zip',
+      state: 'downloading',
+      downloaded_bytes: i,
+      total_bytes: 100,
+      speed_bytes_per_sec: 42,
+    });
+    const mkUpdate = (i: number): UpdateCheckProgressPayload => ({
+      app_id: appId, app_name: 'WinTool', checked: i, total: 10,
+    });
+    expect(activity.sidebar).toHaveBeenCalled();
+    expect(activity.card).toHaveBeenCalled();
+    const latest = counts(activity.selectors, activity.sidebar, activity.card);
+    await batch('onDownloadProgress', mkDownload);
+    await batch('onUpdateCheckProgress', mkUpdate);
+    expect(counts(activity.selectors, activity.sidebar, activity.card)).toEqual(latest);
+
+    await expectInstalled(3);
+    fireEvent.click(screen.getByRole('tab', { name: /^(下载|Downloads)\b|^下载/ }));
+    await screen.findByRole('progressbar');
+    let pendingCheck!: Promise<unknown>;
+    await act(async () => { pendingCheck = activity.domains!.handleCheckUpdates(); });
+    expect(document.querySelector('.manage-progress-banner')).not.toBeNull();
+    const app = counts(activity.selectors, activity.sidebar, activity.card);
+    const [d0, u0] = counts(activity.downloads, activity.updateBanner);
+    await batch('onDownloadProgress', i => mkDownload(i + 10), i => {
+      expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBeCloseTo(i + 10);
+    });
+    expect(counts(activity.downloads, activity.updateBanner)).toEqual([d0 + 10, u0]);
+    await batch('onUpdateCheckProgress', mkUpdate, i => {
+      expect(document.querySelector('.manage-progress-meta')?.textContent).toBe(`${i * 10}%`);
+    });
+    expect(counts(activity.downloads, activity.updateBanner)).toEqual([d0 + 10, u0 + 10]);
+    expect(counts(activity.selectors, activity.sidebar, activity.card)).toEqual(app);
+    await act(async () => {
+      downloaded({ file_name: 'sample.zip', file_path: '/downloads/sample.zip', dir: '/downloads', sha256: '', verified: true });
+      checked([]);
+      await Promise.all([pendingDownload, pendingCheck]);
+    });
+  });
+
+  it('twenty icon-ready events change the actual card image without running directory selectors again', async () => {
+    render(<App />);
+    onTestFinished(cleanup);
+    await expectLatest(['WinTool','DroidTool','CrossKit','MacPlayer']);
+    const before = counts(activity.selectors, activity.sidebar, activity.card);
+    const listener = activity.events.get('onIconReady');
+    expect(listener).toBeDefined();
+    const card = [...viewRoot('latest-view').querySelectorAll('.app-card')].find(el => el.textContent?.includes('WinTool'));
+    expect(card).toBeDefined();
+    for (let i = 1; i <= 20; i++) {
+      const icon = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Ctitle%3E${i}%3C/title%3E%3C/svg%3E`;
+      await act(async () => listener!({ id: appId, icon, level: 2, via: 'cycle' }));
+      expect(card!.querySelector('img')?.getAttribute('src')).toBe(icon);
+    }
+    expect(counts(activity.selectors, activity.sidebar, activity.card)).toEqual(before);
+  });
+
+  it('keeps five typed characters local until the final debounce and still awaits explicit online search', async () => {
+    render(<App />);
+    onTestFinished(() => { vi.useRealTimers(); cleanup(); });
+    await expectLatest(['WinTool','DroidTool','CrossKit','MacPlayer']);
+    vi.useFakeTimers();
+    const input = document.querySelector<HTMLInputElement>('.search-box input')!;
+    expect(input).not.toBeNull();
+    const base = counts(activity.selectors, activity.sidebar);
+    activity.local.mockClear();
+    activity.online.mockClear();
+    for (const draft of ['c', 'cr', 'cro', 'cros', 'cross']) {
+      fireEvent.change(input, { target: { value: draft } });
+      await act(async () => void await vi.advanceTimersByTimeAsync(20));
+    }
+    expect(input.value).toBe('cross');
+    expect(counts(activity.selectors, activity.sidebar)).toEqual(base);
+    expect(activity.local).not.toHaveBeenCalled();
+    expect(activity.online).not.toHaveBeenCalled();
+    await act(async () => void await vi.advanceTimersByTimeAsync(229));
+    expect(activity.local).not.toHaveBeenCalled();
+    await act(async () => void await vi.advanceTimersByTimeAsync(1));
+    expect(activity.local.mock.calls).toEqual([['cross']]);
+    expect(activity.selectors.mock.calls.slice(base[0]).map(([args]) => args.searchQuery)).toEqual(
+      expect.arrayContaining(['cross']),
+    );
+    expect(activity.online).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByTestId('search-online-trigger')));
+    expect(activity.online.mock.calls).toEqual([['cross']]);
+  });
+});
+
+
+it('omits the platform ID filter for all selected and sends the exact visible set on all three feeds otherwise', async () => {
+  render(<App />);
+  onTestFinished(cleanup);
+  activity.featuredFeed.mockClear();
+  activity.latestFeed.mockClear();
+  activity.categoryFeed.mockClear();
+
+  await waitFor(() => expect(activity.featuredFeed).toHaveBeenLastCalledWith(undefined));
+  await expectLatest(['WinTool', 'DroidTool', 'CrossKit', 'MacPlayer']);
+  expect(activity.latestFeed).toHaveBeenLastCalledWith(undefined);
+  await expectDevCategory(['WinTool', 'DroidTool', 'CrossKit']);
+  expect(activity.categoryFeed).toHaveBeenLastCalledWith(undefined);
+
+  // Only Windows is deselected. Rows supporting a second selected OS still match.
+  const button = document.querySelector<HTMLElement>('[data-platform-id="windows"]');
+  if (!button) throw new Error('Windows platform toggle missing');
+  fireEvent.click(button);
+  const visible = ['acme/cross-kit', 'acme/droid-tool', 'acme/mac-player', 'sent-mac'];
+  await waitFor(() => {
+    const last = activity.categoryFeed.mock.calls.at(-1)?.[0] as string[];
+    expect(last).toEqual(visible);
+  });
+  await expectLatest(['DroidTool', 'CrossKit', 'MacPlayer']);
+  expect(activity.latestFeed).toHaveBeenLastCalledWith(visible);
+  await navigate('home');
+  await waitFor(() => expect(activity.featuredFeed).toHaveBeenLastCalledWith(visible));
+
+  fireEvent.click(button);
+  await waitFor(() => expect(activity.featuredFeed).toHaveBeenLastCalledWith(undefined));
 });

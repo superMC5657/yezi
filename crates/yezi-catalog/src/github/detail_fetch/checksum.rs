@@ -207,53 +207,44 @@ async fn fetch_single_checksum_manifest(
     headers: &HeaderMap,
     timeout: std::time::Duration,
 ) -> Result<String, (String, String)> {
-    use futures_util::StreamExt;
-    let deadline = tokio::time::Instant::now() + timeout;
-    let send_fut = client.get(url).headers(headers.clone()).send();
-    let res = match tokio::time::timeout_at(deadline, send_fut).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            return Err((
-                "err".to_string(),
-                crate::log_support::short_reason(&e.to_string()),
-            ));
-        }
-        Err(_) => {
-            return Err((
-                "timeout".to_string(),
-                format!("timeout_{}s", timeout.as_secs()),
-            ));
-        }
+    use yezi_net::executor::{send, success_body, HttpError};
+    let signals = crate::RuntimeSignals::scoped();
+    let _network = match &signals {
+        Some(sig) => Some(
+            sig.tasks()
+                .checksum_network()
+                .acquire()
+                .await
+                .map_err(|e| ("err".to_owned(), e.to_string()))?,
+        ),
+        None => None,
     };
-    let status = res.status().as_u16();
-    if !res.status().is_success() {
-        return Err((status.to_string(), format!("http_{}", status)));
+    let resp = send(
+        client.get(url).headers(headers.clone()),
+        timeout,
+        MAX_CHECKSUM_BYTES,
+        success_body,
+    )
+    .await
+    .map_err(|e| match e {
+        HttpError::TooLarge => ("too_large".to_string(), "exceeds_1mb".to_string()),
+        e if e.is_timeout() => (
+            "timeout".to_string(),
+            format!("timeout_{}s", timeout.as_secs()),
+        ),
+        e => (
+            "err".to_string(),
+            crate::log_support::short_reason(&e.to_string()),
+        ),
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err((
+            status.as_u16().to_string(),
+            format!("http_{}", status.as_u16()),
+        ));
     }
-    if res
-        .content_length()
-        .is_some_and(|len| len > MAX_CHECKSUM_BYTES as u64)
-    {
-        return Err(("too_large".to_string(), "exceeds_1mb".to_string()));
-    }
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
-    let mut stream = res.bytes_stream();
-    let read_res = tokio::time::timeout_at(deadline, async {
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res.map_err(|_| ("read_err", "read_failed"))?;
-            if buf.len().saturating_add(chunk.len()) > MAX_CHECKSUM_BYTES {
-                return Err(("too_large", "exceeds_1mb"));
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Ok(())
-    })
-    .await;
-    match read_res {
-        Ok(Ok(())) => {}
-        Ok(Err((tag, reason))) => return Err((tag.to_string(), reason.to_string())),
-        Err(_) => return Err(("read_err".to_string(), "read_timeout".to_string())),
-    }
-    String::from_utf8(buf).map_err(|_| ("decode_err".to_string(), "invalid_utf8".to_string()))
+    String::from_utf8(resp.body).map_err(|_| ("decode_err".to_string(), "invalid_utf8".to_string()))
 }
 
 /// Checksum Manifest〈校验清单〉拉取 adapter（入参为 `(资产名, 原始 download_url)` 投影，
@@ -361,4 +352,73 @@ pub(crate) async fn extract_checksums_map(
     }
     let step = format!("chk:ok({},{}ms)", map.len(), start.elapsed().as_millis());
     (map, step, None)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn issue34_checksum_manifest_workers_share_the_instance_body_gate() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let signals =
+        crate::RuntimeSignals::with_hub(std::sync::Arc::new(crate::events::EventHub::default()));
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let body = format!("{}  fixture.AppImage\n", "2".repeat(64));
+    let worker = tokio::spawn({
+        let body = body.clone();
+        async move {
+            signals
+                .scope(async {
+                    let jobs = (0..12).map(|n| {
+                        let url = format!("http://{addr}/SHA256SUMS-{n}");
+                        let client = &client;
+                        async move {
+                            fetch_single_checksum_manifest(
+                                &url,
+                                client,
+                                &HeaderMap::new(),
+                                Duration::from_secs(3),
+                            )
+                            .await
+                        }
+                    });
+                    let results = futures_util::future::join_all(jobs).await;
+                    assert!(results
+                        .into_iter()
+                        .all(|verified| verified.unwrap() == body));
+                })
+                .await;
+        }
+    });
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    for _ in 0..2 {
+        let mut pending = Vec::new();
+        for _ in 0..6 {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), server.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(reply.as_bytes()).await.unwrap();
+            stream.write_all(&body.as_bytes()[..1]).await.unwrap();
+            pending.push(stream);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(60), server.accept())
+                .await
+                .is_err()
+        );
+        for mut stream in pending {
+            stream.write_all(&body.as_bytes()[1..]).await.unwrap();
+        }
+    }
+    worker.await.unwrap();
+    println!("YEZI34_CHECKSUM real_body_peak=6 distinct_completed=12");
 }

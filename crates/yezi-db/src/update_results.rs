@@ -115,17 +115,11 @@ impl Database {
         if cleaned.is_empty() {
             return Ok(None);
         }
-        let mut stmt = self.conn.prepare(
+        self.query_row_opt_cached(
             "SELECT latest_version, changelog FROM update_results WHERE app_id = ?1 LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![cleaned])?;
-        if let Some(row) = rows.next()? {
-            let latest: String = row.get(0)?;
-            let changelog: String = row.get(1)?;
-            Ok(Some((latest, changelog)))
-        } else {
-            Ok(None)
-        }
+            params![cleaned],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// 本地版本被重新探测后改写判定行的 `installed_version` 与 `has_update`，沿用上次查到的远端版本，
@@ -159,11 +153,27 @@ impl Database {
         if keep_ids.is_empty() {
             return Ok(0);
         }
-        let placeholders = keep_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let sql = format!("DELETE FROM update_results WHERE app_id NOT IN ({placeholders})");
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.execute(rusqlite::params_from_iter(keep_ids.iter()))?;
-        Ok(rows)
+        self.in_write_scope(|| {
+            let keep: std::collections::HashSet<_> = keep_ids.iter().map(String::as_str).collect();
+            let stale: Vec<String> = self
+                .query_vec(
+                    "SELECT app_id FROM update_results WHERE app_id IS NOT NULL",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )?
+                .into_iter()
+                .filter(|id| !keep.contains(id.as_str()))
+                .collect();
+            let mut removed = 0;
+            for chunk in stale.chunks(super::BATCH_CHUNK) {
+                let ph = vec!["?"; chunk.len()].join(",");
+                removed += self.exec_write_uncached(
+                    &format!("DELETE FROM update_results WHERE app_id IN ({ph})"),
+                    rusqlite::params_from_iter(chunk),
+                )?;
+            }
+            Ok(removed)
+        })
     }
 }
 

@@ -8,52 +8,46 @@ use super::{IconFetchCtx, IconFetchJob, IconReadyPayload, RepoCoord};
 use crate::db::Database;
 use crate::events::EventHub;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use yezi_net::lifecycle::CancellationToken;
 
-/// 四路补图世代计数器集合：可独立构造（测试/多实例互不干扰），
-/// [`IconLane::advance`] / [`IconLane::current`] 使用进程默认实例。
+/// A lane's generation and cancellation authority belong to one catalog.
 #[derive(Debug, Default)]
 pub struct LaneGenerations {
-    search: AtomicU64,
-    trend: AtomicU64,
-    starred: AtomicU64,
-    launchpad: AtomicU64,
+    search: Mutex<(u64, CancellationToken)>,
+    trend: Mutex<(u64, CancellationToken)>,
+    starred: Mutex<(u64, CancellationToken)>,
+    launchpad: Mutex<(u64, CancellationToken)>,
 }
 
 impl LaneGenerations {
-    pub const fn new() -> Self {
-        Self {
-            search: AtomicU64::new(0),
-            trend: AtomicU64::new(0),
-            starred: AtomicU64::new(0),
-            launchpad: AtomicU64::new(0),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
-
-    fn counter(&self, lane: IconLane) -> &AtomicU64 {
+    fn state(&self, lane: IconLane) -> std::sync::MutexGuard<'_, (u64, CancellationToken)> {
         match lane {
             IconLane::Search => &self.search,
             IconLane::Trend => &self.trend,
             IconLane::Starred => &self.starred,
             IconLane::Launchpad => &self.launchpad,
         }
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
     }
-
-    /// 推进并返回 `lane` 的新世代。
     pub fn advance(&self, lane: IconLane) -> u64 {
-        self.counter(lane).fetch_add(1, Ordering::SeqCst) + 1
+        let mut state = self.state(lane);
+        state.1.cancel();
+        *state = (state.0.wrapping_add(1), CancellationToken::new());
+        state.0
     }
-
-    /// `lane` 的当前世代。
     pub fn current(&self, lane: IconLane) -> u64 {
-        self.counter(lane).load(Ordering::SeqCst)
+        self.state(lane).0
+    }
+    fn token(&self, lane: IconLane, generation: u64) -> Option<CancellationToken> {
+        let state = self.state(lane);
+        (state.0 == generation).then(|| state.1.child_token())
     }
 }
-
-/// 进程默认世代实例：世代仅用于判定在途探测是否过期，单调推进在多实例间共享
-/// 至多导致额外的过期抑制，不会误发事件。
-static PROCESS_GENERATIONS: LaneGenerations = LaneGenerations::new();
 
 /// 补图世代通道：每路世代独立推进，互不取消。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,16 +63,6 @@ pub enum IconLane {
 }
 
 impl IconLane {
-    /// 推进并返回新世代（上一世代的在途探测随之停发）。
-    pub fn advance(self) -> u64 {
-        PROCESS_GENERATIONS.advance(self)
-    }
-
-    /// 当前世代。
-    pub fn current(self) -> u64 {
-        PROCESS_GENERATIONS.current(self)
-    }
-
     /// 补探上下文所属通道与其携带的期望世代。
     pub fn of(ctx: &IconFetchCtx) -> (IconLane, u64) {
         match ctx {
@@ -119,7 +103,11 @@ pub(super) fn merge_stream_hit(
 }
 
 /// 仅做 DB 阶段世代校验与合并，返回待缓存并通知的 `(selected_url, level)`。
-pub(super) fn stage_stream_hit_with(
+pub(super) fn request_is_current() -> bool {
+    crate::RuntimeSignals::scoped().is_none_or(|s| s.is_auth_generation(s.request_generation()))
+}
+
+fn stage_stream_hit_with(
     db: &Mutex<Database>,
     job: &IconFetchJob,
     url: &str,
@@ -129,6 +117,9 @@ pub(super) fn stage_stream_hit_with(
     let (_, expected_gen) = IconLane::of(&job.ctx);
     let mut emit_target: Option<(String, i32)> = Some((url.to_string(), level));
     if let Ok(db) = db.lock() {
+        if !request_is_current() {
+            return None;
+        }
         // 读旧行合并：保留已有槽位与 pinned 选择，过期命中仅补空槽。
         let mut cycle = db
             .get_icon_cycle(&job.id)
@@ -205,7 +196,8 @@ pub(crate) fn record_stream_hit_with(
 
 /// 解析或下载选中图标到本地磁盘目录并回写 `cache_file`，返回本地绝对路径。
 async fn resolve_local_icon_path(
-    db: &Mutex<Database>,
+    context: &crate::CatalogContext,
+    db: &Arc<Mutex<Database>>,
     icons_dir: &Path,
     job_id: &str,
     selected_url: &str,
@@ -226,33 +218,47 @@ async fn resolve_local_icon_path(
 
     let client = super::cache::new_configured_icon_client();
     let cached_fname =
-        super::cache::cache_icon_url_shared(db, &client, &dir, selected_url, false).await?;
+        super::cache::cache_icon_url_shared(context, db, &client, &dir, selected_url, false)
+            .await?;
     if let Ok(guard) = db.lock() {
+        if !request_is_current() {
+            return None;
+        }
         let _ = guard.set_icon_cycle_selected(job_id, selected_level, selected_url, &cached_fname);
     }
     Some(dir.join(cached_fname))
 }
 
-/// `fetch_icons_stream` 命中回调（生产 adapter：落库 → 尽力落盘 → 发射同时携带本地路径与远端 URL 的 `IconReadyPayload`）。
-async fn emit_stream_hit(
-    (db, hub, icons_dir): (Arc<Mutex<Database>>, EventHub, PathBuf),
-    job: IconFetchJob,
-    url: String,
-    level: i32,
-    via: String,
-) {
+#[derive(Clone)]
+struct LaneSink {
+    context: Arc<crate::CatalogContext>,
+    db: Arc<Mutex<Database>>,
+    events: EventHub,
+    icons_dir: PathBuf,
+    lanes: Arc<LaneGenerations>,
+}
+
+async fn emit_stream_hit(sink: LaneSink, job: IconFetchJob, url: String, level: i32, via: String) {
     let (lane, expected_gen) = IconLane::of(&job.ctx);
+    let current = || sink.lanes.current(lane);
     let Some((selected_url, selected_level)) =
-        stage_stream_hit_with(&db, &job, &url, level, &|| lane.current())
+        stage_stream_hit_with(&sink.db, &job, &url, level, &current)
     else {
         return;
     };
-    let local_path =
-        resolve_local_icon_path(&db, &icons_dir, &job.id, &selected_url, selected_level).await;
-    if lane.current() != expected_gen {
+    let local_path = resolve_local_icon_path(
+        &sink.context,
+        &sink.db,
+        &sink.icons_dir,
+        &job.id,
+        &selected_url,
+        selected_level,
+    )
+    .await;
+    if current() != expected_gen || !request_is_current() {
         return;
     }
-    hub.icon_ready(&super::icon_ready_payload(
+    sink.events.icon_ready(&super::icon_ready_payload(
         &job,
         local_path.unwrap_or_default(),
         selected_url,
@@ -261,85 +267,108 @@ async fn emit_stream_hit(
     ));
 }
 
-/// 按上下文所属通道后台派发补图流：通道世代被推进后，未开探的任务即止。
+fn spawn_for_generation(
+    signals: &crate::RuntimeSignals,
+    lanes: &LaneGenerations,
+    ctx: &IconFetchCtx,
+    work: impl std::future::Future<Output = ()> + Send + 'static,
+) -> bool {
+    let (lane, generation) = IconLane::of(ctx);
+    let Some(lease) = lanes.token(lane, generation) else {
+        return false;
+    };
+    let stamp = signals.request_generation();
+    let scoped = signals.clone();
+    signals.spawn_managed(&tokio::runtime::Handle::current(), async move {
+        tokio::select! {
+            biased;
+            _ = lease.cancelled() => {}
+            _ = scoped.scope_request(stamp, work) => {}
+        }
+    })
+}
+
+/// Cancel the real in-flight body when the same lane advances. Other lanes
+/// and any surviving #33 subscribers keep their own leases.
 pub fn spawn_icon_fetch_lane(
-    db: Arc<Mutex<Database>>,
+    host: &impl crate::CatalogHost,
     hub: &EventHub,
-    icons_dir: PathBuf,
     ctx: IconFetchCtx,
     coords: Vec<RepoCoord>,
     token: Option<String>,
 ) {
-    if coords.is_empty() {
-        return;
-    }
-    let (lane, gen) = IconLane::of(&ctx);
-    let jobs: Vec<IconFetchJob> = coords
-        .into_iter()
-        .map(|coord| coord.into_job(ctx.clone()))
-        .collect();
-    let cfg = crate::config::get_project_config().limits.icon_fetch;
-    let should_stop: std::sync::Arc<dyn Fn() -> bool + Send + Sync> =
-        std::sync::Arc::new(move || lane.current() != gen);
-    let signals = crate::RuntimeSignals::current();
-    let fut = super::fetch_icons_stream(
-        (db, hub.clone(), icons_dir),
-        jobs,
-        token,
-        cfg,
-        emit_stream_hit,
-        Some(should_stop),
-    );
-    tokio::spawn(async move {
-        if let Some(sig) = signals {
-            sig.scope(fut).await;
-        } else {
-            fut.await;
-        }
+    spawn_icon_fetch_lane_with(host, hub, ctx, coords, |sink, jobs| {
+        let should_stop: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| !request_is_current());
+        super::fetch_icons_stream(
+            sink,
+            jobs,
+            token,
+            crate::config::get_project_config().limits.icon_fetch,
+            emit_stream_hit,
+            Some(should_stop),
+        )
     });
 }
 
-/// Star 列表补图：新查询推进世代（本页无需补图也推进，令上一查询的流停下），续拉页沿用。
-pub fn spawn_starred_icon_stream(
-    db: Arc<Mutex<Database>>,
+fn spawn_icon_fetch_lane_with<F, W>(
+    host: &impl crate::CatalogHost,
     hub: &EventHub,
-    icons_dir: PathBuf,
+    ctx: IconFetchCtx,
+    coords: Vec<RepoCoord>,
+    work: F,
+) -> bool
+where
+    F: FnOnce(LaneSink, Vec<IconFetchJob>) -> W,
+    W: std::future::Future<Output = ()> + Send + 'static,
+{
+    if coords.is_empty() {
+        return false;
+    }
+    let lanes = &host.catalog_ctx().icon_lanes;
+    let jobs = coords
+        .into_iter()
+        .map(|coord| coord.into_job(ctx.clone()))
+        .collect();
+    let context = host.catalog_ctx().clone();
+    let work = work(
+        LaneSink {
+            context: host.catalog_ctx().clone(),
+            db: Arc::clone(host.db_handle()),
+            events: hub.clone(),
+            icons_dir: host.icons_dir(),
+            lanes: Arc::clone(lanes),
+        },
+        jobs,
+    );
+    spawn_for_generation(host.signals(), lanes, &ctx, async move {
+        context.scope(work).await
+    })
+}
+
+pub fn spawn_starred_icon_stream(
+    host: &impl crate::CatalogHost,
+    hub: &EventHub,
     coords: Vec<RepoCoord>,
     token: Option<String>,
     new_query: bool,
 ) {
+    let lanes = &host.catalog_ctx().icon_lanes;
     let gen = if new_query {
-        IconLane::Starred.advance()
+        lanes.advance(IconLane::Starred)
     } else {
-        IconLane::Starred.current()
+        lanes.current(IconLane::Starred)
     };
-    spawn_icon_fetch_lane(
-        db,
-        hub,
-        icons_dir,
-        IconFetchCtx::Starred { gen },
-        coords,
-        token,
-    );
+    spawn_icon_fetch_lane(host, hub, IconFetchCtx::Starred { gen }, coords, token);
 }
 
-/// 广场补图：每次刷新推进世代（无缺图也推进，令上一轮在途补图停发）。
 pub fn spawn_launchpad_icon_stream(
-    db: Arc<Mutex<Database>>,
+    host: &impl crate::CatalogHost,
     hub: &EventHub,
-    icons_dir: PathBuf,
     coords: Vec<RepoCoord>,
     token: Option<String>,
 ) {
-    let gen = IconLane::Launchpad.advance();
-    spawn_icon_fetch_lane(
-        db,
-        hub,
-        icons_dir,
-        IconFetchCtx::Launchpad { gen },
-        coords,
-        token,
-    );
+    let gen = host.catalog_ctx().icon_lanes.advance(IconLane::Launchpad);
+    spawn_icon_fetch_lane(host, hub, IconFetchCtx::Launchpad { gen }, coords, token);
 }
 
 #[cfg(test)]
@@ -356,4 +385,92 @@ mod generation_tests {
         assert_eq!(b.advance(IconLane::Search), 1);
         assert_eq!(a.current(IconLane::Trend), 0);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn issue34_three_icon_generations_cancel_the_actual_slow_response_body() {
+    use crate::CatalogHost as _;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir().unwrap();
+    let host = crate::TestCatalogHost::test_with_dir(
+        Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+        root.path().to_path_buf(),
+    );
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub = EventHub::default();
+    let url = format!("http://{}/fixture.svg", server.local_addr().unwrap());
+    let succeeded = Arc::new(AtomicUsize::new(0));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let body = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'></svg>";
+    let (mut prior, mut closed) = (None::<tokio::net::TcpStream>, 0);
+    for gen in 1..=3 {
+        assert_eq!(host.catalog_ctx().icon_lanes.advance(IconLane::Search), gen);
+        assert!(spawn_icon_fetch_lane_with(
+            &host,
+            &hub,
+            IconFetchCtx::Search {
+                search_id: "fixture".into(),
+                gen
+            },
+            vec![RepoCoord {
+                id: "fixture/app".into(),
+                owner: "fixture".into(),
+                repo: "app".into()
+            }],
+            |_, jobs| {
+                assert_eq!(jobs.len(), 1);
+                let (url, succeeded, client) = (url.clone(), succeeded.clone(), client.clone());
+                async move {
+                    if let Ok(result) = super::cache::download_icon_bytes(&client, &url).await {
+                        assert_eq!(result, body);
+                        succeeded.fetch_add(1, SeqCst);
+                    }
+                }
+            },
+        ));
+        if let Some(mut old) = prior.take() {
+            let mut probe = [0u8; 1];
+            let result = tokio::time::timeout(Duration::from_secs(1), old.read(&mut probe))
+                .await
+                .expect("the old HTTP body was not cancelled");
+            assert!(
+                matches!(result, Ok(0))
+                    || result.unwrap_err().kind() == std::io::ErrorKind::ConnectionReset
+            );
+            closed += 1;
+        }
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), server.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(stream.read_u8().await.unwrap());
+        }
+        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+        // A partial response body proves we aren't merely rejecting before dispatch.
+        stream.write_all(&body[..1]).await.unwrap();
+        if gen == 3 {
+            stream.write_all(&body[1..]).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while succeeded.load(SeqCst) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        } else {
+            prior = Some(stream);
+        }
+    }
+    assert_eq!(closed, 2);
+    assert_eq!(succeeded.load(SeqCst), 1);
+    assert_eq!(host.catalog_ctx().icon_lanes.current(IconLane::Trend), 0);
+    host.signals().tasks().drain().await;
+    assert!(host.signals().tasks().is_empty());
+    println!("YEZI34_LANE real_old_connections_closed=2 surviving_generation_completed=1");
 }

@@ -1,6 +1,6 @@
 /** 测试透明底图标明暗判定与缓存键：只有线条/镂空且几乎全为深色或浅色像素的图标才需要反差底板。 */
-import { describe, expect, it } from 'vitest';
-import { classifyIconTone, iconToneKey } from './iconTone';
+import { describe, expect, it, vi } from 'vitest';
+import { __resetIconToneForTests, classifyIconTone, getIconPlateTone, iconToneKey, measureIconTone } from './iconTone';
 
 type Rgba = [number, number, number, number];
 
@@ -99,4 +99,40 @@ describe('iconToneKey', () => {
     expect(iconToneKey(a)).toBe(iconToneKey(a));
     expect(iconToneKey(a)).not.toBe(iconToneKey(b));
   });
+});
+
+
+it('reuses the same 32×32 Canvas, clears before each draw, and recovers after a tainted read', () => {
+  __resetIconToneForTests();
+  const canvasSample = (rgb: Rgba) => {
+    const data = new Uint8ClampedArray(32 * 32 * 4);
+    for (let y = 5; y < 25; y++) for (let x = 5; x < 10; x++) data.set(rgb, (y * 32 + x) * 4);
+    return data;
+  };
+  const getImageData = vi.fn()
+    .mockReturnValueOnce({ data: canvasSample(BLACK) })
+    .mockImplementationOnce(() => { throw new Error('tainted'); })
+    .mockReturnValueOnce({ data: canvasSample(WHITE) });
+  const clearRect = vi.fn();
+  const drawImage = vi.fn();
+  const sources: HTMLCanvasElement[] = [];
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function(this: HTMLCanvasElement) {
+    sources.push(this);
+    return { clearRect, drawImage, getImageData } as unknown as CanvasRenderingContext2D;
+  });
+  try {
+    const img = new Image();
+    for (const key of ['black', 'tainted', 'white', 'black']) measureIconTone(key, img);
+    expect(sources).toEqual([sources[0], sources[0], sources[0]]);
+    expect(sources[0].width).toBe(32);
+    expect(sources[0].height).toBe(32);
+    expect(clearRect.mock.calls).toEqual(Array(3).fill([0, 0, 32, 32]));
+    expect(drawImage).toHaveBeenCalledTimes(3);
+    expect(getIconPlateTone('black')).toBe('dark');
+    expect(getIconPlateTone('tainted')).toBeUndefined();
+    expect(getIconPlateTone('white')).toBe('light');
+  } finally {
+    getContext.mockRestore();
+    __resetIconToneForTests();
+  }
 });

@@ -1,5 +1,26 @@
 use super::*;
 
+thread_local! {
+    static SQL_TRACE: std::cell::RefCell<Vec<String>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+fn trace_sql(sql: &str) {
+    SQL_TRACE.with_borrow_mut(|statements| statements.push(sql.to_owned()));
+}
+
+fn traced_db(path: &std::path::Path) -> crate::db::Database {
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    conn.set_prepared_statement_cache_capacity(256);
+    conn.trace(Some(trace_sql));
+    crate::db::Database::from_connection(conn)
+}
+
+fn traced_statements() -> Vec<String> {
+    SQL_TRACE.with_borrow_mut(std::mem::take)
+}
+
 mod backfill_tests {
     use super::*;
 
@@ -32,6 +53,178 @@ mod backfill_tests {
                 alternatives: Vec::new(),
             },
         }
+    }
+
+    #[tokio::test]
+    async fn starred_write_through_reuses_preload_and_confirmed_icon_reads_only_cycles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("starred.sqlite");
+        let db = crate::db::Database::open(&path).unwrap();
+        let mut cycle = crate::db::AppIconCycle::new("acme/tool", "acme", "tool");
+        cycle.level = 2;
+        cycle.l2_url = "https://example.test/icon.png".into();
+        cycle.selected_url = cycle.l2_url.clone();
+        db.upsert_icon_cycle(&cycle).unwrap();
+        drop(db);
+        let state = crate::TestCatalogHost::test_with_dir(
+            traced_db(&path),
+            crate::github::CatalogService::new_empty(),
+            dir.path().to_owned(),
+        );
+        let items = crate::github::developer_starred::parse_starred_payloads(
+            r#"[{"name":"tool","full_name":"acme/tool","description":"Remote tool"}]"#,
+        )
+        .unwrap();
+        let coord = items[0].coord.clone();
+        traced_statements();
+        let cards = cards_from_repo_payloads_offloaded(&state, items, true, |db| {
+            db.save_etag(
+                &crate::github::github_latest_release_endpoint("acme", "tool"),
+                "release-tag",
+                &release_json("v7.3", "tool-setup-x64.exe"),
+                1,
+            )
+            .unwrap();
+        })
+        .await;
+        let statements = traced_statements();
+        assert_eq!(cards.rows.len(), 1);
+        assert_eq!(cards.rows[0].core.latest_version, "v7.3");
+        assert_eq!(cards.rows[0].core.platforms, ["windows"]);
+        assert_eq!(cards.rows[0].core.icon, "https://example.test/icon.png");
+        // Persistence intentionally re-reads the card *under the write
+        // transaction* to merge concurrent changes and checks the LRU limit.
+        // Count the snapshot reads separately so neither correctness check
+        // can hide an extra hydrate/preload pass.
+        let write_start = statements
+            .iter()
+            .position(|sql| sql == "BEGIN IMMEDIATE")
+            .unwrap();
+        let snapshot = &statements[..write_start];
+        for table in ["app_details", "repo_card_cache", "api_etag_cache"] {
+            assert_eq!(
+                snapshot
+                    .iter()
+                    .filter(|s| s.starts_with("SELECT") && s.contains(&format!("FROM {table}")))
+                    .count(),
+                1,
+                "{table}: {statements:#?}",
+            );
+        }
+        assert_eq!(
+            snapshot
+                .iter()
+                .filter(|s| s.starts_with("SELECT") && s.contains("FROM app_icon_cycles"))
+                .count(),
+            2
+        );
+        assert!(statements[write_start..]
+            .iter()
+            .any(|s| s.trim_start().starts_with("INSERT INTO repo_card_cache")));
+        assert_eq!(
+            confirmed_icon(&state, &coord).await.as_deref(),
+            Some("https://example.test/icon.png")
+        );
+        let statements = traced_statements();
+        assert_eq!(statements.len(), 1);
+        assert!(
+            statements
+                .iter()
+                .all(|sql| sql.contains("FROM app_icon_cycles")),
+            "{statements:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn public_trend_etags_share_a_transaction_and_compare_representation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trend.sqlite");
+        let db = crate::db::Database::open(&path).unwrap();
+        db.save_etag("match", "w1", "expected", 1).unwrap();
+        db.save_etag("mismatch", "w1", "other", 1).unwrap();
+        drop(db);
+        let state = crate::TestCatalogHost::test_with_dir(
+            traced_db(&path),
+            crate::github::CatalogService::new_empty(),
+            dir.path().to_owned(),
+        );
+        let row = |name| sample_summary(&format!("acme/{name}"), "acme", name, "");
+        let touch = |url: &str| TrendRepoRevalidation::NotModified {
+            url: url.into(),
+            etag: "w1".into(),
+            payload: "expected".into(),
+        };
+        let fetched = |url: &str| TrendRepoRevalidation::Fetched {
+            etag_write: Some((url.into(), "w2".into(), "new".into())),
+        };
+
+        traced_statements();
+        let out = write_public_trend_cards(
+            &state,
+            vec![
+                (row("fresh"), fetched("fresh")),
+                (row("matched"), touch("match")),
+                (row("mismatched"), touch("mismatch")),
+            ],
+            &ResolvedIcons::default(),
+            123,
+        )
+        .await;
+        assert_eq!(
+            out.iter().map(Option::is_some).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        let statements = traced_statements();
+        let writes: Vec<_> = statements
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.trim_start().starts_with("INSERT INTO api_etag_cache")
+                    || s.trim_start().starts_with("UPDATE api_etag_cache")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(writes.len(), 3, "{statements:?}");
+        assert!(statements[..writes[0]]
+            .iter()
+            .any(|s| s.starts_with("BEGIN IMMEDIATE")));
+        assert!(!statements[writes[0]..=writes[2]]
+            .iter()
+            .any(|s| s.starts_with("BEGIN") || s.starts_with("COMMIT")));
+        assert!(statements[writes[2] + 1..]
+            .iter()
+            .any(|s| s.starts_with("COMMIT")));
+        assert!(!statements
+            .iter()
+            .any(|s| s.starts_with("SELECT etag, payload_json")));
+        {
+            let db = state.db().unwrap();
+            let entries = db
+                .get_etag_entries_batch(&["match".into(), "mismatch".into()])
+                .unwrap();
+            assert_eq!(entries["match"].last_checked_at, 123);
+            assert_eq!(entries["mismatch"].last_checked_at, 1);
+            db.conn()
+                .execute_batch(
+                    "CREATE TRIGGER fail_etag BEFORE INSERT ON api_etag_cache
+                 WHEN NEW.endpoint_url='blocked' BEGIN SELECT RAISE(ABORT,'test fail'); END;",
+                )
+                .unwrap();
+        }
+        let out = write_public_trend_cards(
+            &state,
+            vec![
+                (row("first"), fetched("first")),
+                (row("blocked"), fetched("blocked")),
+            ],
+            &ResolvedIcons::default(),
+            456,
+        )
+        .await;
+        assert!(out.iter().all(Option::is_none));
+        let db = state.db().unwrap();
+        assert!(db.get_etag("first").unwrap().is_none());
+        assert!(db.get_repo_card("acme/first").unwrap().is_none());
     }
 
     #[test]
@@ -1192,6 +1385,57 @@ mod recent_uncataloged_tests {
             cached_at: None,
             is_stale: None,
             is_private: false,
+        }
+    }
+
+    #[test]
+    fn recent_twenty_uncataloged_rows_query_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        let db = Database::open(&path).unwrap();
+        let catalog = crate::github::CatalogService::new_empty();
+        for i in 0..20 {
+            let repo = format!("Project{i}");
+            let id = format!("batch/{repo}");
+            let mut detail = uncataloged_detail(&id, "");
+            detail.core.owner = "Batch".into();
+            detail.core.repo = repo.clone();
+            detail.core.description = "No description available".into();
+            detail.readme_markdown = "long readme ".repeat(30_000);
+            db.save_app_detail(&id, &detail).unwrap();
+            db.record_app_view(&id).unwrap();
+            db.save_etag(
+                &crate::github::github_repo_endpoint("batch", &repo.to_lowercase()),
+                "fixture",
+                r#"{"description":"actual project description"}"#,
+                1,
+            )
+            .unwrap();
+        }
+        drop(db);
+        let db = super::traced_db(&path);
+        super::traced_statements();
+        let (rows, jobs) = super::recently_viewed_deferred(&db, &catalog, 20).unwrap();
+        let statements = super::traced_statements();
+        assert_eq!(rows.len(), 20);
+        assert_eq!(jobs.len(), rows.len());
+        assert!(rows
+            .iter()
+            .all(|(s, _)| s.core.description == "actual project description"));
+        eprintln!("recent 20: {} SQLite statements", statements.len());
+        assert!(statements.len() <= 6, "{statements:#?}");
+        let detail: Vec<_> = statements
+            .iter()
+            .filter(|sql| sql.contains("FROM app_details"))
+            .collect();
+        assert_eq!(detail.len(), 1);
+        for value in [
+            "releases_json",
+            "readme_markdown",
+            "readme_variants_json",
+            "changelog",
+        ] {
+            assert!(!detail[0].contains(value), "big column selected: {value}");
         }
     }
 

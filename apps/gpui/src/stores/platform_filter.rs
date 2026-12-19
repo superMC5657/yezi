@@ -28,8 +28,6 @@ pub fn pick_platform_filter_pref(
 
 /// 平台加载落定超时（毫秒）：超时后仍未获平台信息则降级为已确认 Other，避免无限 shimmer。
 pub const LOADING_SETTLE_MS: u64 = 15_000;
-/// `get_platforms_lite` 分批并发大小。
-pub const LITE_BATCH_SIZE: usize = 5;
 /// 单次 `lazy_backfill_platforms` 目标上限。
 pub const LITE_TARGET_CAP: usize = 20;
 

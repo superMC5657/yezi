@@ -121,6 +121,11 @@ impl AppStore {
         };
         // 较新的盘点接手未完成的手动检查；单项回执则要求重读全表，避免遗漏其他应用。
         self.library.check_after_inventory |= check_remote;
+        if self.inventory_mutations_pending != 0 {
+            self.inventory_refresh_deferred = true;
+            return;
+        }
+        self.inventory_refresh_deferred = false;
         let seq = self.library.begin_inventory();
         let reader = Arc::clone(&core);
         spawn_core(
@@ -177,21 +182,49 @@ impl AppStore {
     }
 
     pub fn refresh_cached_updates(&mut self, cx: &mut Context<Self>) {
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            if let Ok(rows) = global.core.updates().get_cached_updates() {
-                self.library.replace_updates(rows);
-                cx.notify();
-            }
-        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let updates = core.updates();
+        self.updates_revision = self.updates_revision.wrapping_add(1);
+        let revision = self.updates_revision;
+        spawn_core(
+            cx,
+            async move { core.blocking(move || updates.get_cached_updates()).await },
+            move |store, result, cx| {
+                if store.updates_revision == revision {
+                    if let Ok(rows) = result {
+                        store.library.replace_updates(rows);
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
     }
 
     pub fn refresh_update_rules(&mut self, cx: &mut Context<Self>) {
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            if let Ok(rules) = global.core.updates().get_update_rules() {
-                self.library.update_rules = rules;
-                cx.notify();
-            }
-        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let updates = core.updates();
+        self.update_rules_revision = self.update_rules_revision.wrapping_add(1);
+        let revision = self.update_rules_revision;
+        spawn_core(
+            cx,
+            async move { core.blocking(move || updates.get_update_rules()).await },
+            move |store, result, cx| {
+                if store.update_rules_revision == revision {
+                    if let Ok(rules) = result {
+                        store.library.update_rules = rules;
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
     }
 
     pub(super) fn apply_oauth_user(&mut self, user: Option<OAuthUser>, cx: &mut Context<Self>) {
@@ -203,6 +236,7 @@ impl AppStore {
             .is_some_and(|prev| current.is_none_or(|login| !prev.eq_ignore_ascii_case(login)));
         self.starred_session.note_login(current);
         if changed {
+            self.platform_filter.advance_backfill_seq();
             self.repository_stars.reset();
             self.clear_private_search_cache(cx);
             cx.emit(AppEvent::OAuthChanged);
@@ -221,8 +255,10 @@ impl AppStore {
             async move { core.oauth().get_oauth_user().await },
             move |this, res, cx| {
                 if seq == this.oauth_load_seq {
-                    this.apply_oauth_user(res.ok().flatten(), cx);
-                    cx.notify();
+                    if let Ok(user) = res {
+                        this.apply_oauth_user(user, cx);
+                        cx.notify();
+                    }
                 }
             },
         )
@@ -602,80 +638,143 @@ impl AppStore {
         .detach();
     }
 
-    /// 切换收藏状态：严格仅在后端成功后更新内存集合（失败回滚/保持原态并按需提示）。
+    /// Update bookmarks from the durable toggle result without blocking the UI.
     pub fn toggle_favorite(&mut self, app_id: &str, silent: bool, cx: &mut Context<Self>) {
-        let key = canonical_lookup_id(app_id);
-        if key.is_empty() {
+        let app_id = canonical_lookup_id(app_id);
+        if app_id.is_empty() {
             return;
         }
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        match global.core.social().toggle_favorite(&key) {
-            Ok(added) => {
-                if added {
-                    self.library.favorite_ids.insert(key);
-                } else {
-                    self.library.favorite_ids.remove(&key);
+        let social = global.core.social();
+        let write_id = app_id.clone();
+        let lane = format!("favorite:{app_id}");
+        let pending = global.writes.enqueue(
+            &global.tokio,
+            Arc::clone(&global.core),
+            lane.clone(),
+            move || {
+                let result = social.toggle_favorite(&write_id);
+                let confirmed = match &result {
+                    Ok(added) => Some(*added),
+                    Err(_) => social
+                        .get_favorites()
+                        .ok()
+                        .map(|ids| ids.contains(&write_id)),
+                };
+                Ok((result, confirmed))
+            },
+        );
+        let revision = self.next_social_revision(&lane);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok((result, confirmed))) = pending.await else {
+                return;
+            };
+            let _ = this.update(cx, |store, cx| {
+                if store.social_write_serials.get(&lane) != Some(&revision) {
+                    return;
+                }
+                if let Some(added) = confirmed {
+                    if added {
+                        store.library.favorite_ids.insert(app_id);
+                    } else {
+                        store.library.favorite_ids.remove(&app_id);
+                    }
+                }
+                if let Err(error) = result {
+                    if !silent {
+                        store.push_toast_internal(
+                            t_args(
+                                Locale::current(cx),
+                                "toast.favorite_failed",
+                                &[("error", &error.to_string())],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
                 }
                 cx.notify();
-            }
-            Err(err) => {
-                if !silent {
-                    let locale = Locale::current(cx);
-                    let msg = t_args(
-                        locale,
-                        "toast.favorite_failed",
-                        &[("error", err.to_string().as_str())],
-                    );
-                    self.push_toast_internal(msg, NoticeTone::Error, cx);
-                }
-            }
-        }
+            });
+        })
+        .detach();
     }
 
-    /// 切换关注状态：成功后更新 `watched_ids` 并按需清理待处理通知。
+    fn next_social_revision(&mut self, key: &str) -> u64 {
+        let counter = self.social_write_serials.entry(key.to_owned()).or_default();
+        *counter = counter.wrapping_add(1);
+        *counter
+    }
+
     pub fn toggle_watch(&mut self, app_id: &str, cx: &mut Context<Self>) {
-        let key = canonical_lookup_id(app_id);
-        if key.is_empty() {
+        let app_id = canonical_lookup_id(app_id);
+        if app_id.is_empty() {
             return;
         }
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        let is_watched = self.library.watched_ids.contains(&key);
-        let res = if is_watched {
-            global.core.social().unwatch_app(&key)
-        } else {
-            global.core.social().watch_app(&key)
-        };
-        match res {
-            Ok(_) => {
-                self.watch_check.note_change(&key);
-                if is_watched {
-                    self.library.watched_ids.remove(&key);
-                    self.library
-                        .dismissed_watches
-                        .retain(|n| canonical_lookup_id(&n.app_id) != key);
-                    self.library
-                        .watch_notifications
-                        .retain(|n| canonical_lookup_id(&n.app_id) != key);
+        let social = global.core.social();
+        let write_id = app_id.clone();
+        let lane = format!("watch:{app_id}");
+        let pending = global.writes.enqueue(
+            &global.tokio,
+            Arc::clone(&global.core),
+            lane.clone(),
+            move || {
+                let watching = social
+                    .get_watched_apps()?
+                    .iter()
+                    .any(|entry| canonical_lookup_id(&entry.app_id) == write_id);
+                if watching {
+                    social.unwatch_app(&write_id)?;
                 } else {
-                    self.library.watched_ids.insert(key);
-                    self.watch_check.checked = false;
+                    social.watch_app(&write_id)?;
+                }
+                Ok(!watching)
+            },
+        );
+        self.watch_check.note_change(&app_id);
+        let revision = self.next_social_revision(&lane);
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = pending.await else { return };
+            let _ = this.update(cx, |store, cx| {
+                if store.social_write_serials.get(&lane) != Some(&revision) {
+                    return;
+                }
+                match result {
+                    Ok(watching) => {
+                        store.watch_check.note_change(&app_id);
+                        if watching {
+                            store.library.watched_ids.insert(app_id);
+                            store.watch_check.checked = false;
+                        } else {
+                            store.library.watched_ids.remove(&app_id);
+                            store
+                                .library
+                                .dismissed_watches
+                                .retain(|n| canonical_lookup_id(&n.app_id) != app_id);
+                            store
+                                .library
+                                .watch_notifications
+                                .retain(|n| canonical_lookup_id(&n.app_id) != app_id);
+                        }
+                    }
+                    Err(error) => store.push_toast_internal(
+                        t_args(
+                            Locale::current(cx),
+                            "toast.watch_failed",
+                            &[("error", &error.to_string())],
+                        ),
+                        NoticeTone::Error,
+                        cx,
+                    ),
                 }
                 cx.notify();
-            }
-            Err(err) => {
-                let locale = Locale::current(cx);
-                let msg = t_args(
-                    locale,
-                    "toast.watch_failed",
-                    &[("error", err.to_string().as_str())],
-                );
-                self.push_toast_internal(msg, NoticeTone::Error, cx);
-            }
-        }
+            });
+        })
+        .detach();
     }
 
     // ── 关注：提醒确认、恢复与页签同步 ──────────────────────────────────────
@@ -690,35 +789,56 @@ impl AppStore {
         if key.is_empty() {
             return;
         }
-        let mut current = None;
-        if let Some(global) = YeziGlobal::try_global(cx) {
-            let social = global.core.social();
-            match social.dismiss_watch_notification_if_version(app_id, expected_version) {
-                Ok(true) => {}
-                Ok(false) => {
-                    current = social.get_watch_notifications().ok().and_then(|pending| {
-                        pending
-                            .into_iter()
-                            .find(|n| canonical_lookup_id(&n.app_id) == key)
-                    });
-                }
-                Err(err) => {
-                    self.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
-                    return;
-                }
-            }
-            if let Ok(dismissed) = global.core.social().get_dismissed_watch_notifications() {
-                self.library.dismissed_watches = dismissed;
-            }
-        }
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let app_id = app_id.to_owned();
+        let expected_version = expected_version.to_owned();
+        let expected = expected_version.clone();
+        let wanted_key = key.clone();
+        let social = global.core.social();
+        let core = Arc::clone(&global.core);
         self.watch_check.note_change(&key);
-        self.library
-            .watch_notifications
-            .retain(|n| canonical_lookup_id(&n.app_id) != key || n.version != expected_version);
-        if let Some(current) = current {
-            self.library.push_watch_notification(current);
-        }
-        cx.notify();
+        spawn_core(
+            cx,
+            async move {
+                core.blocking(move || {
+                    let removed =
+                        social.dismiss_watch_notification_if_version(&app_id, &expected)?;
+                    let current = (!removed)
+                        .then(|| social.get_watch_notifications().ok())
+                        .flatten()
+                        .and_then(|pending| {
+                            pending
+                                .into_iter()
+                                .find(|n| canonical_lookup_id(&n.app_id) == wanted_key)
+                        });
+                    Ok((current, social.get_dismissed_watch_notifications().ok()))
+                })
+                .await
+            },
+            move |store, result, cx| {
+                match result {
+                    Ok((current, dismissed)) => {
+                        if let Some(dismissed) = dismissed {
+                            store.library.dismissed_watches = dismissed;
+                        }
+                        store.watch_check.note_change(&key);
+                        store.library.watch_notifications.retain(|n| {
+                            canonical_lookup_id(&n.app_id) != key || n.version != expected_version
+                        });
+                        if let Some(current) = current {
+                            store.library.push_watch_notification(current);
+                        }
+                    }
+                    Err(error) => {
+                        store.push_toast_internal(error.to_string(), NoticeTone::Error, cx)
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
     }
 
     pub fn watch_alert_restored(&mut self, app_id: &str) {

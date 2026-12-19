@@ -217,7 +217,7 @@ pub fn time_decay_with(timestamp: i64, now_secs: i64, half_life_days: f64, floor
 }
 
 /// 分项亲和度（`affinity_boost` 与 `affinity_explain` 共用）。
-struct AffinityBreakdown {
+pub(crate) struct AffinityBreakdown {
     cat: f64,
     owner: f64,
     tok: f64,
@@ -225,6 +225,12 @@ struct AffinityBreakdown {
     matched_tokens: Vec<String>,
     cat_penalty: f64,
     known_penalty: f64,
+}
+
+impl AffinityBreakdown {
+    pub(crate) fn boost(&self) -> f64 {
+        3.2 * self.cat + 1.8 * self.owner + 1.8 * self.tok - self.cat_penalty - self.known_penalty
+    }
 }
 
 /// 推荐理由的最低分项贡献：低于此值的分项不作为理由展示。
@@ -751,8 +757,7 @@ impl UserAffinityProfile {
         if !self.has_signals {
             return 0.0;
         }
-        let b = self.breakdown(app);
-        3.2 * b.cat + 1.8 * b.owner + 1.8 * b.tok - b.cat_penalty - b.known_penalty
+        self.breakdown(app).boost()
     }
 
     /// 推荐理由：取 `affinity_boost` 中贡献最大的分类 / 作者 / 关键词分项（贡献低于 0.25 的不出），
@@ -761,13 +766,23 @@ impl UserAffinityProfile {
         if !self.has_signals {
             return Vec::new();
         }
-        let b = self.breakdown(app);
+        let cat = app.core.category.trim().to_lowercase();
+        let b = self.breakdown_with_keys(app, &app.core.id.to_lowercase(), &cat);
+        self.explain_breakdown(app, &cat, &b)
+    }
+
+    pub(crate) fn explain_breakdown(
+        &self,
+        app: &AppSummary,
+        category: &str,
+        b: &AffinityBreakdown,
+    ) -> Vec<Reason> {
         let mut parts: Vec<(f64, Reason)> = Vec::with_capacity(3);
         if 3.2 * b.cat >= REASON_MIN_CONTRIBUTION {
             parts.push((
                 3.2 * b.cat,
                 Reason::Category {
-                    category: app.core.category.trim().to_lowercase(),
+                    category: category.to_string(),
                 },
             ));
         }
@@ -802,10 +817,21 @@ impl UserAffinityProfile {
     }
 
     fn breakdown(&self, app: &AppSummary) -> AffinityBreakdown {
-        let is_known = self.known_ids.contains(&app.core.id.to_lowercase());
+        self.breakdown_with_keys(
+            app,
+            &app.core.id.to_lowercase(),
+            &app.core.category.trim().to_lowercase(),
+        )
+    }
 
-        let cat_key = app.core.category.trim().to_lowercase();
-        let cat_score = self.category_weights.get(&cat_key).copied().unwrap_or(0.0);
+    pub(crate) fn breakdown_with_keys(
+        &self,
+        app: &AppSummary,
+        id: &str,
+        cat_key: &str,
+    ) -> AffinityBreakdown {
+        let is_known = self.known_ids.contains(id);
+        let cat_score = self.category_weights.get(cat_key).copied().unwrap_or(0.0);
 
         let owner_key = app.core.owner.trim().to_lowercase();
         // 开发者权重用于发掘同一开发者的其他未收藏作品；已收藏/已关注条目自身不重复享受同作者自激励
@@ -848,7 +874,7 @@ impl UserAffinityProfile {
             owner: owner_score,
             tok: tok_score,
             matched_tokens,
-            cat_penalty: if self.dismissed_categories.contains(&cat_key) {
+            cat_penalty: if self.dismissed_categories.contains(cat_key) {
                 DISMISSED_CATEGORY_PENALTY
             } else {
                 0.0
@@ -903,16 +929,23 @@ impl UserAffinityProfile {
         {
             return r;
         }
-        let shared = shared_high_idf_keywords(
+        self.shared_seed_reason(
             &self.similarity_tokens(seed),
             &self.similarity_tokens(candidate),
-            &self.idf,
-        );
+        )
+    }
+
+    pub(crate) fn shared_seed_reason(
+        &self,
+        seed: &SimilarityTokens,
+        candidate: &SimilarityTokens,
+    ) -> Reason {
+        let shared = shared_high_idf_keywords(seed, candidate, &self.idf);
         if !shared.is_empty() {
             return Reason::Keywords { tokens: shared };
         }
         Reason::Category {
-            category: candidate.core.category.trim().to_lowercase(),
+            category: candidate.category.clone(),
         }
     }
 }

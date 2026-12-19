@@ -2,15 +2,17 @@
 
 use crate::components::localized_category_label;
 use crate::i18n::{t, t_args, Locale};
-use std::collections::HashMap;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 use yezi_core::recommend::{Reason, SeedRelation};
 
 /// 种子应用展示名：命中目录取应用名称，否则取仓库名或原始 ID。
-pub fn seed_display_name(seed_id: &str, apps_by_id: &HashMap<String, AppSummary>) -> String {
+pub fn seed_display_name<'a>(
+    seed_id: &str,
+    lookup: &impl Fn(&str) -> Option<&'a AppSummary>,
+) -> String {
     let key = canonical_lookup_id(seed_id);
-    if let Some(hit) = apps_by_id.get(&key) {
+    if let Some(hit) = lookup(&key) {
         if !hit.core.name.trim().is_empty() {
             return hit.core.name.clone();
         }
@@ -42,14 +44,14 @@ pub fn category_name(locale: Locale, category: &str) -> String {
 }
 
 /// 将单条后端 `Reason` 格式化为简洁单色注脚；`Fresh` 仅携带日期，不在卡片上展示。
-pub fn format_reason(
+pub fn format_reason<'a>(
     locale: Locale,
     reason: &Reason,
-    apps_by_id: &HashMap<String, AppSummary>,
+    lookup: &impl Fn(&str) -> Option<&'a AppSummary>,
 ) -> String {
     match reason {
         Reason::Seed { seed_id, relation } => {
-            let name = seed_display_name(seed_id, apps_by_id);
+            let name = seed_display_name(seed_id, lookup);
             seed_phrase(locale, *relation, &name)
         }
         Reason::Category { category } => {
@@ -78,17 +80,17 @@ pub fn format_reason(
 }
 
 /// 将多条理由以「 · 」拼接，全部为空则返回 `None`。
-pub fn format_reasons(
+pub fn format_reasons<'a>(
     locale: Locale,
     reasons: &[Reason],
-    apps_by_id: &HashMap<String, AppSummary>,
+    lookup: &impl Fn(&str) -> Option<&'a AppSummary>,
 ) -> Option<String> {
     if reasons.is_empty() {
         return None;
     }
     let parts: Vec<String> = reasons
         .iter()
-        .map(|r| format_reason(locale, r, apps_by_id))
+        .map(|r| format_reason(locale, r, lookup))
         .filter(|s| !s.trim().is_empty())
         .collect();
     if parts.is_empty() {

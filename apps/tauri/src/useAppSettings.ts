@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLatestCallback } from './app/hooks/mountCtx';
+import { useMemo, useEffect, useRef, useState } from 'react';
 import { AppSettings } from './types';
 import { tauriApi, DEFAULT_SETTINGS } from './services/api';
-import i18n, { getSystemLanguage } from './i18n';
+import i18n, { changeUiLanguage, resolveLanguage } from './i18n';
 import { appZoomFactor, fontScaleFor } from './utils/density';
 import { useCatalogSync } from './app/hooks/useCatalogSync';
 import { notifyToast } from './useToasts';
@@ -39,7 +40,10 @@ export function useAppSettings() {
     }
     return 'dark';
   });
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    language: i18n.language === 'en-US' ? 'en-US' : 'zh-CN',
+  }));
   // 每个设置的写入序号：只有最后一次写入才回滚 / 回放副作用，避免在途旧写覆盖新值。
   const latestWriteSeq = useRef<Partial<Record<keyof AppSettings, number>>>({});
 
@@ -89,10 +93,10 @@ export function useAppSettings() {
   };
 
   // 将持久化设置快照合并入 AppSettings 并应用主题 / 字号 / 缩放（导入备份后复用同一路径）
-  const applyPersistedSettings = (
+  const applyPersistedSettings = useLatestCallback((
     persisted: Record<string, string>,
     source?: 'startup',
-    catalogWriteAtRead = latestWriteSeq.current.catalog_source_urls ?? 0,
+    writesAtRead: Partial<Record<keyof AppSettings, number>> = { ...latestWriteSeq.current },
   ) => {
     const merged: AppSettings = { ...DEFAULT_SETTINGS };
     for (const [k, v] of Object.entries(persisted)) {
@@ -113,45 +117,43 @@ export function useAppSettings() {
     if (!merged.download_dir) {
       merged.download_dir = DEFAULT_SETTINGS.download_dir;
     }
-    if (!persisted.language) {
-      merged.language = getSystemLanguage();
-    }
-    const keepMirror = source === 'startup' && latestWriteSeq.current.active_mirror;
-    const keepSources = catalogWriteAtRead !== (latestWriteSeq.current.catalog_source_urls ?? 0)
-      || (source === 'startup' && !!latestWriteSeq.current.catalog_source_urls);
-    setSettings((prev) => ({
-      ...merged,
-      active_mirror: keepMirror ? prev.active_mirror : merged.active_mirror,
-      catalog_source_urls: keepSources ? prev.catalog_source_urls : merged.catalog_source_urls,
+    merged.language = resolveLanguage(persisted.language);
+    const preserve = new Set((Object.keys(merged) as (keyof AppSettings)[]).filter(key => {
+      const live = latestWriteSeq.current[key] ?? 0;
+      return live !== (writesAtRead[key] ?? 0) || (source === 'startup' && live !== 0);
     }));
-    if (!keepSources) {
+    setSettings(prev => {
+      const next = { ...merged };
+      for (const key of preserve) Object.assign(next, { [key]: prev[key] });
+      return next;
+    });
+    if (!preserve.has('catalog_source_urls')) {
       setSourcesLoaded(typeof persisted.catalog_source_urls === 'string');
       if (sourcesValue.current !== merged.catalog_source_urls) {
         sourcesValue.current = merged.catalog_source_urls;
         catalogSync.invalidateFeedback();
       }
     }
-    void i18n.changeLanguage(merged.language);
+    if (!preserve.has('language')) void changeUiLanguage(merged.language).catch(() => undefined);
+    if (!preserve.has('theme')) applyTheme(merged.theme);
+    if (!preserve.has('font_size')) applyFontSize(merged.font_size);
+    if (!preserve.has('ui_scale')) applyUiZoom(merged.ui_scale);
+  });
 
-    applyTheme(merged.theme);
-    applyFontSize(merged.font_size);
-    applyUiZoom(merged.ui_scale);
-  };
-
-  // 在读取 IPC 发出前捕获写入世代；迟到的导入快照不覆盖已经保存的源。
-  const captureSettingsSnapshot = (source?: 'startup') => {
+  // Guard all keys, including DOM/i18n side effects. Startup IPC starts before App mounts.
+  const captureSettingsSnapshot = useLatestCallback((source?: 'startup') => {
     if (source !== 'startup') catalogSync.noteImport();
-    const generation = latestWriteSeq.current.catalog_source_urls ?? 0;
-    return (persisted: Record<string, string>) => applyPersistedSettings(persisted, source, generation);
-  };
+    const writes = { ...latestWriteSeq.current };
+    return (persisted: Record<string, string>) => applyPersistedSettings(persisted, source, writes);
+  });
 
-  const handleSelectMirror = async (mirrorId: string) => {
+  const handleSelectMirror = useLatestCallback(async (mirrorId: string) => {
     if (!(await tauriApi.switchMirror(mirrorId))) {
       throw new Error(i18n.t('settings.mirror_replay_rejected'));
     }
     latestWriteSeq.current.active_mirror = (latestWriteSeq.current.active_mirror ?? 0) + 1;
     setSettings((prev) => ({ ...prev, active_mirror: mirrorId }));
-  };
+  });
 
   // 根据系统色彩偏好初始化主题（随后由 App 初始加载获取的持久化快照覆盖）
   useEffect(() => {
@@ -181,19 +183,19 @@ export function useAppSettings() {
   }, [settings.theme]);
 
   // 主题快速切换器
-  const handleToggleTheme = () => {
+  const handleToggleTheme = useLatestCallback(() => {
     const next = theme === 'light' ? 'dark' : 'light';
     applyTheme(next);
     void handleUpdateSetting('theme', next);
-  };
+  });
 
-  const handleSetTheme = (t: 'light' | 'dark' | 'system') => {
+  const handleSetTheme = useLatestCallback((t: 'light' | 'dark' | 'system') => {
     applyTheme(t);
     void handleUpdateSetting('theme', t);
-  };
+  });
 
   // 仅更新单项，保留其余设置。
-  const handleUpdateSetting = async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
+  const handleUpdateSetting = useLatestCallback(async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     const previous = settings[key];
     const seq = (latestWriteSeq.current[key] ?? 0) + 1;
     latestWriteSeq.current[key] = seq;
@@ -216,18 +218,25 @@ export function useAppSettings() {
     }
 
     if (key === 'language') {
-      void i18n.changeLanguage(String(value));
+      try {
+        await changeUiLanguage(String(value));
+      } catch (error) {
+        if (latestWriteSeq.current.language === seq) {
+          setSettings(prev => ({ ...prev, language: resolveLanguage(i18n.language) }));
+          notifyToast(i18n.t('settings.persist_failed', { error: String(error) }), 'error');
+        }
+      }
     } else {
       applyVisualSetting(key, value);
     }
-  };
+  });
 
-  const handleToggleLanguage = () => {
+  const handleToggleLanguage = useLatestCallback(() => {
     const nextLang = settings.language === 'zh-CN' ? 'en-US' : 'zh-CN';
     void handleUpdateSetting('language', nextLang);
-  };
+  });
 
-  return {
+  return useMemo(() => ({
     theme,
     settings,
     applyPersistedSettings,
@@ -238,5 +247,8 @@ export function useAppSettings() {
     handleUpdateSetting,
     handleSelectMirror,
     catalogSync,
-  };
+  }), [
+    theme, settings, applyPersistedSettings, captureSettingsSnapshot, handleToggleTheme, handleSetTheme,
+    handleToggleLanguage, handleUpdateSetting, handleSelectMirror, catalogSync,
+  ]);
 }

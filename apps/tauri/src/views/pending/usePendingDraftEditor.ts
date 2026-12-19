@@ -1,8 +1,8 @@
 /** 收录草稿表单编辑器：字段与文本态缓冲（别名 CSV / 平台 CSV / 多平台标识符）、归一与双档校验。 */
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
-import type { DraftItem } from '../../services/custom';
-import type { LicenseAllowlistResult } from '../../services/api/catalog';
+import { itemToWire, type DraftItem } from '../../services/custom';
+import { tauriApi } from '../../services/api';
 import { scrollBehavior } from '../../lib/motion';
 import {
   PENDING_EMPTY_DRAFT,
@@ -10,8 +10,6 @@ import {
   parseIdentifiersText,
   splitCsv,
   stringifyIdentifiers,
-  validatePendingDraft,
-  type LicenseAllowlistInput,
   type PendingDraftErrors,
 } from './draftModel';
 
@@ -68,10 +66,11 @@ const ERROR_FOCUS_ORDER: Array<keyof PendingDraftErrors> = [
 ];
 
 /** 滚动到首个错误的内联槽位并聚焦其输入框。 */
-function focusFirstError(errors: PendingDraftErrors): void {
+function focusFirstError(errors: PendingDraftErrors, current: () => boolean): void {
   const first = ERROR_FOCUS_ORDER.find((k) => errors[k]);
   if (!first) return;
   window.setTimeout(() => {
+    if (!current()) return;
     const el = document.querySelector(`[data-testid="pending-error-${first}"]`);
     if (!el) return;
     try {
@@ -89,11 +88,24 @@ function focusFirstError(errors: PendingDraftErrors): void {
   }, 0);
 }
 
-/**
- * @param licenseGate 已预取的许可名单快照；未就绪时逐框校验按门禁关闭处理（不标 osi/gate，仍保留 required）。
- */
-export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlistResult | null) {
+const LIVE_VALIDATION_DELAY_MS = 160;
+
+type ValidationResult =
+  | { status: 'valid' | 'invalid'; item: DraftItem }
+  | { status: 'unavailable' | 'stale' };
+
+async function fieldsFromCore(item: DraftItem, strict: boolean): Promise<PendingDraftErrors> {
+  const issues = await tauriApi.validateCustomDraft(itemToWire(item), strict);
+  return Object.fromEntries(issues.map(({ field, code }) => [field, code]));
+}
+
+export function usePendingDraftEditor(t: TFunction, active: boolean) {
   const revision = useRef(0);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   // 区分换表单/仓库与同一草稿内的继续编辑。
   const identity = useRef({ generation: 0, id: '' });
   const invalidate = useCallback(() => {
@@ -104,16 +116,23 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
   const [text, setText] = useState<TextBuffers>({ aliases: '', platforms: 'windows', identifiers: '' });
   const [formErrors, setFormErrors] = useState<PendingDraftErrors>({});
 
-  const effectiveGate: LicenseAllowlistInput = useMemo(
-    () => licenseGate ?? { enabled: false, allowed: [] },
-    [licenseGate],
-  );
-
+  const [liveSubmitErrors, setLiveSubmitErrors] = useState<PendingDraftErrors>({});
   const normalized = useMemo(() => normalizeFormItem(form, text), [form, text]);
-  const liveSubmitErrors = useMemo(
-    () => validatePendingDraft(normalized, 'submit', effectiveGate),
-    [normalized, effectiveGate],
-  );
+
+  useEffect(() => {
+    if (!active) return;
+    const stamp = revision.current;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void fieldsFromCore(normalized, true).then((errors) => {
+        if (!cancelled && mounted.current && stamp === revision.current) setLiveSubmitErrors(errors);
+      }).catch(() => {}); // Only a deliberate validation action reports transport failure.
+    }, LIVE_VALIDATION_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [active, normalized]);
 
   const loadIntoForm = useCallback((item: DraftItem) => {
     invalidate();
@@ -125,6 +144,7 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
       identifiers: stringifyIdentifiers(item.identifiers),
     });
     setFormErrors({});
+    setLiveSubmitErrors({});
   }, [invalidate]);
 
   const setField = <K extends keyof DraftItem>(key: K, value: DraftItem[K]) => {
@@ -139,40 +159,35 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
       const cat = String(value);
       if (cat) next.category_name = t(`categories.cat_${cat}_name`, { defaultValue: cat });
     }
-    const nextNormalized = normalizeFormItem(next, text);
-    identity.current.id = nextNormalized.id;
+    identity.current.id = normalizedFormId(next);
     setForm(next);
-    // 逐框即时校验：对归一后表单跑 submit 档（license 用快照，不每键 IPC）。
-    setFormErrors(validatePendingDraft(nextNormalized, 'submit', effectiveGate));
+    setFormErrors({});
+    setLiveSubmitErrors({});
   };
 
   const setTextField = (key: PendingTextField, value: string) => {
     revision.current += 1;
     const next = { ...text, [key]: value };
     setText(next);
-    setFormErrors(validatePendingDraft(normalizeFormItem(form, next), 'submit', effectiveGate));
+    setFormErrors({});
+    setLiveSubmitErrors({});
   };
 
-  const onFieldBlur = () => {
-    setFormErrors(validatePendingDraft(normalized, 'submit', effectiveGate));
-  };
-
-  /** 暂存档（DraftLenient）：仅校验身份，结果写入内联错误。 */
-  const validateForSave = (): { item: DraftItem; ok: boolean } => {
-    const errors = validatePendingDraft(normalized, 'draft');
-    setFormErrors(errors);
-    return { item: normalized, ok: Object.keys(errors).length === 0 };
-  };
-
-  /** 提交档（真实门禁）：错即内联 + 定位首错。 */
-  const validateForSubmit = (gate: LicenseAllowlistInput): { item: DraftItem; ok: boolean } => {
-    const errors = validatePendingDraft(normalized, 'submit', gate);
-    if (Object.keys(errors).length > 0) {
+  const validateForAction = async (strict: boolean): Promise<ValidationResult> => {
+    const stamp = revision.current;
+    const current = () => mounted.current && stamp === revision.current;
+    try {
+      const errors = await fieldsFromCore(normalized, strict);
+      if (!current()) return { status: 'stale' };
       setFormErrors(errors);
-      focusFirstError(errors);
-      return { item: normalized, ok: false };
+      if (Object.keys(errors).length > 0) {
+        focusFirstError(errors, current);
+        return { item: normalized, status: 'invalid' };
+      }
+      return { item: normalized, status: 'valid' };
+    } catch {
+      return { status: current() ? 'unavailable' : 'stale' };
     }
-    return { item: normalized, ok: true };
   };
 
   const clearErrors = useCallback(() => setFormErrors({}), []);
@@ -197,9 +212,7 @@ export function usePendingDraftEditor(t: TFunction, licenseGate: LicenseAllowlis
     loadIntoForm,
     setField,
     setTextField,
-    onFieldBlur,
-    validateForSave,
-    validateForSubmit,
+    validateForAction,
     clearErrors,
   };
 }

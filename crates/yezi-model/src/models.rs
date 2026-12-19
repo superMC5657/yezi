@@ -780,6 +780,9 @@ pub struct HostQuotaEvent {
     pub rate_limit_remaining: Option<u32>,
     pub rate_limit_limit: Option<u32>,
     pub rate_limit_reset: Option<i64>,
+    /// In-process observation position. Never part of the existing IPC payload.
+    #[serde(skip)]
+    pub revision: u64,
 }
 
 /// 关注的应用：应用内更新通知订阅。

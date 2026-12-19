@@ -1,12 +1,11 @@
 use futures_util::future::BoxFuture;
 
 use super::coord::ForgeType;
-use super::http::{
-    api_headers, get_with_d7_retry, new_api_client, AuthScheme, HttpSpan, JSON_ACCEPT_VALUE,
-};
+use super::http::{api_headers, AuthScheme, JSON_ACCEPT_VALUE};
 use super::provider::{
     extract_license_value, parse_assets, ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo,
 };
+use crate::executor::{HttpExecutor, HttpRequestSpec};
 use serde::Deserialize;
 
 pub struct GitLabProvider;
@@ -24,10 +23,6 @@ impl ForgeProvider for GitLabProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
             let encoded_path = format!(
@@ -39,12 +34,14 @@ impl ForgeProvider for GitLabProvider {
                 "https://{}/api/v4/projects/{}?license=true",
                 host, encoded_path
             );
-            let span = HttpSpan::start();
-            let resp = get_with_d7_retry(&client, &url, &headers)
+            let spec = HttpRequestSpec {
+                observe_host_quota: Some(host),
+                ..HttpRequestSpec::api_get()
+            };
+            let resp = HttpExecutor::get(spec, &url, &headers)
                 .await
+                .result
                 .map_err(|e| e.to_string())?;
-            // 三家限流口径对齐：x-ratelimit 头存在即上报配额事件（无头时为 no-op）。
-            span.notify(&resp, host);
 
             if !resp.status().is_success() {
                 return Err(format!("GitLab API 响应失败: HTTP {}", resp.status()));
@@ -70,7 +67,7 @@ impl ForgeProvider for GitLabProvider {
                 namespace: Option<GitLabNamespace>,
             }
 
-            let payload: GitLabRepoPayload = resp.json().await.map_err(|e| e.to_string())?;
+            let payload: GitLabRepoPayload = resp.json().map_err(|e| e.to_string())?;
             let license =
                 extract_license_value(payload.license.as_ref()).map(|s| s.to_ascii_uppercase());
             let avatar = payload
@@ -100,10 +97,6 @@ impl ForgeProvider for GitLabProvider {
         token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
         Box::pin(async move {
-            let timeout_sec = crate::config::get_project_config()
-                .network
-                .api_timeout_seconds;
-            let client = new_api_client(timeout_sec)?;
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
             #[derive(Deserialize)]
@@ -137,24 +130,27 @@ impl ForgeProvider for GitLabProvider {
                 host, encoded_path
             );
 
-            let span = HttpSpan::start();
-            let resp = get_with_d7_retry(&client, &latest_url, &headers)
+            let spec = HttpRequestSpec {
+                observe_host_quota: Some(host),
+                ..HttpRequestSpec::api_get()
+            };
+            let resp = HttpExecutor::get(spec, &latest_url, &headers)
                 .await
+                .result
                 .map_err(|e| e.to_string())?;
-            span.notify(&resp, host);
 
             let release: GitLabReleasePayload = if resp.status().is_success() {
-                resp.json().await.map_err(|e| e.to_string())?
+                resp.json().map_err(|e| e.to_string())?
             } else {
                 // 回退到 /releases 列表首项
                 let list_url = format!(
                     "https://{}/api/v4/projects/{}/releases?per_page=1",
                     host, encoded_path
                 );
-                let list_resp = get_with_d7_retry(&client, &list_url, &headers)
+                let list_resp = HttpExecutor::get(spec, &list_url, &headers)
                     .await
+                    .result
                     .map_err(|e| e.to_string())?;
-                span.notify(&list_resp, host);
                 if !list_resp.status().is_success() {
                     return Err(format!(
                         "获取 GitLab Release 失败: HTTP {}",
@@ -162,7 +158,7 @@ impl ForgeProvider for GitLabProvider {
                     ));
                 }
                 let list: Vec<GitLabReleasePayload> =
-                    list_resp.json().await.map_err(|e| e.to_string())?;
+                    list_resp.json().map_err(|e| e.to_string())?;
                 list.into_iter()
                     .next()
                     .ok_or_else(|| "该 GitLab 项目未找到任何 Release".to_string())?
