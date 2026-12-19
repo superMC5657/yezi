@@ -1887,7 +1887,13 @@ pub async fn resolve_readme_variants(
             );
             let result = table
                 .run(key, || {
-                    resolve_readme_once(state, sources, &id, force_refresh, &auth)
+                    Box::pin(resolve_readme_once(
+                        state,
+                        sources,
+                        &id,
+                        force_refresh,
+                        &auth,
+                    ))
                 })
                 .await;
             auth.check_current(state)?;
