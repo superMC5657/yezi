@@ -894,6 +894,16 @@ mod asset_protocol_tests {
     }
 
     #[test]
+    fn rejects_images_outside_both_asset_roots() {
+        let f = Fixture::new();
+        let outside = f.temp.path().join("outside.png");
+        std::fs::write(&outside, png(false)).unwrap();
+        for scope in [AssetScope::Icons, AssetScope::Cache] {
+            assert!(path_to_asset_url(&outside, scope, &f.roots).is_none());
+        }
+    }
+
+    #[test]
     fn same_length_atomic_replacement_invalidates_version_even_when_mtime_is_preserved() {
         let f = Fixture::new();
         let origin = AssetOrigin::LocalScheme;
@@ -1191,7 +1201,7 @@ mod asset_search_ipc_tests {
                     cmd: cmd.into(),
                     callback: tauri::ipc::CallbackFn(0),
                     error: tauri::ipc::CallbackFn(1),
-                    url: "tauri://localhost".parse().unwrap(),
+                    url: window.url().unwrap(),
                     body: tauri::ipc::InvokeBody::Json(args),
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.into(),

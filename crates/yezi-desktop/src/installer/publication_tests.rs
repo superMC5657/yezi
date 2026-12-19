@@ -23,8 +23,8 @@ fn app(id: &str, program: &Path) -> InstalledApp {
 #[test]
 fn shortcut_intent_precedes_creation_proof_precedes_publication_and_rollback_cleans_link() {
     for committed in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let dir = yezi_net::test_support::private_tempdir();
+        let root = dir.path().to_path_buf();
         let desktop = root.join("Desktop");
         let stage = root.join("stage");
         let target = root.join("app");
