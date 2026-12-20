@@ -411,9 +411,16 @@ fn macos_app_bundle_updates_inplace_in_user_applications() {
         mk_asset("Foo.pkg", "macos", "aarch64", "pkg"),
         mk_asset("Foo.app.zip", "macos", "aarch64", "portable_zip"),
     ];
-    let picked =
-        select_asset_for_plan(&assets, "foo", ctx.host, InstallMode::Update, &layout, None)
-            .unwrap();
+    let picked = select_asset_for_plan(
+        &assets,
+        "foo",
+        ctx.host,
+        InstallMode::Update,
+        &layout,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(picked.name, "Foo.app.zip");
 
     let plan = build_install_plan(PlanInput {
@@ -467,6 +474,7 @@ fn linux_appimage_and_local_bin_and_deb_rpm_affinity() {
         InstallMode::Update,
         &ai_layout,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(picked.name, "Obsidian-1.7.0.AppImage");
@@ -516,6 +524,7 @@ fn linux_appimage_and_local_bin_and_deb_rpm_affinity() {
             InstallMode::Update,
             &deb_layout,
             None,
+            None,
         ),
         Err(PlanError::IncompatibleUpdateFormat { .. })
     ));
@@ -530,6 +539,7 @@ fn linux_appimage_and_local_bin_and_deb_rpm_affinity() {
             ctx.host,
             InstallMode::Update,
             &rpm_layout,
+            None,
             None,
         ),
         Err(PlanError::IncompatibleUpdateFormat { .. })
@@ -551,6 +561,7 @@ fn format_mismatch_fails_closed_for_external_single_binary_when_only_msi_availab
         ctx.host,
         InstallMode::Update,
         &layout,
+        None,
         None,
     )
     .unwrap_err();
@@ -623,6 +634,7 @@ fn flatpak_exports_and_system_import_owner_and_macos_fallbacks() {
         InstallMode::Update,
         &pkg_layout,
         None,
+        None,
     )
     .unwrap();
     let dmg_plan = build_install_plan(PlanInput {
@@ -685,4 +697,181 @@ fn flatpak_exports_and_system_import_owner_and_macos_fallbacks() {
         app_plan.strategy,
         InstallStrategy::MacAppBundleSwap { .. }
     ));
+}
+
+#[test]
+fn automatic_update_prefers_previous_build_line_without_filtering_on_it() {
+    let ctx = win_ctx("owner/toolkit", "toolkit");
+    let layout = InstalledLayout::SystemInstaller {
+        kind_hint: Some(AssetKind::SetupExe),
+        install_path: PathBuf::from(r"C:\Program Files\Foo\Foo.exe"),
+        has_uninstaller: true,
+    };
+    let mut assets = vec![
+        mk_asset("Bar-2.0-x64.exe", "windows", "x86_64", "setup_exe"),
+        mk_asset("Foo-2.0-x64.exe", "windows", "x86_64", "setup_exe"),
+    ];
+    for _ in 0..2 {
+        let pick = |previous| {
+            select_asset_for_plan(
+                &assets,
+                "toolkit",
+                ctx.host,
+                InstallMode::Update,
+                &layout,
+                None,
+                previous,
+            )
+            .unwrap()
+            .name
+            .clone()
+        };
+        assert_eq!(pick(Some("Foo-1.0-x64.exe")), "Foo-2.0-x64.exe");
+        assert_eq!(pick(Some("Bar-1.0-x64.exe")), "Bar-2.0-x64.exe");
+        // A renamed line or a placeholder never empties the candidates.
+        assert_eq!(pick(Some("Legacy-Setup-1.0.exe")), "Bar-2.0-x64.exe");
+        assert_eq!(pick(None), "Bar-2.0-x64.exe");
+        assets.reverse();
+    }
+}
+
+#[test]
+fn explicit_update_choice_switches_family_on_this_os_and_refuses_other_os() {
+    let ctx = win_ctx("owner/foo", "foo");
+    let msi_layout = InstalledLayout::SystemInstaller {
+        kind_hint: Some(AssetKind::Msi),
+        install_path: PathBuf::from(r"C:\Program Files\Foo\Foo.exe"),
+        has_uninstaller: true,
+    };
+    let assets = vec![
+        mk_asset("Foo-2.0-x64.msi", "windows", "x86_64", "msi"),
+        mk_asset("Foo-Setup-2.0-x64.exe", "windows", "x86_64", "setup_exe"),
+        mk_asset("Foo-2.0-x64.zip", "windows", "x86_64", "portable_zip"),
+        mk_asset("Foo-2.0.dmg", "macos", "aarch64", "dmg"),
+    ];
+    let explicit = |name, layout: &InstalledLayout| {
+        select_asset_for_plan(
+            &assets,
+            "foo",
+            ctx.host,
+            InstallMode::Update,
+            layout,
+            Some(name),
+            Some("Foo-1.0-x64.msi"),
+        )
+    };
+    let setup = explicit("Foo-Setup-2.0-x64.exe", &msi_layout).unwrap();
+    let plan = build_install_plan(PlanInput {
+        app_id: "owner/foo",
+        mode: InstallMode::Update,
+        layout: &msi_layout,
+        asset: setup,
+        exe_disposition: Some(ExeDisposition::ExternalInstaller),
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: true,
+    })
+    .unwrap();
+    assert_eq!(plan.mode, InstallMode::Update);
+    assert!(matches!(
+        plan.strategy,
+        InstallStrategy::ExternalInstaller {
+            kind: AssetKind::SetupExe,
+            existing_install_path: Some(_),
+            ..
+        }
+    ));
+
+    // A portable directory switched to an installer becomes a fresh install.
+    let portable = InstalledLayout::YeziPortableDir {
+        app_dir: PathBuf::from(r"C:\Users\u\AppData\Local\Programs\yezi-apps\owner-foo"),
+        entry_path: PathBuf::from(r"C:\Users\u\AppData\Local\Programs\yezi-apps\owner-foo\Foo.exe"),
+        kind_hint: Some(AssetKind::PortableZip),
+    };
+    let setup = explicit("Foo-Setup-2.0-x64.exe", &portable).unwrap();
+    let plan = build_install_plan(PlanInput {
+        app_id: "owner/foo",
+        mode: InstallMode::Update,
+        layout: &portable,
+        asset: setup,
+        exe_disposition: Some(ExeDisposition::ExternalInstaller),
+        host: ctx.host,
+        custom_install_dir: None,
+        portable_dir: None,
+        default_macos_apps_dir: None,
+        explicit_asset_selected: true,
+    })
+    .unwrap();
+    assert_eq!(plan.mode, InstallMode::Install);
+    assert!(matches!(
+        plan.strategy,
+        InstallStrategy::ExternalInstaller {
+            existing_install_path: None,
+            ..
+        }
+    ));
+    // The same file chosen automatically still refuses to cross families.
+    assert!(matches!(
+        build_install_plan(PlanInput {
+            app_id: "owner/foo",
+            mode: InstallMode::Update,
+            layout: &portable,
+            asset: setup,
+            exe_disposition: Some(ExeDisposition::ExternalInstaller),
+            host: ctx.host,
+            custom_install_dir: None,
+            portable_dir: None,
+            default_macos_apps_dir: None,
+            explicit_asset_selected: false,
+        }),
+        Err(PlanError::IncompatibleUpdateFormat { .. })
+    ));
+
+    let err = explicit("Foo-2.0.dmg", &msi_layout).unwrap_err();
+    let message = err.to_user_message();
+    assert!(matches!(err, PlanError::NoCompatibleAsset(_)));
+    assert!(message.contains("仅下载"), "{message}");
+    assert!(!message.contains("未提供匹配当前操作系统"), "{message}");
+}
+
+#[test]
+fn host_os_assets_never_report_a_missing_os_build() {
+    let ctx = win_ctx("owner/foo", "foo");
+    let layout = InstalledLayout::ExternalSingleBinary {
+        binary_path: PathBuf::from(r"D:\bin\foo.exe"),
+        parent_is_shared: true,
+    };
+    let arm_only = vec![mk_asset(
+        "foo-2.0-arm64.exe",
+        "windows",
+        "aarch64",
+        "portable_binary",
+    )];
+    let message = select_asset_for_plan(
+        &arm_only,
+        "foo",
+        ctx.host,
+        InstallMode::Update,
+        &layout,
+        None,
+        None,
+    )
+    .unwrap_err()
+    .to_user_message();
+    assert!(!message.contains("未提供匹配当前操作系统"), "{message}");
+    let mac_only = vec![mk_asset("foo-2.0.dmg", "macos", "aarch64", "dmg")];
+    let message = select_asset_for_plan(
+        &mac_only,
+        "foo",
+        ctx.host,
+        InstallMode::Update,
+        &layout,
+        None,
+        None,
+    )
+    .unwrap_err()
+    .to_user_message();
+    assert!(message.contains("未提供匹配当前操作系统"), "{message}");
 }

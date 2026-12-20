@@ -983,7 +983,12 @@ fn layout_family_label(layout: &InstalledLayout) -> String {
     }
 }
 
-/// 按当前布局与格式亲和规则选择待下载资产（更新场景 fail-closed，绝不跨族乱切换）。
+/// Choose the asset to download for the current layout.
+///
+/// An explicit choice of a file for this OS is honoured as is; only a file
+/// for another OS is refused (it can still be downloaded). Automatic updates
+/// rank layout-compatible assets and prefer `previous_asset` (the file the
+/// installed build came from) without ever filtering on it.
 pub fn select_asset_for_plan<'a>(
     assets: &'a [ReleaseAsset],
     repo: &str,
@@ -991,23 +996,21 @@ pub fn select_asset_for_plan<'a>(
     mode: InstallMode,
     layout: &InstalledLayout,
     explicit_asset_name: Option<&str>,
+    previous_asset: Option<&str>,
 ) -> Result<&'a ReleaseAsset, PlanError> {
     if let Some(target_name) = explicit_asset_name {
         let asset = assets
             .iter()
             .find(|a| a.name == target_name)
             .ok_or_else(|| PlanError::AssetNotFound(format!("未找到指定资产: {target_name}")))?;
-        // Selecting a file resolves ambiguity, not the layout of an existing
-        // installation. The public download-only command is deliberately separate.
         if mode == InstallMode::Update
             && !matches!(layout, InstalledLayout::None)
-            && (!asset_matches_host_os(asset, host)
-                || affinity_bonus_for_layout(asset, host, layout).is_none())
+            && !asset_matches_host_os(asset, host)
         {
-            return Err(PlanError::IncompatibleUpdateFormat {
-                current_family: layout_family_label(layout),
-                available_kinds: vec![asset.kind.clone()],
-            });
+            return Err(PlanError::NoCompatibleAsset(format!(
+                "所选文件（{}）不是当前操作系统的安装包，无法安装；仍可仅下载",
+                asset.name
+            )));
         }
         return Ok(asset);
     }
@@ -1016,15 +1019,24 @@ pub fn select_asset_for_plan<'a>(
         return yezi_assets::select_best_asset_for_repo_and_host(assets, repo, host).ok_or_else(
             || {
                 PlanError::NoCompatibleAsset(
-                    "没有唯一适合当前设备的构建，请在详情中选择要安装的文件".into(),
+                    "该 Release 未提供适合当前设备的安装包；可在详情中选择文件仅下载".into(),
                 )
             },
         );
     }
 
-    let os_candidates: Vec<&ReleaseAsset> = assets
+    let os_matches: Vec<&ReleaseAsset> = assets
         .iter()
         .filter(|a| asset_matches_host_os(a, host))
+        .collect();
+    if os_matches.is_empty() {
+        return Err(PlanError::NoCompatibleAsset(
+            "该 Release 未提供匹配当前操作系统的安装包资产".into(),
+        ));
+    }
+    let os_candidates: Vec<&ReleaseAsset> = os_matches
+        .iter()
+        .copied()
         .filter(|a| {
             !matches!(layout, InstalledLayout::ExternalSingleBinary { .. })
                 || yezi_assets::DetectedArch::parse_exact(&a.arch).is_some_and(|arch| {
@@ -1036,7 +1048,7 @@ pub fn select_asset_for_plan<'a>(
         .collect();
     if os_candidates.is_empty() {
         return Err(PlanError::NoCompatibleAsset(
-            "该 Release 未提供匹配当前操作系统的安装包资产".into(),
+            "该 Release 的本系统安装包不适配当前 CPU 架构；可在详情中选择文件仅下载".into(),
         ));
     }
 
@@ -1062,8 +1074,8 @@ pub fn select_asset_for_plan<'a>(
         });
     }
 
-    yezi_assets::rank::choose_ranked(compatible, repo).ok_or_else(|| {
-        PlanError::NoCompatibleAsset("无法唯一确定与原安装匹配的构建，请在详情中选择文件".into())
+    yezi_assets::rank::choose_ranked_preferring(compatible, repo, previous_asset).ok_or_else(|| {
+        PlanError::NoCompatibleAsset("无法确定与原安装匹配的构建，请在详情中选择文件".into())
     })
 }
 
@@ -1188,7 +1200,7 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
         explicit_asset_selected,
     } = input;
 
-    let effective_mode = resolve_effective_mode(
+    let mut effective_mode = resolve_effective_mode(
         mode,
         !matches!(layout, InstalledLayout::None),
         custom_install_dir.is_some(),
@@ -1216,6 +1228,16 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
         } else {
             raw_kind
         };
+
+    // An explicitly chosen file of another packaging family is a new install
+    // beside the old one, not an in-place replacement. Automatic updates of
+    // such a family still fail with a format mismatch below.
+    if effective_mode == InstallMode::Update
+        && explicit_asset_selected
+        && !layout_accepts_update(layout, &effective_kind, host)
+    {
+        effective_mode = InstallMode::Install;
+    }
 
     // A pre-download filename match is only a candidate. Never hand a
     // standalone program or archive to a system-installation update runner.
@@ -1485,6 +1507,30 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
         target_scope: InstallScope::SystemInstaller,
         target_method: effective_kind.as_str().to_string(),
     })
+}
+
+/// Whether an in-place update of `layout` can consume an asset of `kind`.
+fn layout_accepts_update(layout: &InstalledLayout, kind: &AssetKind, host: TargetHost) -> bool {
+    let installer = matches!(
+        kind,
+        AssetKind::Msi | AssetKind::SetupExe | AssetKind::Pkg | AssetKind::Deb | AssetKind::Rpm
+    );
+    match layout {
+        InstalledLayout::SystemInstaller { .. } if host.os == DetectedOs::Windows => {
+            matches!(kind, AssetKind::SetupExe | AssetKind::Msi)
+        }
+        InstalledLayout::ExternalSingleBinary { .. }
+        | InstalledLayout::ExternalDedicatedDir { .. } => {
+            matches!(
+                kind,
+                AssetKind::PortableBinary | AssetKind::PortableZip | AssetKind::PortableTarball
+            )
+        }
+        InstalledLayout::YeziPortableDir { .. }
+        | InstalledLayout::MacAppBundle { .. }
+        | InstalledLayout::LinuxAppImage { .. } => !installer,
+        _ => true,
+    }
 }
 
 /// 清洗 AppImage 文件名，保留 `.AppImage` 扩展名（如 `Obsidian-1.7.0-x86_64.AppImage` -> `Obsidian.AppImage`）。

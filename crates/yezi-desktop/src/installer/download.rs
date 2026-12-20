@@ -228,6 +228,9 @@ pub async fn fetch_detail_for_install(
         .await
 }
 
+/// Asset name recorded for apps imported by the scanner rather than installed from a release file.
+const SYSTEM_DETECTED_ASSET: &str = "system_detected";
+
 /// 获取详情并结合布局亲和度择取待下载资产。
 pub async fn select_download_asset_with_plan(
     state: &dyn InstallerHost,
@@ -334,7 +337,7 @@ pub async fn select_download_asset_with_plan(
         ) if host.os == yezi_assets::DetectedOs::Linux
             && app.install_method == "system_import"
             && app.install_scope == Some(super::InstallScope::ExternalInplace)
-            && app.asset_name == "system_detected"
+            && app.asset_name == SYSTEM_DETECTED_ASSET
             && app.asset_sha256 == "system_verified"
             && std::path::Path::new(&app.install_path) == file_path =>
         {
@@ -376,17 +379,16 @@ pub async fn select_download_asset_with_plan(
             if bound_scanned_image {
                 return a.kind == "appimage";
             }
-            previous.as_ref().is_none_or(|p| {
-                p.asset_name.is_empty()
-                    // Imports without a known release filename still require
-                    // the downstream instance/file identity and live revision checks.
-                    || (explicit_asset_name.is_some() && p.install_method == "system_import"
-                        && p.asset_name == "system_detected")
-                    || yezi_assets::rank::same_build_line(&p.asset_name, &a.name)
-            })
+            true
         })
         .cloned()
         .collect();
+    // The previously installed file only ranks candidates of the same build
+    // line first. Imported apps carry a placeholder instead of a file name.
+    let previous_asset = previous
+        .as_ref()
+        .map(|p| p.asset_name.as_str())
+        .filter(|name| !name.trim().is_empty() && *name != SYSTEM_DETECTED_ASSET);
     if eligible.is_empty()
         && detail.releases.iter().any(|asset| {
             environment.actions(asset, host).install
@@ -397,13 +399,14 @@ pub async fn select_download_asset_with_plan(
     }
     #[cfg(target_os = "linux")]
     let preferred = if let Some(app) = previous.as_ref().filter(|_| {
-        matches!(
-            layout,
-            InstalledLayout::SystemInstaller {
-                kind_hint: Some(super::AssetKind::Deb),
-                ..
-            }
-        )
+        explicit_asset_name.is_none()
+            && matches!(
+                layout,
+                InstalledLayout::SystemInstaller {
+                    kind_hint: Some(super::AssetKind::Deb),
+                    ..
+                }
+            )
     }) {
         Some(select_deb_build(
             &eligible,
@@ -424,6 +427,7 @@ pub async fn select_download_asset_with_plan(
         mode,
         layout,
         explicit_asset_name,
+        previous_asset,
     )
     .map_err(|e| e.to_user_message())?
     .clone();

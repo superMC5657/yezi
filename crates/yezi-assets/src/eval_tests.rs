@@ -985,7 +985,7 @@ fn manual_archives_survive_fresh_and_cached_details_without_becoming_installable
 }
 
 #[test]
-fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tiebreak() {
+fn automatic_choice_is_independent_of_release_order_and_breaks_ties_deterministically() {
     let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
     let run = |names: &[&str], repo: &str| {
         let check = |it: Vec<&str>| {
@@ -1019,12 +1019,27 @@ fn automatic_choice_is_independent_of_release_order_and_not_a_cross_product_tieb
         .as_deref(),
         Some("Studio-win-x64.msi")
     );
-    assert!(run(&["Viewer-win-x64.msi", "Editor-win-x64.msi"], "toolbox").is_none());
-    assert!(run(
-        &["Studio-win-x64-en.msi", "Studio-win-x64-fr.msi"],
-        "studio"
-    )
-    .is_none());
+    // Several products or equal variants still yield one default the user can change.
+    assert_eq!(
+        run(&["Viewer-win-x64.msi", "Editor-win-x64.msi"], "toolbox").as_deref(),
+        Some("Editor-win-x64.msi")
+    );
+    assert_eq!(
+        run(
+            &["Studio-win-x64-en.msi", "Studio-win-x64-fr.msi"],
+            "studio"
+        )
+        .as_deref(),
+        Some("Studio-win-x64-en.msi")
+    );
+    assert_eq!(
+        run(
+            &["Studio-win-x64-portable.zip", "Studio-win-x64.zip"],
+            "studio"
+        )
+        .as_deref(),
+        Some("Studio-win-x64.zip")
+    );
     assert!(run(&["Studio-win-arm64.msi"], "studio").is_none());
     assert!(run(&["Studio-win-x86.msi"], "studio").is_none());
     let raw = mk_raw(&[("Studio-win-x86.msi", 8_000_000)]);
@@ -1113,7 +1128,13 @@ fn automatic_linux_abi_preference_requires_runtime_evidence_and_preserves_static
                     names[2]
                 );
             }
-            assert!(select_for_runtime(&assets, "Studio", host, None).is_none());
+            // Without runtime evidence the shorter, unqualified name wins in either order.
+            assert_eq!(
+                select_for_runtime(&assets, "Studio", host, None)
+                    .unwrap()
+                    .name,
+                names[0]
+            );
             assets.reverse();
         }
     }

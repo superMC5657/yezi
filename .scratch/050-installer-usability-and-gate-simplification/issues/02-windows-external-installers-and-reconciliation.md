@@ -1,0 +1,62 @@
+# Issue 02: Windows 外部安装器务实化与解除收据死锁
+
+Status: ready-for-agent
+Blocked by: 01
+
+## 背景与痛点
+
+048 在 Windows 外部安装器路径上叠加了四重过严门禁，导致大量常见 Windows 安装包无法顺利安装或更新：
+1. **MSI 删除交互向导回退**（`platform/windows.rs::install_msi`）：只执行非提权 `msiexec.exe /i <path> /qn /norestart`，需要 UAC 管理员权限或必填向导参数的 MSI 直接返回 `1603`/`1625` 报错失败。
+2. **MSIX/MSIXBundle 删除系统打开回退**（`platform/windows.rs` + `capabilities.rs` + `appx_native.rs`）：仅在非提权标准用户 + WinRT `RequestAddPackageAsync` 可用 + 单 Application 入口 + 签名满足时才允许安装，否则直接降级为 `RequiresWindowsAppInstaller`（仅下载）。
+3. **安装后“三重精确字符串举证”脱离真实软件生态**（`external_identity.rs` + `external_check.rs` + `engine.rs`）：
+   - 要求安装包 PE VersionInfo 同时包含 `ProductName` + `CompanyName`；
+   - 要求注册表 `DisplayName` / `Publisher` 与其**完全相等**（现实里安装包常写 `"App Setup"`，注册表写 `"App 1.2.3"`）；
+   - 要求安装后主程序同时包含 `ProductName` + `CompanyName` + `InternalName` 且版本号与 GitHub Release tag 精确相等；
+   - 任一条件不满足，即使安装器返回退出码 `0` 且软件已安装成功，仍强制判 `InstallNeedsVerification`（待核对）。
+4. **未决收据锁死重试与取消误判**：
+   - `external_check.rs::Receipt::prepare` 发现历史未决收据时，换资产重试会直接返回 `InstallNeedsVerification` 而不启动安装器；
+   - `platform/windows.rs::postlaunch` 把向导取消（`1602`/Inno `2`/`5`/NSIS `1`）一律转为 `InstallNeedsVerification` 而非干净的 `Cancelled`；
+   - MSI 更新前若无法在注册表唯一反查到 `ProductCode` + `UpgradeCode` 关联，直接拒绝启动 `msiexec`。
+
+## 修改范围
+
+- `crates/yezi-desktop/src/installer/platform/windows.rs`
+- `crates/yezi-desktop/src/installer/capabilities.rs`
+- `crates/yezi-desktop/src/installer/engine.rs`
+- `crates/yezi-desktop/src/installer/external_check.rs`
+- `crates/yezi-desktop/src/installer/external_identity.rs`
+- `crates/yezi-desktop/src/installer/appx_receipt.rs`
+- `crates/yezi-desktop/src/installer/managed.rs`
+- `crates/yezi-core/src/installer_e2e_windows_handoff.rs`
+
+## 实施要求
+
+1. **恢复 MSI 交互向导回退（`platform/windows.rs::install_msi`）**：
+   - 保持 `msiexec /i <path> /qn /norestart` 优先静默安装；
+   - 返回 `0` 视为成功，`1641`/`3010` 视为安装成功且提示建议重启（不再二次拉起向导），`1602` 返回 `AppError::cancelled`；
+   - 当静默安装返回其他非零码（如 `1603`/`1625`/权限不足）时，自动回退拉起交互式 `msiexec /i <path>`（允许系统正常弹 UAC 与向导），向导退出 `0`/`1641`/`3010` 视为完成，`1602` 视为取消。
+2. **恢复 MSIX/MSIXBundle 系统安装器回退并解除 `observed_selection` / 启动锁死（`platform/windows.rs`、`capabilities.rs`、`engine.rs`、`managed.rs`）**：
+   - 在 Windows 上，`.msix`/`.msixbundle`/`.appx`/`.appxbundle` 恢复为可尝试安装（不再因 `appx_native::available() == false` 被降级为仅下载）；
+   - 优先使用 `appx_native::request`（若可用且前置校验通过），不满足条件时平滑回退到 `ShellExecuteExW("open")` 交由系统 App Installer 处理，并明确区分用户取消（`1223`/`1602`）与启动失败；
+   - 移除 `engine.rs` 中针对外部更新过的 MSIX/AppX（`appx_receipt::IMPORTED`）强制要求 `binding_token` 与详情快照精确一致才允许更新的死门禁；
+   - 在 `managed.rs` 启动路径中，若已记录有效可执行路径或 AUMID，放宽启动前二次收据核验，不再因收据状态变化拒绝启动已安装应用。
+3. **取消 Setup EXE / MSI 的启动前硬阻断与事后三重精确匹配死锁**：
+   - 移除 `engine.rs` 中 MSI 更新前必须先匹配注册表 `ProductCode`/`UpgradeCode` 才允许启动安装器的硬拦截；
+   - 外部安装器退出码明确为取消（`1223`、`1602`、Inno `2`/`5`、NSIS `1`）时返回 `AppError::cancelled` 并结束收据，不留死锁收据；
+   - 外部安装器退出码为 `0`（或 `1641`/`3010`）后，按以下务实优先级确认安装结果：
+     1. 优先用 `external_check::observe` 获取精确注册与版本证据；
+     2. 若精确证据未命中（例如缺失 `CompanyName`/`InternalName` 或 `DisplayName` 含版本号），自动回退到既有 `AppScanner` / 注册表模糊定位 / 原 `existing.install_path` 存在性检查；
+     3. 只要定位到有效可执行入口（或更新场景原入口仍存在），即正常落库为已安装（版本优先取探测到的新版本，无版本资源时取 Release `latest_version`），不再判失败或卡死在 `InstallNeedsVerification`；
+     4. 仅在安装器退出后**完全找不到任何可执行入口**时才返回 `InstallNeedsVerification` 提示用户核对/手动关联。
+4. **解除 `Receipt::prepare` 重试死锁**：
+   - 当用户显式发起新一轮安装/更新（尤其是更换了资产或新版 Release）时，允许覆盖/作废旧的 `install_needs_verification` 收据并正常执行新安装，禁止永久卡死。
+
+## 验收标准
+
+- [ ] 模拟 MSI 静默返回 `1603` 时自动回退交互式向导并能完成安装；返回 `3010`/`1641` 不二次拉起向导；返回 `1602` 干净返回取消状态。
+- [ ] Setup EXE 缺少 `CompanyName`/`InternalName` 或 `ProductName` 与注册表 `DisplayName` 不一致时，退出码 `0` 后通过常规探测正常完成安装与记账，不再卡在 `InstallNeedsVerification`。
+- [ ] 存在历史 `install_needs_verification` 收据时，用户重试或选择其他资产可正常重新发起安装。
+- [ ] Windows 下 `.msix`/`.msixbundle` 在不满足 `appx_native` 严苛条件时可回退系统安装器打开，不被降级为不可安装。
+- [ ] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::platform installer::external` 与 `cargo test --locked -p yezi-core --lib -- installer_e2e`。
+
+## Comments

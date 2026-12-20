@@ -343,8 +343,8 @@ fn build_line(name: &str) -> (String, &'static str) {
     (product, channel)
 }
 
-/// If the previous build identified a product/channel, auto-update stays on it.
-/// An explicitly selected file is handled by the caller and bypasses this hint.
+/// Whether `next` continues the product/channel of a previously installed file.
+/// Auto-update uses it as a ranking preference, never as a filter.
 pub fn same_build_line(previous: &str, next: &str) -> bool {
     let (old, old_channel) = build_line(previous);
     let (new, new_channel) = build_line(next);
@@ -352,48 +352,44 @@ pub fn same_build_line(previous: &str, next: &str) -> bool {
 }
 
 /// Shared resolution after caller-specific filtering (action availability /
-/// installed layout). A conflicting best score has no default at all.
+/// installed layout). Any non-empty candidate set yields a default.
 pub fn choose_ranked<'a>(
     items: impl IntoIterator<Item = (&'a ReleaseAsset, i32)>,
     repo: &str,
 ) -> Option<&'a ReleaseAsset> {
+    choose_ranked_preferring(items, repo, None)
+}
+
+/// [`choose_ranked`] with a previously installed file name as the strongest
+/// preference. Ties resolve deterministically: previous build line, product
+/// named after the repository, stable channel, main program over companion,
+/// score (host fit and format tier), shorter name, then name order.
+pub fn choose_ranked_preferring<'a>(
+    items: impl IntoIterator<Item = (&'a ReleaseAsset, i32)>,
+    repo: &str,
+    previous: Option<&str>,
+) -> Option<&'a ReleaseAsset> {
+    use std::cmp::Reverse;
+    let repo_lower = repo.to_lowercase();
     let repo = alnum_lower(repo);
-    let items: Vec<_> = items
+    let previous = previous.map(str::trim).filter(|p| !p.is_empty());
+    items
         .into_iter()
-        .map(|(a, score)| {
-            let (product, channel) = build_line(&a.name);
-            (a, score, product, channel)
+        .map(|(asset, score)| {
+            let (product, channel) = build_line(&asset.name);
+            let key = (
+                previous.is_some_and(|p| same_build_line(p, &asset.name)),
+                !repo.is_empty() && product == repo,
+                channel == "stable",
+                !vocab::is_companion_asset(&asset.name.to_lowercase(), &repo_lower),
+                score,
+                Reverse(asset.name.len()),
+                Reverse(asset.name.as_str()),
+            );
+            (key, asset)
         })
-        .collect();
-    let has_main = !repo.is_empty() && items.iter().any(|(_, _, p, _)| p == &repo);
-    let mut product_seen = None;
-    let mut best = None;
-    let mut tied = false;
-    for (asset, score, product, channel) in &items {
-        if has_main && product != &repo {
-            continue;
-        }
-        if !has_main && !product.is_empty() {
-            if product_seen.is_some_and(|prev| prev != product) {
-                return None;
-            }
-            product_seen = Some(product);
-        }
-        let key = (*channel == "stable", *score);
-        match best {
-            Some((prior, _)) if key < prior => {}
-            Some((prior, _)) if key == prior => tied = true,
-            _ => {
-                best = Some((key, *asset));
-                tied = false;
-            }
-        }
-    }
-    if tied {
-        None
-    } else {
-        best.map(|(_, a)| a)
-    }
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, asset)| asset)
 }
 
 /// 默认宿主能力；运行时的系统包能力另由桌面层先过滤。

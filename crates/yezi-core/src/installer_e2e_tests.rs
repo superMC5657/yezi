@@ -1017,7 +1017,14 @@ async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
             assert!(error.contains("系统包管理器更新此 RPM"), "{error}");
         }
         let matrix = async {
-            for denied in [other.as_str(), bad_arch.as_str(), crossed] {
+            // An explicit choice of another product or packaging family for
+            // this OS is honoured; only an unusable architecture and a switch
+            // between package registration and setup EXE are refused.
+            let mut denied = vec![bad_arch.as_str()];
+            if method == "setup_exe" {
+                denied.push(crossed);
+            }
+            for denied in denied {
                 let result = select_download_asset_with_plan(
                     &source,
                     id,
@@ -1029,6 +1036,17 @@ async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
                 .await;
                 assert!(result.is_err(), "unexpected {denied} for {old}: {result:?}");
             }
+            let (_, chosen) = select_download_asset_with_plan(
+                &source,
+                id,
+                InstallMode::Update,
+                &layout,
+                Some(&other),
+                host,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("explicit {other} for {old}: {e}"));
+            assert_eq!(chosen.name, other);
             assert!(!log
                 .lock()
                 .unwrap()
@@ -1067,6 +1085,95 @@ async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
             .map(str::to_owned)
             .collect();
         assert_eq!(payloads, [format!("/dl/{correct}")]);
+    }
+}
+
+// A scanner import has no release file name. Automatic update must still
+// select the host's installer instead of reporting that none exists, and a
+// renamed release line must not empty the candidate set either.
+#[tokio::test]
+async fn automatic_update_selects_compatible_asset_for_imports_and_renamed_releases() {
+    use crate::installer::download::select_download_asset_with_plan;
+    for (method, previous, assets, expected) in [
+        (
+            "system_import",
+            "system_detected",
+            vec![
+                "T3-Code-0.1.17-arm64.exe",
+                "T3-Code-0.1.17-x64.exe",
+                "T3-Code-0.1.17-x64.exe.blockmap",
+                "latest.yml",
+            ],
+            "T3-Code-0.1.17-x64.exe",
+        ),
+        (
+            "setup_exe",
+            "T3-Setup-0.1.0.exe",
+            vec!["T3Studio-0.1.17-x64.exe"],
+            "T3Studio-0.1.17-x64.exe",
+        ),
+        (
+            "setup_exe",
+            "T3-Code-0.1.0-x64.exe",
+            vec!["Viewer-0.1.17-x64.exe", "T3-Code-0.1.17-x64.exe"],
+            "T3-Code-0.1.17-x64.exe",
+        ),
+    ] {
+        let temp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(temp.path());
+        let id = "acme/t3code";
+        seed_installed(
+            &state,
+            InstalledApp {
+                app_id: id.into(),
+                app_name: "T3 Code".into(),
+                version: "0.1.0".into(),
+                version_source: VersionSource::Auto,
+                installed_at: 1,
+                install_method: method.into(),
+                install_scope: Some(crate::models::InstallScope::SystemInstaller),
+                install_path: r"C:\Users\u\AppData\Local\Programs\T3 Code\T3 Code.exe".into(),
+                asset_name: previous.into(),
+                asset_sha256: "system_verified".into(),
+                uninstall_command: Some(
+                    r#""C:\Users\u\AppData\Local\Programs\T3 Code\Uninstall T3 Code.exe""#.into(),
+                ),
+                icon: None,
+                icon_bg: None,
+            },
+        );
+        let server = start_mock_github(MockReleaseSpec {
+            tag_name: "v0.1.17",
+            assets: assets
+                .iter()
+                .map(|name| (*name, 417_800_000, name.as_bytes().to_vec(), true))
+                .collect(),
+        })
+        .await;
+        let source = SourcesHost {
+            state: &state,
+            system_tools: false,
+            sources: DetailSources {
+                github_api_base: Some(&server.base),
+                forge: None,
+            },
+        };
+        let layout = InstalledLayout::SystemInstaller {
+            kind_hint: None,
+            install_path: PathBuf::from(r"C:\Users\u\AppData\Local\Programs\T3 Code\T3 Code.exe"),
+            has_uninstaller: true,
+        };
+        let (_, asset) = select_download_asset_with_plan(
+            &source,
+            id,
+            InstallMode::Update,
+            &layout,
+            None,
+            win_host(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{previous}: {e}"));
+        assert_eq!(asset.name, expected, "{previous}");
     }
 }
 
@@ -2657,6 +2764,15 @@ async fn system_update_rechecks_console_exe_after_download_before_starting() {
             recording_env(win_host(), |_, _, _| panic!("not an installer")),
         )
         .await;
+        if explicit {
+            // An explicit choice of a standalone build is a separate portable
+            // install; the system installation is left untouched.
+            let installed = result.unwrap();
+            assert_eq!(installed.install_scope, Some(InstallScope::YeziPortable));
+            assert!(Path::new(&installed.install_path).starts_with(&portable));
+            assert_eq!(std::fs::read(&old).unwrap(), bytes);
+            continue;
+        }
         let err = result.unwrap_err();
         assert!(!err.is_cancelled());
         assert!(err.to_string().contains("仅下载"), "{err}");
