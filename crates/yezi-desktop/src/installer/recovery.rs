@@ -101,10 +101,7 @@ fn inspect(state: &dyn InstallerHost, id: &str) -> AppResult<Restore> {
             return Err(INVALID.into());
         }
     }
-    let backup = Files {
-        root: backup_dir,
-        entries: original.entries.clone(),
-    };
+    let backup = Files::new(backup_dir, original.entries.clone());
     Ok(Restore {
         row,
         raw,

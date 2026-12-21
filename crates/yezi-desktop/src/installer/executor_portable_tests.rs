@@ -1005,7 +1005,7 @@ fn media_tool_pe(import: &str) -> Vec<u8> {
 }
 
 #[test]
-fn single_file_pe_records_only_vc_redist_imports_as_local_runtime() {
+fn single_file_pe_with_runtime_imports_is_accepted_beside_its_runtime() {
     use super::super::single_file::validate_binary;
     use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
     let dir = tempfile::tempdir().unwrap();
@@ -1013,29 +1013,15 @@ fn single_file_pe_records_only_vc_redist_imports_as_local_runtime() {
     let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
     for import in [
         "VCRUNTIME140.dll",
-        "vcruntime140_1.dll",
-        "MSVCP140.DLL",
         "msvcp140_atomic_wait.dll",
-        "concrt140.dll",
-        "vcomp140.dll",
+        "vcruntime140d.dll",
+        "msvcp140_private.dll",
     ] {
         std::fs::write(&exe, media_tool_pe(import)).unwrap();
-        let inspection =
-            validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
-        inspection.reject_local_runtime(&exe).unwrap();
-        let sidecar = dir.path().join(import.to_ascii_lowercase());
-        std::fs::write(&sidecar, b"runtime").unwrap();
-        assert!(inspection.reject_local_runtime(&exe).is_err(), "{import}");
-        std::fs::remove_file(&sidecar).unwrap();
-    }
-    // Debug and lookalike runtimes are ordinary imports: accepted, and a
-    // same-named sibling is not mistaken for the shared VC++ runtime.
-    for import in ["vcruntime140d.dll", "msvcp140_private.dll"] {
-        std::fs::write(&exe, media_tool_pe(import)).unwrap();
-        let inspection =
-            validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
-        std::fs::write(dir.path().join(import), b"runtime").unwrap();
-        inspection.reject_local_runtime(&exe).unwrap();
+        validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
+        // A private runtime beside the program is the program's own business.
+        std::fs::write(dir.path().join(import.to_ascii_lowercase()), b"runtime").unwrap();
+        validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
     }
 }
 

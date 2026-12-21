@@ -73,6 +73,11 @@ impl Object {
     }
 }
 
+const MAX_TREE_NODES: usize = 1_000_000;
+
+/// Fingerprint of a directory tree from names, file sizes, modification times
+/// and object IDs. A same-volume rename keeps it; reading file contents is not
+/// needed to tell the parked original from the new tree after a crash.
 fn tree_proof(root: &Path, links: bool, sync: bool) -> Result<String, String> {
     #[cfg(unix)]
     fn sync_file(path: &Path, directory: bool) -> std::io::Result<()> {
@@ -101,17 +106,11 @@ fn tree_proof(root: &Path, links: bool, sync: bool) -> Result<String, String> {
     ) -> Result<(), String> {
         let string = |e: io::Error| e.to_string();
         *nodes += 1;
-        if depth > 128 || *nodes > 50_001 {
+        if depth > 128 || *nodes > MAX_TREE_NODES {
             return Err("安装目录超出恢复校验限制".into());
         }
+        // Symlinks and junctions are neither files nor directories here.
         let meta = fs::symlink_metadata(path).map_err(string)?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes() & 0x400 != 0 {
-                return Err(UNSAFE.into());
-            }
-        }
         let rel = path.strip_prefix(root).map_err(|_| UNSAFE)?;
         let identity = if meta.is_dir() {
             single_file::checked_dir(path)?;
@@ -120,7 +119,7 @@ fn tree_proof(root: &Path, links: bool, sync: bool) -> Result<String, String> {
             if sync {
                 sync_file(path, false).map_err(string)?;
             }
-            (2, single_file::proof(path)?)
+            (2, single_file::observe(path)?)
         } else if links && meta.file_type().is_symlink() {
             let target = fs::read_link(path).map_err(string)?;
             (
@@ -136,7 +135,7 @@ fn tree_proof(root: &Path, links: bool, sync: bool) -> Result<String, String> {
         if meta.is_dir() {
             let mut children = vec![];
             for entry in fs::read_dir(path).map_err(string)? {
-                if children.len() + *nodes >= 50_001 {
+                if children.len() + *nodes >= MAX_TREE_NODES {
                     return Err("安装目录超出恢复校验限制".into());
                 }
                 children.push(entry.map_err(string)?.path());

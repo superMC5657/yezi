@@ -119,12 +119,10 @@ pub(crate) fn is_safe_owned_dir_for_removal(owned_dir: &std::path::Path) -> bool
     let Ok(meta) = std::fs::symlink_metadata(owned_dir) else {
         return false;
     };
+    // The directory itself must not be a link or junction; its ancestors may
+    // be (relocated profiles, mounted folders).
     #[cfg(windows)]
-    if owned_dir.ancestors().any(|p| {
-        std::fs::symlink_metadata(p).map_or(true, |m| {
-            std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0
-        })
-    }) {
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
         return false;
     }
     if !meta.file_type().is_dir() {
@@ -616,8 +614,15 @@ pub(super) async fn uninstall_app_by_scope(
             } else {
                 None
             };
-            let directory = if instance.layout == "directory" {
-                let files = super::protected::Files::checked(&app, instance.file_proof.as_deref())?;
+            // An installation from before file receipts is accepted at its own
+            // manifest-bearing YeZi directory; the preview still asks first.
+            let receiptless = scope == InstallScope::YeziPortable
+                && single.is_none()
+                && instance.layout == "unknown"
+                && instance.file_proof.is_none()
+                && super::protected::receiptless_root(&app).is_some();
+            let directory = if instance.layout == "directory" || receiptless {
+                let files = super::protected::Files::current(&app, instance.file_proof.as_deref())?;
                 guard.lock_path(&files.root)?;
                 super::protected::owned(&access, &app.app_id, &files.root)?;
                 Some(files)

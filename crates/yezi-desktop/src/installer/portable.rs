@@ -423,6 +423,10 @@ fn abort_message(reason: &str) -> String {
     format!("解压中止：{}，已回滚本次解压内容", reason)
 }
 
+/// A live portable directory accumulates user data, caches and plugins; the
+/// staged tree is already bounded by [`DEFAULT_EXTRACT_LIMITS`].
+const MAX_INVENTORY_ENTRIES: usize = 1_000_000;
+
 fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, bool>, String> {
     use std::fs;
     fn visit(
@@ -439,18 +443,15 @@ fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, bool>, String> {
         for entry in fs::read_dir(&current).map_err(err)? {
             let entry = entry.map_err(err)?;
             let path = rel.join(entry.file_name());
+            // Symlinks and junctions are neither; cloud placeholders are files.
             let meta = fs::symlink_metadata(entry.path()).map_err(err)?;
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                if meta.file_attributes() & 0x400 != 0 {
-                    return Err(format!("发现重解析点，未替换：{}", path.display()));
-                }
-            }
             if !meta.is_dir() && !meta.is_file() {
-                return Err(format!("发现不支持的目录内容，未替换：{}", path.display()));
+                return Err(format!(
+                    "发现链接或不支持的目录内容，未替换：{}",
+                    path.display()
+                ));
             }
-            if entries.len() >= DEFAULT_EXTRACT_LIMITS.max_entries {
+            if entries.len() >= MAX_INVENTORY_ENTRIES {
                 return Err("便携目录条目过多，未替换".into());
             }
             entries.insert(path.clone(), meta.is_dir());
@@ -461,15 +462,8 @@ fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, bool>, String> {
         Ok(())
     }
     let meta = std::fs::symlink_metadata(root).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err("目录是重解析点，未替换".into());
-        }
-    }
     if !meta.is_dir() {
-        return Err("不是独立目录，未替换".into());
+        return Err("不是独立目录（或是链接），未替换".into());
     }
     let mut entries = BTreeMap::new();
     visit(root, Path::new(""), &mut entries, 0)?;
@@ -502,19 +496,26 @@ fn collect_relative_files(root: &Path) -> Result<Vec<String>, String> {
 
 type Snapshot = BTreeMap<PathBuf, Option<String>>;
 
+/// Listed files keep their full proof. Unlisted user files only need to stay
+/// put while they are copied, so size, time and file ID suffice for them.
 fn checked_snapshot(root: &Path, authorized: &super::protected::Files) -> Result<Snapshot, String> {
     let mut snapshot = Snapshot::new();
     for (rel, is_dir) in inventory(root)? {
-        let proof = if is_dir {
-            None
-        } else {
-            Some(super::single_file::proof(&root.join(&rel))?)
-        };
-        if let Some(expected) = authorized.entries.get(&rel) {
-            if proof.as_ref() != Some(expected) {
-                return Err(format!("原安装文件已变化：{}", rel.display()));
+        let path = root.join(&rel);
+        let proof = match authorized.entries.get(&rel) {
+            _ if is_dir => None,
+            Some(expected) => {
+                let proof = super::single_file::proof(&path)?;
+                if proof != *expected {
+                    return Err(format!(
+                        "升级期间文件仍在变化，请关闭应用后重试：{}",
+                        rel.display()
+                    ));
+                }
+                Some(proof)
             }
-        }
+            None => Some(super::single_file::observe(&path)?),
+        };
         snapshot.insert(rel, proof);
     }
     if !authorized.entries.keys().all(|p| snapshot.contains_key(p)) {
@@ -573,6 +574,7 @@ fn structural_only(
         .flat_map(|p| p.ancestors().skip(1))
         .collect();
     snapshot.iter().all(|(rel, entry)| match entry {
+        Some(_) if keeps_old(promote, authorized, rel) => false,
         Some(proof) => authorized.entries.get(rel) == Some(proof),
         None => {
             parents.contains(rel.as_path())
@@ -584,16 +586,23 @@ fn structural_only(
     })
 }
 
+/// A listed file the application changed and the new release no longer ships
+/// is user state (settings written over a shipped default), so it is carried
+/// over like unlisted content.
+fn keeps_old(promote: &Path, authorized: &super::protected::Files, rel: &Path) -> bool {
+    authorized.changed.contains(rel)
+        && matches!(promote.join(rel).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
 fn copy_unowned(
     root: &Path,
     promote: &Path,
     authorized: &super::protected::Files,
     snapshot: &Snapshot,
 ) -> Result<(), String> {
-    if snapshot
-        .keys()
-        .any(|rel| !authorized.entries.contains_key(rel))
-    {
+    let replaced =
+        |rel: &Path| authorized.entries.contains_key(rel) && !keeps_old(promote, authorized, rel);
+    if snapshot.keys().any(|rel| !replaced(rel)) {
         // macOS extended ACLs may grant access independently of mode bits.
         // Do not move private data until we can verify their effective grants.
         if cfg!(target_os = "macos") {
@@ -605,7 +614,7 @@ fn copy_unowned(
         protect_migration_dir(root, promote)?;
     }
     for (rel, file) in snapshot {
-        if authorized.entries.contains_key(rel) {
+        if replaced(rel) {
             continue;
         }
         let dest = promote.join(rel);
@@ -642,13 +651,18 @@ fn copy_unowned(
             out.set_permissions(meta.permissions()).map_err(conflict)?;
             out.sync_all().map_err(conflict)?;
             drop(out);
-            let content = |proof: &str| -> Result<String, String> {
-                serde_json::from_str::<(serde_json::Value, String)>(proof)
-                    .map(|(_, digest)| digest)
-                    .map_err(|e| e.to_string())
+            let unchanged = if authorized.entries.contains_key(rel) {
+                let copied = super::single_file::proof(&dest)?;
+                super::single_file::content_digest(&copied)
+                    == super::single_file::content_digest(expected)
+            } else {
+                super::single_file::observe(&src)? == *expected
             };
-            if content(&super::single_file::proof(&dest)?)? != content(expected)? {
-                return Err(format!("用户文件内容已变化，未替换：{}", rel.display()));
+            if !unchanged {
+                return Err(format!(
+                    "用户文件在复制期间被修改，未替换：{}",
+                    rel.display()
+                ));
             }
         } else {
             match std::fs::create_dir(&dest) {
@@ -959,10 +973,7 @@ fn fixture_destination(target: &Path) -> Result<DirectoryDestination, String> {
     let manifest: PortableManifest =
         serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-    let mut files = super::protected::Files {
-        root: target.to_owned(),
-        entries: BTreeMap::new(),
-    };
+    let mut files = super::protected::Files::new(target.to_owned(), BTreeMap::new());
     for rel in std::iter::once(YEZI_MANIFEST_FILE.to_string()).chain(manifest.files) {
         let rel = manifest_path(&rel);
         files
@@ -1024,10 +1035,7 @@ where
     let main_exe = app_dir.join(relative);
 
     // Only the pre-publication manifest and file identities can grant ownership.
-    let mut staged = super::protected::Files {
-        root: app_dir.to_path_buf(),
-        entries: BTreeMap::new(),
-    };
+    let mut staged = super::protected::Files::new(app_dir.to_path_buf(), BTreeMap::new());
     for entry in fresh_files
         .iter()
         .map(String::as_str)
@@ -1895,10 +1903,10 @@ mod destination_tests {
         let workspace = tempfile::tempdir().unwrap();
         let promote = workspace.path().join("new");
         fs::create_dir_all(promote.join("lib/bin")).unwrap();
-        let old = super::super::protected::Files {
-            root: workspace.path().join("old"),
-            entries: BTreeMap::from([(PathBuf::from("lib/bin/program"), "owned".into())]),
-        };
+        let old = super::super::protected::Files::new(
+            workspace.path().join("old"),
+            BTreeMap::from([(PathBuf::from("lib/bin/program"), "owned".into())]),
+        );
         let mut snapshot = Snapshot::from([
             (PathBuf::from("lib"), None),
             (PathBuf::from("lib/bin"), None),

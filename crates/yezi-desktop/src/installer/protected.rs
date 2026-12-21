@@ -3,13 +3,13 @@
 use super::{
     blocking_io::FileAccess,
     portable::{manifest_path, PortableManifest, YEZI_MANIFEST_FILE},
-    single_file::proof,
+    single_file::{content_digest, proof},
 };
 use crate::AppResult;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
-    fs,
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
     path::{Component, Path, PathBuf},
 };
 use yezi_model::models::InstalledApp;
@@ -18,6 +18,10 @@ use yezi_model::models::InstalledApp;
 pub(super) struct Files {
     pub root: PathBuf,
     pub entries: BTreeMap<PathBuf, String>,
+    /// Listed files whose bytes differ from the installation receipt. An
+    /// upgrade keeps them when the new release no longer ships that path.
+    #[serde(skip)]
+    pub changed: BTreeSet<PathBuf>,
 }
 
 fn failure(e: impl std::fmt::Display) -> String {
@@ -49,14 +53,22 @@ pub(super) fn owned(
 }
 
 impl Files {
+    pub fn new(root: PathBuf, entries: BTreeMap<PathBuf, String>) -> Self {
+        Self {
+            root,
+            entries,
+            changed: BTreeSet::new(),
+        }
+    }
+
     pub fn one(path: &Path, identity: &str) -> AppResult<Self> {
-        Ok(Self {
-            root: path.parent().ok_or("缺少程序目录")?.to_path_buf(),
-            entries: BTreeMap::from([(
+        Ok(Self::new(
+            path.parent().ok_or("缺少程序目录")?.to_path_buf(),
+            BTreeMap::from([(
                 PathBuf::from(path.file_name().ok_or("缺少文件名")?),
                 identity.into(),
             )]),
-        })
+        ))
     }
 
     pub fn capture(root: &Path, app: &InstalledApp) -> AppResult<Self> {
@@ -92,10 +104,7 @@ impl Files {
         if !entries.contains_key(main) {
             return Err("安装清单中没有主程序".into());
         }
-        Ok(Self {
-            root: root.to_owned(),
-            entries,
-        })
+        Ok(Self::new(root.to_owned(), entries))
     }
 
     pub fn attest(root: &Path, app: &InstalledApp, staged: &str) -> AppResult<()> {
@@ -105,14 +114,53 @@ impl Files {
         Ok(())
     }
 
-    pub fn checked(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
-        let bound: Self =
-            serde_json::from_str(raw.ok_or("旧安装缺少文件凭据，请手动处理或从列表移除")?)
-                .map_err(failure)?;
-        if Self::capture(&bound.root, app)?.entries != bound.entries {
-            return Err("安装文件已变化，请核对目录".into());
+    /// The files an upgrade or removal of a YeZi portable directory acts on
+    /// now. Applications rewrite, add and delete their own files, so only the
+    /// directory boundary has to match the installation: the manifest lists
+    /// what YeZi placed, and each listed regular file is taken as it is today.
+    /// Unlisted files stay user content. An installation without a receipt is
+    /// accepted only at its own `<portable parent>/<sanitized id>` directory
+    /// that still carries a YeZi manifest.
+    pub fn current(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
+        let bound = raw
+            .map(serde_json::from_str::<Self>)
+            .transpose()
+            .map_err(failure)?;
+        let root = match &bound {
+            Some(bound) => bound.root.clone(),
+            None => receiptless_root(app)
+                .ok_or("旧安装缺少文件凭据，且不在 YeZi 便携目录中，请手动处理或从列表移除")?,
+        };
+        if !super::uninstall::is_safe_owned_dir_for_removal(&root)
+            || root.file_name()
+                != Some(std::ffi::OsStr::new(&super::sanitize_dir_name(&app.app_id)))
+        {
+            return Err("无法核实便携安装目录".into());
         }
-        Ok(bound)
+        let listed = match (listed_files(&root), &bound) {
+            (Ok(listed), _) => listed,
+            // A damaged manifest falls back to what the receipt recorded.
+            (Err(_), Some(bound)) => bound.entries.keys().cloned().collect(),
+            (Err(e), None) => return Err(e),
+        };
+        let mut files = Self::new(root, BTreeMap::new());
+        for rel in listed {
+            let path = files.root.join(&rel);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {}
+                // Deleted or replaced by a link/directory: not ours to act on.
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}：{e}", rel.display()).into()),
+            }
+            let now = proof(&path).map_err(|e| format!("{}：{e}", rel.display()))?;
+            let recorded = bound.as_ref().and_then(|b| b.entries.get(&rel));
+            if recorded.is_some_and(|old| content_digest(old) != content_digest(&now)) {
+                files.changed.insert(rel.clone());
+            }
+            files.entries.insert(rel, now);
+        }
+        Ok(files)
     }
 
     pub fn move_to(&self, backup: &Path) -> AppResult<()> {
@@ -139,6 +187,44 @@ impl Files {
         }
         Ok(())
     }
+}
+
+/// `<portable parent>/<sanitized id>` above the program, if it carries a YeZi manifest.
+pub(super) fn receiptless_root(app: &InstalledApp) -> Option<PathBuf> {
+    let name = super::sanitize_dir_name(&app.app_id);
+    Path::new(app.install_path.trim_matches('"'))
+        .ancestors()
+        .skip(1)
+        .find(|dir| {
+            dir.file_name() == Some(std::ffi::OsStr::new(&name))
+                && fs::symlink_metadata(dir.join(YEZI_MANIFEST_FILE)).is_ok_and(|m| m.is_file())
+        })
+        .map(Path::to_path_buf)
+}
+
+/// The manifest and every path it lists, relative to `root`.
+fn listed_files(root: &Path) -> AppResult<Vec<PathBuf>> {
+    let manifest = root.join(YEZI_MANIFEST_FILE);
+    let meta = fs::symlink_metadata(&manifest).map_err(|_| "便携目录缺少 YeZi 清单")?;
+    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+        return Err("便携清单无效".into());
+    }
+    let data: PortableManifest =
+        serde_json::from_slice(&fs::read(&manifest).map_err(failure)?).map_err(failure)?;
+    if data.schema != 1 {
+        return Err("便携清单无效".into());
+    }
+    let mut listed = BTreeSet::from([PathBuf::from(YEZI_MANIFEST_FILE)]);
+    for entry in data.files {
+        let rel = manifest_path(&entry);
+        if rel.as_os_str().is_empty()
+            || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err("清单路径无效".into());
+        }
+        listed.insert(rel);
+    }
+    Ok(listed.into_iter().collect())
 }
 
 pub(super) fn download_stage() -> std::io::Result<tempfile::TempDir> {

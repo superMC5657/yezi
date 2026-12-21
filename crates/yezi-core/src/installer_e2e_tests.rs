@@ -1595,10 +1595,8 @@ mod consent_regressions {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test]
-async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
-    use crate::services::{
-        apply_action, preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome,
-    };
+async fn e2e_external_program_beside_a_private_runtime_binds_and_removes_only_itself() {
+    use crate::services::{apply_action, uninstall_reviewed, LifecycleAction, UninstallOutcome};
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, _) = setup_state(tmp.path());
     let state = Arc::new(state);
@@ -1634,27 +1632,8 @@ async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
     assert_eq!(initial.actions, [LifecycleAction::BindFile]);
     let consent = |action| crate::services::preview_file_consent(&state, id.into(), action);
     assert!(consent(LifecycleAction::PathAdd).await.is_err());
-    for action in [LifecycleAction::BindFile, LifecycleAction::AllowRemoval] {
-        let before = state.db().unwrap().installation(id).unwrap();
-        let preview = consent(action).await.unwrap().unwrap();
-        assert_eq!(Path::new(&preview.target), exe);
-        assert_eq!(state.db().unwrap().installation(id).unwrap(), before);
-        std::fs::write(&runtime, b"app-local").unwrap();
-        let err = apply_action(&state, preview.token).await.unwrap_err();
-        assert!(
-            err.to_string()
-                .to_ascii_lowercase()
-                .contains("vcruntime140.dll"),
-            "{err}"
-        );
-        assert!(preview_action(&state, id.into(), action).await.is_err());
-        assert!(consent(action).await.is_err());
-        assert!(options().await.unwrap().actions.is_empty());
-        assert_eq!(state.db().unwrap().installation(id).unwrap(), before);
-        assert_eq!(std::fs::read(&exe).unwrap(), image);
-        assert_eq!(std::fs::read(&runtime).unwrap(), b"app-local");
-        std::fs::remove_file(&runtime).unwrap();
-    }
+    // A private runtime beside an imported program does not block binding.
+    std::fs::write(&runtime, b"app-local").unwrap();
     let preview = consent(LifecycleAction::BindFile).await.unwrap().unwrap();
     apply_action(&state, preview.token).await.unwrap();
     let bound = state.db().unwrap().installation(id).unwrap();
@@ -1700,16 +1679,20 @@ async fn e2e_external_vc_runtime_rechecked_before_binding_and_removal_grant() {
     else {
         panic!("external removal requires confirmation");
     };
-    std::fs::write(&runtime, b"app-local").unwrap();
-    let changed = options().await.unwrap();
-    assert!(!changed.terminal);
-    assert_eq!(changed.actions, [LifecycleAction::RevokeRemoval]);
-    assert!(uninstall_reviewed(&state, id.into(), Some(token), false)
+    let unchanged = options().await.unwrap();
+    assert!(unchanged.terminal);
+    assert_eq!(unchanged.actions, [LifecycleAction::RevokeRemoval]);
+    uninstall_reviewed(&state, id.into(), Some(token), false)
         .await
-        .is_err());
-    assert_eq!(std::fs::read(&exe).unwrap(), image);
+        .unwrap();
+    assert!(!exe.exists());
+    // Only the granted program is removed; the runtime and its neighbour stay.
     assert_eq!(std::fs::read(&runtime).unwrap(), b"app-local");
-    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_some());
+    assert_eq!(
+        std::fs::read(dir.join("msvcp140.dll")).unwrap(),
+        b"not imported"
+    );
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -1774,32 +1757,18 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
     };
 
     let original = state.db().unwrap().installation("acme/jbgit").unwrap();
-    for dll in ["msvcp140.DLL", "vcruntime140.dll"] {
-        let local = shared_bin.join(dll);
-        std::fs::write(&local, b"local runtime").unwrap();
-        let err = install_or_update_with_sources(None, &state, sources, req.clone(), win_host())
-            .await
-            .expect_err("an app-local runtime of either version precludes file-only updates");
-        assert!(
-            err.to_string()
-                .to_ascii_lowercase()
-                .contains(&dll.to_ascii_lowercase()),
-            "{err}"
-        );
-        assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v1_bytes);
-        assert_eq!(std::fs::read(&local).unwrap(), b"local runtime");
-        assert_eq!(
-            state.db().unwrap().installation("acme/jbgit").unwrap(),
-            original
-        );
-        std::fs::remove_file(local).unwrap();
-    }
+    // A private runtime beside the program and a self-update since binding
+    // are both the program's own business; the update replaces only jbgit.exe.
+    let local = shared_bin.join("vcruntime140.dll");
+    std::fs::write(&local, b"local runtime").unwrap();
+    std::fs::write(&jbgit_exe, synthetic_cli_with_import("MSVCP140.dll")).unwrap();
     let updated = install_or_update_with_sources(None, &state, sources, req, win_host())
         .await
         .expect("single-binary extraction from ZIP into shared bin must succeed");
 
     assert_eq!(std::fs::read(&jbgit_exe).unwrap(), v2_cli);
-    assert_eq!(std::fs::read_dir(&shared_bin).unwrap().count(), 2);
+    assert_eq!(std::fs::read(&local).unwrap(), b"local runtime");
+    assert_eq!(std::fs::read_dir(&shared_bin).unwrap().count(), 3);
     let db = Database::open(tmp.path().join("lifecycle.db")).unwrap();
     let current = db.installation("acme/jbgit").unwrap();
     assert_eq!(current.generation, original.generation + 1);
@@ -1891,6 +1860,195 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
     assert_eq!(std::fs::read(&history_db).unwrap(), b"sqlite-history-bytes");
     assert_eq!(updated.install_scope, Some(InstallScope::ExternalInplace));
     assert!(!portable_dir.exists());
+}
+
+async fn portable_release(app_id: &str, tag: &str, files: &[(&str, &[u8])]) -> TestServer {
+    let name = format!("{}-{tag}-win64.zip", app_id.rsplit('/').next().unwrap());
+    start_mock_github(MockReleaseSpec {
+        tag_name: tag,
+        assets: vec![(&name, 2_000_000, make_zip_bytes(files), true)],
+    })
+    .await
+}
+
+async fn install_portable(
+    state: &AppState,
+    srv: &TestServer,
+    app_id: &str,
+    mode: InstallMode,
+) -> crate::AppResult<InstalledApp> {
+    install_or_update_with_sources(
+        None,
+        state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: app_id.into(),
+            mode,
+            ..Default::default()
+        },
+        win_host(),
+    )
+    .await
+}
+
+async fn remove_reviewed(state: &AppState, app_id: &str) {
+    use crate::installer::leftovers::Outcome;
+    let Outcome::Confirm { token, .. } =
+        InstallEngine::uninstall_reviewed(state, app_id, None, false)
+            .await
+            .unwrap()
+    else {
+        panic!("removal needs a confirmation")
+    };
+    let removed = InstallEngine::uninstall_reviewed(state, app_id, Some(token), false)
+        .await
+        .unwrap();
+    assert!(matches!(removed, Outcome::Done { .. }), "{removed:?}");
+}
+
+#[tokio::test]
+async fn e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its_own_files() {
+    if cfg!(target_os = "macos") {
+        return; // user content migration needs an ACL check there
+    }
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+    let app_id = "e2eowner/selfmod";
+    let v1 = synthetic_pe(3, b"selfmod-v1");
+    let srv = portable_release(
+        app_id,
+        "1.0.0",
+        &[
+            ("selfmod.exe", v1.as_slice()),
+            ("settings.ini", b"default"),
+            ("plugin.dll", b"plugin-v1"),
+            ("docs/readme.txt", b"docs"),
+        ],
+    )
+    .await;
+    install_portable(&state, &srv, app_id, InstallMode::Install)
+        .await
+        .unwrap();
+    let dir = portable_dir.join(crate::installer::sanitize_dir_name(app_id));
+
+    // The application updates itself, rewrites its settings, patches a
+    // bundled file, drops its docs and creates its own data.
+    std::fs::write(dir.join("selfmod.exe"), synthetic_pe(3, b"selfmod-v1.5")).unwrap();
+    std::fs::write(dir.join("settings.ini"), b"user choice").unwrap();
+    std::fs::write(dir.join("plugin.dll"), b"plugin-patched").unwrap();
+    std::fs::remove_dir_all(dir.join("docs")).unwrap();
+    std::fs::write(dir.join("user.dat"), b"user data").unwrap();
+
+    let v2 = synthetic_pe(3, b"selfmod-v2");
+    let srv = portable_release(
+        app_id,
+        "2.0.0",
+        &[("selfmod.exe", v2.as_slice()), ("plugin.dll", b"plugin-v2")],
+    )
+    .await;
+    let updated = install_portable(&state, &srv, app_id, InstallMode::Update)
+        .await
+        .expect("an application's own edits must not block its update");
+    assert_eq!(updated.version, "2.0.0");
+    assert_eq!(std::fs::read(dir.join("selfmod.exe")).unwrap(), v2);
+    // The new release wins for files it ships; changed settings it no longer
+    // ships are kept like any other user content.
+    assert_eq!(std::fs::read(dir.join("plugin.dll")).unwrap(), b"plugin-v2");
+    assert_eq!(
+        std::fs::read(dir.join("settings.ini")).unwrap(),
+        b"user choice"
+    );
+    assert_eq!(std::fs::read(dir.join("user.dat")).unwrap(), b"user data");
+    assert!(!dir.join("docs").exists());
+
+    std::fs::write(dir.join("selfmod.exe"), synthetic_pe(3, b"selfmod-v2.1")).unwrap();
+    std::fs::remove_file(dir.join("plugin.dll")).unwrap();
+    remove_reviewed(&state, app_id).await;
+    assert!(!dir.join("selfmod.exe").exists());
+    assert!(!dir.join(".yezi-manifest.json").exists());
+    assert_eq!(
+        std::fs::read(dir.join("settings.ini")).unwrap(),
+        b"user choice"
+    );
+    assert_eq!(std::fs::read(dir.join("user.dat")).unwrap(), b"user data");
+    assert!(state
+        .db()
+        .unwrap()
+        .get_installed_app(app_id)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+    let app_id = "e2eowner/legacy";
+    let srv = portable_release(
+        app_id,
+        "1.0.0",
+        &[
+            ("legacy.exe", synthetic_pe(3, b"legacy").as_slice()),
+            ("lib.dll", b"lib"),
+        ],
+    )
+    .await;
+    install_portable(&state, &srv, app_id, InstallMode::Install)
+        .await
+        .unwrap();
+    let dir = portable_dir.join(crate::installer::sanitize_dir_name(app_id));
+    std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+    // An installation recorded before file receipts existed.
+    state
+        .db()
+        .unwrap()
+        .exec_write(
+            "UPDATE installation_instances SET layout='unknown',file_proof=NULL WHERE app_id=?1",
+            [app_id],
+        )
+        .unwrap();
+    remove_reviewed(&state, app_id).await;
+    assert!(!dir.join("legacy.exe").exists() && !dir.join("lib.dll").exists());
+    assert_eq!(std::fs::read(dir.join("notes.txt")).unwrap(), b"mine");
+
+    // Without a YeZi manifest the same receipt-less record stays manual.
+    let other = "e2eowner/foreign";
+    let foreign = portable_dir.join(crate::installer::sanitize_dir_name(other));
+    std::fs::create_dir_all(&foreign).unwrap();
+    let exe = foreign.join("foreign.exe");
+    std::fs::write(&exe, synthetic_pe(3, b"foreign")).unwrap();
+    seed_installed(
+        &state,
+        InstalledApp {
+            app_id: other.into(),
+            app_name: "foreign".into(),
+            version: "1".into(),
+            version_source: VersionSource::Auto,
+            installed_at: 1,
+            install_method: "portable_zip".into(),
+            install_scope: Some(InstallScope::YeziPortable),
+            install_path: exe.to_string_lossy().into_owned(),
+            asset_name: String::new(),
+            asset_sha256: String::new(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        },
+    );
+    use crate::installer::leftovers::Outcome;
+    if let Ok(Outcome::Confirm { token, .. }) =
+        InstallEngine::uninstall_reviewed(&state, other, None, false).await
+    {
+        assert!(
+            InstallEngine::uninstall_reviewed(&state, other, Some(token), false)
+                .await
+                .is_err()
+        );
+    }
+    assert!(exe.exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -4685,7 +4843,7 @@ async fn e2e_single_file_renamed_upgrade_rollback_and_retry() {
 }
 
 #[tokio::test]
-async fn e2e_single_file_rejects_layout_drift_ambiguous_archive_and_replaced_object() {
+async fn e2e_single_file_rejects_layout_drift_and_ambiguous_archive_but_follows_self_updates() {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, portable) = setup_state(tmp.path());
     let bin = tmp.path().join("bin");
@@ -4776,13 +4934,18 @@ async fn e2e_single_file_rejects_layout_drift_ambiguous_archive_and_replaced_obj
         );
         assert_eq!(std::fs::read(&target).unwrap(), original);
     }
+    // The program's own updater swapped in a new file since it was bound.
     std::fs::rename(&target, tmp.path().join("old.exe")).unwrap();
-    std::fs::write(&target, &original).unwrap();
-    let changed = request(good).await.unwrap_err();
-    assert!(changed.to_string().contains("身份"), "{changed}");
-    assert_eq!(std::fs::read(&target).unwrap(), original);
+    let self_updated = synthetic_pe(3, b"self-updated");
+    std::fs::write(&target, &self_updated).unwrap();
+    request(good).await.unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), replacement);
+    assert_eq!(std::fs::read(tmp.path().join("old.exe")).unwrap(), original);
     assert_eq!(std::fs::read(bin.join("config.json")).unwrap(), b"user");
     assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2);
+    let current = state.db().unwrap().installation("acme/jbgit").unwrap();
+    assert_eq!(current.ownership, "external");
+    assert!(current.removal_grant.is_none());
     assert!(!portable.exists());
 }
 

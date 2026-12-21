@@ -1,6 +1,6 @@
 # Issue 04: 便携目录与单文件升级/卸载容忍应用自修改
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03
 
 ## 背景与痛点
@@ -39,10 +39,20 @@ Blocked by: 03
 
 ## 验收标准
 
-- [ ] YeZi 便携目录安装后，模拟应用修改其自带的 `config.json` 或更新主程序文件，再次点击「更新」可顺利完成升级，且用户新增数据保留。
-- [ ] 上述被修改过的便携目录点击「卸载」，用户确认后可顺利完成卸载，不再报 `"安装文件已变化，请核对目录"`。
-- [ ] 单文件便携应用在外部被替换为新版本后，YeZi 再次执行原地升级可正常替换并保留原路径和文件名。
-- [ ] 外部包管理器目录（Scoop/Homebrew 等）与外部非自管目录的防删除保护依然全部生效。
-- [ ] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::portable installer::inplace installer::publication`。
+- [x] YeZi 便携目录安装后，模拟应用修改其自带的 `config.json` 或更新主程序文件，再次点击「更新」可顺利完成升级，且用户新增数据保留。
+- [x] 上述被修改过的便携目录点击「卸载」，用户确认后可顺利完成卸载，不再报 `"安装文件已变化，请核对目录"`。
+- [x] 单文件便携应用在外部被替换为新版本后，YeZi 再次执行原地升级可正常替换并保留原路径和文件名。
+- [x] 外部包管理器目录（Scoop/Homebrew 等）与外部非自管目录的防删除保护依然全部生效。
+- [x] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::portable installer::inplace installer::publication`。
 
 ## Comments
+
+- 便携目录：`protected::Files::current` 取代 `Files::checked`。只核对目录边界（`<便携父目录>/<sanitized id>`、目录本身不是链接/联接、无其他记录占用），按当前 `.yezi-manifest.json` 取清单内现存普通文件的当前凭据；被应用删除或改成非普通文件的条目直接跳过，主程序不再必须在清单中。升级、卸载、终端入口（engine.rs 两处、uninstall.rs、tools.rs `verify_entry`）都走这条路径。
+- 升级时新版本自带的文件一律以新版本为准；应用改写过、而新版本不再包含的清单文件（如改写过的默认配置）与未列入清单的用户内容一样保留。未列入清单的文件只用大小/修改时间/文件 ID 快照（`single_file::observe`），不再逐个全量哈希。
+- `publication::tree_proof` 改为元数据指纹（名称、大小、修改时间、对象 ID），上限 1,000,000 个节点；不再一律拒绝 0x400 属性，链接/联接仍被拒绝。`portable::inventory` 同样放宽，上限 1,000,000。
+- Windows 上 `single_file::checked_dir` 和 `is_safe_owned_dir_for_removal` 只要求目标目录本身不是重解析点，祖先目录可以是联接（迁移过的用户目录、挂载文件夹）。Unix 仍逐级不跟随链接检查。
+- 无凭据的旧便携记录（`layout='unknown'`、`file_proof` 为空）仅当程序上方存在带 YeZi 清单的 `<sanitized id>` 目录时才进入目录卸载流程，仍需预览确认；没有清单的保持手动处理。
+- 单文件：升级时替换绑定路径上当前存在的普通文件，不再要求它与上次凭据一致；移除了 `reject_local_runtime`/VC 运行库旁置检查（`tools::exact` 也不再做双重哈希）。外部单文件升级后仍为 `external`，不获得删除权；外部移除授权仍与授权时的文件凭据绑定。
+- 外部专用目录覆盖更新本来就取当前主程序凭据；归档中与目录现有文件同名的非主程序文件仍拒绝覆盖（无权改动外部目录的其他文件），本工单未改。
+- 新增回归：`e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its_own_files`、`e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest`；改写 `e2e_jbgit_single_exe_update_from_zip_in_shared_bin`（旁置运行库 + 自更新后仍可升级）、`e2e_single_file_rejects_layout_drift_and_ambiguous_archive_but_follows_self_updates`、`e2e_external_program_beside_a_private_runtime_binds_and_removes_only_itself`、`single_file_pe_with_runtime_imports_is_accepted_beside_its_runtime`。
+- 验证：`cargo test -p yezi-desktop -p yezi-core --no-fail-fast` 全部通过（core 210、desktop 301，3 ignored）；clippy `-D warnings` 无告警。`blocking_io::cancelled_waiter_cannot_release_the_worker_lease_or_stage` 在一次全量运行中偶发失败、单独重跑通过，与本改动无关。

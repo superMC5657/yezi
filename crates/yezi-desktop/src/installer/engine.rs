@@ -537,7 +537,7 @@ impl InstallEngine {
                 if let Some((app, identity, external_dir)) = installed {
                     if identity.layout == "directory" {
                         let files =
-                            super::protected::Files::checked(&app, identity.file_proof.as_deref())?;
+                            super::protected::Files::current(&app, identity.file_proof.as_deref())?;
                         guard.lock_path(&files.root)?;
                     }
                     if let Some(path) = external_dir {
@@ -934,7 +934,7 @@ impl InstallEngine {
                 guard.lock_path(&dir)?;
                 super::protected::owned(&access, &app_id, &dir)?;
                 let files = if let Some((app, proof)) = old {
-                    let files = super::protected::Files::checked(&app, proof.as_deref())?;
+                    let files = super::protected::Files::current(&app, proof.as_deref())?;
                     if files.root != dir {
                         return Err("原安装目录已变化".into());
                     }

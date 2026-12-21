@@ -114,13 +114,7 @@ fn exact(state: &(impl FileAccess + ?Sized), app: &InstalledApp) -> AppResult<St
         }
     }
     protected::owned(state, &app.app_id, path)?;
-    let inspection = single_file::validate_binary(path, super::local_target_host())?;
-    if app.install_scope == Some(InstallScope::ExternalInplace) {
-        inspection.reject_local_runtime(path)?;
-    }
-    if single_file::proof(path)? != proof {
-        return Err("文件已变化".into());
-    }
+    single_file::validate_binary(path, super::local_target_host())?;
     Ok(proof)
 }
 
@@ -138,9 +132,11 @@ pub(super) fn removal_files(
         }
         return Files::one(path, &proof);
     }
-    let expected = instance.file_proof.as_deref().ok_or(DENIED)?;
+    instance.file_proof.as_deref().ok_or(DENIED)?;
     let owned =
         instance.ownership == "yezi" && app.install_scope == Some(InstallScope::YeziPortable);
+    // YeZi placed this file at this path; a self-update since then does not
+    // change who owns it. The removal acts on the file as it is now.
     let proof = match instance.layout.as_str() {
         "appimage" if owned => {
             protected::owned(state, &app.app_id, path)?;
@@ -149,9 +145,6 @@ pub(super) fn removal_files(
         "single_file" if owned => exact(state, app)?,
         _ => return Err(DENIED.into()),
     };
-    if proof != expected {
-        return Err("程序身份已变化，请重新核对或选择「从列表移除」".into());
-    }
     Files::one(path, &proof)
 }
 
@@ -662,19 +655,18 @@ fn verify_entry(
     let target = Path::new(&app.install_path);
     match instance.layout.as_str() {
         "single_file" => {
-            let proof = if external_file(app, instance) {
-                standalone_proof(state, app)?
+            // Opening a terminal beside the program needs a standalone
+            // program at the bound path, not the exact bytes last recorded.
+            if external_file(app, instance) {
+                standalone_proof(state, app)?;
             } else if instance.ownership == "yezi" {
-                exact(state, app)?
+                exact(state, app)?;
             } else {
                 return Err(DENIED.into());
-            };
-            if instance.file_proof.as_ref() != Some(&proof) {
-                return Err("程序身份已变化，请重新核对".into());
             }
         }
         "directory" if instance.ownership == "yezi" => {
-            let files = Files::checked(app, instance.file_proof.as_deref())?;
+            let files = Files::current(app, instance.file_proof.as_deref())?;
             protected::owned(state, &app.app_id, &files.root)?;
         }
         _ => return Err("无法核实程序，请先绑定独立文件或重新安装".into()),

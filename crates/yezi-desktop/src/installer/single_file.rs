@@ -4,7 +4,6 @@ mod macos_libraries;
 mod macos_slices;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -91,10 +90,22 @@ pub(super) fn ensure_dir(dir: &Path) -> Result<(), String> {
     checked_dir(dir)
 }
 
+/// The directory itself must be a real directory. On Windows its ancestors may
+/// be junctions or mounted folders (relocated profiles, Dev Drives); on Unix
+/// every component is checked without following links.
 pub(super) fn checked_dir(dir: &Path) -> Result<(), String> {
     trusted_location(dir)?;
-    for p in dir.ancestors() {
+    for (depth, p) in dir.ancestors().enumerate() {
         let m = fs::symlink_metadata(p).map_err(reason)?;
+        #[cfg(windows)]
+        if depth > 0 {
+            if !fs::metadata(p).map_err(reason)?.is_dir() {
+                return Err("目录包含非目录组件".into());
+            }
+            continue;
+        }
+        #[cfg(not(windows))]
+        let _ = depth;
         if !m.is_dir() {
             return Err("目录包含链接或非目录组件".into());
         }
@@ -199,26 +210,34 @@ pub fn proof(path: &Path) -> Result<String, String> {
     super::leftovers::file_proof(path).map_err(reason)
 }
 
+/// SHA-256 part of a [`proof`]; equal for the same bytes at another identity.
+pub(super) fn content_digest(proof: &str) -> Option<String> {
+    serde_json::from_str::<(serde_json::Value, String)>(proof)
+        .ok()
+        .map(|(_, digest)| digest)
+}
+
+/// Cheap identity of a regular file: size, modification time and file ID.
+/// A same-volume rename keeps it; any write or replacement changes it.
+pub(super) fn observe(path: &Path) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(reason)?;
+    if !meta.is_file() {
+        return Err("不是普通文件".into());
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let id = super::coordination::identity(path).map_err(reason)?;
+    Ok(format!("{}:{modified}:{id}", meta.len()))
+}
+
 use super::{engine::InstallLockGuard, managed, pe_sniff, AssetKind};
 use std::sync::{Arc, Mutex};
 use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
 use yezi_db::Database;
 use yezi_model::models::InstalledApp;
-
-// VC++ v14 release DLLs can be installed centrally or shipped beside an EXE.
-const VC_REDIST: &[&str] = &[
-    "concrt140.dll",
-    "msvcp140.dll",
-    "msvcp140_1.dll",
-    "msvcp140_2.dll",
-    "msvcp140_atomic_wait.dll",
-    "msvcp140_codecvt_ids.dll",
-    "vccorlib140.dll",
-    "vcomp140.dll",
-    "vcruntime140.dll",
-    "vcruntime140_1.dll",
-    "vcruntime140_threads.dll",
-];
 
 fn system_library(os: DetectedOs, name: &str) -> bool {
     match os {
@@ -323,28 +342,6 @@ fn system_library(os: DetectedOs, name: &str) -> bool {
 #[derive(Debug)]
 pub(super) struct BinaryInspection {
     sha256: String,
-    vc_imports: BTreeSet<&'static str>,
-}
-
-impl BinaryInspection {
-    pub(super) fn reject_local_runtime(&self, target: &Path) -> Result<(), String> {
-        if self.vc_imports.is_empty() {
-            return Ok(());
-        }
-        // Only the imported names matter in a shared bin. Do not follow sidecar links.
-        let dir = target.parent().ok_or("目标缺少目录")?;
-        for entry in fs::read_dir(dir).map_err(reason)? {
-            let name = entry.map_err(reason)?.file_name();
-            if let Some(dll) = self
-                .vc_imports
-                .iter()
-                .find(|dll| name.eq_ignore_ascii_case(dll))
-            {
-                return Err(format!("程序目录包含配套运行库 {dll}，请按完整目录管理"));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Check the executable itself; extensions and a CLI subsystem alone aren't evidence.
@@ -492,24 +489,17 @@ fn inspect_binary(
     if host.os == DetectedOs::Linux {
         return Ok(BinaryInspection {
             sha256: hex::encode(Sha256::digest(bytes)),
-            vc_imports: BTreeSet::new(),
         });
     }
     // A full directory carries its own dependencies; the loader, not a static
-    // import graph, decides whether they resolve. A single file only records
-    // VC++ runtime imports so a shared directory's private runtime is noticed.
-    let mut vc_imports = BTreeSet::new();
+    // import graph, decides whether they resolve. For a single file the
+    // non-system imports are only logged: a runtime may be installed centrally
+    // or ship beside the program, and either version may use it.
     if !bundled {
         for import in obj.import_libraries().map_err(reason)? {
             let name = String::from_utf8_lossy(import.map_err(reason)?.name());
             if system_library(host.os, &name) {
                 continue;
-            }
-            if host.os == DetectedOs::Windows {
-                if let Some(&dll) = VC_REDIST.iter().find(|dll| name.eq_ignore_ascii_case(dll)) {
-                    vc_imports.insert(dll);
-                    continue;
-                }
             }
             log::info!(
                 target: "installer",
@@ -520,7 +510,6 @@ fn inspect_binary(
     }
     Ok(BinaryInspection {
         sha256: hex::encode(Sha256::digest(bytes)),
-        vc_imports,
     })
 }
 
@@ -682,7 +671,8 @@ impl Deployment {
                 }
             }
         };
-        let mut inspection = validate_binary(&image, self.host)?;
+        let inspection = validate_binary(&image, self.host)?;
+        let mut live = None;
         if !image.file_name().is_some_and(|n| n.is_ascii())
             && matches!(self.destination, Destination::Fresh { selected: None, .. })
         {
@@ -692,20 +682,13 @@ impl Deployment {
             Destination::Upgrade { target, instance } => {
                 if instance.layout != "single_file"
                     || !matches!(instance.ownership.as_str(), "external" | "yezi")
-                    || instance.file_proof.is_none()
                 {
                     return Err("原程序没有可信的单文件凭据，请先重新核对并纳管".into());
                 }
-                if proof(target).ok() != instance.file_proof {
-                    return Err("原程序身份已变化，请重新核对".into());
-                }
+                // The program may have updated itself since the last receipt.
+                // Replace whatever regular file is at the bound path now.
+                live = Some(proof(target).map_err(|e| format!("原程序不是可替换的普通文件：{e}"))?);
                 self.app.install_scope = Some(if instance.ownership == "external" {
-                    if self.host.os == DetectedOs::Windows {
-                        // A runtime beside the target may belong to either version.
-                        let original = validate_binary(target, self.host)?;
-                        inspection.vc_imports.extend(original.vc_imports);
-                        inspection.reject_local_runtime(target)?;
-                    }
                     super::InstallScope::ExternalInplace
                 } else {
                     super::InstallScope::YeziPortable
@@ -792,7 +775,7 @@ impl Deployment {
         let db = || self.db.lock().map_err(reason);
         let id = &self.app.app_id;
         let backup = stage.path().join("previous");
-        let original = prior.and_then(|i| i.file_proof.as_deref());
+        let original = live.as_deref();
         let instance = prior.map_or(&operation, |i| &i.installation_id);
         let generation = prior.map_or(1, |i| i.generation);
         let owner = prior.map_or("yezi", |i| &i.ownership);
@@ -846,9 +829,6 @@ impl Deployment {
         let change = || -> Result<(), String> {
             checked_dir(parent)?;
             if let Some(old) = original {
-                if owner == "external" {
-                    inspection.reject_local_runtime(&target)?;
-                }
                 move_new(&target, &backup, old).map_err(reason)?;
             }
             move_new(&new, &target, &expected).map_err(reason)?;
