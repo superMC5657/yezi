@@ -55,6 +55,8 @@ pub(super) const RPM_SYSTEM_UPDATE: &str =
     "请用系统包管理器更新此 RPM；你可以先下载。YeZi 无法在授权后的同一事务中核实要替换的已安装实例";
 
 impl InstallEnvironment {
+    /// `pkexec rpm -U` replaces the bound package; rpm itself refuses a
+    /// downgrade, and the result is read back by name, version and arch.
     pub fn permits_bound_rpm_update(&self) -> bool {
         #[cfg(feature = "deb-fixture")]
         {
@@ -62,7 +64,7 @@ impl InstallEnvironment {
         }
         #[cfg(not(feature = "deb-fixture"))]
         {
-            false
+            self.rpm_tool && self.pkexec
         }
     }
     pub fn project_bound_rpm(&self, detail: &mut yezi_model::models::AppDetail) {

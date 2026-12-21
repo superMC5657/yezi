@@ -39,11 +39,6 @@ pub(super) fn prove_for_installer(
     prove_in(app, &update_roots(Some(app)))
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn prove(app: &InstalledApp) -> AppResult<String> {
-    prove_in(app, &update_roots(Some(app)))
-}
-
 /// The preview checks permission without creating a probe file. The actual
 /// installer separately rechecks permissions at the place where it writes.
 #[cfg(any(target_os = "macos", test))]
@@ -193,7 +188,7 @@ struct Snapshot {
     contents: Object,
     macos: Object,
     entry: String,
-    // The exact Info.plist digest is already bound in v1 receipts.
+    // Recorded separately in the receipt; see `same_bundle`.
     #[serde(skip)]
     product: Option<String>,
     info: Regular,
@@ -344,7 +339,68 @@ fn receipt(app: &InstalledApp, root: &Object, snapshot: &Snapshot) -> AppResult<
 }
 
 fn receipt_for(app_id: &str, path: &str, root: &Object, snapshot: &Snapshot) -> AppResult<String> {
-    Ok(serde_json::to_string(&(1, app_id, path, root, snapshot))?)
+    Ok(serde_json::to_string(&(
+        2,
+        app_id,
+        path,
+        root,
+        snapshot,
+        &snapshot.product,
+    ))?)
+}
+
+fn valid_identifier(id: Option<&str>) -> Option<&str> {
+    id.filter(|id| {
+        !id.is_empty()
+            && id.len() <= 255
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    })
+}
+
+/// Whether the bundle now at the registered path is the one the receipt was
+/// issued for. Apps update themselves (Sparkle replaces the whole bundle), so
+/// the exact snapshot is not required: the same app id, path, trusted parent
+/// directory and main program name with the same `CFBundleIdentifier` is the
+/// same product. Receipts issued before the identifier was recorded match a
+/// bundle that still has a valid identifier.
+fn same_bundle(
+    expected: &str,
+    app: &InstalledApp,
+    root: &Object,
+    current: &Snapshot,
+) -> AppResult<bool> {
+    if expected == receipt(app, root, current)? {
+        return Ok(true);
+    }
+    let Ok(serde_json::Value::Array(fields)) = serde_json::from_str(expected) else {
+        return Ok(false);
+    };
+    let Some(id) = valid_identifier(current.product.as_deref()) else {
+        return Ok(false);
+    };
+    let product_matches = match fields.get(5) {
+        Some(recorded) => recorded.as_str() == Some(id),
+        None => fields.len() == 5,
+    };
+    Ok(product_matches
+        && fields.get(1).and_then(|v| v.as_str()) == Some(app.app_id.as_str())
+        && fields.get(2).and_then(|v| v.as_str()) == Some(app.install_path.as_str())
+        && fields.get(3) == Some(&serde_json::to_value(root)?)
+        && fields
+            .get(4)
+            .and_then(|v| v.get("entry"))
+            .and_then(|v| v.as_str())
+            == Some(current.entry.as_str()))
+}
+
+/// Whether the registered bundle is still the product `expected` was issued for.
+#[cfg(target_os = "macos")]
+pub(super) fn matches(app: &InstalledApp, expected: &str) -> AppResult<bool> {
+    let (path, parent, id) = source(app, &update_roots(Some(app)))?;
+    let snapshot = inspect(&parent, bundle_name(path)?, id.dev)?;
+    same_bundle(expected, app, &id, &snapshot)
 }
 
 fn prove_in(app: &InstalledApp, roots: &[PathBuf]) -> AppResult<String> {
@@ -363,7 +419,7 @@ fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]
         return Err("应用程序包恢复目录不在同卷独立位置，未移动".into());
     }
     let snapshot = inspect(&parent, name, parent_id.dev)?;
-    if expected != receipt(app, &parent_id, &snapshot)? {
+    if !same_bundle(expected, app, &parent_id, &snapshot)? {
         return Err("原应用程序包与安装凭据不符，未移动".into());
     }
     // Rename the entry in the held directory, not a reconstructed absolute
@@ -625,20 +681,11 @@ fn publish_with_hooks(
         }
         let (src, src_parent, src_id) = source(app, roots)?;
         let prior = inspect(&src_parent, bundle_name(src)?, src_id.dev)?;
-        if src_id != root_id || receipt(app, &src_id, &prior)? != expected {
+        if src_id != root_id || !same_bundle(expected, app, &src_id, &prior)? {
             return Err("原应用程序包与升级凭据不符，未替换".into());
         }
         let incoming = new_snapshot.as_ref().ok_or("新版应用程序包无法核实")?;
-        let id = prior
-            .product
-            .as_deref()
-            .filter(|id| {
-                !id.is_empty()
-                    && id.len() <= 255
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-            })
+        let id = valid_identifier(prior.product.as_deref())
             .ok_or("旧应用缺少可核实的 Bundle Identifier，请手动核对")?;
         if incoming.product.as_deref() != Some(id) || prior.entry != incoming.entry {
             return Err("新旧应用的 Bundle Identifier 或主程序不同，未替换原件".into());
@@ -874,12 +921,42 @@ mod tests {
         fs::remove_dir(&fixture.backup).unwrap();
 
         let main = Path::new(&fixture.app.install_path).join("Contents/MacOS/Fixture");
-        let old = main.with_file_name("Old");
-        fs::rename(&main, &old).unwrap();
-        fs::copy(old, &main).unwrap();
+        other_product(&fixture.app);
         assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots).is_err());
         assert!(main.exists());
         assert!(!fixture.backup.exists());
+    }
+
+    /// Rewrites the installed bundle's identifier, as when another product
+    /// with the same name now sits at the registered path.
+    fn other_product(app: &InstalledApp) {
+        let plist = Path::new(&app.install_path).join("Contents/Info.plist");
+        let xml = fs::read_to_string(&plist).unwrap();
+        fs::remove_file(&plist).unwrap();
+        fs::write(
+            &plist,
+            xml.replace("org.example.fixture", "org.example.viewer"),
+        )
+        .unwrap();
+        fs::set_permissions(&plist, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn a_self_updated_bundle_with_the_same_identifier_is_still_the_installed_app() {
+        let fixture = fixture();
+        let roots = [fixture.root.clone()];
+        let proof = prove_in(&fixture.app, &roots).unwrap();
+        // A self-updater replaces the program with a new file.
+        let main = Path::new(&fixture.app.install_path).join("Contents/MacOS/Fixture");
+        fs::remove_file(&main).unwrap();
+        fs::write(&main, b"self-updated fixture").unwrap();
+        fs::set_permissions(&main, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_ne!(prove_in(&fixture.app, &roots).unwrap(), proof);
+        isolate_in(&fixture.app, &proof, &fixture.backup, &roots).unwrap();
+        assert_eq!(
+            fs::read(fixture.backup.join("Contents/MacOS/Fixture")).unwrap(),
+            b"self-updated fixture"
+        );
     }
 
     fn new_stage(root: &Path) -> PathBuf {
@@ -915,6 +992,7 @@ mod tests {
         let old = prove_in(&fx.app, &roots).unwrap();
         let stage = new_stage(&fx.root);
         fs::write(&current_file, b"unrelated replacement").unwrap();
+        other_product(&fx.app);
         assert!(publish_in(
             &stage,
             dest,

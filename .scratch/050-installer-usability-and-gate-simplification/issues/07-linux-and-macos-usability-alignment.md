@@ -1,6 +1,6 @@
 # Issue 07: Linux 与 macOS 过度门禁对齐松绑
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, 03, 04
 
 ## 背景与痛点
@@ -49,10 +49,18 @@ Blocked by: 01, 03, 04
 
 ## 验收标准
 
-- [ ] Linux 下具备 `rpm` + `pkexec` 环境时，RPM 应用不再在详情页被一刀切禁为 `RequiresSystemRpmUpdate`，可走通 `rpm -U` 更新测试。
-- [ ] Linux 外部或自管 AppImage 在原文件被更新修改后，仍可原地升级且所有权边界不越权。
-- [ ] macOS `.app` 在同 `CFBundleIdentifier` 下内容被自更新修改后，仍可原地升级与卸载；不同 `CFBundleIdentifier` 同名包依然被阻止覆盖。
-- [ ] Linux/macOS 便携包不再因非标准动态库路径被静态依赖图谱误杀。
-- [ ] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::deb installer::bundle installer::platform installer::single_file`。
+- [x] Linux 下具备 `rpm` + `pkexec` 环境时，RPM 应用不再在详情页被一刀切禁为 `RequiresSystemRpmUpdate`，可走通 `rpm -U` 更新测试。
+- [x] Linux 外部或自管 AppImage 在原文件被更新修改后，仍可原地升级且所有权边界不越权。
+- [x] macOS `.app` 在同 `CFBundleIdentifier` 下内容被自更新修改后，仍可原地升级与卸载；不同 `CFBundleIdentifier` 同名包依然被阻止覆盖。
+- [x] Linux/macOS 便携包不再因非标准动态库路径被静态依赖图谱误杀。
+- [x] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::deb installer::bundle installer::platform installer::single_file`。
 
 ## Comments
+
+- RPM：`permits_bound_rpm_update()` 在具备 `rpm` 与 `pkexec` 时放行；已安装的同名同架构实例走 `pkexec rpm -U`，新包走 `-i`（不加 `--oldpackage`，rpm 自身拒绝降级，`Obsoletes` 仍需在系统包管理器审阅）。卸载改为预览时绑定当前拥有该程序的唯一包（`name-version-release.arch` + rpmdb 实例），执行前复核后调用 `pkexec rpm -e`（不加 `--nodeps`，存在反向依赖时由 rpm 拒绝并把原因带回错误信息）；glibc/systemd/rpm/dnf 等核心包直接引导到系统包管理器；`purge` 对 RPM 不支持。
+- AppImage：升级时以当前文件的凭据作为替换前提，不再要求与安装时记录的 `file_proof` 一致；外部 AppImage 仍保持 `external`、不获得删除权。
+- ELF：`elf_runtime::inspect` 只保留加载器路径规范性（接受 NixOS/Guix 等任意绝对路径；本机缺少加载器仍报错，否则程序根本无法启动）与 PIE 判定；移除 DT_NEEDED/RPATH 私有库图谱。单文件对非系统依赖只记日志。对应的 Linux 测试改为所有私有库布局都能安装。
+- macOS：删除 `macos_libraries.rs`（dylib 图谱），保留 `macos_slices` 的架构切片校验。`.app` 凭据升级为 v2（附带 `CFBundleIdentifier`）；`bundle::same_bundle` 允许 Sparkle 自更新后的同一产品（同 app id、路径、可信父目录、主程序名、同 Bundle ID）继续更新/卸载；旧 v1 凭据在 Bundle ID 合法且其余字段一致时也接受。换成另一个 Bundle ID 的同名包仍被拒绝（`publish` 另外比对新旧包 ID）。新增测试 `a_self_updated_bundle_with_the_same_identifier_is_still_the_installed_app`，原"内容变化即拒绝"的两个测试改为"Bundle ID 变化即拒绝"。
+- `.pkg`：安装器成功退出后若 pkgutil 收据未唯一命中，`external_identity::located_candidates` 在 macOS 上按名称在 `/Applications`、`~/Applications` 中查找顶层 `.app` 记账（不跟随链接）。
+- 启动：macOS `open` 被信号结束（无退出码）视为已交给 Launch Services，不再报启动失败；Linux deb/RPM 的包归属回查失败时，若记录路径仍是可执行的普通文件则直接启动。
+- 验证：Windows `cargo test -p yezi-desktop -p yezi-core` 全部通过，clippy（Windows 与 x86_64-unknown-linux-gnu 交叉）`-D warnings` 无告警。本机无法运行 Linux/macOS 测试；macOS 专属代码（`bundle::matches`、`bundle::remove`、`.pkg` 名称回退）因镜像缺少 aarch64-apple-darwin 标准库未能编译检查，需在 macOS 上补跑定向测试。

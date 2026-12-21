@@ -108,13 +108,67 @@ pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<Pat
 pub(super) fn located_candidates(name: &str, id: &str) -> Option<Vec<PathBuf>> {
     #[cfg(windows)]
     return win::located_candidates(&name_tokens(name, id));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = super::paths::user_home_dir() {
+            roots.push(home.join("Applications"));
+        }
+        Some(bundles_named(&roots, &name_tokens(name, id)))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (name, id);
         None
     }
 }
 
+/// Top-level `.app` bundles (never links) in `roots` whose name matches.
+#[cfg(any(target_os = "macos", test))]
+fn bundles_named(roots: &[PathBuf], tokens: &[String]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if tokens.is_empty() {
+        return found;
+    }
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_app = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+            if is_app
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| display_name_matches(stem, tokens))
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_pkg_installed_bundle_is_found_by_name_and_never_as_a_plain_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("T3 Code.app/Contents")).unwrap();
+    std::fs::create_dir_all(root.join("Other.app")).unwrap();
+    std::fs::write(root.join("t3code.app"), b"not a bundle").unwrap();
+    let found = bundles_named(
+        std::slice::from_ref(&root),
+        &name_tokens("T3 Code", "acme/t3code"),
+    );
+    assert_eq!(found, [root.join("T3 Code.app")]);
+    assert!(bundles_named(&[root], &[]).is_empty());
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn name_tokens(name: &str, id: &str) -> Vec<String> {
     let key = |s: &str| -> String {
         s.chars()
@@ -132,6 +186,7 @@ pub(super) fn name_tokens(name: &str, id: &str) -> Vec<String> {
     tokens
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn display_name_matches(display: &str, tokens: &[String]) -> bool {
     let display: String = display
         .chars()

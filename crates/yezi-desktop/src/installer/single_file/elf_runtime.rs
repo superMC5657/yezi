@@ -1,31 +1,17 @@
 //! Runtime evidence lives in ELF program headers, not section names: packagers
 //! can remove all section headers without changing a working executable.
+//! Shared-library resolution is left to the loader: RPATH layouts, private
+//! library directories and distribution-specific paths vary too much for a
+//! static graph to decide whether a program runs.
 use object::elf;
 use object::read::elf::{Dyn, ElfFile, FileHeader, ProgramHeader};
 use std::path::{Component, Path};
-use yezi_assets::{DetectedOs, TargetHost};
+use yezi_assets::TargetHost;
 
 /// Returns true for dynamic executables (including static PIE), not ordinary DSOs.
 pub(super) fn inspect<E: FileHeader>(
     file: &ElfFile<'_, E>,
     host: TargetHost,
-    program: &Path,
-    bundle_root: Option<&Path>,
-) -> Result<bool, String> {
-    walk(file, host, program, bundle_root, &mut Graph::default())
-}
-#[derive(Default)]
-struct Graph {
-    musl: bool,
-    seen: std::collections::HashSet<std::path::PathBuf>,
-    bytes: u64,
-}
-fn walk<E: FileHeader>(
-    file: &ElfFile<'_, E>,
-    host: TargetHost,
-    program: &Path,
-    bundle_root: Option<&Path>,
-    graph: &mut Graph,
 ) -> Result<bool, String> {
     let endian = file.endian();
     let data = file.data();
@@ -39,20 +25,13 @@ fn walk<E: FileHeader>(
                 return Err("多个 ELF 加载器，不支持此构建".into());
             }
             has_interpreter = true;
+            // Any absolute loader path is accepted (NixOS and Guix keep it
+            // in their stores); the program cannot start without it, though.
             let path = Path::new(std::str::from_utf8(raw).map_err(super::reason)?);
-            if !path
-                .components()
-                .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-                || ![
-                    "/lib",
-                    "/lib64",
-                    "/lib32",
-                    "/usr/lib",
-                    "/usr/lib64",
-                    "/usr/lib32",
-                ]
-                .iter()
-                .any(|base| path.starts_with(base))
+            if !path.is_absolute()
+                || !path
+                    .components()
+                    .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
             {
                 return Err("无法确认 ELF 加载器位置".into());
             }
@@ -60,24 +39,6 @@ fn walk<E: FileHeader>(
                 return Err(format!("缺少此构建所需的系统加载器：{}", path.display()));
             }
         }
-    }
-    // musl's loader also supplies the unversioned libc.so. This applies to
-    // the main executable and its private libraries, not to every Linux ELF.
-    if graph.seen.is_empty() {
-        use yezi_assets::DetectedArch::*;
-        let musl = match host.arch {
-            X86_64 => "/lib/ld-musl-x86_64.so.1",
-            X86 => "/lib/ld-musl-i386.so.1",
-            Aarch64 => "/lib/ld-musl-aarch64.so.1",
-            Riscv64 => "/lib/ld-musl-riscv64.so.1",
-            Ppc64le => "/lib/ld-musl-powerpc64le.so.1",
-            S390x => "/lib/ld-musl-s390x.so.1",
-            _ => "",
-        };
-        graph.musl = !musl.is_empty()
-            && segments
-                .iter()
-                .any(|h| h.interpreter(endian, data).ok().flatten() == Some(musl.as_bytes()));
     }
     for header in segments {
         let Some(entries) = header.dynamic(endian, data).map_err(super::reason)? else {
@@ -87,142 +48,17 @@ fn walk<E: FileHeader>(
             return Err("ELF 动态段不唯一".into());
         }
         has_dynamic = true;
-        let mut needed = Vec::new();
-        let (mut runpath, mut rpath) = (None, None);
-        let (mut strtab, mut strsz) = (None, None);
-        let mut terminated = false;
         for entry in entries {
-            let val = entry.val(endian);
             match entry.tag(endian) {
-                elf::DT_NULL => {
-                    terminated = true;
-                    break;
+                elf::DT_NULL => break,
+                elf::DT_FLAGS_1 => {
+                    pie |= elf::DynamicFlags1(entry.val(endian)).contains(elf::DF_1_PIE)
                 }
-                elf::DT_FLAGS_1 => pie |= elf::DynamicFlags1(val).contains(elf::DF_1_PIE),
-                elf::DT_NEEDED => needed.push(val),
-                elf::DT_RUNPATH => runpath = Some(val),
-                elf::DT_RPATH => rpath = Some(val),
-                elf::DT_STRTAB => strtab = Some(val),
-                elf::DT_STRSZ => strsz = Some(val),
                 _ => {}
-            }
-        }
-        if !terminated {
-            return Err("ELF 动态段不完整".into());
-        }
-        if needed.is_empty() {
-            continue;
-        }
-        let (addr, len) = strtab.zip(strsz).ok_or("ELF 缺少依赖字符串表")?;
-        let mut strings = None;
-        for seg in segments.iter().filter(|s| s.p_type(endian) == elf::PT_LOAD) {
-            if let Some(table) = seg
-                .data_range(endian, data, addr, len)
-                .map_err(|_| "ELF 动态段范围无效")?
-            {
-                strings = Some(table);
-                break;
-            }
-        }
-        let strings = strings.ok_or("ELF 依赖字符串表不在可加载段内")?;
-        let string = |offset| {
-            usize::try_from(offset)
-                .ok()
-                .and_then(|off| strings.get(off..))
-                .and_then(|tail| std::ffi::CStr::from_bytes_until_nul(tail).ok())
-                .and_then(|n| n.to_str().ok())
-                .filter(|s| !s.is_empty())
-                .ok_or("ELF 动态字符串无效")
-        };
-        let search = runpath.or(rpath).map(string).transpose()?.unwrap_or("");
-        for offset in needed {
-            let name = string(offset)?;
-            if super::system_library(DetectedOs::Linux, name) || (graph.musl && name == "libc.so") {
-                continue;
-            }
-            let Some(root) = bundle_root else {
-                return Err(format!("程序需要 {name}，请保留完整目录"));
-            };
-            let lib = private_library_path(program, root, search, name)
-                .ok_or_else(|| format!("无法在程序声明的包内加载路径找到 {name}"))?;
-            if graph.seen.insert(lib.clone()) {
-                // A bounded dependency graph: no production code is loaded or executed.
-                use std::io::Read;
-                let input = std::fs::File::open(&lib).map_err(super::reason)?;
-                let size = input.metadata().map_err(super::reason)?.len();
-                graph.bytes = graph.bytes.checked_add(size).ok_or("ELF 依赖过大")?;
-                if graph.seen.len() > 64
-                    || size > 64 * 1024 * 1024
-                    || graph.bytes > 128 * 1024 * 1024
-                {
-                    return Err("无法在检查上限内验证 ELF 依赖".into());
-                }
-                let mut raw = Vec::new();
-                input
-                    .take(size + 1)
-                    .read_to_end(&mut raw)
-                    .map_err(super::reason)?;
-                if raw.len() as u64 != size || raw.get(4..6) != data.get(4..6) {
-                    return Err(format!("ELF 程序与库 {name} 的格式不匹配"));
-                }
-                let machine = file.elf_header().e_machine(endian);
-                macro_rules! child {
-                    ($inner:expr) => {{
-                        let inner = $inner;
-                        let e = inner.endian();
-                        if inner.elf_header().e_type(e) != elf::ET_DYN
-                            || inner.elf_header().e_machine(e) != machine
-                        {
-                            return Err(format!("不兼容的 ELF 库 {name}"));
-                        }
-                        walk(&inner, host, &lib, Some(root), graph)?;
-                    }};
-                }
-                match object::File::parse(raw.as_slice()).map_err(super::reason)? {
-                    object::File::Elf32(inner) => child!(inner),
-                    object::File::Elf64(inner) => child!(inner),
-                    _ => return Err(format!("{name} 不是兼容的 ELF 动态库")),
-                }
             }
         }
     }
     Ok(pie || has_interpreter)
-}
-
-/// Only $ORIGIN-relative search entries prove the library is carried by this
-/// particular package. cwd, environment variables and global search paths do not.
-fn private_library_path(
-    program: &Path,
-    root: &Path,
-    search: &str,
-    name: &str,
-) -> Option<std::path::PathBuf> {
-    if !matches!(
-        Path::new(name).components().collect::<Vec<_>>().as_slice(),
-        [Component::Normal(_)]
-    ) || name.contains('/')
-    {
-        return None;
-    }
-    let origin = program.parent()?;
-    let root = root.canonicalize().ok()?;
-    search
-        .split(':')
-        .filter_map(|entry| {
-            let suffix = entry
-                .strip_prefix("${ORIGIN}")
-                .or_else(|| entry.strip_prefix("$ORIGIN"))?;
-            let sub = if suffix.is_empty() {
-                ""
-            } else {
-                suffix.strip_prefix('/')?
-            };
-            if sub.contains('$') || Path::new(sub).is_absolute() {
-                return None;
-            }
-            origin.join(sub).join(name).canonicalize().ok()
-        })
-        .find(|lib| lib.starts_with(&root) && lib.is_file())
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -324,7 +160,8 @@ extern int answer(void); int main(int n,char** a) {if(answer()!=42)return 1; if(
         contents[60..64].fill(0); // e_shnum, e_shstrndx
         fs::write(&tool, contents).unwrap();
         let host = yezi_assets::TargetHost::current();
-        assert!(super::super::validate_binary(&tool, host).is_err());
+        // Private libraries are the loader's business, for a single file too.
+        super::super::validate_binary(&tool, host).unwrap();
         super::super::validate_bundled_binary(&tool, here, host).unwrap();
         assert!(Command::new(&tool)
             .current_dir(here)
@@ -376,16 +213,13 @@ extern int answer(void); int main(int n,char** a) {if(answer()!=42)return 1; if(
                     validate: p::validate_staged_program,
                 },
             );
+            // No static library graph decides installability; only the
+            // complete layout is also started here.
+            let output = output.unwrap();
             if location != Some("libsample048.so") || !leaf {
-                assert!(output.unwrap_err().contains(if leaf {
-                    "libsample048.so"
-                } else {
-                    "libleaf048.so"
-                }));
-                assert!(!dest.exists());
+                fs::remove_dir_all(&dest).unwrap();
                 continue;
             }
-            let output = output.unwrap();
             assert_eq!(output.main, dest.join("tool"));
             assert!(dest.join("libsample048.so").is_file());
             assert!(Command::new(output.main)

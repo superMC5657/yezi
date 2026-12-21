@@ -4,7 +4,8 @@ use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
 use object::{Architecture, FileKind};
 use yezi_assets::{DetectedArch, TargetHost};
 
-pub(super) fn native(bytes: &[u8], arch: DetectedArch) -> Result<&[u8], String> {
+#[cfg(test)]
+fn native(bytes: &[u8], arch: DetectedArch) -> Result<&[u8], String> {
     for_target(bytes, arch, None)
 }
 

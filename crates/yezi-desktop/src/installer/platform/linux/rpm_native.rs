@@ -73,14 +73,6 @@ pub(super) enum InstallMode {
     Upgrade,
 }
 impl InstallMode {
-    pub(super) fn require_fresh_handoff(&self) -> Result<(), String> {
-        match self {
-            Self::Fresh => Ok(()),
-            Self::Upgrade => Err(crate::installer::capabilities::RPM_SYSTEM_UPDATE.into()),
-        }
-    }
-
-    #[cfg(feature = "deb-fixture")]
     pub(super) fn flag(&self) -> &'static str {
         match self {
             Self::Fresh => "-i",
@@ -89,12 +81,9 @@ impl InstallMode {
     }
 }
 #[test]
-fn only_fresh_installation_can_be_handed_to_a_separate_authorization_process() {
-    assert!(InstallMode::Fresh.require_fresh_handoff().is_ok());
-    assert!(InstallMode::Upgrade
-        .require_fresh_handoff()
-        .unwrap_err()
-        .contains("系统包管理器更新"));
+fn a_bound_package_is_upgraded_in_place_and_a_new_one_installed() {
+    assert_eq!(InstallMode::Fresh.flag(), "-i");
+    assert_eq!(InstallMode::Upgrade.flag(), "-U");
 }
 
 fn mode_with(
@@ -164,6 +153,80 @@ fn owner_with(
         logical.to_str()?,
     ])?)?;
     id.evidence(path, stamp)
+}
+
+/// Packages whose removal leaves the system unable to boot or to manage
+/// packages; rpm itself would accept erasing some of them.
+const PROTECTED: &[&str] = &[
+    "bash",
+    "coreutils",
+    "dnf",
+    "filesystem",
+    "glibc",
+    "kernel",
+    "kernel-core",
+    "pkexec",
+    "polkit",
+    "rpm",
+    "setup",
+    "sudo",
+    "systemd",
+    "yum",
+    "zypper",
+];
+
+/// The exact installed package that owns `path`, as `name-version-release.arch`
+/// plus its rpmdb instance. Reverse dependencies are left to `rpm -e` itself:
+/// without `--nodeps` it refuses an erase that would break another package.
+pub(super) fn erase_target(db: &Path, path: &Path) -> Result<(String, String), String> {
+    erase_with(path, |args| query(db, args).ok())
+}
+fn erase_with(
+    path: &Path,
+    run: impl Fn(&[&str]) -> Option<QueryOutput>,
+) -> Result<(String, String), String> {
+    let logical = path.to_str().ok_or("程序路径无效")?;
+    let (id, instance) = run(&["-qf", "--qf", INSTANCE_FORMAT, "--", logical])
+        .and_then(instance)
+        .ok_or("无法确认此程序唯一归属的 RPM 软件包，请使用系统软件包管理器")?;
+    if PROTECTED.contains(&id.name.as_str()) {
+        return Err(format!(
+            "{} 是系统核心软件包，请使用系统软件包管理器",
+            id.name
+        ));
+    }
+    let nevra = format!("{}-{}-{}.{}", id.name, id.version, id.release, id.arch);
+    Ok((nevra, instance))
+}
+pub(super) fn installed(db: &Path, nevra: &str) -> Option<bool> {
+    let out = query(db, &["-q", "--", nevra]).ok()?;
+    match out.code {
+        Some(0) => Some(true),
+        Some(1) if out.stdout.trim() == format!("package {nevra} is not installed") => Some(false),
+        _ => None,
+    }
+}
+#[test]
+fn only_the_exact_owner_of_an_ordinary_package_is_erased() {
+    let row = |name: &str| QueryOutput {
+        code: Some(0),
+        stdout: format!("7\t1700000000\t{name}\t0\t1.2\t3.fc40\tx86_64\n"),
+        stderr: String::new(),
+    };
+    let path = Path::new("/usr/bin/sample");
+    assert_eq!(
+        erase_with(path, |_| Some(row("sample"))).unwrap(),
+        ("sample-1.2-3.fc40.x86_64".into(), "7:1700000000".into())
+    );
+    assert!(erase_with(path, |_| Some(row("glibc")))
+        .unwrap_err()
+        .contains("系统核心"));
+    let unowned = QueryOutput {
+        code: Some(1),
+        stdout: "file /usr/bin/sample is not owned by any package\n".into(),
+        stderr: String::new(),
+    };
+    assert!(erase_with(path, |_| Some(unowned.clone())).is_err());
 }
 
 #[derive(Debug)]

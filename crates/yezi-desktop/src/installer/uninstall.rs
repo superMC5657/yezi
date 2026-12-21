@@ -639,9 +639,15 @@ pub(super) async fn uninstall_app_by_scope(
             if scope == InstallScope::MacosApp
                 && (instance.layout != "bundle"
                     || instance.ownership != "yezi"
-                    || instance.file_proof.as_ref() != Some(&super::bundle::prove(&app)?))
+                    || !match &instance.file_proof {
+                        Some(proof) => super::bundle::matches(&app, proof)?,
+                        None => false,
+                    })
             {
-                return Err("应用包缺少原安装凭据或已变化，请手动核对".into());
+                return Err(
+                    "应用包缺少原安装凭据，或已换成另一个 Bundle Identifier 的应用，请手动核对"
+                        .into(),
+                );
             }
             Ok((single, directory))
         })
@@ -659,31 +665,34 @@ pub(super) async fn uninstall_app_by_scope(
         },
     );
     #[cfg(target_os = "linux")]
-    if matches!(
+    let owner = if matches!(
         scope,
         InstallScope::ExternalInplace | InstallScope::SystemInstaller
-    ) {
-        let imported = app.install_method.eq_ignore_ascii_case("system_import");
-        let owner = if imported {
-            let probe = state.package_probe();
-            let path = app.install_path.clone();
-            super::run_blocking(move || probe(&path)).await?
-        } else {
-            None
-        };
-        if app.install_method.eq_ignore_ascii_case("rpm")
-            || matches!(owner, Some(Some(super::AssetKind::Rpm)))
-        {
-            // No native distribution policy has verified an erase. Never issue a
-            // deb confirmation, or present the unrelated generic removal form.
-            return Err("此程序由 RPM 管理，YeZi 尚无法核实发行版的卸载保护策略。请使用系统软件包管理器，或仅从列表移除。".into());
-        }
-        if owner == Some(None) {
-            return Err("系统包管理器归属不明确，请在原系统软件包管理器中核对。".into());
-        }
-    }
+    ) && app.install_method.eq_ignore_ascii_case("system_import")
+    {
+        let probe = state.package_probe();
+        let path = app.install_path.clone();
+        super::run_blocking(move || probe(&path)).await?
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
-    let deb = single.is_none()
+    if owner == Some(None) {
+        return Err("系统包管理器归属不明确，请在原系统软件包管理器中核对。".into());
+    }
+    // An RPM erase is bound to the package that owns the program now; rpm
+    // itself refuses one that would break another installed package.
+    #[cfg(target_os = "linux")]
+    let rpm = single.is_none()
+        && matches!(
+            scope,
+            InstallScope::ExternalInplace | InstallScope::SystemInstaller
+        )
+        && (app.install_method.eq_ignore_ascii_case("rpm")
+            || matches!(owner, Some(Some(super::AssetKind::Rpm))));
+    #[cfg(target_os = "linux")]
+    let deb = !rpm
+        && single.is_none()
         && matches!(
             scope,
             InstallScope::ExternalInplace | InstallScope::SystemInstaller
@@ -691,7 +700,13 @@ pub(super) async fn uninstall_app_by_scope(
         && (app.install_method.eq_ignore_ascii_case("deb")
             || app.install_method.eq_ignore_ascii_case("system_import"));
     #[cfg(target_os = "linux")]
-    let (package, binding) = if deb {
+    let (package, binding) = if rpm {
+        if purge {
+            return Err("RPM 软件包的配置请在系统软件包管理器中清除".into());
+        }
+        let binding = super::platform::linux::rpm_erase_preview(&app.install_path).await?;
+        (None, binding)
+    } else if deb {
         let (label, proof) = super::deb::preview(state, &app, purge).await?;
         (Some(label), proof)
     } else {
@@ -764,6 +779,18 @@ pub(super) async fn uninstall_app_by_scope(
                 }
             }
             InstallScope::ExternalInplace | InstallScope::SystemInstaller => {
+                #[cfg(target_os = "linux")]
+                if rpm {
+                    return match super::platform::linux::erase_rpm(&app.install_path, &binding)
+                        .await?
+                    {
+                        Some(result) => Ok(result),
+                        None => {
+                            uncertain = Some("rpm 已报告完成，但软件包仍在数据库中；已保留安装记录，请在系统包管理器中核对。".into());
+                            Ok(false)
+                        }
+                    };
+                }
                 #[cfg(target_os = "linux")]
                 if deb {
                     return match super::deb::execute(state, &app, purge, &binding).await? {

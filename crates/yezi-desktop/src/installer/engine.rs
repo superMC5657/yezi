@@ -1584,7 +1584,10 @@ impl InstallEngine {
                             return Err("无法核实原 AppImage 的归属和位置，请重新核对".into());
                         }
                         reject_package_entry(state, &old).await?;
-                        Some(instance.file_proof.ok_or("缺少旧文件凭据")?)
+                        // An AppImage may have replaced itself since it was
+                        // bound; ownership and location are what must match.
+                        let live = dst.clone();
+                        Some(super::run_blocking(move || single_file::proof(&live)).await??)
                     } else {
                         None
                     };

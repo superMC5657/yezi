@@ -1,6 +1,5 @@
 //! A single-file install owns a specific object, not its containing directory.
 mod elf_runtime;
-mod macos_libraries;
 mod macos_slices;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
@@ -408,8 +407,8 @@ fn inspect_binary(
         return Err("程序系统或架构不匹配".into());
     }
     let has_pie = match &obj {
-        object::File::Elf32(file) => elf_runtime::inspect(file, host, path, bundle_root)?,
-        object::File::Elf64(file) => elf_runtime::inspect(file, host, path, bundle_root)?,
+        object::File::Elf32(file) => elf_runtime::inspect(file, host)?,
+        object::File::Elf64(file) => elf_runtime::inspect(file, host)?,
         _ => false,
     };
     if host.os == DetectedOs::Linux
@@ -481,23 +480,17 @@ fn inspect_binary(
     {
         return Err("无法确认有效可执行入口".into());
     }
-    if let Some(root) = bundle_root.filter(|_| host.os == DetectedOs::MacOS) {
-        macos_libraries::check(&obj, path, root, arch)?;
-    }
-    // ELF dynamic dependencies were already checked against loader-visible
-    // program headers (including when the file has no section table).
-    if host.os == DetectedOs::Linux {
-        return Ok(BinaryInspection {
-            sha256: hex::encode(Sha256::digest(bytes)),
-        });
-    }
+    // ELF and Mach-O dependency resolution is left to the loader: RPATH
+    // layouts, private library directories and centrally installed runtimes
+    // vary too much for a static graph to decide whether a program runs.
     // A full directory carries its own dependencies; the loader, not a static
     // import graph, decides whether they resolve. For a single file the
     // non-system imports are only logged: a runtime may be installed centrally
     // or ship beside the program, and either version may use it.
     if !bundled {
-        for import in obj.import_libraries().map_err(reason)? {
-            let name = String::from_utf8_lossy(import.map_err(reason)?.name());
+        let imports = obj.import_libraries().into_iter().flatten().flatten();
+        for import in imports {
+            let name = String::from_utf8_lossy(import.name());
             if system_library(host.os, &name) {
                 continue;
             }

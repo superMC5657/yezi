@@ -601,7 +601,7 @@ async fn probe_cannot_touch_an_active_install() {
 
 #[cfg(unix)]
 #[test]
-fn macos_managed_open_reports_only_acknowledged_launch_services_handoffs() {
+fn macos_managed_open_reports_refused_launch_services_handoffs() {
     use std::os::unix::process::ExitStatusExt;
     let temp = yezi_net::test_support::private_tempdir();
     let parent = temp.path().join("用户 应用");
@@ -621,7 +621,7 @@ fn macos_managed_open_reports_only_acknowledged_launch_services_handoffs() {
         for result in [
             Err(std::io::ErrorKind::PermissionDenied),
             Ok(1 << 8), // Launch Services already reported a known refusal.
-            Ok(15),     // The dispatch helper did not acknowledge before termination.
+            Ok(15),     // The dispatch helper ended by a signal after dispatching.
             Ok(0),
         ] {
             let mut called = false;
@@ -637,12 +637,8 @@ fn macos_managed_open_reports_only_acknowledged_launch_services_handoffs() {
             });
             assert!(called);
             match result {
-                Ok(0) => assert!(outcome.unwrap()),
-                Ok(15) => {
-                    let error = outcome.unwrap_err().to_string();
-                    assert!(error.contains("未能确认系统是否已接收启动请求"), "{error}");
-                    assert!(error.contains("先查看应用是否已打开"), "{error}");
-                }
+                // A handoff ended by a signal may already have started the app.
+                Ok(0 | 15) => assert!(outcome.unwrap()),
                 Ok(_) => assert!(outcome
                     .unwrap_err()
                     .to_string()

@@ -1165,8 +1165,29 @@ fn launch_services_handoff(
         Some(_) => Err(format!(
             "macOS 未接受启动请求（{status}）。请从访达打开应用，查看系统提示后重试。"
         )),
-        None => Err("未能确认系统是否已接收启动请求。请先查看应用是否已打开。".into()),
+        None => {
+            // `open` was ended by a signal after dispatching; the app may well
+            // be running. Not seeing the acknowledgement is no launch failure.
+            log::info!(target: "installer", "Launch Services handoff ended without an exit code ({status})");
+            Ok(())
+        }
     }
+}
+
+/// A package-manager check that cannot confirm the entry right now does not
+/// stop an existing program at the recorded path from starting.
+#[cfg(target_os = "linux")]
+fn launch_recorded_entry(app: &InstalledApp, error: crate::AppError) -> AppResult<bool> {
+    let path = Path::new(app.install_path.trim().trim_matches('"'));
+    if !path.is_absolute()
+        || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        || !yezi_scanner::AppScanner::has_exec_permission(path)
+    {
+        return Err(error);
+    }
+    log::info!(target: "installer", "package entry check failed ({error}); starting the recorded program");
+    spawn_in_parent_dir(path, "启动应用程序失败")?;
+    Ok(true)
 }
 
 /// 解析并启动应用主程序（阻塞；须在阻塞线程池调用）：记录路径直启 → 真实路径探测 →
@@ -1260,10 +1281,15 @@ fn launch_installed_app_with(
                 let db = state.db()?;
                 super::rpm_deployment::InventoryBinding::load(&db, app)?
             };
-            let path = binding
+            let Some(path) = binding
                 .as_ref()
                 .and_then(|b| b.exact_launch_entry(Default::default()))
-                .ok_or("无法核实 RPM 包的程序入口，请从系统软件包管理器核对")?;
+            else {
+                return launch_recorded_entry(
+                    app,
+                    "无法核实 RPM 包的程序入口，请从系统软件包管理器核对".into(),
+                );
+            };
             if state.db()?.installation_revision(app_id)? != revision {
                 return Err("安装状态已变更，请重新打开".into());
             }
@@ -1280,7 +1306,8 @@ fn launch_installed_app_with(
                     .is_some_and(|r| super::deb::Identity::parse(r).is_ok())
             })
         {
-            return super::deb::launch(state, app);
+            return super::deb::launch(state, app)
+                .or_else(|error| launch_recorded_entry(app, error));
         }
         #[cfg(target_os = "linux")]
         super::deb::guard_legacy_import(state, app)?;

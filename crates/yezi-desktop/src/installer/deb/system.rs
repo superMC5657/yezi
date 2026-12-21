@@ -59,6 +59,7 @@ pub fn command(tool: &str) -> Command {
     cmd
 }
 
+#[derive(Clone)]
 pub struct QueryOutput {
     pub code: Option<i32>,
     pub stdout: String,
