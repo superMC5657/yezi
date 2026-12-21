@@ -475,6 +475,7 @@ pub fn render_install_actions(
     let store_install = snap.app_store.clone();
     let store_cancel = snap.app_store.clone();
     let store_reauth = snap.app_store.clone();
+    let store_recheck = snap.app_store.clone();
 
     // A successful installation is represented by the live installed state,
     // not by a historical download hint (which could survive removal).
@@ -523,7 +524,31 @@ pub fn render_install_actions(
                 })
                 .when_some(show_progress, |col, task| {
                     col.child(render_progress_block(task, locale, theme))
-                }),
+                })
+                .when(
+                    show_progress.is_some_and(|task| {
+                        task.status == DownloadTaskStatus::Pending
+                            && task.last_core_state != Some(DownloadState::RestartRequired)
+                    }),
+                    |col| {
+                        // The installer finished but the app was not found: read
+                        // the installed list again. Installing again stays available.
+                        col.child(
+                            h_flex().mt(px(6.0)).child(
+                                Button::new("detail-recheck-install")
+                                    .debug_selector(|| "detail-recheck-install".into())
+                                    .secondary()
+                                    .small()
+                                    .h(theme.control(28.0))
+                                    .label(SharedString::from(t(locale, "detail.install.recheck")))
+                                    .on_click(move |_, _, cx| {
+                                        store_recheck
+                                            .update(cx, |s, cx| s.refresh_installed_apps(cx));
+                                    }),
+                            ),
+                        )
+                    },
+                ),
         )
         .child(
             // 右侧按钮组：[资产 N] + [文件夹] + [卸载 | 启动] 或 [重登 / 下载 / 安装]

@@ -25,6 +25,7 @@ export function UninstallHistoryRow() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [refreshError, setRefreshError] = useState('');
+  const [cleared, setCleared] = useState<{ removed: number; failed: number }>();
   const [copied, setCopied] = useState<{ id: string; path: string; ok: boolean }>();
   const copyRequest = useRef(0);
   const request = useRef(0);
@@ -89,6 +90,25 @@ export function UninstallHistoryRow() {
     }
   };
 
+  // Uninstall and upgrade no longer keep copies; this deletes what earlier versions kept.
+  const clearBackups = async () => {
+    if (busy) return;
+    setError('');
+    setCleared(undefined);
+    setBusy(true);
+    try {
+      const report = await tauriApi.clearKeptBackups();
+      if (!live.current) return;
+      setCleared(report);
+      setBusy(false);
+      await refresh();
+    } catch (e) {
+      if (live.current) setError(String(e));
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  };
+
   const open = rows !== undefined;
 
   return <div className="settings-row"
@@ -98,6 +118,10 @@ export function UninstallHistoryRow() {
         <span style={{ fontWeight: 510 }}>{t('uninstall_review.history')}</span>
       </div>
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        {open && rows.some(row => row.backup) && <button type="button" className="btn-fluent btn-fill btn-compact"
+          disabled={busy} onClick={() => void clearBackups()}>
+          <span>{t('uninstall_review.clear_backups')}</span>
+        </button>}
         {open && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
           onClick={() => void refresh()}>
           <RefreshCw size={13} strokeWidth={1.5} />
@@ -118,6 +142,9 @@ export function UninstallHistoryRow() {
     </div>
     {open && <span className="settings-row-desc">{t('uninstall_review.help')}</span>}
     {error && <InlineNotice tone="error" role="alert">{error}</InlineNotice>}
+    {cleared && <InlineNotice tone={cleared.failed ? 'warning' : 'success'} role="status">
+      {t(cleared.failed ? 'uninstall_review.clear_backups_partial' : 'uninstall_review.clear_backups_done', cleared)}
+    </InlineNotice>}
     {refreshError && <InlineNotice tone="warning" role="alert">
       {t('uninstall_review.refresh_failed')} {refreshError}
     </InlineNotice>}

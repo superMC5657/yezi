@@ -3,14 +3,17 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ModalShell } from '../components/ModalShell';
 import { UninstallReviewDialog } from './UninstallReviewDialog';
 
-const { clean, open, openFolder, applyAction } = vi.hoisted(() => ({
+const { clean, open, openFolder, applyAction, showFileInFolder, openInstalledAppsSettings } = vi.hoisted(() => ({
   applyAction: vi.fn(),
   clean: vi.fn(),
   open: vi.fn(),
   openFolder: vi.fn(async () => true),
+  showFileInFolder: vi.fn(async () => true),
+  openInstalledAppsSettings: vi.fn(async () => true),
 }));
 vi.mock('../services/api', () => ({
-  tauriApi: { applyAction, cleanLeftovers: clean, openLeftoverDirectory: open, openFolder },
+  tauriApi: { applyAction, cleanLeftovers: clean, openLeftoverDirectory: open, openFolder,
+    showFileInFolder, openInstalledAppsSettings },
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(cleanup);
@@ -142,9 +145,26 @@ it('shows verification and separate inventory refresh warnings without offering 
   expect(screen.getByText('uninstall_review.uninstall_needs_review')).toBeTruthy();
   expect(screen.getByText('uninstall_review.inventory_refresh_failed')).toBeTruthy();
   expect(screen.getAllByRole('alert').map(e => e.className).every(c => c.includes('is-warning'))).toBe(true);
-  expect(screen.getAllByRole('button')).toHaveLength(2); // Header and footer close controls
+  // Header and footer close controls; the rest are next steps, never another submission.
+  expect(screen.getAllByRole('button').filter(b => !b.textContent?.startsWith('uninstall_review.'))).toHaveLength(2);
   view.rerender(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{ ...review }} />);
   expect(screen.getByText('Package state changed')).toBeTruthy();
+});
+
+it('explains a refused uninstall and offers the folder and removing the app from the list', async () => {
+  const dismiss = vi.fn();
+  const removeFromList = vi.fn(async () => {});
+  render(<UninstallReviewDialog {...defaults} dismiss={dismiss} removeFromList={removeFromList} review={{
+    id: 'x/app', name: 'App', target: 'D:\\Tools\\App\\app.exe', blocked: true,
+    outcome: { kind: 'needs_review', message: 'No official uninstaller' },
+  }} />);
+  expect(screen.getByText('uninstall_review.cannot_remove')).toBeTruthy();
+  expect(screen.getByText('No official uninstaller')).toBeTruthy();
+  fireEvent.click(screen.getByText('uninstall_review.open_location'));
+  expect(showFileInFolder).toHaveBeenCalledWith('D:\\Tools\\App\\app.exe');
+  await act(async () => fireEvent.click(screen.getByText('uninstall_review.remove_from_list')));
+  expect(removeFromList).toHaveBeenCalledWith('x/app');
+  expect(dismiss).toHaveBeenCalledWith(true);
 });
 
 it('keeps a partial uninstall warning even while showing the optional cleanup receipt', async () => {

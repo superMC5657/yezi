@@ -137,7 +137,7 @@ describe('AppDetailModal in-place app switch', () => {
     expect(screen.queryByRole('button', {name:/更新所选包|Update selected package/i})).toBeNull();
   });
 
-  it('requires an actual file choice after ambiguity or removal without losing the existing single-row chooser', async () => {
+  it('defaults to the first runnable asset and requires a new choice after the chosen file disappears', async () => {
     const onInstall = vi.fn(async () => {});
     const actions: ReleaseAsset['actions'] = { install: 'available', update: 'available', download: 'available', uninstall: 'requires_inspection' };
     const a = makeAsset({ name: 'demo-alpha-setup.exe', actions });
@@ -146,7 +146,9 @@ describe('AppDetailModal in-place app switch', () => {
       isInstalled={false} platformLoading={false} onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />;
     const view = render(dialog([b, a]));
     const choose = () => screen.getByRole('button', { name: /请选择文件|Select a file/i }) as HTMLButtonElement;
-    expect(choose().disabled).toBe(true);
+    // No unique recommendation: the first runnable asset in host order is the default.
+    expect(view.container.querySelector('.install-asset-name')?.textContent).toBe(b.name);
+    expect(screen.queryByRole('button', { name: /请选择文件|Select a file/i })).toBeNull();
     fireEvent.click(view.container.querySelector('.install-action-buttons button')!);
     const pick = (name: string) => {
       const row = [...view.container.querySelectorAll('.asset-list-scroll .settings-row')].find(r => r.textContent?.includes(name));

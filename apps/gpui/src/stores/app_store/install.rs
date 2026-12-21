@@ -738,7 +738,7 @@ impl AppStore {
                                 return;
                             }
                         }
-                        this.finish_uninstall(key, name, res, cx);
+                        this.finish_uninstall_at(key, name, res, false, cx);
                         cx.notify();
                         return;
                     }
@@ -746,6 +746,7 @@ impl AppStore {
                     cx.notify();
                     return;
                 }
+                let preview = submitted.is_none();
                 if let Some(previous) = submitted {
                     if !this
                         .library
@@ -757,7 +758,7 @@ impl AppStore {
                     }
                     this.library.uninstall_reviews.pop_front();
                 }
-                this.finish_uninstall(key, name, res, cx);
+                this.finish_uninstall_at(key, name, res, preview, cx);
                 this.show_next_gate(cx);
                 cx.notify();
             },
@@ -765,11 +766,24 @@ impl AppStore {
         .detach();
     }
 
+    #[cfg(test)]
     fn finish_uninstall(
         &mut self,
         key: String,
         name: String,
         res: yezi_core::AppResult<UninstallOutcome>,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_uninstall_at(key, name, res, true, cx)
+    }
+
+    /// `preview`: the result answers a preview request, not a confirmed uninstall.
+    fn finish_uninstall_at(
+        &mut self,
+        key: String,
+        name: String,
+        res: yezi_core::AppResult<UninstallOutcome>,
+        preview: bool,
         cx: &mut Context<Self>,
     ) {
         if !self.library.uninstalling_app_ids.remove(&key) {
@@ -831,15 +845,20 @@ impl AppStore {
                 );
             }
             Err(err) => {
-                self.push_toast_internal(
-                    t_args(
-                        locale,
-                        "toast.uninstall_failed",
-                        &[("error", err.to_string().as_str())],
-                    ),
-                    NoticeTone::Error,
-                    cx,
+                // Show why YeZi cannot remove it, next to what the user can do instead.
+                let mut review = UninstallReview::new(
+                    key.clone(),
+                    name,
+                    ReviewPlan::Removal(UninstallOutcome::NeedsReview {
+                        message: err.to_string(),
+                    }),
                 );
+                review.target = self
+                    .library
+                    .installed_by_key(&key)
+                    .map(|app| app.install_path.clone());
+                review.blocked = preview;
+                self.library.uninstall_reviews.push_back(review);
             }
         }
     }
@@ -1204,7 +1223,7 @@ mod uninstall_tests {
     }
 
     #[gpui::test]
-    fn outstanding_uninstalls_keep_their_own_review_and_failures_do_not_enqueue(
+    fn outstanding_uninstalls_keep_their_own_review_and_failures_explain_next_steps(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
@@ -1247,8 +1266,14 @@ mod uninstall_tests {
                     cx,
                 );
                 assert!(s.library.uninstalling_app_ids.is_empty());
-                assert_eq!(s.library.uninstall_reviews.len(), 2);
+                assert_eq!(s.library.uninstall_reviews.len(), 3);
                 assert_eq!(s.library.uninstall_reviews[0].id, "b");
+                s.respond_uninstall(false, cx);
+                // A refused preview stays on screen with its reason.
+                let refused = &s.library.uninstall_reviews[0];
+                assert_eq!(refused.id, "c");
+                assert!(refused.blocked);
+                assert_eq!(refused.removal_notice(), Some("denied"));
                 s.respond_uninstall(false, cx);
                 assert_eq!(s.library.uninstall_reviews[0].id, "a");
                 assert!(s.library.uninstall_reviews[0].selected.is_empty());

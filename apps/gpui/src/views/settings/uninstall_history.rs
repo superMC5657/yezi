@@ -13,6 +13,7 @@ pub(super) struct Panel {
     error: Option<String>,
     refresh_error: Option<String>,
     revision: u64,
+    cleared: Option<yezi_core::services::KeptBackupCleanup>,
 }
 
 impl StorageSection {
@@ -70,6 +71,35 @@ impl StorageSection {
         .detach();
     }
 
+    /// Uninstall and upgrade no longer keep copies; this deletes what earlier
+    /// versions kept.
+    fn clear_backups(&mut self, cx: &mut Context<Self>) {
+        if self.history.busy {
+            return;
+        }
+        let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
+            return;
+        };
+        self.history.error = None;
+        self.history.cleared = None;
+        self.history.busy = true;
+        cx.notify();
+        spawn_core(
+            cx,
+            async move { core.installer().clear_kept_backups().await },
+            |this, result, cx| {
+                this.history.busy = false;
+                match result {
+                    Ok(report) => this.history.cleared = Some(report),
+                    Err(e) => this.history.error = Some(e.to_string()),
+                }
+                this.history_action(None, this.history.offset, cx);
+                cx.notify()
+            },
+        )
+        .detach();
+    }
+
     fn finish_history(
         &mut self,
         offset: u32,
@@ -112,6 +142,21 @@ impl StorageSection {
         let offset = self.history.offset;
         let open = self.history.rows.is_some();
         let mut actions = h_flex().items_center().gap(px(8.0));
+        if self
+            .history
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|r| r.backup.is_some()))
+        {
+            actions = actions.child(settings_fill_button(
+                "history-clear-backups",
+                None,
+                t(l, "uninstall_review.clear_backups"),
+                busy,
+                theme,
+                cx.listener(|this, _, _, cx| this.clear_backups(cx)),
+            ));
+        }
         if open {
             actions = actions.child(settings_fill_button(
                 "history-refresh",
@@ -158,6 +203,21 @@ impl StorageSection {
             )
             .when_some(self.history.error.clone(), |this, e| {
                 this.child(InlineNotice::new(NoticeTone::Error, e))
+            })
+            .when_some(self.history.cleared.clone(), |this, report| {
+                let (removed, failed) = (report.removed.to_string(), report.failed.to_string());
+                let (tone, key) = if report.failed > 0 {
+                    (
+                        NoticeTone::Warning,
+                        "uninstall_review.clear_backups_partial",
+                    )
+                } else {
+                    (NoticeTone::Success, "uninstall_review.clear_backups_done")
+                };
+                this.child(InlineNotice::new(
+                    tone,
+                    t_args(l, key, &[("removed", &removed), ("failed", &failed)]),
+                ))
             })
             .when_some(self.history.refresh_error.clone(), |this, e| {
                 this.child(InlineNotice::new(NoticeTone::Warning, e))

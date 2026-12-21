@@ -5,7 +5,7 @@ import { ModalShell } from '../components/ModalShell';
 import { ModalHeader } from '../components/ModalHeader';
 import { tauriApi } from '../services/api';
 import type { CleanupReport } from '../services/api/installer';
-import { formatBytes } from '../utils/appHelper';
+import { detectHostOs, formatBytes } from '../utils/appHelper';
 import { reviewToken, type UninstallReview } from './hooks/useReviewQueue';
 
 interface Props {
@@ -14,9 +14,11 @@ interface Props {
   uninstall: () => Promise<void>;
   changePurge: (purge: boolean) => Promise<void>;
   claim: (item: UninstallReview) => boolean;
+  /** Stops tracking the app; its files stay where they are. */
+  removeFromList?: (id: string) => Promise<void>;
 }
 
-export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge, claim }: Props) {
+export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge, claim, removeFromList }: Props) {
   const { name, outcome, continueWith } = review;
   const titleId = useId();
   const { t } = useTranslation();
@@ -63,6 +65,20 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
       setError(String(error));
     }
   };
+  // Next steps when YeZi cannot remove the app itself: the files stay, so the
+  // user can open their folder, use Windows Settings, or stop tracking the app.
+  const escape = async (task: () => Promise<unknown>) => {
+    setError('');
+    try {
+      await task();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const forget = () => run('apply', async () => {
+    await removeFromList?.(review.id);
+    dismiss(true);
+  });
   const submit = outcome.kind === 'action'
     ? t(continueWith ? `uninstall_review.continue_${continueWith}` : `uninstall_review.confirm_${outcome.action}`)
     : outcome.kind === 'confirm'
@@ -122,8 +138,30 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
           </>
         ) : outcome.kind === 'needs_review' ? (
           <section>
-            <InlineNotice role="alert" tone="warning">{t('uninstall_review.uninstall_needs_review')}</InlineNotice>
+            <InlineNotice role="alert" tone="warning">
+              {t(review.blocked ? 'uninstall_review.cannot_remove' : 'uninstall_review.uninstall_needs_review')}
+            </InlineNotice>
             <p>{outcome.message}</p>
+            <p>{t('uninstall_review.next_steps')}</p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              {review.target && (
+                <button type="button" className="btn-fluent btn-compact" disabled={busy}
+                  onClick={() => void escape(() => tauriApi.showFileInFolder(review.target!))}>
+                  {t('uninstall_review.open_location')}
+                </button>
+              )}
+              {detectHostOs() === 'windows' && (
+                <button type="button" className="btn-fluent btn-compact" disabled={busy}
+                  onClick={() => void escape(() => tauriApi.openInstalledAppsSettings())}>
+                  {t('uninstall_review.open_system_settings')}
+                </button>
+              )}
+              {removeFromList && (
+                <button type="button" className="btn-fluent btn-compact" disabled={busy} onClick={() => void forget()}>
+                  {t('uninstall_review.remove_from_list')}
+                </button>
+              )}
+            </div>
           </section>
         ) : (
           <>

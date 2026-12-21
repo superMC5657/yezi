@@ -226,6 +226,10 @@ pub struct UninstallReview {
     pub busy: bool,
     pub report: Option<yezi_core::services::CleanupReport>,
     pub error: Option<String>,
+    /// Installed location, offered as "open folder" when YeZi cannot remove the app.
+    pub target: Option<String>,
+    /// The preview itself refused: nothing was attempted.
+    pub blocked: bool,
 }
 
 impl UninstallReview {
@@ -238,6 +242,8 @@ impl UninstallReview {
             busy: false,
             report: None,
             error: None,
+            target: None,
+            blocked: false,
         }
     }
 

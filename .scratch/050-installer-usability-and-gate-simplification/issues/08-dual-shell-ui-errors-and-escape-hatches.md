@@ -1,6 +1,6 @@
 # Issue 08: 双壳 UI 清晰反馈与用户逃生出口（Tauri + GPUI）
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, 02, 05, 06
 
 ## 背景与痛点
@@ -51,9 +51,16 @@ Blocked by: 01, 02, 05, 06
 
 ## 验收标准
 
-- [ ] Tauri 与 GPUI 打开包含当前 OS 构建产物的详情页时，顶栏主操作按钮与下方资产列表状态完全一致，不再出现“下方有匹配包、顶栏报无匹配”的矛盾。
-- [ ] 在 `InstallNeedsVerification`、外部应用卸载、仅下载格式等状态下，双壳均有清晰可读的中英文引导和可执行下一步操作。
-- [ ] 无官方 SHA-256 资产弹出确认框后，后台自动刷新不会导致用户点击确认时报“确认已失效”。
-- [ ] 前端检查与双壳测试全绿：`pnpm check`、`pnpm build`、`pnpm build:demo`、`cargo test --locked -p yezi-tauri`、`cargo test --locked -p yezi-gpui`。
+- [x] Tauri 与 GPUI 打开包含当前 OS 构建产物的详情页时，顶栏主操作按钮与下方资产列表状态完全一致，不再出现“下方有匹配包、顶栏报无匹配”的矛盾。
+- [x] 在 `InstallNeedsVerification`、外部应用卸载、仅下载格式等状态下，双壳均有清晰可读的中英文引导和可执行下一步操作。
+- [x] 无官方 SHA-256 资产弹出确认框后，后台自动刷新不会导致用户点击确认时报“确认已失效”。
+- [x] 前端检查与双壳测试全绿：`pnpm check`、`pnpm build`、`pnpm build:demo`、`cargo test --locked -p yezi-tauri`、`cargo test --locked -p yezi-gpui`。
 
 ## Comments
+
+- 主选包兜底（双壳一致）：先取核心 `recommended` 且匹配本机系统的资产；否则在核心给出的宿主顺序中取第一个 `install` 或 `update` 为 `available` 的资产；都没有时，唯一可下载的文件走下载。资产抽屉照常可切换。Tauri `AppDetailModal/index.tsx` 与 GPUI `asset_list.rs::select_primary_asset` 同一规则，两侧测试同步改为“默认选中首个可运行资产”。
+- 待核对（`InstallNeedsVerification`）：文案改为“安装程序已结束，但暂未自动找到已安装的应用；可重新检查或重新安装”。Tauri 详情页新增「重新检查」（重新读取已安装列表，触发已有的待核对回执对账），GPUI 详情页同样新增；安装按钮不被锁。
+- 卸载逃生出口：预览被拒或卸载失败时不再只弹红色 toast，而是保留在卸载确认窗中展示原因（预览被拒显示“YeZi 无法自动卸载此应用，应用文件保持原样”），并提供「打开所在目录」「打开系统应用设置」（仅 Windows）「从列表移除」。Tauri 新增命令 `open_installed_apps_settings`、`clear_kept_backups`（经 `yezi-core` facade），并同步 `CMD` 表与 demo mock。
+- 卸载/历史文案：确认窗不再承诺“移入可恢复的隔离区”，改为直接说明删除 YeZi 安装的文件或运行官方卸载程序；单文件外部授权说明改为“只会删除下面这个文件”。设置页「卸载记录与备份」在存在旧版遗留备份时显示「清理旧备份」，完成后显示删除/失败份数（双壳）。
+- 无校验确认（`approval.rs`）：`Selection` 指纹只绑定条目、版本、资产名称/地址/大小/校验值/格式、操作与目标目录；去掉安装修订号、`installation_id/generation/preview_epoch/file_proof` 与原布局，后台盘点不再让确认失效。
+- 验证：`pnpm check`（186 个测试文件、1986 项通过）、`pnpm build`、`pnpm build:demo`、`cargo test -p yezi-tauri -p yezi-gpui`（GPUI 490 项、Tauri 22 项等全部通过）、clippy `-D warnings` 无告警。

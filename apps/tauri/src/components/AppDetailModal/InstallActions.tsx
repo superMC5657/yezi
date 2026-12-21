@@ -55,6 +55,8 @@ interface InstallActionsProps {
   onRevealDownload: () => void;
   onDownloadPrimary: () => void;
   onAction: () => void;
+  /** Re-reads the installed list so a finished installer can be found again. */
+  onRecheckInstall?: () => void;
 }
 
 /** Standalone fallback: byte frames only invalidate this button subtree. */
@@ -150,6 +152,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   onRevealDownload,
   onDownloadPrimary,
   onAction,
+  onRecheckInstall,
 }) => {
   const { t } = useTranslation();
   const standaloneProgress = useStandaloneProgress(app.id, observeStandaloneProgress && !downloadTasksStore && !suppliedTask, progressReset);
@@ -313,6 +316,11 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
                 )}
                 {(downloadProgress.state === 'install_needs_verification' || downloadProgress.state === 'restart_required') && (
                   <span role="status">{t(`uninstall_review.${downloadProgress.state}`)}</span>
+                )}
+                {downloadProgress.state === 'install_needs_verification' && onRecheckInstall && (
+                  <button type="button" className="btn-fluent btn-compact btn-secondary" onClick={onRecheckInstall}>
+                    {t('detail.install.recheck')}
+                  </button>
                 )}
                 {downloadProgress.state === 'cancelled' && (
                   <span>{downloadProgress.message || t('detail.install.download_cancelled')}</span>

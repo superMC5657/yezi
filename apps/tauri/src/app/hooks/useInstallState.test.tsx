@@ -553,7 +553,22 @@ describe('useInstallState：卸载 / 启动 / 管理 / 刷新', () => {
     await act(async () => rendered.result.current.confirmUninstall());
     expect(mocks.uninstallApp).toHaveBeenLastCalledWith('acme/atlas', 'purge', true);
     expect(rendered.result.current.installedApps).toHaveLength(1);
-    expect(rendered.result.current.uninstallReview).toBeUndefined();
+    // The failure stays on screen with its reason and the next steps.
+    expect(rendered.result.current.uninstallReview).toMatchObject({
+      id: 'acme/atlas', outcome: { kind: 'needs_review', message: expect.stringContaining('dpkg failed') },
+    });
+  });
+
+  it('预览被拒时显示原因与可执行的下一步，而不是只弹出提示', async () => {
+    const { rendered, deps } = renderInstall();
+    act(() => rendered.result.current.setInstalledApps([makeInstalled('acme/atlas')]));
+    mocks.previewUninstall.mockRejectedValueOnce(new Error('没有官方卸载程序'));
+    await act(async () => rendered.result.current.requestUninstallPreview('acme/atlas'));
+    expect(rendered.result.current.uninstallReview).toMatchObject({
+      id: 'acme/atlas', blocked: true,
+      outcome: { kind: 'needs_review', message: expect.stringContaining('没有官方卸载程序') },
+    });
+    expect(deps.showToast).not.toHaveBeenCalledWith(expect.stringContaining('toast.uninstall_failed'), 'error');
   });
 
   it('延迟的卸载预览按返回顺序排队，保留各自应用和令牌', async () => {
@@ -865,6 +880,7 @@ describe('useInstallState：移除后清理与大小写归一', () => {
     });
     await act(async () => rendered.result.current.confirmUninstall());
     expect(deps.onAppRemoved).not.toHaveBeenCalled();
+    act(() => rendered.result.current.dismissReview());
 
     mocks.uninstallApp.mockResolvedValueOnce({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' });
     await act(async () => {

@@ -15,7 +15,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Sizable as _};
-use yezi_core::models::ReleaseAsset;
+use yezi_core::models::{ActionAvailability, ReleaseAsset};
 
 /// 按宿主环境排序后的构建资产快照。
 pub struct SortedAssetsResult {
@@ -44,9 +44,18 @@ fn select_primary_asset(
     {
         return Some(found.clone());
     }
-    // The core explicitly withheld a default. Keep the existing chooser; the
-    // only automatic fallback here is a sole file, using its actual allowed action.
+    // Without a unique recommendation, the first asset in the core's host order
+    // that this machine can install or update is the default; the asset list
+    // still offers the others. A sole file falls back to its download action.
     if all_sorted.iter().any(|a| a.actions.is_some()) {
+        if let Some(runnable) = all_sorted.iter().find(|a| {
+            a.actions.is_some_and(|actions| {
+                matches!(actions.install, ActionAvailability::Available)
+                    || matches!(actions.update, ActionAvailability::Available)
+            })
+        }) {
+            return Some(runnable.clone());
+        }
         return match all_sorted {
             [single]
                 if single
@@ -476,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn authoritative_default_ambiguity_removal_and_fresh_explicit_choice() {
+    fn authoritative_default_first_runnable_removal_and_fresh_explicit_choice() {
         use yezi_core::models::{ActionAvailability as A, ReleaseActions};
         let mut alpha = asset("demo-alpha-setup.exe", "windows", "x86_64", false);
         alpha.actions = Some(ReleaseActions {
@@ -489,11 +498,11 @@ mod tests {
         let mut beta = alpha.clone();
         beta.name = "demo-beta-setup.exe".into();
         let files = [beta.clone(), alpha.clone()];
-        assert!(
+        let default =
             prepare_sorted_assets_for_host(&files, Some("demo"), None, "windows", "x86_64")
                 .primary
-                .is_none()
-        );
+                .map(|asset| asset.name);
+        assert!(default.is_some_and(|name| files.iter().any(|f| f.name == name)));
         let choose = |items: &[ReleaseAsset], file: &str| {
             prepare_sorted_assets_for_host(items, Some("demo"), Some(file), "windows", "x86_64")
                 .primary

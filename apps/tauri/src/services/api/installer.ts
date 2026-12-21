@@ -342,6 +342,20 @@ export async function unmanageApp(appId: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.unmanageApp, { appId });
 }
 
+export interface KeptBackupCleanup {
+  removed: number;
+  failed: number;
+}
+/** Deletes recovery copies earlier versions kept after uninstalls and upgrades. */
+export async function clearKeptBackups(): Promise<KeptBackupCleanup> {
+  return tauriInvoke<KeptBackupCleanup>(CMD.clearKeptBackups);
+}
+
+/** Windows removes app packages (MSIX) itself: opens Settings > Apps. */
+export async function openInstalledAppsSettings(): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.openInstalledAppsSettings);
+}
+
 export async function launchApp(appId: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.launchApp, { appId });
 }

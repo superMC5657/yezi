@@ -1049,7 +1049,8 @@
       "inspecting_version": "Checking",
       "installing": "Installing...",
       "installing_btn": "Installing",
-      "install": "Install"
+      "install": "Install",
+      "recheck": "Recheck"
     },
     "readme": {
       "load_failed": "Failed to get details: {{error}}",
@@ -1075,11 +1076,11 @@
   },
   "uninstall_review": {
     "restart_required": "Restart required; recheck before retrying",
-    "install_needs_verification": "Installer returned; verify the installed application",
+    "install_needs_verification": "The installer finished, but the installed app was not found yet. Recheck, or install again.",
     "deb": "Check the Ubuntu package, architecture and version. Either mode can run package maintainer scripts and request system authorization.",
     "purge": "Also purge package-managed configuration",
     "remove": "Remove package",
-    "files": "Cleanup is optional and nothing is selected by default. It may affect personal data and stops if items cannot be safely recycled or quarantined. Registry keys are backed up before removal.",
+    "files": "Cleanup is optional and nothing is selected by default. It may affect personal data. Selected folders are deleted once they are confirmed unchanged. Registry keys are backed up before removal.",
     "readonly": "View only · Unverified, changed or requires additional privileges",
     "clean": "Clean selected",
     "cleaned": "Cleaned",
@@ -1137,8 +1138,8 @@
     "impact_revoke_removal": "Revoke permission to remove this file. The file stays in place.",
     "impact_path_add": "Changing user PATH can affect command priority. Check the target and any conflicts.",
     "impact_path_remove": "Undo only the user PATH change YeZi manages for this tool.",
-    "impact": "Check the source and target. This may run an official uninstaller and may not be reversible. Single-file removal stops if recovery cannot be ensured.",
-    "external_file_impact": "Only this file will move to recoverable quarantine. Its folder, settings and other files will stay in place. If you cancel, permission remains until revoked in Terminal and tool options.",
+    "impact": "Check the source and target. Uninstalling deletes the files YeZi installed or runs the official uninstaller, and cannot be undone.",
+    "external_file_impact": "Only this file will be deleted. Its folder, settings and other files will stay in place. If you cancel, permission remains until revoked in Terminal and tool options.",
     "before_update": "This program was installed outside YeZi. Confirm which file to update. YeZi will update it in place and keep its name and neighboring files.",
     "continue_update": "Bind and continue update",
     "before_uninstall": "Allow YeZi to remove this file? You’ll confirm the uninstall separately. If you cancel that step, permission remains until revoked in Terminal and tool options. Choose Unmanage to remove only the listing.",
@@ -1172,7 +1173,15 @@
     "copy_failed": "Could not copy the backup path. Select and copy it manually.",
     "inventory_refresh_failed": "Could not refresh My Apps. Refresh the list in My Apps to check the current state.",
     "previous": "Previous",
-    "options": "Install location"
+    "options": "Install location",
+    "cannot_remove": "YeZi can't uninstall this app automatically. Its files are left as they are.",
+    "next_steps": "You can:",
+    "open_location": "Open location",
+    "open_system_settings": "Open Installed apps settings",
+    "remove_from_list": "Remove from list",
+    "clear_backups": "Clear old backups",
+    "clear_backups_done": "Deleted {{removed}} backups kept by earlier versions.",
+    "clear_backups_partial": "Deleted {{removed}} backups kept by earlier versions; {{failed}} could not be deleted."
   },
   "toast": {
     "watch_update_released": "Watched app {{name}} released {{version}}",

@@ -12,6 +12,12 @@ use gpui_component::{
 };
 use yezi_core::services::{CandidateKind, EvidenceState, LifecycleAction, UninstallOutcome};
 
+enum NextStep {
+    OpenLocation(String),
+    SystemSettings,
+    RemoveFromList(String),
+}
+
 pub(super) struct ReviewLayer {
     store: Entity<AppStore>,
     focus: FocusHandle,
@@ -96,6 +102,40 @@ impl ReviewLayer {
         });
     }
 
+    fn next_step(&self, step: NextStep, cx: &mut Context<Self>) {
+        let result = match step {
+            NextStep::RemoveFromList(id) => {
+                self.store.update(cx, |s, cx| {
+                    s.unmanage_app(&id, cx);
+                    s.respond_uninstall(false, cx);
+                });
+                return;
+            }
+            NextStep::OpenLocation(path) => {
+                crate::app_runtime::YeziGlobal::try_global(cx).map(|g| {
+                    g.core
+                        .installer()
+                        .show_file_in_folder(std::path::Path::new(&path))
+                })
+            }
+            NextStep::SystemSettings => crate::app_runtime::YeziGlobal::try_global(cx)
+                .map(|g| g.core.system().open_installed_apps_settings()),
+        };
+        let error = match result {
+            Some(Err(error)) => Some(error.to_string()),
+            Some(Ok(false)) => {
+                Some(t(Locale::current(cx), "uninstall_review.open_failed").to_owned())
+            }
+            _ => None,
+        };
+        self.store.update(cx, |s, cx| {
+            if let Some(review) = s.library.uninstall_reviews.front_mut() {
+                review.error = error;
+                cx.notify();
+            }
+        });
+    }
+
     fn respond(&self, token: &str, apply: bool, cx: &mut Context<Self>) {
         self.store.update(cx, |s, cx| {
             if s.visible_uninstall_review()
@@ -130,7 +170,9 @@ impl Render for ReviewLayer {
                     .id("uninstall-warning")
                     .debug_selector(|| "uninstall-warning".into())
                     .text_color(palette.status_warning)
-                    .child(if uncertain {
+                    .child(if uncertain && review.blocked {
+                        t(locale, "uninstall_review.cannot_remove").to_owned()
+                    } else if uncertain {
                         t(locale, "uninstall_review.uninstall_needs_review").to_owned()
                     } else {
                         notice.to_owned()
@@ -369,6 +411,44 @@ impl Render for ReviewLayer {
                             .debug_selector(move || detail.clone())
                             .child(message.clone()),
                     );
+                    // The files stay; the user can open their folder, use
+                    // Windows Settings, or stop tracking the app.
+                    let mut steps = h_flex().gap_2().flex_wrap();
+                    if let Some(target) = review.target.clone() {
+                        steps = steps.child(
+                            Button::new("review-open-location")
+                                .debug_selector(|| "review-open-location".into())
+                                .label(t(locale, "uninstall_review.open_location"))
+                                .disabled(review.busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.next_step(NextStep::OpenLocation(target.clone()), cx)
+                                })),
+                        );
+                    }
+                    if cfg!(windows) {
+                        steps = steps.child(
+                            Button::new("review-open-settings")
+                                .debug_selector(|| "review-open-settings".into())
+                                .label(t(locale, "uninstall_review.open_system_settings"))
+                                .disabled(review.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.next_step(NextStep::SystemSettings, cx)
+                                })),
+                        );
+                    }
+                    let id = review.id.clone();
+                    steps = steps.child(
+                        Button::new("review-remove-from-list")
+                            .debug_selector(|| "review-remove-from-list".into())
+                            .label(t(locale, "uninstall_review.remove_from_list"))
+                            .disabled(review.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.next_step(NextStep::RemoveFromList(id.clone()), cx)
+                            })),
+                    );
+                    body = body
+                        .child(div().child(t(locale, "uninstall_review.next_steps").to_owned()))
+                        .child(steps);
                 }
                 ReviewPlan::Removal(UninstallOutcome::Cancelled) => (),
             }

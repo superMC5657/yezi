@@ -652,13 +652,10 @@ impl InstallEngine {
             &state.install_locks().approvals,
             req,
             Selection {
-                revision,
-                instance: instance.as_ref(),
                 detail_id: &detail.core.id,
                 version: &detail.core.latest_version,
                 asset: &asset,
                 mode: effective_mode,
-                layout: &existing_layout,
                 portable_dir: custom_portable_dir.as_deref(),
                 download_dir: custom_download_dir.as_deref(),
             },

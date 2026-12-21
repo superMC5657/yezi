@@ -779,6 +779,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
             onOpenAccountSettings={handleOpenAccountSettings}
             onRetry={handleOpenDetail}
             onRefresh={refreshSelectedDetail}
+            onRecheckInstall={() => void myApps.loadInstalledApps(true)}
             onOpenDetail={handleOpenDetail}
             isCustomExisting={hasIdAliasMatch(selectedApp, customIds)}
             isMovingIn={isDetailMovingIn(selectedApp.id)}
@@ -847,6 +848,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
           uninstall={myApps.confirmUninstall}
           changePurge={myApps.changePurge}
           claim={myApps.claimReview}
+          removeFromList={async (id) => { await myApps.handleUnmanageApp(id); }}
         />
       )}
       <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />

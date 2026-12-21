@@ -1,5 +1,5 @@
 //! 无校验资产确认只对本实例、本次选包生效；确认不是对文件内容的认证。
-use super::{download, plan::InstalledLayout, InstallMode, InstallRequest};
+use super::{download, InstallMode, InstallRequest};
 use crate::{AppError, AppResult};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -34,7 +34,6 @@ struct Pending {
     token: String,
     request: InstallRequest,
     identity: [u8; 32],
-    layout: InstalledLayout,
 }
 
 #[derive(Default)]
@@ -78,15 +77,14 @@ impl Approvals {
     }
 }
 
-/// 元数据指纹不跨 IPC；同名替换、版本、目标目录或原布局变化均需重新确认。
+/// 元数据指纹不跨 IPC。只绑定用户确认的内容：条目、版本、资产（名称、地址、
+/// 大小、校验值与格式）、操作与目标目录。安装记录的修订号、预览纪元或文件
+/// 凭据会被后台盘点改写，与这次确认无关，不纳入。
 pub(super) struct Selection<'a> {
-    pub revision: i64,
-    pub instance: Option<&'a yezi_db::lifecycle::Installation>,
     pub detail_id: &'a str,
     pub version: &'a str,
     pub asset: &'a ReleaseAsset,
     pub mode: InstallMode,
-    pub layout: &'a InstalledLayout,
     pub portable_dir: Option<&'a str>,
     pub download_dir: Option<&'a Path>,
 }
@@ -106,15 +104,6 @@ impl Attempt {
         let identity: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
             yezi_model::canonical_lookup_id(selection.detail_id),
             selection.version,
-            selection.revision,
-            selection.instance.map(|i| {
-                (
-                    &i.installation_id,
-                    i.generation,
-                    i.preview_epoch,
-                    &i.file_proof,
-                )
-            }),
             &asset.name,
             &asset.download_url,
             asset.size_bytes,
@@ -128,7 +117,7 @@ impl Attempt {
         ))?)
         .into();
         if let Some(item) = &self.expected {
-            if item.identity != identity || item.layout != *selection.layout {
+            if item.identity != identity {
                 return Err(stale_approval());
             }
             return download::check_unverified_asset_gate(&req.app_id, asset, true);
@@ -148,7 +137,6 @@ impl Attempt {
                     token: token.clone(),
                     request: req.clone(),
                     identity,
-                    layout: selection.layout.clone(),
                 },
             );
         self.offered = Some(token);
@@ -177,13 +165,10 @@ mod tests {
 
     fn selected(asset: &ReleaseAsset) -> Selection<'_> {
         Selection {
-            revision: 1,
-            instance: None,
             detail_id: "owner/a",
             version: "1.0",
             asset,
             mode: InstallMode::Update,
-            layout: &InstalledLayout::None,
             portable_dir: Some("/portable"),
             download_dir: None,
         }
@@ -257,10 +242,6 @@ mod tests {
             },
         ];
         let changed = [
-            Selection {
-                revision: 2,
-                ..selected(&original)
-            },
             Selection {
                 detail_id: "owner/b",
                 ..selected(&original)

@@ -552,7 +552,12 @@ export function useInstallState({
       const outcome = await tauriApi.previewUninstall(id);
       enqueueReview({ id, name: outcome.name, outcome });
     } catch (error) {
-      if (mounted.current) showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
+      // Show why YeZi cannot remove it, next to what the user can do instead.
+      if (mounted.current) {
+        const app = latestApps.current.find(row => normalizeId(row.app_id) === key);
+        enqueueReview({ id, name: app?.app_name || id, target: app?.install_path, blocked: true,
+          outcome: { kind: 'needs_review', message: String(error) } });
+      }
     } finally {
       pendingPreviews.current.delete(key);
       if (mounted.current) setUninstallingAppIds(prev => {
@@ -607,7 +612,7 @@ export function useInstallState({
       }
       if (inventory && !inventory.some(row => normalizeId(row.app_id) === key)) onAppRemoved?.(id);
       if (outcome.kind === 'needs_review' || outcome.candidates.length || outcome.warning || !inventory) {
-        replace(head, { id, name, outcome, inventoryRefreshFailed: !inventory });
+        replace(head, { id, name, outcome, inventoryRefreshFailed: !inventory, target: plan.target });
       } else {
         revokeUnused(outcome.token);
         dismissReview(true);
@@ -618,8 +623,7 @@ export function useInstallState({
     } catch (error) {
       if (queue.current[0] === head) {
         revokeUnused(plan.token);
-        dismissReview();
-        showToast(t('toast.uninstall_failed', { error: String(error) }), 'error');
+        replace(head, { id, name, target: plan.target, outcome: { kind: 'needs_review', message: String(error) } });
       }
     } finally {
       setUninstallingAppIds(prev => {

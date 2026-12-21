@@ -7,7 +7,7 @@ import macHistory from '../../../../../../tests/fixtures/macos_portable_shell_hi
 
 const api = vi.hoisted(() => ({
   uninstallHistory: vi.fn(), previewAction: vi.fn(), applyAction: vi.fn(), rescanLeftovers: vi.fn(),
-  revokeReview: vi.fn(async () => true),
+  revokeReview: vi.fn(async () => true), clearKeptBackups: vi.fn(),
 }));
 vi.mock('../../../services/api', () => ({ tauriApi: api }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -52,6 +52,17 @@ const row = {
   can_restore: true, can_delete: true,
 };
 const preview = { token: 'permit', target: 'original key', detail: 'original backup' };
+
+it('clears backups kept by earlier versions and reports what was deleted', async () => {
+  api.uninstallHistory.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, backup: null }]);
+  api.clearKeptBackups.mockResolvedValueOnce({ removed: 2, failed: 0 });
+  render(<Storage />);
+  openHistory();
+  fireEvent.click(await screen.findByRole('button', { name: 'uninstall_review.clear_backups' }));
+  expect(await screen.findByText('uninstall_review.clear_backups_done')).toBeTruthy();
+  expect(api.clearKeptBackups).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'uninstall_review.clear_backups' })).toBeNull());
+});
 
 it('requires a second confirmation, previews by backup id and applies only the issued token', async () => {
   api.uninstallHistory.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, status: 'restored', can_restore: false }]);

@@ -51,6 +51,8 @@ interface AppDetailModalProps {
   onOpenAccountSettings?: () => void;
   onRetry?: (id: string) => void;
   onRefresh?: (id: string) => void;
+  /** Re-reads the installed list after an installer finished without a located app. */
+  onRecheckInstall?: () => void;
   onOpenDetail?: (id: string) => void;
   /** 收录草稿已存在（详情顶栏移入收录按钮按下态）。 */
   isCustomExisting?: boolean;
@@ -85,6 +87,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   onOpenAccountSettings,
   onRetry,
   onRefresh,
+  onRecheckInstall,
   onOpenDetail,
   isCustomExisting = false,
   isMovingIn = false,
@@ -217,9 +220,12 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       (r) => r.recommended === true && (r.os === currentOs || r.os === 'all')
     );
     if (backendRecommended) return backendRecommended;
-    // A current Core projection with no default is a decision, not a sorting tie
-    // for the UI to resolve. A sole file may still use its actual allowed action.
+    // Without a unique recommendation, the first asset in Core's host order that
+    // this machine can install or update is the default; the asset drawer still
+    // offers the others. A sole file falls back to its download action.
     if (releases.some((r) => r.actions)) {
+      const runnable = releases.find((r) => r.actions?.install === 'available' || r.actions?.update === 'available');
+      if (runnable) return runnable;
       return releases.length === 1 && releases[0].actions?.download === 'available' ? releases[0] : undefined;
     }
 
@@ -461,6 +467,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onClose={onClose}
           onRevealDownload={handleRevealDownload}
           onDownloadPrimary={handleDownloadPrimary}
+          onRecheckInstall={onRecheckInstall}
           onAction={() => portable && primaryAsset ? setLocationAsset({ name: primaryAsset.name, revision: choiceRevision }) : void handleLaunchOrInstall()}
         />
 

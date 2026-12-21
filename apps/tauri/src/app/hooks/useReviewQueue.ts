@@ -21,6 +21,10 @@ export type UninstallReview = {
   id: string;
   name: string;
   inventoryRefreshFailed?: boolean;
+  /** Installed location, offered as "open folder" when YeZi cannot remove the app itself. */
+  target?: string;
+  /** The preview itself refused: nothing was attempted. */
+  blocked?: boolean;
   continueWith?: 'update' | 'uninstall';
   outcome: Exclude<UninstallOutcome, { kind: 'cancelled' }>
     | (ActionPreview & { kind: 'action'; action: LifecycleAction });

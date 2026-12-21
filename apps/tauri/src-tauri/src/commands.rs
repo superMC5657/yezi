@@ -1190,6 +1190,11 @@ pub async fn unmanage_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
     blocking(move || rt.installer().unmanage_app(&app_id)).await
 }
 
+#[tauri::command]
+pub async fn clear_kept_backups(rt: Rt<'_>) -> AppResult<services::KeptBackupCleanup> {
+    rt.installer().clear_kept_backups().await
+}
+
 // ---------------------------------------------------------------------------
 // Launchpad
 // ---------------------------------------------------------------------------
@@ -1628,6 +1633,12 @@ pub fn get_cli_deep_link(rt: Rt<'_>) -> Option<String> {
 pub async fn open_url(rt: Rt<'_>, url: String) -> AppResult<bool> {
     let system = rt.system();
     blocking(move || system.open_url(&url)).await
+}
+
+#[tauri::command]
+pub async fn open_installed_apps_settings(rt: Rt<'_>) -> AppResult<bool> {
+    let system = rt.system();
+    blocking(move || system.open_installed_apps_settings()).await
 }
 
 // ---------------------------------------------------------------------------
