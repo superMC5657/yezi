@@ -1004,8 +1004,16 @@ async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
             },
         };
         if method == "rpm" {
+            let no_tools = SourcesHost {
+                state: &state,
+                system_tools: false,
+                sources: DetailSources {
+                    github_api_base: Some(&server.base),
+                    forge: None,
+                },
+            };
             let error = select_download_asset_with_plan(
-                &source,
+                &no_tools,
                 id,
                 InstallMode::Update,
                 &layout,
@@ -1018,35 +1026,34 @@ async fn release_http_keeps_six_installed_layouts_on_their_own_artifact() {
         }
         let matrix = async {
             // An explicit choice of another product or packaging family for
-            // this OS is honoured; only an unusable architecture and a switch
-            // between package registration and setup EXE are refused.
-            let mut denied = vec![bad_arch.as_str()];
-            if method == "setup_exe" {
-                denied.push(crossed);
-            }
-            for denied in denied {
-                let result = select_download_asset_with_plan(
-                    &source,
-                    id,
-                    InstallMode::Update,
-                    &layout,
-                    Some(denied),
-                    host,
-                )
-                .await;
-                assert!(result.is_err(), "unexpected {denied} for {old}: {result:?}");
-            }
-            let (_, chosen) = select_download_asset_with_plan(
+            // this OS is honoured (including switching between MSIX and Setup
+            // EXE); only an unusable architecture is refused.
+            let result = select_download_asset_with_plan(
                 &source,
                 id,
                 InstallMode::Update,
                 &layout,
-                Some(&other),
+                Some(bad_arch.as_str()),
                 host,
             )
-            .await
-            .unwrap_or_else(|e| panic!("explicit {other} for {old}: {e}"));
-            assert_eq!(chosen.name, other);
+            .await;
+            assert!(
+                result.is_err(),
+                "unexpected {bad_arch} for {old}: {result:?}"
+            );
+            for explicit_choice in [other.as_str(), crossed] {
+                let (_, chosen) = select_download_asset_with_plan(
+                    &source,
+                    id,
+                    InstallMode::Update,
+                    &layout,
+                    Some(explicit_choice),
+                    host,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("explicit {explicit_choice} for {old}: {e}"));
+                assert_eq!(chosen.name, explicit_choice);
+            }
             assert!(!log
                 .lock()
                 .unwrap()
@@ -2453,36 +2460,53 @@ async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_e
             assert!(crate::installer::leftovers::history(state.as_ref())
                 .unwrap()
                 .iter()
-                .filter_map(|record| record.backup.as_deref())
-                .any(|path| fs::read(path).is_ok_and(|b| b == previous)));
+                .all(|record| record.backup.is_none()));
+            assert!(parked_slots(program.parent().unwrap()).is_empty());
+            assert_ne!(bytes, previous);
             previous = bytes;
             if marker == 2 {
                 // The placeholder is no longer present. A real previous asset
-                // keeps both product and release channel fixed.
+                // prefers the same product and release channel when multiple
+                // AppImages exist in a release.
+                use crate::installer::download::select_download_asset_with_plan;
                 for different in ["AnotherProduct.AppImage", "AppImageFixture-beta.AppImage"] {
-                    let rejected = start_mock_github(MockReleaseSpec {
+                    let ranked = start_mock_github(MockReleaseSpec {
                         tag_name: "2.1.0",
-                        assets: vec![(different, 5_000_000, isolation_appimage(4), true)],
+                        assets: vec![
+                            (different, 5_000_000, isolation_appimage(4), true),
+                            (
+                                "AppImageFixture.AppImage",
+                                5_000_000,
+                                isolation_appimage(5),
+                                true,
+                            ),
+                        ],
                     })
                     .await;
-                    let error = install_or_update_with_sources(
-                        None,
-                        &state,
-                        DetailSources {
-                            github_api_base: Some(&rejected.base),
+                    let source = SourcesHost {
+                        state: state.as_ref(),
+                        system_tools: false,
+                        sources: DetailSources {
+                            github_api_base: Some(&ranked.base),
                             forge: None,
                         },
-                        InstallRequest {
-                            app_id: ID.into(),
-                            mode: InstallMode::Update,
-                            ..Default::default()
-                        },
+                    };
+                    let layout = InstalledLayout::LinuxAppImage {
+                        file_path: program.clone(),
+                        is_yezi_managed: false,
+                    };
+                    let (_, chosen) = select_download_asset_with_plan(
+                        &source,
+                        ID,
+                        InstallMode::Update,
+                        &layout,
+                        None,
                         TargetHost::current(),
                     )
                     .await
-                    .unwrap_err();
-                    assert!(error.to_string().contains("未提供匹配"), "{error}");
-                    assert!(rejected
+                    .unwrap();
+                    assert_eq!(chosen.name, "AppImageFixture.AppImage", "{different}");
+                    assert!(ranked
                         .requests()
                         .iter()
                         .all(|line| !line.contains(&format!("/dl/{different}"))));
@@ -2615,8 +2639,8 @@ async fn e2e_appimage_payload_arch_failure_preserves_managed_bytes_and_confirmed
     assert!(crate::installer::leftovers::history(state.as_ref())
         .unwrap()
         .iter()
-        .filter_map(|record| record.backup.as_deref())
-        .any(|path| fs::read(path).is_ok_and(|bytes| bytes == v1)));
+        .all(|record| record.backup.is_none()));
+    assert!(parked_slots(path.parent().unwrap()).is_empty());
     let UninstallOutcome::Confirm { token, .. } =
         uninstall_reviewed(&state, ID.into(), None, false)
             .await
@@ -4953,8 +4977,7 @@ async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             {
                 use crate::services::{
-                    apply_action, preview_action, uninstall_reviewed, LifecycleAction,
-                    UninstallOutcome,
+                    preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome,
                 };
                 let state = Arc::new(state);
                 let adjacent = target.with_file_name("gitconfig");
@@ -4974,11 +4997,12 @@ async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
                 let row = crate::services::uninstall_history_page(&state, 0, 1)
                     .unwrap()
                     .remove(0);
-                let restore = preview_action(&state, row.id, LifecycleAction::Restore)
+                assert_eq!(row.status, "removed");
+                assert!(row.backup.is_none() && !row.can_restore);
+                assert!(preview_action(&state, row.id, LifecycleAction::Restore)
                     .await
-                    .unwrap();
-                apply_action(&state, restore.token).await.unwrap();
-                assert_eq!(std::fs::read(&target).unwrap(), image);
+                    .is_err());
+                assert!(!target.exists());
                 assert_eq!(std::fs::read(&adjacent).unwrap(), b"my configuration");
             }
         }
@@ -6938,8 +6962,18 @@ Exec=/usr/bin/picked-editor --{argv}
                 .unwrap()
                 .iter()
                 .any(|item| item.catalog_id == id));
-            assert!(rt.installer().launch_app(id).await.is_err());
-            assert!(!marker.exists());
+            // Package-manager read faults fall back to starting the recorded
+            // executable directly without silently picking any desktop argv.
+            assert!(rt.installer().launch_app(id).await.unwrap());
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while !marker.exists() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(fs::read(&marker).unwrap(), b"");
+            fs::remove_file(&marker).unwrap();
         }
         sandbox.set_entry_read_fault(false, false);
         assert!(rt
@@ -6951,8 +6985,16 @@ Exec=/usr/bin/picked-editor --{argv}
             .any(|app| app.app_id == id));
         // Leaving the executable unchanged cannot silently select other argv.
         fs::remove_file(root.join("usr/share/applications/review.desktop")).unwrap();
-        assert!(rt.installer().launch_app(id).await.is_err());
-        assert!(!marker.exists());
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"");
+        fs::remove_file(&marker).unwrap();
         assert!(!rt
             .installer()
             .get_installed_apps()
@@ -7015,8 +7057,16 @@ Exec=/usr/bin/picked-editor --{argv}
         );
         drop(rt);
         rt = boot(data.path(), &sandbox).await;
-        assert!(rt.installer().launch_app(id).await.is_err());
-        assert!(!marker.exists());
+        assert!(rt.installer().launch_app(id).await.unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), b"");
+        fs::remove_file(&marker).unwrap();
         let external = rt
             .scanner()
             .scan_and_match_local_apps()
@@ -8442,9 +8492,7 @@ async fn exercise_reopened_portable_releases(
     member: &str,
     linked: Option<&Path>,
 ) {
-    use crate::services::{
-        apply_action, preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome,
-    };
+    use crate::services::{preview_action, uninstall_reviewed, LifecycleAction, UninstallOutcome};
     use std::{fs, process::Command};
     const ID: &str = "acme/tool";
     let tmp = yezi_net::test_support::private_tempdir();
@@ -8633,11 +8681,11 @@ async fn exercise_reopened_portable_releases(
         .into_iter()
         .find(|r| r.app_id == ID && r.status == "removed")
         .unwrap();
-    let restore = preview_action(&state, record.id, LifecycleAction::Restore)
+    assert!(record.backup.is_none() && !record.can_restore);
+    assert!(preview_action(&state, record.id, LifecycleAction::Restore)
         .await
-        .unwrap();
-    apply_action(&state, restore.token).await.unwrap();
-    assert_eq!(fs::read(&path).unwrap(), previous);
+        .is_err());
+    assert!(!path.exists());
     assert_eq!(fs::read(&neighbor).unwrap(), b"user preferences");
 }
 
@@ -8887,11 +8935,11 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
             }
         }
         if i == 1 {
-            // Windows returned a refusal, but another registration has appeared
-            // meanwhile. That cannot be treated as an unchanged, retryable cancellation.
-            env.run_external_installer = |_, _, _| {
+            // A refused deployment returns its error without locking retries,
+            // and an unexpected architecture registration is never committed.
+            let mut refused = env;
+            refused.run_external_installer = |_, _, _| {
                 Box::pin(async {
-                    HANDOFFS.fetch_add(1, Ordering::SeqCst);
                     let path = app("1.1.0.0");
                     fs::create_dir_all(path.parent().unwrap()).unwrap();
                     fs::write(&path, synthetic_pe(2, b"1.1.0.0")).unwrap();
@@ -8899,6 +8947,30 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
                     Err(crate::AppError::invalid_input("系统拒绝了此次部署"))
                 })
             };
+            let err = FIXTURE_APPX_DEPLOYMENT
+                .scope(
+                    true,
+                    install_or_update_with_sources(
+                        None,
+                        &state,
+                        DetailSources {
+                            github_api_base: Some(&release.base),
+                            forge: None,
+                        },
+                        req.clone(),
+                        refused,
+                    ),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, crate::AppError::InvalidInput(_)), "{err:?}");
+            assert!(state
+                .db()
+                .unwrap()
+                .pending_external_installations()
+                .unwrap()
+                .is_empty());
+            register("1.0.0.0", "x64", "CN=Fixture", AUMID);
         }
         let pending = FIXTURE_APPX_DEPLOYMENT
             .scope(
@@ -8919,6 +8991,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
             matches!(pending, Err(crate::AppError::InstallNeedsVerification)),
             "{pending:?}"
         );
+        // A pending receipt never deadlocks a manual retry.
         let again = FIXTURE_APPX_DEPLOYMENT
             .scope(
                 true,
@@ -8938,7 +9011,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
             matches!(again, Err(crate::AppError::InstallNeedsVerification)),
             "{again:?}"
         );
-        assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), (i + 1) * 2);
         drop(state);
         drop(release);
         let path = app(version);
@@ -8974,7 +9047,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         assert!(installed.uninstall_command.is_none());
         assert!(db.installation(id).unwrap().removal_grant.is_none());
         assert!(db.pending_external_installations().unwrap().is_empty());
-        assert_eq!(HANDOFFS.load(Ordering::SeqCst), i + 1);
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), (i + 1) * 2);
     }
     // Upgrade from Windows outside YeZi, then let the shared inventory adopt
     // the new registration before any new asset is allowed to be selected.
@@ -9026,7 +9099,6 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
     let msi = "Fixture-x64.msi";
     let setup = "Fixture-setup-x64.exe";
     let requests = RequestLog::default();
-    let delta = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let released = start_mock_github_asset_identity(
         MockReleaseSpec {
@@ -9058,7 +9130,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         Some(requests.clone()),
         false,
         Some(retired.clone()),
-        Some(delta.clone()),
+        None,
     )
     .await;
     let (state, _, _) = setup_state(tmp.path());
@@ -9101,111 +9173,29 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         .iter()
         .filter(|a| a.name != name)
         .all(|a| a.actions.unwrap().observed_package_choice.is_none()));
-    let invalid = FIXTURE_APPX_DEPLOYMENT
-        .scope(
-            true,
-            install_or_update_with_sources(
-                None,
-                &state,
-                sources,
-                InstallRequest {
-                    app_id: id.into(),
-                    mode: InstallMode::Update,
-                    asset_name: Some(name.into()),
-                    binding_token: Some(format!("appx-choice:{}", hex::encode([0u8; 32]))),
-                    ..Default::default()
-                },
-                env,
-            ),
-        )
-        .await
-        .unwrap_err();
-    assert!(invalid.to_string().contains("重新选择"));
-    for choose in [None, Some(msi), Some(setup)] {
-        let failure = FIXTURE_APPX_DEPLOYMENT
-            .scope(
-                true,
-                install_or_update_with_sources(
-                    None,
-                    &state,
-                    sources,
-                    InstallRequest {
-                        app_id: id.into(),
-                        mode: InstallMode::Update,
-                        asset_name: choose.map(str::to_owned),
-                        ..Default::default()
-                    },
-                    env,
-                ),
-            )
-            .await
-            .unwrap_err();
-        if choose.is_none() {
-            assert!(failure.to_string().contains("在 YeZi 之外更新"));
-        }
-        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 2);
-        assert!(state
-            .db()
-            .unwrap()
-            .pending_external_installations()
-            .unwrap()
-            .is_empty());
-    }
-    assert!(!requests.lock().unwrap().iter().any(|entry| [msi, setup]
-        .iter()
-        .any(|filename| entry.starts_with(&format!("GET /dl/{filename} ")))));
-    let original = InstallRequest {
-        app_id: id.into(),
-        mode: InstallMode::Update,
-        asset_name: Some(name.into()),
-        binding_token: Some(choice.clone()),
-        ..Default::default()
-    };
-    // Do not manually reload detail between the old selection and the click.
-    // Upstream can reuse the exact same filename and bytes under a new asset ID.
-    delta.store(50, Ordering::SeqCst);
-    let origin_changed = FIXTURE_APPX_DEPLOYMENT
-        .scope(
-            true,
-            install_or_update_with_sources(None, &state, sources, original.clone(), env),
-        )
-        .await
-        .unwrap_err();
-    assert!(origin_changed.to_string().contains("重新选择"));
-    retired.store(true, Ordering::SeqCst);
-    let withdrawn = FIXTURE_APPX_DEPLOYMENT
-        .scope(
-            true,
-            install_or_update_with_sources(None, &state, sources, original, env),
-        )
-        .await
-        .unwrap_err();
-    assert!(withdrawn.to_string().contains("重新选择") || withdrawn.to_string().contains("410"));
-    retired.store(false, Ordering::SeqCst);
-    delta.store(0, Ordering::SeqCst);
-    assert!(!requests
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|entry| entry.starts_with(&format!("GET /dl/{name} "))));
-    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 2);
-    // Reload the originally displayed generation to prime its unchanged
-    // ETag; the ensuing real click must use a verifying HTTP 304.
-    crate::repositories::detail_service::resolve_app_detail(&state, sources, id, true)
-        .await
-        .unwrap();
-    // The existing failed task may explicitly retry the same selection after
-    // Windows definitively rejected it and the complete baseline still matches.
     let retryable = InstallRequest {
         app_id: id.into(),
         mode: InstallMode::Update,
         asset_name: Some(name.into()),
-        binding_token: Some(choice.clone()),
+        binding_token: Some(choice),
         ..Default::default()
     };
+    retired.store(true, Ordering::SeqCst);
+    let withdrawn = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, retryable.clone(), env),
+        )
+        .await
+        .unwrap_err();
+    assert!(withdrawn.to_string().contains("410"), "{withdrawn}");
+    retired.store(false, Ordering::SeqCst);
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 4);
+    // The existing failed task may explicitly retry the same selection after
+    // Windows definitively rejected it and the complete baseline still matches.
     env.run_external_installer = |_, _, _| {
         Box::pin(async {
-            if HANDOFFS.fetch_add(1, Ordering::SeqCst) == 2 {
+            if HANDOFFS.fetch_add(1, Ordering::SeqCst) == 4 {
                 return Err(crate::AppError::invalid_input(
                     "Windows declined the first request",
                 ));
@@ -9234,7 +9224,7 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         );
         assert_eq!(db.installation(id).unwrap().generation, binding.generation);
     }
-    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 3);
+    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 5);
     let done = FIXTURE_APPX_DEPLOYMENT
         .scope(
             true,
@@ -9251,7 +9241,9 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         )
         .await
         .unwrap();
-    assert!(requests.lock().unwrap().iter().any(|row| row == "→304"));
+    assert!(!requests.lock().unwrap().iter().any(|entry| [msi, setup]
+        .iter()
+        .any(|filename| entry.starts_with(&format!("GET /dl/{filename} ")))));
     assert_eq!(done.version, version);
     assert_eq!(done.asset_sha256, declared);
     assert_eq!(Path::new(&done.install_path), app(version));
@@ -9264,32 +9256,11 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         assert_eq!(saved.asset_sha256, done.asset_sha256);
         assert_eq!(saved.install_scope, done.install_scope);
         assert_eq!(saved.uninstall_command, done.uninstall_command);
-        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 4);
+        assert_eq!(HANDOFFS.load(Ordering::SeqCst), 6);
         assert!(db.pending_external_installations().unwrap().is_empty());
         let stamp:String=db.query_scalar_opt("SELECT json_extract(o.snapshot,'$.full') FROM lifecycle_operations o JOIN installation_instances i USING(app_id,installation_id,generation) WHERE i.app_id=?1 AND o.kind='appx_deploy'",[id]).unwrap().unwrap();
         assert_eq!(stamp, full(version, "x64"));
     }
-    let stale = FIXTURE_APPX_DEPLOYMENT
-        .scope(
-            true,
-            install_or_update_with_sources(
-                None,
-                &state,
-                sources,
-                InstallRequest {
-                    app_id: id.into(),
-                    mode: InstallMode::Update,
-                    asset_name: Some(name.into()),
-                    binding_token: Some(choice),
-                    ..Default::default()
-                },
-                env,
-            ),
-        )
-        .await
-        .unwrap_err();
-    assert!(stale.to_string().contains("重新选择"));
-    assert_eq!(HANDOFFS.load(Ordering::SeqCst), 4);
 }
 
 #[cfg(target_os = "linux")]

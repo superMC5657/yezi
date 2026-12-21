@@ -900,6 +900,47 @@ mod tests {
         assert_eq!(fs::read(bin.join("rg")).unwrap(), b"original");
     }
 
+    fn seed_legacy_quarantine(
+        host: &TestInstallerHost,
+        id: &str,
+        bytes: &[u8],
+    ) -> std::path::PathBuf {
+        let backup_dir = host
+            .installer_data_dir()
+            .unwrap()
+            .join("quarantine")
+            .join(id);
+        fs::create_dir_all(&backup_dir).unwrap();
+        let backup_file = backup_dir.join("jbgit");
+        fs::write(&backup_file, bytes).unwrap();
+        let identity = single_file::proof(&backup_file).unwrap();
+        let db = host.db().unwrap();
+        let raw = db.uninstall_detail(id, "operation").unwrap().unwrap();
+        let mut row: leftovers::History = serde_json::from_str(&raw).unwrap();
+        let original = Files::one(Path::new(&row.target), &identity).unwrap();
+        let sealed = serde_json::to_string(&original).unwrap();
+        row.backup = Some(backup_dir.to_str().unwrap().to_owned());
+        row.digest = Some(sealed.clone());
+        db.save_uninstall_history(id, "operation", &serde_json::to_string(&row).unwrap())
+            .unwrap();
+        let snap_raw: String = db
+            .query_scalar_opt(
+                "SELECT snapshot FROM lifecycle_operations WHERE id=?1",
+                [id],
+            )
+            .unwrap()
+            .unwrap();
+        let (app, receipt, _): (InstalledApp, Option<String>, Option<String>) =
+            serde_json::from_str(&snap_raw).unwrap();
+        let updated_snap = serde_json::to_string(&(app, receipt, Some(sealed))).unwrap();
+        db.exec_write(
+            "UPDATE lifecycle_operations SET snapshot=?1 WHERE id=?2",
+            params![updated_snap, id],
+        )
+        .unwrap();
+        backup_file
+    }
+
     #[tokio::test]
     async fn external_binding_does_not_grant_removal_and_restore_never_clobbers() {
         let dir = tempfile::tempdir().unwrap();
@@ -948,6 +989,12 @@ mod tests {
             assert_eq!(fs::read(bin.join(name)).unwrap(), b"original");
         }
         let row = leftovers::history(&host).unwrap().remove(0);
+        assert_eq!(row.status, "removed");
+        assert!(row.backup.is_none() && !row.can_restore && !row.can_delete);
+        // Legacy quarantined backups created by earlier versions remain restorable
+        // without clobbering any file created at the original path.
+        seed_legacy_quarantine(&host, &row.id, &fs::read("/usr/bin/true").unwrap());
+        let row = leftovers::history(&host).unwrap().remove(0);
         assert!(row.can_restore && !row.can_delete);
         let plan = actions::preview(&host, row.id.clone(), Restore).unwrap();
         fs::write(&target, b"user").unwrap();
@@ -994,6 +1041,7 @@ mod tests {
         };
         remove(&host, Some(token)).await.unwrap();
         let id = leftovers::history(&host).unwrap().remove(0).id;
+        let backup = seed_legacy_quarantine(&host, &id, &fs::read("/usr/bin/true").unwrap());
         let db = host.db().unwrap();
         let raw = db.uninstall_detail(&id, "operation").unwrap().unwrap();
         let mut row: leftovers::History = serde_json::from_str(&raw).unwrap();
@@ -1006,7 +1054,6 @@ mod tests {
         )
         .unwrap();
         drop(db);
-        let backup = std::path::PathBuf::from(row.backup.unwrap()).join("jbgit");
         let busy = host.install_locks().try_acquire(ID).unwrap();
         crate::installer::startup::reconcile(&host).unwrap();
         assert_eq!(leftovers::history(&host).unwrap()[0].status, "restoring");
@@ -1175,14 +1222,15 @@ mod tests {
             panic!()
         };
         remove(&host, Some(token)).await.unwrap();
-        let row = leftovers::history(&host).unwrap().remove(0);
-        let restore = actions::preview(&host, row.id, Restore).unwrap();
+        let id = leftovers::history(&host).unwrap().remove(0).id;
+        let backup = seed_legacy_quarantine(&host, &id, &fs::read("/usr/bin/true").unwrap());
+        let restore = actions::preview(&host, id, Restore).unwrap();
         let other = yezi_db::Database::open(dir.path().join("db")).unwrap();
         other.save_installed_app(&app).unwrap();
         other.remove_installed_app(ID).unwrap();
         assert!(actions::apply(&host, restore.token).await.is_err());
         assert!(!Path::new(&app.install_path).exists());
-        assert!(Path::new(&row.backup.unwrap()).join("jbgit").is_file());
+        assert!(backup.is_file());
     }
 
     #[test]

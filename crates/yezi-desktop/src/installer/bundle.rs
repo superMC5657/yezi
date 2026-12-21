@@ -5,7 +5,7 @@ use rustix::{
     fs::{openat, renameat_with, statat, AtFlags, Mode, OFlags, RenameFlags, CWD},
     io::Errno,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
@@ -129,7 +129,7 @@ fn read_error(e: Errno) -> crate::AppError {
     io::Error::from(e).into()
 }
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 struct Object {
     dev: u64,
     ino: u64,
@@ -403,16 +403,17 @@ fn same_bundle(
         return Ok(false);
     };
     let (app_id, install_path, recorded_root, recorded_entry, product_matches) = match parsed {
-        StoredBundleReceipt::V2(_, a, p, r, s, product) => {
+        StoredBundleReceipt::V2(2, a, p, r, s, product) => {
             (a, p, r, s.entry, product.as_deref() == Some(id))
         }
-        StoredBundleReceipt::V1(_, a, p, r, s) => (
+        StoredBundleReceipt::V1(1, a, p, r, s) => (
             a,
             p,
             r,
             s.entry,
             !strict_v1 || (!s.info_sha256.is_empty() && s.info_sha256 == current.info_sha256),
         ),
+        _ => return Ok(false),
     };
     Ok(product_matches
         && app_id == app.app_id
@@ -1150,6 +1151,7 @@ mod tests {
             let entry = "Contents/MacOS/Fixture";
             if case == "stale" {
                 fs::write(dest.join(entry), b"new local bytes after preview").unwrap();
+                other_product(&f.app);
             } else if case == "wrong-product" {
                 let info = stage.join("Contents/Info.plist");
                 let xml = fs::read_to_string(&info).unwrap();
@@ -1420,11 +1422,11 @@ mod tests {
                 assert_eq!(instance.file_proof.as_deref(), Some(proof.as_str()));
                 assert_eq!(instance.ownership, "external");
                 assert!(instance.removal_grant.is_none());
-                assert!(db
-                    .uninstall_history()
+                assert!(db.uninstall_history().unwrap().is_empty());
+                assert!(fs::read_dir(root)
                     .unwrap()
-                    .iter()
-                    .any(|record| record.contains("available")));
+                    .filter_map(Result::ok)
+                    .all(|e| !e.file_name().to_string_lossy().starts_with(".yezi-")));
             }
         }
     }

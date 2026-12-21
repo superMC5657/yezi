@@ -39,11 +39,13 @@ impl RpmIdentity {
     }
 }
 pub(super) fn database() -> Result<PathBuf, String> {
-    let out = system::query_output(RPM, &["--eval", "%{_dbpath}"])?;
+    let out = system::query_output(RPM, &["--eval", "%{_dbpath}"])
+        .map_err(|e| format!("无法读取 RPM 数据库位置：{e}"))?;
     if out.code != Some(0) {
         return Err("无法读取 RPM 数据库位置".into());
     }
-    let db = std::fs::canonicalize(out.stdout.trim()).map_err(|e| e.to_string())?;
+    let db = std::fs::canonicalize(out.stdout.trim())
+        .map_err(|e| format!("无法读取 RPM 数据库位置：{e}"))?;
     if !["/usr/lib/sysimage/rpm", "/var/lib/rpm"]
         .iter()
         .any(|p| db == Path::new(p))

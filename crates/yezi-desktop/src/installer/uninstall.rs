@@ -1004,7 +1004,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn official_uninstaller_must_be_a_local_program_or_a_product_removal() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = yezi_net::test_support::private_tempdir();
         let exe = temp.path().join("tool.exe");
         let unins = temp.path().join("unins000.exe");
         fs::write(&exe, b"program").unwrap();

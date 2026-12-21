@@ -5,9 +5,9 @@ use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, App, ClickEvent,
-    Div, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    Div, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;

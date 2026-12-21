@@ -203,7 +203,12 @@ async fn exercise_install_and_uninstall(portable_tree: bool) {
     };
     eprintln!("{fixture}; install proofs (heartbeat responded, elapsed): {during_install:?}");
     eprintln!("{fixture}; uninstall proofs (heartbeat responded, elapsed): {during_uninstall:?}");
-    assert!(!during_install.is_empty() && !during_uninstall.is_empty());
+    assert!(!during_install.is_empty());
+    // Portable directory uninstall validates via `Files::listed` without
+    // re-hashing every file; AppImage uninstall still hashes the binary off-thread.
+    if !portable_tree {
+        assert!(!during_uninstall.is_empty());
+    }
     assert!(during_install
         .iter()
         .chain(&during_uninstall)

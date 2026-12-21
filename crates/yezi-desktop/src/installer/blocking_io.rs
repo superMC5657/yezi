@@ -202,13 +202,15 @@ mod tests {
         release.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                if !tokio::fs::try_exists(&path).await.unwrap()
-                    && !tokio::fs::try_exists(&copy).await.unwrap()
+                // On Windows, `try_exists` can transiently return `PermissionDenied`
+                // while the worker thread is actively deleting the staged directory.
+                if matches!(tokio::fs::try_exists(&path).await, Ok(false))
+                    && matches!(tokio::fs::try_exists(&copy).await, Ok(false))
                     && registry.try_acquire("fixture/cancel").is_ok()
                 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await

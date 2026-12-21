@@ -414,7 +414,7 @@ fn files_listed_and_remove_never_traverse_a_linked_subdirectory() {
 
 #[test]
 fn receiptless_manifest_must_list_main_executable_and_external_remove_checks_identity() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = yezi_net::test_support::private_tempdir();
     let app_id = "owner/incomplete";
     let dir = tmp.path().join(super::sanitize_dir_name(app_id));
     std::fs::create_dir_all(&dir).unwrap();

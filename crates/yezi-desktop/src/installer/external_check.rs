@@ -671,6 +671,8 @@ mod review_fix_tests {
 
     fn test_reader() -> ExternalEvidenceReader {
         ExternalEvidenceReader {
+            #[cfg(target_os = "linux")]
+            rpm_inventory: |_| None,
             installer: |_, _| None,
             candidates: |_| None,
             program: |_| None,
