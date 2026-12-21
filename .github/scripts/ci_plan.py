@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 
-DOCS = {"README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "CONTEXT.md"}
+DOCS = {"README.md", "README.en.md", "CONTRIBUTING.md", "AGENTS.md", "CONTEXT.md"}
 WEB = {"tauri", "web", "workspace"}
 
 
