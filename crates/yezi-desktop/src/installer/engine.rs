@@ -1271,6 +1271,11 @@ impl InstallEngine {
             }
             return Err(error.into());
         }
+        // The new version is recorded; the parked previous version was only
+        // needed to roll back the switch.
+        if let Some(backup) = exec_res.backup {
+            discard_upgrade_backup(state, backup).await;
+        }
 
         Ok(installed_app)
     }
@@ -1928,6 +1933,30 @@ pub(super) async fn observe_program(
         program_evidence(&entry, reader)
     })
     .await
+}
+
+/// Best effort: a previous version still held open (a running old process)
+/// stays listed in the uninstall history and can be removed later.
+async fn discard_upgrade_backup(state: &dyn InstallerHost, backup: PathBuf) {
+    let path = backup.clone();
+    match super::run_blocking(move || super::protected::discard_previous(&path)).await {
+        Ok(Ok(())) => {
+            let Some(raw) = backup.to_str() else { return };
+            if let Ok(db) = state.db() {
+                let _ = db.exec_write(
+                    "DELETE FROM uninstall_history WHERE kind='previous'
+                     AND json_extract(detail,'$.backup')=?1",
+                    [raw],
+                );
+            }
+        }
+        Ok(Err(error)) => log::warn!(
+            target: "installer",
+            "previous version {} not removed: {error}",
+            backup.display()
+        ),
+        Err(error) => log::warn!(target: "installer", "previous version cleanup: {error}"),
+    }
 }
 
 pub(super) fn candidate_entries(

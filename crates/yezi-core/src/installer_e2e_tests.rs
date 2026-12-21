@@ -1860,6 +1860,16 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
     assert_eq!(std::fs::read(&history_db).unwrap(), b"sqlite-history-bytes");
     assert_eq!(updated.install_scope, Some(InstallScope::ExternalInplace));
     assert!(!portable_dir.exists());
+    // The replaced program was only kept until the update was recorded.
+    assert!(parked_slots(app_dir.parent().unwrap()).is_empty());
+}
+
+fn parked_slots(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".yezi-"))
+        .collect()
 }
 
 async fn portable_release(app_id: &str, tag: &str, files: &[(&str, &[u8])]) -> TestServer {
@@ -1963,6 +1973,7 @@ async fn e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its
     );
     assert_eq!(std::fs::read(dir.join("user.dat")).unwrap(), b"user data");
     assert!(!dir.join("docs").exists());
+    assert!(parked_slots(&portable_dir).is_empty());
 
     std::fs::write(dir.join("selfmod.exe"), synthetic_pe(3, b"selfmod-v2.1")).unwrap();
     std::fs::remove_file(dir.join("plugin.dll")).unwrap();
@@ -1980,6 +1991,62 @@ async fn e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its
         .get_installed_app(app_id)
         .unwrap()
         .is_none());
+}
+
+#[tokio::test]
+async fn kept_backups_from_earlier_versions_are_deleted_and_marked() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+    let stored = tmp.path().join("quarantine").join("op1");
+    std::fs::create_dir_all(&stored).unwrap();
+    std::fs::write(stored.join("app.exe"), b"old").unwrap();
+    let orphan = tmp.path().join("backups").join("quarantine").join("orphan");
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(orphan.join("x"), b"x").unwrap();
+    let slot = portable_dir.join(".yezi-portable-recovery-abc");
+    std::fs::create_dir_all(slot.join("previous")).unwrap();
+    std::fs::write(slot.join("previous").join("app.exe"), b"v1").unwrap();
+    let unrelated = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&unrelated).unwrap();
+    let row = |id: &str, status: &str, backup: &Path| {
+        serde_json::json!({
+            "id":id,"app_id":"demo/tool","name":"Tool","created":1,"target":"t",
+            "backup":backup,"status":status
+        })
+        .to_string()
+    };
+    {
+        let db = state.db().unwrap();
+        db.save_uninstall_history("op1", "operation", &row("op1", "removed", &stored))
+            .unwrap();
+        db.save_uninstall_history(
+            "prev",
+            "previous",
+            &row("prev", "available", &slot.join("previous")),
+        )
+        .unwrap();
+        // A row naming a path outside any YeZi store is never acted on.
+        db.save_uninstall_history("other", "operation", &row("other", "removed", &unrelated))
+            .unwrap();
+    }
+    let state = std::sync::Arc::new(state);
+    let report = crate::services::clear_kept_backups(&state).await.unwrap();
+    assert_eq!((report.removed, report.failed), (2, 0));
+    assert!(!tmp.path().join("quarantine").exists());
+    assert!(!tmp.path().join("backups").join("quarantine").exists());
+    assert!(!slot.exists());
+    assert!(unrelated.exists());
+    let history = crate::installer::leftovers::history(state.as_ref()).unwrap();
+    for id in ["op1", "prev"] {
+        let row = history.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(
+            (row.status.as_str(), row.backup.as_deref()),
+            ("deleted", None)
+        );
+    }
+    assert!(history
+        .iter()
+        .any(|r| r.id == "other" && r.backup.is_some()));
 }
 
 #[tokio::test]
@@ -2672,26 +2739,15 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         std::fs::read(app_dir.join("data/state.db")).unwrap(),
         b"user-db-payload"
     );
+    // Removal and the upgrade keep no copies: nothing parked beside the
+    // directory, nothing in a private store, no backup left in the history.
     let history = crate::installer::leftovers::history(&state).unwrap();
-    let backup = |status| {
-        Path::new(
-            history
-                .iter()
-                .find(|row| row.status == status)
-                .unwrap()
-                .backup
-                .as_ref()
-                .unwrap(),
-        )
-    };
-    assert_eq!(
-        std::fs::read(backup("removed").join("app.exe")).unwrap(),
-        v2_exe
-    );
-    assert_eq!(
-        std::fs::read(backup("available").join("app.exe")).unwrap(),
-        v1_exe
-    );
+    assert!(history
+        .iter()
+        .any(|row| row.status == "removed" && row.backup.is_none()));
+    assert!(history.iter().all(|row| row.backup.is_none()));
+    assert!(parked_slots(&portable_dir).is_empty());
+    assert!(!tmp.path().join("quarantine").exists());
     // Explicit fresh parent is the only safe reinstall when the old directory survives.
     let alternate = tmp.path().join("alternate");
     let reinstalled = install_or_update_with_sources(

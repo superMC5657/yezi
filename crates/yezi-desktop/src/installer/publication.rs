@@ -649,6 +649,13 @@ fn undo(
         }
         Ok(())
     })?;
+    // The rejected new version is YeZi's own staged copy; the original is
+    // back in place, so nothing of the user's is kept there.
+    if present(&rejected)? && verifies(plan.kind, &rejected, &plan.new) {
+        if let Err(error) = super::protected::remove_tree(&rejected) {
+            log::warn!(target: "installer", "rejected version {} not removed: {error}", rejected.display());
+        }
+    }
     Ok(())
 }
 

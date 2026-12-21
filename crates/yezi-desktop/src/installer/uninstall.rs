@@ -398,53 +398,22 @@ async fn windows_binding(
 }
 
 #[cfg(windows)]
-async fn cleanup_desktop_shortcuts(
-    state: &dyn InstallerHost,
-    binding: &str,
-    operation: &str,
-) -> AppResult<()> {
+async fn cleanup_desktop_shortcuts(binding: &str) -> AppResult<()> {
     if binding.is_empty() {
         return Ok(());
     }
     let Some(link) = serde_json::from_str::<WindowsBinding>(binding)?.link else {
         return Ok(());
     };
-    let data = state.installer_data_dir().ok_or("无恢复目录")?;
-    let folder = format!("shortcut-{operation}");
-    let directory =
-        super::run_blocking(move || super::protected::private_root(&data, &folder)).await??;
-    let dest = directory.join("shortcut.lnk");
-    let snapshot = serde_json::to_string(&(&link, &dest))?;
-    let id = super::review::random_id()?;
-    {
-        let db = state.db()?;
-        db.durable(||{
-            if db.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status)
-                SELECT ?1,app_id,installation_id,generation,'shortcut',?2,'pending' FROM lifecycle_operations
-                WHERE id=?3 AND kind='uninstall' AND status='pending'",rusqlite::params![id,snapshot,operation])?!=1 {
-                return Err(rusqlite::Error::QueryReturnedNoRows)
-            }
-            Ok(())
-        })?;
-    }
-    // Resolve the target before uninstall; afterward only the exact original
-    // link (including its bytes and file identity) can be moved.
-    let result =
-        super::run_blocking(move || super::protected::relocate(&link.path, &dest, &link.proof))
-            .await?;
-    let status = if result.is_ok() {
-        "removed"
-    } else {
-        "needs_review"
-    };
-    let db = state.db()?;
-    db.durable(|| {
-        db.exec_write(
-            "UPDATE lifecycle_operations SET status=?1 WHERE id=?2",
-            [status, &id],
-        )
-    })?;
-    result
+    // Only the exact link YeZi created (bytes and file identity) is deleted.
+    super::run_blocking(move || -> AppResult<()> {
+        if super::single_file::proof(&link.path)? != link.proof {
+            return Err("桌面快捷方式已被修改，未删除".into());
+        }
+        super::protected::remove_file(&link.path)?;
+        Ok(())
+    })
+    .await?
 }
 
 #[cfg(windows)]
@@ -761,9 +730,12 @@ pub(super) async fn uninstall_app_by_scope(
         return Err(error);
     }
     let mut uncertain = None;
+    // YeZi deleted the files itself; there is no installer residue to scan.
+    let mut removed_files = false;
     let result: AppResult<bool> = async {
         if let Some(files) = single {
-            operation.isolate(state, files).await?;
+            operation.remove(state, files).await?;
+            removed_files = true;
             return Ok(true);
         }
         match scope {
@@ -773,12 +745,14 @@ pub(super) async fn uninstall_app_by_scope(
             }
             InstallScope::YeziPortable => {
                 let files = directory.ok_or("没有独占安装凭据，请手动移除或选择「从列表移除」")?;
-                operation.isolate(state, files).await?;
+                operation.remove(state, files).await?;
+                removed_files = true;
             }
             InstallScope::MacosApp => {
                 #[cfg(target_os = "macos")]
                 {
-                    operation.isolate_bundle(state, &app).await?;
+                    operation.remove_bundle(state, &app).await?;
+                    removed_files = true;
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -825,7 +799,7 @@ pub(super) async fn uninstall_app_by_scope(
     let link_result = if binding.is_empty() {
         Ok(())
     } else {
-        cleanup_desktop_shortcuts(state, &binding, &operation.record.id).await
+        cleanup_desktop_shortcuts(&binding).await
     };
 
     if let Err(error) = operation.finish(state, "removed", true).await {
@@ -846,7 +820,7 @@ pub(super) async fn uninstall_app_by_scope(
         ));
     }
     let method = app.install_method.clone();
-    if operation.record.backup.is_some() {
+    if removed_files {
         return Ok((Outcome::done(), method));
     }
     #[cfg(windows)]

@@ -564,15 +564,11 @@ fn clean_entry(
             absent(&exe)?;
             let status = match target {
                 Target::Directory(path) => {
-                    let dest = base.join("quarantine").join(&row.id);
-                    let _pins = files::private_dir(dest.parent().ok_or(STALE)?, true)?;
-                    row.backup = Some(dest.to_str().ok_or(STALE)?.to_owned());
-                    row.digest = Some(hex::encode(hash));
-                    row.status = "quarantine_pending".into();
+                    // The user selected this exact, unchanged directory.
+                    row.status = "deleting".into();
                     save(&row)?;
-                    backup = row.backup.clone();
-                    files::quarantine_dir(&path, &dest, &hash)?;
-                    "quarantined"
+                    files::delete_dir(&path, &hash)?;
+                    "removed"
                 }
                 Target::Registry {
                     machine: false,

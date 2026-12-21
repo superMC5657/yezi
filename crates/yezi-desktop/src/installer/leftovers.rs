@@ -260,6 +260,91 @@ pub fn history_page(
         .collect())
 }
 
+/// Kept recovery copies deleted by [`clear_kept_backups`].
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct KeptBackupCleanup {
+    pub removed: u32,
+    pub failed: u32,
+}
+
+/// Deletes what earlier versions kept after uninstalls and upgrades: the
+/// private `quarantine` stores under the data directory and parked previous
+/// versions in `.yezi-…` slots. Their history rows are kept, marked deleted.
+/// Registry exports are small and stay.
+pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBackupCleanup> {
+    let data = state.installer_data_dir().ok_or("缺少数据目录")?;
+    let stores = [
+        data.join("quarantine"),
+        data.join("backups").join("quarantine"),
+    ];
+    let mut report = KeptBackupCleanup::default();
+    let mut rows = Vec::new();
+    {
+        let db = state.db()?;
+        let mut offset = 0;
+        loop {
+            let page = db.installation_history_page(offset, 100)?;
+            offset += page.len() as u32;
+            let last = page.len() < 100;
+            rows.extend(page);
+            if last {
+                break;
+            }
+        }
+    }
+    for (id, raw, kind) in rows {
+        let Ok(mut row) = serde_json::from_str::<History>(&raw) else {
+            continue;
+        };
+        let Some(backup) = row.backup.as_deref().map(std::path::PathBuf::from) else {
+            continue;
+        };
+        let stored = stores.iter().any(|store| backup.starts_with(store));
+        let parked = kind == "previous"
+            && backup
+                .parent()
+                .and_then(|slot| slot.file_name())
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(".yezi-"));
+        if !stored && !parked {
+            continue;
+        }
+        let result = if parked {
+            super::protected::discard_previous(&backup)
+        } else {
+            match super::protected::remove_tree(&backup) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        };
+        if result.is_err() {
+            report.failed += 1;
+            continue;
+        }
+        row.backup = None;
+        row.status = "deleted".into();
+        let detail = serde_json::to_string(&row)?;
+        let db = state.db()?;
+        db.durable(|| {
+            db.save_uninstall_history(&id, &kind, &detail)?;
+            db.exec_write(
+                "UPDATE backup_bindings SET status='deleted' WHERE backup_id=?1",
+                [&id],
+            )?;
+            Ok(())
+        })?;
+        report.removed += 1;
+    }
+    // Orphans that no history row names.
+    for store in stores {
+        match std::fs::remove_dir_all(&store) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => report.failed += 1,
+            _ => {}
+        }
+    }
+    Ok(report)
+}
+
 pub async fn rescan(state: &dyn InstallerHost, id: String) -> crate::AppResult<Outcome> {
     #[cfg(windows)]
     return windows::rescan(state, id).await;

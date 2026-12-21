@@ -163,6 +163,45 @@ impl Files {
         Ok(files)
     }
 
+    /// Deletes the listed files that are still regular files, then the
+    /// directories this leaves empty. Unlisted content stays where it is. The
+    /// root itself goes only for a YeZi portable directory (it carries the
+    /// manifest); a single file's containing directory is never removed.
+    pub fn remove(&self) -> AppResult<()> {
+        let mut dirs = BTreeSet::new();
+        for rel in self.entries.keys() {
+            let path = self.root.join(rel);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}：{e}", rel.display()).into()),
+            }
+            remove_file(&path).map_err(|e| {
+                format!(
+                    "无法删除 {}：{e}。如果应用仍在运行，请退出后重试",
+                    rel.display()
+                )
+            })?;
+            dirs.extend(
+                rel.ancestors()
+                    .skip(1)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Path::to_path_buf),
+            );
+        }
+        let mut dirs: Vec<_> = dirs.into_iter().collect();
+        dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+        for dir in dirs {
+            // Fails harmlessly when user content remains.
+            let _ = fs::remove_dir(self.root.join(dir));
+        }
+        if self.entries.contains_key(Path::new(YEZI_MANIFEST_FILE)) {
+            let _ = fs::remove_dir(&self.root);
+        }
+        Ok(())
+    }
+
     pub fn move_to(&self, backup: &Path) -> AppResult<()> {
         let mut moved = Vec::new();
         let result: AppResult<()> = (|| {
@@ -227,6 +266,54 @@ fn listed_files(root: &Path) -> AppResult<Vec<PathBuf>> {
     Ok(listed.into_iter().collect())
 }
 
+/// Deletes a file or a whole directory tree without following links in it.
+pub(super) fn remove_tree(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        remove_file(path)
+    }
+}
+
+/// Deletes an upgrade's parked previous version once the new version is
+/// recorded, together with its `.yezi-…` slot. Nothing outside such a slot
+/// is accepted.
+pub(super) fn discard_previous(backup: &Path) -> io::Result<()> {
+    let slot = backup
+        .parent()
+        .filter(|slot| {
+            slot.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(".yezi-"))
+        })
+        .ok_or_else(|| io::Error::other("不是 YeZi 升级备份位置"))?;
+    match remove_tree(backup) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    match fs::remove_dir(slot) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// `remove_file`, clearing a read-only attribute that would block it on Windows.
+pub(super) fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && cfg!(windows) => {
+            let mut perms = fs::symlink_metadata(path)?.permissions();
+            if !perms.readonly() {
+                return Err(e);
+            }
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            fs::set_permissions(path, perms)?;
+            fs::remove_file(path)
+        }
+        other => other,
+    }
+}
+
 pub(super) fn download_stage() -> std::io::Result<tempfile::TempDir> {
     let root = std::env::temp_dir();
     #[cfg(windows)]
@@ -278,30 +365,6 @@ pub(super) fn create_installer_dir(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     fs::create_dir(path)
-}
-
-pub(super) fn private_root(data: &Path, operation: &str) -> AppResult<PathBuf> {
-    let dir = data.join("quarantine").join(operation);
-    let base = dir.parent().ok_or("无恢复目录")?;
-    if !base.try_exists().map_err(failure)? {
-        create_installer_dir(base).map_err(failure)?;
-    }
-    if base
-        .ancestors()
-        .any(|p| fs::symlink_metadata(p).map_or(true, |m| !m.is_dir()))
-    {
-        return Err("恢复路径不可信".into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let m = fs::metadata(base).map_err(failure)?;
-        if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 {
-            return Err("恢复目录权限过宽".into());
-        }
-    }
-    create_installer_dir(&dir).map_err(failure)?;
-    Ok(dir)
 }
 
 /// Same-volume no-clobber only. Never fall back to copy + delete.

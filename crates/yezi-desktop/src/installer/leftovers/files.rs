@@ -424,6 +424,20 @@ pub(super) fn directory(path: &Path, exclude: Option<&Path>) -> io::Result<([u8;
     let f = open(path, true, 0, FILE_SHARE_READ)?;
     snapshot(&f, path, exclude)
 }
+/// Deletes a leftover directory whose contents still match what the user
+/// reviewed. The directory itself must not be a link or junction, and the
+/// recursive delete never follows links inside it.
+pub(super) fn delete_dir(path: &Path, expected: &[u8; 32]) -> io::Result<()> {
+    {
+        let _origin = parents(path)?;
+        let f = open(path, true, 0, FILE_SHARE_READ)?;
+        if snapshot(&f, path, None)?.0 != *expected {
+            return Err(unsafe_path());
+        }
+    }
+    std::fs::remove_dir_all(path)
+}
+
 pub(super) fn quarantine_dir(path: &Path, dest: &Path, expected: &[u8; 32]) -> io::Result<()> {
     let _origin = parents(path)?;
     let _backup = parents(dest)?;
@@ -672,6 +686,23 @@ mod tests {
         assert!(quarantine_file(&backup, &path, &proof).is_err());
         assert!(path.exists() && backup.exists());
     }
+    #[test]
+    fn reviewed_leftover_directory_is_deleted_only_while_unchanged() {
+        let dir = yezi_net::test_support::private_tempdir();
+        let tree = dir.path().join("leftover");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("LICENSE"), b"state").unwrap();
+        let (hash, _) = directory(&tree, None).unwrap();
+        fs::write(tree.join("late.txt"), b"added after review").unwrap();
+        assert!(delete_dir(&tree, &hash).is_err());
+        assert!(tree.join("late.txt").exists());
+        fs::remove_file(tree.join("late.txt")).unwrap();
+        delete_dir(&tree, &hash).unwrap();
+        assert!(!tree.exists());
+        // Nothing is moved into a private store.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn tree_quarantine_requires_unchanged_installation_evidence() {
         let dir = yezi_net::test_support::private_tempdir();

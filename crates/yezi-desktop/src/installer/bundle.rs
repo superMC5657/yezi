@@ -65,9 +65,22 @@ pub(super) fn check_update_parent(path: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// Deletes the exact bundle. It is first renamed into a private directory
+/// beside it (same volume, verified like any other move) and then removed,
+/// so a half-deleted bundle never stays at the registered path.
 #[cfg(target_os = "macos")]
-pub(super) fn isolate(app: &InstalledApp, expected: &str, dest: &Path) -> AppResult<()> {
-    isolate_in(app, expected, dest, &allowed_roots())
+pub(super) fn remove(app: &InstalledApp, expected: &str) -> AppResult<()> {
+    let src = Path::new(&app.install_path);
+    let parent = src.parent().ok_or("缺少应用程序包目录")?;
+    let name = src.file_name().ok_or("缺少应用程序包名")?;
+    let stage = super::protected::private_builder()
+        .prefix(".yezi-removing-")
+        .tempdir_in(parent)
+        .map_err(|e| format!("无法准备删除应用程序包：{e}"))?;
+    isolate_in(app, expected, &stage.path().join(name), &allowed_roots())?;
+    stage
+        .close()
+        .map_err(|e| format!("应用程序包已移出原位置，但未能删除：{e}").into())
 }
 
 fn allowed_roots() -> Vec<PathBuf> {

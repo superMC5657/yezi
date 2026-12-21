@@ -183,51 +183,40 @@ pub(super) struct Operation {
 
 impl Operation {
     #[cfg(target_os = "macos")]
-    pub(super) async fn isolate_bundle(
+    pub(super) async fn remove_bundle(
         &mut self,
         state: &dyn InstallerHost,
         app: &InstalledApp,
     ) -> AppResult<()> {
         let expected = self.instance.file_proof.clone().ok_or("缺少原始包证明")?;
-        let root = state.installer_data_dir().ok_or("无恢复目录")?;
-        let id = self.record.id.clone();
-        let dest = super::run_blocking(move || super::protected::private_root(&root, &id))
-            .await??
-            .join("Application.app");
-        self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
-        let detail = serde_json::to_string(&self.record)?;
-        {
-            let db = state.db()?;
-            db.durable(|| db.save_uninstall_history(&self.record.id, "operation", &detail))?;
-        }
+        self.save(state)?;
         let app = app.clone();
-        super::run_blocking(move || super::bundle::isolate(&app, &expected, &dest)).await?
+        super::run_blocking(move || super::bundle::remove(&app, &expected)).await?
     }
 
-    pub(super) async fn isolate(
+    /// Deletes the listed files outright; nothing is kept in a private store.
+    pub(super) async fn remove(
         &mut self,
         state: &dyn InstallerHost,
         files: super::protected::Files,
     ) -> AppResult<()> {
-        let root = state.installer_data_dir().ok_or("没有可用的恢复目录")?;
-        let id = self.record.id.clone();
-        let (dest, size, files) = super::run_blocking(move || -> AppResult<_> {
-            let dest = super::protected::private_root(&root, &id)?;
+        let (size, files) = super::run_blocking(move || {
             let size = files.entries.keys().try_fold(0u64, |total, rel| {
                 total.checked_add(files.root.join(rel).metadata().ok()?.len())
             });
-            Ok((dest, size, files))
+            (size, files)
         })
-        .await??;
+        .await?;
         self.record.size_bytes = size;
-        self.record.backup = Some(dest.to_str().ok_or("无效恢复路径")?.into());
-        self.record.digest = Some(serde_json::to_string(&files).map_err(|e| e.to_string())?);
+        self.save(state)?;
+        super::run_blocking(move || files.remove()).await?
+    }
+
+    fn save(&self, state: &dyn InstallerHost) -> AppResult<()> {
         let detail = serde_json::to_string(&self.record).map_err(|e| e.to_string())?;
-        {
-            let db = state.db()?;
-            db.durable(|| db.save_uninstall_history(&self.record.id, "operation", &detail))?;
-        }
-        super::run_blocking(move || files.move_to(&dest)).await?
+        let db = state.db()?;
+        db.durable(|| db.save_uninstall_history(&self.record.id, "operation", &detail))?;
+        Ok(())
     }
 
     pub(super) async fn finish(

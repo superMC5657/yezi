@@ -29,6 +29,17 @@ pub fn open_leftover_directory(state: &AppState, token: String, id: usize) -> Ap
         super::installer_download::open_folder,
     )
 }
+pub use crate::installer::leftovers::KeptBackupCleanup;
+
+/// Frees the space older versions kept in recovery stores and upgrade slots.
+pub async fn clear_kept_backups(state: &std::sync::Arc<AppState>) -> AppResult<KeptBackupCleanup> {
+    let state = state.clone();
+    crate::installer::run_blocking(move || {
+        crate::installer::leftovers::clear_kept_backups(state.as_ref())
+    })
+    .await?
+}
+
 pub async fn rescan_leftovers(state: &AppState, id: String) -> AppResult<UninstallOutcome> {
     crate::installer::leftovers::rescan(state, id).await
 }
