@@ -182,28 +182,10 @@ struct Official {
     executable: String,
     arguments: Vec<String>,
     exe_proof: String,
-    /// Absent when the program is already gone; the uninstaller still runs.
-    main_proof: Option<String>,
 }
 
 #[cfg(windows)]
 impl Official {
-    /// What the user confirmed: which uninstaller runs with which arguments.
-    /// The program itself may update or vanish in the meantime.
-    fn same_uninstaller(&self, other: &Self) -> bool {
-        (
-            &self.registration,
-            &self.executable,
-            &self.arguments,
-            &self.exe_proof,
-        ) == (
-            &other.registration,
-            &other.executable,
-            &other.arguments,
-            &other.exe_proof,
-        )
-    }
-
     /// Human-readable command shown in the uninstall confirmation preview.
     fn display_command(&self) -> String {
         if self.arguments.is_empty() {
@@ -280,11 +262,6 @@ fn identify_official(
     {
         return Err("官方卸载程序必须是唯一的本地应用程序".into());
     }
-    let main = Path::new(&app.install_path);
-    let main_proof = match fs_present(main)? {
-        true => Some(super::single_file::proof(main)?),
-        false => None,
-    };
     // System32 binaries are hard links into the component store; the
     // system's own msiexec is identified by its location, not its bytes.
     let exe_proof = if system_msiexec {
@@ -297,7 +274,6 @@ fn identify_official(
         executable,
         arguments,
         exe_proof,
-        main_proof,
     })
 }
 
@@ -429,26 +405,20 @@ async fn cleanup_desktop_shortcuts(binding: &str) -> AppResult<()> {
 
 #[cfg(windows)]
 fn execute_uninstallation_inner(
-    resolve: super::UninstallerSource,
     row: InstalledApp,
     plan: Official,
     started: &mut bool,
 ) -> Result<bool, String> {
-    let now = identify_official(resolve, plan.registration.is_some(), &row)?;
-    if !now.same_uninstaller(&plan) {
-        return Err("官方卸载程序已变化，请重新确认".into());
-    }
+    // `windows_binding` + `reviews.claim` just verified the live registration
+    // and uninstaller under the exclusive app lock; pin the confirmed
+    // uninstaller binary itself right across `CreateProcessW`.
     let main = Path::new(&row.install_path);
-    let mut pins = match &now.main_proof {
-        Some(proof) => super::leftovers::pin_program(main, proof).map_err(|e| e.to_string())?,
-        None => Vec::new(),
+    let pins = if plan.exe_proof != SYSTEM_MSIEXEC {
+        super::leftovers::pin_program(Path::new(&plan.executable), &plan.exe_proof)
+            .map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
     };
-    if plan.exe_proof != SYSTEM_MSIEXEC {
-        pins.extend(
-            super::leftovers::pin_program(Path::new(&plan.executable), &plan.exe_proof)
-                .map_err(|e| e.to_string())?,
-        );
-    }
     if !super::platform::windows::uninstall(&plan.executable, &plan.arguments, main, pins, started)?
     {
         return Ok(false);
@@ -540,7 +510,6 @@ fn ambiguous_official_completion_requests_refresh_instead_of_replay() {
 }
 
 async fn run_official_uninstaller(
-    state: &dyn InstallerHost,
     app: &InstalledApp,
     binding: &str,
     review: &mut Option<String>,
@@ -551,13 +520,12 @@ async fn run_official_uninstaller(
             .map_err(|e| e.to_string())?
             .official
             .ok_or("缺少官方卸载入口凭据")?;
-        let resolve = state.uninstaller_source();
         let row = app.clone();
         // A timed-out waiter cannot release the install lock. run_blocking
         // retains the guard until this exact job and its children have exited.
         let task = super::run_blocking(move || {
             let mut started = false;
-            let result = execute_uninstallation_inner(resolve, row, plan, &mut started);
+            let result = execute_uninstallation_inner(row, plan, &mut started);
             (started, result)
         });
         let (started_or_unknown, result) =
@@ -570,7 +538,7 @@ async fn run_official_uninstaller(
     }
     #[cfg(not(windows))]
     {
-        let _ = (state, app, binding, review);
+        let _ = (app, binding, review);
         Err("未找到可靠的官方卸载程序，请使用原系统包管理器处理，或选择「从列表移除」".into())
     }
 }
@@ -638,7 +606,8 @@ pub(super) async fn uninstall_app_by_scope(
                 && instance.file_proof.is_none()
                 && super::protected::receiptless_root(&app).is_some();
             let directory = if instance.layout == "directory" || receiptless {
-                let files = super::protected::Files::current(&app, instance.file_proof.as_deref())?;
+                let files =
+                    super::protected::Files::for_removal(&app, instance.file_proof.as_deref())?;
                 guard.lock_path(&files.root)?;
                 super::protected::owned(&access, &app.app_id, &files.root)?;
                 Some(files)
@@ -830,7 +799,7 @@ pub(super) async fn uninstall_app_by_scope(
                         }
                     };
                 }
-                return Ok(run_official_uninstaller(state, &app, &binding, &mut uncertain).await?);
+                return Ok(run_official_uninstaller(&app, &binding, &mut uncertain).await?);
             }
         }
         Ok(true)
@@ -1047,17 +1016,16 @@ mod tests {
         }
         let good = format!("\"{}\" /S", unins.display());
         let plan = identify_official(recorded, false, &app(&good)).unwrap();
-        assert!(plan.main_proof.is_some());
         let msi = "MsiExec.exe /X{43267239-105f-4021-9006-273ac8272000}";
         identify_official(recorded, false, &app(msi)).unwrap();
         // A program that already updated itself or vanished can still be
-        // handed to its own uninstaller.
+        // handed to its own uninstaller without re-hashing the main binary.
         fs::write(&exe, b"self-updated program").unwrap();
         let updated = identify_official(recorded, false, &app(&good)).unwrap();
-        assert!(updated.same_uninstaller(&plan) && updated.main_proof != plan.main_proof);
+        assert!(updated == plan);
         fs::remove_file(&exe).unwrap();
         let gone = identify_official(recorded, false, &app(&good)).unwrap();
-        assert!(gone.same_uninstaller(&plan) && gone.main_proof.is_none());
+        assert!(gone == plan);
     }
 
     #[test]

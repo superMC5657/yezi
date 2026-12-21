@@ -113,15 +113,10 @@ impl Files {
         Ok(())
     }
 
-    /// The files an upgrade or removal of a YeZi portable directory acts on
-    /// now. Applications rewrite, add and delete their own files, so only the
-    /// directory boundary has to match the installation: the manifest lists
-    /// what YeZi placed, and each listed regular file is taken as it is today.
-    /// Unlisted files stay user content. The receipt binds the directory, so it
-    /// may carry the repository name another owner shares. An installation
-    /// without a receipt is accepted only at its own ID-bound
-    /// `<portable parent>/<sanitized id>` directory that still carries a YeZi manifest.
-    pub fn current(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
+    fn resolve_listed(
+        app: &InstalledApp,
+        raw: Option<&str>,
+    ) -> AppResult<(Option<Self>, PathBuf, Vec<PathBuf>)> {
         let bound = raw
             .map(serde_json::from_str::<Self>)
             .transpose()
@@ -142,6 +137,34 @@ impl Files {
             (Err(_), Some(bound)) => bound.entries.keys().cloned().collect(),
             (Err(e), None) => return Err(e),
         };
+        Ok((bound, root, listed))
+    }
+
+    /// Resolves the owned portable directory and its existing regular listed
+    /// files without hashing every file. Used for uninstall, directory locking,
+    /// and terminal verification where per-file content diffs are not needed.
+    pub fn for_removal(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
+        let (_, root, listed) = Self::resolve_listed(app, raw)?;
+        let mut files = Self::new(root, BTreeMap::new());
+        for rel in listed {
+            let path = files.root.join(&rel);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() => {}
+                // Deleted or replaced by a link/directory: not ours to act on.
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}：{e}", rel.display()).into()),
+            }
+            files.entries.insert(rel, String::new());
+        }
+        Ok(files)
+    }
+
+    /// The files an upgrade of a YeZi portable directory acts on now, with
+    /// per-file content hashes so user-modified files are recorded in `changed`
+    /// and preserved when the new release no longer ships that path.
+    pub fn current(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
+        let (bound, root, listed) = Self::resolve_listed(app, raw)?;
         let mut files = Self::new(root, BTreeMap::new());
         for rel in listed {
             let path = files.root.join(&rel);

@@ -539,8 +539,10 @@ impl InstallEngine {
             super::run_blocking(move || -> AppResult<()> {
                 if let Some((app, identity, external_dir)) = installed {
                     if identity.layout == "directory" {
-                        let files =
-                            super::protected::Files::current(&app, identity.file_proof.as_deref())?;
+                        let files = super::protected::Files::for_removal(
+                            &app,
+                            identity.file_proof.as_deref(),
+                        )?;
                         guard.lock_path(&files.root)?;
                     }
                     if let Some(path) = external_dir {

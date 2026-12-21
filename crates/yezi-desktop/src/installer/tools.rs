@@ -366,6 +366,15 @@ pub fn preview_file_consent(
     let image = action == BindFile && image_layout(state, binding, &instance).is_some();
     if (!image && !external_file(&app, &instance))
         || yezi_scanner::NodePm::from_method(&app.install_method).is_some()
+        || (!image
+            && instance.layout == "unknown"
+            && instance.removal_grant.is_none()
+            && (app
+                .uninstall_command
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                || ["deb", "rpm", "msi", "pkg", "setup_exe"]
+                    .contains(&app.install_method.as_str())))
     {
         return Ok(None);
     }
@@ -660,7 +669,7 @@ fn verify_entry(
             }
         }
         "directory" if instance.ownership == "yezi" => {
-            let files = Files::current(app, instance.file_proof.as_deref())?;
+            let files = Files::for_removal(app, instance.file_proof.as_deref())?;
             protected::owned(state, &app.app_id, &files.root)?;
         }
         _ => return Err("无法核实程序，请先绑定独立文件或重新安装".into()),
