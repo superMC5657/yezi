@@ -161,50 +161,72 @@ async fn shell_execute_wait(
     Ok(std::process::ExitStatus::from_raw(exit_code))
 }
 
+/// What to do after one `msiexec` run.
 #[cfg(any(test, windows))]
-fn msi_completed(code: Option<i32>) -> crate::AppResult<bool> {
+#[derive(Debug, PartialEq, Eq)]
+enum MsiStep {
+    Done,
+    /// Silent install failed for another reason (elevation, required dialog
+    /// input): show the package's own wizard, which may prompt for UAC.
+    Interactive,
+}
+
+#[cfg(any(test, windows))]
+fn msi_step(code: Option<i32>, silent: bool) -> crate::AppResult<MsiStep> {
     match code {
+        Some(0) => Ok(MsiStep::Done),
         Some(code @ (1641 | 3010)) => Err(crate::AppError::RestartRequired(code)),
-        Some(0) => Ok(true),
-        _ => Ok(false),
+        Some(1602 | 1223) => Err(crate::AppError::cancelled("已取消 MSI 安装")),
+        _ if silent => Ok(MsiStep::Interactive),
+        Some(code) => Err(format!("MSI 安装未能成功完成 (退出代码: {code})").into()),
+        None => Err(crate::AppError::InstallNeedsVerification),
     }
 }
 
 #[test]
-fn msi_restart_is_a_success_not_a_wizard_retry() {
-    assert!(msi_completed(Some(0)).unwrap());
+fn msi_silent_failure_falls_back_to_the_wizard_once() {
+    assert_eq!(msi_step(Some(0), true).unwrap(), MsiStep::Done);
     for code in [1641, 3010] {
-        assert!(
-            matches!(msi_completed(Some(code)), Err(crate::AppError::RestartRequired(c)) if c==code)
-        );
+        for silent in [true, false] {
+            assert!(matches!(
+                msi_step(Some(code), silent),
+                Err(crate::AppError::RestartRequired(c)) if c == code
+            ));
+        }
     }
-    for code in [None, Some(1602), Some(1603)] {
-        assert!(!msi_completed(code).unwrap());
+    for silent in [true, false] {
+        assert!(msi_step(Some(1602), silent).unwrap_err().is_cancelled());
     }
+    for code in [Some(1603), Some(1625), Some(5), None] {
+        assert_eq!(msi_step(code, true).unwrap(), MsiStep::Interactive);
+    }
+    assert!(msi_step(Some(1603), false)
+        .unwrap_err()
+        .to_string()
+        .contains("1603"));
 }
 
-// A process has already run. These values do not prove rollback; leave a
-// durable pending/restart receipt rather than making the action retryable.
+/// Exit codes of a process that has run. Known cancellation codes end the
+/// attempt cleanly; any other exit is left to the caller.
 #[cfg(any(test, windows))]
 fn postlaunch(code: Option<i32>, wizard_cancelled: bool) -> crate::AppResult<()> {
     match code {
         Some(n @ (1641 | 3010)) => Err(crate::AppError::RestartRequired(n)),
-        None | Some(1602 | 1223) => Err(crate::AppError::InstallNeedsVerification),
-        _ if wizard_cancelled => Err(crate::AppError::InstallNeedsVerification),
+        Some(1602 | 1223) => Err(crate::AppError::cancelled("已取消安装")),
+        _ if wizard_cancelled => Err(crate::AppError::cancelled("已取消安装")),
+        None => Err(crate::AppError::InstallNeedsVerification),
         _ => Ok(()),
     }
 }
 
 #[test]
-fn windows_exit_after_launch_is_not_a_prelaunch_uac_denial() {
-    for code in [None, Some(1602), Some(1223)] {
-        assert!(matches!(
-            postlaunch(code, false),
-            Err(crate::AppError::InstallNeedsVerification)
-        ));
+fn installer_cancellation_is_a_clean_cancel_not_a_pending_install() {
+    for code in [Some(1602), Some(1223)] {
+        assert!(postlaunch(code, false).unwrap_err().is_cancelled());
     }
+    assert!(postlaunch(Some(2), true).unwrap_err().is_cancelled());
     assert!(matches!(
-        postlaunch(Some(2), true),
+        postlaunch(None, false),
         Err(crate::AppError::InstallNeedsVerification)
     ));
     assert!(matches!(
@@ -212,13 +234,15 @@ fn windows_exit_after_launch_is_not_a_prelaunch_uac_denial() {
         Err(crate::AppError::RestartRequired(3010))
     ));
     assert!(postlaunch(Some(0), false).is_ok());
+    assert!(postlaunch(Some(1603), false).is_ok());
 }
 
-/// Windows MSI 安装体。
+/// Windows MSI 安装体：先静默安装，失败时再交给安装包自身的向导（可弹出 UAC）。
 #[cfg(target_os = "windows")]
 pub async fn install_msi(installer_path: &Path, _app_id: &str) -> crate::AppResult<InstallOutcome> {
     use std::time::Duration;
-    let silent_status = tokio::process::Command::new(system_dir()?.join("msiexec.exe"))
+    let msiexec = system_dir()?.join("msiexec.exe");
+    let silent_status = tokio::process::Command::new(&msiexec)
         .env("MSIFASTINSTALL", "7")
         .arg("/i")
         .arg(installer_path)
@@ -227,15 +251,25 @@ pub async fn install_msi(installer_path: &Path, _app_id: &str) -> crate::AppResu
         .status()
         .await
         .map_err(|e| format!("调起 MSI 静默安装器失败: {}", e))?;
-
-    if msi_completed(silent_status.code())? {
+    if msi_step(silent_status.code(), true)? == MsiStep::Done {
         tokio::time::sleep(Duration::from_millis(800)).await;
         return Ok(InstallOutcome::Installed("MSI 静默安装已完成".to_string()));
     }
-
-    postlaunch(silent_status.code(), false)?;
-    let code = silent_status.code().unwrap_or(-1);
-    Err(format!("MSI 安装未能成功完成 (退出代码: {code})").into())
+    log::info!(
+        target: "installer",
+        "MSI silent install exited with {:?}; opening the installer wizard",
+        silent_status.code()
+    );
+    let wizard = tokio::process::Command::new(&msiexec)
+        .arg("/i")
+        .arg(installer_path)
+        .arg("/norestart")
+        .status()
+        .await
+        .map_err(|e| format!("调起 MSI 安装向导失败: {}", e))?;
+    msi_step(wizard.code(), false)?;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    Ok(InstallOutcome::Installed("MSI 安装已完成".to_string()))
 }
 
 #[cfg(any(test, windows))]
@@ -302,6 +336,25 @@ pub async fn install_setup_exe(installer_path: &Path) -> crate::AppResult<Instal
         let code = status.code().unwrap_or(-1);
         postlaunch(status.code(), setup_cancelled(setup_kind, code))?;
         Err(format!("安装程序未能成功完成 (退出代码: {})", code).into())
+    }
+}
+
+/// Hand an MSIX/AppX package to the system App Installer. Packaged
+/// activation usually returns no process to wait on; the caller then checks
+/// the registration like any other installer result.
+#[cfg(target_os = "windows")]
+pub async fn open_app_package(package: &Path) -> crate::AppResult<()> {
+    match shell_execute_wait(
+        &package.to_string_lossy(),
+        "open",
+        "",
+        "Windows 应用安装程序",
+    )
+    .await
+    {
+        Ok(status) => postlaunch(status.code(), false),
+        Err(crate::AppError::InstallNeedsVerification) => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

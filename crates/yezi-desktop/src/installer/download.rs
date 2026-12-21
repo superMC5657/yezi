@@ -261,23 +261,7 @@ pub async fn select_download_asset_with_plan(
     } else {
         None
     };
-    // An explicit choice is pinned, not a request for whatever now has that
-    // filename. The observed system instance needs fresh remote evidence even
-    // if its release was just rendered under the normal app detail TTL.
-    let observed_selection = host.os == yezi_assets::DetectedOs::Windows
-        && explicit_asset_name.is_some()
-        && previous
-            .as_ref()
-            .is_some_and(|a| a.install_method == super::appx_receipt::IMPORTED);
-    let detail = if observed_selection {
-        let confirmed = state.resolve_detail(clean_id, true).await?;
-        if confirmed.is_stale == Some(true) {
-            return Err("无法确认 Windows 发行资产仍可用；请刷新详情并重新选择".into());
-        }
-        confirmed
-    } else {
-        fetch_detail_for_install(state, clean_id, explicit_asset_name).await?
-    };
+    let detail = fetch_detail_for_install(state, clean_id, explicit_asset_name).await?;
     // Do not acquire or download a payload that we know the host cannot install.
     // The download-only path deliberately does not call this planner.
     let environment = super::capabilities::for_host(state)

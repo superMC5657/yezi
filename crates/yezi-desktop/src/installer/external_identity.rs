@@ -102,6 +102,66 @@ pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<Pat
     }
 }
 
+/// Candidates whose uninstall entry names the app, compared on letters and
+/// digits only (e.g. `T3 Code 0.1.17` for `t3code`). Never an identity proof:
+/// used only to record an install whose installer already exited successfully.
+pub(super) fn located_candidates(name: &str, id: &str) -> Option<Vec<PathBuf>> {
+    #[cfg(windows)]
+    return win::located_candidates(&name_tokens(name, id));
+    #[cfg(not(windows))]
+    {
+        let _ = (name, id);
+        None
+    }
+}
+
+pub(super) fn name_tokens(name: &str, id: &str) -> Vec<String> {
+    let key = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let mut tokens = Vec::new();
+    for raw in [name, id.rsplit('/').next().unwrap_or(id)] {
+        let token = key(raw);
+        if token.chars().count() >= 3 && !tokens.contains(&token) {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+pub(super) fn display_name_matches(display: &str, tokens: &[String]) -> bool {
+    let display: String = display
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    tokens.iter().any(|t| display.contains(t.as_str()))
+}
+
+#[test]
+fn loose_display_names_match_versioned_and_spaced_registry_names() {
+    let tokens = name_tokens("T3 Code", "acme/t3code");
+    assert_eq!(tokens, ["t3code"]);
+    assert!(display_name_matches("T3 Code 0.1.17", &tokens));
+    assert!(display_name_matches("t3-code (User)", &tokens));
+    assert!(!display_name_matches("T3 Studio", &tokens));
+    assert!(name_tokens("Go", "a/go").is_empty());
+}
+
+/// Version resource of an executable, without requiring product metadata.
+pub(super) fn file_version(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    return yezi_scanner::AppScanner::read_exe_version(path.to_str()?);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 pub(super) fn program(path: &Path) -> Option<ProgramEvidence> {
     #[cfg(windows)]
     return win::program(path);
@@ -351,6 +411,58 @@ mod win {
                 .collect(),
         )
     }
+    pub(super) fn located_candidates(tokens: &[String]) -> Option<Vec<PathBuf>> {
+        if tokens.is_empty() {
+            return None;
+        }
+        let mut paths = Vec::new();
+        for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+                if hive == HKEY_CURRENT_USER && view == KEY_WOW64_32KEY {
+                    continue;
+                }
+                let Ok(root) = RegKey::predef(hive).open_subkey_with_options_flags(
+                    r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                    REG_OPTION_OPEN_LINK,
+                    KEY_READ | view,
+                ) else {
+                    continue;
+                };
+                for key in root.enum_keys().flatten() {
+                    let Ok(row) = root.open_subkey_with_options_flags(
+                        &key,
+                        REG_OPTION_OPEN_LINK,
+                        KEY_READ | view,
+                    ) else {
+                        continue;
+                    };
+                    let read = |name| row.get_value::<String, _>(name).ok();
+                    if !read("DisplayName").is_some_and(|v| display_name_matches(&v, tokens)) {
+                        continue;
+                    }
+                    let target = read("DisplayIcon")
+                        .and_then(|v| AppScanner::clean_display_icon(&v))
+                        .filter(|path| {
+                            path.is_file()
+                                && path
+                                    .extension()
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                                && AppScanner::is_valid_app_executable(path, &[])
+                        })
+                        .or_else(|| read("InstallLocation").map(PathBuf::from))
+                        .filter(|p| p.is_absolute());
+                    if let Some(target) = target.filter(|t| !paths.contains(t)) {
+                        paths.push(target);
+                        if paths.len() >= 32 {
+                            return Some(paths);
+                        }
+                    }
+                }
+            }
+        }
+        Some(paths)
+    }
+
     fn registration(path: &Path, product: &str, publisher: &str) -> Option<MsiRegistration> {
         let expected = ExpectedProduct {
             product: product.into(),

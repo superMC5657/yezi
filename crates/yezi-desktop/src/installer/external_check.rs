@@ -1,7 +1,8 @@
 //! Read-only rechecks survive app/process restarts. A platform exit that requests
 //! a reboot must never be interpreted as permission to launch the runner again.
 use super::engine::{
-    candidate_entries, matches_release, observe_program, program_evidence, ExternalEvidenceReader,
+    candidate_entries, matches_release, observe_program, program_entry, program_evidence,
+    ExternalEvidenceReader,
 };
 use super::{
     external_identity::{ExpectedProduct, ProductIdentity},
@@ -80,6 +81,10 @@ pub(super) struct Receipt {
     pub asset: Option<ExternalAsset>,
     revision: i64,
     pub restart_code: Option<i32>,
+    /// The installer ran to a successful exit. Only then may the result be
+    /// recorded from a located entry instead of exact product evidence.
+    #[serde(default)]
+    pub exited: bool,
 }
 
 pub(super) fn key(app_id: &str, revision: i64) -> String {
@@ -111,19 +116,21 @@ impl Receipt {
         if db.installation_revision(app_id)? != revision {
             return Err("安装记录已改变，请刷新".into());
         }
+        // A reboot requested by this very download is observed again rather
+        // than relaunched. Any other earlier attempt (pending, failed, another
+        // asset or release) is superseded by the run the user just started.
         if let Some(raw) = db.uninstall_detail(&id, KIND)? {
-            let prior: Self = serde_json::from_str(&raw)?;
-            if !matches!(prior.row.status.as_str(), "failed" | "cancelled") {
-                if prior.row.id != id
-                    || prior.row.app_id != app_id
-                    || prior.revision != revision
-                    || prior.row.target != target
-                    || prior.row.version.as_deref() != Some(release)
-                    || prior.asset_sha256 != asset_sha256
+            if let Ok(prior) = serde_json::from_str::<Self>(&raw) {
+                if prior.row.status == "restart_required"
+                    && prior.row.id == id
+                    && prior.row.app_id == app_id
+                    && prior.revision == revision
+                    && prior.row.target == target
+                    && prior.row.version.as_deref() == Some(release)
+                    && prior.asset_sha256 == asset_sha256
                 {
-                    return Err(AppError::InstallNeedsVerification);
+                    return Ok((prior, true));
                 }
-                return Ok((prior, true));
             }
         }
         let original_instance = if target.is_empty() {
@@ -154,6 +161,7 @@ impl Receipt {
             asset: Some(asset),
             revision,
             restart_code: None,
+            exited: false,
         };
         receipt.persist(&db)?;
         Ok((receipt, false))
@@ -181,34 +189,14 @@ impl Receipt {
         .into();
         self.persist(&*host.db()?)
     }
+    pub fn exited_successfully(&mut self, host: &dyn InstallerHost) -> AppResult<()> {
+        self.exited = true;
+        self.persist(&*host.db()?)
+    }
     pub fn is_appx(&self) -> bool {
         self.asset
             .as_ref()
             .is_some_and(|a| super::capabilities::is_windows_app_package(Path::new(&a.name)))
-    }
-    pub async fn appx_baseline_unchanged(&self, reader: ExternalEvidenceReader) -> AppResult<bool> {
-        let Some(before) = &self.fresh_before else {
-            return Ok(false);
-        };
-        let (expected, name, id) = (
-            before.expected.clone(),
-            self.row.name.clone(),
-            self.row.app_id.clone(),
-        );
-        let now = super::run_blocking(move || {
-            let paths = candidate_entries(reader, &expected, &name, &id)?;
-            match paths.as_slice() {
-                [] => Some(None),
-                [p] => Some(Some(program_evidence(p, reader)?)),
-                _ => None,
-            }
-        })
-        .await?;
-        Ok(match (before.entries.as_slice(), &self.bound_before, now) {
-            ([], None, Some(None)) => self.row.target.is_empty(),
-            ([p], Some(old), Some(Some(current))) => *p == old.entry && *old == current,
-            _ => false,
-        })
     }
     pub fn pending_error(&self) -> AppError {
         match self.restart_code {
@@ -361,6 +349,95 @@ pub(super) async fn observe(
     .await
 }
 
+/// Exact evidence first; after a successful installer exit, any executable
+/// entry found at the original path, through the product's registry rows or
+/// by a loose name lookup. The newest candidate wins. Version falls back from
+/// the observed file version to the release tag.
+pub(super) async fn locate(
+    check: &Receipt,
+    reader: ExternalEvidenceReader,
+    allow_versionless: bool,
+) -> AppResult<Option<Program>> {
+    if let Some(found) = observe(check, reader, allow_versionless).await? {
+        return Ok(Some(found));
+    }
+    let Some(release) = check.row.version.clone().filter(|_| check.exited) else {
+        return Ok(None);
+    };
+    let target = check.row.target.clone();
+    let (name, id) = (check.row.name.clone(), check.row.app_id.clone());
+    let expected = check.fresh_before.as_ref().map(|b| b.expected.clone());
+    let appx = check.is_appx();
+    super::run_blocking(move || {
+        fn add(entries: &mut Vec<PathBuf>, entry: Option<PathBuf>) {
+            if let Some(entry) = entry.filter(|e| !entries.contains(e)) {
+                entries.push(entry);
+            }
+        }
+        let mut entries = Vec::new();
+        if !target.is_empty() {
+            add(&mut entries, program_entry(Path::new(&target), &name, &id));
+        }
+        if entries.is_empty() {
+            if let Some(expected) = &expected {
+                for entry in candidate_entries(reader, expected, &name, &id).unwrap_or_default() {
+                    add(&mut entries, Some(entry));
+                }
+            }
+        }
+        if entries.is_empty() && !appx {
+            for path in (reader.located)(&name, &id).unwrap_or_default() {
+                add(&mut entries, program_entry(&path, &name, &id));
+            }
+        }
+        let entry = entries
+            .into_iter()
+            .max_by_key(|e| std::fs::metadata(e).and_then(|m| m.modified()).ok())?;
+        located_program(&entry, reader, &name, &release)
+    })
+    .await
+}
+
+fn located_program(
+    entry: &Path,
+    reader: ExternalEvidenceReader,
+    name: &str,
+    release: &str,
+) -> Option<Program> {
+    let observed = (reader.program)(entry);
+    let (_, sha256) = super::downloader_progress::sha256_of_file_blocking(entry).ok()?;
+    let version = observed
+        .as_ref()
+        .and_then(|p| p.version.clone())
+        .or_else(|| (reader.version)(entry))
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| release.to_owned());
+    Some(match observed {
+        Some(p) => Program {
+            msi_registration: p.msi_registration,
+            rpm_instance: p.rpm_instance,
+            native_stamp: p.native_stamp,
+            entry: entry.to_owned(),
+            sha256,
+            identity: p.identity,
+            version: Some(version),
+        },
+        None => Program {
+            msi_registration: None,
+            rpm_instance: None,
+            native_stamp: None,
+            entry: entry.to_owned(),
+            sha256,
+            identity: ProductIdentity {
+                product: name.to_lowercase(),
+                publisher: String::new(),
+                component: String::new(),
+            },
+            version: Some(version),
+        },
+    })
+}
+
 /// Generic inventory repair cannot decide a pending install or retarget its old instance.
 pub(super) fn pending_inventory_ids(
     db: &Database,
@@ -431,14 +508,14 @@ async fn reconcile_one(
     if let Some(old) = &old {
         guard.lock_installed(old)?;
     }
-    let Some(evidence) = observe(&check, reader, false).await? else {
+    let Some(evidence) = locate(&check, reader, false).await? else {
         return Ok(());
     };
     guard.lock_path(&evidence.entry)?;
     super::protected::owned(state, id, &evidence.entry)?;
     // Repeat the exact evidence after taking the path lease; do not commit a
     // vanished, replaced, or newly ambiguous candidate.
-    if observe(&check, reader, false).await?.as_ref() != Some(&evidence) {
+    if locate(&check, reader, false).await?.as_ref() != Some(&evidence) {
         return Ok(());
     }
     let Some(version) = evidence.version else {

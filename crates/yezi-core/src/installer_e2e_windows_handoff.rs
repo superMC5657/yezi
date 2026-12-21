@@ -227,6 +227,8 @@ async fn real_linked_windows_wizards_reach_only_the_expected_product_handoff() {
                 installer: installer_observation,
                 candidates: |_| Some(Vec::new()),
                 program: product_observation,
+                located: |_, _| None,
+                version: |_| None,
             };
             let done = install_or_update_with_sources(
                 None,

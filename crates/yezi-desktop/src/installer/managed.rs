@@ -1191,34 +1191,57 @@ fn launch_installed_app_with(
         }
     };
     let guard = state.install_locks().try_acquire(app_id)?;
-    let (installed_app_opt, revision) = {
+    // A packaged app starts through its application identity. When the bound
+    // identity cannot be confirmed, the shell's AppsFolder entry or the
+    // recorded executable path is used instead of refusing to start.
+    #[cfg(windows)]
+    {
         let db = state.db()?;
-        if let Some(_packaged) = db
+        if let Some(packaged) = db
             .get_managed_record(app_id)?
             .filter(super::appx_receipt::is_installed)
         {
-            #[cfg(windows)]
-            let binding = super::appx_receipt::Binding::load(&db, &_packaged);
+            let binding = super::appx_receipt::Binding::load(&db, &packaged);
             drop(db);
-            #[cfg(windows)]
             if let Some(binding) = binding {
-                let family = binding
-                    .expected
-                    .product
-                    .strip_prefix("appx:")
-                    .ok_or("缺少包族信息")?;
-                guard.lock_installed(&_packaged)?;
-                super::platform::windows::appx_native::launch(
-                    family,
-                    &binding.expected.publisher,
-                    &binding.full,
-                    &binding.aumid().ok_or("缺少已绑定的应用启动标识")?,
-                    Path::new(&_packaged.install_path),
-                )?;
-                return Ok(true);
+                guard.lock_installed(&packaged)?;
+                if let Some(aumid) = binding.aumid() {
+                    let launched = binding
+                        .expected
+                        .product
+                        .strip_prefix("appx:")
+                        .ok_or_else(|| crate::AppError::new("缺少包族信息"))
+                        .and_then(|family| {
+                            super::platform::windows::appx_native::launch(
+                                family,
+                                &binding.expected.publisher,
+                                &binding.full,
+                                &aumid,
+                                Path::new(&packaged.install_path),
+                            )
+                            .map_err(Into::into)
+                        });
+                    match launched {
+                        Ok(()) => return Ok(true),
+                        Err(error) => {
+                            log::info!(target: "installer", "packaged launch check failed ({error}); using AppsFolder");
+                            let explorer = Path::new(&super::platform::windows::system_dir()?)
+                                .parent()
+                                .ok_or("无法确认系统目录")?
+                                .join("explorer.exe");
+                            std::process::Command::new(explorer)
+                                .arg(format!("shell:AppsFolder\\{aumid}"))
+                                .spawn()
+                                .map_err(|e| format!("无法启动 Windows 应用：{e}"))?;
+                            return Ok(true);
+                        }
+                    }
+                }
             }
-            return Err("无法核实此 Windows 应用包的启动身份，请从 Windows 开始菜单启动".into());
         }
+    }
+    let (installed_app_opt, revision) = {
+        let db = state.db()?;
         db.in_write_scope(|| {
             Ok((
                 db.get_installed_app(app_id)?,

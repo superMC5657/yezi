@@ -335,6 +335,8 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
             installer: |_, _| panic!("offline check must not reopen a download"),
             candidates: |expected| candidates_with(expected, &apps(), ROOT.get().unwrap(), query),
             program: |p| owner_with(p, &apps(), ROOT.get().unwrap(), query),
+            located: |_, _| None,
+            version: |_| None,
         };
         let app_id = "sample/fixture";
         fs::write(root.join("ids"), "").unwrap();
@@ -569,6 +571,8 @@ async fn cli_pkg_recheck_requires_changed_exact_receipt_and_preserves_system_own
         installer: |_, _| panic!("offline review must not open the original archive"),
         candidates: |wanted| candidates_with(wanted, &[], ROOT.get().unwrap(), query),
         program: |p| owner_with(p, &[], ROOT.get().unwrap(), query),
+        located: |_, _| None,
+        version: |_| None,
     };
     let id = "sample/cli";
     let host = open();

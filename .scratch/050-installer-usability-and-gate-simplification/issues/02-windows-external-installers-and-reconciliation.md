@@ -1,6 +1,6 @@
 # Issue 02: Windows 外部安装器务实化与解除收据死锁
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 ## 背景与痛点
@@ -53,10 +53,18 @@ Blocked by: 01
 
 ## 验收标准
 
-- [ ] 模拟 MSI 静默返回 `1603` 时自动回退交互式向导并能完成安装；返回 `3010`/`1641` 不二次拉起向导；返回 `1602` 干净返回取消状态。
-- [ ] Setup EXE 缺少 `CompanyName`/`InternalName` 或 `ProductName` 与注册表 `DisplayName` 不一致时，退出码 `0` 后通过常规探测正常完成安装与记账，不再卡在 `InstallNeedsVerification`。
-- [ ] 存在历史 `install_needs_verification` 收据时，用户重试或选择其他资产可正常重新发起安装。
-- [ ] Windows 下 `.msix`/`.msixbundle` 在不满足 `appx_native` 严苛条件时可回退系统安装器打开，不被降级为不可安装。
-- [ ] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::platform installer::external` 与 `cargo test --locked -p yezi-core --lib -- installer_e2e`。
+- [x] 模拟 MSI 静默返回 `1603` 时自动回退交互式向导并能完成安装；返回 `3010`/`1641` 不二次拉起向导；返回 `1602` 干净返回取消状态。
+- [x] Setup EXE 缺少 `CompanyName`/`InternalName` 或 `ProductName` 与注册表 `DisplayName` 不一致时，退出码 `0` 后通过常规探测正常完成安装与记账，不再卡在 `InstallNeedsVerification`。
+- [x] 存在历史 `install_needs_verification` 收据时，用户重试或选择其他资产可正常重新发起安装。
+- [x] Windows 下 `.msix`/`.msixbundle` 在不满足 `appx_native` 严苛条件时可回退系统安装器打开，不被降级为不可安装。
+- [x] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::platform installer::external` 与 `cargo test --locked -p yezi-core --lib -- installer_e2e`。
 
 ## Comments
+
+- `platform/windows.rs`：MSI 先 `/qn`，`0` 完成、`1641/3010` 为需重启（不再拉向导）、`1602/1223` 为取消，其余非零码回退交互式 `msiexec /i`（可弹 UAC）且只回退一次（`msi_step`）。`postlaunch` 把 `1602/1223`、Inno `2/5`、NSIS `1` 映射为 `AppError::Cancelled`。新增 `open_app_package` 经 `ShellExecuteExW("open")` 交给系统 App Installer。
+- `capabilities.rs`：Windows 上文件名即为 MSIX/AppX 包的资产恒可尝试安装（`RequiresInspection`），不再依赖 `appx_native::available()`；仅“URL 才暴露包格式”的伪装资产仍为仅下载。`engine::run_external_installer` 先尝试 `appx_native::request`，`NotStarted/Rejected` 回退系统安装器，`Cancelled` 为取消。
+- `engine.rs`：删除 `IMPORTED` 包更新的 `binding_token` 精确快照门禁（`download.rs` 同步删除强制刷新/过期拒绝）、AppX 清单与唯一实例的启动前核对、MSI 更新前 `ProductCode/UpgradeCode` 反查门禁；`pkg/rpm` 的系统身份门禁留给 07。
+- `external_check.rs`：收据新增 `exited`（安装器成功退出才置位）；`locate` 先走精确 `observe`，失败后依次用原路径、产品注册表行、`ExternalEvidenceReader.located`（按应用名/仓库名做字母数字归一的 `DisplayName` 包含匹配）定位入口，取最新入口；版本取文件版本资源（`reader.version`）否则 Release 标签。重启待定（`restart_required`）与安装结果未知的收据只接受精确证据。`Receipt::prepare` 只对“同一下载的待重启收据”重放，其余旧收据一律被新一轮安装覆盖，不再返回 `InstallNeedsVerification` 锁死。`reconcile_one` 同样使用 `locate`。
+- `managed.rs`：MSIX 启动在绑定身份校验失败时回退 `explorer.exe shell:AppsFolder\<AUMID>`；无绑定时走通用启动路径而非拒绝。
+- 回归：`msi_silent_failure_falls_back_to_the_wizard_once`、`installer_cancellation_is_a_clean_cancel_not_a_pending_install`、`loose_display_names_match_versioned_and_spaced_registry_names`、`windows_app_packages_install_through_the_system_without_inheriting_removal`、`setup_exe_without_version_info_records_a_located_install_and_retries_freely`（取消→待核对→重试成功，安装器共启动 3 次）、`windows_app_packages_reach_the_system_installer_and_stay_pending_until_registered`（取代仅下载断言）；`e2e_external_installer_update_must_change_the_recorded_program` 改为断言成功退出后按观测版本记账。
+- 本机 Windows：`cargo test -p yezi-desktop -p yezi-core` 全绿，clippy 通过。真实 MSI/UAC 与 App Installer 交互未在本会话实机执行，归入 09 冒烟。

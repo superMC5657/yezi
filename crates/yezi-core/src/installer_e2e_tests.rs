@@ -2791,8 +2791,10 @@ async fn system_update_rechecks_console_exe_after_download_before_starting() {
     }
 }
 
+static PACKAGE_HANDOFFS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[tokio::test]
-async fn external_windows_app_packages_are_download_only_before_transfer_and_handoff() {
+async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_registered() {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, _) = setup_state(tmp.path());
     let srv = start_mock_github(MockReleaseSpec {
@@ -2830,23 +2832,25 @@ async fn external_windows_app_packages_are_download_only_before_transfer_and_han
                 asset_name: asset.map(str::to_owned),
                 ..Default::default()
             },
-            recording_env(win_host(), |_, _, _| {
-                panic!("download-only package must never reach a runner")
+            recording_env(win_host(), |path, kind, _| {
+                assert_eq!(kind, &AssetKind::SetupExe);
+                assert!(path.extension().is_some_and(
+                    |e| e.eq_ignore_ascii_case("msix") || e.eq_ignore_ascii_case("msixbundle")
+                ));
+                PACKAGE_HANDOFFS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
             }),
         )
         .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("Windows 应用安装程序"));
+        // App Installer returns before registration can be observed.
+        assert!(
+            matches!(result, Err(crate::AppError::InstallNeedsVerification)),
+            "{asset:?}: {result:?}"
+        );
     }
-    assert!(
-        srv.requests().iter().all(|req| {
-            let path = req.lines().next().unwrap_or_default();
-            !(path.contains("/dl/") && path.contains(".msix"))
-        }),
-        "{:?}",
-        srv.requests()
+    assert_eq!(
+        PACKAGE_HANDOFFS.load(std::sync::atomic::Ordering::SeqCst),
+        3
     );
     let id = "e2eowner/packaged";
     let source = SourcesHost {
@@ -2873,14 +2877,8 @@ async fn external_windows_app_packages_are_download_only_before_transfer_and_han
             .unwrap()
             .actions
             .unwrap();
-        assert_eq!(
-            actions.install,
-            ActionAvailability::RequiresWindowsAppInstaller
-        );
-        assert_eq!(
-            actions.update,
-            ActionAvailability::RequiresWindowsAppInstaller
-        );
+        assert_eq!(actions.install, ActionAvailability::RequiresInspection);
+        assert_eq!(actions.update, ActionAvailability::RequiresInspection);
         assert_eq!(actions.download, ActionAvailability::Available);
         let downloaded =
             crate::installer::download::download_only(&events, &source, id, Some(name))
@@ -3058,6 +3056,116 @@ async fn assert_no_external_receipt(id: &str, asset: &str) {
     assert_eq!(
         registry_state(&state, id),
         Some(DownloadState::InstallNeedsVerification)
+    );
+}
+
+static LOOSE_ENTRY: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static LOOSE_TARGET: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static LOOSE_LAUNCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+// A Setup EXE without ProductName/CompanyName and a registry DisplayName that
+// carries the version still records an install after a successful exit. A
+// pending or cancelled attempt never locks the next one.
+#[tokio::test]
+async fn setup_exe_without_version_info_records_a_located_install_and_retries_freely() {
+    use crate::installer::engine::ExternalEvidenceReader;
+    use std::sync::atomic::Ordering;
+    let id = "acme/t3code";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "v0.1.17",
+        assets: vec![(
+            "T3-Code-0.1.17-x64.exe",
+            5_000_000,
+            synthetic_pe(2, b"NullsoftInst"),
+            true,
+        )],
+    })
+    .await;
+    let installed = tmp
+        .path()
+        .join("Programs")
+        .join("T3 Code")
+        .join("T3 Code.exe");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    *LOOSE_ENTRY.lock().unwrap() = None;
+    *LOOSE_TARGET.lock().unwrap() = Some(installed.clone());
+    LOOSE_LAUNCHES.store(0, Ordering::SeqCst);
+    let run = |runner: crate::installer::engine::ExternalInstallerRunner| {
+        let mut env = recording_env(win_host(), runner);
+        env.external_evidence = ExternalEvidenceReader {
+            #[cfg(target_os = "linux")]
+            rpm_inventory: |_| None,
+            installer: |_, _| None,
+            candidates: |_| None,
+            program: |_| None,
+            located: |name, repo| {
+                assert_eq!((name, repo), ("t3code", "acme/t3code"));
+                Some(LOOSE_ENTRY.lock().unwrap().iter().cloned().collect())
+            },
+            version: |_| None,
+        };
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: id.into(),
+                ..Default::default()
+            },
+            env,
+        )
+    };
+    // Cancelled wizard: a clean cancel, nothing recorded.
+    let cancelled = run(|_, _, _| {
+        LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(crate::AppError::cancelled("已取消安装")) })
+    })
+    .await;
+    assert!(cancelled.unwrap_err().is_cancelled());
+    // Successful exit but no entry anywhere: pending, without a lock.
+    let pending = run(|_, _, _| {
+        LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    })
+    .await;
+    assert!(
+        matches!(pending, Err(crate::AppError::InstallNeedsVerification)),
+        "{pending:?}"
+    );
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+    // The retry launches the installer again and records the located entry.
+    let done = run(|_, _, _| {
+        LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            let path = LOOSE_TARGET.lock().unwrap().clone().unwrap();
+            std::fs::write(&path, synthetic_pe(2, b"t3 code")).unwrap();
+            *LOOSE_ENTRY.lock().unwrap() = Some(path);
+            Ok(())
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(LOOSE_LAUNCHES.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        Path::new(&done.install_path),
+        installed.canonicalize().unwrap()
+    );
+    assert_eq!(done.version, "v0.1.17");
+    assert_eq!(done.install_scope, Some(InstallScope::SystemInstaller));
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .unwrap()
+            .version,
+        "v0.1.17"
     );
 }
 
@@ -3353,28 +3461,19 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         return;
     }
     if !matches!(marker, Some(b"updated-tool" | b"unversioned")) {
-        assert!(
-            matches!(updated, Err(crate::AppError::InstallNeedsVerification)),
-            "unconfirmed installer result must not register an update: {updated:?}"
-        );
-        let old = state
-            .db()
-            .unwrap()
-            .get_installed_app("e2eowner/e2eexttool")
-            .unwrap()
-            .unwrap();
-        assert_eq!(old.version, "1.0.0");
-        assert_eq!(old.asset_name, "E2eExtTool-1.0.0-Setup.exe");
-        assert_eq!(
-            registry_state(&state, "e2eowner/e2eexttool"),
-            Some(DownloadState::InstallNeedsVerification)
-        );
-        assert!(state
-            .db()
-            .unwrap()
-            .get_cached_update_version("e2eowner/e2eexttool")
-            .unwrap()
-            .is_some());
+        // The installer exited successfully and the original entry is still
+        // there: the update is recorded with the observed file version, or the
+        // release tag when the program carries no readable version.
+        let updated = updated.unwrap_or_else(|e| panic!("{marker:?}: {e}"));
+        assert_eq!(PathBuf::from(&updated.install_path), main_exe);
+        assert_eq!(updated.asset_name, "E2eExtTool-2.0.0-Setup.exe");
+        let observed = match marker {
+            None => "1.0.0",
+            Some(b"low-version") => "1.5.0",
+            _ => "2.0.0",
+        };
+        assert_eq!(updated.version, observed, "{marker:?}");
+        assert!(!portable_dir.exists());
         return;
     }
     let updated = updated.expect("changed program at the bound location");
@@ -3446,6 +3545,8 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
         },
         candidates: |_| Some(FRESH_EXTERNAL_PATHS.lock().unwrap().clone()),
         program: product_evidence,
+        located: |_, _| None,
+        version: |_| None,
     };
     for restart in [true, false] {
         let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -7392,6 +7493,8 @@ async fn isolated_rpm_writes() {
         },
         candidates: |expected| fixture().candidates(expected),
         program: |p| fixture().owner(p),
+        located: |_, _| None,
+        version: |_| None,
     };
     env.run_external_installer = |sealed, kind, _| {
         Box::pin(async move {
@@ -8298,6 +8401,8 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
                 version: Some(v[0].into()),
             })
         },
+        located: |_, _| None,
+        version: |_| None,
     };
     let mut env = recording_env(win_host(), |_, _, _| {
         HANDOFFS.fetch_add(1, Ordering::SeqCst);
@@ -9096,6 +9201,8 @@ async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
             program: registration,
             #[cfg(target_os = "linux")]
             rpm_inventory: |_| None,
+            located: |_, _| None,
+            version: |_| None,
         },
         run_external_installer: |_, kind, _| {
             assert_eq!(kind, &AssetKind::Msi);

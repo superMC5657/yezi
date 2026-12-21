@@ -76,6 +76,11 @@ pub struct ExternalEvidenceReader {
     pub installer: fn(&Path, &AssetKind) -> Option<ExpectedProduct>,
     pub candidates: fn(&ExpectedProduct) -> Option<Vec<PathBuf>>,
     pub program: fn(&Path) -> Option<ProgramEvidence>,
+    /// Loose registry/scanner lookup by app name, used only after an installer
+    /// reported success and no exact product evidence was found.
+    pub located: fn(&str, &str) -> Option<Vec<PathBuf>>,
+    /// File version of an entry without requiring product metadata.
+    pub version: fn(&Path) -> Option<String>,
     #[cfg(target_os = "linux")]
     pub rpm_inventory: fn(&ExpectedProduct) -> Option<super::platform::linux::RpmInventory>,
 }
@@ -86,6 +91,8 @@ impl Default for ExternalEvidenceReader {
             installer: super::external_identity::installer_product,
             candidates: super::external_identity::installed_candidates,
             program: super::external_identity::program,
+            located: super::external_identity::located_candidates,
+            version: super::external_identity::file_version,
             #[cfg(target_os = "linux")]
             rpm_inventory: super::platform::linux::rpm_inventory,
         }
@@ -639,30 +646,6 @@ impl InstallEngine {
                 host,
             ))
             .await?;
-
-        let observed = existing
-            .as_ref()
-            .filter(|a| a.install_method == super::appx_receipt::IMPORTED);
-        if observed.is_some() || req.binding_token.is_some() {
-            let actual = observed
-                .and_then(|row| super::appx_receipt::chosen_release(row, revision, &detail, &asset))
-                .map(|digest| {
-                    format!(
-                        "{}{}",
-                        super::appx_receipt::CHOICE_PREFIX,
-                        hex::encode(digest)
-                    )
-                });
-            if req.mode != InstallMode::Update
-                || req.asset_name.as_deref() != Some(asset.name.as_str())
-                || req.custom_install_dir.is_some()
-                || req.single_file_name.is_some()
-                || actual.is_none()
-                || req.binding_token != actual
-            {
-                return Err("所选 Windows 发行资产或安装实例已变化，请刷新详情并重新选择；也可用 Windows 系统渠道更新".into());
-            }
-        }
 
         let custom_download_dir = download::resolve_download_dir_async(state).await?;
         attempt.check(
@@ -1733,59 +1716,7 @@ impl InstallEngine {
                     },
                     revision,
                 )?;
-                if appx && !replay {
-                    let prior_registration = if bound.is_some() {
-                        let db = state.db()?;
-                        db.get_managed_record(&app_id)?
-                            .and_then(|a| super::appx_receipt::Binding::load(&db, &a))
-                    } else {
-                        None
-                    };
-                    let approved = check.fresh_before.as_ref().is_some_and(|base| {
-                        super::appx_receipt::Intent::read(&base.expected).is_some_and(|intent| {
-                            if bound.is_none() {
-                                base.entries.is_empty()
-                            } else {
-                                check.bound_before.as_ref().is_some_and(|old| {
-                                    prior_registration
-                                        .as_ref()
-                                        .is_some_and(|b| b.is_current(old))
-                                        && base.entries.as_slice()
-                                            == std::slice::from_ref(&old.entry)
-                                        && intent.successor(&base.expected, old)
-                                        && !intent.registered(&base.expected, old)
-                                })
-                            }
-                        })
-                    });
-                    if !approved {
-                        let error = AppError::new(
-                            "未能将 Windows 应用包清单与当前用户唯一的应用实例对应；未启动部署",
-                        );
-                        check.returned(state, &error)?;
-                        return Err(error);
-                    }
-                }
-                if !replay
-                    && *kind == AssetKind::Msi
-                    && bound.is_some()
-                    && !check.fresh_before.as_ref().is_some_and(|b| {
-                        check.bound_before.as_ref().is_some_and(|old| {
-                            b.expected.matches(&old.identity)
-                                && old
-                                    .msi_registration
-                                    .as_ref()
-                                    .is_some_and(|r| r.predecessor_of(&b.expected))
-                        })
-                    })
-                {
-                    let error = AppError::new(
-                        "无法核对原 Windows Installer 注册范围或产品代码，未启动安装器",
-                    );
-                    check.returned(state, &error)?;
-                    return Err(error);
-                }
-                if !replay && native_package {
+                if !replay && native_package && !appx {
                     let expected = check.fresh_before.as_ref().map(|b| &b.expected);
                     if !expected.is_some_and(|e| {
                         e.native_stamp.is_some()
@@ -1818,30 +1749,21 @@ impl InstallEngine {
 
                     if let Err(error) = (env.run_external_installer)(dest_path, kind, &app_id).await
                     {
-                        // A terminal refusal is retryable only after a full current-user
-                        // read shows the baseline unchanged. Unknown/late results stay pending.
-                        let terminal =
-                            error.is_cancelled() || matches!(error, AppError::InvalidInput(_));
-                        let error =
-                            if appx && terminal && !check.appx_baseline_unchanged(reader).await? {
-                                AppError::InstallNeedsVerification
-                            } else {
-                                error
-                            };
                         check.returned(state, &error)?;
                         return Err(error);
                     }
+                    check.exited_successfully(state)?;
                 }
 
-                if check.bound_before.is_none() && check.fresh_before.is_none() {
-                    return Err(check.pending_error());
-                }
+                // The installer exited successfully. Prefer exact product evidence;
+                // otherwise accept any located entry (scanner, registry, original
+                // path). Only a run that leaves no executable entry stays pending.
                 let mut confirmed = None;
                 for delay in [0, 2500] {
                     if delay != 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                     }
-                    confirmed = super::external_check::observe(&check, reader, !replay).await?;
+                    confirmed = super::external_check::locate(&check, reader, !replay).await?;
                     if confirmed.is_some() {
                         break;
                     }
@@ -1850,13 +1772,6 @@ impl InstallEngine {
                 if appx {
                     let guard = super::coordination::current_guard().ok_or("缺少安装锁")?;
                     blocking_io::lock_owned(state, &app_id, &verified.entry, guard).await?;
-                    if super::external_check::observe(&check, reader, false)
-                        .await?
-                        .as_ref()
-                        != Some(&verified)
-                    {
-                        return Err(check.pending_error());
-                    }
                 }
                 let install_path = bound
                     .filter(|_| !appx)
@@ -1962,7 +1877,7 @@ pub(super) fn matches_release(version: Option<&str>, release: &str) -> bool {
     })
 }
 
-fn program_entry(path: &Path, name: &str, id: &str) -> Option<PathBuf> {
+pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> Option<PathBuf> {
     if std::fs::symlink_metadata(path).ok()?.is_symlink() {
         return None;
     }
@@ -2073,23 +1988,35 @@ async fn run_external_installer(
             && installer_path.is_absolute()
             && super::leftovers::is_local_path(installer_path.to_str().unwrap_or(""))
         {
-            let url = reqwest::Url::from_file_path(installer_path)
-                .map_err(|_| AppError::new("无法生成本地 Windows 应用包地址"))?;
-            if url.scheme() == "file" && url.host().is_none() {
-                return super::run_blocking(move || {
-                    platform::windows::appx_native::request(url.as_str())
-                })
-                .await?
-                .map_err(|e| {
-                    use platform::windows::appx_native::RequestError;
-                    match e {
-                        RequestError::NotStarted(reason) => AppError::new(reason),
-                        RequestError::Cancelled => AppError::AuthorizationCancelled,
-                        RequestError::Rejected(reason) => AppError::invalid_input(reason),
-                        RequestError::Unknown => AppError::InstallNeedsVerification,
+            use platform::windows::appx_native::RequestError;
+            // Prefer the in-process deployment request; when its preconditions
+            // are not met, the system App Installer handles the package itself.
+            if platform::windows::appx_native::available() {
+                let url = reqwest::Url::from_file_path(installer_path)
+                    .map_err(|_| AppError::new("无法生成本地 Windows 应用包地址"))?;
+                if url.scheme() == "file" && url.host().is_none() {
+                    match super::run_blocking(move || {
+                        platform::windows::appx_native::request(url.as_str())
+                    })
+                    .await?
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(RequestError::Cancelled) => {
+                            return Err(AppError::AuthorizationCancelled)
+                        }
+                        Err(RequestError::Unknown) => {
+                            return Err(AppError::InstallNeedsVerification)
+                        }
+                        Err(RequestError::NotStarted(reason) | RequestError::Rejected(reason)) => {
+                            log::info!(
+                                target: "installer",
+                                "package deployment request unavailable ({reason}); opening App Installer"
+                            );
+                        }
                     }
-                });
+                }
             }
+            return platform::windows::open_app_package(installer_path).await;
         }
         return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
     }

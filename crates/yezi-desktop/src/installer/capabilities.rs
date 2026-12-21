@@ -164,11 +164,9 @@ impl InstallEnvironment {
         let package_name = is_windows_app_package(std::path::Path::new(&a.name));
         let install = if !os.is_desktop() || (a.os != "all" && a.os != os.as_str()) {
             A::WrongPlatform
-        } else if app_package
-            && (!self.windows_app_deployment || !package_name || kind != Some(SetupExe))
-        {
-            // The ordinary Setup EXE receipt cannot attest a user-specific
-            // package registration, even when the OS shell exits successfully.
+        } else if app_package && (!package_name || kind != Some(SetupExe)) {
+            // Only a file that is itself an MSIX/AppX package can be handed to
+            // the package deployer or the system App Installer.
             A::RequiresWindowsAppInstaller
         } else if !recognized {
             A::UnsupportedFormat
@@ -244,42 +242,40 @@ mod tests {
         }
     }
     #[test]
-    fn windows_app_packages_do_not_inherit_setup_exe_install_actions() {
+    fn windows_app_packages_install_through_the_system_without_inheriting_removal() {
         let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
-        let env = InstallEnvironment::default();
         let mut item = asset("setup_exe", "windows", "x86_64");
-        for (name, url) in [
-            ("Example.MSIX", "https://example.invalid/opaque"),
-            ("Example.msixbundle", "https://example.invalid/opaque"),
-            (
-                "Example.exe",
-                "https://example.invalid/Example%2eAPPXBUNDLE?download=1",
-            ),
+        // With or without the in-process deployer, a package file is attempted:
+        // the system App Installer is the fallback.
+        for env in [
+            InstallEnvironment::default(),
+            InstallEnvironment {
+                windows_app_deployment: true,
+                ..Default::default()
+            },
         ] {
-            item.name = name.into();
-            item.download_url = url.into();
+            for name in ["Example.MSIX", "Example.msixbundle"] {
+                item.name = name.into();
+                item.download_url = "https://example.invalid/opaque".into();
+                let action = env.actions(&item, host);
+                assert_eq!(action.install, A::RequiresInspection);
+                assert_eq!(action.update, A::RequiresInspection);
+                assert_eq!(action.uninstall, A::RequiresWindowsAppInstaller);
+                assert_eq!(action.download, A::Available);
+            }
+            // A package disguised behind another file name is never executed.
+            item.name = "Example.exe".into();
+            item.download_url = "https://example.invalid/Example%2eAPPXBUNDLE?download=1".into();
             let action = env.actions(&item, host);
             assert_eq!(action.install, A::RequiresWindowsAppInstaller);
-            assert_eq!(action.update, action.install);
-            assert_eq!(action.uninstall, action.install);
             assert_eq!(action.download, A::Available);
         }
-        let capable = InstallEnvironment {
-            windows_app_deployment: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            capable.actions(&item, host).install,
-            A::RequiresWindowsAppInstaller
-        );
-        item.name = "Example.msixbundle".into();
-        let supported = capable.actions(&item, host);
-        assert_eq!(supported.install, A::RequiresInspection);
-        assert_eq!(supported.update, A::RequiresInspection);
-        assert_eq!(supported.uninstall, A::RequiresWindowsAppInstaller);
         item.name = "Example-x64.exe".into();
         item.download_url = "https://example.invalid/Example-x64.exe".into();
-        assert!(env.actions(&item, host).install.can_attempt());
+        assert!(InstallEnvironment::default()
+            .actions(&item, host)
+            .install
+            .can_attempt());
     }
 
     #[test]
