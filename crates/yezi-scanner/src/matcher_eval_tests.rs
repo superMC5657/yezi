@@ -374,12 +374,7 @@ fn inverted_index_matches_full_catalog_in_bounded_time() {
 
 #[test]
 fn explicit_install_dir_recalls_legacy_clash_verge_name() {
-    let mut catalog = real_catalog();
-    let rev = catalog
-        .iter_mut()
-        .find(|item| item.id == "clash-verge-rev/clash-verge-rev")
-        .unwrap();
-    rev.install_dirs = vec!["Clash Verge".into()];
+    let catalog = real_catalog();
     let legacy = app(
         "Clash Verge",
         "1.7.7",
