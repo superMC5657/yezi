@@ -71,10 +71,15 @@ pub(super) fn remove(app: &InstalledApp, expected: &str) -> AppResult<()> {
     let stage = super::protected::private_builder()
         .prefix(".yezi-removing-")
         .tempdir_in(parent)
-        .map_err(|e| format!("无法准备删除应用程序包：{e}"))?;
-    isolate_in(app, expected, &stage.path().join(name), &allowed_roots())?;
-    stage
-        .close()
+        .map_err(|e| format!("无法准备删除应用程序包：{e}"))?
+        .keep();
+    if let Err(error) = isolate_in(app, expected, &stage.join(name), &allowed_roots(), true) {
+        // Non-recursive: cleans up if the move never happened or rolled back,
+        // and preserves the recovery copy when rollback also failed.
+        let _ = std::fs::remove_dir(&stage);
+        return Err(error);
+    }
+    super::protected::remove_dir_tree(&stage)
         .map_err(|e| format!("应用程序包已移出原位置，但未能删除：{e}").into())
 }
 
@@ -362,6 +367,8 @@ fn valid_identifier(id: Option<&str>) -> Option<&str> {
 #[derive(Deserialize)]
 struct ReceiptEntry {
     entry: String,
+    #[serde(default)]
+    info_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -375,13 +382,16 @@ enum StoredBundleReceipt {
 /// issued for. Apps update themselves (Sparkle replaces the whole bundle), so
 /// the exact snapshot is not required: the same app id, path, trusted parent
 /// directory and main program name with the same `CFBundleIdentifier` is the
-/// same product. Receipts issued before the identifier was recorded match a
-/// bundle that still has a valid identifier.
+/// same product. For legacy V1 receipts (which did not store a bundle
+/// identifier), destructive removal (`strict_v1 = true`) requires the recorded
+/// `Info.plist` digest to match, while non-destructive upgrades rely on
+/// publisher continuity and promote the receipt to V2.
 fn same_bundle(
     expected: &str,
     app: &InstalledApp,
     root: &Object,
     current: &Snapshot,
+    strict_v1: bool,
 ) -> AppResult<bool> {
     if expected == receipt(app, root, current)? {
         return Ok(true);
@@ -396,7 +406,13 @@ fn same_bundle(
         StoredBundleReceipt::V2(_, a, p, r, s, product) => {
             (a, p, r, s.entry, product.as_deref() == Some(id))
         }
-        StoredBundleReceipt::V1(_, a, p, r, s) => (a, p, r, s.entry, true),
+        StoredBundleReceipt::V1(_, a, p, r, s) => (
+            a,
+            p,
+            r,
+            s.entry,
+            !strict_v1 || (!s.info_sha256.is_empty() && s.info_sha256 == current.info_sha256),
+        ),
     };
     Ok(product_matches
         && app_id == app.app_id
@@ -410,7 +426,7 @@ fn same_bundle(
 pub(super) fn matches(app: &InstalledApp, expected: &str) -> AppResult<bool> {
     let (path, parent, id) = source(app, &update_roots(Some(app)))?;
     let snapshot = inspect(&parent, bundle_name(path)?, id.dev)?;
-    same_bundle(expected, app, &id, &snapshot)
+    same_bundle(expected, app, &id, &snapshot, true)
 }
 
 fn prove_in(app: &InstalledApp, roots: &[PathBuf]) -> AppResult<String> {
@@ -419,7 +435,13 @@ fn prove_in(app: &InstalledApp, roots: &[PathBuf]) -> AppResult<String> {
     receipt(app, &id, &snapshot)
 }
 
-fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]) -> AppResult<()> {
+fn isolate_in(
+    app: &InstalledApp,
+    expected: &str,
+    dest: &Path,
+    roots: &[PathBuf],
+    strict_v1: bool,
+) -> AppResult<()> {
     let (src, parent, parent_id) = source(app, roots)?;
     let name = bundle_name(src)?;
     let dest_name = bundle_name(dest)?;
@@ -429,7 +451,7 @@ fn isolate_in(app: &InstalledApp, expected: &str, dest: &Path, roots: &[PathBuf]
         return Err("应用程序包恢复目录不在同卷独立位置，未移动".into());
     }
     let snapshot = inspect(&parent, name, parent_id.dev)?;
-    if !same_bundle(expected, app, &parent_id, &snapshot)? {
+    if !same_bundle(expected, app, &parent_id, &snapshot, strict_v1)? {
         return Err("原应用程序包与安装凭据不符，未移动".into());
     }
     // Rename the entry in the held directory, not a reconstructed absolute
@@ -691,7 +713,7 @@ fn publish_with_hooks(
         }
         let (src, src_parent, src_id) = source(app, roots)?;
         let prior = inspect(&src_parent, bundle_name(src)?, src_id.dev)?;
-        if src_id != root_id || !same_bundle(expected, app, &src_id, &prior)? {
+        if src_id != root_id || !same_bundle(expected, app, &src_id, &prior, false)? {
             return Err("原应用程序包与升级凭据不符，未替换".into());
         }
         let incoming = new_snapshot.as_ref().ok_or("新版应用程序包无法核实")?;
@@ -721,7 +743,7 @@ fn publish_with_hooks(
         )?;
         // Rechecks the receipt at the actual source mutation and verifies the
         // object after the move. Do not attach a recursive cleanup guard.
-        if let Err(error) = isolate_in(app, expected, &backup, roots) {
+        if let Err(error) = isolate_in(app, expected, &backup, roots, false) {
             let _ = std::fs::remove_dir(&dir); // only succeeds if still empty
             return Err(error);
         }
@@ -911,7 +933,7 @@ mod tests {
         let neighbor = fixture.root.join("Keep.app");
         fs::create_dir(&neighbor).unwrap();
         let proof = prove_in(&fixture.app, &roots).unwrap();
-        isolate_in(&fixture.app, &proof, &fixture.backup, &roots).unwrap();
+        isolate_in(&fixture.app, &proof, &fixture.backup, &roots, true).unwrap();
         assert!(neighbor.is_dir());
         assert!(!Path::new(&fixture.app.install_path).exists());
         assert_eq!(
@@ -926,13 +948,13 @@ mod tests {
         let roots = [fixture.root.clone()];
         let proof = prove_in(&fixture.app, &roots).unwrap();
         fs::create_dir(&fixture.backup).unwrap();
-        assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots).is_err());
+        assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots, true).is_err());
         assert!(fixture.backup.is_dir());
         fs::remove_dir(&fixture.backup).unwrap();
 
         let main = Path::new(&fixture.app.install_path).join("Contents/MacOS/Fixture");
         other_product(&fixture.app);
-        assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots).is_err());
+        assert!(isolate_in(&fixture.app, &proof, &fixture.backup, &roots, true).is_err());
         assert!(main.exists());
         assert!(!fixture.backup.exists());
     }
@@ -962,7 +984,7 @@ mod tests {
         fs::write(&main, b"self-updated fixture").unwrap();
         fs::set_permissions(&main, fs::Permissions::from_mode(0o700)).unwrap();
         assert_ne!(prove_in(&fixture.app, &roots).unwrap(), proof);
-        isolate_in(&fixture.app, &proof, &fixture.backup, &roots).unwrap();
+        isolate_in(&fixture.app, &proof, &fixture.backup, &roots, true).unwrap();
         assert_eq!(
             fs::read(fixture.backup.join("Contents/MacOS/Fixture")).unwrap(),
             b"self-updated fixture"

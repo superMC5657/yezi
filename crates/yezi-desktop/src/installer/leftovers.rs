@@ -277,17 +277,89 @@ fn kept_backup_stores(state: &dyn InstallerHost) -> crate::AppResult<[std::path:
     ])
 }
 
-/// Reports whether any retained `quarantine/` stores or `.yezi-…` upgrade
-/// backups remain on disk or in uninstall history (across all pages).
+enum KeptBackupKind<'a> {
+    /// A historical recovery copy inside `<data_dir>/quarantine` or
+    /// `<data_dir>/backups/quarantine`, paired with its verified relative path.
+    Stored(&'a std::path::Path, std::path::PathBuf),
+    /// A committed previous upgrade copy inside a `.yezi-…` slot.
+    Parked,
+}
+
+fn safe_relative_under(
+    base: &std::path::Path,
+    target: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let rel = target.strip_prefix(base).ok()?;
+    if rel.as_os_str().is_empty()
+        || rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(rel.to_path_buf())
+}
+
+fn classify_kept_backup<'a>(
+    stores: &'a [std::path::PathBuf; 2],
+    kind: &str,
+    row: &History,
+    backup: &std::path::Path,
+) -> Option<KeptBackupKind<'a>> {
+    if kind == "previous" {
+        return (row.status == "available" && super::protected::previous_slot(backup).is_some())
+            .then_some(KeptBackupKind::Parked);
+    }
+    stores.iter().find_map(|store| {
+        safe_relative_under(store, backup).map(|rel| KeptBackupKind::Stored(store, rel))
+    })
+}
+
+/// Validates `store` itself and every intermediate directory along `rel` inside
+/// `store` (without rejecting junction ancestors above `data_dir`), then
+/// deletes `backup`. Missing directories count as already removed.
+fn remove_stored_backup(
+    store: &std::path::Path,
+    rel: &std::path::Path,
+    backup: &std::path::Path,
+) -> std::io::Result<()> {
+    match super::protected::check_real_dir_not_link(store)? {
+        None => return Ok(()),
+        Some(false) => return Err(std::io::Error::other("拒绝删除非普通目录或符号链接")),
+        Some(true) => {}
+    }
+    let mut cur = std::path::PathBuf::new();
+    if let Some(parent) = rel.parent() {
+        for component in parent.components() {
+            let std::path::Component::Normal(part) = component else {
+                return Err(std::io::Error::other("备份路径不规范"));
+            };
+            cur.push(part);
+            match super::protected::check_real_dir_not_link(&store.join(&cur))? {
+                None => return Ok(()),
+                Some(false) => return Err(std::io::Error::other("拒绝通过符号链接或联接删除备份")),
+                Some(true) => {}
+            }
+        }
+    }
+    match super::protected::remove_tree(backup) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Reports whether any retained `quarantine/` stores or committed `.yezi-…`
+/// upgrade backups remain on disk or in uninstall history (across all pages).
 pub fn has_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<bool> {
     let stores = kept_backup_stores(state)?;
     for store in &stores {
-        if let Ok(meta) = std::fs::symlink_metadata(store) {
-            if meta.file_type().is_dir()
-                && std::fs::read_dir(store).is_ok_and(|mut e| e.next().is_some())
-            {
-                return Ok(true);
-            }
+        if super::protected::check_real_dir_not_link(store)
+            .ok()
+            .flatten()
+            == Some(true)
+            && std::fs::read_dir(store).is_ok_and(|mut e| e.next().is_some())
+        {
+            return Ok(true);
         }
     }
     let db = state.db()?;
@@ -303,9 +375,7 @@ pub fn has_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<bool> {
             let Some(backup) = row.backup.as_deref().map(std::path::PathBuf::from) else {
                 continue;
             };
-            let stored = stores.iter().any(|store| backup.starts_with(store));
-            let parked = kind == "previous" && super::protected::previous_slot(&backup).is_some();
-            if stored || parked {
+            if classify_kept_backup(&stores, &kind, &row, &backup).is_some() {
                 return Ok(true);
             }
         }
@@ -317,8 +387,9 @@ pub fn has_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<bool> {
 }
 
 /// Deletes retained recovery copies from private `quarantine` stores under the
-/// data directory and parked previous versions in `.yezi-…` slots. Their
-/// history rows are kept, marked deleted. Registry exports are small and stay.
+/// data directory and committed parked previous versions in `.yezi-…` slots.
+/// Uncommitted in-flight upgrades (`status != "available"`) are never touched.
+/// Their history rows are kept, marked deleted. Registry exports stay.
 pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBackupCleanup> {
     let stores = kept_backup_stores(state)?;
     let mut report = KeptBackupCleanup::default();
@@ -343,18 +414,33 @@ pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBac
         let Some(backup) = row.backup.as_deref().map(std::path::PathBuf::from) else {
             continue;
         };
-        let stored = stores.iter().any(|store| backup.starts_with(store));
-        let parked = kind == "previous" && super::protected::previous_slot(&backup).is_some();
-        if !stored && !parked {
+        let Some(classification) = classify_kept_backup(&stores, &kind, &row, &backup) else {
             continue;
-        }
-        let result = if parked {
-            super::protected::discard_previous(&backup)
-        } else {
-            match super::protected::remove_tree(&backup) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                other => other,
+        };
+        let _app_lock = match &classification {
+            KeptBackupKind::Parked => {
+                let Ok(guard) = state.install_locks().try_acquire(&row.app_id) else {
+                    report.failed += 1;
+                    continue;
+                };
+                // Re-read under the app lock so a concurrent transition cannot be raced.
+                let latest = state
+                    .db()?
+                    .uninstall_detail(&id, &kind)?
+                    .and_then(|s| serde_json::from_str::<History>(&s).ok());
+                let Some(fresh) = latest.filter(|fresh| {
+                    fresh.status == "available" && fresh.backup.as_deref() == row.backup.as_deref()
+                }) else {
+                    continue;
+                };
+                row = fresh;
+                Some(guard)
             }
+            KeptBackupKind::Stored(_, _) => None,
+        };
+        let result = match classification {
+            KeptBackupKind::Parked => super::protected::discard_previous(&backup),
+            KeptBackupKind::Stored(store, rel) => remove_stored_backup(store, &rel, &backup),
         };
         if result.is_err() {
             report.failed += 1;
@@ -376,21 +462,13 @@ pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBac
     }
     // Orphans that no history row names; never follow a symlink/junction store.
     for store in stores {
-        let meta = match std::fs::symlink_metadata(&store) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
+        match super::protected::check_real_dir_not_link(&store) {
+            Ok(None) => continue,
+            Ok(Some(false)) | Err(_) => {
                 report.failed += 1;
                 continue;
             }
-        };
-        #[cfg(windows)]
-        let is_link = is_name_surrogate_path(&store).unwrap_or(true);
-        #[cfg(not(windows))]
-        let is_link = meta.file_type().is_symlink();
-        if is_link || !meta.file_type().is_dir() {
-            report.failed += 1;
-            continue;
+            Ok(Some(true)) => {}
         }
         match super::protected::remove_dir_tree(&store) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => report.failed += 1,

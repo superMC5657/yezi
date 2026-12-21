@@ -211,6 +211,32 @@ struct WindowsBinding {
 }
 
 #[cfg(windows)]
+fn resolve_official_registration(
+    lookup: Option<Result<super::paths::Registration, super::paths::RegistrationError>>,
+    resolve: super::UninstallerSource,
+    app: &InstalledApp,
+    cached: Option<&str>,
+) -> Result<(Option<super::paths::Registration>, String), String> {
+    match lookup {
+        Some(Ok(row)) => {
+            let cmd = row.command().to_owned();
+            Ok((Some(row), cmd))
+        }
+        // Contradictory live registration (e.g. MSI ProductCode mismatch) must
+        // never be bypassed by a cached command.
+        Some(Err(super::paths::RegistrationError::Contradictory(e))) => Err(e),
+        Some(Err(super::paths::RegistrationError::NotFound(e))) => {
+            Ok((None, cached.ok_or(e)?.to_owned()))
+        }
+        None => Ok((
+            None,
+            resolve(&app.app_name, &app.app_id, &app.install_path, cached)
+                .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?,
+        )),
+    }
+}
+
+#[cfg(windows)]
 fn identify_official(
     resolve: super::UninstallerSource,
     native: bool,
@@ -226,18 +252,12 @@ fn identify_official(
         .as_deref()
         .map(str::trim)
         .filter(|c| !c.is_empty());
-    let (registration, cmd) = match native.then(|| super::paths::Registration::current(app)) {
-        Some(Ok(row)) => {
-            let cmd = row.command().to_owned();
-            (Some(row), cmd)
-        }
-        Some(Err(e)) => (None, cached.ok_or(e)?.to_owned()),
-        None => (
-            None,
-            resolve(&app.app_name, &app.app_id, &app.install_path, cached)
-                .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?,
-        ),
-    };
+    let (registration, cmd) = resolve_official_registration(
+        native.then(|| super::paths::Registration::current(app)),
+        resolve,
+        app,
+        cached,
+    )?;
     if cmd.chars().any(char::is_control) || !cmd.matches('"').count().is_multiple_of(2) {
         return Err("官方卸载命令格式无效".into());
     }
@@ -1025,6 +1045,29 @@ mod tests {
         fs::remove_file(&exe).unwrap();
         let gone = identify_official(recorded, false, &app(&good)).unwrap();
         assert!(gone == plan);
+
+        // Contradictory live MSI registration must never fall back to a cached command,
+        // while a missing live registration still falls back to cached.
+        let cached_msi = "MsiExec.exe /X{43267239-105f-4021-9006-273ac8272000}";
+        let err = resolve_official_registration(
+            Some(Err(super::super::paths::RegistrationError::Contradictory(
+                "官方卸载命令指向的 MSI 产品与注册项不一致".into(),
+            ))),
+            recorded,
+            &app(cached_msi),
+            Some(cached_msi),
+        );
+        assert!(err.is_err());
+        let (_, fallback_cmd) = resolve_official_registration(
+            Some(Err(super::super::paths::RegistrationError::NotFound(
+                "未找到".into(),
+            ))),
+            recorded,
+            &app(cached_msi),
+            Some(cached_msi),
+        )
+        .unwrap();
+        assert_eq!(fallback_cmd, cached_msi);
     }
 
     #[test]

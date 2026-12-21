@@ -755,10 +755,20 @@ pub(super) struct Registration {
 const NATIVE_VIEW: u32 = 0x0100;
 
 #[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RegistrationError {
+    NotFound(String),
+    Contradictory(String),
+}
+
+#[cfg(any(windows, test))]
 impl Registration {
     #[cfg(windows)]
-    pub(super) fn current(app: &yezi_model::models::InstalledApp) -> Result<Self, String> {
-        let entries = registrations().map_err(|e| format!("无法核实官方卸载注册信息：{e}"))?;
+    pub(super) fn current(
+        app: &yezi_model::models::InstalledApp,
+    ) -> Result<Self, RegistrationError> {
+        let entries = registrations()
+            .map_err(|e| RegistrationError::NotFound(format!("无法核实官方卸载注册信息：{e}")))?;
         Self::for_app(entries, app)
     }
 
@@ -781,7 +791,10 @@ impl Registration {
         !key_is_product || product.eq_ignore_ascii_case(key_name)
     }
 
-    fn for_app(entries: Vec<Self>, app: &yezi_model::models::InstalledApp) -> Result<Self, String> {
+    fn for_app(
+        entries: Vec<Self>,
+        app: &yezi_model::models::InstalledApp,
+    ) -> Result<Self, RegistrationError> {
         let candidates = entries
             .iter()
             .map(|r| r.candidate.clone())
@@ -792,7 +805,11 @@ impl Registration {
             &app.app_id,
             &app.install_path,
         )
-        .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
+        .ok_or_else(|| {
+            RegistrationError::NotFound(
+                "未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」".into(),
+            )
+        })?;
         // Duplicates of the chosen command: prefer the registration that
         // points at this installation, then the native 64-bit view.
         let index = entries
@@ -807,14 +824,16 @@ impl Registration {
                 )
             })
             .map(|(i, _)| i)
-            .ok_or("未找到当前注册项")?;
+            .ok_or_else(|| RegistrationError::NotFound("未找到当前注册项".into()))?;
         if !entries[index].executable_binding_ok {
-            return Err("官方卸载命令指向的 MSI 产品与注册项不一致".into());
+            return Err(RegistrationError::Contradictory(
+                "官方卸载命令指向的 MSI 产品与注册项不一致".into(),
+            ));
         }
         entries
             .into_iter()
             .nth(index)
-            .ok_or_else(|| "未找到当前注册项".into())
+            .ok_or_else(|| RegistrationError::NotFound("未找到当前注册项".into()))
     }
 
     #[cfg(windows)]

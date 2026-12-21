@@ -413,6 +413,46 @@ fn files_listed_and_remove_never_traverse_a_linked_subdirectory() {
 }
 
 #[test]
+fn receiptless_manifest_must_list_main_executable_and_external_remove_checks_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app_id = "owner/incomplete";
+    let dir = tmp.path().join(super::sanitize_dir_name(app_id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("app.exe");
+    std::fs::write(&main, b"main-v1").unwrap();
+    std::fs::write(
+        dir.join(super::portable::YEZI_MANIFEST_FILE),
+        r#"{"schema":1,"files":[]}"#,
+    )
+    .unwrap();
+    let app = yezi_model::models::InstalledApp {
+        app_id: app_id.into(),
+        app_name: "Incomplete".into(),
+        version: "1.0.0".into(),
+        version_source: yezi_model::models::VersionSource::Auto,
+        installed_at: 1,
+        install_method: "portable_zip".into(),
+        install_scope: Some(yezi_model::models::InstallScope::YeziPortable),
+        install_path: main.display().to_string(),
+        asset_name: "incomplete.zip".into(),
+        asset_sha256: String::new(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    };
+    assert!(super::protected::Files::listed(&app, None).is_err());
+
+    // Identity-bound removal refuses if the file changed after authorization.
+    let single = tmp.path().join("tool.exe");
+    std::fs::write(&single, b"authorized-bytes").unwrap();
+    let proof = super::single_file::proof(&single).unwrap();
+    let files = super::protected::Files::one(&single, &proof).unwrap();
+    std::fs::write(&single, b"replaced-bytes").unwrap();
+    assert!(files.remove().is_err());
+    assert_eq!(std::fs::read(&single).unwrap(), b"replaced-bytes");
+}
+
+#[test]
 fn test_expand_env_path_and_portable_dir() {
     let expanded = expand_env_path("C:\\Custom\\Path");
     assert_eq!(expanded, PathBuf::from("C:\\Custom\\Path"));

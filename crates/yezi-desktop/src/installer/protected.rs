@@ -132,7 +132,24 @@ impl Files {
             return Err("无法核实便携安装目录".into());
         }
         let listed = match (listed_files(&root), &bound) {
-            (Ok(listed), _) => listed,
+            (Ok(listed), None) => {
+                let main = Path::new(app.install_path.trim_matches('"'))
+                    .strip_prefix(&root)
+                    .map_err(|_| "安装清单中没有主程序")?;
+                let has_main = listed.iter().any(|p| {
+                    if cfg!(windows) {
+                        p.to_string_lossy()
+                            .eq_ignore_ascii_case(&main.to_string_lossy())
+                    } else {
+                        p == main
+                    }
+                });
+                if !has_main {
+                    return Err("安装清单中没有主程序".into());
+                }
+                listed
+            }
+            (Ok(listed), Some(_)) => listed,
             // A damaged manifest falls back to what the receipt recorded.
             (Err(_), Some(bound)) => bound.entries.keys().cloned().collect(),
             (Err(e), None) => return Err(e),
@@ -207,7 +224,7 @@ impl Files {
     pub fn remove(&self) -> AppResult<()> {
         let mut dirs = BTreeSet::new();
         let mut safe_dirs = std::collections::HashSet::new();
-        for rel in self.entries.keys() {
+        for (rel, expected) in &self.entries {
             if !safe_subdirectories(&self.root, rel, &mut safe_dirs)
                 .map_err(|e| format!("{}：{e}", rel.display()))?
             {
@@ -225,6 +242,9 @@ impl Files {
                 .map_err(|e| format!("{}：{e}", rel.display()))?
             {
                 continue;
+            }
+            if !expected.is_empty() && proof(&path)? != *expected {
+                return Err("程序身份已变化，请重新核对或选择「从列表移除」".into());
             }
             remove_file(&path).map_err(|e| {
                 format!(
@@ -277,10 +297,27 @@ impl Files {
     }
 }
 
+/// Checks whether `dir` itself is a real directory (not a symlink or Windows
+/// directory junction), without rejecting junction ancestors above it.
+/// Returns `Ok(None)` if `dir` does not exist, `Ok(Some(true))` if it is a
+/// real non-link directory, and `Ok(Some(false))` if it is a link or non-dir.
+pub(super) fn check_real_dir_not_link(dir: &Path) -> io::Result<Option<bool>> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    #[cfg(windows)]
+    let is_link = super::leftovers::is_name_surrogate_path(dir)?;
+    #[cfg(not(windows))]
+    let is_link = meta.file_type().is_symlink();
+    Ok(Some(!is_link && meta.file_type().is_dir()))
+}
+
 /// Verifies that every intermediate directory along `rel` inside `root` is a
 /// real directory (never a symlink or Windows directory junction), caching
 /// already-verified subdirectories across the manifest traversal.
-fn safe_subdirectories(
+pub(super) fn safe_subdirectories(
     root: &Path,
     rel: &Path,
     verified: &mut std::collections::HashSet<PathBuf>,
@@ -353,6 +390,21 @@ fn listed_files(root: &Path) -> AppResult<Vec<PathBuf>> {
 
 /// Returns the enclosing `.yezi-…` upgrade slot directory for `backup`, if any.
 pub(super) fn previous_slot(backup: &Path) -> Option<&Path> {
+    if backup
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    let name = backup.file_name()?;
+    if name.is_empty()
+        || !matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
+    {
+        return None;
+    }
     backup.parent().filter(|slot| {
         slot.file_name()
             .and_then(|n| n.to_str())
@@ -423,6 +475,11 @@ pub(super) fn remove_tree(path: &Path) -> io::Result<()> {
 /// is accepted.
 pub(super) fn discard_previous(backup: &Path) -> io::Result<()> {
     let slot = previous_slot(backup).ok_or_else(|| io::Error::other("不是 YeZi 升级备份位置"))?;
+    match check_real_dir_not_link(slot)? {
+        None => return Ok(()),
+        Some(false) => return Err(io::Error::other("拒绝删除非普通目录或符号链接")),
+        Some(true) => {}
+    }
     match remove_tree(backup) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}

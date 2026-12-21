@@ -443,6 +443,9 @@ fn official_win32_removal_resolves_the_exact_product_and_registry_view() {
             }
         }
         let wrong = if machine { USER } else { MACHINE_X86 };
-        assert!(Registration::for_app(vec![row((machine, view, dir, key), wrong)], &app).is_err());
+        assert!(matches!(
+            Registration::for_app(vec![row((machine, view, dir, key), wrong)], &app),
+            Err(super::RegistrationError::Contradictory(_))
+        ));
     }
 }

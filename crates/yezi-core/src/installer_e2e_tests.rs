@@ -2050,6 +2050,99 @@ async fn kept_backups_from_earlier_versions_are_deleted_and_marked() {
 }
 
 #[tokio::test]
+async fn kept_backup_cleanup_preserves_uncommitted_upgrades_and_refuses_linked_stores() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+    // An in-flight upgrade writes kind='previous' with status='needs_review' before switching.
+    let active_slot = portable_dir.join(".yezi-portable-recovery-live");
+    let active_backup = active_slot.join("previous");
+    std::fs::create_dir_all(&active_backup).unwrap();
+    std::fs::write(active_backup.join("app.exe"), b"v1-live").unwrap();
+    // A committed upgrade whose app lock is currently held must also be skipped.
+    let locked_slot = portable_dir.join(".yezi-portable-recovery-locked");
+    let locked_backup = locked_slot.join("previous");
+    std::fs::create_dir_all(&locked_backup).unwrap();
+    std::fs::write(locked_backup.join("app.exe"), b"v1-locked").unwrap();
+    // A quarantine store replaced by a link/junction must never redirect deletion.
+    let outside = tmp.path().join("outside-target");
+    std::fs::create_dir_all(&outside).unwrap();
+    let victim_dir = outside.join("op-linked");
+    std::fs::create_dir_all(&victim_dir).unwrap();
+    std::fs::write(victim_dir.join("keep.txt"), b"precious").unwrap();
+    let quarantine_link = tmp.path().join("quarantine");
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &quarantine_link.display().to_string(),
+                &outside.display().to_string(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &quarantine_link).unwrap();
+
+    let row = |id: &str, app_id: &str, status: &str, backup: &Path| {
+        serde_json::json!({
+            "id":id,"app_id":app_id,"name":"Tool","created":1,"target":"t",
+            "backup":backup,"status":status
+        })
+        .to_string()
+    };
+    {
+        let db = state.db().unwrap();
+        db.save_uninstall_history(
+            "live-prev",
+            "previous",
+            &row("live-prev", "demo/live", "needs_review", &active_backup),
+        )
+        .unwrap();
+        db.save_uninstall_history(
+            "locked-prev",
+            "previous",
+            &row("locked-prev", "demo/locked", "available", &locked_backup),
+        )
+        .unwrap();
+        db.save_uninstall_history(
+            "linked-op",
+            "operation",
+            &row(
+                "linked-op",
+                "demo/linked",
+                "removed",
+                &quarantine_link.join("op-linked"),
+            ),
+        )
+        .unwrap();
+    }
+    let state = std::sync::Arc::new(state);
+    // Only committed records (locked-prev) or stored rows count; needs_review alone would not.
+    assert!(crate::services::has_kept_backups(&state).await.unwrap());
+    let _held = state.install_locks.try_acquire("demo/locked").unwrap();
+    let report = crate::services::clear_kept_backups(&state).await.unwrap();
+    assert_eq!(report.removed, 0);
+    assert!(report.failed >= 2);
+    // Uncommitted live upgrade rollback copy and history status are completely untouched.
+    assert!(active_backup.join("app.exe").exists());
+    // Locked app's backup was skipped while the app lock was held.
+    assert!(locked_backup.join("app.exe").exists());
+    // Linked quarantine store never touched outside files.
+    assert_eq!(
+        std::fs::read(victim_dir.join("keep.txt")).unwrap(),
+        b"precious"
+    );
+    let history = crate::installer::leftovers::history(state.as_ref()).unwrap();
+    let live_row = history.iter().find(|r| r.id == "live-prev").unwrap();
+    assert_eq!(live_row.status, "needs_review");
+    assert!(live_row.backup.is_some());
+}
+
+#[tokio::test]
 async fn e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest() {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, portable_dir) = setup_state(tmp.path());

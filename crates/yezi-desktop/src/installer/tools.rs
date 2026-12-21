@@ -136,16 +136,19 @@ pub(super) fn removal_files(
     let owned =
         instance.ownership == "yezi" && app.install_scope == Some(InstallScope::YeziPortable);
     // YeZi placed this file at this path; a self-update since then does not
-    // change who owns it. The removal acts on the file as it is now.
-    let proof = match instance.layout.as_str() {
+    // change who owns it. Verify ownership/existence now, and pass an empty
+    // identity proof so `Files::remove` does not re-hash self-managed files.
+    match instance.layout.as_str() {
         "appimage" if owned => {
             protected::owned(state, &app.app_id, path)?;
-            single_file::proof(path)?
+            single_file::proof(path)?;
         }
-        "single_file" if owned => exact(state, app)?,
+        "single_file" if owned => {
+            exact(state, app)?;
+        }
         _ => return Err(DENIED.into()),
-    };
-    Files::one(path, &proof)
+    }
+    Files::one(path, "")
 }
 
 pub(super) fn external_file(app: &InstalledApp, instance: &Installation) -> bool {
