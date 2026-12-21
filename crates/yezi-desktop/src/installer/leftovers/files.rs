@@ -1,5 +1,9 @@
 //! The reviewed object is the source of the rename. No shell delete or
 //! cross-volume copy/delete fallback. Destination replacement is always off.
+//!
+//! Only the object itself must not be a link: ancestors may be OneDrive or
+//! junction folders, the volume may be removable or mapped, and benign
+//! metadata streams such as `Zone.Identifier` are accepted.
 use super::policy;
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,7 +17,9 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Directory snapshots are bounded by node count; their byte budget only
+/// guards against pathological trees. Single files are hashed in a stream.
+const MAX_DIR_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_NODES: usize = 64;
 const ACCESS: u32 = 0x1 | 0x80 | 0x20000; // READ_DATA / LIST_DIRECTORY, READ_ATTRIBUTES, READ_CONTROL
 pub(super) const REMOVE: u32 = 0x10000;
@@ -28,13 +34,14 @@ pub(super) fn validate(path: &Path) -> io::Result<()> {
         .filter(|s| policy::local_path(s))
         .ok_or_else(unsafe_path)?;
     let root: Vec<_> = s[..3].encode_utf16().chain([0]).collect();
-    // SAFETY: NUL-terminated, local drive root.
-    if unsafe { GetDriveTypeW(root.as_ptr()) } != 3 {
+    // SAFETY: NUL-terminated drive root. Fixed, removable, mapped and RAM
+    // disks are all ordinary install locations; only a missing root is not.
+    if matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 0 | 1) {
         return Err(unsafe_path());
     }
     Ok(())
 }
-fn matches_path(file: &File, path: &Path) -> io::Result<()> {
+fn final_path(file: &File) -> io::Result<String> {
     let mut buf = vec![0u16; 32768];
     // SAFETY: live file, writable UTF-16 buffer, length in code units.
     let n = unsafe {
@@ -43,18 +50,47 @@ fn matches_path(file: &File, path: &Path) -> io::Result<()> {
     if n == 0 || n >= buf.len() {
         return Err(unsafe_path());
     }
-    let actual = String::from_utf16(&buf[..n]).map_err(|_| unsafe_path())?;
-    if actual
-        .strip_prefix(r"\\?\")
-        .is_none_or(|s| !s.eq_ignore_ascii_case(path.to_str().unwrap_or_default()))
-    {
+    String::from_utf16(&buf[..n]).map_err(|_| unsafe_path())
+}
+/// The handle must name `path` itself. Ancestors are resolved first, so a
+/// junction or OneDrive folder above the object does not count as a change.
+fn matches_path(file: &File, path: &Path) -> io::Result<()> {
+    let actual = final_path(file)?;
+    let expected = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => fs::canonicalize(parent)?.join(name),
+        _ => fs::canonicalize(path)?,
+    };
+    let expected = expected.to_str().ok_or_else(unsafe_path)?;
+    if !actual.eq_ignore_ascii_case(expected) {
         return Err(unsafe_path());
     }
     Ok(())
 }
+/// Symbolic links and junctions redirect a name; cloud placeholders, WOF
+/// compression and deduplication are ordinary file storage.
+fn is_name_surrogate(file: &File) -> io::Result<bool> {
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(false);
+    }
+    // SAFETY: the structure has no invalid bit patterns; the handle is live.
+    let tag = unsafe {
+        let mut info: FILE_ATTRIBUTE_TAG_INFO = std::mem::zeroed();
+        if GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        info.ReparseTag
+    };
+    Ok(tag & 0x2000_0000 != 0)
+}
 pub(super) fn identity(file: &File) -> io::Result<[u64; 4]> {
     let meta = file.metadata()?;
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if is_name_surrogate(file)? {
         return Err(unsafe_path());
     }
     // SAFETY: the file outlives the call; the structure has no invalid bit patterns.
@@ -65,9 +101,7 @@ pub(super) fn identity(file: &File) -> io::Result<[u64; 4]> {
         }
         info
     };
-    if (meta.is_file() && info.nNumberOfLinks != 1)
-        || (info.nFileIndexLow == 0 && info.nFileIndexHigh == 0)
-    {
+    if meta.is_file() && info.nNumberOfLinks != 1 {
         return Err(unsafe_path());
     }
     Ok([
@@ -78,20 +112,46 @@ pub(super) fn identity(file: &File) -> io::Result<[u64; 4]> {
     ])
 }
 
-// Reject named data streams even when the submitted path uses no colon.
-// A fixed buffer suffices for the single permitted unnamed stream. Any
-// overflow or unavailable stream inventory is a refusal, not an empty list.
+// Browsers, SmartScreen, cloud clients and scanners attach small metadata
+// streams. Those are accepted; a large or unrecognized named stream can hide
+// content outside the proof and is still refused.
+const BENIGN_STREAMS: &[&str] = &[
+    "zone.identifier",
+    "smartscreen",
+    "ms-properties",
+    "oecustomproperty",
+    "encryptable",
+    "afp_afpinfo",
+    "afp_resource",
+    "com.dropbox.attrs",
+    "com.dropbox.attributes",
+    "{4c8cc155-6c1e-11d1-8e41-00c04fb9386d}",
+];
+const SMALL_STREAM_BYTES: i64 = 64 * 1024;
+
+fn benign_stream(name: &str, size: i64) -> bool {
+    let Some(name) = name
+        .strip_prefix(':')
+        .and_then(|n| n.strip_suffix(":$DATA"))
+    else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    BENIGN_STREAMS.contains(&lower.as_str()) || (0..=SMALL_STREAM_BYTES).contains(&size)
+}
+
 fn no_extra_streams(file: &File, directory: bool) -> io::Result<()> {
-    let mut buf = [0u64; 64];
-    // SAFETY: the aligned buffer is large enough for FILE_STREAM_INFO and
-    // the only accepted stream name. Check its exact byte count before use.
+    let mut buf = vec![0u64; 8192];
+    // SAFETY: the aligned buffer receives a FILE_STREAM_INFO chain; every
+    // entry offset and name length is bounds-checked before it is read.
     unsafe {
-        let ptr = buf.as_mut_ptr().cast::<FILE_STREAM_INFO>();
+        let base = buf.as_mut_ptr().cast::<u8>();
+        let len = std::mem::size_of_val(&buf[..]);
         if GetFileInformationByHandleEx(
             file.as_raw_handle(),
             FileStreamInfo,
-            ptr.cast(),
-            std::mem::size_of_val(&buf) as u32,
+            base.cast(),
+            len as u32,
         ) == 0
         {
             let error = io::Error::last_os_error();
@@ -100,15 +160,29 @@ fn no_extra_streams(file: &File, directory: bool) -> io::Result<()> {
             } // ERROR_HANDLE_EOF
             return Err(error);
         }
-        let default: Vec<_> = "::$DATA".encode_utf16().collect();
-        if (*ptr).NextEntryOffset != 0
-            || (*ptr).StreamNameLength as usize != default.len() * 2
-            || std::slice::from_raw_parts(
-                std::ptr::addr_of!((*ptr).StreamName).cast::<u16>(),
-                default.len(),
-            ) != default
-        {
-            return Err(unsafe_path());
+        let header = std::mem::offset_of!(FILE_STREAM_INFO, StreamName);
+        let mut offset = 0usize;
+        loop {
+            if offset + header > len {
+                return Err(unsafe_path());
+            }
+            let entry = base.add(offset).cast::<FILE_STREAM_INFO>();
+            let name_bytes = (*entry).StreamNameLength as usize;
+            if offset + header + name_bytes > len {
+                return Err(unsafe_path());
+            }
+            let name = std::slice::from_raw_parts(
+                std::ptr::addr_of!((*entry).StreamName).cast::<u16>(),
+                name_bytes / 2,
+            );
+            let name = String::from_utf16(name).map_err(|_| unsafe_path())?;
+            if name != "::$DATA" && !benign_stream(&name, (*entry).StreamSize) {
+                return Err(unsafe_path());
+            }
+            match (*entry).NextEntryOffset as usize {
+                0 => break,
+                next => offset += next,
+            }
         }
     }
     Ok(())
@@ -133,23 +207,51 @@ pub(super) fn open(path: &Path, is_dir: bool, access: u32, share: u32) -> io::Re
     verify(&f, path, is_dir)?;
     Ok(f)
 }
+/// Pin every component of `path` against rename. Only `path` itself is
+/// verified as a plain directory; ancestors may be links or cloud folders.
 pub(in crate::installer) fn pin_path(path: &Path, create: bool) -> io::Result<Vec<File>> {
+    pin_chain(path, create, true)
+}
+fn pin_chain(path: &Path, create: bool, strict_leaf: bool) -> io::Result<Vec<File>> {
     validate(path)?;
     let mut pins = vec![];
-    for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+    let chain = path.ancestors().collect::<Vec<_>>();
+    for p in chain.into_iter().rev() {
         if create && !p.try_exists()? {
             fs::create_dir(p)?;
         }
         // LIST_DIRECTORY participates in share checks; attributes alone do not.
-        pins.push(open(p, true, 0, FILE_SHARE_READ | FILE_SHARE_WRITE)?);
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+        pins.push(if strict_leaf && p == path {
+            open(p, true, 0, share)?
+        } else {
+            open_ancestor(p, share)?
+        });
     }
     Ok(pins)
 }
+fn open_ancestor(path: &Path, share: u32) -> io::Result<File> {
+    let f = File::options()
+        .access_mode(ACCESS)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Err(unsafe_path());
+    }
+    Ok(f)
+}
+/// Pin the directories above a file. The file is the verified object, so its
+/// parent may itself be a junction or cloud folder.
 fn parents(path: &Path) -> io::Result<Vec<File>> {
     validate(path)?;
-    pin_path(path.parent().ok_or_else(unsafe_path)?, false)
+    pin_chain(path.parent().ok_or_else(unsafe_path)?, false, false)
 }
-fn digest(mut file: &File, remaining: &mut u64) -> io::Result<String> {
+fn digest(file: &File) -> io::Result<String> {
+    let mut unbounded = u64::MAX;
+    digest_within(file, &mut unbounded)
+}
+fn digest_within(mut file: &File, remaining: &mut u64) -> io::Result<String> {
     use std::io::Seek;
     let meta = file.metadata()?;
     let id = identity(file)?;
@@ -175,25 +277,26 @@ fn digest(mut file: &File, remaining: &mut u64) -> io::Result<String> {
     ))?)
 }
 
-/// Keep the exact downloaded bytes and all path components stable across a
-/// possibly delayed Windows consent dialog, without applying leftover scan limits.
-pub(in crate::installer) fn pin_downloaded(path: &Path, sha: &str) -> io::Result<Vec<File>> {
-    let mut pins = parents(path)?;
-    let mut file = open(path, false, 0, FILE_SHARE_READ)?;
+/// Confirm the downloaded bytes immediately before handing them to an
+/// installer. No handle is kept: self-extracting installers, scanners and
+/// temp cleanup must be able to open, share and remove the file meanwhile.
+pub(in crate::installer) fn verify_downloaded(path: &Path, sha: &str) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(unsafe_path());
+    }
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut hash)?;
     if !hex::encode(hash.finalize()).eq_ignore_ascii_case(sha) {
-        return Err(unsafe_path());
+        return Err(io::Error::other("安装包内容与已校验的下载不一致"));
     }
-    pins.push(file);
-    Ok(pins)
+    Ok(())
 }
 
 pub(in crate::installer) fn pin_program(path: &Path, expected: &str) -> io::Result<Vec<File>> {
     let mut pins = parents(path)?;
     let handle = open(path, false, 0, FILE_SHARE_READ)?;
-    let mut remaining = MAX_BYTES;
-    if digest(&handle, &mut remaining)? != expected {
+    if digest(&handle)? != expected {
         return Err(unsafe_path());
     }
     pins.push(handle);
@@ -202,8 +305,7 @@ pub(in crate::installer) fn pin_program(path: &Path, expected: &str) -> io::Resu
 
 pub(in crate::installer) fn file_proof(path: &Path) -> io::Result<String> {
     let _pins = parents(path)?;
-    let mut remaining = MAX_BYTES;
-    digest(&open(path, false, 0, FILE_SHARE_READ)?, &mut remaining)
+    digest(&open(path, false, 0, FILE_SHARE_READ)?)
 }
 
 fn rename(file: &File, dest: &Path) -> io::Result<()> {
@@ -270,15 +372,13 @@ pub(in crate::installer) fn quarantine_file(
     let _backup = parents(dest)?;
     let f = open(path, false, REMOVE, FILE_SHARE_READ)?;
     let created = f.metadata()?.created()?;
-    let mut remaining = MAX_BYTES;
-    if digest(&f, &mut remaining)? != expected {
+    if digest(&f)? != expected {
         return Err(unsafe_path());
     }
     rename(&f, dest)?;
-    let mut budget = MAX_BYTES;
     if preserve_created(&f, created).is_err()
         || verify(&f, dest, false).is_err()
-        || digest(&f, &mut budget).as_deref().ok() != Some(expected)
+        || digest(&f).as_deref().ok() != Some(expected)
     {
         let _ = rename(&f, path).and_then(|()| preserve_created(&f, created));
         return Err(io::Error::other("隔离结果待核对，请检查已登记的恢复路径"));
@@ -299,7 +399,7 @@ fn snapshot(dir: &File, path: &Path, exclude: Option<&Path>) -> io::Result<([u8;
         names.push(entry?.file_name());
     }
     names.sort();
-    let mut budget = MAX_BYTES;
+    let mut budget = MAX_DIR_BYTES;
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&identity(dir)?)?);
     for name in names {
@@ -312,9 +412,12 @@ fn snapshot(dir: &File, path: &Path, exclude: Option<&Path>) -> io::Result<([u8;
             .filter(|s| policy::owned_child(s))
             .ok_or_else(|| io::Error::other("存在其他程序、子目录或未归属数据"))?;
         let child = open(&p, false, 0, FILE_SHARE_READ)?;
-        hash.update(serde_json::to_vec(&(s, digest(&child, &mut budget)?))?);
+        hash.update(serde_json::to_vec(&(
+            s,
+            digest_within(&child, &mut budget)?,
+        ))?);
     }
-    Ok((hash.finalize().into(), MAX_BYTES - budget))
+    Ok((hash.finalize().into(), MAX_DIR_BYTES - budget))
 }
 pub(super) fn directory(path: &Path, exclude: Option<&Path>) -> io::Result<([u8; 32], u64)> {
     let _origin = parents(path)?;
@@ -588,5 +691,58 @@ mod tests {
         fs::remove_file(link).unwrap();
         quarantine_dir(&tree, &dest, &hash).unwrap();
         assert_eq!(fs::read(dest.join("LICENSE")).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn download_metadata_streams_pass_but_hidden_payload_streams_do_not() {
+        let dir = yezi_net::test_support::private_tempdir();
+        let path = dir.path().join("setup.exe");
+        fs::write(&path, b"program").unwrap();
+        let mut zone = path.as_os_str().to_owned();
+        zone.push(":Zone.Identifier");
+        fs::write(&zone, "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        let mut screen = path.as_os_str().to_owned();
+        screen.push(":SmartScreen");
+        fs::write(&screen, "Anaheim").unwrap();
+        file_proof(&path).unwrap();
+        let mut hidden = path.as_os_str().to_owned();
+        hidden.push(":payload");
+        fs::write(&hidden, vec![0u8; 128 * 1024]).unwrap();
+        assert!(file_proof(&path).is_err());
+    }
+
+    #[test]
+    fn junction_ancestors_are_accepted_but_a_junction_target_is_not() {
+        let dir = yezi_net::test_support::private_tempdir();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("tool.exe"), b"program").unwrap();
+        let link = dir.path().join("OneDrive");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+        let through = link.join("tool.exe");
+        let proof = file_proof(&through).unwrap();
+        assert_eq!(file_proof(&real.join("tool.exe")).unwrap(), proof);
+        assert!(pin_path(&link, false).is_err());
+        assert!(open(&link, true, REMOVE, FILE_SHARE_READ).is_err());
+        assert!(pin_path(&real, false).is_ok());
+    }
+
+    #[test]
+    fn verified_download_is_not_held_open_for_the_installer() {
+        let dir = yezi_net::test_support::private_tempdir();
+        let path = dir.path().join("setup.msi");
+        fs::write(&path, b"package").unwrap();
+        let sha = hex::encode(Sha256::digest(b"package"));
+        verify_downloaded(&path, &sha).unwrap();
+        // No pin remains: an installer may rewrite or delete its own file.
+        fs::write(&path, b"changed").unwrap();
+        assert!(verify_downloaded(&path, &sha).is_err());
+        fs::remove_file(&path).unwrap();
     }
 }

@@ -1,6 +1,6 @@
 # Issue 03: 放宽 Windows 文件系统洁癖检查与静态依赖审查
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 ## 背景与痛点
@@ -39,10 +39,16 @@ Blocked by: none
 
 ## 验收标准
 
-- [ ] 带 `:Zone.Identifier:$DATA` ADS 的 Windows 文件可正常通过路径校验、安装、升级与卸载。
-- [ ] 祖先路径含重解析点（模拟 OneDrive/Junction）或体积 > 256 MB 的文件不再被误杀，且目标叶节点为符号链接时破坏性删除依然被阻断。
-- [ ] 32 位 Windows 便携 EXE（依赖 `d3d11.dll`/`shcore.dll` 等系统库）和含大体积 DLL（> 64 MB）或子目录 DLL 的便携包在 64 位 Windows 上可正常部署。
-- [ ] PE/ELF/Mach-O 校验不再把超大文件一次性读满内存。
-- [ ] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::single_file installer::portable installer::leftovers`。
+- [x] 带 `:Zone.Identifier:$DATA` ADS 的 Windows 文件可正常通过路径校验、安装、升级与卸载。
+- [x] 祖先路径含重解析点（模拟 OneDrive/Junction）或体积 > 256 MB 的文件不再被误杀，且目标叶节点为符号链接时破坏性删除依然被阻断。
+- [x] 32 位 Windows 便携 EXE（依赖 `d3d11.dll`/`shcore.dll` 等系统库）和含大体积 DLL（> 64 MB）或子目录 DLL 的便携包在 64 位 Windows 上可正常部署。
+- [x] PE/ELF/Mach-O 校验不再把超大文件一次性读满内存。
+- [x] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::single_file installer::portable installer::leftovers`。
 
 ## Comments
+
+- `leftovers/files.rs`：盘符只拒绝无根/未知卷（固定、可移动、映射、RAM 盘均放行）；命名数据流放行 `Zone.Identifier`/`SmartScreen`/云盘与常见元数据流及任意 ≤64 KiB 的 `$DATA` 流，其他大体积隐藏流仍拒绝；祖先目录（含文件的父目录）改为不校验重解析点的固定句柄，只有被操作对象自身拒绝名称代理型重解析点（符号链接/联接），云占位、WOF 压缩、去重文件放行；路径比对改为“规范化父目录 + 名称”，联接祖先不再视为身份变化。单文件 SHA-256 全部流式且无大小上限；目录快照仅保留节点上限，字节预算放大到 16 GiB。
+- `pin_downloaded` 改为 `verify_downloaded`：MSI/MSIX/Setup EXE 启动前流式复核摘要，不在安装器运行期间持有任何句柄。
+- `single_file.rs`：PE/ELF/Mach-O 结构校验改为只读内存映射，不再整读进 `Vec` 也不设 256 MB 上限；便携目录不再做静态 DLL 图谱检查（`windows_libraries.rs` 已删除）；单文件导入非系统库只记日志，仅保留 VC++ 运行库同目录侧载提示；系统库表补充 `d3d11`/`dxgi`/`opengl32`/`shcore`/`combase`/`winspool.drv` 等与 `ext-ms-win-*`。`portable.rs` 用户文件复制以实测大小为界，移除 256 MB 上限。
+- 回归：`download_metadata_streams_pass_but_hidden_payload_streams_do_not`、`junction_ancestors_are_accepted_but_a_junction_target_is_not`、`verified_download_is_not_held_open_for_the_installer`；`portable_pe_requires_a_matching_program_but_not_a_static_dll_graph` 取代原 DLL 图谱用例（入口格式/架构/安装器/库仍拒绝；缺失或异架构子目录 DLL 放行；单文件非系统导入放行）；VC 运行库用例改为校验侧载识别。忽略态的 COFF 链接用例同步改为缺依赖可安装。>256 MB 未单独造大文件（调试构建下哈希过慢），由移除上限的代码路径覆盖。
+- 本机 Windows：`cargo test -p yezi-desktop -p yezi-core` 全绿，clippy `-D warnings` 通过。Linux 交叉检查因本机缺 OpenSSL 无法构建，未执行。

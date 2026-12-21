@@ -149,7 +149,7 @@ pub(super) fn download_stage() -> std::io::Result<tempfile::TempDir> {
 }
 
 // Windows can supply an 8.3 alias in TEMP. Expand only the system temp root
-// before creating the stage. Keep reparse points visible to pin_downloaded.
+// before creating the stage. Keep reparse points visible to the staged-file checks.
 #[cfg(windows)]
 fn expand_temp_alias(root: PathBuf) -> std::io::Result<PathBuf> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};

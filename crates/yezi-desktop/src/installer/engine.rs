@@ -1675,17 +1675,13 @@ impl InstallEngine {
                 let reader = env.external_evidence;
 
                 #[cfg(windows)]
-                let _native_pin = if appx || *kind == AssetKind::Msi {
+                if appx || *kind == AssetKind::Msi {
                     let (source, digest) = (dest_path.to_owned(), sha256.to_owned());
-                    Some(
-                        super::run_blocking(move || {
-                            super::leftovers::pin_downloaded(&source, &digest)
-                        })
-                        .await??,
-                    )
-                } else {
-                    None
-                };
+                    super::run_blocking(move || {
+                        super::leftovers::verify_downloaded(&source, &digest)
+                    })
+                    .await??;
+                }
                 // The same sealed bytes define the expected package and reach the OS.
                 #[cfg(target_os = "linux")]
                 let sealed_rpm = if *kind == AssetKind::Rpm {
@@ -1806,24 +1802,19 @@ impl InstallEngine {
                 }
                 if !replay {
                     #[cfg(windows)]
-                    let _wizard_pins = if !appx && *kind == AssetKind::SetupExe {
+                    if !appx && *kind == AssetKind::SetupExe {
                         let source = dest_path.to_path_buf();
                         let digest = sha256.to_owned();
-                        match super::run_blocking(move || {
-                            super::leftovers::pin_downloaded(&source, &digest)
+                        if let Err(err) = super::run_blocking(move || {
+                            super::leftovers::verify_downloaded(&source, &digest)
                         })
                         .await?
                         {
-                            Ok(hold) => Some(hold),
-                            Err(err) => {
-                                let err = crate::AppError::from(err);
-                                check.returned(state, &err)?;
-                                return Err(err);
-                            }
+                            let err = crate::AppError::from(err);
+                            check.returned(state, &err)?;
+                            return Err(err);
                         }
-                    } else {
-                        None
-                    };
+                    }
 
                     if let Err(error) = (env.run_external_installer)(dest_path, kind, &app_id).await
                     {

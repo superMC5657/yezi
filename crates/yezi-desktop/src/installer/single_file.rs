@@ -2,7 +2,6 @@
 mod elf_runtime;
 mod macos_libraries;
 mod macos_slices;
-pub(super) mod windows_libraries;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -228,38 +227,59 @@ fn system_library(os: DetectedOs, name: &str) -> bool {
             matches!(
                 name.as_str(),
                 "advapi32.dll"
+                    | "avrt.dll"
                     | "bcrypt.dll"
                     | "bcryptprimitives.dll"
                     | "cabinet.dll"
                     | "cfgmgr32.dll"
+                    | "combase.dll"
                     | "comctl32.dll"
                     | "comdlg32.dll"
                     | "crypt32.dll"
                     | "cryptbase.dll"
+                    | "d2d1.dll"
+                    | "d3d9.dll"
+                    | "d3d11.dll"
+                    | "d3d12.dll"
+                    | "d3dcompiler_47.dll"
                     | "dbghelp.dll"
+                    | "dcomp.dll"
                     | "dnsapi.dll"
                     | "dwmapi.dll"
+                    | "dwrite.dll"
+                    | "dxgi.dll"
                     | "gdi32.dll"
+                    | "gdiplus.dll"
+                    | "glu32.dll"
+                    | "hid.dll"
                     | "imm32.dll"
                     | "iphlpapi.dll"
                     | "kernel32.dll"
                     | "kernelbase.dll"
+                    | "mf.dll"
+                    | "mfplat.dll"
+                    | "mfreadwrite.dll"
+                    | "msimg32.dll"
                     | "msvcrt.dll"
                     | "ncrypt.dll"
                     | "netapi32.dll"
                     | "normaliz.dll"
                     | "ntdll.dll"
                     | "ole32.dll"
+                    | "oleacc.dll"
                     | "oleaut32.dll"
+                    | "opengl32.dll"
                     | "powrprof.dll"
                     | "propsys.dll"
                     | "psapi.dll"
                     | "rpcrt4.dll"
                     | "secur32.dll"
                     | "setupapi.dll"
+                    | "shcore.dll"
                     | "shell32.dll"
                     | "shlwapi.dll"
                     | "ucrtbase.dll"
+                    | "urlmon.dll"
                     | "user32.dll"
                     | "userenv.dll"
                     | "uxtheme.dll"
@@ -267,11 +287,14 @@ fn system_library(os: DetectedOs, name: &str) -> bool {
                     | "winhttp.dll"
                     | "wininet.dll"
                     | "winmm.dll"
+                    | "winspool.drv"
                     | "wintrust.dll"
+                    | "wldap32.dll"
                     | "ws2_32.dll"
                     | "wsock32.dll"
                     | "wtsapi32.dll"
-            ) || (name.starts_with("api-ms-win-")
+                    | "xinput1_4.dll"
+            ) || ((name.starts_with("api-ms-win-") || name.starts_with("ext-ms-win-"))
                 && safe_component(&name)
                 && name.ends_with(".dll"))
         }
@@ -350,22 +373,21 @@ fn inspect_binary(
         SectionKind,
     };
     use DetectedArch as H;
-    const LIMIT: u64 = 256 * 1024 * 1024;
     let file = File::open(path).map_err(reason)?;
-    if file.metadata().map_err(reason)?.len() > LIMIT {
-        return Err("单文件程序超过静态检查上限".into());
+    if !file.metadata().map_err(reason)?.is_file() {
+        return Err("程序入口不是普通文件".into());
     }
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(reason)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err("程序超过上限".into());
-    }
+    // Map instead of reading: the parser touches headers and the entry
+    // segment, and the digest streams pages, so large programs are not
+    // copied into memory.
+    // SAFETY: the file is a staged or managed program opened read-only; the
+    // mapping lives only for this inspection.
+    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(reason)?;
+    let bytes: &[u8] = &map;
     let executable = if host.os == DetectedOs::MacOS {
-        macos_slices::executable(&bytes, host)?
+        macos_slices::executable(bytes, host)?
     } else {
-        &bytes
+        bytes
     };
     let obj = object::File::parse(executable).map_err(|e| format!("无法识别有效程序：{e}"))?;
     let arch = match obj.architecture() {
@@ -402,7 +424,7 @@ fn inspect_binary(
         let check = if bundled {
             // Inspect the very bytes parsed as the program, including its
             // overlay. Installers can carry signatures beyond the PE headers.
-            pe_sniff::inspect_exe_bytes(&bytes)
+            pe_sniff::inspect_exe_bytes(bytes)
         } else {
             pe_sniff::inspect_exe_file(path)
         };
@@ -469,32 +491,35 @@ fn inspect_binary(
     // program headers (including when the file has no section table).
     if host.os == DetectedOs::Linux {
         return Ok(BinaryInspection {
-            sha256: hex::encode(Sha256::digest(&bytes)),
+            sha256: hex::encode(Sha256::digest(bytes)),
             vc_imports: BTreeSet::new(),
         });
     }
+    // A full directory carries its own dependencies; the loader, not a static
+    // import graph, decides whether they resolve. A single file only records
+    // VC++ runtime imports so a shared directory's private runtime is noticed.
     let mut vc_imports = BTreeSet::new();
-    if bundled && host.os == DetectedOs::Windows {
-        windows_libraries::check(&obj, path, host)?;
-    }
-    for import in obj.import_libraries().map_err(reason)? {
-        let name = std::str::from_utf8(import.map_err(reason)?.name()).map_err(reason)?;
-        if system_library(host.os, name) {
-            continue;
-        }
-        if bundled {
-            continue;
-        }
-        if host.os == DetectedOs::Windows {
-            if let Some(&dll) = VC_REDIST.iter().find(|dll| name.eq_ignore_ascii_case(dll)) {
-                vc_imports.insert(dll);
+    if !bundled {
+        for import in obj.import_libraries().map_err(reason)? {
+            let name = String::from_utf8_lossy(import.map_err(reason)?.name());
+            if system_library(host.os, &name) {
                 continue;
             }
+            if host.os == DetectedOs::Windows {
+                if let Some(&dll) = VC_REDIST.iter().find(|dll| name.eq_ignore_ascii_case(dll)) {
+                    vc_imports.insert(dll);
+                    continue;
+                }
+            }
+            log::info!(
+                target: "installer",
+                "single-file program {} imports {name}, which is not a known system library",
+                path.display()
+            );
         }
-        return Err("检测到非系统运行依赖，请改用完整目录安装".into());
     }
     Ok(BinaryInspection {
-        sha256: hex::encode(Sha256::digest(&bytes)),
+        sha256: hex::encode(Sha256::digest(bytes)),
         vc_imports,
     })
 }

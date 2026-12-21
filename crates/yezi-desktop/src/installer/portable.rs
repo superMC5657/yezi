@@ -625,12 +625,10 @@ fn copy_unowned(
             super::leftovers::private(&out).map_err(conflict)?;
             let input = open_ordinary_file(&src).map_err(conflict)?;
             let meta = input.metadata().map_err(conflict)?;
-            // Apply the same file-size bound as the identity record; a concurrent
-            // write cannot turn this copy into an unbounded stream.
-            const MAX_USER_FILE_BYTES: u64 = 256 * 1024 * 1024;
-            let n =
-                io::copy(&mut input.take(MAX_USER_FILE_BYTES + 1), &mut out).map_err(conflict)?;
-            if n != meta.len() || n > MAX_USER_FILE_BYTES {
+            // Bound the copy by the observed size so a concurrent writer cannot
+            // turn it into an unbounded stream.
+            let n = io::copy(&mut input.take(meta.len() + 1), &mut out).map_err(conflict)?;
+            if n != meta.len() {
                 return Err(format!("用户文件大小已变化，未替换：{}", rel.display()));
             }
             #[cfg(unix)]

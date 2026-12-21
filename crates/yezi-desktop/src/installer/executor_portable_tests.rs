@@ -1005,7 +1005,7 @@ fn media_tool_pe(import: &str) -> Vec<u8> {
 }
 
 #[test]
-fn single_file_pe_accepts_vc_redist_but_rejects_debug_and_lookalike_imports() {
+fn single_file_pe_records_only_vc_redist_imports_as_local_runtime() {
     use super::super::single_file::validate_binary;
     use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
     let dir = tempfile::tempdir().unwrap();
@@ -1020,25 +1020,27 @@ fn single_file_pe_accepts_vc_redist_but_rejects_debug_and_lookalike_imports() {
         "vcomp140.dll",
     ] {
         std::fs::write(&exe, media_tool_pe(import)).unwrap();
-        validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
+        let inspection =
+            validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
+        inspection.reject_local_runtime(&exe).unwrap();
+        let sidecar = dir.path().join(import.to_ascii_lowercase());
+        std::fs::write(&sidecar, b"runtime").unwrap();
+        assert!(inspection.reject_local_runtime(&exe).is_err(), "{import}");
+        std::fs::remove_file(&sidecar).unwrap();
     }
-    for import in [
-        "vcruntime140d.dll",
-        "msvcp140_private.dll",
-        r"subdir\vcruntime140.dll",
-    ] {
+    // Debug and lookalike runtimes are ordinary imports: accepted, and a
+    // same-named sibling is not mistaken for the shared VC++ runtime.
+    for import in ["vcruntime140d.dll", "msvcp140_private.dll"] {
         std::fs::write(&exe, media_tool_pe(import)).unwrap();
-        assert!(
-            validate_binary(&exe, windows)
-                .unwrap_err()
-                .contains("非系统"),
-            "{import}"
-        );
+        let inspection =
+            validate_binary(&exe, windows).unwrap_or_else(|err| panic!("{import}: {err}"));
+        std::fs::write(dir.path().join(import), b"runtime").unwrap();
+        inspection.reject_local_runtime(&exe).unwrap();
     }
 }
 
 #[test]
-fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
+fn portable_pe_requires_a_matching_program_but_not_a_static_dll_graph() {
     use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
     let dir = yezi_net::test_support::private_tempdir();
     let target = dir.path().join("media");
@@ -1071,6 +1073,8 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
             },
         )
     };
+    // The entry itself is still checked: a PE for this host, not an
+    // installer, a library or a malformed image.
     for invalid in [
         b"MZ".as_slice(),
         installer.as_slice(),
@@ -1085,75 +1089,30 @@ fn strict_portable_pe_requires_a_matching_program_and_allows_a_private_dll() {
         assert!(install().is_err());
         assert!(!target.exists());
     }
-    write_zip(
-        &archive,
-        &[
-            ("Media.exe", &plain),
-            ("readme.txt", b"ordinary release notes"),
-        ],
-    );
-    assert!(install().unwrap_err().contains("private.dll"));
-    assert!(!target.exists());
-    let library = |import| {
-        let mut file = media_tool_pe(import);
-        file[0x96..0x98].copy_from_slice(&0x2022u16.to_le_bytes());
-        file
-    };
-    let leaf = library("kernel32.dll");
-    let middle = library("leaf.dll");
-    let mut wrong = leaf.clone();
+    // Dependencies resolve at load time (side-by-side, subdirectories,
+    // SysWOW64); a missing or foreign-architecture DLL is not a refusal.
+    let mut wrong = media_tool_pe("kernel32.dll");
+    wrong[0x96..0x98].copy_from_slice(&0x2022u16.to_le_bytes());
     wrong[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
-    {
-        // Non-built-in OS names are not assumed to be the bitness/type of the app.
-        let sys = dir.path().join("system-libraries");
-        std::fs::create_dir(&sys).unwrap();
-        let exe = dir.path().join("Media.exe");
-        let program = object::File::parse(plain.as_slice()).unwrap();
-        let validate = || {
-            super::super::single_file::windows_libraries::check_layout(&program, &exe, Some(&sys))
-        };
-        assert!(validate().is_err());
-        for candidate in [&b"inert"[..], wrong.as_slice(), plain.as_slice()] {
-            std::fs::write(sys.join("private.dll"), candidate).unwrap();
-            assert!(validate().is_err());
-        }
-        std::fs::write(sys.join("private.dll"), &leaf).unwrap();
-        validate().unwrap();
-    }
-    for rejected in [
-        None,
-        Some(&b"inert"[..]),
-        Some(wrong.as_slice()),
-        Some(plain.as_slice()),
-    ] {
-        let mut members = vec![
+    for members in [
+        vec![
             ("Media.exe", plain.as_slice()),
-            ("Private.DLL", middle.as_slice()),
-        ];
-        if let Some(file) = rejected {
-            members.push(("LEAF.DLL", file));
-        }
-        write_zip(&archive, &members);
-        assert!(install().unwrap_err().contains("leaf.dll"));
-        assert!(!target.exists());
-    }
-    write_zip(
-        &archive,
-        &[
-            ("Media.exe", &plain),
-            ("Private.DLL", &middle),
-            ("LEAF.DLL", &leaf),
+            ("readme.txt", &b"notes"[..]),
         ],
-    );
-    let entry = install().unwrap();
-    assert_eq!(std::fs::read(&entry.main).unwrap(), plain);
-    assert_eq!(std::fs::read(target.join("Private.DLL")).unwrap(), middle);
-    assert_eq!(std::fs::read(target.join("LEAF.DLL")).unwrap(), leaf);
-    assert!(
-        super::super::single_file::validate_binary(&entry.main, windows)
-            .unwrap_err()
-            .contains("非系统")
-    );
+        vec![
+            ("Media.exe", plain.as_slice()),
+            ("bin/private.dll", wrong.as_slice()),
+        ],
+    ] {
+        write_zip(&archive, &members);
+        let entry = install().unwrap();
+        assert_eq!(std::fs::read(&entry.main).unwrap(), plain);
+        std::fs::remove_dir_all(&target).unwrap();
+    }
+    // A single file importing a non-system DLL is installable too.
+    let single = dir.path().join("Media.exe");
+    std::fs::write(&single, &plain).unwrap();
+    super::super::single_file::validate_binary(&single, windows).unwrap();
 }
 
 #[test]
@@ -1195,8 +1154,9 @@ fn linked_windows_release_layouts_preserve_both_private_dlls() {
                 &archive,
                 &[("Media.exe", &program), ("middle.dll", &middle)],
             );
-            assert!(install(arch).unwrap_err().contains("leaf.dll"));
-            assert!(!target.exists());
+            // A dependency missing from the archive is the loader's concern.
+            install(arch).unwrap();
+            std::fs::remove_dir_all(&target).unwrap();
             write_zip(
                 &archive,
                 &[

@@ -10,7 +10,7 @@ use crate::{
     AppResult,
 };
 pub(in crate::installer) use files::{
-    file_proof, pin_downloaded, pin_path, pin_program, private, quarantine_file,
+    file_proof, pin_path, pin_program, private, quarantine_file, verify_downloaded,
 };
 #[path = "registry.rs"]
 mod registry;

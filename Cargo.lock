@@ -10806,6 +10806,7 @@ dependencies = [
  "hex",
  "libc",
  "log",
+ "memmap2",
  "minisign",
  "minisign-verify 0.2.5",
  "object",
