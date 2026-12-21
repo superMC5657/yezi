@@ -471,12 +471,20 @@ fn build_modal_entry(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum BackdropPressOrigin {
+    #[default]
+    None,
+    Content,
+    Backdrop,
+}
+
 /// 统一弹窗宿主视图：挂载于 `MainShellView` 主内容上方、`ToastLayer` 下方。
 pub struct ModalHost {
     app_store: Entity<AppStore>,
     stack: ModalStack,
     previous_focus: Option<WeakFocusHandle>,
-    mouse_down_on_backdrop: bool,
+    backdrop_press_origin: BackdropPressOrigin,
     _subscription: Subscription,
 }
 
@@ -502,7 +510,7 @@ impl ModalHost {
             app_store,
             stack: ModalStack::new(),
             previous_focus: None,
-            mouse_down_on_backdrop: false,
+            backdrop_press_origin: BackdropPressOrigin::None,
             _subscription: subscription,
         };
         host.sync_stack(window, cx);
@@ -527,7 +535,7 @@ impl ModalHost {
             return;
         }
 
-        self.mouse_down_on_backdrop = false;
+        self.backdrop_press_origin = BackdropPressOrigin::None;
         if let Some(top) = self.stack.entries.last_mut() {
             let root = top.focus_handle(cx);
             // 仅恢复仍在父层渲染树内的控件；已卸载或换层时回到弹窗根。
@@ -587,9 +595,9 @@ impl ModalHost {
     }
 
     fn handle_backdrop_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.mouse_down_on_backdrop)
-            && self.stack.can_close_top_on_backdrop()
-        {
+        let pressed_backdrop =
+            std::mem::take(&mut self.backdrop_press_origin) == BackdropPressOrigin::Backdrop;
+        if pressed_backdrop && self.stack.can_close_top_on_backdrop() {
             self.dismiss_top(window, cx);
         }
     }
@@ -666,19 +674,44 @@ impl Render for ModalHost {
                     .items_center()
                     .justify_center()
                     .p(px(20.0))
-                    .bg(backdrop_bg)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.mouse_down_on_backdrop = true;
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.handle_backdrop_click(window, cx);
+                    // 每次左键按下在捕获阶段重置按下落点；内容区（后绘，先冒泡）记录为 Content，
+                    // 遮罩（先绘，后冒泡）仅在仍为 None 时记录为 Backdrop，全程不吞掉 MouseDown 冒泡，
+                    // 从而同时保住侧键返回、遮罩防误关与窗口级文本划选。
+                    .capture_any_mouse_down(cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
+                        if ev.button == MouseButton::Left {
+                            this.backdrop_press_origin = BackdropPressOrigin::None;
+                        }
                     }))
-                    .child(content)
+                    .child(
+                        div()
+                            .id(("yezi-modal-backdrop", ix))
+                            .absolute()
+                            .inset_0()
+                            .bg(backdrop_bg)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| {
+                                    if this.backdrop_press_origin == BackdropPressOrigin::None {
+                                        this.backdrop_press_origin = BackdropPressOrigin::Backdrop;
+                                    }
+                                }),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.handle_backdrop_click(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| {
+                                    this.backdrop_press_origin = BackdropPressOrigin::Content;
+                                }),
+                            )
+                            .child(content),
+                    )
                     .into_any_element()
             } else {
                 div()

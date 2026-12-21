@@ -7,6 +7,7 @@ import { sanitizeHtml } from '../../utils/sanitize';
 import { useResolvedMarkdownImages } from '../../services/assetCache';
 import { normalizeId } from '../../services/normalizeId';
 import { scrollBehavior } from '../../lib/motion';
+import { hasActiveTextSelectionIn } from '../../utils/browserLockdown';
 
 // GitHub Markdown 块级引用 Alerts 预处理器（支持 [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]）
 function preprocessGitHubAlerts(markdown: string, t?: TFunction): string {
@@ -283,10 +284,14 @@ export function useDetailReadme(opts: {
     setReadmeLangState(lang);
   };
 
-  // 拦截超链接点击：内部锚点平滑滚动定位，外链直通系统默认浏览器
+  // 拦截超链接点击：内部锚点平滑滚动定位，外链直通系统默认浏览器；拖选链接文字时不触发跳转
   const handleReadmeClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = (e.target as HTMLElement).closest('a');
     if (!target) return;
+    if (hasActiveTextSelectionIn(target)) {
+      e.preventDefault();
+      return;
+    }
     const href = target.getAttribute('href');
     if (!href) return;
 

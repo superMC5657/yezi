@@ -3,9 +3,9 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    is_app_cataloged, localized_category_label, resolve_move_in_state,
-    resolve_verified_badge_variant, skeleton_box, AppIconFrame, AppIconFrameSize, MoveInState,
-    StarTag, VerifiedBadge, VerifiedBadgeSize,
+    format_stars, is_app_cataloged, is_plain_link_click, localized_category_label,
+    resolve_move_in_state, resolve_verified_badge_variant, selectable_text, selectable_text_line,
+    skeleton_box, AppIconFrame, AppIconFrameSize, MoveInState, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
@@ -20,7 +20,7 @@ use crate::utils::app_helper::{
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, Context,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::tooltip::Tooltip;
@@ -153,6 +153,7 @@ pub struct DetailHeaderState<'a> {
     pub refresh_success_notice: bool,
     pub load_error: Option<&'a str>,
     pub target_alternatives: &'a [String],
+    pub owner_focus_handle: &'a FocusHandle,
 }
 
 pub fn render_detail_header(
@@ -173,6 +174,7 @@ pub fn render_detail_header(
         refresh_success_notice,
         load_error,
         target_alternatives,
+        owner_focus_handle,
     } = state;
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx);
@@ -347,12 +349,17 @@ pub fn render_detail_header(
                                 .gap(px(6.0))
                                 .child(
                                     div()
-                                        .truncate()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .debug_selector(|| "detail-header-title".into())
                                         .text_color(palette.text_primary)
                                         .text_size(theme.typography.xl)
                                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                                         .line_height(relative(1.25))
-                                        .child(snap.name.clone()),
+                                        .child(selectable_text_line(
+                                            "detail-header-title",
+                                            &snap.name,
+                                        )),
                                 )
                                 .when_some(badge_variant, |row, variant| {
                                     row.child(
@@ -612,6 +619,10 @@ pub fn render_detail_header(
                         .text_color(palette.text_tertiary)
                         .when(!owner_for_profile.is_empty(), |row| {
                             let owner_label = owner_for_profile.clone();
+                            let owner_focus = owner_focus_handle.clone();
+                            let owner_focus_for_key = owner_focus.clone();
+                            let store_owner_key = store_owner.clone();
+                            let owner_for_profile_key = owner_for_profile.clone();
                             let owner_tip: SharedString = t_args(
                                 locale,
                                 "detail.owner_profile_title",
@@ -640,27 +651,60 @@ pub fn render_detail_header(
                                     .debug_selector(|| "detail-owner-link".into())
                                     .role(gpui::Role::Button)
                                     .aria_label(owner_tip.clone())
+                                    .track_focus(&owner_focus)
                                     .tab_index(0)
                                     .focus_visible(|s| s.border_color(palette.brand_primary))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(owner_tip.clone()).build(window, cx)
                                     })
-                                    .on_click(move |_, _, cx| {
-                                        store_owner.update(cx, |s, cx| {
-                                            s.open_modal(
-                                                OpenModal::DeveloperProfile {
-                                                    login: owner_for_profile.clone(),
-                                                },
-                                                cx,
-                                            );
-                                        });
+                                    // 点击文字时 TextSelection 会把焦点落在内层 selectable_text；
+                                    // 仅在内层获焦（按钮本身未直获焦）时响应 Space/Enter 激活，避免与 on_click 重复触发。
+                                    .on_key_up(move |ev: &gpui::KeyUpEvent, window, cx| {
+                                        if !owner_focus_for_key.is_focused(window)
+                                            && !ev.keystroke.modifiers.modified()
+                                            && (ev.keystroke.key == "space"
+                                                || ev.keystroke.key == "enter")
+                                        {
+                                            cx.stop_propagation();
+                                            store_owner_key.update(cx, |s, cx| {
+                                                s.open_modal(
+                                                    OpenModal::DeveloperProfile {
+                                                        login: owner_for_profile_key.clone(),
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    })
+                                    .on_click(move |ev, _, cx| {
+                                        if is_plain_link_click(ev) {
+                                            store_owner.update(cx, |s, cx| {
+                                                s.open_modal(
+                                                    OpenModal::DeveloperProfile {
+                                                        login: owner_for_profile.clone(),
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        }
                                     })
                                     .child(
                                         Icon::new(YeziIcon::User)
                                             .size(px(12.0))
                                             .text_color(palette.text_secondary),
                                     )
-                                    .child(owner_label),
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "detail-header-owner".into())
+                                            .child(
+                                                selectable_text(
+                                                    "detail-header-owner",
+                                                    &owner_label,
+                                                )
+                                                .whitespace_nowrap()
+                                                .cursor_pointer(),
+                                            ),
+                                    ),
                             )
                         })
                         .when(
@@ -678,6 +722,7 @@ pub fn render_detail_header(
                             row.child(
                                 h_flex()
                                     .id("detail-repo-link")
+                                    .debug_selector(|| "detail-repo-link".into())
                                     .items_center()
                                     .gap(px(4.0))
                                     .px(px(4.0))
@@ -696,21 +741,37 @@ pub fn render_detail_header(
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(repo_tip.clone()).build(window, cx)
                                     })
-                                    .on_click(move |_, _, cx| {
-                                        crate::utils::external::open_external_url_in_background(
-                                            &url, cx,
-                                        );
+                                    .on_click(move |ev, _, cx| {
+                                        if is_plain_link_click(ev) {
+                                            crate::utils::external::open_external_url_in_background(
+                                                &url, cx,
+                                            );
+                                        }
                                     })
-                                    .child(format!("{repo_label} ↗")),
+                                    .child(
+                                        selectable_text("detail-header-repo", &repo_label)
+                                            .whitespace_nowrap()
+                                            .cursor_pointer(),
+                                    )
+                                    .child("↗"),
                             )
                         })
                         .when(!snap.latest_version.trim().is_empty(), |row| {
+                            let version_text = t_args(
+                                locale,
+                                "detail.latest_release",
+                                &[("version", snap.latest_version.as_str())],
+                            );
                             row.child(div().text_color(palette.text_tertiary).child("·"))
-                                .child(div().text_color(palette.text_tertiary).child(t_args(
-                                    locale,
-                                    "detail.latest_release",
-                                    &[("version", snap.latest_version.as_str())],
-                                )))
+                                .child(
+                                    div()
+                                        .debug_selector(|| "detail-header-version".into())
+                                        .text_color(palette.text_tertiary)
+                                        .child(
+                                            selectable_text("detail-header-version", &version_text)
+                                                .whitespace_nowrap(),
+                                        ),
+                                )
                         })
                         .when_some(issue_url, |row, url| {
                             let tip: SharedString = t(locale, "detail.issue_link_title").into();
@@ -795,10 +856,11 @@ pub fn render_detail_header(
                     col.child(
                         div()
                             .my(px(2.0))
+                            .debug_selector(|| "detail-header-desc".into())
                             .text_color(palette.text_secondary)
                             .text_size(theme.typography.base)
                             .line_height(relative(1.5))
-                            .child(display_desc),
+                            .child(selectable_text("detail-header-desc", &display_desc)),
                     )
                 })
                 .child(
@@ -809,13 +871,34 @@ pub fn render_detail_header(
                         .items_center()
                         .gap(px(4.0))
                         .flex_wrap()
-                        .child(modal_tag().child(StarTag::new(stars)))
+                        .child(
+                            modal_tag()
+                                .text_color(palette.text_primary)
+                                .font_features(crate::components::count_badge::tabular_nums())
+                                .child(
+                                    Icon::new(YeziIcon::StarFill)
+                                        .size(theme.space(11.0))
+                                        .text_color(palette.accent_star),
+                                )
+                                .child(
+                                    selectable_text("detail-header-stars", format_stars(stars))
+                                        .whitespace_nowrap(),
+                                ),
+                        )
                         .when(
                             !snap.license.trim().is_empty() && snap.license != "...",
-                            |row| row.child(modal_tag().child(snap.license.clone())),
+                            |row| {
+                                row.child(modal_tag().child(
+                                    selectable_text("detail-header-license", &snap.license)
+                                        .whitespace_nowrap(),
+                                ))
+                            },
                         )
                         .when(!display_category.trim().is_empty(), |row| {
-                            row.child(modal_tag().child(display_category))
+                            row.child(modal_tag().child(
+                                selectable_text("detail-header-category", &display_category)
+                                    .whitespace_nowrap(),
+                            ))
                         })
                         .child({
                             let plat_icons: Vec<AnyElement> = snap
@@ -851,7 +934,10 @@ pub fn render_detail_header(
                                             .size(px(12.0))
                                             .text_color(palette.text_secondary),
                                     )
-                                    .child("Other")
+                                    .child(
+                                        selectable_text("detail-header-platform-other", "Other")
+                                            .whitespace_nowrap(),
+                                    )
                             }
                         })
                         .when_some(non_github_forge, |row, forge| {
@@ -875,16 +961,23 @@ pub fn render_detail_header(
                                             .size(px(12.0))
                                             .text_color(palette.brand_primary),
                                     )
-                                    .child(label),
+                                    .child(
+                                        selectable_text("detail-header-forge", &label)
+                                            .whitespace_nowrap(),
+                                    ),
                             )
                         })
                         .when_some(primary_asset, |row, asset| {
                             let size_str = format_bytes(asset.size_bytes);
-                            row.child(modal_tag().child(t_args(
+                            let size_label = t_args(
                                 locale,
                                 "detail.size_label",
                                 &[("size", size_str.as_str())],
-                            )))
+                            );
+                            row.child(modal_tag().child(
+                                selectable_text("detail-header-size", &size_label)
+                                    .whitespace_nowrap(),
+                            ))
                         })
                         .when(!alt_list.is_empty(), |row| {
                             let targets = alt_list
@@ -893,32 +986,44 @@ pub fn render_detail_header(
                                 .cloned()
                                 .collect::<Vec<_>>()
                                 .join(" · ");
-                            row.child(modal_tag().child(t_args(
+                            let alt_label = t_args(
                                 locale,
                                 "detail.alternatives_badge",
                                 &[("targets", targets.as_str())],
-                            )))
+                            );
+                            row.child(modal_tag().child(
+                                selectable_text("detail-header-alternatives", &alt_label)
+                                    .whitespace_nowrap(),
+                            ))
                         })
                         .when_some(homepage_url.zip(homepage_display), |row, (url, disp)| {
                             row.child(
                                 modal_tag()
                                     .id("detail-homepage-tag")
+                                    .debug_selector(|| "detail-homepage-tag".into())
                                     .cursor_pointer()
                                     .hover(|s| {
                                         s.bg(palette.bg_fill_control_hover)
                                             .text_color(palette.text_primary)
                                     })
-                                    .on_click(move |_, _, cx| {
-                                        crate::utils::external::open_external_url_in_background(
-                                            &url, cx,
-                                        );
+                                    .on_click(move |ev, _, cx| {
+                                        if is_plain_link_click(ev) {
+                                            crate::utils::external::open_external_url_in_background(
+                                                &url, cx,
+                                            );
+                                        }
                                     })
                                     .child(
                                         Icon::new(YeziIcon::Globe)
                                             .size(px(11.0))
                                             .text_color(palette.text_secondary),
                                     )
-                                    .child(div().max_w(px(200.0)).truncate().child(disp)),
+                                    .child(
+                                        div().max_w(px(200.0)).overflow_hidden().child(
+                                            selectable_text_line("detail-header-homepage", &disp)
+                                                .cursor_pointer(),
+                                        ),
+                                    ),
                             )
                         })
                         .when(snap.is_stale == Some(true), |row| {
@@ -934,7 +1039,13 @@ pub fn render_detail_header(
                                             .size(px(11.0))
                                             .text_color(colors.icon),
                                     )
-                                    .child(t(locale, "detail.stale_badge")),
+                                    .child(
+                                        selectable_text(
+                                            "detail-header-stale",
+                                            t(locale, "detail.stale_badge"),
+                                        )
+                                        .whitespace_nowrap(),
+                                    ),
                             )
                         })
                         .when_some(load_error, |row, _err| {
@@ -948,7 +1059,13 @@ pub fn render_detail_header(
                                             .size(px(11.0))
                                             .text_color(colors.icon),
                                     )
-                                    .child(t(locale, "detail.sync_error")),
+                                    .child(
+                                        selectable_text(
+                                            "detail-header-sync-error",
+                                            t(locale, "detail.sync_error"),
+                                        )
+                                        .whitespace_nowrap(),
+                                    ),
                             )
                         })
                         .when(
@@ -964,7 +1081,13 @@ pub fn render_detail_header(
                                                 .size(px(11.0))
                                                 .text_color(colors.icon),
                                         )
-                                        .child(t(locale, "detail.syncing")),
+                                        .child(
+                                            selectable_text(
+                                                "detail-header-syncing",
+                                                t(locale, "detail.syncing"),
+                                            )
+                                            .whitespace_nowrap(),
+                                        ),
                                 )
                             },
                         )
@@ -984,7 +1107,13 @@ pub fn render_detail_header(
                                                 .size(px(11.0))
                                                 .text_color(colors.icon),
                                         )
-                                        .child(t(locale, "detail.sync_success")),
+                                        .child(
+                                            selectable_text(
+                                                "detail-header-sync-success",
+                                                t(locale, "detail.sync_success"),
+                                            )
+                                            .whitespace_nowrap(),
+                                        ),
                                 )
                             },
                         )
@@ -996,6 +1125,8 @@ pub fn render_detail_header(
                             }),
                             |row, ts| {
                                 let hhmm = format_cached_time_hhmm(ts);
+                                let cached_label =
+                                    t_args(locale, "detail.cached_suffix", &[("time", &hhmm)]);
                                 row.child(
                                     modal_tag()
                                         .text_color(palette.text_secondary)
@@ -1005,11 +1136,13 @@ pub fn render_detail_header(
                                                 .size(px(11.0))
                                                 .text_color(palette.text_secondary),
                                         )
-                                        .child(t_args(
-                                            locale,
-                                            "detail.cached_suffix",
-                                            &[("time", &hhmm)],
-                                        )),
+                                        .child(
+                                            selectable_text(
+                                                "detail-header-cached-at",
+                                                &cached_label,
+                                            )
+                                            .whitespace_nowrap(),
+                                        ),
                                 )
                             },
                         ),

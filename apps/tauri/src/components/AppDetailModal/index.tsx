@@ -419,7 +419,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   };
 
   return (
-    <ModalShell detailAppId={app.id} onClose={onClose} ariaLabel={displayName}>
+    <ModalShell detailAppId={app.id} panelClassName="app-detail-modal" onClose={onClose} ariaLabel={displayName}>
       <Header
         app={app}
         displayName={displayName}

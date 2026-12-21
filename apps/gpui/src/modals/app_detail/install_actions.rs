@@ -3,7 +3,9 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{skeleton_box, CountBadge, FlyoutMenu, FlyoutMenuItem};
+use crate::components::{
+    selectable_text, selectable_text_line, skeleton_box, CountBadge, FlyoutMenu, FlyoutMenuItem,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::{
@@ -268,18 +270,26 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                                     )
                                     .whitespace_normal()
                                 })
-                                .when(!core_state.is_failure(), |label| label.truncate())
+                                .when(!core_state.is_failure(), |label| label.overflow_hidden())
                                 .font_weight(FONT_WEIGHT_MEDIUM)
-                                .child(msg_text),
+                                .child(if core_state.is_failure() {
+                                    selectable_text("detail-download-status-text", &msg_text)
+                                } else {
+                                    selectable_text_line("detail-download-status-text", &msg_text)
+                                }),
                         ),
                 )
                 .when(!right_text.is_empty(), |row| {
                     row.child(
                         div()
                             .flex_shrink_0()
+                            .debug_selector(|| "detail-download-right".into())
                             .text_color(palette.text_tertiary)
                             .font_features(crate::components::count_badge::tabular_nums())
-                            .child(right_text),
+                            .child(
+                                selectable_text("detail-download-right-text", &right_text)
+                                    .whitespace_nowrap(),
+                            ),
                     )
                 }),
         )
@@ -502,24 +512,31 @@ pub fn render_install_actions(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .truncate()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .debug_selector(|| "detail-install-status".into())
                         .text_size(theme.typography.sm)
                         .text_color(if is_auth_expired {
                             palette.status_warning
                         } else {
                             palette.text_secondary
                         })
-                        .child(status_text),
+                        .child(selectable_text_line("detail-install-status", &status_text)),
                 )
                 .child(if is_loading && primary_asset.is_none() {
                     skeleton_box(px(240.0).into(), px(18.0).into(), cx).into_any_element()
                 } else {
                     div()
-                        .truncate()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .debug_selector(|| "detail-install-asset-name".into())
                         .text_size(theme.typography.base)
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .text_color(palette.text_primary)
-                        .child(primary_name)
+                        .child(selectable_text_line(
+                            "detail-install-asset-name",
+                            &primary_name,
+                        ))
                         .into_any_element()
                 })
                 .when_some(show_progress, |col, task| {

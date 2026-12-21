@@ -1,6 +1,7 @@
 //! `AppDetailModal` 可折叠构建资产抽屉：默认收起，经操作栏「资产 N」展开；
 //! 按宿主 OS/Arch 相关度排序，独立滚动并支持切换选用、单资产直下与外链直达。
 
+use crate::components::{selectable_text, selectable_text_line};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{render_vertical_scrollbar, AppDetailModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
@@ -233,15 +234,12 @@ pub fn render_asset_list(
             };
             let name_for_select = asset.name.clone();
             let direct_url = asset.download_url.clone();
-            let sha_prefix: Option<(String, String)> = asset
+            let sha_entry: Option<(String, String)> = asset
                 .sha256
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| {
-                    let short: String = s.chars().take(10).collect();
-                    (format!("SHA-256: {short}..."), s.to_string())
-                });
+                .map(|s| (format!("SHA-256: {s}"), s.to_string()));
 
             let mut meta_line = t_args(
                 locale,
@@ -285,11 +283,16 @@ pub fn render_asset_list(
                                 .flex_wrap()
                                 .child(
                                     div()
-                                        .truncate()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .debug_selector(move || format!("detail-asset-name-{ix}"))
                                         .text_color(palette.text_primary)
                                         .text_size(theme.typography.base)
                                         .font_weight(FONT_WEIGHT_MEDIUM)
-                                        .child(asset.name.clone()),
+                                        .child(selectable_text_line(
+                                            ("detail-asset-name", ix),
+                                            &asset.name,
+                                        )),
                                 )
                                 .when(is_selected, |row| {
                                     row.child(
@@ -308,12 +311,17 @@ pub fn render_asset_list(
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .text_color(palette.text_tertiary)
                                 .text_size(theme.typography.xs)
                                 .when(has_reason, |label| {
                                     label.debug_selector(|| "detail-asset-host-reason".into())
                                 })
-                                .child(meta_line),
+                                .child(selectable_text_line(
+                                    ("detail-asset-meta", ix),
+                                    &meta_line,
+                                )),
                         ),
                 )
                 .child(
@@ -321,7 +329,7 @@ pub fn render_asset_list(
                         .flex_shrink_0()
                         .items_center()
                         .gap(px(6.0))
-                        .when_some(sha_prefix, |row, (sha_txt, full_sha)| {
+                        .when_some(sha_entry, |row, (sha_txt, full_sha)| {
                             let tip: SharedString = t_args(
                                 locale,
                                 "detail.asset_sha_title",
@@ -331,8 +339,9 @@ pub fn render_asset_list(
                             row.child(
                                 div()
                                     .id(("detail-asset-sha", ix))
+                                    .debug_selector(move || format!("detail-asset-sha-{ix}"))
                                     .max_w(px(120.0))
-                                    .truncate()
+                                    .overflow_hidden()
                                     .px(px(6.0))
                                     .py(px(2.0))
                                     .rounded(theme.radii.xs)
@@ -343,7 +352,10 @@ pub fn render_asset_list(
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(tip.clone()).build(window, cx)
                                     })
-                                    .child(sha_txt),
+                                    .child(selectable_text_line(
+                                        ("detail-asset-sha-text", ix),
+                                        &sha_txt,
+                                    )),
                             )
                         })
                         .child(if is_selected {
@@ -441,18 +453,26 @@ pub fn render_asset_list(
                         .text_color(palette.text_primary)
                         .text_size(theme.typography.md)
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
-                        .child(t(locale, "detail.assets_title")),
+                        .child(
+                            selectable_text("detail-assets-title", t(locale, "detail.assets_title"))
+                                .whitespace_nowrap(),
+                        ),
                 )
-                .child(
+                .child({
+                    let host_match = t_args(
+                        locale,
+                        "detail.asset_host_match",
+                        &[("os", os), ("arch", arch)],
+                    );
                     div()
+                        .debug_selector(|| "detail-assets-host-match".into())
                         .text_color(palette.text_tertiary)
                         .text_size(theme.typography.sm)
-                        .child(t_args(
-                            locale,
-                            "detail.asset_host_match",
-                            &[("os", os), ("arch", arch)],
-                        )),
-                ),
+                        .child(
+                            selectable_text("detail-assets-host-match", &host_match)
+                                .whitespace_nowrap(),
+                        )
+                }),
         )
         .child(
             v_flex()

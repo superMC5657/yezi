@@ -32,16 +32,20 @@ import { formatPlatformLabels } from '../../lib/platformFilter';
 import { useDetailStarVerify } from './useDetailStarVerify';
 import { IconLevelBadge, ICON_LEVEL_NAME_KEYS } from './IconLevelBadge';
 import { zlogWarn } from '../../lib/z-log';
+import { hasActiveTextSelectionIn } from '../../utils/browserLockdown';
 import { BookmarkGlyph, StarGlyph } from '../icons/AccentGlyphs';
 
 const ShareBadgeModal = lazyNamed(() => import('../ShareBadgeModal'), 'ShareBadgeModal');
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-/** 外链经系统浏览器打开：阻止默认跳转与事件冒泡，避免触发外层卡片/弹层点击。 */
+/** 外链经系统浏览器打开：阻止默认跳转与事件冒泡，避免触发外层卡片/弹层点击；拖选链接文字时不误触发跳转。 */
 export function handleOpenExternal(e: React.MouseEvent, url: string): void {
   e.preventDefault();
   e.stopPropagation();
+  if (hasActiveTextSelectionIn((e.currentTarget as Node | null) ?? (e.target as Node | null))) {
+    return;
+  }
   // 失败不冒泡为 unhandledrejection，仅记录单行告警
   void tauriApi.openUrl(url).catch((err: unknown) => {
     zlogWarn(`open external url failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -506,8 +510,11 @@ export const Header: React.FC<HeaderProps> = ({
           {onOpenDeveloperProfile ? (
             <button
               type="button"
-              onClick={() => onOpenDeveloperProfile(app.owner)}
-              className="btn-fluent btn-secondary btn-sm"
+              onClick={(e) => {
+                if (hasActiveTextSelectionIn(e.currentTarget)) return;
+                onOpenDeveloperProfile(app.owner);
+              }}
+              className="btn-fluent btn-secondary btn-sm modal-owner-btn"
               style={{ borderRadius: 'var(--radius-xs)' }}
               title={t('detail.owner_profile_title', { owner: app.owner })}
             >
@@ -520,13 +527,15 @@ export const Header: React.FC<HeaderProps> = ({
           <span className="modal-meta-sep" aria-hidden="true">/</span>
           <a
             href={repoUrl}
+            draggable={false}
             onClick={(e) => handleOpenExternal(e, repoUrl)}
             target="_blank"
             rel="noopener noreferrer"
             className="modal-meta-link"
             title={t('detail.repo_open_title')}
           >
-            {app.repo} ↗
+            <span>{app.repo}</span>
+            <span className="modal-link-arrow" aria-hidden="true"> ↗</span>
           </a>
           <span className="modal-meta-sep" aria-hidden="true">·</span>
           <span>{t('detail.latest_release', { version: app.latest_version })}</span>
@@ -536,6 +545,7 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="modal-meta-sep" aria-hidden="true">·</span>
               <a
                 href={`${repoUrl}/issues/new`}
+                draggable={false}
                 onClick={handleOpenIssueFeedback}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -656,6 +666,7 @@ export const Header: React.FC<HeaderProps> = ({
           {homepageUrl && homepageDisplay && (
             <a
               href={homepageUrl}
+              draggable={false}
               onClick={(e) => handleOpenExternal(e, homepageUrl)}
               target="_blank"
               rel="noopener noreferrer"

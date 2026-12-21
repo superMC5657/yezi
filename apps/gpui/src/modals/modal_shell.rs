@@ -5,7 +5,7 @@ use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, App, ClickEvent,
-    Div, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    Div, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
@@ -309,10 +309,8 @@ impl RenderOnce for ModalShell {
             .bg(palette.bg_card)
             .shadow_lg()
             .overflow_hidden()
-            // 阻止面板内部按下/点击穿透到遮罩层（避免在内容区拖选松手或点击按钮关闭弹窗）
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            // 不在弹窗外壳吞掉 MouseDown 冒泡，也不使用 occlude() 阻断父层导航键命中，
+            // 保证弹窗内 TextView 可接入窗口级文本划选，且 ModalHost 可继续处理侧键返回。
             .on_click(|_, _, cx| {
                 cx.stop_propagation();
             })

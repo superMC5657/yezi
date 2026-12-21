@@ -5,6 +5,7 @@
 //!   多语言/仓库相对路径解析、Tree-sitter 浅/深色代码高亮与安全外链校验。
 
 use crate::app_runtime::YeziGlobal;
+use crate::components::{is_plain_link_click, selectable_text};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{is_local_image_path, is_remote_http_url, AssetImageCache};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -1362,7 +1363,12 @@ fn render_centered_media_block(
                                 item_box()
                                     .text_size(text_xs)
                                     .text_color(text_tertiary)
-                                    .child(fallback)
+                                    .when(!fallback.is_empty(), |el| {
+                                        el.child(selectable_text(
+                                            ("md-centered-alt", row_ix * 1024 + item_ix),
+                                            &fallback,
+                                        ))
+                                    })
                                     .into_any_element()
                             };
 
@@ -1374,8 +1380,10 @@ fn render_centered_media_block(
                             item_box()
                                 .id(("md-centered-link", row_ix * 1024 + item_ix))
                                 .cursor_pointer()
-                                .on_click(move |_, window, cx| {
-                                    open_centered_link(&safe, &opener, window, cx);
+                                .on_click(move |ev, window, cx| {
+                                    if is_plain_link_click(ev) {
+                                        open_centered_link(&safe, &opener, window, cx);
+                                    }
                                 })
                                 .child(media_el)
                                 .into_any_element()
@@ -1387,11 +1395,12 @@ fn render_centered_media_block(
                         let safe_href =
                             validate_safe_external_url(url, render_ctx.repo_ctx.as_ref());
                         let is_anchor = url.trim().starts_with('#');
+                        let clickable = safe_href.is_some();
                         let mut el = item_box()
                             .id(("md-centered-text-link", row_ix * 1024 + item_ix))
                             .debug_selector(|| format!("md-centered-text-link-{row_ix}-{item_ix}"))
                             .text_size(text_sm)
-                            .text_color(if safe_href.is_some() || is_anchor {
+                            .text_color(if clickable || is_anchor {
                                 brand_primary
                             } else {
                                 text_secondary
@@ -1402,32 +1411,49 @@ fn render_centered_media_block(
                         if let Some(safe) = safe_href {
                             let opener = render_ctx.on_open_url.clone();
                             el = el.cursor_pointer().hover(|s| s.underline()).on_click(
-                                move |_, window, cx| {
-                                    open_centered_link(&safe, &opener, window, cx);
+                                move |ev, window, cx| {
+                                    if is_plain_link_click(ev) {
+                                        open_centered_link(&safe, &opener, window, cx);
+                                    }
                                 },
                             );
                         }
-                        el.child(label.clone()).into_any_element()
+                        let mut link_text =
+                            selectable_text(("md-centered-text-link-text", row_ix * 1024 + item_ix), label);
+                        if clickable {
+                            link_text = link_text.cursor_pointer();
+                        }
+                        el.child(link_text).into_any_element()
                     }
                     CenteredMediaItem::Text { text, bold } => {
                         let is_sep = matches!(text.as_str(), "·" | "|" | "•" | "/" | "-" | "—");
-                        let mut el = item_box().text_size(text_sm).text_color(if *bold {
-                            text_primary
-                        } else if is_sep {
-                            text_tertiary
-                        } else {
-                            text_secondary
-                        });
+                        let mut el = item_box()
+                            .debug_selector(|| format!("md-centered-text-{row_ix}-{item_ix}"))
+                            .text_size(text_sm)
+                            .text_color(if *bold {
+                                text_primary
+                            } else if is_sep {
+                                text_tertiary
+                            } else {
+                                text_secondary
+                            });
                         if *bold {
                             el = el.font_weight(FONT_WEIGHT_SEMIBOLD);
                         }
-                        el.child(text.clone()).into_any_element()
+                        el.child(selectable_text(
+                            ("md-centered-text", row_ix * 1024 + item_ix),
+                            text,
+                        ))
+                        .into_any_element()
                     }
                     CenteredMediaItem::Placeholder(text) => item_box()
                         .text_size(text_xs)
                         .text_color(text_tertiary)
                         .italic()
-                        .child(text.clone())
+                        .child(selectable_text(
+                            ("md-centered-placeholder", row_ix * 1024 + item_ix),
+                            text,
+                        ))
                         .into_any_element(),
                 })
                 .collect();

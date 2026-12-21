@@ -72,7 +72,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                     title={t('detail.asset_sha_title', { sha: asset.sha256 })}
                     style={{ maxWidth: '120px' }}
                   >
-                    SHA-256: {asset.sha256.slice(0, 10)}...
+                    SHA-256: {asset.sha256}
                   </span>
                 )}
                 <button
@@ -86,6 +86,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                 </button>
                 <a
                   href={asset.download_url}
+                  draggable={false}
                   onClick={(e) => onOpenExternal(e, asset.download_url)}
                   target="_blank"
                   rel="noopener noreferrer"

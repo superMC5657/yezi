@@ -148,6 +148,7 @@ pub struct AppDetailModal {
     scroll_handle: ScrollHandle,
     asset_scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
+    pub(super) owner_focus_handle: FocusHandle,
     asset_cache: Option<Entity<AssetImageCache>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -228,6 +229,7 @@ impl AppDetailModal {
             scroll_handle: ScrollHandle::new(),
             asset_scroll_handle: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            owner_focus_handle: cx.focus_handle(),
             asset_cache,
             _subscriptions: subs,
         };
@@ -952,6 +954,7 @@ impl Render for AppDetailModal {
                 refresh_success_notice: self.refresh_success_notice,
                 load_error: self.load_error.as_deref(),
                 target_alternatives: &self.target_alternatives,
+                owner_focus_handle: &self.owner_focus_handle,
             },
             cx,
         );
@@ -2495,6 +2498,307 @@ mod tests {
             f32::from(narrow_bounds.bottom()) <= 520.0,
             "narrow window bottom must stay inside viewport, got {:?}",
             narrow_bounds.bottom()
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    fn init_detail_test_store(cx: &mut TestAppContext) -> Entity<AppStore> {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::modals::init_keybindings(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    fn draw_window(v: &mut VisualTestContext) {
+        v.run_until_parked();
+        v.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        v.run_until_parked();
+    }
+
+    #[cfg(debug_assertions)]
+    fn copy_keystroke(v: &mut VisualTestContext) -> &'static str {
+        v.update(|_, cx| {
+            if cx.platform_info().is_mac() {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            }
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn detail_modal_text_is_mouse_selectable_and_copyable_across_sections(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{size, Modifiers, MouseButton};
+
+        let store = init_detail_test_store(cx);
+        let mut modal_entity = None;
+        let st = store.clone();
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let m = cx.new(|cx| AppDetailModal::new(st, "acme/alpha".into(), false, cx));
+            modal_entity = Some(m.clone());
+            Root::new(m, window, cx)
+        });
+        let modal = modal_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1200.0), px(900.0)));
+
+        let full_sha = "de".repeat(32);
+        let mut detail = make_detail("acme/alpha", false, None);
+        detail.core.name = "Alpha_Tool <Beta>".to_string();
+        detail.core.description_en = Some("Copyable   description  line".to_string());
+        detail.core.latest_version = "v2.5.1".to_string();
+        detail.releases = vec![yezi_core::models::ReleaseAsset {
+            upstream_id: None,
+            name: "alpha-tool-2.5.1-windows-x64.msi".to_string(),
+            download_url: "https://example.com/alpha.msi".to_string(),
+            size_bytes: 12_345_678,
+            sha256: Some(full_sha.clone()),
+            os: "windows".to_string(),
+            arch: "x86_64".to_string(),
+            kind: "msi".to_string(),
+            recommended: true,
+            actions: None,
+        }];
+        detail.readme_markdown = concat!(
+            "<p align=\"center\">Centered hero tagline</p>\n\n",
+            "Readme body paragraph for drag copy."
+        )
+        .to_string();
+
+        let seq = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(seq, detail.clone(), cx));
+        });
+
+        draw_window(&mut vcx);
+        draw_window(&mut vcx);
+
+        let copy_key = copy_keystroke(&mut vcx);
+        let drag_and_copy = |v: &mut VisualTestContext, selector: &'static str| -> String {
+            let bounds = v
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing debug bounds for {selector}"));
+            let y = bounds.center().y;
+            let start = point(bounds.left() + px(1.0), y);
+            let end = point(bounds.right() - px(1.0), y);
+            v.update(|_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+            });
+            v.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            v.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            v.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+            draw_window(v);
+            v.simulate_keystrokes(copy_key);
+            v.update(|_, cx| {
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default()
+            })
+        };
+
+        // 1. 标题（含下划线与尖括号，确认按纯文本保留而非被 Markdown/HTML 误解析）
+        assert_eq!(
+            drag_and_copy(&mut vcx, "detail-header-title"),
+            "Alpha_Tool <Beta>"
+        );
+        // 2. 作者名可拖选复制，且拖选不误打开开发者资料弹窗
+        assert_eq!(drag_and_copy(&mut vcx, "detail-header-owner"), "acme");
+        assert!(
+            store.read_with(&vcx, |s, _| s.navigation.modal_stack.is_empty()),
+            "dragging over detail-header-owner must not open DeveloperProfile"
+        );
+        // 3. 应用简介保留连续空格（不被 HTML 压缩器折叠）
+        assert_eq!(
+            drag_and_copy(&mut vcx, "detail-header-desc"),
+            "Copyable   description  line"
+        );
+        // 4. 主安装资产文件名
+        assert_eq!(
+            drag_and_copy(&mut vcx, "detail-install-asset-name"),
+            "alpha-tool-2.5.1-windows-x64.msi"
+        );
+
+        // 5. README 居中 HTML 块与正文均支持拖选复制
+        assert_eq!(
+            drag_and_copy(&mut vcx, "md-centered-text-0-0"),
+            "Centered hero tagline"
+        );
+        let readme_bounds = vcx
+            .debug_bounds("detail-readme-body")
+            .expect("detail-readme-body bounds");
+        let readme_y = readme_bounds.bottom() - px(8.0);
+        vcx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        });
+        vcx.simulate_mouse_down(
+            point(readme_bounds.left() + px(1.0), readme_y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_move(
+            point(readme_bounds.right() - px(1.0), readme_y),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(
+            point(readme_bounds.right() - px(1.0), readme_y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        draw_window(&mut vcx);
+        vcx.simulate_keystrokes(copy_key);
+        let copied_readme = vcx.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        });
+        assert!(
+            copied_readme.contains("Readme body paragraph"),
+            "README markdown body must be selectable and copyable inside ModalShell, got: {copied_readme:?}"
+        );
+
+        // 6. 展开构建资产抽屉后，抽屉匹配头、资产文件名与完整 SHA-256 均可复制
+        modal.update(&mut vcx, |m, cx| m.toggle_show_all_assets(cx));
+        draw_window(&mut vcx);
+        draw_window(&mut vcx);
+        assert!(
+            !drag_and_copy(&mut vcx, "detail-assets-host-match").is_empty(),
+            "asset drawer host match header must be selectable and copyable"
+        );
+        assert_eq!(
+            drag_and_copy(&mut vcx, "detail-asset-name-0"),
+            "alpha-tool-2.5.1-windows-x64.msi"
+        );
+        let sha_bounds = vcx
+            .debug_bounds("detail-asset-sha-0")
+            .expect("detail-asset-sha-0 bounds");
+        let sha_click_pt = point(sha_bounds.right() - px(10.0), sha_bounds.center().y);
+        vcx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        });
+        vcx.simulate_event(gpui::MouseDownEvent {
+            position: sha_click_pt,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            position: sha_click_pt,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        draw_window(&mut vcx);
+        vcx.simulate_keystrokes(copy_key);
+        let copied_sha = vcx.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        });
+        assert_eq!(copied_sha, full_sha);
+
+        // 7. 原地切换应用后，划选复制内容同步更新为新应用
+        let mut next_detail = make_detail("acme/beta", false, None);
+        next_detail.core.name = "Beta Utility".to_string();
+        modal.update(&mut vcx, |m, cx| {
+            m.reset_for_app("acme/beta".into(), false, cx);
+            let next_seq = m.req_seq();
+            assert!(m.apply_loaded_detail(next_seq, next_detail, cx));
+        });
+        draw_window(&mut vcx);
+        draw_window(&mut vcx);
+        assert_eq!(
+            drag_and_copy(&mut vcx, "detail-header-title"),
+            "Beta Utility"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn modal_host_allows_detail_drag_selection_and_keeps_backdrop_dismiss(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::modals::{ModalHost, ModalViewInstance};
+        use crate::stores::OpenModal;
+        use gpui::{size, Modifiers, MouseButton};
+
+        let store = init_detail_test_store(cx);
+        let st = store.clone();
+        let mut host_entity = None;
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            let host = cx.new(|cx| ModalHost::new(st, window, cx));
+            host_entity = Some(host.clone());
+            Root::new(host, window, cx)
+        });
+        let host = host_entity.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1200.0), px(900.0)));
+
+        store.update(&mut vcx, |s, cx| {
+            s.open_modal(
+                OpenModal::AppDetail {
+                    app_id: "acme/hosted".into(),
+                    force_refresh: false,
+                },
+                cx,
+            );
+        });
+        vcx.update(|window, cx| host.update(cx, |h, cx| h.sync_stack(window, cx)));
+        let modal = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+            ModalViewInstance::AppDetail(e) => e.clone(),
+            _ => panic!("expected AppDetail modal"),
+        });
+        let mut detail = make_detail("acme/hosted", false, None);
+        detail.core.name = "Hosted Tool".to_string();
+        let seq = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(seq, detail, cx));
+        });
+
+        draw_window(&mut vcx);
+        draw_window(&mut vcx);
+
+        // 在弹窗内标题处按下并拖至遮罩外侧松手：不关闭弹窗，且可复制标题
+        let title_bounds = vcx
+            .debug_bounds("detail-header-title")
+            .expect("detail-header-title bounds");
+        let drag_start = point(title_bounds.left() + px(1.0), title_bounds.center().y);
+        let backdrop_point = point(px(10.0), px(10.0));
+        vcx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+        vcx.simulate_mouse_move(
+            point(title_bounds.right() + px(10.0), title_bounds.center().y),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_up(backdrop_point, MouseButton::Left, Modifiers::none());
+        draw_window(&mut vcx);
+        assert!(
+            host.read_with(&vcx, |h, _| h.is_open()),
+            "releasing a text-selection drag over backdrop must not dismiss the modal"
+        );
+
+        let copy_key = copy_keystroke(&mut vcx);
+        vcx.simulate_keystrokes(copy_key);
+        let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("Hosted Tool"));
+
+        // 直接在遮罩上按下并松手：正常关闭弹窗
+        vcx.simulate_click(backdrop_point, Modifiers::none());
+        draw_window(&mut vcx);
+        assert!(
+            !host.read_with(&vcx, |h, _| h.is_open()),
+            "direct click on backdrop must dismiss the modal"
         );
     }
 }

@@ -2,7 +2,7 @@
 //! 骨架加载、失败重试与复用 [`MarkdownView`] 零直连图片渲染。
 
 use crate::assets::YeziIcon;
-use crate::components::{skeleton_box, MarkdownRepoContext, MarkdownView};
+use crate::components::{selectable_text, skeleton_box, MarkdownRepoContext, MarkdownView};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::AssetImageCache;
@@ -116,10 +116,9 @@ pub fn render_readme_section(
                                     .size(px(15.0))
                                     .text_color(palette.status_warning),
                             )
-                            .child(t_args(
-                                locale,
-                                "detail.readme.load_failed",
-                                &[("error", err)],
+                            .child(selectable_text(
+                                "detail-readme-load-error",
+                                t_args(locale, "detail.readme.load_failed", &[("error", err)]),
                             )),
                     )
                     .child(
@@ -280,10 +279,11 @@ pub fn render_readme_section(
                 .w_full()
                 .px(px(24.0))
                 .py(px(28.0))
+                .debug_selector(|| "detail-readme-fallback-desc".into())
                 .text_color(palette.text_tertiary)
                 .text_size(theme.typography.base)
                 .line_height(relative(1.65))
-                .child(display_desc)
+                .child(selectable_text("detail-readme-fallback-desc", &display_desc))
                 .into_any_element()
         } else {
             let mut md_view = detail_readme_markdown(readme.clone()).repo_context(repo_ctx);

@@ -264,6 +264,29 @@
   min-width: 0;
 }
 
+/* 应用详情弹窗内展示文本支持鼠标划选复制（分隔符、图标轮换钮、外链箭头与语言栏保持不可选） */
+.app-detail-modal .modal-header-info,
+.app-detail-modal .modal-owner-btn,
+.app-detail-modal .install-action-left,
+.app-detail-modal .settings-group-title,
+.app-detail-modal .asset-list-scroll,
+.app-detail-modal .readme-preview {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* 禁用详情弹窗内链接原生拖拽，保证在链接文字上按住拖动时进入文本划选而非链接拖出 */
+.app-detail-modal a {
+  -webkit-user-drag: none;
+}
+
+.app-detail-modal .modal-icon-cycle-btn,
+.app-detail-modal .modal-link-arrow,
+.app-detail-modal .readme-lang-header {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* 实体名片标题：三处名片头部共用同一字号 / 字重 / 字距 */
 .modal-hero-title {
   display: flex;
@@ -1006,12 +1029,17 @@
 }
 
 .trust-hash {
+  display: inline-block;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   background: var(--bg-fill-control);
   padding: 2px 6px;
   border-radius: var(--radius-xs);
   font-size: var(--font-xs);
   border: 1px solid transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
 }
 
 .readme-preview {

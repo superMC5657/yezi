@@ -10,6 +10,7 @@ pub mod flyout_menu;
 pub mod interest_chips;
 pub mod markdown_view;
 pub mod segmented;
+pub mod selectable_text;
 pub mod status_tag;
 
 pub use app_card::{
@@ -46,6 +47,7 @@ pub use markdown_view::{
     PreparedMarkdown,
 };
 pub use segmented::{SegmentedControl, SegmentedOption, SegmentedSize, SegmentedVariant};
+pub use selectable_text::{is_plain_link_click, selectable_text, selectable_text_line};
 pub use status_tag::{
     format_stars, is_local_library_status, resolve_verified_badge_variant, StarTag, StatusTag,
     VerifiedBadge, VerifiedBadgeSize, VerifiedBadgeVariant,
