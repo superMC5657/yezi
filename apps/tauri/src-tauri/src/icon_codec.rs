@@ -1085,7 +1085,6 @@ mod asset_search_ipc_tests {
     use tauri::{ipc::InvokeResponseBody, WebviewWindowBuilder};
     use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
-    const ROWS: usize = 366;
     const IMAGE_TEXT: usize = 48 * 1024;
 
     fn asset_image(index: usize) -> Vec<u8> {
@@ -1113,7 +1112,7 @@ mod asset_search_ipc_tests {
 
     /// Catalog search projects remote catalog metadata by design. Measure that
     /// real response separately from the actual confirmed icon IPC that reads
-    /// disk-backed icons for the same 366 IDs.
+    /// disk-backed icons for the same bundled IDs.
     #[test]
     fn search_apps_empty_actual_ipc_response_body() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1133,11 +1132,13 @@ mod asset_search_ipc_tests {
         let icons = core.icons().icons_dir();
         std::fs::create_dir_all(&icons).unwrap();
         let bundled = core.state.catalog.search_local_catalog("");
-        assert_eq!(
-            bundled.len(),
-            ROWS,
-            "fixed bundled catalog sample at the issue baseline"
-        );
+        let expected_rows = serde_json::from_str::<Vec<serde::de::IgnoredAny>>(
+            yezi_core::config::embedded_catalog_json(),
+        )
+        .unwrap()
+        .len();
+        assert!(expected_rows > 0);
+        assert_eq!(bundled.len(), expected_rows);
         let ids = bundled
             .iter()
             .map(|row| row.core.id.clone())
@@ -1225,15 +1226,15 @@ mod asset_search_ipc_tests {
             "the real search command doesn't hydrate local icon paths"
         );
         let rows: Vec<serde_json::Value> = serde_json::from_str(&legacy.0).unwrap();
-        assert_eq!(rows.len(), ROWS);
+        assert_eq!(rows.len(), expected_rows);
         assert!(rows.iter().all(|row| {
             let value = row["icon"].as_str().unwrap();
             value.is_empty() || value.starts_with("http://") || value.starts_with("https://")
         }));
         let old: Vec<String> = serde_json::from_str(&legacy.1).unwrap();
         let new: Vec<String> = serde_json::from_str(&candidate.1).unwrap();
-        assert_eq!(old.len(), ROWS);
-        assert_eq!(new.len(), ROWS);
+        assert_eq!(old.len(), expected_rows);
+        assert_eq!(new.len(), expected_rows);
         let expected_origin = if cfg!(windows) {
             "http://yezi-asset.localhost/"
         } else {
@@ -1251,7 +1252,7 @@ mod asset_search_ipc_tests {
         }
         assert!(candidate.1.len() * 10 < legacy.1.len());
         println!("ASSET_IPC rows={} search_legacy_bytes={} search_protocol_bytes={} icons_legacy_bytes={} icons_protocol_bytes={}",
-            ROWS, legacy.0.len(), candidate.0.len(), legacy.1.len(), candidate.1.len());
+            expected_rows, legacy.0.len(), candidate.0.len(), legacy.1.len(), candidate.1.len());
         if let Some(path) = std::env::var_os("YEZI_ASSET_IPC_FIXTURE_OUT") {
             let path = PathBuf::from(path);
             std::fs::create_dir_all(&path).unwrap();
