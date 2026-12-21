@@ -743,6 +743,21 @@ mod tests {
     }
 
     #[test]
+    fn a_download_larger_than_256_mib_is_verified_and_proved() {
+        let dir = yezi_net::test_support::private_tempdir();
+        let path = dir.path().join("large-setup.exe");
+        File::create(&path)
+            .unwrap()
+            .set_len(257 * 1024 * 1024)
+            .unwrap();
+        // SHA-256 of 257 MiB of zero bytes.
+        let sha = "053eadfdec682cf16f3f8704c7609c57868dd75765e08dc5a7491f5d06bcb74d";
+        verify_downloaded(&path, sha).unwrap();
+        assert!(verify_downloaded(&path, &"0".repeat(64)).is_err());
+        file_proof(&path).unwrap();
+    }
+
+    #[test]
     fn junction_ancestors_are_accepted_but_a_junction_target_is_not() {
         let dir = yezi_net::test_support::private_tempdir();
         let real = dir.path().join("real");

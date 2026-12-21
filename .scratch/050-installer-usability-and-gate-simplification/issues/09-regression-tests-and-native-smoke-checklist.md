@@ -1,6 +1,6 @@
 # Issue 09: 回归测试收敛与真机冒烟验收清单
 
-Status: ready-for-agent
+Status: ready-for-human
 Blocked by: 01, 02, 03, 04, 05, 06, 07, 08
 
 ## 背景与痛点
@@ -56,8 +56,12 @@ Blocked by: 01, 02, 03, 04, 05, 06, 07, 08
 
 ## 验收标准
 
-- [ ] 所有安全底线回归与新增易用性回归 100% 通过。
-- [ ] Rust 与前端全量门禁命令（fmt / clippy / test / pnpm check / build / build:demo）零警告零失败。
+- [x] 所有安全底线回归与新增易用性回归 100% 通过。
+- [x] Rust 与前端全量门禁命令（fmt / clippy / test / pnpm check / build / build:demo）零警告零失败。
 - [ ] 真机冒烟清单 W1–W5 已实际在 Windows 真机跑通并记录在 `verification.md`（不以纯云端单测冒充真机验收）。
 
 ## Comments
+
+- 自动化部分已完成，结果与回归覆盖对照见 `verification.md`。新增 `a_download_larger_than_256_mib_is_verified_and_proved`（257 MiB 文件的下载校验与文件凭据）；其余场景的回归已在工单 01–08 中随改动补齐或改写，旧的“过度门禁”反向断言已随对应工单更新。
+- 全量门禁时 Linux 交叉 clippy 发现 `appx_receipt::Binding::is_current` 的 cfg 与调用方（`any(windows, feature = "deb-fixture")`）不一致，已对齐。
+- 状态改为 `ready-for-human`：W1–W5 与 M1/L1 真机冒烟必须由维护者在真机执行并记录在 `verification.md` 的表格中，自动化测试不能代替。

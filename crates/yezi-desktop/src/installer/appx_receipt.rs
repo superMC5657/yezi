@@ -174,7 +174,7 @@ impl Binding {
         b.aumid()?;
         Some(b)
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, feature = "deb-fixture"))]
     pub fn is_current(&self, program: &Program) -> bool {
         self.expected.matches(&program.identity)
             && self.aumid().as_deref() == Some(program.identity.component.as_str())
