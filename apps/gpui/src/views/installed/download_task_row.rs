@@ -435,6 +435,24 @@ pub fn render_download_task_row(
                             }),
                     )
                 })
+                .when(task.status == DownloadTaskStatus::Pending, |this| {
+                    let store_recheck = app_store.clone();
+                    this.child(
+                        Button::new(SharedString::from(format!("dl-recheck-{}", task.app_id)))
+                            .debug_selector(|| "download-task-recheck".into())
+                            .secondary()
+                            .xsmall()
+                            .compact()
+                            .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
+                            .label(t(locale, "detail.install.recheck"))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                store_recheck.update(cx, |s, cx| {
+                                    s.refresh_installed_apps(cx);
+                                });
+                            }),
+                    )
+                })
                 .when(
                     !task.is_tampered()
                         && (is_cancelled || task.status == DownloadTaskStatus::Error),

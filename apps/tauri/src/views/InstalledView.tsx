@@ -660,6 +660,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                 onOpenDetail={onOpenDetail}
                 onCancel={onCancelDownload}
                 onRetry={onRetryDownloadTask}
+                onRecheck={onRetryLoad}
                 onDismiss={onDismissDownloadTask}
                 onRevealFile={onRevealDownloadFile}
               />

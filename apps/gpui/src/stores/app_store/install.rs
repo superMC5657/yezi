@@ -19,6 +19,12 @@ pub(crate) fn install_mode_for_update_flag(is_update: bool) -> yezi_core::models
 mod queue;
 pub(super) use queue::InstallQueue;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UninstallStage {
+    Preview,
+    Confirm,
+}
+
 impl AppStore {
     pub fn quick_install(&mut self, app_id: &str, cx: &mut Context<Self>) {
         self.install_app_with_options(app_id, None, None, false, cx);
@@ -738,7 +744,7 @@ impl AppStore {
                                 return;
                             }
                         }
-                        this.finish_uninstall_at(key, name, res, false, cx);
+                        this.finish_uninstall(key, name, res, UninstallStage::Confirm, None, cx);
                         cx.notify();
                         return;
                     }
@@ -747,18 +753,30 @@ impl AppStore {
                     return;
                 }
                 let preview = submitted.is_none();
-                if let Some(previous) = submitted {
-                    if !this
-                        .library
-                        .uninstall_reviews
-                        .front()
-                        .is_some_and(|r| r.busy && r.token() == previous)
-                    {
+                let previous_target = if let Some(previous) = submitted {
+                    let Some(front) = this.library.uninstall_reviews.front() else {
+                        return;
+                    };
+                    if !front.busy || front.token() != previous {
                         return;
                     }
+                    let target = match &front.plan {
+                        ReviewPlan::Removal(UninstallOutcome::Confirm { target, .. }) => {
+                            Some(target.clone())
+                        }
+                        _ => front.target.clone(),
+                    };
                     this.library.uninstall_reviews.pop_front();
-                }
-                this.finish_uninstall_at(key, name, res, preview, cx);
+                    target
+                } else {
+                    None
+                };
+                let stage = if preview {
+                    UninstallStage::Preview
+                } else {
+                    UninstallStage::Confirm
+                };
+                this.finish_uninstall(key, name, res, stage, previous_target, cx);
                 this.show_next_gate(cx);
                 cx.notify();
             },
@@ -766,30 +784,32 @@ impl AppStore {
         .detach();
     }
 
-    #[cfg(test)]
     fn finish_uninstall(
         &mut self,
         key: String,
         name: String,
         res: yezi_core::AppResult<UninstallOutcome>,
-        cx: &mut Context<Self>,
-    ) {
-        self.finish_uninstall_at(key, name, res, true, cx)
-    }
-
-    /// `preview`: the result answers a preview request, not a confirmed uninstall.
-    fn finish_uninstall_at(
-        &mut self,
-        key: String,
-        name: String,
-        res: yezi_core::AppResult<UninstallOutcome>,
-        preview: bool,
+        stage: UninstallStage,
+        submitted_target: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if !self.library.uninstalling_app_ids.remove(&key) {
             return;
         }
+        let fallback_target = submitted_target.or_else(|| {
+            self.library
+                .installed_by_key(&key)
+                .map(|app| app.install_path.clone())
+        });
         let locale = Locale::current(cx);
+        let push_review = |reviews: &mut std::collections::VecDeque<UninstallReview>,
+                           review: UninstallReview| {
+            if stage == UninstallStage::Confirm {
+                reviews.push_front(review);
+            } else {
+                reviews.push_back(review);
+            }
+        };
         if let Ok(outcome) = &res {
             let show = match outcome {
                 UninstallOutcome::Confirm { .. } | UninstallOutcome::NeedsReview { .. } => true,
@@ -812,13 +832,12 @@ impl AppStore {
                     UninstallOutcome::Confirm { name, version, .. } => format!("{name} {version}"),
                     _ => name.clone(),
                 };
-                self.library
-                    .uninstall_reviews
-                    .push_back(UninstallReview::new(
-                        key.clone(),
-                        title,
-                        ReviewPlan::Removal(outcome.clone()),
-                    ));
+                let mut review =
+                    UninstallReview::new(key.clone(), title, ReviewPlan::Removal(outcome.clone()));
+                if matches!(outcome, UninstallOutcome::NeedsReview { .. }) {
+                    review.target = fallback_target.clone();
+                }
+                push_review(&mut self.library.uninstall_reviews, review);
             }
         }
         match res {
@@ -853,12 +872,9 @@ impl AppStore {
                         message: err.to_string(),
                     }),
                 );
-                review.target = self
-                    .library
-                    .installed_by_key(&key)
-                    .map(|app| app.install_path.clone());
-                review.blocked = preview;
-                self.library.uninstall_reviews.push_back(review);
+                review.target = fallback_target;
+                review.blocked = stage == UninstallStage::Preview;
+                push_review(&mut self.library.uninstall_reviews, review);
             }
         }
     }
@@ -1169,7 +1185,14 @@ mod uninstall_tests {
                 ];
                 for (id, result, reason) in cases {
                     s.library.uninstalling_app_ids.insert(id.into());
-                    s.finish_uninstall(id.into(), id.into(), Ok(result), cx);
+                    s.finish_uninstall(
+                        id.into(),
+                        id.into(),
+                        Ok(result),
+                        UninstallStage::Preview,
+                        None,
+                        cx,
+                    );
                     let front = &s.library.uninstall_reviews[0];
                     assert_eq!(front.id, id);
                     assert_eq!(front.removal_notice(), Some(reason));
@@ -1205,6 +1228,8 @@ mod uninstall_tests {
                         read_only: vec![],
                         warning: None,
                     }),
+                    UninstallStage::Preview,
+                    None,
                     cx,
                 );
                 let toasts = s.toast_store().unwrap();
@@ -1245,14 +1270,45 @@ mod uninstall_tests {
                         source: "deb".into(),
                         external_single_file: false,
                         package: Some("foo".into()),
+                        uninstaller: None,
                         target: "foo".into(),
                         purge: false,
                         token: "token".into(),
                     }),
+                    UninstallStage::Preview,
+                    None,
                     cx,
                 );
                 assert!(s.library.uninstalling_app_ids.contains("a"));
-                s.finish_uninstall("c".into(), "C".into(), Err("denied".into()), cx);
+                s.finish_uninstall(
+                    "c".into(),
+                    "C".into(),
+                    Err("denied".into()),
+                    UninstallStage::Preview,
+                    None,
+                    cx,
+                );
+                // Confirm-stage NeedsReview keeps its target and stays at the front of the queue.
+                s.library.uninstalling_app_ids.insert("d".into());
+                s.finish_uninstall(
+                    "d".into(),
+                    "D".into(),
+                    Ok(UninstallOutcome::NeedsReview {
+                        message: "exit 1603".into(),
+                    }),
+                    UninstallStage::Confirm,
+                    Some("C:\\Apps\\D.exe".into()),
+                    cx,
+                );
+                assert_eq!(
+                    s.library.uninstall_reviews.front().map(|r| (
+                        r.id.as_str(),
+                        r.target.as_deref(),
+                        r.blocked
+                    )),
+                    Some(("d", Some("C:\\Apps\\D.exe"), false))
+                );
+                s.library.uninstall_reviews.pop_front();
                 s.finish_uninstall(
                     "a".into(),
                     "A".into(),
@@ -1263,6 +1319,8 @@ mod uninstall_tests {
                         read_only: vec![],
                         warning: None,
                     }),
+                    UninstallStage::Preview,
+                    None,
                     cx,
                 );
                 assert!(s.library.uninstalling_app_ids.is_empty());

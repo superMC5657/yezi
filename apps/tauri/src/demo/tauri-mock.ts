@@ -413,6 +413,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleDemoLifecycle(cmd, a);
     case 'unmanage_app':
       return handleUnmanageApp(a);
+    case 'has_kept_backups':
+      return false;
     case 'clear_kept_backups':
       return { removed: 0, failed: 0 };
     case 'open_installed_apps_settings':

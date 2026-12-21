@@ -486,7 +486,7 @@ impl AppStore {
             }
             Err(error) => {
                 let message = yezi_core::services::user_error_detail(&error);
-                let label = if let Some(job) = &update {
+                if let Some(job) = update {
                     let request = &job.request;
                     let meta = self.resolve_download_meta(&key, &request.app_id);
                     self.downloads.begin_command(
@@ -498,19 +498,33 @@ impl AppStore {
                         meta,
                     );
                     self.downloads.mark_command_error(&key, &error);
-                    (!job.in_batch && !self.detail_visible(&key)).then_some("toast.update_failed")
-                } else {
-                    Some("toast.uninstall_failed")
-                };
-                if let Some(label) = label {
-                    self.emit_toast(
-                        t_args(Locale::current(cx), label, &[("error", &message)]),
-                        NoticeTone::Error,
-                        cx,
-                    );
-                }
-                if let Some(job) = update {
+                    if !job.in_batch && !self.detail_visible(&key) {
+                        self.emit_toast(
+                            t_args(
+                                Locale::current(cx),
+                                "toast.update_failed",
+                                &[("error", &message)],
+                            ),
+                            NoticeTone::Error,
+                            cx,
+                        );
+                    }
                     self.finish_install(job, Outcome::Failed, cx);
+                } else {
+                    // Match Tauri: show the blocked review dialog with escape hatches
+                    // instead of a toast-only dead end when removal consent fails.
+                    let name = self.installed_display_name(&key);
+                    let mut review = UninstallReview::new(
+                        key.clone(),
+                        name,
+                        ReviewPlan::Removal(UninstallOutcome::NeedsReview { message }),
+                    );
+                    review.target = self
+                        .library
+                        .installed_by_key(&key)
+                        .map(|app| app.install_path.clone());
+                    review.blocked = true;
+                    self.library.uninstall_reviews.push_back(review);
                 }
             }
         }

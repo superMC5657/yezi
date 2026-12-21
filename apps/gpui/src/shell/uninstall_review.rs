@@ -263,6 +263,7 @@ impl Render for ReviewLayer {
                     external_single_file,
                     target,
                     package,
+                    uninstaller,
                     purge,
                     token,
                     ..
@@ -280,6 +281,12 @@ impl Render for ReviewLayer {
                     body = body
                         .child(format!("{app_id} · {source}"))
                         .child(target.clone());
+                    if let Some(cmd) = uninstaller {
+                        body = body.child(format!(
+                            "{} {cmd}",
+                            t(locale, "uninstall_review.uninstaller_label")
+                        ));
+                    }
                     submit = Some(if package.is_some() {
                         "uninstall_review.remove"
                     } else {

@@ -31,7 +31,16 @@ pub fn open_leftover_directory(state: &AppState, token: String, id: usize) -> Ap
 }
 pub use crate::installer::leftovers::KeptBackupCleanup;
 
-/// Frees the space older versions kept in recovery stores and upgrade slots.
+/// Reports whether any retained `quarantine/` stores or `.yezi-…` upgrade backups exist.
+pub async fn has_kept_backups(state: &std::sync::Arc<AppState>) -> AppResult<bool> {
+    let state = state.clone();
+    crate::installer::run_blocking(move || {
+        crate::installer::leftovers::has_kept_backups(state.as_ref())
+    })
+    .await?
+}
+
+/// Deletes retained recovery copies in `quarantine/` stores and `.yezi-…` upgrade slots.
 pub async fn clear_kept_backups(state: &std::sync::Arc<AppState>) -> AppResult<KeptBackupCleanup> {
     let state = state.clone();
     crate::installer::run_blocking(move || {

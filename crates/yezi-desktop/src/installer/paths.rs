@@ -23,13 +23,50 @@ pub fn fresh_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
     dirs.swap_remove(free.unwrap_or(last))
 }
 
-/// Missing, or a real empty directory, such as the one a deleted single-file
-/// program leaves behind.
+/// Missing, or a real empty directory (never a symlink or junction), such as
+/// the one a deleted single-file program leaves behind.
 pub(crate) fn vacant(dir: &Path) -> bool {
     match std::fs::symlink_metadata(dir) {
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        Ok(meta) => meta.is_dir() && std::fs::read_dir(dir).is_ok_and(|mut e| e.next().is_none()),
+        Ok(meta) => {
+            #[cfg(windows)]
+            if super::leftovers::is_name_surrogate_path(dir).unwrap_or(true) {
+                return false;
+            }
+            meta.file_type().is_dir()
+                && std::fs::read_dir(dir).is_ok_and(|mut e| e.next().is_none())
+        }
     }
+}
+
+/// 枚举仅绑定完整 ID（含旧版无哈希名）的自有便携目录，不含可能与其他作者重名的仓库名目录。
+/// 用于无安装回执时的归属判断（如扫描纳管）。
+pub fn resolve_id_bound_portable_dirs(
+    app_id: &str,
+    custom_portable_dir: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let custom = custom_portable_dir
+        .map(str::trim)
+        .filter(|base| !base.is_empty());
+    if let Some(base) = custom {
+        dirs.push(dirs_or_fallback_with_base(app_id, Some(base)));
+    }
+    let default_dir = dirs_or_fallback(app_id);
+    if !dirs.contains(&default_dir) {
+        dirs.push(default_dir);
+    }
+    let legacy = yezi_model::path_utils::legacy_dir_name(app_id);
+    let old = dirs
+        .iter()
+        .map(|d| d.with_file_name(&legacy))
+        .collect::<Vec<_>>();
+    for dir in old {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
 }
 
 /// 枚举当前应用可能拥有的便携隔离目录（自定义 `portable_dir` 优先，兼顾默认目录）。
@@ -538,10 +575,7 @@ fn product_path(raw: &str) -> Option<String> {
         raw
     };
     // `\\?\C:\...` names the same local file; other `\\` forms stay rejected.
-    let raw = raw
-        .strip_prefix(r"\\?\")
-        .filter(|rest| matches!(rest.as_bytes(), [d, b':', b'\\', ..] if d.is_ascii_alphabetic()))
-        .unwrap_or(raw);
+    let raw = yezi_model::path_utils::strip_verbatim_drive_str(raw);
     if raw.contains(['%', '~', '"', '\u{fffd}'])
         || raw.chars().any(char::is_control)
         || (raw.starts_with(r"\\") || raw.starts_with("//"))

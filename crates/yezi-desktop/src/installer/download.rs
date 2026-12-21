@@ -340,19 +340,21 @@ pub async fn select_download_asset_with_plan(
         .iter()
         .filter(|a| environment.actions(a, host).install.can_attempt())
         .filter(|a| {
-            // An explicit selection must never fall back to another asset, and
-            // neither mode can exchange a package registration for a setup EXE.
+            // An explicit selection must never fall back to another asset; automatic
+            // updates stay on the same Windows registration family (MSIX vs Win32).
             if explicit_asset_name.is_some_and(|name| a.name != name) {
                 return false;
             }
-            if let Some(app) = &previous {
-                if host.os == yezi_assets::DetectedOs::Windows
-                    && super::appx_receipt::is_installed(app)
-                        != super::capabilities::is_windows_app_package(std::path::Path::new(
-                            &a.name,
-                        ))
-                {
-                    return false;
+            if explicit_asset_name.is_none() {
+                if let Some(app) = &previous {
+                    if host.os == yezi_assets::DetectedOs::Windows
+                        && super::appx_receipt::is_installed(app)
+                            != super::capabilities::is_windows_app_package(std::path::Path::new(
+                                &a.name,
+                            ))
+                    {
+                        return false;
+                    }
                 }
             }
             #[cfg(target_os = "linux")]

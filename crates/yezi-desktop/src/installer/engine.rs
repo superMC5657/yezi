@@ -381,10 +381,9 @@ impl InstallEngine {
                 .map_err(|e| e.to_string())?;
             // A record whose program inventory found missing: a fresh install
             // replaces it, as reinstalling the app is how the user repairs it.
-            let stale = existing.is_none() && db.get_managed_record(&req.app_id)?.is_some();
-            let bound_rpm = db
-                .get_managed_record(&req.app_id)?
-                .is_some_and(|a| a.install_method == "rpm");
+            let managed = db.get_managed_record(&req.app_id)?;
+            let stale = existing.is_none() && managed.is_some();
+            let bound_rpm = managed.is_some_and(|a| a.install_method == "rpm");
             // 旧更新入口不能把已卸载/已隐藏的受管软件降为新装，绕过原包管理器。
             if req.mode == InstallMode::Update && existing.is_none() {
                 return Err("应用已不在已安装列表，请刷新后重试".into());
@@ -605,13 +604,6 @@ impl InstallEngine {
             }
         }
 
-        // A fresh install replaces the record; its old command entry goes first.
-        if effective_mode == InstallMode::Install {
-            if let (Some(app), Some(instance)) = (&existing, &instance) {
-                super::tools::detach_path(state, app, instance)?;
-            }
-        }
-
         // 早期分流（零网络）：Node 全局包原地升级 & 外部包管理器安全拦截
         if let Some(early_plan) = plan::pre_download_plan(
             &req.app_id,
@@ -742,11 +734,17 @@ impl InstallEngine {
             portable_dir,
         } = ctx;
 
+        let mut effective_mode = effective_mode;
         if let Some(old) = existing {
             let is_package =
                 |name: &str| super::capabilities::is_windows_app_package(Path::new(name));
             if super::appx_receipt::is_installed(old) != is_package(&asset.name) {
-                return Err("已有应用与更新包使用不同的 Windows 注册方式，未启动安装器".into());
+                if req.asset_name.is_some() {
+                    // Explicit switch between MSIX and Win32/portable installs as a fresh install.
+                    effective_mode = InstallMode::Install;
+                } else {
+                    return Err("已有应用与更新包使用不同的 Windows 注册方式，未启动安装器".into());
+                }
             }
         }
 
@@ -823,6 +821,14 @@ impl InstallEngine {
         state.downloads().record_progress(&installing_payload);
         if let Some(hub) = hub {
             installing_payload.emit(hub);
+        }
+
+        // A fresh install replaces the record; detach any old command entry only
+        // after selection, unverified confirmation, download, and planning pass.
+        if install_plan.mode == InstallMode::Install {
+            if let (Some(app), Some(inst)) = (existing, instance.as_ref()) {
+                super::tools::detach_path(state, app, inst)?;
+            }
         }
 
         let placement = match &install_plan.strategy {
@@ -943,7 +949,7 @@ impl InstallEngine {
                         return Err("原安装目录已变化".into());
                     }
                     Some(files)
-                } else if dir.try_exists()? {
+                } else if !super::paths::vacant(&dir) {
                     return Err("目标目录已存在，不会替换。重新安装时请选择其他便携父目录，或核对原位置后纳管".into());
                 } else {
                     None
@@ -1643,6 +1649,7 @@ impl InstallEngine {
                     return Err("Windows 包类型与本地下载不一致，未启动安装器".into());
                 }
                 if appx
+                    && install_plan.mode == InstallMode::Update
                     && state.db()?.get_installed_app(&app_id)?.is_some_and(|old| {
                         old.install_scope != Some(InstallScope::SystemInstaller)
                             || !super::appx_receipt::is_installed(&old)
@@ -1728,7 +1735,7 @@ impl InstallEngine {
                     },
                     revision,
                 )?;
-                if !replay && native_package && !appx {
+                if !replay && *kind == AssetKind::Rpm {
                     let expected = check.fresh_before.as_ref().map(|b| &b.expected);
                     if !expected.is_some_and(|e| {
                         e.native_stamp.is_some()

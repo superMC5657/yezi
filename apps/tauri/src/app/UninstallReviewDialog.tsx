@@ -55,26 +55,20 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
       setReport(await tauriApi.cleanLeftovers(outcome.token, selected));
     }
   });
-  const openDirectory = async (token: string, id: number) => {
+  // Runs an external next-step action (reveal folder, open system settings, etc.)
+  // and surfaces both thrown errors and `false` open failures.
+  const runStep = async (task: () => Promise<boolean>) => {
     setError('');
     try {
-      if (!await tauriApi.openLeftoverDirectory(token, id)) {
+      if (!(await task())) {
         setError(t('uninstall_review.open_failed'));
       }
-    } catch (error) {
-      setError(String(error));
-    }
-  };
-  // Next steps when YeZi cannot remove the app itself: the files stay, so the
-  // user can open their folder, use Windows Settings, or stop tracking the app.
-  const escape = async (task: () => Promise<unknown>) => {
-    setError('');
-    try {
-      await task();
     } catch (e) {
       setError(String(e));
     }
   };
+  const openDirectory = (token: string, id: number) =>
+    runStep(() => tauriApi.openLeftoverDirectory(token, id));
   const forget = () => run('apply', async () => {
     await removeFromList?.(review.id);
     dismiss(true);
@@ -119,6 +113,12 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
               : outcome.external_single_file ? 'uninstall_review.external_file_impact' : 'uninstall_review.impact')}</p>
             <p><bdi>{outcome.app_id}</bdi> · <bdi>{outcome.version}</bdi> · <bdi>{outcome.source}</bdi></p>
             <p className="text-mono"><bdi>{outcome.target}</bdi></p>
+            {outcome.uninstaller && (
+              <p>
+                <span>{t('uninstall_review.uninstaller_label')}</span>{' '}
+                <span className="text-mono"><bdi>{outcome.uninstaller}</bdi></span>
+              </p>
+            )}
             {outcome.package && <>
               <p className="text-mono"><bdi>{outcome.package}</bdi></p>
               <label>
@@ -146,13 +146,13 @@ export function UninstallReviewDialog({ review, dismiss, uninstall, changePurge,
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
               {review.target && (
                 <button type="button" className="btn-fluent btn-compact" disabled={busy}
-                  onClick={() => void escape(() => tauriApi.showFileInFolder(review.target!))}>
+                  onClick={() => void runStep(() => tauriApi.showFileInFolder(review.target!))}>
                   {t('uninstall_review.open_location')}
                 </button>
               )}
               {detectHostOs() === 'windows' && (
                 <button type="button" className="btn-fluent btn-compact" disabled={busy}
-                  onClick={() => void escape(() => tauriApi.openInstalledAppsSettings())}>
+                  onClick={() => void runStep(() => tauriApi.openInstalledAppsSettings())}>
                   {t('uninstall_review.open_system_settings')}
                 </button>
               )}

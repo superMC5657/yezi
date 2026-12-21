@@ -618,15 +618,11 @@ fn undo(
             {
                 return Err(UNSAFE.into());
             }
-            let parked = desktop.join(format!(".yezi-rejected-{id}.lnk"));
             if present(&link.path)? && single_file::proof(&link.path).as_deref().ok() == Some(proof)
             {
                 // If a different shortcut now occupies this path, leave it alone.
-                super::protected::relocate(&link.path, &parked, proof)?;
-            }
-            if present(&parked)? && single_file::proof(&parked).as_deref().ok() == Some(proof) {
-                fs::remove_file(&parked)?;
-                portable::sync_rename_parents(&parked, &link.path)?;
+                super::protected::remove_file(&link.path)?;
+                portable::sync_rename_parents(&link.path, &link.path)?;
             }
         }
     }

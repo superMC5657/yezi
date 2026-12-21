@@ -351,8 +351,11 @@ pub(super) async fn observe(
 
 /// Exact evidence first; after a successful installer exit, any executable
 /// entry found at the original path, through the product's registry rows or
-/// by a loose name lookup. The newest candidate wins. Version falls back from
-/// the observed file version to the release tag.
+/// by a loose name lookup. For MSIX/AppX packages (where App Installer opens
+/// asynchronously), never accept pre-existing baseline entries. For
+/// `restart_required` without exact installer metadata (`fresh_before == None`),
+/// accept a changed binary or newly located entry after reboot so incomplete
+/// installers never deadlock. The newest candidate wins.
 pub(super) async fn locate(
     check: &Receipt,
     reader: ExternalEvidenceReader,
@@ -361,12 +364,25 @@ pub(super) async fn locate(
     if let Some(found) = observe(check, reader, allow_versionless).await? {
         return Ok(Some(found));
     }
-    let Some(release) = check.row.version.clone().filter(|_| check.exited) else {
+    let restart_fallback = check.restart_code.is_some() && check.fresh_before.is_none();
+    let Some(release) = check
+        .row
+        .version
+        .clone()
+        .filter(|_| check.exited || restart_fallback)
+    else {
         return Ok(None);
     };
     let target = check.row.target.clone();
     let (name, id) = (check.row.name.clone(), check.row.app_id.clone());
     let expected = check.fresh_before.as_ref().map(|b| b.expected.clone());
+    let baseline_entries = check
+        .fresh_before
+        .as_ref()
+        .map(|b| b.entries.clone())
+        .unwrap_or_default();
+    let prior_sha256 = check.bound_before.as_ref().map(|b| b.sha256.clone());
+    let prior_identity = check.bound_before.as_ref().map(|b| b.identity.clone());
     let appx = check.is_appx();
     super::run_blocking(move || {
         fn add(entries: &mut Vec<PathBuf>, entry: Option<PathBuf>) {
@@ -375,12 +391,15 @@ pub(super) async fn locate(
             }
         }
         let mut entries = Vec::new();
-        if !target.is_empty() {
+        if !target.is_empty() && !appx {
             add(&mut entries, program_entry(Path::new(&target), &name, &id));
         }
         if entries.is_empty() {
             if let Some(expected) = &expected {
                 for entry in candidate_entries(reader, expected, &name, &id).unwrap_or_default() {
+                    if appx && baseline_entries.contains(&entry) {
+                        continue;
+                    }
                     add(&mut entries, Some(entry));
                 }
             }
@@ -393,18 +412,32 @@ pub(super) async fn locate(
         let entry = entries
             .into_iter()
             .max_by_key(|e| std::fs::metadata(e).and_then(|m| m.modified()).ok())?;
-        located_program(&entry, reader, &name, &release)
+        let observed = (reader.program)(&entry);
+        let located = located_program_from(&entry, observed.clone(), reader, &name, &release)?;
+        if restart_fallback {
+            if let Some(old_sha) = &prior_sha256 {
+                if located.sha256 == *old_sha {
+                    return None;
+                }
+            }
+            if let (Some(old_id), Some(now)) = (&prior_identity, &observed) {
+                if now.identity != *old_id {
+                    return None;
+                }
+            }
+        }
+        Some(located)
     })
     .await
 }
 
-fn located_program(
+fn located_program_from(
     entry: &Path,
+    observed: Option<super::engine::ProgramEvidence>,
     reader: ExternalEvidenceReader,
     name: &str,
     release: &str,
 ) -> Option<Program> {
-    let observed = (reader.program)(entry);
     let (_, sha256) = super::downloader_progress::sha256_of_file_blocking(entry).ok()?;
     let version = observed
         .as_ref()
@@ -604,4 +637,133 @@ pub(super) fn complete(db: &Database, app_id: &str, revision: i64) -> rusqlite::
     db.exec_write("UPDATE uninstall_history SET detail=json_set(detail,'$.status','completed') WHERE id=?1 AND kind=?2",
                   params![key(app_id,revision),KIND])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod review_fix_tests {
+    use super::*;
+    use crate::installer::engine::{ExpectedProduct, ProductIdentity, ProgramEvidence};
+
+    fn test_reader() -> ExternalEvidenceReader {
+        ExternalEvidenceReader {
+            installer: |_, _| None,
+            candidates: |_| None,
+            program: |_| None,
+            located: |_, _| None,
+            version: |_| None,
+        }
+    }
+
+    #[tokio::test]
+    async fn appx_update_locate_does_not_commit_against_still_present_v1_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let v1 = dir.path().join("App.exe");
+        std::fs::write(&v1, b"v1-binary").unwrap();
+        let receipt = Receipt {
+            row: History {
+                id: "ext:acme/app:1".into(),
+                app_id: "acme/app".into(),
+                name: "App".into(),
+                created: 1,
+                target: v1.display().to_string(),
+                backup: None,
+                status: "install_needs_verification".into(),
+                digest: None,
+                installation_id: Some("inst-1".into()),
+                version: Some("2.0.0".into()),
+                size_bytes: None,
+                can_restore: false,
+                can_delete: false,
+                can_rescan: false,
+            },
+            bound_before: None,
+            fresh_before: Some(FreshBaseline {
+                expected: ExpectedProduct {
+                    product: "appx:Acme_123".into(),
+                    publisher: "CN=Acme".into(),
+                    msi_code: None,
+                    msi_related: vec![],
+                    native_stamp: Some("Acme_2.0.0.0_x64__123".into()),
+                },
+                entries: vec![v1.clone()],
+            }),
+            asset_sha256: "abc".into(),
+            asset: Some(ExternalAsset {
+                name: "App-2.0.0.msixbundle".into(),
+                method: "setup_exe".into(),
+                verifies_download: true,
+                attempt: None,
+            }),
+            revision: 1,
+            restart_code: None,
+            exited: true,
+        };
+        assert!(locate(&receipt, test_reader(), true)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn restart_required_without_exact_metadata_settles_only_when_binary_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Tool.exe");
+        std::fs::write(&exe, b"v1-bytes").unwrap();
+        let (_, v1_sha) = super::super::downloader_progress::sha256_of_file_blocking(&exe).unwrap();
+        let receipt = Receipt {
+            row: History {
+                id: "ext:acme/tool:1".into(),
+                app_id: "acme/tool".into(),
+                name: "Tool".into(),
+                created: 1,
+                target: exe.display().to_string(),
+                backup: None,
+                status: "restart_required".into(),
+                digest: None,
+                installation_id: Some("inst-1".into()),
+                version: Some("2.0.0".into()),
+                size_bytes: None,
+                can_restore: false,
+                can_delete: false,
+                can_rescan: false,
+            },
+            bound_before: Some(Program {
+                entry: exe.clone(),
+                identity: ProductIdentity {
+                    product: "Tool".into(),
+                    publisher: String::new(),
+                    component: String::new(),
+                },
+                version: Some("1.0.0".into()),
+                sha256: v1_sha,
+                msi_registration: None,
+                rpm_instance: None,
+                native_stamp: None,
+            }),
+            fresh_before: None,
+            asset_sha256: "abc".into(),
+            asset: Some(ExternalAsset {
+                name: "Tool-2.0.0-setup.exe".into(),
+                method: "setup_exe".into(),
+                verifies_download: true,
+                attempt: None,
+            }),
+            revision: 1,
+            restart_code: Some(3010),
+            exited: false,
+        };
+        // Unchanged binary before reboot must NOT settle.
+        assert!(locate(&receipt, test_reader(), false)
+            .await
+            .unwrap()
+            .is_none());
+        // Once reboot replaces the file, incomplete-metadata installer settles cleanly.
+        std::fs::write(&exe, b"v2-bytes-after-reboot").unwrap();
+        let found = locate(&receipt, test_reader(), false)
+            .await
+            .unwrap()
+            .expect("changed binary should settle restart_required without metadata");
+        assert_eq!(found.version.as_deref(), Some("2.0.0"));
+        let _ = std::marker::PhantomData::<ProgramEvidence>;
+    }
 }

@@ -231,3 +231,20 @@ it('explains exactly what an authorized external-file uninstall will move', () =
   expect(screen.getByText('installed.confirm_uninstall')).toBeTruthy();
   expect(screen.queryByText('uninstall_review.impact')).toBeNull();
 });
+
+it('displays the official uninstaller command in confirm previews and reports false from next-step opens', async () => {
+  showFileInFolder.mockResolvedValueOnce(false);
+  const view = render(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{
+    id: 'org/app', name: 'App', outcome: {
+      ...deb, package: null, source: 'setup_exe', target: 'C:/App/app.exe',
+      uninstaller: 'C:/App/unins000.exe /SILENT',
+    },
+  }} />);
+  expect(screen.getByText('C:/App/unins000.exe /SILENT')).toBeTruthy();
+  view.rerender(<UninstallReviewDialog {...defaults} dismiss={vi.fn()} review={{
+    id: 'org/app', name: 'App', target: 'C:/App/app.exe', blocked: true,
+    outcome: { kind: 'needs_review', message: 'cannot uninstall' },
+  }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'uninstall_review.open_location' }));
+  expect(await screen.findByText('uninstall_review.open_failed')).toBeTruthy();
+});

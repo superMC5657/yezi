@@ -59,6 +59,7 @@ pub struct StorageSection {
     loading_dirs: bool,
     show_custom_dirs: bool,
     notice: Entity<FeedbackState>,
+    backup_notice: Entity<FeedbackState>,
     _subs: Vec<Subscription>,
 }
 
@@ -90,11 +91,13 @@ impl StorageSection {
         });
 
         let notice = cx.new(|_| FeedbackState::new());
+        let backup_notice = cx.new(|_| FeedbackState::new());
         let subs = vec![
             cx.observe(&app_store, |this, store, cx| {
                 this.refresh_history(store.read(cx).library.history_revision, cx)
             }),
             cx.observe(&notice, |_, _, cx| cx.notify()),
+            cx.observe(&backup_notice, |_, _, cx| cx.notify()),
             cx.subscribe(&download_dir_input, |this, state, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     let val = state.read(cx).value().trim().to_string();
@@ -144,6 +147,7 @@ impl StorageSection {
             loading_dirs: false,
             show_custom_dirs: false,
             notice,
+            backup_notice,
             _subs: subs,
         };
         sec.reload_scan_dirs(cx);

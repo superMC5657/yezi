@@ -117,6 +117,7 @@ pub fn run() {
             commands::launch_terminal,
             commands::preview_single_file,
             commands::unmanage_app,
+            commands::has_kept_backups,
             commands::clear_kept_backups,
             commands::check_for_updates,
             commands::client_update_check,

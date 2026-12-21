@@ -265,10 +265,68 @@ fn listed_files(root: &Path) -> AppResult<Vec<PathBuf>> {
     Ok(listed.into_iter().collect())
 }
 
+/// Returns the enclosing `.yezi-…` upgrade slot directory for `backup`, if any.
+pub(super) fn previous_slot(backup: &Path) -> Option<&Path> {
+    backup.parent().filter(|slot| {
+        slot.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(".yezi-"))
+    })
+}
+
+/// Recursively deletes a real directory tree without following symlinks or
+/// junctions, clearing read-only attributes on Windows before removal.
+pub(super) fn remove_dir_tree(dir: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(dir)?;
+    #[cfg(windows)]
+    let is_link = super::leftovers::is_name_surrogate_path(dir)?;
+    #[cfg(not(windows))]
+    let is_link = meta.file_type().is_symlink();
+    if is_link || !meta.file_type().is_dir() {
+        return Err(io::Error::other("拒绝递归删除非普通目录或符号链接"));
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let child = entry.path();
+        let child_meta = fs::symlink_metadata(&child)?;
+        #[cfg(windows)]
+        let child_link = super::leftovers::is_name_surrogate_path(&child)?;
+        #[cfg(not(windows))]
+        let child_link = child_meta.file_type().is_symlink();
+        if child_link {
+            // Remove the link itself, never its target.
+            if child_meta.file_type().is_dir() || cfg!(windows) && fs::remove_dir(&child).is_ok() {
+                let _ = fs::remove_dir(&child);
+            } else {
+                remove_file(&child)?;
+            }
+        } else if child_meta.file_type().is_dir() {
+            remove_dir_tree(&child)?;
+        } else {
+            remove_file(&child)?;
+        }
+    }
+    #[cfg(windows)]
+    if meta.permissions().readonly() {
+        let mut perms = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(dir, perms);
+    }
+    fs::remove_dir(dir)
+}
+
 /// Deletes a file or a whole directory tree without following links in it.
 pub(super) fn remove_tree(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
-        fs::remove_dir_all(path)
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    let is_link = super::leftovers::is_name_surrogate_path(path)?;
+    #[cfg(not(windows))]
+    let is_link = meta.file_type().is_symlink();
+    if !is_link && meta.file_type().is_dir() {
+        remove_dir_tree(path)
+    } else if is_link && cfg!(windows) {
+        fs::remove_dir(path).or_else(|_| remove_file(path))
     } else {
         remove_file(path)
     }
@@ -278,14 +336,7 @@ pub(super) fn remove_tree(path: &Path) -> io::Result<()> {
 /// recorded, together with its `.yezi-…` slot. Nothing outside such a slot
 /// is accepted.
 pub(super) fn discard_previous(backup: &Path) -> io::Result<()> {
-    let slot = backup
-        .parent()
-        .filter(|slot| {
-            slot.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(".yezi-"))
-        })
-        .ok_or_else(|| io::Error::other("不是 YeZi 升级备份位置"))?;
+    let slot = previous_slot(backup).ok_or_else(|| io::Error::other("不是 YeZi 升级备份位置"))?;
     match remove_tree(backup) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}

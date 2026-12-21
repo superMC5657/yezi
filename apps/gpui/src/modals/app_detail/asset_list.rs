@@ -44,23 +44,47 @@ fn select_primary_asset(
     {
         return Some(found.clone());
     }
-    // Without a unique recommendation, the first asset in the core's host order
-    // that this machine can install or update is the default; the asset list
-    // still offers the others. A sole file falls back to its download action.
+    // Without a unique recommendation, prefer the first asset in Core's host
+    // order that this machine can directly install/update, then one that can be
+    // attempted after inspection (excluding explicit-only observed MSIX choices),
+    // and finally a downloadable host asset or sole downloadable file.
     if all_sorted.iter().any(|a| a.actions.is_some()) {
-        if let Some(runnable) = all_sorted.iter().find(|a| {
-            a.actions.is_some_and(|actions| {
-                matches!(actions.install, ActionAvailability::Available)
-                    || matches!(actions.update, ActionAvailability::Available)
-            })
+        let auto_eligible = |a: &ReleaseAsset| {
+            a.actions
+                .is_some_and(|actions| actions.observed_package_choice.is_none())
+        };
+        if let Some(direct) = all_sorted.iter().find(|a| {
+            auto_eligible(a)
+                && a.actions.is_some_and(|actions| {
+                    matches!(actions.install, ActionAvailability::Available)
+                        || matches!(actions.update, ActionAvailability::Available)
+                })
         }) {
-            return Some(runnable.clone());
+            return Some(direct.clone());
+        }
+        if let Some(inspectable) = all_sorted.iter().find(|a| {
+            auto_eligible(a)
+                && asset_matches_host_os(a, os)
+                && a.actions.is_some_and(|actions| {
+                    actions.install.can_attempt() || actions.update.can_attempt()
+                })
+        }) {
+            return Some(inspectable.clone());
+        }
+        if let Some(host_download) = all_sorted.iter().find(|a| {
+            auto_eligible(a)
+                && asset_matches_host_os(a, os)
+                && a.actions
+                    .is_some_and(|actions| actions.download.can_attempt())
+        }) {
+            return Some(host_download.clone());
         }
         return match all_sorted {
             [single]
-                if single
-                    .actions
-                    .is_some_and(|actions| actions.download.can_attempt()) =>
+                if auto_eligible(single)
+                    && single
+                        .actions
+                        .is_some_and(|actions| actions.download.can_attempt()) =>
             {
                 Some(single.clone())
             }

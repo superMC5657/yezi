@@ -1890,9 +1890,12 @@ fn unfinished_official_windows_uninstall_keeps_both_scope_rows(cx: &mut TestAppC
                 external_single_file: false,
                 target: target.install_path.clone(),
                 package: None,
+                uninstaller: None,
                 token: "original-user-instance".into(),
                 purge: false,
             }),
+            UninstallStage::Preview,
+            None,
             cx,
         );
         assert!(
@@ -1906,6 +1909,8 @@ fn unfinished_official_windows_uninstall_keeps_both_scope_rows(cx: &mut TestAppC
             id,
             target.app_name.clone(),
             Err(AppError::new("original registration still present")),
+            UninstallStage::Preview,
+            None,
             cx,
         );
         assert!(s.library.is_installed(&target.app_id));

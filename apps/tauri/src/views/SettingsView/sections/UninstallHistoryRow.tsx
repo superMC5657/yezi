@@ -5,6 +5,7 @@ import { tauriApi } from '../../../services/api';
 import type { UninstallHistory } from '../../../services/api/installer';
 import { ReviewContext, reviewToken, revokeUnused, type UninstallReview } from '../../../app/hooks/useReviewQueue';
 import { InlineNotice } from '../../../components/InlineNotice';
+import { useFeedbackState } from '../../../components/useFeedbackState';
 import { copyTextToClipboard, formatBytes } from '../../../utils/appHelper';
 
 const PAGE = 20;
@@ -25,7 +26,8 @@ export function UninstallHistoryRow() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [refreshError, setRefreshError] = useState('');
-  const [cleared, setCleared] = useState<{ removed: number; failed: number }>();
+  const [hasKeptBackups, setHasKeptBackups] = useState(false);
+  const { feedback: backupNotice, showSuccess: showBackupSuccess, showWarning: showBackupWarning, clear: clearBackupNotice } = useFeedbackState({ successDurationMs: 4000 });
   const [copied, setCopied] = useState<{ id: string; path: string; ok: boolean }>();
   const copyRequest = useRef(0);
   const request = useRef(0);
@@ -39,11 +41,15 @@ export function UninstallHistoryRow() {
     const seq = ++request.current;
     setBusy(true);
     try {
-      const page = await tauriApi.uninstallHistory(start, PAGE + 1);
+      const [page, kept] = await Promise.all([
+        tauriApi.uninstallHistory(start, PAGE + 1),
+        tauriApi.hasKeptBackups ? tauriApi.hasKeptBackups().catch(() => false) : Promise.resolve(false),
+      ]);
       if (!live.current || seq !== request.current) return;
       setOffset(start);
       setMore(page.length > PAGE);
       setRows(page.slice(0, PAGE));
+      setHasKeptBackups(kept);
       setRefreshError('');
     } catch (e) {
       if (seq === request.current) setRefreshError(String(e));
@@ -90,16 +96,21 @@ export function UninstallHistoryRow() {
     }
   };
 
-  // Uninstall and upgrade no longer keep copies; this deletes what earlier versions kept.
+  // Deletes retained `quarantine/` stores and parked `.yezi-` upgrade backups.
   const clearBackups = async () => {
     if (busy) return;
     setError('');
-    setCleared(undefined);
+    clearBackupNotice();
     setBusy(true);
     try {
       const report = await tauriApi.clearKeptBackups();
       if (!live.current) return;
-      setCleared(report);
+      const args = { removed: report.removed, failed: report.failed };
+      if (report.failed) {
+        showBackupWarning(t('uninstall_review.clear_backups_partial', args));
+      } else {
+        showBackupSuccess(t('uninstall_review.clear_backups_done', args));
+      }
       setBusy(false);
       await refresh();
     } catch (e) {
@@ -118,7 +129,7 @@ export function UninstallHistoryRow() {
         <span style={{ fontWeight: 510 }}>{t('uninstall_review.history')}</span>
       </div>
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-        {open && rows.some(row => row.backup) && <button type="button" className="btn-fluent btn-fill btn-compact"
+        {open && (hasKeptBackups || rows.some(row => row.backup)) && <button type="button" className="btn-fluent btn-fill btn-compact"
           disabled={busy} onClick={() => void clearBackups()}>
           <span>{t('uninstall_review.clear_backups')}</span>
         </button>}
@@ -142,9 +153,7 @@ export function UninstallHistoryRow() {
     </div>
     {open && <span className="settings-row-desc">{t('uninstall_review.help')}</span>}
     {error && <InlineNotice tone="error" role="alert">{error}</InlineNotice>}
-    {cleared && <InlineNotice tone={cleared.failed ? 'warning' : 'success'} role="status">
-      {t(cleared.failed ? 'uninstall_review.clear_backups_partial' : 'uninstall_review.clear_backups_done', cleared)}
-    </InlineNotice>}
+    {backupNotice && <InlineNotice tone={backupNotice.tone} role="status">{backupNotice.text}</InlineNotice>}
     {refreshError && <InlineNotice tone="warning" role="alert">
       {t('uninstall_review.refresh_failed')} {refreshError}
     </InlineNotice>}

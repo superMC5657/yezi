@@ -244,7 +244,7 @@ export type UninstallOutcome =
   | { kind: 'cancelled' }
   | { kind: 'needs_review'; message: string }
   | { kind: 'confirm'; app_id: string; name: string; version: string; source: string; target: string;
-      package: string | null; token: string; purge: boolean; external_single_file?: boolean }
+      package: string | null; uninstaller?: string | null; token: string; purge: boolean; external_single_file?: boolean }
   | { kind: 'done'; token: string; items: string[]; candidates: UninstallCandidate[];
       read_only?: string[]; warning: string | null };
 
@@ -347,6 +347,10 @@ export interface KeptBackupCleanup {
   failed: number;
 }
 /** Deletes recovery copies earlier versions kept after uninstalls and upgrades. */
+export async function hasKeptBackups(): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.hasKeptBackups);
+}
+
 export async function clearKeptBackups(): Promise<KeptBackupCleanup> {
   return tauriInvoke<KeptBackupCleanup>(CMD.clearKeptBackups);
 }

@@ -359,6 +359,18 @@ fn valid_identifier(id: Option<&str>) -> Option<&str> {
     })
 }
 
+#[derive(Deserialize)]
+struct ReceiptEntry {
+    entry: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredBundleReceipt {
+    V2(u32, String, String, Object, ReceiptEntry, Option<String>),
+    V1(u32, String, String, Object, ReceiptEntry),
+}
+
 /// Whether the bundle now at the registered path is the one the receipt was
 /// issued for. Apps update themselves (Sparkle replaces the whole bundle), so
 /// the exact snapshot is not required: the same app id, path, trusted parent
@@ -374,25 +386,23 @@ fn same_bundle(
     if expected == receipt(app, root, current)? {
         return Ok(true);
     }
-    let Ok(serde_json::Value::Array(fields)) = serde_json::from_str(expected) else {
+    let Ok(parsed) = serde_json::from_str::<StoredBundleReceipt>(expected) else {
         return Ok(false);
     };
     let Some(id) = valid_identifier(current.product.as_deref()) else {
         return Ok(false);
     };
-    let product_matches = match fields.get(5) {
-        Some(recorded) => recorded.as_str() == Some(id),
-        None => fields.len() == 5,
+    let (app_id, install_path, recorded_root, recorded_entry, product_matches) = match parsed {
+        StoredBundleReceipt::V2(_, a, p, r, s, product) => {
+            (a, p, r, s.entry, product.as_deref() == Some(id))
+        }
+        StoredBundleReceipt::V1(_, a, p, r, s) => (a, p, r, s.entry, true),
     };
     Ok(product_matches
-        && fields.get(1).and_then(|v| v.as_str()) == Some(app.app_id.as_str())
-        && fields.get(2).and_then(|v| v.as_str()) == Some(app.install_path.as_str())
-        && fields.get(3) == Some(&serde_json::to_value(root)?)
-        && fields
-            .get(4)
-            .and_then(|v| v.get("entry"))
-            .and_then(|v| v.as_str())
-            == Some(current.entry.as_str()))
+        && app_id == app.app_id
+        && install_path == app.install_path
+        && recorded_root == *root
+        && recorded_entry == current.entry)
 }
 
 /// Whether the registered bundle is still the product `expected` was issued for.

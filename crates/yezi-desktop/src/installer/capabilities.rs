@@ -52,7 +52,7 @@ fn advertised_windows_app_package(asset: &ReleaseAsset) -> bool {
 }
 
 pub(super) const RPM_SYSTEM_UPDATE: &str =
-    "请用系统包管理器更新此 RPM；你可以先下载。YeZi 无法在授权后的同一事务中核实要替换的已安装实例";
+    "请用系统包管理器更新此 RPM；你可以先下载。当前环境缺少 rpm 或 pkexec，YeZi 无法直接执行系统包更新";
 
 impl InstallEnvironment {
     /// `pkexec rpm -U` replaces the bound package; rpm itself refuses a

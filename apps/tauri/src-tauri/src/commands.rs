@@ -1191,6 +1191,11 @@ pub async fn unmanage_app(rt: Rt<'_>, app_id: String) -> AppResult<bool> {
 }
 
 #[tauri::command]
+pub async fn has_kept_backups(rt: Rt<'_>) -> AppResult<bool> {
+    rt.installer().has_kept_backups().await
+}
+
+#[tauri::command]
 pub async fn clear_kept_backups(rt: Rt<'_>) -> AppResult<services::KeptBackupCleanup> {
     rt.installer().clear_kept_backups().await
 }

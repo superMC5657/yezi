@@ -366,26 +366,25 @@ fn inspect_binary(
     let bundled = bundle_root.is_some();
     use object::{
         Architecture as A, BinaryFormat as F, Object, ObjectKind, ObjectSection, ObjectSegment,
-        SectionKind,
+        ReadCache, ReadRef, SectionKind,
     };
     use DetectedArch as H;
     let file = File::open(path).map_err(reason)?;
-    if !file.metadata().map_err(reason)?.is_file() {
+    let meta = file.metadata().map_err(reason)?;
+    if !meta.is_file() {
         return Err("程序入口不是普通文件".into());
     }
-    // Map instead of reading: the parser touches headers and the entry
-    // segment, and the digest streams pages, so large programs are not
-    // copied into memory.
-    // SAFETY: the file is a staged or managed program opened read-only; the
-    // mapping lives only for this inspection.
-    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(reason)?;
-    let bytes: &[u8] = &map;
-    let executable = if host.os == DetectedOs::MacOS {
-        macos_slices::executable(bytes, host)?
+    let file_len = meta.len();
+    // Parse headers and entry segments on demand via `ReadCache` (safe I/O,
+    // no `unsafe` mmap and no whole-file allocation), then stream SHA-256.
+    let cache = ReadCache::new(file);
+    let (offset, size) = if host.os == DetectedOs::MacOS {
+        macos_slices::slice_range(&cache, host)?.unwrap_or((0, file_len))
     } else {
-        bytes
+        (0, file_len)
     };
-    let obj = object::File::parse(executable).map_err(|e| format!("无法识别有效程序：{e}"))?;
+    let sub = macos_slices::SubReadRef::new(&cache, offset, size);
+    let obj = object::File::parse(sub).map_err(|e| format!("无法识别有效程序：{e}"))?;
     let arch = match obj.architecture() {
         A::X86_64 => H::X86_64,
         A::Aarch64 => H::Aarch64,
@@ -411,19 +410,14 @@ fn inspect_binary(
         object::File::Elf64(file) => elf_runtime::inspect(file, host)?,
         _ => false,
     };
-    if host.os == DetectedOs::Linux
-        && (!matches!(bytes.get(7), Some(0 | 3)) || bytes.get(8..11) == Some(b"AI\x02"))
-    {
-        return Err("无法确认 Linux 程序的运行环境".into());
+    if host.os == DetectedOs::Linux {
+        let head = cache.read_bytes_at(0, 16.min(file_len)).unwrap_or(&[]);
+        if !matches!(head.get(7), Some(0 | 3)) || head.get(8..11) == Some(b"AI\x02") {
+            return Err("无法确认 Linux 程序的运行环境".into());
+        }
     }
     if host.os == DetectedOs::Windows {
-        let check = if bundled {
-            // Inspect the very bytes parsed as the program, including its
-            // overlay. Installers can carry signatures beyond the PE headers.
-            pe_sniff::inspect_exe_bytes(bytes)
-        } else {
-            pe_sniff::inspect_exe_file(path)
-        };
+        let check = pe_sniff::inspect_exe_file(path);
         if !check.is_pe
             || check.has_installer_signature()
             || !matches!(
@@ -442,8 +436,8 @@ fn inspect_binary(
         }
         if bundled {
             let headers_valid = match &obj {
-                object::File::Pe32(pe) => valid_portable_pe(pe, bytes.len(), false),
-                object::File::Pe64(pe) => valid_portable_pe(pe, bytes.len(), true),
+                object::File::Pe32(pe) => valid_portable_pe(pe, file_len, false),
+                object::File::Pe64(pe) => valid_portable_pe(pe, file_len, true),
                 _ => false,
             };
             if !headers_valid {
@@ -485,30 +479,33 @@ fn inspect_binary(
     // vary too much for a static graph to decide whether a program runs.
     // A full directory carries its own dependencies; the loader, not a static
     // import graph, decides whether they resolve. For a single file the
-    // non-system imports are only logged: a runtime may be installed centrally
-    // or ship beside the program, and either version may use it.
+    // non-system imports are logged once at debug level.
     if !bundled {
-        let imports = obj.import_libraries().into_iter().flatten().flatten();
-        for import in imports {
+        let mut non_system = Vec::new();
+        for import in obj.import_libraries().into_iter().flatten().flatten() {
             let name = String::from_utf8_lossy(import.name());
-            if system_library(host.os, &name) {
-                continue;
+            if !system_library(host.os, &name) {
+                non_system.push(name.into_owned());
             }
-            log::info!(
+        }
+        if !non_system.is_empty() {
+            log::debug!(
                 target: "installer",
-                "single-file program {} imports {name}, which is not a known system library",
-                path.display()
+                "single-file program {} imports non-system libraries: {}",
+                path.display(),
+                non_system.join(", ")
             );
         }
     }
-    Ok(BinaryInspection {
-        sha256: hex::encode(Sha256::digest(bytes)),
-    })
+    drop(obj);
+    drop(cache);
+    let sha256 = digest(File::open(path).map_err(reason)?)?;
+    Ok(BinaryInspection { sha256 })
 }
 
-fn valid_portable_pe<Pe: object::read::pe::ImageNtHeaders>(
-    pe: &object::read::pe::PeFile<'_, Pe>,
-    byte_count: usize,
+fn valid_portable_pe<'a, Pe: object::read::pe::ImageNtHeaders, R: object::ReadRef<'a>>(
+    pe: &object::read::pe::PeFile<'a, Pe, R>,
+    byte_count: u64,
     wide: bool,
 ) -> bool {
     use object::{
@@ -535,7 +532,7 @@ fn valid_portable_pe<Pe: object::read::pe::ImageNtHeaders>(
         || (section_align < 4096 && section_align != file_align)
         || (section_align >= 4096 && !(512..=65536).contains(&file_align))
         || headers == 0
-        || headers as usize > byte_count
+        || u64::from(headers) > byte_count
         || !headers.is_multiple_of(file_align)
         || image < headers
         || !image.is_multiple_of(section_align)
@@ -556,9 +553,9 @@ fn valid_portable_pe<Pe: object::read::pe::ImageNtHeaders>(
             && (len == 0
                 || (offset >= headers
                     && offset.is_multiple_of(file_align)
-                    && offset
-                        .checked_add(len)
-                        .is_some_and(|end| end as usize <= byte_count)))
+                    && u64::from(offset)
+                        .checked_add(u64::from(len))
+                        .is_some_and(|end| end <= byte_count)))
     })
 }
 

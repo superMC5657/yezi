@@ -1231,46 +1231,18 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
 
     // An explicitly chosen file of another packaging family is a new install
     // beside the old one, not an in-place replacement. Automatic updates of
-    // such a family still fail with a format mismatch below.
+    // an incompatible family still fail with a format mismatch below.
     if effective_mode == InstallMode::Update
-        && explicit_asset_selected
         && !layout_accepts_update(layout, &effective_kind, host)
     {
-        effective_mode = InstallMode::Install;
-    }
-
-    // A pre-download filename match is only a candidate. Never hand a
-    // standalone program or archive to a system-installation update runner.
-    if effective_mode == InstallMode::Update
-        && host.os == DetectedOs::Windows
-        && matches!(layout, InstalledLayout::SystemInstaller { .. })
-        && !matches!(effective_kind, AssetKind::SetupExe | AssetKind::Msi)
-    {
-        return Err(PlanError::IncompatibleUpdateFormat {
-            current_family: layout_family_label(layout),
-            available_kinds: vec![effective_kind.as_str().into()],
-        });
-    }
-
-    // 显式选包也不允许将便携布局切换成安装向导。
-    if effective_mode == InstallMode::Update
-        && matches!(
-            effective_kind,
-            AssetKind::Msi | AssetKind::SetupExe | AssetKind::Pkg | AssetKind::Deb | AssetKind::Rpm
-        )
-        && matches!(
-            layout,
-            InstalledLayout::ExternalSingleBinary { .. }
-                | InstalledLayout::ExternalDedicatedDir { .. }
-                | InstalledLayout::YeziPortableDir { .. }
-                | InstalledLayout::MacAppBundle { .. }
-                | InstalledLayout::LinuxAppImage { .. }
-        )
-    {
-        return Err(PlanError::IncompatibleUpdateFormat {
-            current_family: layout_family_label(layout),
-            available_kinds: vec![effective_kind.as_str().to_string()],
-        });
+        if explicit_asset_selected {
+            effective_mode = InstallMode::Install;
+        } else {
+            return Err(PlanError::IncompatibleUpdateFormat {
+                current_family: layout_family_label(layout),
+                available_kinds: vec![effective_kind.as_str().into()],
+            });
+        }
     }
 
     if effective_mode == InstallMode::Update {

@@ -1179,6 +1179,7 @@
     "open_location": "Open location",
     "open_system_settings": "Open Installed apps settings",
     "remove_from_list": "Remove from list",
+    "uninstaller_label": "Uninstaller to run:",
     "clear_backups": "Clear old backups",
     "clear_backups_done": "Deleted {{removed}} backups kept by earlier versions.",
     "clear_backups_partial": "Deleted {{removed}} backups kept by earlier versions; {{failed}} could not be deleted."

@@ -781,16 +781,44 @@ pub async fn install_rpm(installer_path: &Path) -> crate::AppResult<InstallOutco
     Ok(outcome)
 }
 
+/// Bound RPM package identity shown in the uninstall preview and verified at erase time.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(in crate::installer) struct RpmEraseTarget {
+    pub nevra: String,
+    pub instance: String,
+}
+
+#[cfg(target_os = "linux")]
+impl RpmEraseTarget {
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| format!("{}\t{}", self.nevra, self.instance))
+    }
+
+    pub fn decode(raw: &str) -> Option<Self> {
+        if let Ok(parsed) = serde_json::from_str::<Self>(raw) {
+            return Some(parsed);
+        }
+        let (nevra, instance) = raw.split_once('\t')?;
+        Some(Self {
+            nevra: nevra.to_owned(),
+            instance: instance.to_owned(),
+        })
+    }
+}
+
 /// Binds the uninstall preview to the package that owns the program now.
 #[cfg(target_os = "linux")]
-pub(in crate::installer) async fn rpm_erase_preview(path: &str) -> crate::AppResult<String> {
+pub(in crate::installer) async fn rpm_erase_preview(
+    path: &str,
+) -> crate::AppResult<RpmEraseTarget> {
     let path = std::path::PathBuf::from(path.trim_matches('"'));
     let (nevra, instance) = crate::installer::run_blocking(move || {
         let db = rpm_native::database()?;
         rpm_native::erase_target(&db, &path)
     })
     .await??;
-    Ok(format!("{nevra}\t{instance}"))
+    Ok(RpmEraseTarget { nevra, instance })
 }
 
 /// `Some(false)`: authorization was cancelled. `None`: rpm reported success
@@ -801,10 +829,13 @@ pub(in crate::installer) async fn erase_rpm(
     expected: &str,
 ) -> crate::AppResult<Option<bool>> {
     use crate::installer::run_blocking;
-    if rpm_erase_preview(path).await? != expected {
+    let Some(expected_target) = RpmEraseTarget::decode(expected) else {
+        return Err("软件包或安装记录已改变，确认已失效".into());
+    };
+    if rpm_erase_preview(path).await? != expected_target {
         return Err("软件包或安装记录已改变，确认已失效".into());
     }
-    let nevra = expected.split('\t').next().unwrap_or_default().to_owned();
+    let nevra = expected_target.nevra;
     let db = run_blocking(rpm_native::database).await??;
     match run_pkexec_package_installer(&rpm_erase_argv(&nevra, &db), "rpm", "rpm").await {
         Ok(_) => {}

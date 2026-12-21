@@ -8,8 +8,8 @@ mod windows;
 pub(super) use windows::{attest, capture, reconcile, scan};
 #[cfg(windows)]
 pub(super) use windows::{
-    file_proof, pin_path, pin_private_command_dir, pin_program, private, quarantine_file,
-    verify_downloaded,
+    file_proof, is_name_surrogate_path, pin_path, pin_private_command_dir, pin_program, private,
+    quarantine_file, verify_downloaded,
 };
 #[cfg(windows)]
 pub(super) fn is_local_path(path: &str) -> bool {
@@ -57,6 +57,8 @@ pub enum Outcome {
         external_single_file: bool,
         target: String,
         package: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uninstaller: Option<String>,
         token: String,
         purge: bool,
     },
@@ -267,16 +269,58 @@ pub struct KeptBackupCleanup {
     pub failed: u32,
 }
 
-/// Deletes what earlier versions kept after uninstalls and upgrades: the
-/// private `quarantine` stores under the data directory and parked previous
-/// versions in `.yezi-…` slots. Their history rows are kept, marked deleted.
-/// Registry exports are small and stay.
-pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBackupCleanup> {
+fn kept_backup_stores(state: &dyn InstallerHost) -> crate::AppResult<[std::path::PathBuf; 2]> {
     let data = state.installer_data_dir().ok_or("缺少数据目录")?;
-    let stores = [
+    Ok([
         data.join("quarantine"),
         data.join("backups").join("quarantine"),
-    ];
+    ])
+}
+
+/// Reports whether any retained `quarantine/` stores or `.yezi-…` upgrade
+/// backups remain on disk or in uninstall history (across all pages).
+pub fn has_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<bool> {
+    let stores = kept_backup_stores(state)?;
+    for store in &stores {
+        if let Ok(meta) = std::fs::symlink_metadata(store) {
+            if meta.file_type().is_dir()
+                && std::fs::read_dir(store).is_ok_and(|mut e| e.next().is_some())
+            {
+                return Ok(true);
+            }
+        }
+    }
+    let db = state.db()?;
+    let mut offset = 0;
+    loop {
+        let page = db.installation_history_page(offset, 100)?;
+        let last = page.len() < 100;
+        offset += page.len() as u32;
+        for (_, raw, kind) in page {
+            let Ok(row) = serde_json::from_str::<History>(&raw) else {
+                continue;
+            };
+            let Some(backup) = row.backup.as_deref().map(std::path::PathBuf::from) else {
+                continue;
+            };
+            let stored = stores.iter().any(|store| backup.starts_with(store));
+            let parked = kind == "previous" && super::protected::previous_slot(&backup).is_some();
+            if stored || parked {
+                return Ok(true);
+            }
+        }
+        if last {
+            break;
+        }
+    }
+    Ok(false)
+}
+
+/// Deletes retained recovery copies from private `quarantine` stores under the
+/// data directory and parked previous versions in `.yezi-…` slots. Their
+/// history rows are kept, marked deleted. Registry exports are small and stay.
+pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBackupCleanup> {
+    let stores = kept_backup_stores(state)?;
     let mut report = KeptBackupCleanup::default();
     let mut rows = Vec::new();
     {
@@ -300,12 +344,7 @@ pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBac
             continue;
         };
         let stored = stores.iter().any(|store| backup.starts_with(store));
-        let parked = kind == "previous"
-            && backup
-                .parent()
-                .and_then(|slot| slot.file_name())
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(".yezi-"));
+        let parked = kind == "previous" && super::protected::previous_slot(&backup).is_some();
         if !stored && !parked {
             continue;
         }
@@ -335,9 +374,25 @@ pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBac
         })?;
         report.removed += 1;
     }
-    // Orphans that no history row names.
+    // Orphans that no history row names; never follow a symlink/junction store.
     for store in stores {
-        match std::fs::remove_dir_all(&store) {
+        let meta = match std::fs::symlink_metadata(&store) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                report.failed += 1;
+                continue;
+            }
+        };
+        #[cfg(windows)]
+        let is_link = is_name_surrogate_path(&store).unwrap_or(true);
+        #[cfg(not(windows))]
+        let is_link = meta.file_type().is_symlink();
+        if is_link || !meta.file_type().is_dir() {
+            report.failed += 1;
+            continue;
+        }
+        match super::protected::remove_dir_tree(&store) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => report.failed += 1,
             _ => {}
         }

@@ -220,13 +220,30 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       (r) => r.recommended === true && (r.os === currentOs || r.os === 'all')
     );
     if (backendRecommended) return backendRecommended;
-    // Without a unique recommendation, the first asset in Core's host order that
-    // this machine can install or update is the default; the asset drawer still
-    // offers the others. A sole file falls back to its download action.
+    // Without a unique recommendation, prefer the first asset in Core's host
+    // order that this machine can directly install/update, then one that can be
+    // attempted after inspection (excluding explicit-only observed MSIX choices),
+    // and finally a downloadable host asset or sole downloadable file.
     if (releases.some((r) => r.actions)) {
-      const runnable = releases.find((r) => r.actions?.install === 'available' || r.actions?.update === 'available');
-      if (runnable) return runnable;
-      return releases.length === 1 && releases[0].actions?.download === 'available' ? releases[0] : undefined;
+      const autoEligible = (r: ReleaseAsset) => !r.actions?.observed_package_choice;
+      const direct = releases.find(
+        (r) => autoEligible(r) && (r.actions?.install === 'available' || r.actions?.update === 'available')
+      );
+      if (direct) return direct;
+      const inspectable = releases.find(
+        (r) =>
+          autoEligible(r) &&
+          (r.os === currentOs || r.os === 'all') &&
+          (r.actions?.install === 'requires_inspection' || r.actions?.update === 'requires_inspection')
+      );
+      if (inspectable) return inspectable;
+      const hostDownload = releases.find(
+        (r) => autoEligible(r) && (r.os === currentOs || r.os === 'all') && r.actions?.download === 'available'
+      );
+      if (hostDownload) return hostDownload;
+      return releases.length === 1 && autoEligible(releases[0]) && releases[0].actions?.download === 'available'
+        ? releases[0]
+        : undefined;
     }
 
 

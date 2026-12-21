@@ -16,6 +16,7 @@ interface DownloadTaskRowProps {
   onOpenDetail?: (id: string) => void;
   onCancel?: (id: string) => void;
   onRetry?: (task: DownloadTaskItem) => void;
+  onRecheck?: () => void;
   onDismiss?: (id: string) => void;
   onRevealFile?: (path: string) => void;
 }
@@ -33,6 +34,7 @@ export const DownloadTaskRow = React.memo(function DownloadTaskRow({
   onOpenDetail,
   onCancel,
   onRetry,
+  onRecheck,
   onDismiss,
   onRevealFile,
 }: DownloadTaskRowProps) {
@@ -177,6 +179,17 @@ export const DownloadTaskRow = React.memo(function DownloadTaskRow({
               >
                 <FolderOpen size={13} strokeWidth={1.5} />
                 <span>{t('detail.install.open_folder')}</span>
+              </button>
+            )}
+
+            {(task.status === 'install_needs_verification' || task.status === 'restart_required') && onRecheck && (
+              <button
+                type="button"
+                className="btn-fluent btn-compact btn-secondary"
+                onClick={() => onRecheck()}
+              >
+                <RotateCcw size={12} strokeWidth={1.5} />
+                <span>{t('detail.install.recheck')}</span>
               </button>
             )}
 

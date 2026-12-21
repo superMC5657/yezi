@@ -13,7 +13,7 @@ pub(super) struct Panel {
     error: Option<String>,
     refresh_error: Option<String>,
     revision: u64,
-    cleared: Option<yezi_core::services::KeptBackupCleanup>,
+    has_kept_backups: bool,
 }
 
 impl StorageSection {
@@ -56,12 +56,20 @@ impl StorageSection {
                 } else {
                     None
                 };
-                Ok::<_, yezi_core::AppError>((api.uninstall_history_page(offset, PAGE + 1), review))
+                let kept = api.has_kept_backups().await.unwrap_or(false);
+                Ok::<_, yezi_core::AppError>((
+                    api.uninstall_history_page(offset, PAGE + 1),
+                    review,
+                    kept,
+                ))
             },
             move |this, result, cx| {
                 this.history.busy = false;
                 match result {
-                    Ok((rows, review)) => this.finish_history(offset, epoch, rows, review, cx),
+                    Ok((rows, review, kept)) => {
+                        this.history.has_kept_backups = kept;
+                        this.finish_history(offset, epoch, rows, review, cx);
+                    }
                     Err(e) => this.history.error = Some(e.to_string()),
                 }
                 this.refresh_history(this.app_store.read(cx).library.history_revision, cx);
@@ -71,8 +79,7 @@ impl StorageSection {
         .detach();
     }
 
-    /// Uninstall and upgrade no longer keep copies; this deletes what earlier
-    /// versions kept.
+    /// Deletes retained `quarantine/` stores and parked `.yezi-` upgrade backups.
     fn clear_backups(&mut self, cx: &mut Context<Self>) {
         if self.history.busy {
             return;
@@ -81,7 +88,7 @@ impl StorageSection {
             return;
         };
         self.history.error = None;
-        self.history.cleared = None;
+        self.backup_notice.update(cx, |n, cx| n.clear(cx));
         self.history.busy = true;
         cx.notify();
         spawn_core(
@@ -90,7 +97,28 @@ impl StorageSection {
             |this, result, cx| {
                 this.history.busy = false;
                 match result {
-                    Ok(report) => this.history.cleared = Some(report),
+                    Ok(report) => {
+                        let l = Locale::current(cx);
+                        let (removed, failed) =
+                            (report.removed.to_string(), report.failed.to_string());
+                        if report.failed > 0 {
+                            let text = t_args(
+                                l,
+                                "uninstall_review.clear_backups_partial",
+                                &[("removed", &removed), ("failed", &failed)],
+                            );
+                            this.backup_notice
+                                .update(cx, |n, cx| n.show_warning(text, cx));
+                        } else {
+                            let text = t_args(
+                                l,
+                                "uninstall_review.clear_backups_done",
+                                &[("removed", &removed), ("failed", &failed)],
+                            );
+                            this.backup_notice
+                                .update(cx, |n, cx| n.show_success(text, cx));
+                        }
+                    }
                     Err(e) => this.history.error = Some(e.to_string()),
                 }
                 this.history_action(None, this.history.offset, cx);
@@ -142,11 +170,13 @@ impl StorageSection {
         let offset = self.history.offset;
         let open = self.history.rows.is_some();
         let mut actions = h_flex().items_center().gap(px(8.0));
-        if self
-            .history
-            .rows
-            .as_ref()
-            .is_some_and(|rows| rows.iter().any(|r| r.backup.is_some()))
+        if open
+            && (self.history.has_kept_backups
+                || self
+                    .history
+                    .rows
+                    .as_ref()
+                    .is_some_and(|rows| rows.iter().any(|r| r.backup.is_some())))
         {
             actions = actions.child(settings_fill_button(
                 "history-clear-backups",
@@ -204,21 +234,10 @@ impl StorageSection {
             .when_some(self.history.error.clone(), |this, e| {
                 this.child(InlineNotice::new(NoticeTone::Error, e))
             })
-            .when_some(self.history.cleared.clone(), |this, report| {
-                let (removed, failed) = (report.removed.to_string(), report.failed.to_string());
-                let (tone, key) = if report.failed > 0 {
-                    (
-                        NoticeTone::Warning,
-                        "uninstall_review.clear_backups_partial",
-                    )
-                } else {
-                    (NoticeTone::Success, "uninstall_review.clear_backups_done")
-                };
-                this.child(InlineNotice::new(
-                    tone,
-                    t_args(l, key, &[("removed", &removed), ("failed", &failed)]),
-                ))
-            })
+            .when_some(
+                self.backup_notice.read(cx).feedback().cloned(),
+                |this, entry| this.child(InlineNotice::new(entry.tone, entry.text)),
+            )
             .when_some(self.history.refresh_error.clone(), |this, e| {
                 this.child(InlineNotice::new(NoticeTone::Warning, e))
             });

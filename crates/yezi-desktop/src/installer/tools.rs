@@ -371,7 +371,7 @@ pub fn preview_file_consent(
     }
     if action == AllowRemoval {
         let db = state.db()?;
-        require_path_detached(&db, &instance)?;
+        require_no_pending_path(&db, &instance)?;
     }
     if !image
         && instance.layout == "unknown"
@@ -468,7 +468,7 @@ fn review_grant(
         };
         return Ok((
             app.install_path.clone(),
-            "仅允许在此位置更新应用，保留旧版本备份，不授权移除。".into(),
+            "仅允许在此位置更新应用，不授权移除。".into(),
             proof,
         ));
     }
@@ -483,16 +483,10 @@ fn review_grant(
             "仅绑定此文件用于升级，不允许移除，并撤销旧授权。",
             standalone_proof(state, app)?,
         ),
-        AllowRemoval => {
-            {
-                let db = state.file_db()?;
-                require_path_detached(&db, instance)?;
-            }
-            (
-                "仅授权移除此文件，不绑定升级。取消卸载后可在工具选项中撤销授权。",
-                standalone_proof(state, app)?,
-            )
-        }
+        AllowRemoval => (
+            "仅授权移除此文件，不绑定升级。卸载时会自动解除 YeZi 添加的 PATH 入口；取消卸载后可在工具选项中撤销授权。",
+            standalone_proof(state, app)?,
+        ),
         _ => return Err("没有可撤销的授权".into()),
     };
     Ok((
@@ -712,6 +706,18 @@ pub(super) fn detach_path(
     let (_, _, proof) = command_path::preview(state, instance, path, true)?;
     command_path::apply(state, instance, path, true, &proof)
         .map_err(|e| format!("无法撤销此程序的命令入口：{e}").into())
+}
+
+fn require_no_pending_path(db: &yezi_db::Database, instance: &Installation) -> AppResult<()> {
+    if db.record_exists(
+        "SELECT 1 FROM cli_paths WHERE installation_id=?1 AND proof='pending'",
+        [&instance.installation_id],
+    )? {
+        return Err(
+            "此程序的命令入口存在未完成的变更记录，请先在程序操作中核对或撤销 PATH。".into(),
+        );
+    }
+    Ok(())
 }
 
 pub fn require_path_detached(db: &yezi_db::Database, instance: &Installation) -> AppResult<()> {

@@ -119,10 +119,10 @@ pub(crate) fn is_safe_owned_dir_for_removal(owned_dir: &std::path::Path) -> bool
     let Ok(meta) = std::fs::symlink_metadata(owned_dir) else {
         return false;
     };
-    // The directory itself must not be a link or junction; its ancestors may
-    // be (relocated profiles, mounted folders).
+    // The directory itself must not be a symlink or junction; OneDrive cloud
+    // placeholders, WOF compression and relocated ancestors are allowed.
     #[cfg(windows)]
-    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+    if super::leftovers::is_name_surrogate_path(owned_dir).unwrap_or(true) {
         return false;
     }
     if !meta.file_type().is_dir() {
@@ -202,6 +202,15 @@ impl Official {
             &other.arguments,
             &other.exe_proof,
         )
+    }
+
+    /// Human-readable command shown in the uninstall confirmation preview.
+    fn display_command(&self) -> String {
+        if self.arguments.is_empty() {
+            self.executable.clone()
+        } else {
+            format!("{} {}", self.executable, self.arguments.join(" "))
+        }
     }
 }
 
@@ -342,7 +351,7 @@ async fn windows_binding(
     app: &InstalledApp,
     instance: &yezi_db::lifecycle::Installation,
     scope: InstallScope,
-) -> AppResult<String> {
+) -> AppResult<(Option<String>, String)> {
     use rusqlite::OptionalExtension;
     let guard = super::coordination::current_guard().ok_or("缺少卸载锁")?;
     let official = if instance.layout != "single_file"
@@ -394,7 +403,9 @@ async fn windows_binding(
         let path = link.path.clone();
         super::run_blocking(move || guard.lock_path(&path)).await??;
     }
-    serde_json::to_string(&WindowsBinding { official, link }).map_err(Into::into)
+    let uninstaller = official.as_ref().map(Official::display_command);
+    let binding = serde_json::to_string(&WindowsBinding { official, link })?;
+    Ok((uninstaller, binding))
 }
 
 #[cfg(windows)]
@@ -654,16 +665,16 @@ pub(super) async fn uninstall_app_by_scope(
         .await??
     };
     #[cfg(not(any(windows, target_os = "linux")))]
-    let (package, binding): (Option<String>, String) = (None, String::new());
+    let (package, uninstaller, binding): (Option<String>, Option<String>, String) =
+        (None, None, String::new());
     #[cfg(windows)]
-    let (package, binding): (Option<String>, String) = (
-        None,
+    let (package, uninstaller, binding): (Option<String>, Option<String>, String) =
         if single.is_some() || scope == InstallScope::NodePm {
-            String::new()
+            (None, None, String::new())
         } else {
-            windows_binding(state, &app, &instance, scope).await?
-        },
-    );
+            let (uninstaller, binding) = windows_binding(state, &app, &instance, scope).await?;
+            (None, uninstaller, binding)
+        };
     #[cfg(target_os = "linux")]
     let owner = if matches!(
         scope,
@@ -700,18 +711,26 @@ pub(super) async fn uninstall_app_by_scope(
         && (app.install_method.eq_ignore_ascii_case("deb")
             || app.install_method.eq_ignore_ascii_case("system_import"));
     #[cfg(target_os = "linux")]
-    let (package, binding) = if rpm {
+    let (package, uninstaller, package_lock, binding) = if rpm {
         if purge {
             return Err("RPM 软件包的配置请在系统软件包管理器中清除".into());
         }
-        let binding = super::platform::linux::rpm_erase_preview(&app.install_path).await?;
-        (None, binding)
+        let target = super::platform::linux::rpm_erase_preview(&app.install_path).await?;
+        let display = format!("rpm -e {}", target.nevra);
+        (
+            None,
+            Some(display),
+            Some(target.nevra.clone()),
+            target.encode(),
+        )
     } else if deb {
         let (label, proof) = super::deb::preview(state, &app, purge).await?;
-        (Some(label), proof)
+        (Some(label.clone()), None, Some(label), proof)
     } else {
-        (None, String::new())
+        (None, None, None, String::new())
     };
+    #[cfg(not(target_os = "linux"))]
+    let package_lock = package.clone();
     if package.is_none() && purge {
         return Err("此来源不支持清除包配置".into());
     }
@@ -723,9 +742,9 @@ pub(super) async fn uninstall_app_by_scope(
     }
 
     let stamp = {
-        let (package, guard) = (package.clone(), guard.clone());
+        let (package_lock, guard) = (package_lock.clone(), guard.clone());
         super::run_blocking(move || -> AppResult<_> {
-            if let Some(label) = &package {
+            if let Some(label) = &package_lock {
                 guard.lock_package(label)?;
             }
             Ok(guard.revision()?)
@@ -735,7 +754,17 @@ pub(super) async fn uninstall_app_by_scope(
     let proof = serde_json::to_string(&(&binding, stamp)).map_err(|e| e.to_string())?;
     let reviews = &state.install_locks().leftovers.reviews;
     let Some(token) = token else {
-        let outcome = reviews.begin(state, &app, instance, purge, package, proof)?;
+        let outcome = reviews.begin(
+            state,
+            &app,
+            instance,
+            super::review::PreviewSpec {
+                purge,
+                package,
+                uninstaller,
+                binding: proof,
+            },
+        )?;
         return Ok((outcome, app.install_method));
     };
     let mut operation = reviews.claim(state, &token, &app, &instance, purge, &proof)?;

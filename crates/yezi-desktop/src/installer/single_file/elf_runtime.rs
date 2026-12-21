@@ -9,8 +9,8 @@ use std::path::{Component, Path};
 use yezi_assets::TargetHost;
 
 /// Returns true for dynamic executables (including static PIE), not ordinary DSOs.
-pub(super) fn inspect<E: FileHeader>(
-    file: &ElfFile<'_, E>,
+pub(super) fn inspect<'a, E: FileHeader, R: object::ReadRef<'a>>(
+    file: &ElfFile<'a, E, R>,
     host: TargetHost,
 ) -> Result<bool, String> {
     let endian = file.endian();

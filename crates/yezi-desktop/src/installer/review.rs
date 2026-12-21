@@ -31,6 +31,13 @@ struct Preview {
 #[derive(Default)]
 pub(super) struct Reviews(Mutex<HashMap<String, Preview>>);
 
+pub(super) struct PreviewSpec {
+    pub purge: bool,
+    pub package: Option<String>,
+    pub uninstaller: Option<String>,
+    pub binding: String,
+}
+
 impl Reviews {
     pub(super) fn revoke_app(&self, id: &str) {
         self.0
@@ -51,10 +58,14 @@ impl Reviews {
         state: &dyn InstallerHost,
         app: &InstalledApp,
         mut instance: Installation,
-        purge: bool,
-        package: Option<String>,
-        binding: String,
+        spec: PreviewSpec,
     ) -> AppResult<Outcome> {
+        let PreviewSpec {
+            purge,
+            package,
+            uninstaller,
+            binding,
+        } = spec;
         let token = random_id()?;
         state.db()?.advance_preview(&instance)?;
         instance.preview_epoch += 1;
@@ -84,6 +95,7 @@ impl Reviews {
             external_single_file,
             target: app.install_path.clone(),
             package,
+            uninstaller,
             purge,
         })
     }

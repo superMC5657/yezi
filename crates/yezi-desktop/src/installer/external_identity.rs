@@ -107,7 +107,20 @@ pub(super) fn installed_candidates(expected: &ExpectedProduct) -> Option<Vec<Pat
 /// used only to record an install whose installer already exited successfully.
 pub(super) fn located_candidates(name: &str, id: &str) -> Option<Vec<PathBuf>> {
     #[cfg(windows)]
-    return win::located_candidates(&name_tokens(name, id));
+    {
+        let mut paths = win::located_candidates(&name_tokens(name, id))?;
+        if paths.is_empty() {
+            if let Some(found) =
+                yezi_scanner::AppScanner::resolve_installed_app_path(name, id, None)
+            {
+                let path = PathBuf::from(found);
+                if path.is_absolute() && path.is_file() {
+                    paths.push(path);
+                }
+            }
+        }
+        Some(paths)
+    }
     #[cfg(target_os = "macos")]
     {
         let mut roots = vec![PathBuf::from("/Applications")];
@@ -169,17 +182,19 @@ fn a_pkg_installed_bundle_is_found_by_name_and_never_as_a_plain_file() {
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
+fn alnum_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn name_tokens(name: &str, id: &str) -> Vec<String> {
-    let key = |s: &str| -> String {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
     let mut tokens = Vec::new();
     for raw in [name, id.rsplit('/').next().unwrap_or(id)] {
-        let token = key(raw);
-        if token.chars().count() >= 3 && !tokens.contains(&token) {
+        let token = alnum_lower(raw);
+        if !token.is_empty() && !tokens.contains(&token) {
             tokens.push(token);
         }
     }
@@ -188,12 +203,18 @@ pub(super) fn name_tokens(name: &str, id: &str) -> Vec<String> {
 
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn display_name_matches(display: &str, tokens: &[String]) -> bool {
-    let display: String = display
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    tokens.iter().any(|t| display.contains(t.as_str()))
+    let compact = alnum_lower(display);
+    let first_word = display
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())
+        .map(alnum_lower);
+    tokens.iter().any(|t| {
+        if t.chars().count() >= 3 {
+            compact.contains(t.as_str())
+        } else {
+            compact == *t || first_word.as_deref() == Some(t.as_str())
+        }
+    })
 }
 
 #[test]
@@ -203,7 +224,12 @@ fn loose_display_names_match_versioned_and_spaced_registry_names() {
     assert!(display_name_matches("T3 Code 0.1.17", &tokens));
     assert!(display_name_matches("t3-code (User)", &tokens));
     assert!(!display_name_matches("T3 Studio", &tokens));
-    assert!(name_tokens("Go", "a/go").is_empty());
+    let short = name_tokens("Go", "golang/go");
+    assert_eq!(short, ["go"]);
+    assert!(display_name_matches("Go 1.23.0", &short));
+    assert!(display_name_matches("Go", &short));
+    assert!(!display_name_matches("Google Chrome", &short));
+    assert!(!display_name_matches("MongoDB", &short));
 }
 
 /// Version resource of an executable, without requiring product metadata.

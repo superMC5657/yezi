@@ -323,6 +323,25 @@ fn a_fresh_install_takes_the_repository_name_unless_it_is_occupied() {
     std::fs::write(short.join("herdr.exe"), b"other").unwrap();
     assert_eq!(paths::fresh_app_dir(id, Some(root)), unique);
     assert!(paths::resolve_owned_portable_dirs(id, Some(root)).contains(&short));
+    // Receiptless ID-bound discovery excludes the shared bare repository name.
+    assert!(!paths::resolve_id_bound_portable_dirs(id, Some(root)).contains(&short));
+    assert!(paths::resolve_id_bound_portable_dirs(id, Some(root)).contains(&unique));
+}
+
+#[test]
+fn remove_dir_tree_deletes_directories_with_readonly_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("readonly-tree");
+    let nested = tree.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    let file = nested.join("locked.txt");
+    std::fs::write(&file, b"readonly").unwrap();
+    let mut perms = std::fs::metadata(&file).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&file, perms).unwrap();
+
+    super::protected::remove_dir_tree(&tree).unwrap();
+    assert!(!tree.exists());
 }
 
 #[test]

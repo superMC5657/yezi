@@ -1,6 +1,4 @@
-//! The reviewed object is the source of the rename. No shell delete or
-//! cross-volume copy/delete fallback. Destination replacement is always off.
-//!
+//! Validates reviewed files and directories before deletion or legacy recovery.
 //! Only the object itself must not be a link: ancestors may be OneDrive or
 //! junction folders, the volume may be removable or mapped, and benign
 //! metadata streams such as `Zone.Identifier` are accepted.
@@ -88,6 +86,22 @@ fn is_name_surrogate(file: &File) -> io::Result<bool> {
     };
     Ok(tag & 0x2000_0000 != 0)
 }
+/// Checks whether `path` itself is a symlink or directory junction (name
+/// surrogate reparse point), without failing on OneDrive cloud placeholders or
+/// WOF-compressed files/directories.
+pub(in crate::installer) fn is_name_surrogate_path(path: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(false);
+    }
+    let file = fs::OpenOptions::new()
+        .access_mode(0x80) // FILE_READ_ATTRIBUTES
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FLAGS)
+        .open(path)?;
+    is_name_surrogate(&file)
+}
+
 pub(super) fn identity(file: &File) -> io::Result<[u64; 4]> {
     let meta = file.metadata()?;
     if is_name_surrogate(file)? {
@@ -426,7 +440,7 @@ pub(super) fn directory(path: &Path, exclude: Option<&Path>) -> io::Result<([u8;
 }
 /// Deletes a leftover directory whose contents still match what the user
 /// reviewed. The directory itself must not be a link or junction, and the
-/// recursive delete never follows links inside it.
+/// recursive delete clears read-only attributes without following links.
 pub(super) fn delete_dir(path: &Path, expected: &[u8; 32]) -> io::Result<()> {
     {
         let _origin = parents(path)?;
@@ -435,7 +449,10 @@ pub(super) fn delete_dir(path: &Path, expected: &[u8; 32]) -> io::Result<()> {
             return Err(unsafe_path());
         }
     }
-    std::fs::remove_dir_all(path)
+    if is_name_surrogate_path(path)? {
+        return Err(unsafe_path());
+    }
+    crate::installer::protected::remove_dir_tree(path)
 }
 
 pub(super) fn quarantine_dir(path: &Path, dest: &Path, expected: &[u8; 32]) -> io::Result<()> {

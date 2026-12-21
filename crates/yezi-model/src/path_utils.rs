@@ -70,16 +70,30 @@ pub fn legacy_dir_name(app_id: &str) -> String {
     }
 }
 
+/// `\\?\C:\...` -> `C:\...` on a borrowed string slice. Other `\\` forms
+/// (UNC/device paths) are returned unchanged.
+pub fn strip_verbatim_drive_str(raw: &str) -> &str {
+    raw.strip_prefix(r"\\?\")
+        .filter(|rest| {
+            matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        })
+        .unwrap_or(raw)
+}
+
 /// `\\?\C:\...` -> `C:\...`. Windows `canonicalize` returns that extended
 /// form; a local drive path names the same file without it, and the plain form
 /// is what the registry, scanners and the user see. Network paths are kept.
 pub fn strip_verbatim_drive(path: std::path::PathBuf) -> std::path::PathBuf {
-    let rest = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"));
-    match rest {
-        Some(rest) if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) => {
-            std::path::PathBuf::from(rest)
+    match path.to_str() {
+        Some(raw) => {
+            let stripped = strip_verbatim_drive_str(raw);
+            if stripped.len() != raw.len() {
+                std::path::PathBuf::from(stripped)
+            } else {
+                path
+            }
         }
-        _ => path,
+        None => path,
     }
 }
 

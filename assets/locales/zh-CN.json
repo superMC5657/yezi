@@ -1179,6 +1179,7 @@
     "open_location": "打开所在目录",
     "open_system_settings": "打开系统应用设置",
     "remove_from_list": "从列表移除",
+    "uninstaller_label": "即将执行的卸载程序：",
     "clear_backups": "清理旧备份",
     "clear_backups_done": "已删除 {{removed}} 份早期版本保留的备份。",
     "clear_backups_partial": "已删除 {{removed}} 份早期版本保留的备份，{{failed}} 份未能删除。"

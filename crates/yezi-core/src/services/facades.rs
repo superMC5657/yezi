@@ -555,6 +555,9 @@ impl InstallerFacade {
     pub fn open_leftover_directory(&self, token: &str, id: usize) -> AppResult<bool> {
         super::open_leftover_directory(&self.state, token.into(), id)
     }
+    pub async fn has_kept_backups(&self) -> AppResult<bool> {
+        self.state.scope(super::has_kept_backups(&self.state)).await
+    }
     pub async fn clear_kept_backups(&self) -> AppResult<super::KeptBackupCleanup> {
         self.state
             .scope(super::clear_kept_backups(&self.state))

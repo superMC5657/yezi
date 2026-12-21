@@ -17,7 +17,6 @@ yezi-scanner.workspace = true
 yezi-net.workspace = true
 yezi-db.workspace = true
 log = { workspace = true, features = ["std"] }
-memmap2 = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 semver.workspace = true

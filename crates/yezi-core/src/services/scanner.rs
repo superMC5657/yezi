@@ -165,8 +165,9 @@ impl ImportKind {
             {
                 return Ok(Self::System);
             }
+            // 无安装回执时仅认带完整 ID 哈希的自有便携目录，不把同名仓库目录误归为自有便携。
             let in_owned_dir =
-                crate::installer::paths::resolve_owned_portable_dirs(app_id, portable_dir)
+                crate::installer::paths::resolve_id_bound_portable_dirs(app_id, portable_dir)
                     .iter()
                     .any(|owned| crate::installer::paths::is_owned_portable_dir(path, owned));
             if in_owned_dir {
