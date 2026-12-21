@@ -182,7 +182,27 @@ struct Official {
     executable: String,
     arguments: Vec<String>,
     exe_proof: String,
-    main_proof: String,
+    /// Absent when the program is already gone; the uninstaller still runs.
+    main_proof: Option<String>,
+}
+
+#[cfg(windows)]
+impl Official {
+    /// What the user confirmed: which uninstaller runs with which arguments.
+    /// The program itself may update or vanish in the meantime.
+    fn same_uninstaller(&self, other: &Self) -> bool {
+        (
+            &self.registration,
+            &self.executable,
+            &self.arguments,
+            &self.exe_proof,
+        ) == (
+            &other.registration,
+            &other.executable,
+            &other.arguments,
+            &other.exe_proof,
+        )
+    }
 }
 
 #[cfg(windows)]
@@ -206,37 +226,37 @@ fn identify_official(
     app: &InstalledApp,
 ) -> Result<Official, String> {
     if super::appx_receipt::is_installed(app) {
-        return Err("请在 Windows 设置中卸载此应用包。YeZi 不会直接删除包文件；重新盘点时会核对当前用户的注册状态".into());
+        return Err(APP_PACKAGE.into());
     }
-    let registration = native
-        .then(|| super::paths::Registration::current(app))
-        .transpose()?;
-    let cmd = match &registration {
-        Some(row) => row.command().to_owned(),
-        None => resolve(
-            &app.app_name,
-            &app.app_id,
-            &app.install_path,
-            app.uninstall_command.as_deref(),
-        )
-        .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?,
+    // The live registration decides; a recorded command is the fallback for
+    // imports whose registration cannot be matched to the program path.
+    let cached = app
+        .uninstall_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let (registration, cmd) = match native.then(|| super::paths::Registration::current(app)) {
+        Some(Ok(row)) => {
+            let cmd = row.command().to_owned();
+            (Some(row), cmd)
+        }
+        Some(Err(e)) => (None, cached.ok_or(e)?.to_owned()),
+        None => (
+            None,
+            resolve(&app.app_name, &app.app_id, &app.install_path, cached)
+                .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?,
+        ),
     };
-    if cmd.chars().any(char::is_control)
-        || !cmd.matches('"').count().is_multiple_of(2)
-        || app
-            .uninstall_command
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|cached| !cached.is_empty() && cached != cmd.trim())
-    {
-        return Err("官方卸载命令与原记录不一致".into());
+    if cmd.chars().any(char::is_control) || !cmd.matches('"').count().is_multiple_of(2) {
+        return Err("官方卸载命令格式无效".into());
     }
     let uninstaller_cmd = cmd.as_str();
     let (mut executable, arguments) = parse_uninstaller_command(uninstaller_cmd);
-    if matches!(
+    let system_msiexec = matches!(
         executable.to_ascii_lowercase().as_str(),
         "msiexec" | "msiexec.exe"
-    ) {
+    );
+    if system_msiexec {
         super::platform::windows::msi_product(&arguments).ok_or("无法核实 MSI 产品代码")?;
         executable = super::platform::windows::system_dir()?
             .join("msiexec.exe")
@@ -251,9 +271,18 @@ fn identify_official(
     {
         return Err("官方卸载程序必须是唯一的本地应用程序".into());
     }
-    let main_proof = super::single_file::proof(Path::new(&app.install_path))?;
-    let exe_proof =
-        super::leftovers::file_proof(Path::new(&executable)).map_err(|e| e.to_string())?;
+    let main = Path::new(&app.install_path);
+    let main_proof = match fs_present(main)? {
+        true => Some(super::single_file::proof(main)?),
+        false => None,
+    };
+    // System32 binaries are hard links into the component store; the
+    // system's own msiexec is identified by its location, not its bytes.
+    let exe_proof = if system_msiexec {
+        SYSTEM_MSIEXEC.to_owned()
+    } else {
+        super::leftovers::file_proof(Path::new(&executable)).map_err(|e| e.to_string())?
+    };
     Ok(Official {
         registration,
         executable,
@@ -321,32 +350,13 @@ async fn windows_binding(
             scope,
             InstallScope::SystemInstaller | InstallScope::ExternalInplace
         ) {
+        // Imports, older installations and self-updated programs have no
+        // matching receipt. The live uninstaller is shown in the preview and
+        // runs only after the user confirms it.
         let resolve = state.uninstaller_source();
         let row = app.clone();
         let native = state.windows_discovery();
-        let proof = if native {
-            Some(
-                instance
-                    .file_proof
-                    .clone()
-                    .filter(|_| instance.layout == "official")
-                    .ok_or("缺少来自原始安装的卸载身份，请手动卸载或选择「从列表移除」")?,
-            )
-        } else {
-            None
-        };
-        let plan = super::run_blocking(move || -> Result<Official, String> {
-            let plan = identify_official(resolve, native, &row)?;
-            if let Some(expected) = proof {
-                if official_binding_digest(&plan)? != expected {
-                    return Err(
-                        "原始安装或官方卸载程序已变化，请手动卸载或选择「从列表移除」".into(),
-                    );
-                }
-            }
-            Ok(plan)
-        })
-        .await??;
+        let plan = super::run_blocking(move || identify_official(resolve, native, &row)).await??;
         let guard = guard.clone();
         let plan = super::run_blocking(move || -> AppResult<_> {
             if let Some(registration) = &plan.registration {
@@ -444,30 +454,65 @@ fn execute_uninstallation_inner(
     plan: Official,
     started: &mut bool,
 ) -> Result<bool, String> {
-    if identify_official(resolve, plan.registration.is_some(), &row)? != plan {
-        return Err("卸载程序或安装对象已变化".into());
+    let now = identify_official(resolve, plan.registration.is_some(), &row)?;
+    if !now.same_uninstaller(&plan) {
+        return Err("官方卸载程序已变化，请重新确认".into());
     }
     let main = Path::new(&row.install_path);
-    let mut pins =
-        super::leftovers::pin_program(main, &plan.main_proof).map_err(|e| e.to_string())?;
-    pins.extend(
-        super::leftovers::pin_program(Path::new(&plan.executable), &plan.exe_proof)
-            .map_err(|e| e.to_string())?,
-    );
-    let success = super::platform::windows::uninstall(
-        &plan.executable,
-        &plan.arguments,
-        main,
-        pins,
-        started,
-    )?;
-    if success {
-        if let Some(registration) = plan.registration {
-            registration.confirm_absent()?;
-        }
+    let mut pins = match &now.main_proof {
+        Some(proof) => super::leftovers::pin_program(main, proof).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    if plan.exe_proof != SYSTEM_MSIEXEC {
+        pins.extend(
+            super::leftovers::pin_program(Path::new(&plan.executable), &plan.exe_proof)
+                .map_err(|e| e.to_string())?,
+        );
     }
-    Ok(success)
+    if !super::platform::windows::uninstall(&plan.executable, &plan.arguments, main, pins, started)?
+    {
+        return Ok(false);
+    }
+    // Inno Setup and NSIS finish by deleting files from a detached copy, and
+    // the registration can disappear a moment after the process exits.
+    let gone = || -> Result<bool, String> {
+        Ok(!fs_present(main)?
+            || plan
+                .registration
+                .as_ref()
+                .is_some_and(|r| r.confirm_absent().is_ok()))
+    };
+    for _ in 0..UNINSTALL_SETTLE_POLLS {
+        if gone()? {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if gone()? {
+        return Ok(true);
+    }
+    // A clean exit that removed nothing: the wizard was left without removing.
+    Ok(false)
 }
+
+#[cfg(windows)]
+const SYSTEM_MSIEXEC: &str = "system32:msiexec.exe";
+
+#[cfg(windows)]
+const UNINSTALL_SETTLE_POLLS: u32 = if cfg!(test) { 2 } else { 20 };
+
+#[cfg(windows)]
+fn fs_present(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("无法确认卸载结果：{e}")),
+    }
+}
+
+/// Windows removes app packages itself; YeZi offers Settings or list removal.
+pub(super) const APP_PACKAGE: &str =
+    "此应用包由 Windows 管理，请在「Windows 设置 › 应用」中卸载，或选择「从列表移除」";
 
 #[cfg(any(windows, test))]
 fn official_completion(
@@ -477,7 +522,9 @@ fn official_completion(
 ) -> Result<bool, String> {
     match result {
         Err(e) if started_or_unknown => {
-            *review = Some(format!("卸载可能已部分执行，已保留安装记录；请等待进程结束并在系统中核对，不要直接重试。{e}"));
+            *review = Some(format!(
+                "{e}。已保留安装记录；可重新检查卸载结果，或选择「从列表移除」"
+            ));
             Ok(false)
         }
         result => result,
@@ -492,14 +539,19 @@ fn ambiguous_official_completion_requests_refresh_instead_of_replay() {
     let denied = uninstall_result(Err(1223), true, true);
     assert!(!official_completion(false, denied, &mut review).unwrap());
     assert!(review.is_none());
+    // A cancelled wizard is a plain cancellation, never a pending review.
     for code in [1602, 1223] {
         for present in [true, false] {
             let mut review = None;
             let status = uninstall_result(Ok(code), true, present);
             assert!(!official_completion(true, status, &mut review).unwrap());
-            assert!(review.unwrap().contains(&code.to_string()));
+            assert!(review.is_none());
         }
     }
+    let mut review = None;
+    let failed = uninstall_result(Ok(1603), true, true);
+    assert!(!official_completion(true, failed, &mut review).unwrap());
+    assert!(review.unwrap().contains("从列表移除"));
     for msg in ["超时", "1603", "主程序仍存在", "注册项未移除"] {
         let mut review = None;
         assert!(!official_completion(true, Err(msg.into()), &mut review).unwrap());
@@ -534,21 +586,6 @@ async fn run_official_uninstaller(
                 Ok(Err(e)) => (true, Err(e.to_string())),
                 Ok(Ok(pair)) => pair,
             };
-        let result = match result {
-            Ok(true) => {
-                let app = app.clone();
-                super::run_blocking(move || {
-                    if super::managed::installed_path_present(&app).map_err(|e| e.to_string())? {
-                        return Err("应用主程序仍存在".into());
-                    }
-                    Ok(true)
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|result| result)
-            }
-            other => other,
-        };
         official_completion(started_or_unknown, result, review)
     }
     #[cfg(not(windows))]
@@ -570,10 +607,9 @@ pub(super) async fn uninstall_app_by_scope(
             .get_installed_app(app_id)?
             .ok_or("应用已不在已安装列表，请刷新后重试")?;
         if super::appx_receipt::is_installed(&app) {
-            return Err("请在 Windows 设置中卸载此应用包。YeZi 不会直接删除包文件；重新盘点时会核对当前用户的注册状态".into());
+            return Err(APP_PACKAGE.into());
         }
         let instance = db.installation(app_id)?;
-        super::tools::require_path_detached(&db, &instance)?;
         (app, instance, db.get_setting("portable_dir")?)
     };
     let scope = if let Some(scope) = app.install_scope {
@@ -720,6 +756,10 @@ pub(super) async fn uninstall_app_by_scope(
     };
     let mut operation = reviews.claim(state, &token, &app, &instance, purge, &proof)?;
     super::run_blocking(move || guard.invalidate()).await??;
+    if let Err(error) = super::tools::detach_path(state, &app, &instance) {
+        let _ = operation.finish(state, "cancelled", false).await;
+        return Err(error);
+    }
     let mut uncertain = None;
     let result: AppResult<bool> = async {
         if let Some(files) = single {
@@ -909,11 +949,13 @@ mod tests {
             .await;
             match (code, result.unwrap()) {
                 (0, Outcome::Done { .. }) => (),
-                (7, Outcome::NeedsReview { message }) => assert!(message.contains("仍存在")),
-                (1602 | 1223 | 1603, Outcome::NeedsReview { message }) => {
-                    assert!(message.contains(&code.to_string()))
+                // A cancelled wizard, or a clean exit that removed nothing,
+                // keeps the record without a pending review.
+                (7 | 1602 | 1223, Outcome::Cancelled) => (),
+                (1603, Outcome::NeedsReview { message }) => {
+                    assert!(message.contains("1603") && message.contains("从列表移除"))
                 }
-                _ => panic!("unexpected uninstaller outcome for {code}"),
+                (code, other) => panic!("unexpected uninstaller outcome for {code}: {other:?}"),
             }
             assert_eq!(exe.exists(), code != 0);
             assert_eq!(link.exists(), code != 0);
@@ -925,7 +967,8 @@ mod tests {
                 history,
                 match code {
                     0 => "removed",
-                    _ => "needs_review",
+                    1603 => "needs_review",
+                    _ => "cancelled",
                 }
             );
             assert_eq!(
@@ -938,6 +981,53 @@ mod tests {
                 code != 0
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn official_uninstaller_must_be_a_local_program_or_a_product_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("tool.exe");
+        let unins = temp.path().join("unins000.exe");
+        fs::write(&exe, b"program").unwrap();
+        fs::write(&unins, b"uninstaller").unwrap();
+        let app = |cmd: &str| -> InstalledApp {
+            serde_json::from_value(serde_json::json!({
+                "app_id":"test/tool","app_name":"Tool","install_path":exe,
+                "version":"1","installed_at":1,"install_method":"system_import",
+                "install_scope":"external_inplace","asset_name":"","asset_sha256":"",
+                "uninstall_command":cmd
+            }))
+            .unwrap()
+        };
+        let recorded: super::super::UninstallerSource = |_, _, _, cmd| cmd.map(str::to_owned);
+        let txt = temp.path().join("readme.txt");
+        for bad in [
+            "unins000.exe /S".to_string(),
+            format!("\"{}\"", txt.display()),
+            format!("\"{}\u{7}\" /S", unins.display()),
+            format!("\"{} /S", unins.display()),
+            "msiexec /x not-a-product".into(),
+            "msiexec.exe /i {43267239-105f-4021-9006-273ac8272000}".into(),
+        ] {
+            assert!(
+                identify_official(recorded, false, &app(&bad)).is_err(),
+                "{bad}"
+            );
+        }
+        let good = format!("\"{}\" /S", unins.display());
+        let plan = identify_official(recorded, false, &app(&good)).unwrap();
+        assert!(plan.main_proof.is_some());
+        let msi = "MsiExec.exe /X{43267239-105f-4021-9006-273ac8272000}";
+        identify_official(recorded, false, &app(msi)).unwrap();
+        // A program that already updated itself or vanished can still be
+        // handed to its own uninstaller.
+        fs::write(&exe, b"self-updated program").unwrap();
+        let updated = identify_official(recorded, false, &app(&good)).unwrap();
+        assert!(updated.same_uninstaller(&plan) && updated.main_proof != plan.main_proof);
+        fs::remove_file(&exe).unwrap();
+        let gone = identify_official(recorded, false, &app(&good)).unwrap();
+        assert!(gone.same_uninstaller(&plan) && gone.main_proof.is_none());
     }
 
     #[test]

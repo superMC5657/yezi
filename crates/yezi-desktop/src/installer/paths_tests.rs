@@ -254,8 +254,12 @@ fn conflicting_registration_vetoes_name_and_other_matching_fields() {
     let mut other = good.clone();
     other.install_location = Some(r"D:\Other\tool".into());
     assert_eq!(select(&[other], "Tool", "test/tool", path), None);
+    // The same command in two registry views is one uninstaller.
+    assert!(select(&[good.clone(), good.clone()], "Tool", "test/tool", path).is_some());
+    let mut different = good.clone();
+    different.uninstall_string = r#""C:\Apps\Tool\other-uninstaller.exe""#.into();
     assert_eq!(
-        select(&[good.clone(), good], "Tool", "test/tool", path),
+        select(&[good.clone(), different], "Tool", "test/tool", path),
         None
     );
 }
@@ -385,8 +389,8 @@ fn official_win32_removal_resolves_the_exact_product_and_registry_view() {
             (machine, view, Some(key))
         );
         assert_eq!(target.command(), format!("msiexec.exe /x {key}"));
-        // If the same ProductCode is also present under another scope, a
-        // bare MSI command cannot choose a scope, even with an exact path.
+        // The same ProductCode registered under another scope or view does not
+        // block removal: the registration pointing at this path is chosen.
         let code = key.to_ascii_uppercase();
         for other in entries
             .into_iter()
@@ -405,13 +409,8 @@ fn official_win32_removal_resolves_the_exact_product_and_registry_view() {
                 duplicate.executable_binding_ok =
                     Registration::command_is_bound(&code, &duplicate.candidate.uninstall_string);
                 shared.push(duplicate);
-                let error = Registration::for_app(shared, &app)
-                    .err()
-                    .expect("bare MSI command cannot choose a view or hive");
-                assert!(
-                    error.contains("多个注册项") || error.contains("多个安装范围"),
-                    "{error}"
-                );
+                let target = Registration::for_app(shared, &app).unwrap();
+                assert_eq!((target.machine, target.view), (machine, view));
             }
         }
         let wrong = if machine { USER } else { MACHINE_X86 };

@@ -696,6 +696,24 @@ fn has_command(db: &yezi_db::Database, instance: &Installation) -> AppResult<boo
     )?)
 }
 
+/// Withdraw the command entry YeZi created for this installation, if any.
+/// Only YeZi's own PATH entry or link is removed; nothing else in the user's
+/// PATH or the program directory changes.
+pub(super) fn detach_path(
+    state: &dyn InstallerHost,
+    app: &InstalledApp,
+    instance: &Installation,
+) -> AppResult<()> {
+    let attached = has_command(&*state.db()?, instance)?;
+    if !attached {
+        return Ok(());
+    }
+    let path = Path::new(&app.install_path);
+    let (_, _, proof) = command_path::preview(state, instance, path, true)?;
+    command_path::apply(state, instance, path, true, &proof)
+        .map_err(|e| format!("无法撤销此程序的命令入口：{e}").into())
+}
+
 pub fn require_path_detached(db: &yezi_db::Database, instance: &Installation) -> AppResult<()> {
     if has_command(db, instance)? {
         return Err(

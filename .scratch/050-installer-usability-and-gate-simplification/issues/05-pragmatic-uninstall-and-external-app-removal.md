@@ -1,6 +1,6 @@
 # Issue 05: 务实化卸载链路与恢复官方卸载能力
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03, 04
 
 ## 背景与痛点
@@ -47,10 +47,22 @@ Blocked by: 03, 04
 
 ## 验收标准
 
-- [ ] 扫描导入的 Windows 系统应用（无 `official_proof`）和自更新导致主程序哈希变化的应用，均可在预览确认后正常调起官方卸载程序并完成卸载。
-- [ ] 非法卸载命令（相对路径、非 `.exe`、含控制字符、无有效 ProductCode 的 `msiexec`）依然被拦截。
-- [ ] 用户在官方卸载向导点击取消或拒绝 UAC 时返回 `Cancelled`，保留原记录且不卡 `NeedsReview`。
-- [ ] 外部非独占便携目录仍然绝不触发目录删除，明确引导“从列表移除”。
-- [ ] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::uninstall`、`cargo test --locked -p yezi-core --lib -- installer_e2e`。
+- [x] 扫描导入的 Windows 系统应用（无 `official_proof`）和自更新导致主程序哈希变化的应用，均可在预览确认后正常调起官方卸载程序并完成卸载。
+- [x] 非法卸载命令（相对路径、非 `.exe`、含控制字符、无有效 ProductCode 的 `msiexec`）依然被拦截。
+- [x] 用户在官方卸载向导点击取消或拒绝 UAC 时返回 `Cancelled`，保留原记录且不卡 `NeedsReview`。
+- [x] 外部非独占便携目录仍然绝不触发目录删除，明确引导“从列表移除”。
+- [x] 定向测试通过：`cargo test --locked -p yezi-desktop --lib -- installer::uninstall`、`cargo test --locked -p yezi-core --lib -- installer_e2e`。
 
 ## Comments
+
+- 官方卸载：`windows_binding` 不再要求 `layout='official'` 与安装时的 `official_binding_digest`。预览时按实时注册表解析卸载程序；注册表匹配不到时退回记录中的 `uninstall_command`。不再要求记录中的命令与当前注册表一致。安全底线不变：命令不得含控制字符、引号必须配对，程序必须是本地绝对路径的 `.exe`，或带有效 ProductCode 的系统 `msiexec /x`（新增回归 `official_uninstaller_must_be_a_local_program_or_a_product_removal`）。
+- 修复：`System32\msiexec.exe` 是组件存储的硬链接，过去在 `file_proof` 的硬链接检查处必然失败，导致所有 MSI 卸载都不可用。现在按系统位置识别（`SYSTEM_MSIEXEC`），不再固定其字节。
+- 主程序凭据改为可选：主程序已自更新或已消失时仍可调起卸载程序。确认执行时只比对卸载程序本身（注册项、路径、参数、卸载程序凭据）。
+- `paths.rs`：同一命令出现在多个视图或范围时视为同一个卸载程序，优先选择指向本安装路径的注册项，其次选原生 64 位视图。不再因「多个注册项指向相同命令」或「同一 MSI 产品代码出现在多个安装范围」而拒绝。若注册项键名本身就是 ProductCode，必须与命令里的一致（防止卸载错产品）；InstallShield 等自由命名的键名放行。单个注册项不可读或是链接时跳过，不再让整次枚举失败。
+- 完成判定：UAC 被拒（启动前或向导内 1223）以及向导取消（1602）返回 `Cancelled`，保留记录，不进入 `needs_review`。退出码 0/1641/3010 之后最多轮询 10 秒：主程序消失或注册项消失即为 `Done`。干净退出但两者都还在，按取消处理。异常退出且主程序仍在时返回 `NeedsReview`，提示「可重新检查，或选择「从列表移除」」；异常退出但主程序已消失，按已卸载处理。
+- MSIX/AppX：统一提示「请在 Windows 设置 › 应用中卸载，或选择从列表移除」。新增 `platform::windows::open_installed_apps_settings`（`ms-settings:appsfeatures`）、服务 `system::open_installed_apps_settings` 和 facade `open_installed_apps_settings`；两个外壳的按钮接线留给 Issue 08。
+- 预览令牌：确认时只比对决定删除对象和删除方式的字段（`app_id`、路径、安装方式、范围、`installed_at`、卸载命令），后台盘点刷新名称、图标、版本不会让确认失效。有效期从 5 分钟延长到 30 分钟。
+- PATH：卸载和重新安装前不再要求用户手动撤销 PATH。确认后由 `tools::detach_path` 自动撤销 YeZi 为该安装创建的 PATH 条目或命令链接。Windows 撤销条目时不再固定程序字节，自更新后的程序也能撤销。若撤销后官方卸载被取消，PATH 条目不会自动恢复，需要时可在程序操作中重新添加。
+- 外部非独占目录的删除规则未改：仍然只删除被授权的单个文件，绝不递归删除目录。预览里「打开所在目录」的入口属于外壳 UI，留给 Issue 08。
+- 未覆盖：真实注册表、UAC、Inno/NSIS/MSI 卸载程序，以及真实用户 PATH 的撤销，在本机测试中都无法安全模拟，留待 Issue 09 的维护者冒烟清单。
+- 验证：`cargo test -p yezi-desktop -p yezi-core --no-fail-fast` 全部通过（core 210、desktop 302，3 ignored）；clippy `-D warnings` 无告警。

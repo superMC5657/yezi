@@ -643,13 +643,20 @@ fn select_uninstaller_from_candidates(
         .iter()
         .filter(|c| names(c) && candidate_matches_install_path(c, install_path));
     let hit = hits.next()?;
-    if hits.next().is_some() {
+    // The same command registered in several views or hives is one uninstaller.
+    let same_command = |c: &RegUninstallCandidate| {
+        c.uninstall_string
+            .trim()
+            .eq_ignore_ascii_case(hit.uninstall_string.trim())
+    };
+    if hits.any(|c| !same_command(c)) {
         return None;
     }
     let main = product_path(install_path)?;
     let dir = parent_dir_of_norm(&main)?;
     let conflicting = candidates.iter().any(|c| {
         !std::ptr::eq(c, hit)
+            && !same_command(c)
             && (c
                 .display_icon
                 .as_deref()
@@ -676,6 +683,10 @@ pub(super) struct Registration {
     candidate: RegUninstallCandidate,
 }
 
+/// `KEY_WOW64_64KEY`.
+#[cfg(any(windows, test))]
+const NATIVE_VIEW: u32 = 0x0100;
+
 #[cfg(any(windows, test))]
 impl Registration {
     #[cfg(windows)]
@@ -684,13 +695,23 @@ impl Registration {
         Self::for_app(entries, app)
     }
 
+    /// An `msiexec /x` command must name a valid ProductCode. When the
+    /// registration key is itself a ProductCode it must be the same one;
+    /// free-form key names (common for InstallShield) are not a contradiction.
     fn command_is_bound(key_name: &str, command: &str) -> bool {
         let (program, args) = super::uninstall::parse_uninstaller_command(command);
-        !matches!(
+        if !matches!(
             program.to_ascii_lowercase().as_str(),
             "msiexec" | "msiexec.exe"
-        ) || super::platform::windows::msi_product(&args)
-            .is_some_and(|product| product.eq_ignore_ascii_case(key_name))
+        ) {
+            return true;
+        }
+        let Some(product) = super::platform::windows::msi_product(&args) else {
+            return false;
+        };
+        let key_is_product =
+            super::platform::windows::msi_product(&[format!("/x{key_name}")]).is_some();
+        !key_is_product || product.eq_ignore_ascii_case(key_name)
     }
 
     fn for_app(entries: Vec<Self>, app: &yezi_model::models::InstalledApp) -> Result<Self, String> {
@@ -705,33 +726,23 @@ impl Registration {
             &app.install_path,
         )
         .ok_or("未找到唯一匹配的官方卸载程序，请手动卸载或选择「从列表移除」")?;
-        let mut matches = entries
+        // Duplicates of the chosen command: prefer the registration that
+        // points at this installation, then the native 64-bit view.
+        let index = entries
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.command() == cmd);
-        let (index, hit) = matches.next().ok_or("未找到当前注册项")?;
-        if matches.next().is_some() {
-            return Err("多个注册项指向相同命令，请手动卸载或选择「从列表移除」".into());
-        }
-        if !hit.executable_binding_ok {
-            return Err("官方卸载命令未绑定原始产品代码".into());
-        }
-        let (program, args) = super::uninstall::parse_uninstaller_command(hit.command());
-        if program.eq_ignore_ascii_case("msiexec") || program.eq_ignore_ascii_case("msiexec.exe") {
-            let code =
-                super::platform::windows::msi_product(&args).ok_or("无法核实 MSI 产品代码")?;
-            // msiexec /x has no hive/view argument. Inspect registry keys
-            // even when another registration has no usable uninstall command.
-            if entries.iter().enumerate().any(|(i, row)| {
-                i != index
-                    && row
-                        .key
-                        .rsplit('\\')
-                        .next()
-                        .is_some_and(|key| key.eq_ignore_ascii_case(code))
-            }) {
-                return Err("同一 MSI 产品代码出现在多个安装范围，请使用 Windows 设置卸载".into());
-            }
+            .filter(|(_, r)| r.command().eq_ignore_ascii_case(&cmd))
+            .max_by_key(|(i, r)| {
+                (
+                    candidate_matches_install_path(&r.candidate, &app.install_path),
+                    r.view == NATIVE_VIEW,
+                    std::cmp::Reverse(*i),
+                )
+            })
+            .map(|(i, _)| i)
+            .ok_or("未找到当前注册项")?;
+        if !entries[index].executable_binding_ok {
+            return Err("官方卸载命令指向的 MSI 产品与注册项不一致".into());
         }
         entries
             .into_iter()
@@ -816,17 +827,24 @@ fn registrations() -> std::io::Result<Vec<Registration>> {
         reject_link(&uninstall_key)?;
         for key_name in uninstall_key.enum_keys() {
             let key_name = key_name?;
-            let app_key = uninstall_key.open_subkey_with_options_flags(
-                &key_name,
-                REG_OPTION_OPEN_LINK,
-                flags,
-            )?;
-            reject_link(&app_key)?;
-            let command = field(&app_key, "UninstallString")?.unwrap_or_default();
-            let display_name = field(&app_key, "DisplayName")?.unwrap_or_default();
-            let install_location =
-                field(&app_key, "InstallLocation")?.filter(|v| !v.trim().is_empty());
-            let display_icon = field(&app_key, "DisplayIcon")?.filter(|v| !v.trim().is_empty());
+            // One unreadable or linked entry says nothing about the others.
+            let read = || -> std::io::Result<_> {
+                let app_key = uninstall_key.open_subkey_with_options_flags(
+                    &key_name,
+                    REG_OPTION_OPEN_LINK,
+                    flags,
+                )?;
+                reject_link(&app_key)?;
+                Ok((
+                    field(&app_key, "UninstallString")?.unwrap_or_default(),
+                    field(&app_key, "DisplayName")?.unwrap_or_default(),
+                    field(&app_key, "InstallLocation")?.filter(|v| !v.trim().is_empty()),
+                    field(&app_key, "DisplayIcon")?.filter(|v| !v.trim().is_empty()),
+                ))
+            };
+            let Ok((command, display_name, install_location, display_icon)) = read() else {
+                continue;
+            };
             let uninst = command.trim();
             let executable_binding_ok = Registration::command_is_bound(&key_name, uninst);
             let key = format!(r"{SUBPATH}\{key_name}");

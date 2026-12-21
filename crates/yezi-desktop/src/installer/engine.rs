@@ -601,10 +601,10 @@ impl InstallEngine {
             }
         }
 
+        // A fresh install replaces the record; its old command entry goes first.
         if effective_mode == InstallMode::Install {
-            if let Some(instance) = &instance {
-                let db = state.db()?;
-                super::tools::require_path_detached(&db, instance)?;
+            if let (Some(app), Some(instance)) = (&existing, &instance) {
+                super::tools::detach_path(state, app, instance)?;
             }
         }
 

@@ -1416,6 +1416,10 @@ impl SystemFacade {
     pub fn open_url(&self, url: &str) -> AppResult<bool> {
         super::system::open_url(url.to_string())
     }
+
+    pub fn open_installed_apps_settings(&self) -> AppResult<bool> {
+        super::system::open_installed_apps_settings()
+    }
 }
 
 #[cfg(test)]

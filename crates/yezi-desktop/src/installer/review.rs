@@ -11,7 +11,8 @@ use yezi_db::lifecycle::Installation;
 use yezi_model::models::InstalledApp;
 
 const STALE: &str = "安装记录或预览已改变，请重新确认";
-const TTL: u64 = 300;
+/// A confirmation dialog may stay open while the user reads it.
+const TTL: u64 = 1800;
 
 pub(super) fn random_id() -> Result<String, String> {
     let mut bytes = [0; 24];
@@ -103,7 +104,7 @@ impl Reviews {
             .remove(token)
             .ok_or(STALE)?;
         if p.issued.elapsed().as_secs() >= TTL
-            || &p.app != app
+            || !same_target(&p.app, app)
             || &p.instance != instance
             || p.purge != purge
             || p.binding != binding
@@ -151,6 +152,26 @@ impl Reviews {
             receipt,
         })
     }
+}
+
+/// Background inventory refreshes names, icons and detected versions. Only a
+/// change to what would be removed, or how, invalidates a confirmation.
+fn same_target(a: &InstalledApp, b: &InstalledApp) -> bool {
+    (
+        &a.app_id,
+        &a.install_path,
+        &a.install_method,
+        &a.install_scope,
+        a.installed_at,
+        &a.uninstall_command,
+    ) == (
+        &b.app_id,
+        &b.install_path,
+        &b.install_method,
+        &b.install_scope,
+        b.installed_at,
+        &b.uninstall_command,
+    )
 }
 
 pub(super) struct Operation {

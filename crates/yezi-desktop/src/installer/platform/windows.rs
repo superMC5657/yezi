@@ -358,6 +358,16 @@ pub async fn open_app_package(package: &Path) -> crate::AppResult<()> {
     }
 }
 
+/// Opens Settings > Apps > Installed apps, where Windows removes app packages.
+#[cfg(target_os = "windows")]
+pub fn open_installed_apps_settings() -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg("ms-settings:appsfeatures")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开 Windows 应用设置：{e}"))
+}
+
 /// Default executable handoff never treats a system app package as a Setup EXE.
 #[cfg(target_os = "windows")]
 pub async fn install_fallback_default(installer_path: &Path) -> crate::AppResult<InstallOutcome> {
@@ -405,17 +415,19 @@ pub(in crate::installer) fn uninstall_result(
     present: bool,
 ) -> Result<bool, String> {
     match code {
+        // UAC declined before anything ran.
         Err(1223) => Ok(false),
         Err(error) => Err(format!("无法启动官方卸载程序（Windows 错误 {error}）")),
         Ok(_) if !finished => Err("卸载子进程仍在运行，结果待核对".into()),
-        // A launched installer may have already removed a registration or
-        // changed files even when some object remains at the original path.
-        Ok(code @ (1602 | 1223)) => Err(format!(
-            "卸载程序报告取消，无法排除部分变更（退出代码 {code}）"
+        // The wizard was cancelled or elevation was declined inside it.
+        Ok(1602 | 1223) => Ok(false),
+        // Removal ran; the caller confirms that the program or its
+        // registration is gone (some uninstallers finish asynchronously).
+        Ok(0 | 1641 | 3010) => Ok(true),
+        Ok(status) if present => Err(format!(
+            "卸载程序异常退出（退出代码 {status}），应用仍在。可重新检查，或选择「从列表移除」"
         )),
-        Ok(0) if present => Err("应用主程序仍存在，卸载尚未完成".into()),
-        Ok(0) => Ok(true),
-        Ok(status) => Err(format!("卸载程序异常退出（退出代码 {status}）")),
+        Ok(_) => Ok(true),
     }
 }
 
@@ -606,18 +618,21 @@ fn only_an_explicit_msi_uninstall_for_a_single_product_is_eligible() {
 mod uninstall_tests {
     use super::*;
     #[test]
-    fn only_a_finished_process_tree_and_an_absent_entry_are_success() {
+    fn cancellation_is_not_failure_and_a_clean_exit_is_success() {
         assert_eq!(uninstall_result(Err(1223), true, true), Ok(false));
         for status in [1602, 1223] {
-            assert!(uninstall_result(Ok(status), true, true).is_err());
-            assert!(uninstall_result(Ok(status), true, false).is_err());
+            assert_eq!(uninstall_result(Ok(status), true, true), Ok(false));
+            assert_eq!(uninstall_result(Ok(status), true, false), Ok(false));
         }
         assert!(uninstall_result(Err(5), true, false).is_err());
-        assert!(uninstall_result(Ok(1603), true, false)
+        assert!(uninstall_result(Ok(1603), true, true)
             .unwrap_err()
             .contains("1603"));
-        assert!(uninstall_result(Ok(0), true, true).is_err());
+        // A failing exit code with the program gone is still a removal.
+        assert_eq!(uninstall_result(Ok(1603), true, false), Ok(true));
+        for status in [0, 1641, 3010] {
+            assert_eq!(uninstall_result(Ok(status), true, true), Ok(true));
+        }
         assert!(uninstall_result(Ok(0), false, false).is_err());
-        assert_eq!(uninstall_result(Ok(0), true, false), Ok(true));
     }
 }

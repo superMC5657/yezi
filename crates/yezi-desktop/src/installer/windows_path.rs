@@ -796,10 +796,13 @@ mod native {
         };
         let dir = installation_command_dir(&id, instance, path)?;
         let mut pins = leftovers::pin_private_command_dir(dir)?;
-        pins.extend(leftovers::pin_program(
-            path,
-            instance.file_proof.as_deref().ok_or(CONFLICT)?,
-        )?);
+        // Withdrawing YeZi's own entry never depends on the program's bytes.
+        if !remove {
+            pins.extend(leftovers::pin_program(
+                path,
+                instance.file_proof.as_deref().ok_or(CONFLICT)?,
+            )?);
+        }
         strict_shape(path, remove)?;
         Ok((dir.to_str().ok_or(CONFLICT)?.to_owned(), pins))
     }

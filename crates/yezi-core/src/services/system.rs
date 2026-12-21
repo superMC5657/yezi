@@ -135,6 +135,19 @@ pub fn open_url(url: String) -> crate::AppResult<bool> {
     Ok(open_external_url(&url)?)
 }
 
+/// Windows removes app packages (MSIX/AppX) itself: open Settings > Apps.
+pub fn open_installed_apps_settings() -> crate::AppResult<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        crate::installer::platform::windows::open_installed_apps_settings()?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("仅 Windows 提供系统应用设置入口".to_string().into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use yezi_desktop::browser::validate_external_http_url as validate;
