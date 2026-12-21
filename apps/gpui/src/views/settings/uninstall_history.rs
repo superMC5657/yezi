@@ -118,10 +118,10 @@ impl StorageSection {
                             this.backup_notice
                                 .update(cx, |n, cx| n.show_success(text, cx));
                         }
+                        this.history_action(None, this.history.offset, cx);
                     }
                     Err(e) => this.history.error = Some(e.to_string()),
                 }
-                this.history_action(None, this.history.offset, cx);
                 cx.notify()
             },
         )
@@ -170,14 +170,7 @@ impl StorageSection {
         let offset = self.history.offset;
         let open = self.history.rows.is_some();
         let mut actions = h_flex().items_center().gap(px(8.0));
-        if open
-            && (self.history.has_kept_backups
-                || self
-                    .history
-                    .rows
-                    .as_ref()
-                    .is_some_and(|rows| rows.iter().any(|r| r.backup.is_some())))
-        {
+        if open && self.history.has_kept_backups {
             actions = actions.child(settings_fill_button(
                 "history-clear-backups",
                 None,
@@ -498,6 +491,8 @@ mod tests {
         assert!(refresh.right() <= trigger.left());
         assert!((trigger.right() - add_dir.right()).abs() < px(1.0));
         // A single short page has nowhere to go, so no pager is drawn.
+        // Registry exports alone do not surface the kept-backups cleanup button.
+        assert!(vcx.debug_bounds("history-clear-backups").is_none());
         assert!(vcx.debug_bounds("history-prev").is_none());
         assert!(vcx.debug_bounds("history-next").is_none());
         assert!(vcx.debug_bounds("history-delete-backup-0").is_some());

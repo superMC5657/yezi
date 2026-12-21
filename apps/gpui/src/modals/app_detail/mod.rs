@@ -1951,6 +1951,7 @@ mod tests {
             for asset in &mut detail.releases {
                 asset.actions = Some(ReleaseActions {
                     observed_package_choice: None,
+                    default_selected: None,
                     install: A::Available,
                     update: A::Available,
                     download: A::Available,
@@ -2159,6 +2160,7 @@ mod tests {
             d.releases[0].name = "tool-x64.msixbundle".into();
             d.releases[0].actions = Some(ReleaseActions {
                 observed_package_choice: Some([n; 32]),
+                default_selected: None,
                 install: A::RequiresInspection,
                 update: A::RequiresInspection,
                 download: A::Available,
@@ -2198,6 +2200,67 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn installed_ordinary_app_explicit_asset_selection_switches_primary_action_to_update(
+        cx: &mut TestAppContext,
+    ) {
+        use yezi_core::models::{ActionAvailability as A, ReleaseActions};
+        let (mut vcx, modal) = portable_detail(cx);
+        let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
+        let id = "acme/scrollable";
+        store.update(&mut vcx, |s, cx| {
+            s.library
+                .set_installed_apps(vec![yezi_core::models::InstalledApp {
+                    app_id: id.into(),
+                    app_name: "Tool".into(),
+                    version: "1.0.0".into(),
+                    version_source: yezi_core::models::VersionSource::Auto,
+                    installed_at: 1,
+                    install_method: "msi".into(),
+                    install_scope: Some(yezi_core::models::InstallScope::SystemInstaller),
+                    install_path: r"C:\Program Files\Tool\tool.exe".into(),
+                    asset_name: "tool-1.0.msi".into(),
+                    asset_sha256: "abc".into(),
+                    uninstall_command: None,
+                    icon: None,
+                    icon_bg: None,
+                }]);
+            cx.notify();
+        });
+        modal.update(&mut vcx, |m, cx| {
+            let mut d = m.detail().unwrap().clone();
+            let mut msi = d.releases[0].clone();
+            msi.name = "tool-2.0.msi".into();
+            msi.kind = "msi".into();
+            msi.os = crate::utils::app_helper::host_os().into();
+            msi.actions = Some(ReleaseActions {
+                observed_package_choice: None,
+                default_selected: Some(true),
+                install: A::Available,
+                update: A::RequiresInspection,
+                download: A::Available,
+                uninstall: A::RequiresInspection,
+            });
+            let mut setup = msi.clone();
+            setup.name = "tool-2.0-setup.exe".into();
+            setup.kind = "setup_exe".into();
+            setup.actions.as_mut().unwrap().default_selected = Some(false);
+            d.releases = vec![msi, setup];
+            assert!(m.apply_loaded_detail(m.req_seq(), d, cx));
+        });
+        draw_detail(&mut vcx);
+        // Default state with no explicit click shows Launch (play glyph).
+        assert!(vcx.debug_bounds("detail-play-glyph").is_some());
+        // Open drawer and pick the second format (Setup EXE).
+        click_detail(&mut vcx, "detail-toggle-all-assets");
+        click_detail(&mut vcx, "detail-asset-action-1");
+        assert!(
+            vcx.debug_bounds("detail-play-glyph").is_none(),
+            "selecting an ordinary compatible asset should switch primary button to update"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn asset_drawer_projects_local_block_only_on_affected_rows(cx: &mut TestAppContext) {
         use yezi_core::models::{ActionAvailability as A, ReleaseActions};
         let (mut vcx, modal) = portable_detail(cx);
@@ -2206,6 +2269,7 @@ mod tests {
             d.releases.truncate(1);
             d.releases[0].actions = Some(ReleaseActions {
                 observed_package_choice: None,
+                default_selected: None,
                 install: A::MissingPackageTool,
                 update: A::MissingPackageTool,
                 download: A::Available,
@@ -2234,6 +2298,7 @@ mod tests {
         let (mut vcx, modal) = portable_detail(cx);
         let actions = |install| ReleaseActions {
             observed_package_choice: None,
+            default_selected: None,
             install,
             update: install,
             download: A::Available,

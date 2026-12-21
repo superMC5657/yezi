@@ -41,6 +41,7 @@ pub async fn get_app_details(
         &detail.core.repo,
         host,
     );
+    crate::release_assets::rank::project_default_asset(&mut detail.releases, host);
     Ok(detail)
 }
 

@@ -137,6 +137,58 @@ describe('AppDetailModal in-place app switch', () => {
     expect(screen.queryByRole('button', {name:/更新所选包|Update selected package/i})).toBeNull();
   });
 
+  it('dispatches explicit format switching update for an ordinary installed app when user picks another host asset', async () => {
+    const updateAsset = vi.fn(async () => {});
+    const launch = vi.fn();
+    const actions: ReleaseAsset['actions'] = {
+      install: 'available',
+      update: 'requires_inspection',
+      download: 'available',
+      uninstall: 'requires_inspection',
+    };
+    const msi = makeAsset({ name: 'tool-2.0-x64.msi', kind: 'msi', actions: { ...actions, default_selected: true } });
+    const exe = makeAsset({ name: 'tool-2.0-setup.exe', kind: 'setup_exe', actions: { ...actions, default_selected: false } });
+    const dmg = makeAsset({
+      name: 'tool-2.0.dmg',
+      os: 'macos',
+      kind: 'dmg',
+      actions: { install: 'wrong_platform', update: 'wrong_platform', download: 'available', uninstall: 'requires_inspection', default_selected: false },
+    });
+    const view = render(
+      <AppDetailModal
+        app={makeApp('Org/Tool', 'Tool', [msi, exe, dmg])}
+        isInstalled
+        isManaged
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={vi.fn(async () => {})}
+        onUpdateAsset={updateAsset}
+        onLaunch={launch}
+      />,
+    );
+    const main = () => view.container.querySelector('.install-action-buttons .btn-primary')!;
+    // Initially (no explicit user pick), primary action launches the installed app.
+    fireEvent.click(main());
+    expect(launch).toHaveBeenCalledWith('Org/Tool');
+    expect(updateAsset).not.toHaveBeenCalled();
+
+    // Open asset drawer and pick an ordinary compatible Setup EXE.
+    fireEvent.click(view.container.querySelector('.install-action-buttons button')!);
+    const pick = (name: string) => {
+      const row = [...view.container.querySelectorAll('.asset-list-scroll .settings-row')].find(r => r.textContent?.includes(name));
+      expect(row).toBeTruthy();
+      fireEvent.click(row!.querySelector('button')!);
+    };
+    pick(exe.name);
+    expect(screen.getByRole('button', { name: /更新所选包|Update selected package/i })).toBeTruthy();
+    await act(async () => fireEvent.click(main()));
+    expect(updateAsset).toHaveBeenCalledExactlyOnceWith('Org/Tool', exe.name);
+
+    // Selecting a foreign-OS asset must NOT expose an update button.
+    pick(dmg.name);
+    expect(screen.queryByRole('button', { name: /更新所选包|Update selected package/i })).toBeNull();
+  });
+
   it('defaults to the first runnable asset and requires a new choice after the chosen file disappears', async () => {
     const onInstall = vi.fn(async () => {});
     const actions: ReleaseAsset['actions'] = { install: 'available', update: 'available', download: 'available', uninstall: 'requires_inspection' };

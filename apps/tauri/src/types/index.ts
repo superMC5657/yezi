@@ -52,6 +52,7 @@ export interface ReleaseAsset {
     download: ActionAvailability;
     uninstall: ActionAvailability;
     observed_package_choice?: number[];
+    default_selected?: boolean;
   };
 }
 

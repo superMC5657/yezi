@@ -43,6 +43,7 @@ interface AppDetailModalProps {
   oauthUser?: OAuthUser | null;
   onClose: () => void;
   onObservedPackageUpdate?: (id: string, asset: string, choice: string) => Promise<unknown>;
+  onUpdateAsset?: (id: string, assetName: string) => Promise<unknown>;
   onInstall: (id: string, assetName?: string, customInstallDir?: string, singleFileName?: string) => Promise<any>;
   onLaunch: (id: string) => void;
   onPreviewUninstall?: (id: string) => Promise<void> | void;
@@ -79,6 +80,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   oauthUser = null,
   onClose,
   onInstall,
+  onUpdateAsset,
   onObservedPackageUpdate,
   onLaunch,
   onPreviewUninstall,
@@ -220,15 +222,15 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     if (selectedAssetName) {
       return releases.find((r) => r.name === selectedAssetName);
     }
-    // 0. 优先：后端结合仓库名/上下文选出的宿主推荐资产
+    // Prefer Core's projected default decision when present (native shell).
+    if (releases.some((r) => typeof r.actions?.default_selected === 'boolean')) {
+      return releases.find((r) => r.actions?.default_selected === true);
+    }
+    // Fallback for demo mode and unprojected test fixtures.
     const backendRecommended = releases.find(
       (r) => r.recommended === true && (r.os === currentOs || r.os === 'all')
     );
     if (backendRecommended) return backendRecommended;
-    // Without a unique recommendation, prefer the first asset in Core's host
-    // order that this machine can directly install/update, then one that can be
-    // attempted after inspection (excluding explicit-only observed MSIX choices),
-    // and finally a downloadable host asset or sole downloadable file.
     if (releases.some((r) => r.actions)) {
       const autoEligible = (r: ReleaseAsset) => !r.actions?.observed_package_choice;
       const direct = releases.find(
@@ -374,6 +376,17 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     selectedPackage?.app === app.id && selectedPackage.name === primaryAsset.name &&
     selectedPackage.choice === packageChoice(primaryAsset) && !app.isLoading
     ? selectedPackage.choice : undefined;
+  const explicitUpdateAsset = isInstalled && isManaged && !app.isLoading &&
+    selectedAssetName && primaryAsset && primaryAsset.name === selectedAssetName &&
+    !primaryAsset.actions?.observed_package_choice &&
+    (primaryAsset.actions
+      ? (primaryAsset.actions.update === 'available'
+          || primaryAsset.actions.update === 'requires_inspection'
+          || primaryAsset.actions.install === 'available'
+          || primaryAsset.actions.install === 'requires_inspection')
+      : canInstallPrimary)
+    ? primaryAsset
+    : undefined;
   const requestSelectedPackageUpdate = selectedPackageChoice && onObservedPackageUpdate && primaryAsset
     ? async () => {
         if (currentChoiceRef.current.revision !== choiceRevision || effectiveIsBusy) return;
@@ -389,7 +402,22 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           if (isMountedRef.current && currentAppIdRef.current === normalizeId(app.id)) setIsInstalling(false);
         }
       }
-    : undefined;
+    : explicitUpdateAsset && onUpdateAsset
+      ? async () => {
+          if (currentChoiceRef.current.revision !== choiceRevision || effectiveIsBusy) return;
+          setInstallError(null);
+          try {
+            setIsInstalling(true);
+            await onUpdateAsset(app.id, explicitUpdateAsset.name);
+          } catch (e) {
+            if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
+              showInstallErrorForApp(normalizeId(app.id), installErrorMessage(e, t('install_confirm.unverified_source')));
+            }
+          } finally {
+            if (isMountedRef.current && currentAppIdRef.current === normalizeId(app.id)) setIsInstalling(false);
+          }
+        }
+      : undefined;
 
   const portable = isPortableAssetKind(primaryAsset?.kind || '');
   const handleLaunchOrInstall = async (dir?: string, fileName?: string) => {

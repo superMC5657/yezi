@@ -770,6 +770,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
             oauthUser={oauthUser}
             onClose={closeSelectedDetail}
             onInstall={handleInstallApp}
+            onUpdateAsset={myApps.handleUpdateApp}
             onObservedPackageUpdate={myApps.handleObservedPackageUpdate}
             onLaunch={handleLaunchApp}
             onPreviewUninstall={requestUninstallPreview}

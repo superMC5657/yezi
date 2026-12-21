@@ -73,6 +73,15 @@ it('shows clear-backups button when orphan or off-page backups exist even if cur
   expect(await screen.findByRole('button', { name: 'uninstall_review.clear_backups' })).toBeTruthy();
 });
 
+it('hides clear-backups button when only registry exports exist and core reports no kept backups', async () => {
+  api.uninstallHistory.mockResolvedValueOnce([row]);
+  api.hasKeptBackups.mockResolvedValueOnce(false);
+  render(<Storage />);
+  openHistory();
+  await screen.findByText(row.target);
+  expect(screen.queryByRole('button', { name: 'uninstall_review.clear_backups' })).toBeNull();
+});
+
 it('requires a second confirmation, previews by backup id and applies only the issued token', async () => {
   api.uninstallHistory.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, status: 'restored', can_restore: false }]);
   api.previewAction.mockResolvedValueOnce(preview);

@@ -455,6 +455,128 @@ pub fn order_projected_assets(releases: &mut [ReleaseAsset], repo: &str, host: T
     order_assets(releases, repo, host, true);
 }
 
+fn asset_matches_host_os_name(asset: &ReleaseAsset, os: &str) -> bool {
+    let a_os = asset.os.trim().to_ascii_lowercase();
+    a_os == os || a_os == "all"
+}
+
+/// Shared Core policy for choosing the default primary asset from an already
+/// host-ordered list of display assets. Both Tauri and GPUI consume this
+/// decision via `ReleaseActions::default_selected` and retain explicit user
+/// selection independently.
+pub fn select_default_asset_name<'a>(
+    ordered_assets: &'a [ReleaseAsset],
+    os: &str,
+    arch: &str,
+) -> Option<&'a str> {
+    use yezi_model::models::ActionAvailability;
+
+    // 0. Host-compatible recommended asset.
+    if let Some(found) = ordered_assets
+        .iter()
+        .find(|a| a.recommended && asset_matches_host_os_name(a, os))
+    {
+        return Some(found.name.as_str());
+    }
+    // Without a unique recommendation, prefer the first asset in Core's host
+    // order that this machine can directly install/update, then one that can be
+    // attempted after inspection (excluding explicit-only observed MSIX choices),
+    // and finally a downloadable host asset or sole downloadable file.
+    if ordered_assets.iter().any(|a| a.actions.is_some()) {
+        let auto_eligible = |a: &ReleaseAsset| {
+            a.actions
+                .is_some_and(|actions| actions.observed_package_choice.is_none())
+        };
+        if let Some(direct) = ordered_assets.iter().find(|a| {
+            auto_eligible(a)
+                && a.actions.is_some_and(|actions| {
+                    matches!(actions.install, ActionAvailability::Available)
+                        || matches!(actions.update, ActionAvailability::Available)
+                })
+        }) {
+            return Some(direct.name.as_str());
+        }
+        if let Some(inspectable) = ordered_assets.iter().find(|a| {
+            auto_eligible(a)
+                && asset_matches_host_os_name(a, os)
+                && a.actions.is_some_and(|actions| {
+                    actions.install.can_attempt() || actions.update.can_attempt()
+                })
+        }) {
+            return Some(inspectable.name.as_str());
+        }
+        if let Some(host_download) = ordered_assets.iter().find(|a| {
+            auto_eligible(a)
+                && asset_matches_host_os_name(a, os)
+                && a.actions
+                    .is_some_and(|actions| actions.download.can_attempt())
+        }) {
+            return Some(host_download.name.as_str());
+        }
+        return match ordered_assets {
+            [single]
+                if auto_eligible(single)
+                    && single
+                        .actions
+                        .is_some_and(|actions| actions.download.can_attempt()) =>
+            {
+                Some(single.name.as_str())
+            }
+            _ => None,
+        };
+    }
+    // Unprojected fallback: exact arch → universal → x86_64→x86 → same OS → first.
+    if let Some(found) = ordered_assets
+        .iter()
+        .find(|a| asset_matches_host_os_name(a, os) && a.arch.eq_ignore_ascii_case(arch))
+    {
+        return Some(found.name.as_str());
+    }
+    if let Some(found) = ordered_assets
+        .iter()
+        .find(|a| asset_matches_host_os_name(a, os) && a.arch.eq_ignore_ascii_case("universal"))
+    {
+        return Some(found.name.as_str());
+    }
+    if arch.eq_ignore_ascii_case("x86_64") {
+        if let Some(found) = ordered_assets
+            .iter()
+            .find(|a| asset_matches_host_os_name(a, os) && a.arch.eq_ignore_ascii_case("x86"))
+        {
+            return Some(found.name.as_str());
+        }
+    }
+    if let Some(found) = ordered_assets
+        .iter()
+        .find(|a| asset_matches_host_os_name(a, os))
+    {
+        return Some(found.name.as_str());
+    }
+    ordered_assets.first().map(|a| a.name.as_str())
+}
+
+/// Projects the Core default primary asset decision into each asset's
+/// `actions.default_selected` field after host ordering.
+pub fn project_default_asset(releases: &mut [ReleaseAsset], host: TargetHost) {
+    let products: Vec<ReleaseAsset> = releases
+        .iter()
+        .filter(|a| crate::is_product_display_asset(&a.name))
+        .cloned()
+        .collect();
+    let pool: &[ReleaseAsset] = if products.is_empty() {
+        releases
+    } else {
+        products.as_slice()
+    };
+    let chosen =
+        select_default_asset_name(pool, host.os.as_str(), host.arch.as_str()).map(str::to_owned);
+    for asset in releases.iter_mut() {
+        if let Some(actions) = asset.actions.as_mut() {
+            actions.default_selected = Some(chosen.as_deref() == Some(asset.name.as_str()));
+        }
+    }
+}
+
 fn order_assets(
     releases: &mut [ReleaseAsset],
     repo: &str,
@@ -483,4 +605,41 @@ pub fn select_best_asset_for_repo<'a>(
     repo: &str,
 ) -> Option<&'a ReleaseAsset> {
     select_best_asset_for_repo_and_host(assets, repo, TargetHost::current())
+}
+
+#[cfg(test)]
+mod default_projection_tests {
+    use super::*;
+    use yezi_model::models::{ActionAvailability as A, ReleaseActions};
+
+    #[test]
+    fn project_default_asset_marks_first_auto_eligible_and_excludes_observed_only_choices() {
+        let mk = |name: &str, observed: Option<[u8; 32]>| ReleaseAsset {
+            upstream_id: None,
+            name: name.into(),
+            download_url: format!("https://example.invalid/{name}"),
+            size_bytes: 1024,
+            sha256: None,
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            kind: "setup_exe".into(),
+            recommended: false,
+            actions: Some(ReleaseActions {
+                observed_package_choice: observed,
+                default_selected: None,
+                install: A::Available,
+                update: A::RequiresInspection,
+                download: A::Available,
+                uninstall: A::RequiresInspection,
+            }),
+        };
+        let host = TargetHost::new(crate::DetectedOs::Windows, crate::DetectedArch::X86_64);
+        let mut releases = vec![
+            mk("tool-x64.msixbundle", Some([1; 32])),
+            mk("tool-x64-setup.exe", None),
+        ];
+        project_default_asset(&mut releases, host);
+        assert_eq!(releases[0].actions.unwrap().default_selected, Some(false));
+        assert_eq!(releases[1].actions.unwrap().default_selected, Some(true));
+    }
 }

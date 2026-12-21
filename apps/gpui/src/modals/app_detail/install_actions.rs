@@ -354,14 +354,29 @@ pub fn render_install_actions(
     let observed = observed_package
         .map(|(name, choice)| (name.to_owned(), choice))
         .filter(|_| is_installed);
-    let observed_update = observed.is_some();
+    let explicit_update: Option<String> = if is_installed && !is_loading && observed.is_none() {
+        selected_asset_name.and_then(|sel| {
+            let asset = primary_asset.filter(|a| a.name == sel)?;
+            let can_update = match asset.actions {
+                Some(caps) => {
+                    caps.observed_package_choice.is_none()
+                        && (caps.update.can_attempt() || caps.install.can_attempt())
+                }
+                None => classify_asset_action(asset, host_os()) != AssetActionKind::DownloadOnly,
+            };
+            can_update.then(|| asset.name.clone())
+        })
+    } else {
+        None
+    };
+    let selected_update = observed.is_some() || explicit_update.is_some();
     let has_observed_choice = primary_asset.is_some_and(|a| {
         a.actions
             .is_some_and(|caps| caps.observed_package_choice.is_some())
     });
     let installed_primary_label = t(
         locale,
-        if observed_update {
+        if selected_update {
             "detail.install.update_selected_package"
         } else {
             "app.launch"
@@ -708,9 +723,9 @@ pub fn render_install_actions(
                             .small()
                             .h(theme.control(28.0))
                             .min_w(theme.control(56.0))
-                            .disabled(is_uninstalling || (observed_update && is_busy))
+                            .disabled(is_uninstalling || (selected_update && is_busy))
                             .accessibility_label(installed_primary_label)
-                            .when(!observed_update, |button| {
+                            .when(!selected_update, |button| {
                                 button.child(
                                     div()
                                         .debug_selector(|| "detail-play-glyph".into())
@@ -729,6 +744,19 @@ pub fn render_install_actions(
                                                 &app_id_launch,
                                                 asset.clone(),
                                                 *token,
+                                                cx,
+                                            )
+                                        });
+                                    }
+                                } else if let Some(asset) = &explicit_update {
+                                    if modal.selected_asset_name.as_deref() == Some(asset.as_str())
+                                    {
+                                        store_launch.update(cx, |s, cx| {
+                                            s.install_app_with_options(
+                                                &app_id_launch,
+                                                Some(asset.clone()),
+                                                None,
+                                                true,
                                                 cx,
                                             )
                                         });

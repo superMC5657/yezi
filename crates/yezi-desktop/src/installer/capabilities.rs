@@ -218,6 +218,7 @@ impl InstallEnvironment {
         };
         ReleaseActions {
             observed_package_choice: None,
+            default_selected: None,
             install,
             update,
             download: A::Available,
@@ -359,6 +360,7 @@ mod tests {
         let mut a = asset("deb", "linux", "arm64");
         a.actions = Some(ReleaseActions {
             observed_package_choice: None,
+            default_selected: None,
             install: A::Available,
             update: A::Available,
             uninstall: A::Available,

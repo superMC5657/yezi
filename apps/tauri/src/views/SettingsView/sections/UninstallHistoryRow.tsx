@@ -129,7 +129,7 @@ export function UninstallHistoryRow() {
         <span style={{ fontWeight: 510 }}>{t('uninstall_review.history')}</span>
       </div>
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-        {open && (hasKeptBackups || rows.some(row => row.backup)) && <button type="button" className="btn-fluent btn-fill btn-compact"
+        {open && hasKeptBackups && <button type="button" className="btn-fluent btn-fill btn-compact"
           disabled={busy} onClick={() => void clearBackups()}>
           <span>{t('uninstall_review.clear_backups')}</span>
         </button>}

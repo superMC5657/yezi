@@ -346,11 +346,12 @@ export interface KeptBackupCleanup {
   removed: number;
   failed: number;
 }
-/** Deletes recovery copies earlier versions kept after uninstalls and upgrades. */
+/** Reports whether any retained recovery copies remain on disk or in uninstall history. */
 export async function hasKeptBackups(): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.hasKeptBackups);
 }
 
+/** Deletes recovery copies earlier versions kept after uninstalls and upgrades. */
 export async function clearKeptBackups(): Promise<KeptBackupCleanup> {
   return tauriInvoke<KeptBackupCleanup>(CMD.clearKeptBackups);
 }

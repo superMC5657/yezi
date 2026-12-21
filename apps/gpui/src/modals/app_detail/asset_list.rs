@@ -16,17 +16,12 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Sizable as _};
-use yezi_core::models::{ActionAvailability, ReleaseAsset};
+use yezi_core::models::ReleaseAsset;
 
 /// 按宿主环境排序后的构建资产快照。
 pub struct SortedAssetsResult {
     pub all_sorted: Vec<ReleaseAsset>,
     pub primary: Option<ReleaseAsset>,
-}
-
-fn asset_matches_host_os(asset: &ReleaseAsset, os: &str) -> bool {
-    let a_os = asset.os.trim().to_ascii_lowercase();
-    a_os == os || a_os == "all"
 }
 
 fn select_primary_asset(
@@ -38,88 +33,21 @@ fn select_primary_asset(
     if let Some(sel) = selected_asset_name {
         return all_sorted.iter().find(|a| a.name == sel).cloned();
     }
-    // 0. 后端选出的宿主推荐资产
-    if let Some(found) = all_sorted
+    if all_sorted
         .iter()
-        .find(|a| a.recommended && asset_matches_host_os(a, os))
+        .any(|a| a.actions.is_some_and(|act| act.default_selected.is_some()))
     {
-        return Some(found.clone());
-    }
-    // Without a unique recommendation, prefer the first asset in Core's host
-    // order that this machine can directly install/update, then one that can be
-    // attempted after inspection (excluding explicit-only observed MSIX choices),
-    // and finally a downloadable host asset or sole downloadable file.
-    if all_sorted.iter().any(|a| a.actions.is_some()) {
-        let auto_eligible = |a: &ReleaseAsset| {
-            a.actions
-                .is_some_and(|actions| actions.observed_package_choice.is_none())
-        };
-        if let Some(direct) = all_sorted.iter().find(|a| {
-            auto_eligible(a)
-                && a.actions.is_some_and(|actions| {
-                    matches!(actions.install, ActionAvailability::Available)
-                        || matches!(actions.update, ActionAvailability::Available)
-                })
-        }) {
-            return Some(direct.clone());
-        }
-        if let Some(inspectable) = all_sorted.iter().find(|a| {
-            auto_eligible(a)
-                && asset_matches_host_os(a, os)
-                && a.actions.is_some_and(|actions| {
-                    actions.install.can_attempt() || actions.update.can_attempt()
-                })
-        }) {
-            return Some(inspectable.clone());
-        }
-        if let Some(host_download) = all_sorted.iter().find(|a| {
-            auto_eligible(a)
-                && asset_matches_host_os(a, os)
-                && a.actions
-                    .is_some_and(|actions| actions.download.can_attempt())
-        }) {
-            return Some(host_download.clone());
-        }
-        return match all_sorted {
-            [single]
-                if auto_eligible(single)
-                    && single
-                        .actions
-                        .is_some_and(|actions| actions.download.can_attempt()) =>
-            {
-                Some(single.clone())
-            }
-            _ => None,
-        };
-    }
-    // 1. 宿主系统 + 精准架构
-    if let Some(found) = all_sorted
-        .iter()
-        .find(|a| asset_matches_host_os(a, os) && a.arch.eq_ignore_ascii_case(arch))
-    {
-        return Some(found.clone());
-    }
-    // 2. 通用架构 universal
-    if let Some(found) = all_sorted
-        .iter()
-        .find(|a| asset_matches_host_os(a, os) && a.arch.eq_ignore_ascii_case("universal"))
-    {
-        return Some(found.clone());
-    }
-    // 3. x86_64 宿主兜底 x86
-    if arch == "x86_64" {
-        if let Some(found) = all_sorted
+        return all_sorted
             .iter()
-            .find(|a| asset_matches_host_os(a, os) && a.arch.eq_ignore_ascii_case("x86"))
-        {
-            return Some(found.clone());
-        }
+            .find(|a| {
+                a.actions
+                    .is_some_and(|act| act.default_selected == Some(true))
+            })
+            .cloned();
     }
-    // 4. 同系统任意架构
-    if let Some(found) = all_sorted.iter().find(|a| asset_matches_host_os(a, os)) {
-        return Some(found.clone());
-    }
-    all_sorted.first().cloned()
+    let default_name =
+        yezi_core::release_assets::rank::select_default_asset_name(all_sorted, os, arch)?;
+    all_sorted.iter().find(|a| a.name == default_name).cloned()
 }
 
 pub fn prepare_sorted_assets(
@@ -318,10 +246,7 @@ pub fn render_asset_list(
                                 .when(has_reason, |label| {
                                     label.debug_selector(|| "detail-asset-host-reason".into())
                                 })
-                                .child(selectable_text_line(
-                                    ("detail-asset-meta", ix),
-                                    &meta_line,
-                                )),
+                                .child(selectable_text_line(("detail-asset-meta", ix), &meta_line)),
                         ),
                 )
                 .child(
@@ -454,8 +379,11 @@ pub fn render_asset_list(
                         .text_size(theme.typography.md)
                         .font_weight(FONT_WEIGHT_SEMIBOLD)
                         .child(
-                            selectable_text("detail-assets-title", t(locale, "detail.assets_title"))
-                                .whitespace_nowrap(),
+                            selectable_text(
+                                "detail-assets-title",
+                                t(locale, "detail.assets_title"),
+                            )
+                            .whitespace_nowrap(),
                         ),
                 )
                 .child({
@@ -509,6 +437,7 @@ mod tests {
         assert!(capability_reasons(&item, Locale::EnUs).is_empty());
         item.actions = Some(ReleaseActions {
             observed_package_choice: None,
+            default_selected: None,
             install: A::MissingPackageTool,
             update: A::MissingPackageTool,
             download: A::Available,
@@ -534,6 +463,7 @@ mod tests {
         let mut alpha = asset("demo-alpha-setup.exe", "windows", "x86_64", false);
         alpha.actions = Some(ReleaseActions {
             observed_package_choice: None,
+            default_selected: None,
             install: A::Available,
             update: A::Available,
             download: A::Available,

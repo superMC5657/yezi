@@ -7811,6 +7811,7 @@ async fn visible_card_batch_uses_only_fresh_public_rows_and_current_machine_fact
     // Never trust action flags persisted by a previous machine.
     asset.actions = Some(crate::models::ReleaseActions {
         observed_package_choice: None,
+        default_selected: None,
         install: ActionAvailability::Available,
         download: ActionAvailability::Available,
         update: ActionAvailability::Available,

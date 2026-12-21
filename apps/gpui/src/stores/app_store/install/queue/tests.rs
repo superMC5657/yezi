@@ -1686,6 +1686,7 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
         use yezi_core::models::{ActionAvailability as A, ReleaseActions};
         asset.actions = Some(ReleaseActions {
             observed_package_choice: None,
+            default_selected: None,
             install: A::Available,
             update: A::Available,
             download: A::Available,

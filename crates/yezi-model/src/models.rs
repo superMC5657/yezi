@@ -90,6 +90,9 @@ impl ActionAvailability {
 pub struct ReleaseActions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_package_choice: Option<[u8; 32]>,
+    /// Core-projected default primary asset decision for this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_selected: Option<bool>,
     pub install: ActionAvailability,
     pub update: ActionAvailability,
     pub download: ActionAvailability,
