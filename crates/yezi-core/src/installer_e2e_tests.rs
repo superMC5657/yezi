@@ -4673,6 +4673,78 @@ async fn e2e_single_file_fresh_zip_in_shared_bin() {
     assert!(instance.file_proof.unwrap().contains(&sha256_hex(&image)));
 }
 
+#[tokio::test]
+async fn e2e_single_file_reinstall_replaces_a_record_whose_program_was_deleted() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, _portable) = setup_state(tmp.path());
+    let shared = tmp.path().join("bin");
+    std::fs::create_dir_all(&shared).unwrap();
+    let image = synthetic_pe(3, b"jbgit-v0.3.2");
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "v0.3.2",
+        assets: vec![(
+            "jbgit-v0.3.2-windows-x86_64.zip",
+            2_000_000,
+            make_zip_bytes(&[("jbgit.exe", image.as_slice())]),
+            true,
+        )],
+    })
+    .await;
+    let install = || {
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: "supermc5657/jbgit".into(),
+                custom_install_dir: Some(shared.to_string_lossy().into()),
+                mode: InstallMode::Install,
+                ..Default::default()
+            },
+            win_host(),
+        )
+    };
+    let first = install().await.unwrap();
+    let target = PathBuf::from(&first.install_path);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .installation("supermc5657/jbgit")
+            .unwrap()
+            .layout,
+        "single_file"
+    );
+    // The program is deleted outside YeZi; inventory hides the record and
+    // the detail page offers "Install" again.
+    std::fs::remove_file(&target).unwrap();
+    state
+        .db()
+        .unwrap()
+        .publish_inventory(&["supermc5657/jbgit".into()], &[]);
+    assert!(state
+        .db()
+        .unwrap()
+        .get_installed_app("supermc5657/jbgit")
+        .unwrap()
+        .is_none());
+
+    let again = install()
+        .await
+        .expect("reinstalling replaces the record of the deleted program");
+    assert_eq!(PathBuf::from(&again.install_path), target);
+    assert_eq!(std::fs::read(&target).unwrap(), image);
+    let db = Database::open(tmp.path().join("lifecycle.db")).unwrap();
+    assert_eq!(db.get_managed_records().unwrap().len(), 1);
+    let instance = db.installation("supermc5657/jbgit").unwrap();
+    assert_eq!(instance.layout, "single_file");
+    assert!(instance.file_proof.unwrap().contains(&sha256_hex(&image)));
+    assert!(parked_slots(&shared).is_empty());
+}
+
 // A static x86_64 ELF with an executable section. Never executed.
 fn synthetic_elf() -> Vec<u8> {
     let mut b = vec![0; 340];

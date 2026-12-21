@@ -374,11 +374,14 @@ impl InstallEngine {
         attempt: &mut Attempt,
     ) -> AppResult<InstalledApp> {
         let host = env.host;
-        let (existing, instance, custom_portable_dir, scan_raw, revision, bound_rpm) = {
+        let (existing, instance, custom_portable_dir, scan_raw, revision, bound_rpm, stale) = {
             let db = state.db()?;
             let existing = db
                 .get_installed_app(&req.app_id)
                 .map_err(|e| e.to_string())?;
+            // A record whose program inventory found missing: a fresh install
+            // replaces it, as reinstalling the app is how the user repairs it.
+            let stale = existing.is_none() && db.get_managed_record(&req.app_id)?.is_some();
             let bound_rpm = db
                 .get_managed_record(&req.app_id)?
                 .is_some_and(|a| a.install_method == "rpm");
@@ -414,6 +417,7 @@ impl InstallEngine {
                 scan_raw,
                 db.installation_revision(&req.app_id)?,
                 bound_rpm,
+                stale,
             )
         };
         if bound_rpm
@@ -699,6 +703,7 @@ impl InstallEngine {
                 PlanContext {
                     instance,
                     revision,
+                    stale,
                     effective_mode,
                     existing: existing.as_ref(),
                     existing_layout: &existing_layout,
@@ -730,6 +735,7 @@ impl InstallEngine {
         let PlanContext {
             instance,
             revision,
+            stale,
             effective_mode,
             existing,
             existing_layout,
@@ -886,6 +892,7 @@ impl InstallEngine {
                 db: state.history_db().ok_or("缺少持久存储")?,
                 data_dir: state.installer_data_dir().ok_or("缺少数据目录")?,
                 revision,
+                replaces_missing: stale,
                 destination,
             };
             if let Some(app) = super::run_blocking(move || deployment.deploy()).await?? {
@@ -1830,6 +1837,8 @@ struct DownloadedAsset<'a> {
 struct PlanContext<'a> {
     instance: Option<yezi_db::lifecycle::Installation>,
     revision: i64,
+    /// The app's record is hidden because inventory found its program missing.
+    stale: bool,
     effective_mode: InstallMode,
     existing: Option<&'a InstalledApp>,
     existing_layout: &'a InstalledLayout,

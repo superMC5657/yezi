@@ -12,6 +12,8 @@
 | 06 取消隔离区与 `.yezi` 备份囤积 | `4934c980` |
 | 07 Linux / macOS 对齐 | `deaa2b2f` |
 | 08 双壳 UI 反馈与逃生出口 | `ed29e261` |
+| 09 回归与验证记录 | `ff348703` |
+| 补充：单文件程序被外部删除后重新安装 | `63817fc0` |
 
 ## 自动化门禁（Windows 10 开发机）
 
@@ -48,6 +50,7 @@
 - 便携目录被应用改写后可升级与卸载、旧版无回执目录可移除：`e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its_own_files`、`e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest`。
 - 历史、扫描导入、自更新后的 Windows 应用调用官方卸载程序：`official_uninstaller_must_be_a_local_program_or_a_product_removal`、`uninstall_result` 退出码用例。
 - `Zone.Identifier` ADS、祖先含重解析点、大于 256 MiB 的文件：`download_metadata_streams_pass_but_hidden_payload_streams_do_not`、`junction_ancestors_are_accepted_but_a_junction_target_is_not`、`a_download_larger_than_256_mib_is_verified_and_proved`。
+- 单文件程序在 YeZi 之外被删除、记录被盘点隐藏后重新安装：`e2e_single_file_reinstall_replaces_a_record_whose_program_was_deleted`（修复前报「无法登记安装意图……Query is not read-only」）。
 - 卸载不写 `<data_dir>/quarantine/`、升级后不留 `.yezi-*` 槽位：便携 e2e 中的 `parked_slots` 断言，`kept_backups_from_earlier_versions_are_deleted_and_marked`。
 - 跨盘卸载：卸载改为原地删除（`protected::Files::remove`），不再跨卷移动；自动化测试只覆盖同一临时卷，跨盘需真机 W3 验证。
 - Linux RPM `-U` / `-e` 参数、ELF 私有库布局、macOS 同 Bundle ID 自更新：`rpm_native`、`elf_runtime`、`bundle` 用例。这些只能在 Linux / macOS 上运行，本机只做了 x86_64-unknown-linux-gnu 交叉 `check` / `clippy`。

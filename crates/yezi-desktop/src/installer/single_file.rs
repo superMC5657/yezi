@@ -612,6 +612,9 @@ pub(super) struct Deployment {
     pub db: Arc<Mutex<Database>>,
     pub guard: InstallLockGuard,
     pub revision: i64,
+    /// A fresh install replaces this app's record, which inventory found
+    /// missing when the install began (the revision pins that same record).
+    pub replaces_missing: bool,
     pub destination: Destination,
 }
 
@@ -777,24 +780,46 @@ impl Deployment {
         } else {
             "single_install"
         };
+        // `InvalidQuery` only signals a conflict; its reason is kept here so
+        // the user sees what changed rather than a database message.
+        let conflict = std::cell::RefCell::new(None::<String>);
+        let refuse = |reason: String| {
+            *conflict.borrow_mut() = Some(reason);
+            Err(rusqlite::Error::InvalidQuery)
+        };
         let check = |db: &Database| {
-            if db.installation_revision(id)? != self.revision
-                || db.get_managed_records()?.iter().any(|other| {
-                    if other.app_id == *id {
-                        prior.is_none() || other.install_path != self.app.install_path
-                    } else {
-                        other.install_path.to_lowercase() == self.app.install_path.to_lowercase()
+            if db.installation_revision(id)? != self.revision {
+                return refuse("此应用的安装记录在安装期间发生了变化，请刷新后重试".into());
+            }
+            for other in db.get_managed_records()? {
+                if other.app_id == *id {
+                    let replaceable = match prior {
+                        Some(_) => other.install_path == self.app.install_path,
+                        None => self.replaces_missing,
+                    };
+                    if !replaceable {
+                        return refuse("此应用已有安装记录，请刷新后改为更新".into());
                     }
-                })
-            {
-                return Err(rusqlite::Error::InvalidQuery);
+                } else if other.install_path.to_lowercase() == self.app.install_path.to_lowercase()
+                {
+                    return refuse(format!(
+                        "目标位置已登记为 {} 的程序，请换一个文件名或位置：{}",
+                        other.app_name, self.app.install_path
+                    ));
+                }
             }
             if let Some(previous) = prior {
                 if db.installation(id)? != *previous {
-                    return Err(rusqlite::Error::InvalidQuery);
+                    return refuse("原安装记录已变化，请刷新后重试".into());
                 }
             }
             Ok(())
+        };
+        let explain = |e: rusqlite::Error, context: &str| -> String {
+            conflict
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| format!("{context}：{e}"))
         };
         {
             let conn = db()?;
@@ -804,7 +829,7 @@ impl Deployment {
                 conn.exec_write("INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status) VALUES(?1,?2,?3,?4,?5,?6,'pending')",
                     rusqlite::params![operation,id,instance,generation,kind,snapshot])?;
                 Ok(())
-            }).map_err(|e|format!("无法登记安装意图，目标冲突或存储不可用：{e}"))?;
+            }).map_err(|e| explain(e, "无法登记安装意图，存储不可用"))?;
         }
         // Never recursively clean a stage after moving in a user's file.
         let stage = stage.keep();
@@ -837,7 +862,7 @@ impl Deployment {
                     rusqlite::params![instance,expected,id,owner])?!=1 {return Err(rusqlite::Error::QueryReturnedNoRows);}
                 conn.exec_write("UPDATE lifecycle_operations SET status='committed' WHERE id=?1",[&operation])?;
                 Ok(())
-            }).map_err(reason)
+            }).map_err(|e| explain(e, "无法保存安装记录"))
         };
         if let Err(err) = change() {
             let rollback = || -> Result<(), String> {
