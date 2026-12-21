@@ -3378,7 +3378,7 @@ async fn setup_exe_without_version_info_records_a_located_install_and_retries_fr
     assert_eq!(LOOSE_LAUNCHES.load(Ordering::SeqCst), 3);
     assert_eq!(
         Path::new(&done.install_path),
-        installed.canonicalize().unwrap()
+        yezi_model::path_utils::strip_verbatim_drive(installed.canonicalize().unwrap())
     );
     assert_eq!(done.version, "v0.1.17");
     assert_eq!(done.install_scope, Some(InstallScope::SystemInstaller));
@@ -3880,7 +3880,10 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
             .find(|item| item.app_id == id)
             .expect("unique correct system product should settle locally");
         assert_eq!(result.version, "2.0.0");
-        assert_eq!(Path::new(&result.install_path), new.canonicalize().unwrap());
+        assert_eq!(
+            Path::new(&result.install_path),
+            yezi_model::path_utils::strip_verbatim_drive(new.canonicalize().unwrap())
+        );
         assert_eq!(result.asset_name, "FreshTool-2.0.0-Setup.exe");
         assert_eq!(
             result.asset_sha256,

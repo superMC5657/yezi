@@ -531,8 +531,9 @@ mod win {
             let Some(evidence) = row else {
                 continue;
             };
-            if (target.is_file() && target.canonicalize().ok()?.as_path() == path)
-                || (target.is_dir() && target.canonicalize().ok()?.as_path() == path.parent()?)
+            let real = || crate::installer::paths::canonical(&target).ok();
+            if (target.is_file() && real()?.as_path() == path)
+                || (target.is_dir() && real()?.as_path() == path.parent()?)
             {
                 matches.push(evidence);
             }

@@ -256,15 +256,14 @@ fn registered(package: &Package) -> Option<Registered> {
         return None;
     }
     let id = package.Id().ok()?;
-    let root = PathBuf::from(
+    let root = crate::installer::paths::canonical(&PathBuf::from(
         package
             .InstalledLocation()
             .ok()?
             .Path()
             .ok()?
             .to_os_string(),
-    )
-    .canonicalize()
+    ))
     .ok()?;
     let manifest = root.join("AppxManifest.xml");
     let (family, publisher, member) = unsafe {
@@ -278,7 +277,7 @@ fn registered(package: &Package) -> Option<Registered> {
     {
         return None;
     }
-    let entry = root.join(member.executable).canonicalize().ok()?;
+    let entry = crate::installer::paths::canonical(&root.join(member.executable)).ok()?;
     if !entry.starts_with(&root) || !entry.is_file() {
         return None;
     }
@@ -399,9 +398,8 @@ pub(in crate::installer) fn launch(
     path: &Path,
 ) -> Result<(), String> {
     let _apt = Apartment::open().ok_or("Windows 包服务不可用")?;
-    let path = path
-        .canonicalize()
-        .map_err(|_| "找不到登记的 Windows 应用入口")?;
+    let path =
+        crate::installer::paths::canonical(path).map_err(|_| "找不到登记的 Windows 应用入口")?;
     let run = || -> Option<bool> {
         let manager = PackageManager::new().ok()?;
         let package = manager

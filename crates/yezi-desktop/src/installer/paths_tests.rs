@@ -84,6 +84,35 @@ fn uninstaller_prefers_install_path_over_display_name() {
 }
 
 #[test]
+fn an_extended_length_program_path_still_finds_its_registered_uninstaller() {
+    // An NSIS per-user registration names the program in DisplayIcon only.
+    let candidates = vec![super::RegUninstallCandidate {
+        display_name: "Orca".to_string(),
+        install_location: None,
+        display_icon: Some(r"C:\Users\me\AppData\Local\Programs\orca\Orca.exe,0".to_string()),
+        uninstall_string:
+            r#""C:\Users\me\AppData\Local\Programs\orca\Uninstall Orca.exe" /currentuser"#
+                .to_string(),
+    }];
+    let expected =
+        Some(r#""C:\Users\me\AppData\Local\Programs\orca\Uninstall Orca.exe" /currentuser"#);
+    for path in [
+        r"C:\Users\me\AppData\Local\Programs\orca\Orca.exe",
+        r"\\?\C:\Users\me\AppData\Local\Programs\orca\Orca.exe",
+    ] {
+        assert_eq!(
+            super::select_uninstaller_from_candidates(&candidates, "Orca", "stablyai/orca", path)
+                .as_deref(),
+            expected,
+            "{path}"
+        );
+    }
+    for network in [r"\\?\UNC\server\share\Orca.exe", r"\\server\share\Orca.exe"] {
+        assert_eq!(super::product_path(network), None, "{network}");
+    }
+}
+
+#[test]
 fn uninstaller_matches_exact_executable_and_uninstaller_parent_but_ignores_system_roots() {
     let candidates = vec![
         super::RegUninstallCandidate {

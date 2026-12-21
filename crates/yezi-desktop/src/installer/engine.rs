@@ -1899,7 +1899,7 @@ pub(super) fn program_entry(path: &Path, name: &str, id: &str) -> Option<PathBuf
     if !std::fs::symlink_metadata(&entry).ok()?.is_file() {
         return None;
     }
-    entry.canonicalize().ok()
+    super::paths::canonical(&entry).ok()
 }
 
 pub(super) fn program_evidence(
@@ -1907,7 +1907,7 @@ pub(super) fn program_evidence(
     reader: ExternalEvidenceReader,
 ) -> Option<super::external_check::Program> {
     let meta = std::fs::symlink_metadata(entry).ok()?;
-    if !meta.is_file() || entry.canonicalize().ok()? != entry {
+    if !meta.is_file() || super::paths::canonical(entry).ok()? != entry {
         return None;
     }
     let observed = (reader.program)(entry)?;
@@ -1918,7 +1918,7 @@ pub(super) fn program_evidence(
         && size == meta.len()
         && size == after.len()
         && meta.modified().ok()? == after.modified().ok()?
-        && entry.canonicalize().ok()? == entry)
+        && super::paths::canonical(entry).ok()? == entry)
         .then_some(super::external_check::Program {
             native_stamp: observed.native_stamp,
             rpm_instance: observed.rpm_instance,
@@ -2218,6 +2218,10 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), b"unrelated change").unwrap();
         assert_eq!(capture(dir.path()).unwrap().sha256, before.sha256);
         assert_eq!(capture(&file).unwrap().entry, before.entry);
+        // The located program is recorded in the form the registry and the
+        // user see, never as `\\?\C:\...`.
+        assert!(!before.entry.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(before.entry, super::super::paths::canonical(&file).unwrap());
         assert_eq!(capture(&file).unwrap().sha256, before.sha256);
         std::fs::write(&file, b"v1").unwrap();
         assert_eq!(

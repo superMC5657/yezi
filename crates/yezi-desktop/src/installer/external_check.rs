@@ -560,7 +560,7 @@ async fn reconcile_one(
             let no_path_collision = db.get_managed_records()?.into_iter().all(|other| {
                 other.app_id == app.app_id || {
                     let path = Path::new(other.install_path.trim_matches('"'));
-                    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+                    let path = super::paths::canonical(path).unwrap_or_else(|_| path.to_owned());
                     let test = &evidence.entry;
                     if cfg!(windows) {
                         let left = PathBuf::from(path.to_string_lossy().to_lowercase());

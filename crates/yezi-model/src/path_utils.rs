@@ -70,6 +70,19 @@ pub fn legacy_dir_name(app_id: &str) -> String {
     }
 }
 
+/// `\\?\C:\...` -> `C:\...`. Windows `canonicalize` returns that extended
+/// form; a local drive path names the same file without it, and the plain form
+/// is what the registry, scanners and the user see. Network paths are kept.
+pub fn strip_verbatim_drive(path: std::path::PathBuf) -> std::path::PathBuf {
+    let rest = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"));
+    match rest {
+        Some(rest) if matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) => {
+            std::path::PathBuf::from(rest)
+        }
+        _ => path,
+    }
+}
+
 /// 判断原始路径串是否为 Windows UNC / 扩展网络路径（`\\server\share`、`//server/share`、`\\?\UNC\...`）。
 pub fn is_windows_network_path(raw: &str) -> bool {
     let s = raw.trim().replace('/', "\\");
@@ -229,6 +242,24 @@ fn portable_ids_do_not_collapse_distinct_owners() {
         sanitize_dir_name("foo-bar/baz")
     );
     assert_eq!(sanitize_dir_name("FOO/CLI"), sanitize_dir_name("foo/cli"));
+}
+
+#[test]
+fn only_local_drive_paths_lose_the_extended_length_prefix() {
+    use std::path::PathBuf;
+    let strip = |s: &str| strip_verbatim_drive(PathBuf::from(s));
+    assert_eq!(
+        strip(r"\\?\C:\Apps\Orca.exe"),
+        PathBuf::from(r"C:\Apps\Orca.exe")
+    );
+    for kept in [
+        r"\\?\UNC\server\share\a.exe",
+        r"C:\Apps\a.exe",
+        "/usr/bin/a",
+        r"\\?\Volume{x}\a",
+    ] {
+        assert_eq!(strip(kept), PathBuf::from(kept));
+    }
 }
 
 #[test]

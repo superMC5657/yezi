@@ -7,6 +7,12 @@ pub use yezi_scanner::paths::{
     expand_env_path, placement_dirs, user_home_dir,
 };
 
+/// `fs::canonicalize` in the plain form Windows registrations and scanners use
+/// (`C:\...`, not `\\?\C:\...`), so a located program compares equal to them.
+pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(yezi_model::path_utils::strip_verbatim_drive)
+}
+
 /// Where a fresh install of `app_id` goes: the repository-named directory
 /// unless something already occupies it, then the ID-bound one. Publication
 /// never replaces a non-empty directory, so a race only fails the install.
@@ -531,6 +537,11 @@ fn product_path(raw: &str) -> Option<String> {
     } else {
         raw
     };
+    // `\\?\C:\...` names the same local file; other `\\` forms stay rejected.
+    let raw = raw
+        .strip_prefix(r"\\?\")
+        .filter(|rest| matches!(rest.as_bytes(), [d, b':', b'\\', ..] if d.is_ascii_alphabetic()))
+        .unwrap_or(raw);
     if raw.contains(['%', '~', '"', '\u{fffd}'])
         || raw.chars().any(char::is_control)
         || (raw.starts_with(r"\\") || raw.starts_with("//"))
