@@ -1788,15 +1788,20 @@ impl InstallEngine {
                     }
                 }
                 let verified = confirmed.ok_or_else(|| check.pending_error())?;
-                if appx {
+                let kept_old = bound.filter(|old| {
+                    !appx && super::external_check::same_existing_executable(old, &verified.entry)
+                });
+                if kept_old.is_none() {
                     let guard = super::coordination::current_guard().ok_or("缺少安装锁")?;
                     blocking_io::lock_owned(state, &app_id, &verified.entry, guard).await?;
                 }
-                let install_path = bound
-                    .filter(|_| !appx)
-                    .unwrap_or(&verified.entry)
-                    .to_string_lossy()
-                    .into_owned();
+                let install_path = kept_old
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| {
+                        yezi_model::path_utils::strip_verbatim_drive(verified.entry.clone())
+                            .to_string_lossy()
+                            .into_owned()
+                    });
                 Ok(StrategyExecutionResult {
                     appx_full_name: verified.native_stamp.filter(|_| appx),
                     rpm_instance: verified.rpm_instance,

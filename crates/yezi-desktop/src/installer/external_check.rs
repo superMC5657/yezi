@@ -349,6 +349,24 @@ pub(super) async fn observe(
     .await
 }
 
+/// Returns `true` only when `old` still exists on disk and resolves to the same
+/// executable as `new`. When an external installer relocates a program, this
+/// returns `false` so the verified new path is locked and persisted.
+pub(super) fn same_existing_executable(old: &Path, new: &Path) -> bool {
+    if !old.is_file() {
+        return false;
+    }
+    let norm = |p: &Path| {
+        let p = super::paths::canonical(p).unwrap_or_else(|_| p.to_path_buf());
+        if cfg!(windows) {
+            PathBuf::from(p.to_string_lossy().to_lowercase())
+        } else {
+            p
+        }
+    };
+    norm(old) == norm(new)
+}
+
 /// Exact evidence first; after a successful installer exit, any executable
 /// entry found at the original path, through the product's registry rows or
 /// by a loose name lookup. For MSIX/AppX packages (where App Installer opens
@@ -556,9 +574,16 @@ async fn reconcile_one(
     };
     let path = old
         .as_ref()
-        .filter(|_| !check.is_appx())
+        .filter(|a| {
+            !check.is_appx()
+                && same_existing_executable(Path::new(&a.install_path), &evidence.entry)
+        })
         .map(|a| a.install_path.clone())
-        .or_else(|| evidence.entry.to_str().map(str::to_owned));
+        .or_else(|| {
+            yezi_model::path_utils::strip_verbatim_drive(evidence.entry.clone())
+                .to_str()
+                .map(str::to_owned)
+        });
     let Some(path) = path else {
         return Ok(());
     };
@@ -765,5 +790,20 @@ mod review_fix_tests {
             .expect("changed binary should settle restart_required without metadata");
         assert_eq!(found.version.as_deref(), Some("2.0.0"));
         let _ = std::marker::PhantomData::<ProgramEvidence>;
+    }
+
+    #[test]
+    fn relocated_program_is_not_treated_as_same_existing_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("v1").join("tool.exe");
+        let new = tmp.path().join("v2").join("tool.exe");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"v1").unwrap();
+        std::fs::write(&new, b"v2").unwrap();
+        assert!(same_existing_executable(&old, &old));
+        assert!(!same_existing_executable(&old, &new));
+        std::fs::remove_file(&old).unwrap();
+        assert!(!same_existing_executable(&old, &new));
     }
 }

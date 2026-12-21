@@ -1,5 +1,6 @@
-//! Microsoft Appx packaging/WinRT APIs. Only current-user, main applications
-//! with one manifest-declared executable are supported. No registry guesses.
+//! Microsoft Appx packaging/WinRT APIs. Current-user main applications
+//! (including multi-entry packages) with a manifest-declared executable are
+//! supported. No registry guesses.
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
@@ -143,21 +144,55 @@ fn ordinary_exe(name: &str) -> Option<PathBuf> {
     }
     Some(p.to_owned())
 }
+fn select_primary_app_entry<I>(entries: I) -> Option<(String, PathBuf)>
+where
+    I: IntoIterator<Item = (String, PathBuf, bool)>,
+{
+    let mut primary = None;
+    let mut fallback = None;
+    for (aumid, executable, hidden) in entries {
+        if !hidden && primary.is_none() {
+            primary = Some((aumid, executable));
+        } else if fallback.is_none() {
+            fallback = Some((aumid, executable));
+        }
+    }
+    primary.or(fallback)
+}
+
 unsafe fn read_member(reader: &IAppxManifestReader) -> Option<(String, String, Member)> {
     let id = reader.GetPackageId().ok()?;
     let family = text(id.GetPackageFamilyName().ok()?)?;
     let publisher = text(id.GetPublisher().ok()?)?;
     let full = text(id.GetPackageFullName().ok()?)?;
     let apps = reader.GetApplications().ok()?;
-    if !apps.GetHasCurrent().ok()?.as_bool() {
-        return None;
+    let mut candidates = Vec::new();
+    let mut count = 0;
+    while apps.GetHasCurrent().ok()?.as_bool() {
+        count += 1;
+        if count > 64 {
+            break;
+        }
+        if let Ok(app) = apps.GetCurrent() {
+            if let (Some(aumid), Some(exe_str)) = (
+                app.GetAppUserModelId().ok().and_then(text),
+                app.GetStringValue(w!("Executable")).ok().and_then(text),
+            ) {
+                if let Some(executable) = ordinary_exe(&exe_str) {
+                    let hidden = app
+                        .GetStringValue(w!("AppListEntry"))
+                        .ok()
+                        .and_then(text)
+                        .is_some_and(|v| v.eq_ignore_ascii_case("none"));
+                    candidates.push((aumid, executable, hidden));
+                }
+            }
+        }
+        if !apps.MoveNext().ok()?.as_bool() {
+            break;
+        }
     }
-    let app = apps.GetCurrent().ok()?;
-    if apps.MoveNext().ok()?.as_bool() {
-        return None;
-    }
-    let aumid = text(app.GetAppUserModelId().ok()?)?;
-    let executable = ordinary_exe(&text(app.GetStringValue(w!("Executable")).ok()?)?)?;
+    let (aumid, executable) = select_primary_app_entry(candidates)?;
     Some((
         family,
         publisher,
@@ -415,18 +450,41 @@ pub(in crate::installer) fn launch(
             return None;
         }
         let apps = package.GetAppListEntriesAsync().ok()?.get().ok()?;
-        if apps.Size().ok()? != 1 {
-            return None;
+        let count = apps.Size().ok()?.min(64);
+        let mut matched = None;
+        for i in 0..count {
+            let app = apps.GetAt(i).ok()?;
+            if app.AppUserModelId().ok()? == id {
+                matched = Some(app);
+                break;
+            }
         }
-        let app = apps.GetAt(0).ok()?;
-        if app.AppUserModelId().ok()? != id {
-            return None;
-        }
-        app.LaunchAsync().ok()?.get().ok()
+        matched?.LaunchAsync().ok()?.get().ok()
     };
     if run() == Some(true) {
         Ok(())
     } else {
         Err("Windows 未能激活原注册应用；请检查「开始」菜单中的应用".into())
     }
+}
+
+#[test]
+fn multi_entry_appx_prefers_first_visible_application_and_falls_back_to_hidden() {
+    let chosen = select_primary_app_entry([
+        ("Pkg!Helper".into(), PathBuf::from("helper.exe"), true),
+        ("Pkg!App".into(), PathBuf::from("terminal.exe"), false),
+        ("Pkg!Cli".into(), PathBuf::from("wt.exe"), false),
+    ]);
+    assert_eq!(
+        chosen,
+        Some(("Pkg!App".into(), PathBuf::from("terminal.exe")))
+    );
+
+    let only_hidden =
+        select_primary_app_entry([("Pkg!Hidden".into(), PathBuf::from("daemon.exe"), true)]);
+    assert_eq!(
+        only_hidden,
+        Some(("Pkg!Hidden".into(), PathBuf::from("daemon.exe")))
+    );
+    assert_eq!(select_primary_app_entry([]), None);
 }

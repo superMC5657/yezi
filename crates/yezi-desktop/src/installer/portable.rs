@@ -496,27 +496,28 @@ fn collect_relative_files(root: &Path) -> Result<Vec<String>, String> {
 
 type Snapshot = BTreeMap<PathBuf, Option<String>>;
 
-/// Listed files keep their full proof. Unlisted user files only need to stay
-/// put while they are copied, so size, time and file ID suffice for them.
+/// Observes every regular file in `root` using cheap metadata (size, time and
+/// file ID). Listed files must match their pre-upgrade observation so concurrent
+/// writes during upgrade are detected without repeatedly hashing the whole tree.
 fn checked_snapshot(root: &Path, authorized: &super::protected::Files) -> Result<Snapshot, String> {
     let mut snapshot = Snapshot::new();
     for (rel, is_dir) in inventory(root)? {
         let path = root.join(&rel);
-        let proof = match authorized.entries.get(&rel) {
+        let obs = match authorized.entries.get(&rel) {
             _ if is_dir => None,
             Some(expected) => {
-                let proof = super::single_file::proof(&path)?;
-                if proof != *expected {
+                let current = super::single_file::observe(&path)?;
+                if current != *expected {
                     return Err(format!(
                         "升级期间文件仍在变化，请关闭应用后重试：{}",
                         rel.display()
                     ));
                 }
-                Some(proof)
+                Some(current)
             }
             None => Some(super::single_file::observe(&path)?),
         };
-        snapshot.insert(rel, proof);
+        snapshot.insert(rel, obs);
     }
     if !authorized.entries.keys().all(|p| snapshot.contains_key(p)) {
         return Err("原安装文件缺失，未替换".into());
@@ -651,14 +652,7 @@ fn copy_unowned(
             out.set_permissions(meta.permissions()).map_err(conflict)?;
             out.sync_all().map_err(conflict)?;
             drop(out);
-            let unchanged = if authorized.entries.contains_key(rel) {
-                let copied = super::single_file::proof(&dest)?;
-                super::single_file::content_digest(&copied)
-                    == super::single_file::content_digest(expected)
-            } else {
-                super::single_file::observe(&src)? == *expected
-            };
-            if !unchanged {
+            if super::single_file::observe(&src)? != *expected {
                 return Err(format!(
                     "用户文件在复制期间被修改，未替换：{}",
                     rel.display()
@@ -785,7 +779,7 @@ fn publish_directory(
     let rename = |src: &Path, dst: &Path| {
         rename_with_retry_using(src, dst, move_directory_without_replacement)
     };
-    let DirectoryDestination::Upgrade(authorized) = destination else {
+    let DirectoryDestination::Upgrade(mut authorized) = destination else {
         // An empty directory left behind is taken over; `remove_dir` only
         // removes an empty one, and the rename below never replaces anything.
         if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_dir()) {
@@ -808,6 +802,7 @@ fn publish_directory(
     if authorized.root != target {
         return Err("原安装目录不符，未替换".into());
     }
+    authorized.mark_dropped_changes(promote)?;
     let snapshot = checked_snapshot(target, &authorized)?;
     copy_unowned(target, promote, &authorized, &snapshot)?;
     // Recheck before the first live write, then after parking the original.
@@ -983,7 +978,7 @@ fn fixture_destination(target: &Path) -> Result<DirectoryDestination, String> {
         let rel = manifest_path(&rel);
         files
             .entries
-            .insert(rel.clone(), super::single_file::proof(&target.join(rel))?);
+            .insert(rel.clone(), super::single_file::observe(&target.join(rel))?);
     }
     Ok(DirectoryDestination::Upgrade(files))
 }
@@ -1012,6 +1007,13 @@ where
 
     let (promote_dir, copied_binary) = populate(&staging_dir)?;
     let fresh_files = collect_relative_files(&promote_dir)?;
+    if fresh_files.len() > DEFAULT_EXTRACT_LIMITS.max_entries {
+        return Err(format!(
+            "便携包文件数 {} 超过上限 {}",
+            fresh_files.len(),
+            DEFAULT_EXTRACT_LIMITS.max_entries
+        ));
+    }
     write_portable_manifest(&promote_dir, fresh_files.clone())?;
 
     // Do not consult PATH, other installations or files carried over from

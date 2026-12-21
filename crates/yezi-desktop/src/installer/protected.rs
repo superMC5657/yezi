@@ -2,8 +2,8 @@
 //! unrelated state; directory ownership is not permission to remove its contents.
 use super::{
     blocking_io::FileAccess,
-    portable::{manifest_path, PortableManifest, YEZI_MANIFEST_FILE},
-    single_file::{content_digest, proof},
+    portable::{manifest_path, PortableManifest, DEFAULT_EXTRACT_LIMITS, YEZI_MANIFEST_FILE},
+    single_file::{content_digest, observe, proof},
 };
 use crate::AppResult;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,10 @@ pub(super) struct Files {
     /// upgrade keeps them when the new release no longer ships that path.
     #[serde(skip)]
     pub changed: BTreeSet<PathBuf>,
+    /// Install-time content digests from the previous receipt, consulted only
+    /// for listed files that the incoming release no longer ships.
+    #[serde(skip)]
+    pub recorded_digests: BTreeMap<PathBuf, String>,
 }
 
 fn failure(e: impl std::fmt::Display) -> String {
@@ -58,6 +62,7 @@ impl Files {
             root,
             entries,
             changed: BTreeSet::new(),
+            recorded_digests: BTreeMap::new(),
         }
     }
 
@@ -79,12 +84,15 @@ impl Files {
             return Err("无法核实便携安装目录".into());
         }
         let manifest_proof = proof(&manifest)?;
-        if fs::metadata(&manifest).map_err(failure)?.len() > 8 * 1024 * 1024 {
+        if fs::metadata(&manifest).map_err(failure)?.len() > 64 * 1024 * 1024 {
             return Err("清单超出限制".into());
         }
         let data: PortableManifest =
             serde_json::from_slice(&fs::read(&manifest).map_err(failure)?).map_err(failure)?;
-        if data.schema != 1 || data.files.len() > 50000 || proof(&manifest)? != manifest_proof {
+        if data.schema != 1
+            || data.files.len() > DEFAULT_EXTRACT_LIMITS.max_entries
+            || proof(&manifest)? != manifest_proof
+        {
             return Err("便携清单已变化或无效".into());
         }
         let mut entries = BTreeMap::from([(PathBuf::from(YEZI_MANIFEST_FILE), manifest_proof)]);
@@ -191,9 +199,10 @@ impl Files {
         Ok(files)
     }
 
-    /// The files an upgrade of a YeZi portable directory acts on now, with
-    /// per-file content hashes so user-modified files are recorded in `changed`
-    /// and preserved when the new release no longer ships that path.
+    /// The files an upgrade of a YeZi portable directory acts on now, recorded
+    /// with cheap metadata observations (`size:mtime:file_id`) rather than
+    /// hashing the whole tree. Content digests are only computed later for
+    /// listed files dropped by the incoming release (see [`mark_dropped_changes`]).
     pub fn current(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
         let (bound, root, listed) = Self::resolve_listed(app, raw)?;
         let mut files = Self::new(root, BTreeMap::new());
@@ -206,14 +215,36 @@ impl Files {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("{}：{e}", rel.display()).into()),
             }
-            let now = proof(&path).map_err(|e| format!("{}：{e}", rel.display()))?;
-            let recorded = bound.as_ref().and_then(|b| b.entries.get(&rel));
-            if recorded.is_some_and(|old| content_digest(old) != content_digest(&now)) {
-                files.changed.insert(rel.clone());
+            let obs = observe(&path).map_err(|e| format!("{}：{e}", rel.display()))?;
+            if let Some(digest) = bound
+                .as_ref()
+                .and_then(|b| b.entries.get(&rel))
+                .and_then(|old| content_digest(old))
+            {
+                files.recorded_digests.insert(rel.clone(), digest);
             }
-            files.entries.insert(rel, now);
+            files.entries.insert(rel, obs);
         }
         Ok(files)
+    }
+
+    /// Checks only listed files absent from `promote` (dropped by the incoming
+    /// release) to detect user modifications that must be preserved.
+    pub fn mark_dropped_changes(&mut self, promote: &Path) -> Result<(), String> {
+        for (rel, recorded_digest) in &self.recorded_digests {
+            if !self.entries.contains_key(rel) {
+                continue;
+            }
+            if !matches!(promote.join(rel).symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            let now = proof(&self.root.join(rel)).map_err(|e| format!("{}：{e}", rel.display()))?;
+            if content_digest(&now).as_deref() != Some(recorded_digest.as_str()) {
+                self.changed.insert(rel.clone());
+            }
+        }
+        Ok(())
     }
 
     /// Deletes the listed files that are still regular files (under non-link

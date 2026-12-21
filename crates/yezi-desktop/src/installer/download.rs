@@ -335,6 +335,7 @@ pub async fn select_download_asset_with_plan(
         }
         _ => false,
     };
+    let mut windows_family_filtered_kinds: Vec<String> = Vec::new();
     let eligible: Vec<_> = detail
         .releases
         .iter()
@@ -353,6 +354,16 @@ pub async fn select_download_asset_with_plan(
                                 &a.name,
                             ))
                     {
+                        let kind_label = if super::capabilities::is_windows_app_package(
+                            std::path::Path::new(&a.name),
+                        ) {
+                            "msix".to_string()
+                        } else {
+                            a.kind.clone()
+                        };
+                        if !windows_family_filtered_kinds.contains(&kind_label) {
+                            windows_family_filtered_kinds.push(kind_label);
+                        }
                         return false;
                     }
                 }
@@ -382,6 +393,25 @@ pub async fn select_download_asset_with_plan(
         })
     {
         return Err(super::capabilities::WINDOWS_APP_INSTALLER_REQUIRED.into());
+    }
+    if eligible.is_empty()
+        && explicit_asset_name.is_none()
+        && mode == InstallMode::Update
+        && !windows_family_filtered_kinds.is_empty()
+    {
+        let current_family = if previous
+            .as_ref()
+            .is_some_and(super::appx_receipt::is_installed)
+        {
+            "MSIX/AppX 应用包"
+        } else {
+            "Windows 安装程序"
+        };
+        return Err(super::plan::PlanError::IncompatibleUpdateFormat {
+            current_family: current_family.into(),
+            available_kinds: windows_family_filtered_kinds,
+        }
+        .to_user_message());
     }
     #[cfg(target_os = "linux")]
     let preferred = if let Some(app) = previous.as_ref().filter(|_| {
@@ -1052,5 +1082,106 @@ mod tests {
             true
         ));
         assert!(super::into_app_error(Cancelled("cancelled".into())).is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn windows_packaging_family_switch_does_not_emit_os_mismatch_error() {
+        struct FamilyHost {
+            db: Mutex<yezi_db::Database>,
+            mirror: Mutex<MirrorManager>,
+            locks: crate::installer::InstallLockRegistry,
+            downloads: crate::installer::DownloadRegistry,
+            releases: Vec<ReleaseAsset>,
+        }
+        impl super::InstallerHost for FamilyHost {
+            fn db(&self) -> Result<std::sync::MutexGuard<'_, yezi_db::Database>, String> {
+                self.db.lock().map_err(|e| e.to_string())
+            }
+            fn mirror(&self) -> &Mutex<MirrorManager> {
+                &self.mirror
+            }
+            fn downloads(&self) -> &crate::installer::DownloadRegistry {
+                &self.downloads
+            }
+            fn install_locks(&self) -> &crate::installer::InstallLockRegistry {
+                &self.locks
+            }
+            fn get_catalog_item(&self, _: &str) -> Option<yezi_model::CatalogItem> {
+                None
+            }
+            fn resolve_detail<'a>(
+                &'a self,
+                app_id: &'a str,
+                _revalidate: bool,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<super::AppDetail, String>> + Send + 'a>,
+            > {
+                Box::pin(async move {
+                    Ok(serde_json::from_value(serde_json::json!({
+                        "id": app_id, "name": "WinApp", "owner": "acme", "repo": "winapp",
+                        "icon": "", "icon_bg": "", "description": "", "stars": 0, "forks": 0,
+                        "license": "", "latest_version": "2.0.0", "category": "", "category_name": "",
+                        "is_verified": false, "platforms": [], "changelog": "", "readme_markdown": "",
+                        "releases": self.releases
+                    }))
+                    .unwrap())
+                })
+            }
+        }
+
+        let db = yezi_db::Database::open_in_memory().unwrap();
+        let installed = yezi_model::models::InstalledApp {
+            app_id: "acme/winapp".into(),
+            app_name: "WinApp".into(),
+            version: "1.0.0".into(),
+            version_source: yezi_model::models::VersionSource::Auto,
+            installed_at: 1,
+            install_method: "msi".into(),
+            install_scope: Some(yezi_model::models::InstallScope::SystemInstaller),
+            install_path: r"C:\Program Files\WinApp\winapp.exe".into(),
+            asset_name: "WinApp-1.0.0-x64.msi".into(),
+            asset_sha256: "abc".into(),
+            uninstall_command: None,
+            icon: None,
+            icon_bg: None,
+        };
+        db.save_installed_app(&installed).unwrap();
+        let mut msix = mk_asset("https://example.com/WinApp-2.0.0-x64.msix", None);
+        msix.name = "WinApp-2.0.0-x64.msix".into();
+        msix.kind = "setup_exe".into();
+        let host = FamilyHost {
+            db: Mutex::new(db),
+            mirror: Mutex::new(MirrorManager::new()),
+            locks: Default::default(),
+            downloads: Default::default(),
+            releases: vec![msix],
+        };
+        let target = yezi_assets::TargetHost::new(
+            yezi_assets::DetectedOs::Windows,
+            yezi_assets::DetectedArch::X86_64,
+        );
+        let layout = crate::installer::plan::InstalledLayout::SystemInstaller {
+            install_path: std::path::PathBuf::from(&installed.install_path),
+            kind_hint: Some(crate::installer::AssetKind::Msi),
+            has_uninstaller: true,
+        };
+        let err = super::select_download_asset_with_plan(
+            &host,
+            "acme/winapp",
+            yezi_model::models::InstallMode::Update,
+            &layout,
+            None,
+            target,
+        )
+        .await
+        .expect_err("automatic Win32 -> MSIX switch must not silently cross families");
+        assert!(
+            !err.contains("该 Release 未提供匹配当前操作系统的安装包资产"),
+            "unexpected OS mismatch message: {err}"
+        );
+        assert!(
+            err.contains("msix"),
+            "expected available format hint: {err}"
+        );
     }
 }
