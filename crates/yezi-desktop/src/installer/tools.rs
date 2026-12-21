@@ -669,7 +669,7 @@ fn verify_entry(
             }
         }
         "directory" if instance.ownership == "yezi" => {
-            let files = Files::for_removal(app, instance.file_proof.as_deref())?;
+            let files = Files::listed(app, instance.file_proof.as_deref())?;
             protected::owned(state, &app.app_id, &files.root)?;
         }
         _ => return Err("无法核实程序，请先绑定独立文件或重新安装".into()),

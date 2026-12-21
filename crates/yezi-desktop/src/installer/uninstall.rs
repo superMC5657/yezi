@@ -606,8 +606,7 @@ pub(super) async fn uninstall_app_by_scope(
                 && instance.file_proof.is_none()
                 && super::protected::receiptless_root(&app).is_some();
             let directory = if instance.layout == "directory" || receiptless {
-                let files =
-                    super::protected::Files::for_removal(&app, instance.file_proof.as_deref())?;
+                let files = super::protected::Files::listed(&app, instance.file_proof.as_deref())?;
                 guard.lock_path(&files.root)?;
                 super::protected::owned(&access, &app.app_id, &files.root)?;
                 Some(files)

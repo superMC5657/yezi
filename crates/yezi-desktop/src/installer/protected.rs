@@ -141,12 +141,20 @@ impl Files {
     }
 
     /// Resolves the owned portable directory and its existing regular listed
-    /// files without hashing every file. Used for uninstall, directory locking,
-    /// and terminal verification where per-file content diffs are not needed.
-    pub fn for_removal(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
+    /// files without hashing every file. Every intermediate subdirectory under
+    /// `root` is checked not to be a symlink or junction. Used for uninstall,
+    /// directory locking, and terminal verification where per-file content
+    /// diffs are not needed.
+    pub fn listed(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
         let (_, root, listed) = Self::resolve_listed(app, raw)?;
         let mut files = Self::new(root, BTreeMap::new());
+        let mut safe_dirs = std::collections::HashSet::new();
         for rel in listed {
+            if !safe_subdirectories(&files.root, &rel, &mut safe_dirs)
+                .map_err(|e| format!("{}：{e}", rel.display()))?
+            {
+                continue;
+            }
             let path = files.root.join(&rel);
             match fs::symlink_metadata(&path) {
                 Ok(meta) if meta.file_type().is_file() => {}
@@ -154,6 +162,12 @@ impl Files {
                 Ok(_) => continue,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("{}：{e}", rel.display()).into()),
+            }
+            #[cfg(windows)]
+            if super::leftovers::is_name_surrogate_path(&path)
+                .map_err(|e| format!("{}：{e}", rel.display()))?
+            {
+                continue;
             }
             files.entries.insert(rel, String::new());
         }
@@ -185,19 +199,32 @@ impl Files {
         Ok(files)
     }
 
-    /// Deletes the listed files that are still regular files, then the
-    /// directories this leaves empty. Unlisted content stays where it is. The
-    /// root itself goes only for a YeZi portable directory (it carries the
-    /// manifest); a single file's containing directory is never removed.
+    /// Deletes the listed files that are still regular files (under non-link
+    /// subdirectories), then the directories this leaves empty. Unlisted
+    /// content stays where it is. The root itself goes only for a YeZi portable
+    /// directory (it carries the manifest); a single file's containing
+    /// directory is never removed.
     pub fn remove(&self) -> AppResult<()> {
         let mut dirs = BTreeSet::new();
+        let mut safe_dirs = std::collections::HashSet::new();
         for rel in self.entries.keys() {
+            if !safe_subdirectories(&self.root, rel, &mut safe_dirs)
+                .map_err(|e| format!("{}：{e}", rel.display()))?
+            {
+                continue;
+            }
             let path = self.root.join(rel);
             match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_file() => {}
+                Ok(meta) if meta.file_type().is_file() => {}
                 Ok(_) => continue,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("{}：{e}", rel.display()).into()),
+            }
+            #[cfg(windows)]
+            if super::leftovers::is_name_surrogate_path(&path)
+                .map_err(|e| format!("{}：{e}", rel.display()))?
+            {
+                continue;
             }
             remove_file(&path).map_err(|e| {
                 format!(
@@ -248,6 +275,42 @@ impl Files {
         }
         Ok(())
     }
+}
+
+/// Verifies that every intermediate directory along `rel` inside `root` is a
+/// real directory (never a symlink or Windows directory junction), caching
+/// already-verified subdirectories across the manifest traversal.
+fn safe_subdirectories(
+    root: &Path,
+    rel: &Path,
+    verified: &mut std::collections::HashSet<PathBuf>,
+) -> io::Result<bool> {
+    let Some(parent) = rel.parent() else {
+        return Ok(true);
+    };
+    let mut cur = PathBuf::new();
+    for component in parent.components() {
+        let Component::Normal(part) = component else {
+            return Ok(false);
+        };
+        cur.push(part);
+        if verified.contains(&cur) {
+            continue;
+        }
+        let full = root.join(&cur);
+        match fs::symlink_metadata(&full) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        #[cfg(windows)]
+        if super::leftovers::is_name_surrogate_path(&full)? {
+            return Ok(false);
+        }
+        verified.insert(cur.clone());
+    }
+    Ok(true)
 }
 
 /// `<portable parent>/<sanitized id>` above the program, if it carries a YeZi manifest.

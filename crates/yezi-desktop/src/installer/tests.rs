@@ -345,6 +345,74 @@ fn remove_dir_tree_deletes_directories_with_readonly_files() {
 }
 
 #[test]
+fn files_listed_and_remove_never_traverse_a_linked_subdirectory() {
+    let base = tempfile::tempdir().unwrap();
+    let app_id = "acme/linked";
+    let root = base.path().join(sanitize_dir_name(app_id));
+    let outside = base.path().join("outside-docs");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let victim = outside.join("keep.txt");
+    std::fs::write(&victim, b"precious").unwrap();
+    let main = root.join("app.exe");
+    std::fs::write(&main, b"exe").unwrap();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "files": ["app.exe", "sub/keep.txt"]
+    });
+    std::fs::write(
+        root.join(super::portable::YEZI_MANIFEST_FILE),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let linked_sub = root.join("sub");
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                linked_sub.to_str().unwrap(),
+                outside.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &linked_sub).unwrap();
+
+    let app = yezi_model::models::InstalledApp {
+        app_id: app_id.into(),
+        app_name: "Linked".into(),
+        version: "1.0.0".into(),
+        version_source: yezi_model::models::VersionSource::Auto,
+        installed_at: 1,
+        install_method: "portable_zip".into(),
+        install_scope: Some(yezi_model::models::InstallScope::YeziPortable),
+        install_path: main.display().to_string(),
+        asset_name: "linked.zip".into(),
+        asset_sha256: String::new(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    };
+    let listed = super::protected::Files::listed(&app, None).unwrap();
+    assert!(listed.entries.contains_key(Path::new("app.exe")));
+    assert!(!listed.entries.contains_key(Path::new("sub/keep.txt")));
+
+    // Even if a pre-built Files struct already mentions `sub/keep.txt`, remove skips it.
+    let mut forced = listed.clone();
+    forced
+        .entries
+        .insert(PathBuf::from("sub/keep.txt"), String::new());
+    forced.remove().unwrap();
+    assert!(!main.exists());
+    assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+}
+
+#[test]
 fn test_expand_env_path_and_portable_dir() {
     let expanded = expand_env_path("C:\\Custom\\Path");
     assert_eq!(expanded, PathBuf::from("C:\\Custom\\Path"));
