@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { AppDetailViewModel } from '../../types';
 import { AppDetailModal } from './index';
+import { initBrowserLockdown } from '../../utils/browserLockdown';
 
 const mocks = vi.hoisted(() => ({
   openUrl: vi.fn(async (_url: string) => true),
+  variants: vi.fn<() => Promise<unknown>>(async () => []),
 }));
 
 vi.mock('../../services/api', () => {
@@ -20,7 +22,7 @@ vi.mock('../../services/api', () => {
         if (prop === 'openUrl') return (url: string) => mocks.openUrl(url);
         if (prop === 'fetchStarredStatus') return async () => false;
         if (prop === 'restoreOrFetchIconCycle') return async () => null;
-        if (prop === 'getReadmeVariants') return async () => [];
+        if (prop === 'getReadmeVariants') return mocks.variants;
         if (prop === 'getSimilarApps') return async () => ({ items: [], target_alternatives: [] });
         if (prop.startsWith('on')) return async () => () => {};
         return async () => undefined;
@@ -79,6 +81,29 @@ const FIXTURE_APP: AppDetailViewModel = {
   isLoading: false,
 };
 
+function detail(app = FIXTURE_APP, onOpenDeveloperProfile = vi.fn()) {
+  return (
+    <AppDetailModal
+      app={app}
+      isInstalled={false}
+      platformLoading={false}
+      onClose={() => {}}
+      onInstall={async () => {}}
+      onLaunch={() => {}}
+      onOpenDeveloperProfile={onOpenDeveloperProfile}
+    />
+  );
+}
+
+function selectText(node: Node) {
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return selection.toString();
+}
+
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
   cleanup();
@@ -101,17 +126,7 @@ describe('AppDetailModal text selection', () => {
 
   it('guards owner/link clicks during selection, disables anchor drag, and exposes full SHA-256', () => {
     const onOpenDeveloperProfile = vi.fn();
-    const { container } = render(
-      <AppDetailModal
-        app={FIXTURE_APP}
-        isInstalled={false}
-        platformLoading={false}
-        onClose={() => {}}
-        onInstall={async () => {}}
-        onLaunch={() => {}}
-        onOpenDeveloperProfile={onOpenDeveloperProfile}
-      />,
-    );
+    const { container } = render(detail(FIXTURE_APP, onOpenDeveloperProfile));
 
     const dialog = container.querySelector('.detail-modal.app-detail-modal');
     expect(dialog).toBeTruthy();
@@ -121,12 +136,8 @@ describe('AppDetailModal text selection', () => {
     // 1. 拖选开发者按钮文字时不误打开开发者资料页
     const ownerBtn = container.querySelector('.modal-app-repo button.modal-owner-btn') as HTMLButtonElement;
     expect(ownerBtn).toBeTruthy();
-    const ownerRange = document.createRange();
-    ownerRange.selectNodeContents(ownerBtn);
-    sel?.removeAllRanges();
-    sel?.addRange(ownerRange);
-
-    fireEvent.click(ownerBtn);
+    selectText(ownerBtn);
+    fireEvent.click(ownerBtn, { detail: 1 });
     expect(onOpenDeveloperProfile).not.toHaveBeenCalled();
 
     sel?.removeAllRanges();
@@ -139,12 +150,8 @@ describe('AppDetailModal text selection', () => {
     expect(repoLink.getAttribute('draggable')).toBe('false');
     expect(repoLink.querySelector('.modal-link-arrow')?.textContent).toContain('↗');
 
-    const repoRange = document.createRange();
-    repoRange.selectNodeContents(repoLink);
-    sel?.removeAllRanges();
-    sel?.addRange(repoRange);
-
-    fireEvent.click(repoLink);
+    selectText(repoLink);
+    fireEvent.click(repoLink, { detail: 1 });
     expect(mocks.openUrl).not.toHaveBeenCalled();
 
     sel?.removeAllRanges();
@@ -159,23 +166,102 @@ describe('AppDetailModal text selection', () => {
     // 4. README 链接禁用原生拖拽且拖选文字时不触发外部跳转
     const readmeLink = screen.getByRole('link', { name: 'Project Docs' }) as HTMLAnchorElement;
     expect(readmeLink.getAttribute('draggable')).toBe('false');
-    const readmeRange = document.createRange();
-    readmeRange.selectNodeContents(readmeLink);
-    sel?.removeAllRanges();
-    sel?.addRange(readmeRange);
-
-    fireEvent.click(readmeLink);
+    selectText(readmeLink);
+    fireEvent.click(readmeLink, { detail: 1 });
     expect(mocks.openUrl).not.toHaveBeenCalled();
 
     sel?.removeAllRanges();
     fireEvent.click(readmeLink);
     expect(mocks.openUrl).toHaveBeenCalledWith('https://docs.example.dev');
 
-    // 5. 展开构建资产抽屉后保留完整 64 位 SHA-256 供复制（不再截断成 10 位）
+    // 5. 展开构建资产抽屉后保留完整 64 位 SHA-256 供复制
     const assetsBtn = container.querySelector('.install-action-buttons button') as HTMLButtonElement | null;
     expect(assetsBtn).toBeTruthy();
     fireEvent.click(assetsBtn!);
     const shaChip = container.querySelector('.asset-list-scroll .trust-hash');
     expect(shaChip?.textContent).toContain(FULL_SHA);
+  });
+
+  it('selects the current README after a delayed response and exposes a selectable load error', async () => {
+    let resolve!: (result: unknown) => void;
+    mocks.variants.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const app = { ...FIXTURE_APP, id: 'acme/delayed' };
+    const view = render(detail(app));
+    expect(selectText(screen.getByText('Project Docs'))).toBe('Project Docs');
+    resolve([{ lang: 'en-US', path: 'README.md', markdown: 'Refreshed contents' }]);
+    const refreshed = await screen.findByText('Refreshed contents');
+    expect(window.getSelection()?.toString()).not.toContain('Project Docs');
+    expect(selectText(refreshed)).toBe('Refreshed contents');
+    view.rerender(detail({ ...app, loadError: 'offline fixture' }));
+    const error = screen.getByText(/offline fixture/);
+    expect(error.closest('.readme-preview')).toBeTruthy();
+    expect(selectText(error)).toContain('offline fixture');
+  });
+
+  it('extends a selection from a link when WebKit supplies carets but no native range', () => {
+    const { container } = render(detail());
+    const label = container.querySelector('.modal-meta-link span')!;
+    const text = label.firstChild!;
+    const original = Object.getOwnPropertyDescriptor(document, 'caretRangeFromPoint');
+    Object.defineProperty(document, 'caretRangeFromPoint', {
+      configurable: true,
+      value(x: number) {
+        const range = document.createRange();
+        range.setStart(text, x / 10);
+        range.collapse(true);
+        return range;
+      },
+    });
+    try {
+      fireEvent.mouseDown(label, { clientX: 80, buttons: 1 });
+      fireEvent.mouseMove(label, { clientX: 50, buttons: 1 });
+      expect(window.getSelection()?.toString()).toBe('app');
+      expect(fireEvent.dragStart(label)).toBe(false);
+      fireEvent.mouseUp(label, { clientX: 0 });
+      fireEvent.click(label, { detail: 1 });
+      expect(window.getSelection()?.toString()).toBe('demo-app');
+      expect(mocks.openUrl).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(document, 'caretRangeFromPoint', original);
+      else Reflect.deleteProperty(document, 'caretRangeFromPoint');
+    }
+  });
+
+  it('blocks drags even without a native range, before document capture, only inside the panel', () => {
+    const forwarded = vi.fn();
+    initBrowserLockdown(forwarded);
+    const openOwner = vi.fn();
+    const { container } = render(detail(FIXTURE_APP, openOwner));
+    const repo = container.querySelector('.modal-meta-link')!;
+    const owner = container.querySelector('.modal-owner-btn')!;
+    const readme = screen.getByRole('link', { name: 'Project Docs' });
+    for (const target of [owner, repo, readme]) {
+      fireEvent.mouseDown(target, { clientX: 10, buttons: 1 });
+      fireEvent.mouseMove(target, { clientX: 30, buttons: 1 });
+      fireEvent.mouseUp(target, { clientX: 10 });
+      fireEvent.click(target, { detail: 1, clientX: 10 });
+    }
+    expect(openOwner).not.toHaveBeenCalled();
+    expect(forwarded).not.toHaveBeenCalled();
+    fireEvent.mouseDown(repo);
+    fireEvent.mouseUp(repo);
+    selectText(repo);
+    fireEvent.click(repo, { detail: 1 });
+    expect(forwarded).not.toHaveBeenCalled();
+    fireEvent.mouseDown(repo, { detail: 1 });
+    fireEvent.mouseUp(repo);
+    fireEvent.click(repo, { detail: 1 });
+    expect(forwarded).toHaveBeenCalledOnce();
+    const outside = document.createElement('a');
+    outside.href = 'https://example.org';
+    outside.textContent = 'Other page';
+    document.body.appendChild(outside);
+    try {
+      selectText(outside);
+      fireEvent.click(outside);
+      expect(forwarded).toHaveBeenCalledWith('https://example.org');
+    } finally {
+      outside.remove();
+    }
   });
 });

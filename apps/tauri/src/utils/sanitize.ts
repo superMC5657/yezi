@@ -64,6 +64,7 @@ function isValidHttpUrl(url: string): boolean {
 }
 
 interface SanitizeOptions {
+  disableLinkDrag?: boolean;
   /** 仓库素材直链基准地址，如 https://raw.githubusercontent.com/{owner}/{repo}/HEAD/ */
   rawBaseUrl?: string;
   /** 仓库网页链接基准地址，如 https://github.com/{owner}/{repo}/blob/HEAD/ */
@@ -292,10 +293,9 @@ export function sanitizeHtml(rawHtml: string, options?: SanitizeOptions): string
         }
 
         // 3. 仅对外部 <a> 链接附加安全属性与在新窗口打开；页内 #anchor 链接保持原位导航；
-        // 关闭原生链接拖拽，避免在 README 链接上按住拖选文本时触发 WebView 链接拖出。
         if (tagName === 'a') {
           const safeHref = (el.getAttribute('href') ?? '').trim();
-          el.setAttribute('draggable', 'false');
+          if (options?.disableLinkDrag) el.setAttribute('draggable', 'false');
           if (safeHref && !safeHref.startsWith('#')) {
             el.setAttribute('target', '_blank');
             el.setAttribute('rel', 'noopener noreferrer');

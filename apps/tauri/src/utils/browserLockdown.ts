@@ -27,29 +27,6 @@ const BLOCKED_CTRL_KEYS = new Set([
   'u',
 ]);
 
-/** 当用户拖选文本且选区覆盖目标节点时返回 true，用于阻止松手误触链接跳转。 */
-export function hasActiveTextSelectionIn(node: Node | null): boolean {
-  if (typeof window === 'undefined' || !node) return false;
-  const sel = window.getSelection?.();
-  if (!sel || sel.isCollapsed || sel.toString().length === 0) return false;
-  if (
-    (sel.anchorNode && node.contains(sel.anchorNode)) ||
-    (sel.focusNode && node.contains(sel.focusNode))
-  ) {
-    return true;
-  }
-  if (typeof sel.containsNode === 'function' && sel.containsNode(node, true)) {
-    return true;
-  }
-  if (sel.rangeCount > 0) {
-    const range = sel.getRangeAt(0);
-    if (typeof range.intersectsNode === 'function' && range.intersectsNode(node)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function isBlockedShortcut(
   e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>
 ): boolean {
@@ -222,9 +199,6 @@ export function initBrowserLockdown(openExternal?: (url: string) => unknown): vo
       if (isTargetBlank || isHttp) {
         e.preventDefault();
         e.stopPropagation();
-        if (hasActiveTextSelectionIn(anchor)) {
-          return;
-        }
         if (trimmedHref) {
           forwardExternal(trimmedHref);
         }

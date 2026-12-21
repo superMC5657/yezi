@@ -2,6 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { sanitizeHtml } from './sanitize';
 
+it('disables anchor dragging only when requested by the detail README', () => {
+  const html = '<a href="https://example.org">link</a>';
+  expect(sanitizeHtml(html)).not.toContain('draggable');
+  expect(sanitizeHtml(html, { disableLinkDrag: true })).toContain('draggable="false"');
+});
+
 describe('sanitizeHtml attacker cases', () => {
   it('blocks data:image/svg+xml payload in img src', () => {
     const out = sanitizeHtml(

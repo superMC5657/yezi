@@ -7,7 +7,6 @@ import { sanitizeHtml } from '../../utils/sanitize';
 import { useResolvedMarkdownImages } from '../../services/assetCache';
 import { normalizeId } from '../../services/normalizeId';
 import { scrollBehavior } from '../../lib/motion';
-import { hasActiveTextSelectionIn } from '../../utils/browserLockdown';
 
 // GitHub Markdown 块级引用 Alerts 预处理器（支持 [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]）
 function preprocessGitHubAlerts(markdown: string, t?: TFunction): string {
@@ -273,7 +272,7 @@ export function useDetailReadme(opts: {
       gfm: true,
       breaks: false,
     }) as string;
-    return sanitizeHtml(rawParsed, { rawBaseUrl, repoBaseUrl });
+    return sanitizeHtml(rawParsed, { rawBaseUrl, repoBaseUrl, disableLinkDrag: true });
   }, [activeMarkdown, rawBaseUrl, repoBaseUrl, t]);
 
   // 图片收敛：真实 Tauri 下首屏不挂远端图片，经后端缓存解析为 data: 后回填（动态徽章保持原链）。
@@ -284,14 +283,10 @@ export function useDetailReadme(opts: {
     setReadmeLangState(lang);
   };
 
-  // 拦截超链接点击：内部锚点平滑滚动定位，外链直通系统默认浏览器；拖选链接文字时不触发跳转
+  // 拦截超链接点击：内部锚点平滑滚动定位，外链直通系统默认浏览器
   const handleReadmeClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = (e.target as HTMLElement).closest('a');
     if (!target) return;
-    if (hasActiveTextSelectionIn(target)) {
-      e.preventDefault();
-      return;
-    }
     const href = target.getAttribute('href');
     if (!href) return;
 

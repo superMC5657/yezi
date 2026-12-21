@@ -219,6 +219,28 @@ pub(crate) struct CenteredMediaBlock {
     pub rows: Vec<Vec<CenteredMediaItem>>,
 }
 
+impl CenteredMediaBlock {
+    fn plain_text(&self) -> String {
+        self.rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|item| match item {
+                        CenteredMediaItem::Text { text, .. }
+                        | CenteredMediaItem::Placeholder(text) => text.as_str(),
+                        CenteredMediaItem::Link { label, .. } => label.as_str(),
+                        CenteredMediaItem::Image { alt, .. } => alt.trim(),
+                    })
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 fn has_control_chars(s: &str) -> bool {
     s.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f)
 }
@@ -1323,6 +1345,16 @@ fn render_centered_media_block(
             el.min_w_0().max_w_full().whitespace_normal()
         })
     };
+    let readme = render_ctx.readme_layout;
+    let item_text = |id: (&'static str, usize), value: &str, clickable: bool| {
+        if readme {
+            selectable_text(id, value)
+                .when(clickable, |el| el.cursor_pointer())
+                .into_any_element()
+        } else {
+            value.to_owned().into_any_element()
+        }
+    };
     let row_elements: Vec<AnyElement> = block
         .rows
         .iter()
@@ -1343,7 +1375,7 @@ fn render_centered_media_block(
                         let media_el: AnyElement =
                             if let Some(source) = render_ctx.local_images.get(url) {
                                 let mut image_el = img(source.clone())
-                                    .id(("md-centered-img", row_ix * 1024 + item_ix))
+                                    .id(("md-centered-img", item_ix))
                                     .object_fit(ObjectFit::Contain)
                                     .max_w_full()
                                     .rounded(YeziTheme::global(cx).radii.xs);
@@ -1364,9 +1396,10 @@ fn render_centered_media_block(
                                     .text_size(text_xs)
                                     .text_color(text_tertiary)
                                     .when(!fallback.is_empty(), |el| {
-                                        el.child(selectable_text(
-                                            ("md-centered-alt", row_ix * 1024 + item_ix),
+                                        el.child(item_text(
+                                            ("md-centered-alt", item_ix),
                                             &fallback,
+                                            false,
                                         ))
                                     })
                                     .into_any_element()
@@ -1378,10 +1411,10 @@ fn render_centered_media_block(
                         if let Some(safe) = safe_href {
                             let opener = render_ctx.on_open_url.clone();
                             item_box()
-                                .id(("md-centered-link", row_ix * 1024 + item_ix))
+                                .id(("md-centered-link", item_ix))
                                 .cursor_pointer()
                                 .on_click(move |ev, window, cx| {
-                                    if is_plain_link_click(ev) {
+                                    if !readme || is_plain_link_click(ev) {
                                         open_centered_link(&safe, &opener, window, cx);
                                     }
                                 })
@@ -1397,7 +1430,7 @@ fn render_centered_media_block(
                         let is_anchor = url.trim().starts_with('#');
                         let clickable = safe_href.is_some();
                         let mut el = item_box()
-                            .id(("md-centered-text-link", row_ix * 1024 + item_ix))
+                            .id(("md-centered-text-link", item_ix))
                             .debug_selector(|| format!("md-centered-text-link-{row_ix}-{item_ix}"))
                             .text_size(text_sm)
                             .text_color(if clickable || is_anchor {
@@ -1412,18 +1445,18 @@ fn render_centered_media_block(
                             let opener = render_ctx.on_open_url.clone();
                             el = el.cursor_pointer().hover(|s| s.underline()).on_click(
                                 move |ev, window, cx| {
-                                    if is_plain_link_click(ev) {
+                                    if !readme || is_plain_link_click(ev) {
                                         open_centered_link(&safe, &opener, window, cx);
                                     }
                                 },
                             );
                         }
-                        let mut link_text =
-                            selectable_text(("md-centered-text-link-text", row_ix * 1024 + item_ix), label);
-                        if clickable {
-                            link_text = link_text.cursor_pointer();
-                        }
-                        el.child(link_text).into_any_element()
+                        el.child(item_text(
+                            ("md-centered-text-link-text", item_ix),
+                            label,
+                            clickable,
+                        ))
+                        .into_any_element()
                     }
                     CenteredMediaItem::Text { text, bold } => {
                         let is_sep = matches!(text.as_str(), "·" | "|" | "•" | "/" | "-" | "—");
@@ -1440,25 +1473,20 @@ fn render_centered_media_block(
                         if *bold {
                             el = el.font_weight(FONT_WEIGHT_SEMIBOLD);
                         }
-                        el.child(selectable_text(
-                            ("md-centered-text", row_ix * 1024 + item_ix),
-                            text,
-                        ))
-                        .into_any_element()
+                        el.child(item_text(("md-centered-text", item_ix), text, false))
+                            .into_any_element()
                     }
                     CenteredMediaItem::Placeholder(text) => item_box()
                         .text_size(text_xs)
                         .text_color(text_tertiary)
                         .italic()
-                        .child(selectable_text(
-                            ("md-centered-placeholder", row_ix * 1024 + item_ix),
-                            text,
-                        ))
+                        .child(item_text(("md-centered-placeholder", item_ix), text, false))
                         .into_any_element(),
                 })
                 .collect();
 
             h_flex()
+                .id(("md-centered-row", row_ix))
                 .w_full()
                 .justify_center()
                 .items_center()
@@ -1470,6 +1498,10 @@ fn render_centered_media_block(
         .collect();
 
     v_flex()
+        .id((
+            "md-centered-block",
+            node.source_range().map_or(0, |range| range.start),
+        ))
         .w_full()
         .items_center()
         .gap(px(10.0))
@@ -1479,17 +1511,30 @@ fn render_centered_media_block(
 }
 
 /// 进程级稳定的解析器扩展基座：`parser_revision` 恒定，渲染时挂载视图级 `block_renderer` 不会触发 `TextViewState` 重复解析。
-static CENTERED_MEDIA_EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+static CENTERED_MEDIA_EXTENSIONS: LazyLock<MarkdownExtensions> =
+    LazyLock::new(|| centered_media_extensions(false));
+static README_MEDIA_EXTENSIONS: LazyLock<MarkdownExtensions> =
+    LazyLock::new(|| centered_media_extensions(true));
+
+fn centered_media_extensions(readme: bool) -> MarkdownExtensions {
     MarkdownExtensions::default().block_parser(
-        |node: &markdown_ast::Node, _cx: &MarkdownParseContext<'_>| {
+        move |node: &markdown_ast::Node, _cx: &MarkdownParseContext<'_>| {
             let markdown_ast::Node::Html(html) = node else {
                 return None;
             };
             let parsed = parse_centered_media_block(&html.value)?;
-            Some(MarkdownNode::new(CENTERED_MEDIA_NODE_NAME, parsed).markdown(html.value.clone()))
+            // 跨段选区由外层 Markdown 导出，单独选中的子视图不参与这次复制。
+            let text = readme.then(|| parsed.plain_text());
+            let node =
+                MarkdownNode::new(CENTERED_MEDIA_NODE_NAME, parsed).markdown(html.value.clone());
+            Some(if let Some(text) = text {
+                node.text(text)
+            } else {
+                node
+            })
         },
     )
-});
+}
 
 pub type OpenExternalUrlFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
@@ -1725,12 +1770,17 @@ impl RenderOnce for MarkdownView {
             repo_ctx: self.repo_ctx.clone(),
             on_open_url: self.on_open_url.clone(),
         };
-        let extensions = CENTERED_MEDIA_EXTENSIONS.clone().block_renderer(
-            CENTERED_MEDIA_NODE_NAME,
-            move |node, window, cx| {
-                render_centered_media_block(node, &centered_render_ctx, window, cx)
-            },
-        );
+        let parser = if self.readme_layout {
+            &*README_MEDIA_EXTENSIONS
+        } else {
+            &*CENTERED_MEDIA_EXTENSIONS
+        };
+        let extensions =
+            parser
+                .clone()
+                .block_renderer(CENTERED_MEDIA_NODE_NAME, move |node, window, cx| {
+                    render_centered_media_block(node, &centered_render_ctx, window, cx)
+                });
 
         let mut style = TextViewStyle {
             paragraph_gap: rems(0.5),

@@ -117,39 +117,6 @@ describe('browserLockdown', () => {
       document.body.removeChild(link);
     });
 
-    it('does not open external link when text inside the anchor is selected', () => {
-      initBrowserLockdown((url) => tauriApi.openUrl(url));
-      const mocked = vi.mocked(tauriApi.openUrl);
-      mocked.mockClear();
-
-      const link = document.createElement('a');
-      link.href = 'https://github.com/superMC5657/yezi';
-      link.target = '_blank';
-      link.textContent = 'yezi-repo';
-      document.body.appendChild(link);
-
-      try {
-        const range = document.createRange();
-        range.selectNodeContents(link);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-
-        const evt = new MouseEvent('click', { bubbles: true, cancelable: true });
-        link.dispatchEvent(evt);
-        expect(evt.defaultPrevented).toBe(true);
-        expect(mocked).not.toHaveBeenCalled();
-
-        // 选区收起后正常恢复点击跳转
-        sel?.removeAllRanges();
-        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-        expect(mocked).toHaveBeenCalledWith('https://github.com/superMC5657/yezi');
-      } finally {
-        window.getSelection()?.removeAllRanges();
-        document.body.removeChild(link);
-      }
-    });
-
     it('does not swallow in-page #anchor links in capture phase', () => {
       initBrowserLockdown((url) => tauriApi.openUrl(url));
       const mocked = vi.mocked(tauriApi.openUrl);

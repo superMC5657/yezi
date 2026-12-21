@@ -51,7 +51,7 @@ pub fn is_plain_link_click(event: &ClickEvent) -> bool {
     match event {
         ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => true,
         ClickEvent::Mouse(mouse) => {
-            if mouse.up.click_count > 1 {
+            if mouse.down.modifiers.shift || mouse.up.click_count > 1 {
                 return false;
             }
             let dx = f32::from(mouse.up.position.x - mouse.down.position.x);
@@ -113,6 +113,11 @@ mod tests {
             1,
         )));
         assert!(!is_plain_link_click(&mouse_click(start, start, 2)));
+        let mut shift_click = mouse_click(start, start, 1);
+        if let ClickEvent::Mouse(mouse) = &mut shift_click {
+            mouse.down.modifiers.shift = true;
+        }
+        assert!(!is_plain_link_click(&shift_click));
         assert!(is_plain_link_click(&ClickEvent::Keyboard(
             gpui::KeyboardClickEvent::default(),
         )));

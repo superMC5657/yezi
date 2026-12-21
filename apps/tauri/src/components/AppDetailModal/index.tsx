@@ -20,6 +20,7 @@ import { useDownloadTaskDetail, type DownloadTasksStore } from '../../services/d
 import { ReadmeSection } from './ReadmeSection';
 import { SimilarAppsSection } from './SimilarAppsSection';
 import { ModalShell } from '../ModalShell';
+import { installDetailSelection } from './detailSelection';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -113,6 +114,10 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const [downloadedFile, setDownloadedFile] = useState<{ choice: number; result: DownloadAssetResult } | null>(null);
   const [isRevealingFolder, setIsRevealingFolder] = useState(false);
   const [resolvedTargetAlts, setResolvedTargetAlts] = useState<{ appId: string; items: string[] } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (panelRef.current) return installDetailSelection(panelRef.current);
+  }, [app.id]);
   const modalBodyRef = useRef<HTMLDivElement | null>(null);
   const currentAppIdRef = useRef(normalizeId(app.id));
   currentAppIdRef.current = normalizeId(app.id);
@@ -419,7 +424,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   };
 
   return (
-    <ModalShell detailAppId={app.id} panelClassName="app-detail-modal" onClose={onClose} ariaLabel={displayName}>
+    <ModalShell detailAppId={app.id} panelRef={panelRef} panelClassName="app-detail-modal" onClose={onClose} ariaLabel={displayName}>
       <Header
         app={app}
         displayName={displayName}

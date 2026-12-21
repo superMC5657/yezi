@@ -2523,21 +2523,53 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
-    fn copy_keystroke(v: &mut VisualTestContext) -> &'static str {
-        v.update(|_, cx| {
+    fn copy_selection(v: &mut VisualTestContext) -> String {
+        draw_window(v);
+        let key = v.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
             if cx.platform_info().is_mac() {
                 "cmd-c"
             } else {
                 "ctrl-c"
             }
+        });
+        v.simulate_keystrokes(key);
+        v.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
         })
     }
 
     #[cfg(debug_assertions)]
+    fn copy_drag(
+        v: &mut VisualTestContext,
+        start: gpui::Point<gpui::Pixels>,
+        end: gpui::Point<gpui::Pixels>,
+    ) -> String {
+        use gpui::{Modifiers, MouseButton};
+        v.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        v.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        v.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        copy_selection(v)
+    }
+
+    #[cfg(debug_assertions)]
+    fn drag_and_copy(v: &mut VisualTestContext, selector: &'static str) -> String {
+        let bounds = v
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing debug bounds for {selector}"));
+        let y = bounds.center().y;
+        copy_drag(
+            v,
+            point(bounds.left() + px(1.0), y),
+            point(bounds.right() - px(1.0), y),
+        )
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
-    fn detail_modal_text_is_mouse_selectable_and_copyable_across_sections(
-        cx: &mut TestAppContext,
-    ) {
+    fn detail_modal_text_is_mouse_selectable_and_copyable_across_sections(cx: &mut TestAppContext) {
         use gpui::{size, Modifiers, MouseButton};
 
         let store = init_detail_test_store(cx);
@@ -2570,6 +2602,7 @@ mod tests {
             actions: None,
         }];
         detail.readme_markdown = concat!(
+            "Before the hero.\n\n",
             "<p align=\"center\">Centered hero tagline</p>\n\n",
             "Readme body paragraph for drag copy."
         )
@@ -2583,29 +2616,6 @@ mod tests {
         draw_window(&mut vcx);
         draw_window(&mut vcx);
 
-        let copy_key = copy_keystroke(&mut vcx);
-        let drag_and_copy = |v: &mut VisualTestContext, selector: &'static str| -> String {
-            let bounds = v
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("missing debug bounds for {selector}"));
-            let y = bounds.center().y;
-            let start = point(bounds.left() + px(1.0), y);
-            let end = point(bounds.right() - px(1.0), y);
-            v.update(|_, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
-            });
-            v.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-            v.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
-            v.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
-            draw_window(v);
-            v.simulate_keystrokes(copy_key);
-            v.update(|_, cx| {
-                cx.read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .unwrap_or_default()
-            })
-        };
-
         // 1. 标题（含下划线与尖括号，确认按纯文本保留而非被 Markdown/HTML 误解析）
         assert_eq!(
             drag_and_copy(&mut vcx, "detail-header-title"),
@@ -2617,6 +2627,19 @@ mod tests {
             store.read_with(&vcx, |s, _| s.navigation.modal_stack.is_empty()),
             "dragging over detail-header-owner must not open DeveloperProfile"
         );
+        let owner = vcx.debug_bounds("detail-header-owner").unwrap();
+        let title = vcx.debug_bounds("detail-header-title").unwrap();
+        vcx.simulate_click(title.center(), Modifiers::none());
+        vcx.simulate_click(
+            owner.center(),
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert!(store.read_with(&vcx, |s, _| s.navigation.modal_stack.is_empty()));
+        assert!(!copy_selection(&mut vcx).is_empty());
+
         // 3. 应用简介保留连续空格（不被 HTML 压缩器折叠）
         assert_eq!(
             drag_and_copy(&mut vcx, "detail-header-desc"),
@@ -2637,34 +2660,22 @@ mod tests {
             .debug_bounds("detail-readme-body")
             .expect("detail-readme-body bounds");
         let readme_y = readme_bounds.bottom() - px(8.0);
-        vcx.update(|_, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
-        });
-        vcx.simulate_mouse_down(
-            point(readme_bounds.left() + px(1.0), readme_y),
-            MouseButton::Left,
-            Modifiers::none(),
+        let end = point(readme_bounds.right() - px(1.0), readme_y);
+        let start = point(
+            readme_bounds.left() + px(1.0),
+            readme_bounds.top() + px(8.0),
         );
-        vcx.simulate_mouse_move(
-            point(readme_bounds.right() - px(1.0), readme_y),
-            Some(MouseButton::Left),
-            Modifiers::none(),
-        );
-        vcx.simulate_mouse_up(
-            point(readme_bounds.right() - px(1.0), readme_y),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        draw_window(&mut vcx);
-        vcx.simulate_keystrokes(copy_key);
-        let copied_readme = vcx.update(|_, cx| {
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .unwrap_or_default()
-        });
-        assert!(
-            copied_readme.contains("Readme body paragraph"),
-            "README markdown body must be selectable and copyable inside ModalShell, got: {copied_readme:?}"
+        let copied = copy_drag(&mut vcx, start, end);
+        assert_eq!(
+            copied
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect::<Vec<_>>(),
+            [
+                "Before the hero.",
+                "Centered hero tagline",
+                "Readme body paragraph for drag copy."
+            ]
         );
 
         // 6. 展开构建资产抽屉后，抽屉匹配头、资产文件名与完整 SHA-256 均可复制
@@ -2683,9 +2694,6 @@ mod tests {
             .debug_bounds("detail-asset-sha-0")
             .expect("detail-asset-sha-0 bounds");
         let sha_click_pt = point(sha_bounds.right() - px(10.0), sha_bounds.center().y);
-        vcx.update(|_, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
-        });
         vcx.simulate_event(gpui::MouseDownEvent {
             position: sha_click_pt,
             modifiers: Modifiers::none(),
@@ -2699,14 +2707,7 @@ mod tests {
             button: MouseButton::Left,
             click_count: 2,
         });
-        draw_window(&mut vcx);
-        vcx.simulate_keystrokes(copy_key);
-        let copied_sha = vcx.update(|_, cx| {
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .unwrap_or_default()
-        });
-        assert_eq!(copied_sha, full_sha);
+        assert_eq!(copy_selection(&mut vcx), full_sha);
 
         // 7. 原地切换应用后，划选复制内容同步更新为新应用
         let mut next_detail = make_detail("acme/beta", false, None);
@@ -2722,13 +2723,31 @@ mod tests {
             drag_and_copy(&mut vcx, "detail-header-title"),
             "Beta Utility"
         );
+
+        modal.update(&mut vcx, |m, cx| m.force_refresh(cx));
+        draw_window(&mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            assert!(!m.apply_loaded_detail(seq, detail, cx));
+            let mut refreshed = make_detail("acme/beta", false, None);
+            refreshed.core.name = "Refreshed Beta".into();
+            assert!(m.apply_loaded_detail(m.req_seq(), refreshed, cx));
+        });
+        draw_window(&mut vcx);
+        assert_eq!(
+            drag_and_copy(&mut vcx, "detail-header-title"),
+            "Refreshed Beta"
+        );
+        modal.update(&mut vcx, |m, cx| {
+            m.load_error = Some("offline fixture".into());
+            cx.notify();
+        });
+        draw_window(&mut vcx);
+        assert!(drag_and_copy(&mut vcx, "detail-readme-error").contains("offline fixture"));
     }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn modal_host_allows_detail_drag_selection_and_keeps_backdrop_dismiss(
-        cx: &mut TestAppContext,
-    ) {
+    fn modal_host_allows_detail_drag_selection_and_keeps_backdrop_dismiss(cx: &mut TestAppContext) {
         use crate::modals::{ModalHost, ModalViewInstance};
         use crate::stores::OpenModal;
         use gpui::{size, Modifiers, MouseButton};
@@ -2788,10 +2807,7 @@ mod tests {
             "releasing a text-selection drag over backdrop must not dismiss the modal"
         );
 
-        let copy_key = copy_keystroke(&mut vcx);
-        vcx.simulate_keystrokes(copy_key);
-        let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
-        assert_eq!(copied.as_deref(), Some("Hosted Tool"));
+        assert_eq!(copy_selection(&mut vcx), "Hosted Tool");
 
         // 直接在遮罩上按下并松手：正常关闭弹窗
         vcx.simulate_click(backdrop_point, Modifiers::none());

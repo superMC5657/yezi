@@ -106,6 +106,7 @@ pub fn render_readme_section(
                     .gap(px(12.0))
                     .child(
                         h_flex()
+                            .debug_selector(|| "detail-readme-error".into())
                             .items_center()
                             .justify_center()
                             .gap(px(6.0))
@@ -283,7 +284,10 @@ pub fn render_readme_section(
                 .text_color(palette.text_tertiary)
                 .text_size(theme.typography.base)
                 .line_height(relative(1.65))
-                .child(selectable_text("detail-readme-fallback-desc", &display_desc))
+                .child(selectable_text(
+                    "detail-readme-fallback-desc",
+                    &display_desc,
+                ))
                 .into_any_element()
         } else {
             let mut md_view = detail_readme_markdown(readme.clone()).repo_context(repo_ctx);

@@ -618,11 +618,20 @@ pub fn render_detail_header(
                         .text_size(theme.typography.sm)
                         .text_color(palette.text_tertiary)
                         .when(!owner_for_profile.is_empty(), |row| {
-                            let owner_label = owner_for_profile.clone();
+                            let login = owner_for_profile.clone();
                             let owner_focus = owner_focus_handle.clone();
                             let owner_focus_for_key = owner_focus.clone();
-                            let store_owner_key = store_owner.clone();
-                            let owner_for_profile_key = owner_for_profile.clone();
+                            let open_owner = move |cx: &mut gpui::App| {
+                                store_owner.update(cx, |s, cx| {
+                                    s.open_modal(
+                                        OpenModal::DeveloperProfile {
+                                            login: login.clone(),
+                                        },
+                                        cx,
+                                    );
+                                });
+                            };
+                            let open_owner_key = open_owner.clone();
                             let owner_tip: SharedString = t_args(
                                 locale,
                                 "detail.owner_profile_title",
@@ -666,26 +675,12 @@ pub fn render_detail_header(
                                                 || ev.keystroke.key == "enter")
                                         {
                                             cx.stop_propagation();
-                                            store_owner_key.update(cx, |s, cx| {
-                                                s.open_modal(
-                                                    OpenModal::DeveloperProfile {
-                                                        login: owner_for_profile_key.clone(),
-                                                    },
-                                                    cx,
-                                                );
-                                            });
+                                            open_owner_key(cx);
                                         }
                                     })
                                     .on_click(move |ev, _, cx| {
                                         if is_plain_link_click(ev) {
-                                            store_owner.update(cx, |s, cx| {
-                                                s.open_modal(
-                                                    OpenModal::DeveloperProfile {
-                                                        login: owner_for_profile.clone(),
-                                                    },
-                                                    cx,
-                                                );
-                                            });
+                                            open_owner(cx);
                                         }
                                     })
                                     .child(
@@ -699,7 +694,7 @@ pub fn render_detail_header(
                                             .child(
                                                 selectable_text(
                                                     "detail-header-owner",
-                                                    &owner_label,
+                                                    &owner_for_profile,
                                                 )
                                                 .whitespace_nowrap()
                                                 .cursor_pointer(),
@@ -888,17 +883,21 @@ pub fn render_detail_header(
                         .when(
                             !snap.license.trim().is_empty() && snap.license != "...",
                             |row| {
-                                row.child(modal_tag().child(
-                                    selectable_text("detail-header-license", &snap.license)
-                                        .whitespace_nowrap(),
-                                ))
+                                row.child(
+                                    modal_tag().child(
+                                        selectable_text("detail-header-license", &snap.license)
+                                            .whitespace_nowrap(),
+                                    ),
+                                )
                             },
                         )
                         .when(!display_category.trim().is_empty(), |row| {
-                            row.child(modal_tag().child(
-                                selectable_text("detail-header-category", &display_category)
-                                    .whitespace_nowrap(),
-                            ))
+                            row.child(
+                                modal_tag().child(
+                                    selectable_text("detail-header-category", &display_category)
+                                        .whitespace_nowrap(),
+                                ),
+                            )
                         })
                         .child({
                             let plat_icons: Vec<AnyElement> = snap
@@ -969,15 +968,14 @@ pub fn render_detail_header(
                         })
                         .when_some(primary_asset, |row, asset| {
                             let size_str = format_bytes(asset.size_bytes);
-                            let size_label = t_args(
-                                locale,
-                                "detail.size_label",
-                                &[("size", size_str.as_str())],
-                            );
-                            row.child(modal_tag().child(
-                                selectable_text("detail-header-size", &size_label)
-                                    .whitespace_nowrap(),
-                            ))
+                            let size_label =
+                                t_args(locale, "detail.size_label", &[("size", size_str.as_str())]);
+                            row.child(
+                                modal_tag().child(
+                                    selectable_text("detail-header-size", &size_label)
+                                        .whitespace_nowrap(),
+                                ),
+                            )
                         })
                         .when(!alt_list.is_empty(), |row| {
                             let targets = alt_list
@@ -991,10 +989,12 @@ pub fn render_detail_header(
                                 "detail.alternatives_badge",
                                 &[("targets", targets.as_str())],
                             );
-                            row.child(modal_tag().child(
-                                selectable_text("detail-header-alternatives", &alt_label)
-                                    .whitespace_nowrap(),
-                            ))
+                            row.child(
+                                modal_tag().child(
+                                    selectable_text("detail-header-alternatives", &alt_label)
+                                        .whitespace_nowrap(),
+                                ),
+                            )
                         })
                         .when_some(homepage_url.zip(homepage_display), |row, (url, disp)| {
                             row.child(
