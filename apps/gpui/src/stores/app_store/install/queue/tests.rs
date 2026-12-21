@@ -1793,7 +1793,7 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[gpui::test]
-async fn linux_portable_queue_reopens_installs_updates_and_recovers(cx: &mut TestAppContext) {
+async fn linux_portable_queue_reopens_installs_updates_and_uninstalls(cx: &mut TestAppContext) {
     mod portable {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1860,7 +1860,7 @@ async fn linux_portable_queue_reopens_installs_updates_and_recovers(cx: &mut Tes
         server.join().unwrap();
     }
     let (runtime, core) = make_test_core(dir.path());
-    runtime.block_on(portable::remove_and_restore(&core, &path));
+    runtime.block_on(portable::uninstall_without_backup(&core, &path));
 }
 
 #[gpui::test]

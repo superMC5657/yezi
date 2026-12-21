@@ -8964,12 +8964,15 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
                 .await
                 .unwrap_err();
             assert!(matches!(err, crate::AppError::InvalidInput(_)), "{err:?}");
-            assert!(state
-                .db()
-                .unwrap()
-                .pending_external_installations()
-                .unwrap()
-                .is_empty());
+            assert!(err.to_string().contains("系统拒绝了此次部署"), "{err}");
+            {
+                let db = state.db().unwrap();
+                assert!(db.pending_external_installations().unwrap().is_empty());
+                assert_eq!(
+                    db.get_managed_record(id).unwrap().unwrap().version,
+                    "1.0.0.0"
+                );
+            }
             register("1.0.0.0", "x64", "CN=Fixture", AUMID);
         }
         let pending = FIXTURE_APPX_DEPLOYMENT
@@ -9173,12 +9176,39 @@ async fn current_user_appx_release_requires_the_exact_registered_member_across_t
         .iter()
         .filter(|a| a.name != name)
         .all(|a| a.actions.unwrap().observed_package_choice.is_none()));
-    let retryable = InstallRequest {
+    // Windows changed the registration outside YeZi. Automatic updates must
+    // stop before downloading until the user explicitly selects a package.
+    let automatic = InstallRequest {
         app_id: id.into(),
         mode: InstallMode::Update,
+        ..Default::default()
+    };
+    let blocked = FIXTURE_APPX_DEPLOYMENT
+        .scope(
+            true,
+            install_or_update_with_sources(None, &state, sources, automatic.clone(), env),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        blocked.to_string().contains("在 YeZi 之外更新"),
+        "{blocked}"
+    );
+    assert!(!requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.starts_with(&format!("GET /dl/{name} "))));
+    assert!(state
+        .db()
+        .unwrap()
+        .pending_external_installations()
+        .unwrap()
+        .is_empty());
+    let retryable = InstallRequest {
         asset_name: Some(name.into()),
         binding_token: Some(choice),
-        ..Default::default()
+        ..automatic
     };
     retired.store(true, Ordering::SeqCst);
     let withdrawn = FIXTURE_APPX_DEPLOYMENT

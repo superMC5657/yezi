@@ -93,7 +93,7 @@ fn manual_archive_returns_the_real_ipc_rejection_without_fetch_or_registration()
 mod portable;
 
 #[test]
-fn linux_portable_ipc_reopens_installs_updates_and_recovers() {
+fn linux_portable_ipc_reopens_installs_updates_and_uninstalls() {
     use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
     use yezi_core::{
         models::InstalledApp,
@@ -166,5 +166,5 @@ fn linux_portable_ipc_reopens_installs_updates_and_recovers() {
         server.join().unwrap();
     }
     let core = runtime.block_on(async { CoreRuntime::bootstrap(opts).unwrap() });
-    runtime.block_on(portable::remove_and_restore(&core, &path));
+    runtime.block_on(portable::uninstall_without_backup(&core, &path));
 }

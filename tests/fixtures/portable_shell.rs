@@ -104,7 +104,7 @@ pub fn version_at(dir: &Path, expected: &str) {
     assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"user prefs");
 }
 
-pub async fn remove_and_restore(core: &CoreRuntime, dir: &Path) {
+pub async fn uninstall_without_backup(core: &CoreRuntime, dir: &Path) {
     let i = core.installer();
     let UninstallOutcome::Confirm { token, .. } =
         i.uninstall_reviewed(APP, None, false).await.unwrap()
@@ -115,18 +115,18 @@ pub async fn remove_and_restore(core: &CoreRuntime, dir: &Path) {
         i.uninstall_reviewed(APP, Some(token), false).await.unwrap(),
         UninstallOutcome::Done { .. }
     ));
-    assert!(!dir.join(INSTALLED).exists());
-    assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"user prefs");
     let removed = i
         .uninstall_history_page(0, 25)
         .unwrap()
         .into_iter()
-        .find(|row| row.app_id == APP && row.can_restore)
-        .unwrap();
-    let restore = i
+        .find(|row| row.app_id == APP && row.status == "removed")
+        .expect("completed portable uninstall");
+    assert!(removed.backup.is_none() && !removed.can_restore);
+    assert!(!i.has_kept_backups().await.unwrap());
+    assert!(i
         .preview_action(removed.id, LifecycleAction::Restore)
         .await
-        .unwrap();
-    i.apply_action(restore.token).await.unwrap();
-    version_at(dir, "2.0.0");
+        .is_err());
+    assert!(!dir.join(INSTALLED).exists());
+    assert_eq!(fs::read(dir.join("settings.json")).unwrap(), b"user prefs");
 }
