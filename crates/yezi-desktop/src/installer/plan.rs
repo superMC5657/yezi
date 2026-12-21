@@ -1447,7 +1447,7 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
 
     // Fresh install (or explicit format/dir install)
     let effective_base = custom_install_dir.or(portable_dir);
-    let fresh_app_dir = super::paths::dirs_or_fallback_with_base(app_id, effective_base);
+    let fresh_app_dir = super::paths::fresh_app_dir(app_id, effective_base);
 
     if host.os == DetectedOs::MacOS
         && (effective_kind == AssetKind::Dmg || is_explicit_mac_app_archive(asset))

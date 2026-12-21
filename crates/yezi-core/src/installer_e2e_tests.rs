@@ -1942,7 +1942,7 @@ async fn e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its
     install_portable(&state, &srv, app_id, InstallMode::Install)
         .await
         .unwrap();
-    let dir = portable_dir.join(crate::installer::sanitize_dir_name(app_id));
+    let dir = portable_dir.join("selfmod");
 
     // The application updates itself, rewrites its settings, patches a
     // bundled file, drops its docs and creates its own data.
@@ -2063,10 +2063,16 @@ async fn e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest() {
         ],
     )
     .await;
+    // Installations from before file receipts sit in the ID-bound directory,
+    // where a fresh install also goes when the repository name is taken.
+    let taken = portable_dir.join("legacy");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("other.txt"), b"someone else").unwrap();
     install_portable(&state, &srv, app_id, InstallMode::Install)
         .await
         .unwrap();
     let dir = portable_dir.join(crate::installer::sanitize_dir_name(app_id));
+    assert!(dir.join("legacy.exe").is_file());
     std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
     // An installation recorded before file receipts existed.
     state
@@ -2080,6 +2086,10 @@ async fn e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest() {
     remove_reviewed(&state, app_id).await;
     assert!(!dir.join("legacy.exe").exists() && !dir.join("lib.dll").exists());
     assert_eq!(std::fs::read(dir.join("notes.txt")).unwrap(), b"mine");
+    assert_eq!(
+        std::fs::read(taken.join("other.txt")).unwrap(),
+        b"someone else"
+    );
 
     // Without a YeZi manifest the same receipt-less record stays manual.
     let other = "e2eowner/foreign";
@@ -2574,7 +2584,8 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     .await
     .expect("fresh portable install must succeed");
 
-    let app_dir = portable_dir.join(crate::installer::sanitize_dir_name(app_id));
+    // The directory carries the repository name.
+    let app_dir = portable_dir.join("e2eportabletool");
     assert_eq!(installed_v1.install_scope, Some(InstallScope::YeziPortable));
     assert_eq!(
         Path::new(&installed_v1.install_path),

@@ -4,8 +4,27 @@ use std::path::PathBuf;
 pub use yezi_model::path_utils::{is_windows_network_path, sanitize_dir_name};
 pub use yezi_scanner::paths::{
     default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
-    expand_env_path, user_home_dir,
+    expand_env_path, placement_dirs, user_home_dir,
 };
+
+/// Where a fresh install of `app_id` goes: the repository-named directory
+/// unless something already occupies it, then the ID-bound one. Publication
+/// never replaces a non-empty directory, so a race only fails the install.
+pub fn fresh_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
+    let mut dirs = placement_dirs(app_id, custom_base);
+    let last = dirs.len() - 1;
+    let free = dirs.iter().position(|dir| vacant(dir));
+    dirs.swap_remove(free.unwrap_or(last))
+}
+
+/// Missing, or a real empty directory, such as the one a deleted single-file
+/// program leaves behind.
+pub(crate) fn vacant(dir: &Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) => meta.is_dir() && std::fs::read_dir(dir).is_ok_and(|mut e| e.next().is_none()),
+    }
+}
 
 /// 枚举当前应用可能拥有的便携隔离目录（自定义 `portable_dir` 优先，兼顾默认目录）。
 pub fn resolve_owned_portable_dirs(
@@ -13,15 +32,18 @@ pub fn resolve_owned_portable_dirs(
     custom_portable_dir: Option<&str>,
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(base) = custom_portable_dir {
-        let trimmed = base.trim();
-        if !trimmed.is_empty() {
-            dirs.push(dirs_or_fallback_with_base(app_id, Some(trimmed)));
+    let custom = custom_portable_dir
+        .map(str::trim)
+        .filter(|base| !base.is_empty());
+    for dir in custom
+        .map(|base| placement_dirs(app_id, Some(base)))
+        .into_iter()
+        .flatten()
+        .chain(placement_dirs(app_id, None))
+    {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
         }
-    }
-    let default_dir = dirs_or_fallback(app_id);
-    if !dirs.contains(&default_dir) {
-        dirs.push(default_dir);
     }
     let legacy = yezi_model::path_utils::legacy_dir_name(app_id);
     let old = dirs

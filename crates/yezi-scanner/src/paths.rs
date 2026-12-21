@@ -1,6 +1,6 @@
 //! 桌面端环境变量展开与用户/便携目录解析（`yezi-scanner` 桌面层）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use yezi_model::path_utils::{
     clean_portable_binary_name, is_windows_network_path, sanitize_dir_name,
@@ -123,6 +123,17 @@ pub fn default_portable_base_dir() -> PathBuf {
 
 pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
     default_portable_base_dir().join(sanitize_dir_name(app_id))
+}
+
+/// Every directory a YeZi placement of `app_id` may use under the base,
+/// preferred first (see [`yezi_model::path_utils::placement_dir_names`]).
+pub fn placement_dirs(app_id: &str, custom_base: Option<&str>) -> Vec<PathBuf> {
+    let unique = dirs_or_fallback_with_base(app_id, custom_base);
+    let base = unique.parent().map(Path::to_path_buf).unwrap_or_default();
+    yezi_model::path_utils::placement_dir_names(app_id)
+        .into_iter()
+        .map(|name| base.join(name))
+        .collect()
 }
 
 pub fn dirs_or_fallback_with_base(app_id: &str, custom_base: Option<&str>) -> PathBuf {

@@ -307,6 +307,25 @@ fn test_unix_real_impl_argv_locked() {
 }
 
 #[test]
+fn a_fresh_install_takes_the_repository_name_unless_it_is_occupied() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().to_str().unwrap();
+    let id = "herdrdev/herdr";
+    let short = base.path().join("herdr");
+    let unique = base.path().join(sanitize_dir_name(id));
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), short);
+
+    // A directory a deleted program left empty is reused.
+    std::fs::create_dir(&short).unwrap();
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), short);
+
+    // Another owner's `herdr` keeps its directory.
+    std::fs::write(short.join("herdr.exe"), b"other").unwrap();
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), unique);
+    assert!(paths::resolve_owned_portable_dirs(id, Some(root)).contains(&short));
+}
+
+#[test]
 fn test_expand_env_path_and_portable_dir() {
     let expanded = expand_env_path("C:\\Custom\\Path");
     assert_eq!(expanded, PathBuf::from("C:\\Custom\\Path"));

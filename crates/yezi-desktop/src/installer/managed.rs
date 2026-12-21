@@ -1426,9 +1426,11 @@ fn launch_installed_app_with(
         }
     }
 
-    // 便携应用目录
-    let portable_dir = super::dirs_or_fallback(app_id);
-    if portable_dir.is_dir() {
+    // 便携应用目录：先看与完整 ID 绑定的目录，再看仓库名目录（可能与其他作者同名）。
+    for portable_dir in super::paths::placement_dirs(app_id, None).iter().rev() {
+        if !portable_dir.is_dir() {
+            continue;
+        }
         if let Some(exe_str) = yezi_scanner::AppScanner::resolve_executable_path(
             Some(&portable_dir.to_string_lossy()),
             None,

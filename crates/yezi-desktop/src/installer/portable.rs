@@ -786,6 +786,11 @@ fn publish_directory(
         rename_with_retry_using(src, dst, move_directory_without_replacement)
     };
     let DirectoryDestination::Upgrade(authorized) = destination else {
+        // An empty directory left behind is taken over; `remove_dir` only
+        // removes an empty one, and the rename below never replaces anything.
+        if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir(target);
+        }
         journal
             .prepare_switch(
                 super::publication::Object::Portable,

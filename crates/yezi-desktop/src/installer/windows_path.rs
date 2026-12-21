@@ -761,7 +761,7 @@ mod native {
             return Err("此布局需要受控命令入口；请暂用完整路径启动".into());
         }
         let dir = path.parent().ok_or(CONFLICT)?;
-        if dir != paths::dirs_or_fallback(id)
+        if !paths::placement_dirs(id, None).iter().any(|own| own == dir)
             || !path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))

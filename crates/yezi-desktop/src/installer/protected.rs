@@ -74,8 +74,7 @@ impl Files {
     pub fn capture(root: &Path, app: &InstalledApp) -> AppResult<Self> {
         let manifest = root.join(YEZI_MANIFEST_FILE);
         if !super::uninstall::is_safe_owned_dir_for_removal(root)
-            || root.file_name()
-                != Some(std::ffi::OsStr::new(&super::sanitize_dir_name(&app.app_id)))
+            || !yezi_model::path_utils::is_placement_dir_name(&app.app_id, root.file_name())
         {
             return Err("无法核实便携安装目录".into());
         }
@@ -118,9 +117,10 @@ impl Files {
     /// now. Applications rewrite, add and delete their own files, so only the
     /// directory boundary has to match the installation: the manifest lists
     /// what YeZi placed, and each listed regular file is taken as it is today.
-    /// Unlisted files stay user content. An installation without a receipt is
-    /// accepted only at its own `<portable parent>/<sanitized id>` directory
-    /// that still carries a YeZi manifest.
+    /// Unlisted files stay user content. The receipt binds the directory, so it
+    /// may carry the repository name another owner shares. An installation
+    /// without a receipt is accepted only at its own ID-bound
+    /// `<portable parent>/<sanitized id>` directory that still carries a YeZi manifest.
     pub fn current(app: &InstalledApp, raw: Option<&str>) -> AppResult<Self> {
         let bound = raw
             .map(serde_json::from_str::<Self>)
@@ -132,8 +132,7 @@ impl Files {
                 .ok_or("旧安装缺少文件凭据，且不在 YeZi 便携目录中，请手动处理或从列表移除")?,
         };
         if !super::uninstall::is_safe_owned_dir_for_removal(&root)
-            || root.file_name()
-                != Some(std::ffi::OsStr::new(&super::sanitize_dir_name(&app.app_id)))
+            || !yezi_model::path_utils::is_placement_dir_name(&app.app_id, root.file_name())
         {
             return Err("无法核实便携安装目录".into());
         }
