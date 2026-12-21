@@ -32,7 +32,7 @@ const SEED_INSTALLS: readonly SeedInstall[] = [
   { id: 'obsproject/obs-studio', method: 'setup_exe', daysAgo: 14, outdated: true },
   { id: 'videolan/vlc', method: 'msi', daysAgo: 120 },
   { id: 'keepassxreboot/keepassxc', method: 'msi', daysAgo: 58 },
-  { id: 'microsoft/vscode', method: 'setup_exe', daysAgo: 6, outdated: true },
+  { id: 'vscodium/vscodium', method: 'setup_exe', daysAgo: 6, outdated: true },
   { id: 'neovim/neovim', method: 'portable_zip', daysAgo: 33 },
   { id: 'alacritty/alacritty', method: 'msi', daysAgo: 88, outdated: true },
   { id: 'sharex/sharex', method: 'portable_zip', daysAgo: 150 },
@@ -132,7 +132,7 @@ export function buildSeedUpdateRules(now: number): UpdateRule[] {
   const at = now - 3 * DAY_SECS;
   const obsLatest = findSummary('obsproject/obs-studio')?.latest_version ?? null;
   return [
-    { app_id: 'microsoft/vscode', is_frozen: true, is_hidden: false, skipped_version: null, updated_at: at },
+    { app_id: 'vscodium/vscodium', is_frozen: true, is_hidden: false, skipped_version: null, updated_at: at },
     { app_id: 'videolan/vlc', is_frozen: true, is_hidden: false, skipped_version: null, updated_at: at - 3600 },
     { app_id: 'alacritty/alacritty', is_frozen: false, is_hidden: true, skipped_version: null, updated_at: at - 7200 },
     { app_id: 'ql-win/quicklook', is_frozen: false, is_hidden: true, skipped_version: null, updated_at: at - 10800 },

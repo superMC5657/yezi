@@ -51,13 +51,15 @@ describe('demo updates honour the seeded rules', () => {
     for (const r of rules) expect(installedIds.has(r.app_id)).toBe(true);
 
     const updates = new Set(buildDemoUpdates(getInstalledApps(), rules).map((u) => u.app_id.toLowerCase()));
-    expect(updates.has('microsoft/vscode')).toBe(false); // frozen
+    expect(updates.has('vscodium/vscodium')).toBe(false); // frozen
     expect(updates.has('obsproject/obs-studio')).toBe(false); // skipped == catalog latest
     expect(updates.has('alacritty/alacritty')).toBe(true); // hidden, still listed
     for (const id of ['microsoft/powertoys', 'localsend/localsend', 'qbittorrent/qbittorrent', 'laurent22/joplin']) {
       expect(updates.has(id)).toBe(true);
     }
-    expect(buildDemoUpdates(getInstalledApps(), []).some((u) => u.app_id === 'obsproject/obs-studio')).toBe(true);
+    const unfiltered = buildDemoUpdates(getInstalledApps(), []).map((u) => u.app_id);
+    expect(unfiltered).toContain('vscodium/vscodium');
+    expect(unfiltered).toContain('obsproject/obs-studio');
   });
 
   it('previousVersion steps back the last non-zero numeric run', () => {

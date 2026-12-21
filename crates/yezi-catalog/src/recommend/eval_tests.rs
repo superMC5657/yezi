@@ -376,7 +376,7 @@ fn dev_heavy_raw(catalog: &[CatalogItem]) -> RawAffinitySignals {
             .collect()
     };
     RawAffinitySignals {
-        favorites: pick(&["cline/cline", "qwenlm/qwen-code"]),
+        favorites: pick(&["charmbracelet/crush", "qwenlm/qwen-code"]),
         installed: pick(&["zed-industries/zed", "wezterm/wezterm", "usebruno/bruno"]),
         repo_signals: (0..40)
             .map(|i| UserRepoSignal {
@@ -465,8 +465,8 @@ fn similar_apps_require_shared_keywords_across_real_catalog() {
 #[test]
 fn similar_apps_stay_on_track_instead_of_pulling_popular_dev_tools() {
     let catalog = real_catalog();
-    let svc = crate::github::CatalogService::with_items(catalog.clone());
-    let popular = ["anomalyco/opencode", "microsoft/vscode", "openai/codex"];
+    let svc = crate::github::CatalogService::with_items(catalog);
+    let popular = ["anomalyco/opencode", "vscodium/vscodium", "openai/codex"];
     let no_popular = |seed: &str, ids: &[String]| {
         for p in popular {
             assert!(!ids.iter().any(|id| id == p), "{seed} 推出了 {p}：{ids:?}");
@@ -488,7 +488,7 @@ fn similar_apps_stay_on_track_instead_of_pulling_popular_dev_tools() {
             "{seed} 缺少 {expected}：{ids:?}"
         );
     }
-    // 目录里没有同赛道条目：scrcpy 只推出共享 android 关键词的条目，ripgrep 静默为空
+    // 目录里没有同赛道条目：scrcpy 只推出共享 android 关键词的条目
     let scrcpy = similar_ids(&svc, "genymobile/scrcpy");
     no_popular(
         "genymobile/scrcpy",
@@ -503,14 +503,17 @@ fn similar_apps_stay_on_track_instead_of_pulling_popular_dev_tools() {
             "scrcpy → {id} 不共享 android：{reasons:?}"
         );
     }
-    let ripgrep = similar_ids(&svc, "burntsushi/ripgrep");
-    assert!(ripgrep.is_empty(), "ripgrep 应无同赛道条目：{ripgrep:?}");
+    let isolated = crate::github::CatalogService::with_items(vec![
+        svc.get_catalog_item("genymobile/scrcpy").unwrap(),
+        svc.get_catalog_item("openai/codex").unwrap(),
+    ]);
+    assert!(similar_ids(&isolated, "genymobile/scrcpy").is_empty());
     // AI 编程智能体之间互相推荐
     let ids: Vec<String> = similar_ids(&svc, "anomalyco/opencode")
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    for want in ["openai/codex", "cline/cline", "qwenlm/qwen-code"] {
+    for want in ["openai/codex", "charmbracelet/crush", "qwenlm/qwen-code"] {
         assert!(
             ids.iter().any(|id| id == want),
             "opencode 缺少 {want}：{ids:?}"

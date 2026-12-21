@@ -220,13 +220,13 @@ fn test_catalog_identifiers_and_fallback() {
     );
     assert_eq!(rustdesk.get_identifiers("linux"), vec!["rustdesk"]);
 
-    let ripgrep = cat
-        .get_catalog_item("burntsushi/ripgrep")
-        .expect("ripgrep exists in catalog");
-    assert!(ripgrep
+    let vscodium = cat
+        .get_catalog_item("vscodium/vscodium")
+        .expect("vscodium exists in catalog");
+    assert!(vscodium
         .get_identifiers("windows")
-        .contains(&"rg.exe".to_string()));
-    assert_eq!(ripgrep.get_identifiers("linux"), vec!["rg"]);
+        .contains(&"VSCodium.exe".to_string()));
+    assert_eq!(vscodium.get_identifiers("linux"), vec!["codium"]);
 
     // 2. 校验声明支持 Windows 的收录应用均能成功获取 Windows 可执行识别名
     //    （清单中存在 macOS/Linux 专属应用，不应要求其提供 Windows 标识符）

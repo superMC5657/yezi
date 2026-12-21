@@ -44,18 +44,19 @@ describe('handleGetCategoryApps pagination', () => {
     expect(fullCount(category)).toBe(total);
   });
 
-  it('第二页去重续接，无重叠无遗漏', () => {
+  it('逐页续接，无重叠无遗漏', () => {
     const { category, total } = biggestCategory();
-    const p1 = handleGetCategoryApps({ category, page: 1 });
-    const p2 = handleGetCategoryApps({ category, page: 2 });
-    expect(p2.items.length).toBe(20);
-    const ids1 = new Set(p1.items.map((i) => i.id));
-    expect(p2.items.every((i) => !ids1.has(i.id))).toBe(true);
-    const p3 = handleGetCategoryApps({ category, page: 3 });
-    const seen = [...p1.items, ...p2.items, ...p3.items];
-    expect(new Set(seen.map((i) => i.id)).size).toBe(seen.length);
-    expect(seen.length).toBe(total);
-    expect(p3.has_more).toBe(false);
+    const expected = summaries.filter((s) => s.category.toLowerCase() === category).map((s) => s.id);
+    const seen: string[] = [];
+    const pages = Math.ceil(total / 20);
+    for (let page = 1; page <= pages; page++) {
+      const res = handleGetCategoryApps({ category, page });
+      expect(res.items).toHaveLength(Math.min(20, total - seen.length));
+      expect(res.has_more).toBe(page < pages);
+      seen.push(...res.items.map((item) => item.id));
+    }
+    expect(new Set(seen).size).toBe(total);
+    expect(seen).toEqual(expected);
   });
 
   it('越界页空且 has_more=false，未知分类空页', () => {
@@ -293,7 +294,7 @@ describe('collection demo handlers', () => {
   });
 
   it('handleGetSimilarApps matches on shared keywords instead of category popularity', () => {
-    const popular = ['anomalyco/opencode', 'microsoft/vscode', 'openai/codex'];
+    const popular = ['anomalyco/opencode', 'vscodium/vscodium', 'openai/codex'];
     const api = handleGetSimilarApps({ appId: 'hoppscotch/hoppscotch', limit: 8 });
     const ids = api.items.map((entry) => entry.app.id.toLowerCase());
     expect(ids).toContain('kong/insomnia');

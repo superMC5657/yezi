@@ -430,16 +430,6 @@ interface DemoScanSample {
 
 const DEMO_SCAN_SAMPLES: readonly DemoScanSample[] = [
   {
-    id: 'microsoft/vscode',
-    displayName: 'Microsoft Visual Studio Code (User)',
-    version: '1.92.0',
-    publisher: 'Microsoft Corporation',
-    location: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\Microsoft VS Code',
-    executable: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe',
-    confidence: 1,
-    reasons: ['exact_name', 'executable', 'publisher'],
-  },
-  {
     id: 'anomalyco/opencode',
     displayName: 'OpenCode',
     version: '1.2.4',

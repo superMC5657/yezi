@@ -60,6 +60,13 @@ fn adversarial_non_catalog_apps_produce_zero_false_positives() {
     let catalog = real_catalog();
     let adversarial = vec![
         app(
+            "Microsoft Visual Studio Code (User)",
+            "1.92.0",
+            Some("Microsoft Corporation"),
+            Some(r"C:\Users\admin\AppData\Local\Programs\Microsoft VS Code"),
+            Some(r"C:\Users\admin\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+        ),
+        app(
             "Miniconda3 py311_24.1.2-0 (Python 3.11.7 64-bit)",
             "py311_24.1.2-0",
             Some("Anaconda, Inc."),
@@ -208,17 +215,6 @@ fn curated_real_world_installed_variants_recall_accurately() {
     let cases: Vec<(ScannedRawApp, &str, Option<ConfidenceTier>)> = vec![
         (
             app(
-                "Microsoft Visual Studio Code (User)",
-                "1.92.0",
-                Some("Microsoft Corporation"),
-                Some(&format!(r"{local}\Programs\Microsoft VS Code\")),
-                Some(&format!(r"{local}\Programs\Microsoft VS Code\Code.exe")),
-            ),
-            "microsoft/vscode",
-            Some(ConfidenceTier::High),
-        ),
-        (
-            app(
                 "VSCodium (User)",
                 "1.92.0",
                 Some("VSCodium"),
@@ -290,8 +286,8 @@ fn curated_real_world_installed_variants_recall_accurately() {
         ),
         (
             app(
-                "Clash Verge",
-                "1.7.7",
+                "Clash Verge Rev",
+                "2.6.0",
                 None,
                 Some(r"C:\Program Files\Clash Verge"),
                 Some(r"C:\Program Files\Clash Verge\Clash Verge.exe"),
@@ -374,6 +370,26 @@ fn inverted_index_matches_full_catalog_in_bounded_time() {
         elapsed < std::time::Duration::from_millis(500),
         "full-catalog match took {elapsed:?}"
     );
+}
+
+#[test]
+fn explicit_install_dir_recalls_legacy_clash_verge_name() {
+    let mut catalog = real_catalog();
+    let rev = catalog
+        .iter_mut()
+        .find(|item| item.id == "clash-verge-rev/clash-verge-rev")
+        .unwrap();
+    rev.install_dirs = vec!["Clash Verge".into()];
+    let legacy = app(
+        "Clash Verge",
+        "1.7.7",
+        None,
+        Some(r"C:\Program Files\Clash Verge"),
+        Some(r"C:\Program Files\Clash Verge\Clash Verge.exe"),
+    );
+    let hits = assign_ids(&[legacy], &catalog);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].1, "clash-verge-rev/clash-verge-rev");
 }
 
 #[test]

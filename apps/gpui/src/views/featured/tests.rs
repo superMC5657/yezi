@@ -140,7 +140,7 @@ fn featured_reloads_offscreen_visits_once_on_return(cx: &mut TestAppContext) {
         });
     frame_trace::enable_for_test();
     store.update(cx, |s, cx| s.navigate(ViewType::Latest, cx));
-    for id in ["microsoft/powertoys", "microsoft/vscode"] {
+    for id in ["microsoft/powertoys", "vscodium/vscodium"] {
         store.update(cx, |s, cx| {
             s.replace_or_open_app_detail(id.to_string(), false, cx);
             s.record_app_view(id, cx);
