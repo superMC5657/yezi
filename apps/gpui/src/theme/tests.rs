@@ -185,6 +185,33 @@ fn theme_preference_switching_and_system_appearance_sync_gpui_component(cx: &mut
 }
 
 #[gpui::test]
+fn window_material_opens_only_the_sidebar_and_survives_theme_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        init(cx);
+        let theme = YeziTheme::global(cx);
+        assert!(theme.material.is_opaque());
+        assert_eq!(theme.sidebar_surface(), theme.palette.bg_panel);
+
+        // Mica 自带底色；模糊没有，侧栏半透明地叠一层
+        set_window_material(WindowMaterial::Mica, cx);
+        assert_eq!(YeziTheme::global(cx).sidebar_surface().a, 0.0);
+        for material in [WindowMaterial::Vibrancy, WindowMaterial::Blur] {
+            set_window_material(material, cx);
+            for preference in [ThemePreference::Light, ThemePreference::Dark] {
+                set_theme_preference(preference, None, cx);
+                let theme = YeziTheme::global(cx);
+                assert_eq!(theme.material, material);
+                let surface = theme.sidebar_surface();
+                assert_eq!(surface.l, theme.palette.bg_panel.l);
+                assert!(surface.a > 0.5 && surface.a < 1.0);
+                assert_eq!(theme.palette.bg_canvas.a, 1.0);
+            }
+        }
+    });
+}
+
+#[gpui::test]
 fn theme_init_reads_persisted_db_settings(cx: &mut TestAppContext) {
     let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
     let dir = tempfile::tempdir().unwrap();

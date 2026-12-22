@@ -11,9 +11,11 @@
   },
   "app": {
     "withGlobalTauri": false,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "YeZi",
         "width": 1280,
         "height": 860,

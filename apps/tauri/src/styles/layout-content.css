@@ -5,6 +5,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  background: var(--bg-canvas);
 }
 
 /* 主内容显示区域 - fluid 全宽：宽屏铺满可用宽度，超宽屏上限 1600px 居中 */

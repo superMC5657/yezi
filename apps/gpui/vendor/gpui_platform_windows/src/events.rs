@@ -1321,13 +1321,13 @@ impl WindowsWindowInner {
 
             self.system_settings().update(wparam.0);
         } else {
-            self.handle_system_theme_changed(handle, lparam)?;
+            self.handle_system_theme_changed(lparam)?;
         };
 
         Some(0)
     }
 
-    fn handle_system_theme_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+    fn handle_system_theme_changed(&self, lparam: LPARAM) -> Option<isize> {
         // lParam is a pointer to a string that indicates the area containing the system parameter
         // that was changed.
         let parameter = PCWSTR::from_raw(lparam.0 as _);
@@ -1336,18 +1336,7 @@ impl WindowsWindowInner {
         {
             log::info!("System settings changed: {}", parameter_string);
             if parameter_string.as_str() == "ImmersiveColorSet" {
-                let new_appearance = system_appearance()
-                    .context("unable to get system appearance when handling ImmersiveColorSet")
-                    .log_err()?;
-
-                if new_appearance != self.state.appearance.get() {
-                    self.state.appearance.set(new_appearance);
-                    let mut callback = self.state.callbacks.appearance_changed.take()?;
-
-                    callback();
-                    self.state.callbacks.appearance_changed.set(Some(callback));
-                    configure_dwm_dark_mode(handle, new_appearance);
-                }
+                self.refresh_appearance();
             }
         }
         Some(0)

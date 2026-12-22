@@ -26,7 +26,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 yezi-core.workspace = true
-tauri = { version = "2", features = [] }
+# 透明窗口在 macOS 上需要 `macos-private-api`（对应 tauri.conf.json 的 `macOSPrivateApi`）
+tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-updater = "2"
 tauri-plugin-log = "2"
 rfd = "0.15"

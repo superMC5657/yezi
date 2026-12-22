@@ -4,6 +4,7 @@ import { AppSettings } from './types';
 import { tauriApi, DEFAULT_SETTINGS } from './services/api';
 import i18n, { changeUiLanguage, resolveLanguage } from './i18n';
 import { appZoomFactor, fontScaleFor } from './utils/density';
+import { syncWindowTheme } from './services/desktop';
 import { useCatalogSync } from './app/hooks/useCatalogSync';
 import { notifyToast } from './useToasts';
 
@@ -180,6 +181,10 @@ export function useAppSettings() {
     };
     mediaQuery.addEventListener('change', handleChange);
     return () => mediaQuery.removeEventListener('change', handleChange);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    void syncWindowTheme(settings.theme === 'system' ? null : settings.theme);
   }, [settings.theme]);
 
   // 主题快速切换器

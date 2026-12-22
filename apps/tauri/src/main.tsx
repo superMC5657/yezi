@@ -8,6 +8,10 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 
 void initZLog();
 
+// Rust 壳为窗口垫了系统材质时注入该值，样式据此让侧栏透出材质（见 base.css）
+const windowMaterial = (window as { __YEZI_WINDOW_MATERIAL__?: string }).__YEZI_WINDOW_MATERIAL__;
+if (windowMaterial) document.documentElement.dataset.windowMaterial = windowMaterial;
+
 async function bootstrap(): Promise<void> {
   // Live-demo 入口：在加载 services/api 前安装 Tauri mock 以跳过桌面端门禁；常规构建由 tree-shaking 剔除。
   if (import.meta.env.VITE_DEMO) {

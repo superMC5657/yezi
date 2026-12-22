@@ -511,6 +511,7 @@ fn tauri_shell_source_tree_stays_within_thin_bridge_allowlist() {
         "icon_codec.rs",
         "lib.rs",
         "main.rs",
+        "window_material.rs",
         "window_size.rs",
         "z_log.rs",
     ];

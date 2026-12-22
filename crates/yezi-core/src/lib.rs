@@ -1,7 +1,7 @@
 pub use yezi_catalog::{github, icons, launchpad, oauth, recommend, repositories, trends};
 pub use yezi_db as db;
 pub use yezi_db::error;
-pub use yezi_desktop::{deeplink, installer, self_update, window_size};
+pub use yezi_desktop::{deeplink, installer, self_update, window_material, window_size};
 pub use yezi_model::date_utils;
 pub use yezi_net::{app_dirs, config, events, forge, log_support, mirror, proxy};
 pub mod models;

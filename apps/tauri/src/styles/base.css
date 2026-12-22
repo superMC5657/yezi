@@ -98,3 +98,11 @@ code, kbd, samp, pre {
 [data-theme="dark"] .app-window {
   box-shadow: none;
 }
+
+/* 窗口垫有系统材质：外层留空，只有侧栏透出材质，内容列照常铺底 */
+:root[data-window-material],
+[data-window-material] body,
+[data-window-material] .app-window,
+[data-window-material] .sidebar {
+  background: transparent;
+}

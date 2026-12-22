@@ -101,7 +101,7 @@
 3. **D3 零信任完整性防篡改 (Zero-Trust Anti-Tampering)**:
    - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）。
 4. **D4 中性平铺单色界面 (Neutral Flat Monochrome)**:
-   - 界面以三档中性灰（画布、侧边栏、卡片）区分层级，随系统切换深浅色；应用行平铺在画布上，悬停与选中靠填充区分，布局、圆角与标题规则见 ADR-0040。功能操作与状态统一采用单色矢量图标：React 壳为 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）；GPUI 壳为内嵌单色 SVG（`YeziAssets`），色值以 `apps/gpui/src/theme/palette.rs` 为唯一真源，动效集中在 `apps/gpui/src/theme/motion.rs`。
+   - 界面以三档中性灰（画布、侧边栏、卡片）区分层级，随系统切换深浅色；系统支持时侧边栏透出窗口材质（Mica、毛玻璃），不支持时用实色；应用行平铺在画布上，悬停与选中靠填充区分，布局、圆角与标题规则见 ADR-0040。功能操作与状态统一采用单色矢量图标：React 壳为 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）；GPUI 壳为内嵌单色 SVG（`YeziAssets`），色值以 `apps/gpui/src/theme/palette.rs` 为唯一真源，动效集中在 `apps/gpui/src/theme/motion.rs`。
    - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）、开发者主页语言分布条与语言圆点（低饱和 GitHub 语言色映射）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
    - 侧栏账号胶囊与设置中心 6 组结构见词汇表与 ADR-0008。
 5. **D5 多池隔离与按代理签名复用 (Isolated Pooled Clients)**:

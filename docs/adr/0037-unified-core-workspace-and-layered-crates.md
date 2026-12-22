@@ -44,7 +44,7 @@ YeZi 的原生 GPUI 客户端（`gpui` 分支）源自 Tauri 客户端（`main` 
 - **Layer 3 — `yezi-recommend` / `yezi-catalog` / `yezi-desktop`**：
   - `yezi-recommend`（全平台）：本地亲和度画像、相似度评分与精选货架（零 `reqwest`/`tokio`/桌面 OS 依赖）。
   - `yezi-catalog`（全平台）：目录、详情、图标管道、OAuth、广场、趋势与画像同步（经 `CatalogHost` Trait 解耦，零桌面专属依赖）。
-  - `yezi-desktop`（纯桌面）：安装/更新/卸载引擎（经 `InstallerHost` 解耦）、客户端自更新、窗口几何校验、Windows 协议注册与按通道隔离的开机自启（集中隔离 `tar`/`xz2`/`winreg`/`windows-sys` 等桌面专属能力）。
+  - `yezi-desktop`（纯桌面）：安装/更新/卸载引擎（经 `InstallerHost` 解耦）、客户端自更新、窗口几何校验与材质判定、Windows 协议注册与按通道隔离的开机自启（集中隔离 `tar`/`xz2`/`winreg`/`windows-sys` 等桌面专属能力）。
 - **Layer 4 — `yezi-core` + 双薄壳（`yezi-tauri` / `yezi-gpui`）+ `xtask`**：
   - `yezi-core`：`CoreRuntime`、`AppState`、`services/*`、`userdata/*` 统一编排门面。
   - `src-tauri`（`yezi-tauri`，bin `yezi`，默认 `stable` 通道，`com.yezi.app`）与 `crates/yezi-gpui`（`yezi-gpui`，bin `yezi-gpui`，默认 `preview` 通道，`com.yezi.app.preview`，编译期支持 `YEZI_GPUI_CHANNEL=stable` 切换）。

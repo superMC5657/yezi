@@ -8,6 +8,7 @@
 |---|---|---|
 | Win10 无边框窗口 | `events.rs`、`window.rs` | Win10 只在左、右、下三边画 1px 系统边框，浅色界面上是三条深色线。改为内容区覆盖整个窗口，阴影由 DWM 保留，缩放边缘在窗口内侧判定。来自 quiet-md 的补丁 0092（MIT，见根目录 `NOTICE`）；上游问题 zed#63812 |
 | 滚轮平滑 | `wheel_glide.rs`、`events.rs`、`window.rs` | 滚轮每拨一格在 140 ms 内减速滑完，不再一帧跳过几行。触控板、高分辨率滚轮、按住 Ctrl / Alt / Win，以及系统关闭动画时保持原样。计算部分的测试由 `apps/gpui/tests/wheel_glide.rs` 运行 |
+| 窗口深浅跟随应用主题 | `platform.rs`、`window.rs`、`events.rs` | 补上 Windows 端缺少的 `set_window_appearance`。系统按窗口的深浅标志给 Mica 和边框上色，该标志原本只跟随系统，应用选了相反的主题时会出现深色界面配浅色材质 |
 
 ## 升级 GPUI
 

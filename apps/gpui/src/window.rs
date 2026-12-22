@@ -4,10 +4,14 @@ use crate::app_runtime::YeziGlobal;
 use crate::i18n::Locale;
 use crate::shell::{init_keybindings, MainShellView};
 use crate::stores::AppStore;
-use crate::theme::{self, YeziTheme};
+use crate::theme::{
+    self,
+    material::{self, WindowMaterial},
+    YeziTheme,
+};
 use gpui::{
-    point, px, size, App, AppContext as _, Bounds, Context, Render, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    point, px, size, transparent_black, App, AppContext as _, Bounds, Context, Render, Styled as _,
+    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
 };
 use gpui_component::Root;
 use yezi_core::runtime::CoreRuntime;
@@ -64,8 +68,13 @@ pub fn build_main_window_options(width: f64, height: f64, cx: &App) -> WindowOpt
         }),
         window_min_size: Some(min_size),
         window_decorations: Some(WindowDecorations::Client),
+        window_background: material::window_background(window_material(cx)),
         ..Default::default()
     }
+}
+
+fn window_material(cx: &App) -> WindowMaterial {
+    YeziTheme::try_global(cx).map_or_else(WindowMaterial::default, |theme| theme.material)
 }
 
 /// 从当前 `Window` 采样逻辑尺寸与最大化/最小化状态并写入 `window_size` 设置。
@@ -110,7 +119,16 @@ where
         });
 
         let view = cx.new(|cx| build_view(window, cx));
-        cx.new(|cx| Root::new(view, window, cx))
+        let has_material = !window_material(cx).is_opaque();
+        cx.new(|cx| {
+            let root = Root::new(view, window, cx);
+            if has_material {
+                // `Root` 默认铺满窗口底色，会挡住材质
+                root.bg(transparent_black())
+            } else {
+                root
+            }
+        })
     })
 }
 
@@ -158,7 +176,7 @@ pub(crate) fn test_window<V: Render + 'static, T>(
 mod tests {
     use super::*;
     use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, WindowBackgroundAppearance};
     use yezi_core::runtime::BootstrapOptions;
     use yezi_core::window_size::SAVED_SIZE_KEY;
 
@@ -192,6 +210,12 @@ mod tests {
                 Some(size(px(MIN_WIDTH as f32), px(MIN_HEIGHT as f32)))
             );
             assert_eq!(opts.window_decorations, Some(WindowDecorations::Client));
+            assert_eq!(opts.window_background, WindowBackgroundAppearance::Opaque);
+            theme::set_window_material(WindowMaterial::Mica, cx);
+            assert_eq!(
+                compute_main_window_options(&YeziGlobal::global(cx).startup, cx).window_background,
+                WindowBackgroundAppearance::MicaBackdrop
+            );
             let titlebar = opts.titlebar.as_ref().expect("titlebar options");
             assert!(titlebar.appears_transparent);
             assert_eq!(

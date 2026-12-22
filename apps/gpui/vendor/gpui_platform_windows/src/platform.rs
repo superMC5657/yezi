@@ -100,6 +100,8 @@ pub(crate) struct WindowsPlatformState {
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     graphics: RefCell<Option<GraphicsSession>>,
     low_power_mode_enabled: Cell<bool>,
+    /// YeZi: set by `Platform::set_window_appearance`; replaces the system appearance.
+    appearance_override: Cell<Option<WindowAppearance>>,
 }
 
 #[derive(Default)]
@@ -131,6 +133,7 @@ impl WindowsPlatformState {
             draw_coordinator: Rc::new(DrawCoordinator::new()),
             graphics: RefCell::new(None),
             low_power_mode_enabled: Cell::new(false),
+            appearance_override: Cell::new(None),
             menus: RefCell::new(Vec::new()),
         }
     }
@@ -789,7 +792,24 @@ impl Platform for WindowsPlatform {
     }
 
     fn window_appearance(&self) -> WindowAppearance {
-        system_appearance().log_err().unwrap_or_default()
+        self.inner.window_appearance().unwrap_or_default()
+    }
+
+    // YeZi: DWM tints Mica and the window border by the window's own dark-mode flag, which follows
+    // the system unless the app picks a theme of its own.
+    fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
+        self.inner.state.appearance_override.set(appearance);
+        let handles: Vec<_> = self
+            .raw_window_handles
+            .read()
+            .iter()
+            .map(|window| window.as_raw())
+            .collect();
+        for hwnd in handles {
+            if let Some(window) = self.window_from_hwnd(hwnd) {
+                window.refresh_appearance();
+            }
+        }
     }
 
     fn open_url(&self, url: &str) {
@@ -1197,6 +1217,14 @@ impl WindowsPlatformInner {
                 .take()
                 .context("missing main receiver")?,
         }))
+    }
+
+    /// YeZi: the appearance forced by the app, else the system one if it can be read.
+    pub(crate) fn window_appearance(&self) -> Option<WindowAppearance> {
+        self.state
+            .appearance_override
+            .get()
+            .or_else(|| system_appearance().log_err())
     }
 
     fn window_from_hwnd(&self, hwnd: HWND) -> Option<Rc<WindowsWindowInner>> {

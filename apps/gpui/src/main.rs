@@ -148,6 +148,7 @@ fn main() -> ExitCode {
             writes_for_run,
         );
         theme::init(cx);
+        theme::set_window_material(theme::material::detect(cx), cx);
         app_runtime::spawn_core_event_pump(cx).detach();
         let app_store = stores::AppStore::init(cx);
         let router = DeepLinkRouter::init(cx, app_store);

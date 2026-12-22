@@ -4,6 +4,7 @@
 pub mod commands;
 mod event_bridge;
 mod icon_codec;
+mod window_material;
 mod window_size;
 pub mod z_log;
 
@@ -28,6 +29,8 @@ pub fn run() {
         .on_window_event(window_size::on_window_event)
         .setup(move |app| {
             use tauri::Manager;
+
+            window_material::create_main_window(app)?;
 
             let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone())
                 .with_channel(TAURI_CHANNEL);

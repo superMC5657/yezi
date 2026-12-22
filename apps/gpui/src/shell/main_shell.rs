@@ -171,7 +171,6 @@ impl Render for MainShellView {
             .font_features(crate::components::count_badge::tabular_nums())
             .text_size(theme.typography.base)
             .line_height(relative(1.5))
-            .bg(palette.bg_canvas)
             .text_color(palette.text_primary)
             .when(crate::frame_trace::enabled(), |this| {
                 this.child(
@@ -182,7 +181,7 @@ impl Render for MainShellView {
                 self.sidebar.read(cx).window_controls().clone(),
                 self.titlebar.read(cx).window_controls().clone(),
             ]))
-            // 全高侧栏 + 右侧内容列（标题栏在上，视图在下）
+            // 全高侧栏 + 右侧内容列（标题栏在上，视图在下）。两列各自铺底，窗口材质只从侧栏透出
             .child(
                 h_flex()
                     .size_full()
@@ -193,7 +192,7 @@ impl Render for MainShellView {
                             .h_full()
                             .flex_shrink_0()
                             .overflow_hidden()
-                            .bg(palette.bg_panel)
+                            .bg(theme.sidebar_surface())
                             .child(
                                 self.sidebar.clone().cached(
                                     StyleRefinement::default()
@@ -222,6 +221,7 @@ impl Render for MainShellView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .bg(palette.bg_canvas)
                             .child(
                                 self.titlebar.clone().cached(
                                     StyleRefinement::default()

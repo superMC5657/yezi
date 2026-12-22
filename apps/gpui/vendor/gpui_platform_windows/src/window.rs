@@ -265,6 +265,23 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    /// YeZi: adopts the platform's appearance, after the system theme changed or the app called
+    /// `Platform::set_window_appearance`.
+    pub(crate) fn refresh_appearance(&self) {
+        let platform = self.platform.upgrade();
+        let Some(appearance) = platform.and_then(|platform| platform.window_appearance()) else {
+            return;
+        };
+        if self.state.appearance.replace(appearance) == appearance {
+            return;
+        }
+        configure_dwm_dark_mode(self.hwnd, appearance);
+        if let Some(mut callback) = self.state.callbacks.appearance_changed.take() {
+            callback();
+            self.state.callbacks.appearance_changed.set(Some(callback));
+        }
+    }
+
     pub(crate) fn unregister(&self) {
         if let Some(platform) = self.platform.upgrade() {
             platform.unregister_window(self.hwnd);
@@ -540,7 +557,11 @@ impl WindowsWindow {
         }
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
-        let appearance = system_appearance().unwrap_or_default();
+        // YeZi: honours `Platform::set_window_appearance`.
+        let appearance = platform
+            .upgrade()
+            .and_then(|platform| platform.window_appearance())
+            .unwrap_or_default();
         // YeZi: Windows 10 draws its 1px border around the non-client frame. A window that takes
         // back only the caption keeps that frame on the left, right and bottom, so the border
         // shows on three edges and not on top. Give the client area the whole window instead:

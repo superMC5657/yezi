@@ -1,5 +1,6 @@
 //! YeZi D4 主题系统：`YeziTheme` 全局状态、`gpui_component::Theme` 同步覆写与系统外观监听。
 
+pub mod material;
 pub mod motion;
 pub mod palette;
 pub mod scale;
@@ -23,6 +24,7 @@ use crate::app_runtime::YeziGlobal;
 use gpui::{px, App, Global, SharedString, Subscription, Window, WindowAppearance, WindowHandle};
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{Theme, ThemeMode};
+use material::WindowMaterial;
 
 /// 用户主题偏好设置（对应 SQLite `user_settings.theme`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -60,6 +62,15 @@ impl ThemePreference {
             Self::System => ThemeMode::from(appearance),
         }
     }
+
+    /// 窗口原生部分应采用的外观；`System` 不指定，由系统决定。
+    const fn window_appearance(self) -> Option<WindowAppearance> {
+        match self {
+            Self::Light => Some(WindowAppearance::Light),
+            Self::Dark => Some(WindowAppearance::Dark),
+            Self::System => None,
+        }
+    }
 }
 
 /// 挂在 GPUI 全局上下文上的 YeZi D4 设计系统状态。
@@ -74,6 +85,7 @@ pub struct YeziTheme {
     pub radii: YeziRadii,
     pub ui_font_family: SharedString,
     pub mono_font_family: SharedString,
+    pub material: WindowMaterial,
 }
 
 impl Global for YeziTheme {}
@@ -95,6 +107,11 @@ impl YeziTheme {
     #[inline(always)]
     pub fn is_dark(&self) -> bool {
         self.mode.is_dark()
+    }
+
+    /// 侧栏底色；窗口带系统材质时透出桌面。
+    pub fn sidebar_surface(&self) -> gpui::Hsla {
+        material::sidebar_surface(self.material, &self.palette)
     }
 
     /// GPUI 已将系统 DPI 换算为逻辑像素。固定尺寸仅乘应用缩放。
@@ -143,6 +160,7 @@ fn build_yezi_theme(
     appearance: WindowAppearance,
     ui_font_family: SharedString,
     mono_font_family: SharedString,
+    material: WindowMaterial,
 ) -> YeziTheme {
     let mode = preference.resolve_mode(appearance);
     YeziTheme {
@@ -155,6 +173,7 @@ fn build_yezi_theme(
         radii: YeziRadii::default(),
         ui_font_family,
         mono_font_family,
+        material,
     }
 }
 
@@ -208,14 +227,20 @@ fn apply_state(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
-    let (ui_font_family, mono_font_family) = if let Some(existing) = YeziTheme::try_global(cx) {
-        (
-            existing.ui_font_family.clone(),
-            existing.mono_font_family.clone(),
-        )
-    } else {
-        (resolve_ui_font_family(cx), resolve_mono_font_family(cx))
-    };
+    let (ui_font_family, mono_font_family, material) =
+        if let Some(existing) = YeziTheme::try_global(cx) {
+            (
+                existing.ui_font_family.clone(),
+                existing.mono_font_family.clone(),
+                existing.material,
+            )
+        } else {
+            (
+                resolve_ui_font_family(cx),
+                resolve_mono_font_family(cx),
+                WindowMaterial::default(),
+            )
+        };
 
     let yezi = build_yezi_theme(
         preference,
@@ -224,6 +249,7 @@ fn apply_state(
         appearance,
         ui_font_family,
         mono_font_family,
+        material,
     );
     cx.set_global(yezi.clone());
     sync_gpui_component_theme(&yezi, window, cx);
@@ -237,6 +263,32 @@ pub fn init(cx: &mut App) {
     motion::sync_with_system(cx);
 }
 
+/// 启用窗口材质，须在打开主窗口前调用。
+pub fn set_window_material(material: WindowMaterial, cx: &mut App) {
+    if YeziTheme::try_global(cx).is_none() {
+        init(cx);
+    }
+    cx.global_mut::<YeziTheme>().material = material;
+    let preference = YeziTheme::global(cx).preference;
+    sync_window_appearance(preference, None, cx);
+}
+
+/// 返回解析主题所需的系统深浅色。
+///
+/// 系统按窗口外观给材质上色，应用自选深浅色时须一并指定。指定后窗口报告的也是指定值，
+/// 所以跟随系统时先撤销，再直接问系统。
+fn sync_window_appearance(
+    preference: ThemePreference,
+    window: Option<&Window>,
+    cx: &App,
+) -> WindowAppearance {
+    if YeziTheme::try_global(cx).is_some_and(|theme| !theme.material.is_opaque()) {
+        cx.set_window_appearance(preference.window_appearance());
+        return cx.window_appearance();
+    }
+    window.map_or_else(|| cx.window_appearance(), Window::appearance)
+}
+
 /// 切换 `ThemePreference`（`Light` / `Dark` / `System`）并即时同步 `gpui_component::Theme`。
 pub fn set_theme_preference(
     preference: ThemePreference,
@@ -246,10 +298,7 @@ pub fn set_theme_preference(
     let (ui_scale, font_scale) = YeziTheme::try_global(cx)
         .map(|t| (t.ui_scale, t.font_scale))
         .unwrap_or_default();
-    let appearance = window
-        .as_ref()
-        .map(|w| w.appearance())
-        .unwrap_or_else(|| cx.window_appearance());
+    let appearance = sync_window_appearance(preference, window.as_deref(), cx);
     apply_state(preference, ui_scale, font_scale, appearance, window, cx);
 }
 
@@ -258,10 +307,7 @@ pub fn set_ui_scale(ui_scale: UiScale, window: Option<&mut Window>, cx: &mut App
     let (preference, font_scale) = YeziTheme::try_global(cx)
         .map(|t| (t.preference, t.font_scale))
         .unwrap_or_default();
-    let appearance = window
-        .as_ref()
-        .map(|w| w.appearance())
-        .unwrap_or_else(|| cx.window_appearance());
+    let appearance = sync_window_appearance(preference, window.as_deref(), cx);
     apply_state(preference, ui_scale, font_scale, appearance, window, cx);
 }
 
@@ -270,10 +316,7 @@ pub fn set_font_scale(font_scale: FontScale, window: Option<&mut Window>, cx: &m
     let (preference, ui_scale) = YeziTheme::try_global(cx)
         .map(|t| (t.preference, t.ui_scale))
         .unwrap_or_default();
-    let appearance = window
-        .as_ref()
-        .map(|w| w.appearance())
-        .unwrap_or_else(|| cx.window_appearance());
+    let appearance = sync_window_appearance(preference, window.as_deref(), cx);
     apply_state(preference, ui_scale, font_scale, appearance, window, cx);
 }
 
@@ -285,10 +328,7 @@ pub fn apply_theme_settings(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
-    let appearance = window
-        .as_ref()
-        .map(|w| w.appearance())
-        .unwrap_or_else(|| cx.window_appearance());
+    let appearance = sync_window_appearance(preference, window.as_deref(), cx);
     apply_state(preference, ui_scale, font_scale, appearance, window, cx);
 }
 
