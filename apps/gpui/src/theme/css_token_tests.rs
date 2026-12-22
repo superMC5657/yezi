@@ -1,8 +1,8 @@
 //! Parity against declarations read from the shipped stylesheet, not test copies.
 use crate::theme::{
-    FontScale, YeziPalette, YeziRadii, BASE_FONT_BASE, BASE_FONT_LG, BASE_FONT_MD, BASE_FONT_SM,
-    BASE_FONT_XL, BASE_FONT_XS, DEFAULT_ICON_BG, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR,
-    FONT_WEIGHT_SEMIBOLD,
+    FontScale, YeziPalette, YeziRadii, BASE_FONT_2XL, BASE_FONT_BASE, BASE_FONT_LG, BASE_FONT_MD,
+    BASE_FONT_SM, BASE_FONT_XL, BASE_FONT_XS, DEFAULT_ICON_BG, FONT_WEIGHT_MEDIUM,
+    FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD,
 };
 use gpui::{Hsla, Rgba};
 use std::collections::{BTreeMap, BTreeSet};
@@ -302,6 +302,7 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         ("--font-md", BASE_FONT_MD),
         ("--font-lg", BASE_FONT_LG),
         ("--font-xl", BASE_FONT_XL),
+        ("--font-2xl", BASE_FONT_2XL),
     ] {
         checked.insert(token);
         let value = resolve(css, token)?;

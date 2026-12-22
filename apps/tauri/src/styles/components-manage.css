@@ -8,74 +8,10 @@
   padding-bottom: 24px;
 }
 
-/* 1. 顶栏 Header（标题 + 摘要 + 主次分离按钮簇） */
-.manage-header {
+/* 1. 顶栏：宽度不足时按钮收成图标，由下方的容器查询控制 */
+.installed-view .page-header {
   container-type: inline-size;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: nowrap;
-  padding-top: 2px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.manage-header-main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.manage-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.manage-title-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  flex-shrink: 0;
-}
-
-.manage-title {
-  margin: 0;
-  font-size: var(--font-lg);
-  font-weight: 590;
-  letter-spacing: var(--letter-spacing-title);
-  color: var(--text-primary);
-  line-height: 1.25;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.manage-subtitle {
-  margin: 0;
-  padding-left: 34px;
-  font-size: var(--font-sm);
-  color: var(--text-tertiary);
-  letter-spacing: var(--letter-spacing-tight);
-  line-height: 1.4;
-}
-
-.manage-actions-cluster {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
+  margin-bottom: 4px;
 }
 
 /* 2. 筛选控制带（下划线筛选标签 + 排序 + 内联搜索框） */
@@ -899,12 +835,8 @@
 
 /* 顶栏：按钮只留图标（文字仍在 title / aria-label） */
 @container (max-width: 560px) {
-  .manage-actions-cluster .btn-fluent > span:not(.count-badge) {
+  .installed-view .page-header-actions .btn-fluent > span:not(.count-badge) {
     display: none;
-  }
-
-  .manage-subtitle {
-    padding-left: 0;
   }
 }
 

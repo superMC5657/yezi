@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo } from 'react';
-import { CountBadge } from '../components/CountBadge';
+import { PageHeader } from '../components/PageHeader';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -177,13 +177,7 @@ export const TrendsView: React.FC<TrendsViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="trends-view">
-      <div className="section-header trends-header">
-        <h3 className="section-title">
-          <TrendingUp size={18} strokeWidth={1.5} />
-          <span>{t('trends.title')}</span>
-          {!isLoading && !errorKind && <CountBadge value={displayItems.length} />}
-        </h3>
-      </div>
+      <PageHeader title={t('trends.title')} count={!isLoading && !errorKind ? displayItems.length : null} />
 
       <div className="trends-toolbar">
         <div className="trends-boards" role="tablist" aria-label={t('trends.title')}>

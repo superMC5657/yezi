@@ -73,54 +73,32 @@ impl Render for CategoriesView {
         let store_reset_hall = self.app_store.clone();
         let store_reset_sub = self.app_store.clone();
 
-        let header = h_flex()
-            .w_full()
-            .my(px(16.0))
-            .items_center()
-            .justify_between()
-            .gap(px(16.0))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Icon::new(current_meta.map(|m| m.icon).unwrap_or(YeziIcon::Tag))
-                            .size(px(18.0))
-                            .text_color(palette.text_primary),
-                    )
-                    .child(
-                        div()
-                            .text_color(palette.text_primary)
-                            .text_size(theme.typography.base)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .child(
-                                current_meta
-                                    .map(|m| t_static(locale, m.name_key))
-                                    .unwrap_or_else(|| t_static(locale, "categories.title")),
-                            ),
-                    )
-                    .child(CountBadge::new(if selected_cat.is_some() {
-                        selected_count
-                    } else {
-                        total_count
-                    })),
-            )
-            .when(selected_cat.is_some(), |this| {
-                this.child(
-                    Button::new("categories-back-to-hall")
-                        .secondary()
-                        .h(theme.space(28.0))
-                        .px(px(8.0))
-                        .text_size(theme.typography.sm)
-                        .icon(Icon::new(YeziIcon::ArrowLeft).size(px(13.0)))
-                        .label(t_static(locale, "categories.back_to_hall"))
-                        .on_click(move |_, _, cx| {
-                            let _ = view_back.update(cx, |this, cx| {
-                                this.select_category(None, cx);
-                            });
-                        }),
-                )
-            });
+        let mut header = PageHeader::new(
+            current_meta
+                .map(|m| t_static(locale, m.name_key))
+                .unwrap_or_else(|| t_static(locale, "categories.title")),
+        )
+        .count(if selected_cat.is_some() {
+            selected_count
+        } else {
+            total_count
+        });
+        if let Some(meta) = current_meta {
+            header = header.icon(meta.icon).actions(
+                Button::new("categories-back-to-hall")
+                    .secondary()
+                    .h(theme.space(28.0))
+                    .px(px(8.0))
+                    .text_size(theme.typography.sm)
+                    .icon(Icon::new(YeziIcon::ArrowLeft).size(px(13.0)))
+                    .label(t_static(locale, "categories.back_to_hall"))
+                    .on_click(move |_, _, cx| {
+                        let _ = view_back.update(cx, |this, cx| {
+                            this.select_category(None, cx);
+                        });
+                    }),
+            );
+        }
 
         if let Some(stats) = hall {
             // 分类大厅态：Bento 预览只查最高的几行，不复制目录。

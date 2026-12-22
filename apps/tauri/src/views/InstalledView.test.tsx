@@ -100,7 +100,7 @@ describe('InstalledView redesigned workbench', () => {
     expect(primaryButtons[0].textContent).toContain('检查更新');
 
     // 无更新时顶栏仅「检查更新」+「更多工具」2 个按钮，工具项收纳在「更多工具」菜单内
-    const headerButtons = container.querySelectorAll('.manage-actions-cluster > button, .manage-actions-cluster > div > button');
+    const headerButtons = container.querySelectorAll('.page-header-actions > button, .page-header-actions > div > button');
     expect(headerButtons.length).toBe(2);
     expect(headerButtons[0].textContent).toContain('检查更新');
     expect(headerButtons[1].getAttribute('aria-label')).toBe('更多工具');
@@ -251,7 +251,7 @@ describe('InstalledView redesigned workbench', () => {
     const primaryButtons = container.querySelectorAll('button.btn-primary');
     expect(primaryButtons.length).toBe(1);
     expect(primaryButtons[0].textContent).toBe('全部更新');
-    const headerButtons = container.querySelectorAll('.manage-actions-cluster > button, .manage-actions-cluster > div > button');
+    const headerButtons = container.querySelectorAll('.page-header-actions > button, .page-header-actions > div > button');
     expect(headerButtons.length).toBe(3);
     expect(headerButtons[0].className).toContain('btn-ghost');
     expect(headerButtons[0].className).toContain('btn-icon-only');

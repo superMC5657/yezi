@@ -2,10 +2,11 @@ import '../styles/components-launchpad.css';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
-import { BookOpen, FilePlus, Megaphone, Pin, Plus, RefreshCw, Rocket, SearchCheck, WifiOff } from 'lucide-react';
+import { BookOpen, FilePlus, Pin, Plus, RefreshCw, Rocket, SearchCheck, WifiOff } from 'lucide-react';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { tauriApi } from '../services/api';
 import { CountBadge } from '../components/CountBadge';
+import { PageHeader } from '../components/PageHeader';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { FlyoutMenu } from '../components/FlyoutMenu';
 import { StatusBanner } from '../components/StatusBanner';
@@ -277,28 +278,25 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="launchpad-view">
-      <div className="section-header launchpad-header">
-        <div>
-          <h3 className="section-title">
-            <Megaphone size={18} strokeWidth={1.5} />
-            <span>{t('launchpad.title')}</span>
-          </h3>
-          <p className="launchpad-subtitle">{t('launchpad.subtitle')}</p>
-        </div>
-        <div className="launchpad-header-actions">
-          <button
-            type="button"
-            className="btn-fluent btn-ghost btn-compact btn-icon-only"
-            title={t('launchpad.refresh')}
-            aria-label={t('launchpad.refresh')}
-            disabled={loading}
-            onClick={() => load(true)}
-          >
-            <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" className={loading ? 'icon-spin' : ''} />
-          </button>
-          {submitButton('header', 'secondary', 'right')}
-        </div>
-      </div>
+      <PageHeader
+        title={t('launchpad.title')}
+        subtitle={t('launchpad.subtitle')}
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn-fluent btn-ghost btn-compact btn-icon-only"
+              title={t('launchpad.refresh')}
+              aria-label={t('launchpad.refresh')}
+              disabled={loading}
+              onClick={() => load(true)}
+            >
+              <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" className={loading ? 'icon-spin' : ''} />
+            </button>
+            {submitButton('header', 'secondary', 'right')}
+          </>
+        }
+      />
 
       {feed?.is_stale && !loading && (
         <StatusBanner

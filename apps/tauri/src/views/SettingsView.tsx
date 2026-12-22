@@ -12,6 +12,7 @@ import { StorageSection } from './SettingsView/sections/StorageSection';
 import { NetworkDataSection, type ProxyTestResult } from './SettingsView/sections/NetworkDataSection';
 import { DataManagementSection } from './SettingsView/sections/DataManagementSection';
 import { AffinityPrivacyRow } from '../components/AffinityPrivacyRow';
+import { PageHeader } from '../components/PageHeader';
 import type { CatalogSync } from '../app/hooks/useCatalogSync';
 import { useCatalogEditor } from './SettingsView/useCatalogEditor';
 
@@ -217,33 +218,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <ViewShell viewClass="settings-view">
-      <div className="settings-header-bar">
-        <div className="settings-breadcrumb">
-          <span className="settings-breadcrumb-root">{t('nav.items.settings')}</span>
-          <span className="settings-breadcrumb-sep">/</span>
-          <span className="settings-breadcrumb-current">{t('settings.general_preferences')}</span>
-        </div>
-        <div className="settings-header-search">
-          <Search size={12} strokeWidth={1.5} />
-          <input
-            type="text"
-            value={settingsSearch}
-            onChange={(e) => setSettingsSearch(e.target.value)}
-            placeholder={t('settings.search_placeholder')}
-          />
-          {settingsSearch && (
-            <button
-              type="button"
-              className="settings-search-clear"
-              onClick={() => setSettingsSearch('')}
-              title={t('settings.search_clear')}
-              aria-label={t('settings.search_clear')}
-            >
-              <X size={12} strokeWidth={1.5} />
-            </button>
-          )}
-        </div>
-      </div>
+      <PageHeader
+        title={t('nav.items.settings')}
+        actions={
+          <div className="settings-header-search">
+            <Search size={12} strokeWidth={1.5} />
+            <input
+              type="text"
+              value={settingsSearch}
+              onChange={(e) => setSettingsSearch(e.target.value)}
+              placeholder={t('settings.search_placeholder')}
+            />
+            {settingsSearch && (
+              <button
+                type="button"
+                className="settings-search-clear"
+                onClick={() => setSettingsSearch('')}
+                title={t('settings.search_clear')}
+                aria-label={t('settings.search_clear')}
+              >
+                <X size={12} strokeWidth={1.5} />
+              </button>
+            )}
+          </div>
+        }
+      />
 
       {showAppearance && (
         <SettingsSection title={t('settings.appearance')}>

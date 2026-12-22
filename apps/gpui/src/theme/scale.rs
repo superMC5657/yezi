@@ -39,6 +39,7 @@ pub const BASE_FONT_BASE: f32 = 13.0;
 pub const BASE_FONT_MD: f32 = 14.0;
 pub const BASE_FONT_LG: f32 = 16.0;
 pub const BASE_FONT_XL: f32 = 18.0;
+pub const BASE_FONT_2XL: f32 = 22.0;
 
 /// GPUI 窗口基准 `rem` 尺寸（px）。
 pub const DEFAULT_REM_SIZE: f32 = 16.0;
@@ -202,6 +203,7 @@ pub struct YeziTypography {
     pub md: Pixels,
     pub lg: Pixels,
     pub xl: Pixels,
+    pub xxl: Pixels,
     pub rem_size: Pixels,
 }
 
@@ -222,6 +224,7 @@ impl YeziTypography {
             md: px(BASE_FONT_MD * text_zoom),
             lg: px(BASE_FONT_LG * text_zoom),
             xl: px(BASE_FONT_XL * text_zoom),
+            xxl: px(BASE_FONT_2XL * text_zoom),
             rem_size: rem_size_for(ui_scale),
         }
     }

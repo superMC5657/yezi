@@ -1,16 +1,6 @@
 /* components-categories.css · 分类浏览大厅（Bento 矩阵卡片 + 应用图标坞）。
  * 全部分类共用中性卡面与单一主色，分类之间以图标与名称区分。 */
 
-.categories-view .categories-hall-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-block-start: 16px;
-  margin-block-end: 16px;
-}
-
 /* 12 列 Bento 矩阵网格：
  * 桌面端首行 2 张旗舰大卡（各跨 6 列）+ 下方 2 行标准卡（每行 4 张，各跨 3 列），
  * 2 + 4 + 4 = 10 张全满对齐，无孤立尾卡；利用 subgrid 对齐同行卡片内部轨道。 */

@@ -13,7 +13,8 @@ use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppCardVariant, FeedbackState, FilterEmptyState, FilterEmptyVariant,
-    InlineConfirmState, InlineNotice, SegmentedControl, SegmentedOption, SegmentedSize, StatusTag,
+    InlineConfirmState, InlineNotice, PageHeader, SegmentedControl, SegmentedOption, SegmentedSize,
+    StatusTag,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{
@@ -808,7 +809,6 @@ impl Render for PendingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx).clone();
-        let palette = &theme.palette;
 
         let buckets = self.buckets(cx);
         let active_entries = buckets.entries_for(self.active_bucket);
@@ -1001,41 +1001,25 @@ impl Render for PendingView {
                 .into_any_element()
         };
 
+        let mut header = PageHeader::new(t(locale, "pending.title"));
+        if selected_entry.is_some() {
+            header = header.actions(
+                Button::new("pending-new-draft")
+                    .debug_selector(|| "pending-new-draft".into())
+                    .secondary()
+                    .small()
+                    .icon(Icon::new(YeziIcon::FilePlus2).size(px(13.0)))
+                    .label(t(locale, "pending.new_draft"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_new_draft(window, cx);
+                    })),
+            );
+        }
+
         v_flex()
             .id("pending-view")
             .w_full()
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(8.0))
-                    .mb(px(12.0))
-                    .child(
-                        Icon::new(YeziIcon::Inbox)
-                            .size(px(18.0))
-                            .text_color(palette.text_primary),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.lg)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "pending.title").to_string()),
-                    )
-                    .when(selected_entry.is_some(), |header| {
-                        header.child(
-                            Button::new("pending-new-draft")
-                                .debug_selector(|| "pending-new-draft".into())
-                                .secondary()
-                                .small()
-                                .icon(Icon::new(YeziIcon::FilePlus2).size(px(13.0)))
-                                .label(t(locale, "pending.new_draft"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_new_draft(window, cx);
-                                })),
-                        )
-                    }),
-            )
+            .child(header)
             .child(
                 div().mb(px(12.0)).child(
                     SegmentedControl::new(

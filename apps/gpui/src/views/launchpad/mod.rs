@@ -20,8 +20,8 @@ use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse};
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem, SegmentedControl,
-    SegmentedOption, StatusBanner,
+    CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem, PageHeader,
+    SegmentedControl, SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::LaunchpadDiscussionModal;
@@ -784,80 +784,37 @@ impl Render for LaunchpadView {
             self.state.loading || self.state.refreshing || self.state.has_pending_stars();
         let refresh_tip: SharedString = t(locale, "launchpad.refresh").into();
 
-        let header = div()
-            .w_full()
-            .mt(px(16.0))
-            .mb(px(16.0))
+        let header_actions = div()
             .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(12.0))
-            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(240.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                Icon::new(YeziIcon::Megaphone)
-                                    .size(px(18.0))
-                                    .text_color(palette.text_primary),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.base)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(t(locale, "launchpad.title")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.sm)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "launchpad.subtitle")),
-                    ),
-            )
-            .child(
-                div()
+                    .id("launchpad-refresh-btn")
+                    .size(theme.space(28.0))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .id("launchpad-refresh-btn")
-                            .size(theme.space(28.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radii.sm)
-                            .text_color(palette.text_secondary)
-                            .when(refresh_loading, |d| d.opacity(0.45).cursor_default())
-                            .when(!refresh_loading, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(palette.bg_hover).text_color(palette.text_primary)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.load_feed(true, cx);
-                                    }))
-                            })
-                            .tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(refresh_tip.clone())
-                                    .build(window, cx)
-                            })
-                            .child(Icon::new(YeziIcon::RefreshCw).size(px(13.0))),
-                    )
-                    .child(submit_menu),
-            );
+                    .justify_center()
+                    .rounded(theme.radii.sm)
+                    .text_color(palette.text_secondary)
+                    .when(refresh_loading, |d| d.opacity(0.45).cursor_default())
+                    .when(!refresh_loading, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_feed(true, cx);
+                            }))
+                    })
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(refresh_tip.clone()).build(window, cx)
+                    })
+                    .child(Icon::new(YeziIcon::RefreshCw).size(px(13.0))),
+            )
+            .child(submit_menu);
+        let header = PageHeader::new(t(locale, "launchpad.title"))
+            .subtitle(t(locale, "launchpad.subtitle"))
+            .actions(header_actions);
 
         let is_stale = self
             .state

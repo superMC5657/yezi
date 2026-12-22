@@ -3,7 +3,7 @@ import { VirtualFeed } from './shared/VirtualFeed';
 import '../styles/components-categories.css';
 import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useEffect, useMemo, useState } from 'react';
-import { CountBadge } from '../components/CountBadge';
+import { PageHeader } from '../components/PageHeader';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -19,7 +19,6 @@ import {
   BookOpen,
   Terminal,
   Gamepad2,
-  Tag,
   ArrowLeft,
   ArrowUpRight,
 } from 'lucide-react';
@@ -198,34 +197,25 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="categories-view">
-      {/* 顶部标题与返回控制 */}
-      <div className="section-header categories-hall-header">
-        <h3 className="section-title">
-          {selectedCategory && currentCategoryMeta ? (
-            <>
-              <currentCategoryMeta.Icon size={18} strokeWidth={1.5} />
-              <span>{t(currentCategoryMeta.nameKey)}</span>
-              <CountBadge value={selectedCategoryCount} />
-            </>
-          ) : (
-            <>
-              <Tag size={18} strokeWidth={1.5} />
-              <span>{t('categories.title')}</span>
-              <CountBadge value={categoryStats.totalCount} />
-            </>
-          )}
-        </h3>
-        {selectedCategory && (
-          <button
-            type="button"
-            className="btn-fluent btn-compact btn-secondary"
-            onClick={() => setSelectedCategory(null)}
-          >
-            <ArrowLeft size={13} strokeWidth={1.5} />
-            <span>{t('categories.back_to_hall')}</span>
-          </button>
-        )}
-      </div>
+      {selectedCategory && currentCategoryMeta ? (
+        <PageHeader
+          icon={<currentCategoryMeta.Icon size={20} strokeWidth={1.5} aria-hidden="true" />}
+          title={t(currentCategoryMeta.nameKey)}
+          count={selectedCategoryCount}
+          actions={
+            <button
+              type="button"
+              className="btn-fluent btn-compact btn-secondary"
+              onClick={() => setSelectedCategory(null)}
+            >
+              <ArrowLeft size={13} strokeWidth={1.5} />
+              <span>{t('categories.back_to_hall')}</span>
+            </button>
+          }
+        />
+      ) : (
+        <PageHeader title={t('categories.title')} count={categoryStats.totalCount} />
+      )}
 
       {!selectedCategory ? (
         <>

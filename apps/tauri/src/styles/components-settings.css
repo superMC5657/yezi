@@ -1,42 +1,6 @@
 /* components-settings.css · Linear Design System Settings */
 
-/* 设置页面顶部轻量导航条 */
-.settings-header-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 4px;
-  margin-bottom: 20px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.settings-breadcrumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-base);
-  line-height: 1.2;
-}
-
-.settings-breadcrumb-root {
-  color: var(--text-tertiary);
-  font-weight: var(--font-weight-regular);
-}
-
-.settings-breadcrumb-sep {
-  color: var(--text-tertiary);
-  opacity: 0.5;
-}
-
-.settings-breadcrumb-current {
-  color: var(--text-primary);
-  font-size: var(--font-md);
-  font-weight: var(--font-weight-semibold);
-}
-
+/* 页头右侧的设置项搜索框 */
 .settings-header-search {
   display: inline-flex;
   align-items: center;

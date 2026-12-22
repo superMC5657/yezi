@@ -911,6 +911,6 @@ describe('图标唯一通道：icon-ready → admitIconHit（无窗口总线）'
     await clickTrendsRefresh();
     await screen.findByText('acme/atlas enriched desc');
     expect(container.querySelector('.trends-empty')).toBeNull();
-    expect(container.querySelector('.section-title .count-badge')?.textContent).toBe('3');
+    expect(container.querySelector('.page-title .count-badge')?.textContent).toBe('3');
   });
 });

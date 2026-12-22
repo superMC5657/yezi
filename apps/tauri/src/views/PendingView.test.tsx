@@ -137,7 +137,7 @@ describe('PendingView grouping and empty states', () => {
     const { container } = await renderPending();
     expect(screen.getByText('暂无收录草稿')).toBeTruthy();
     // 新建入口置于空态提示，页头不包含新建入口
-    expect(container.querySelector('.pending-header')?.textContent).not.toContain('新建草稿');
+    expect(container.querySelector('.page-header')?.textContent).not.toContain('新建草稿');
     expect(screen.getByText('新建草稿')).toBeTruthy();
   });
 
@@ -154,7 +154,7 @@ describe('PendingView grouping and empty states', () => {
       entries: entries,
     });
     // 四个互斥顶层 Tab：草稿 / 本地收录 / 提交 / 归档；页头无计数
-    expect(container.querySelector('.pending-header .count-badge')).toBeNull();
+    expect(container.querySelector('.page-header .count-badge')).toBeNull();
     const tabs = Array.from(container.querySelectorAll('.segmented-item')).map((el) => el.textContent ?? '');
     expect(tabs).toEqual(['草稿 1', '本地收录 2', '提交 1', '归档 1']);
     // 默认草稿分组仅见 o/a
@@ -686,8 +686,8 @@ describe('PendingView 顶层三态切 Tab 联动（右侧详情/批量栏/操作
       gate: gateProvider,
     });
     // 页头无新建入口、无计数徽标
-    expect(container.querySelector('.pending-header')?.textContent).not.toContain('新建草稿');
-    expect(container.querySelector('.pending-header .count-badge')).toBeNull();
+    expect(container.querySelector('.page-header')?.textContent).not.toContain('新建草稿');
+    expect(container.querySelector('.page-header .count-badge')).toBeNull();
     // Tab 自带草稿/收录计数保留
     expect(container.querySelector('.segmented-group')?.textContent).toContain('草稿');
     expect(container.querySelectorAll('.segmented-item .count-badge')).toHaveLength(4);
@@ -811,8 +811,8 @@ describe('PendingView 顶层三态切 Tab 联动（右侧详情/批量栏/操作
       gate: gateProvider,
     });
     // 页头无计数徽标、无新建入口
-    expect(container.querySelector('.pending-header')?.textContent).not.toContain('新建草稿');
-    expect(container.querySelector('.pending-header .count-badge')).toBeNull();
+    expect(container.querySelector('.page-header')?.textContent).not.toContain('新建草稿');
+    expect(container.querySelector('.page-header .count-badge')).toBeNull();
     fireEvent.click(screen.getByText('o/draft'));
     expect(screen.getByTestId('pending-collect-local')).toBeTruthy();
     // 切到本地收录：旧选中清空，右侧回空态

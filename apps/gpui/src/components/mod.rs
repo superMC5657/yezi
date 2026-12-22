@@ -9,6 +9,7 @@ pub mod feedback;
 pub mod flyout_menu;
 pub mod interest_chips;
 pub mod markdown_view;
+pub mod page_header;
 pub mod segmented;
 pub mod selectable_text;
 pub mod status_tag;
@@ -46,6 +47,7 @@ pub use markdown_view::{
     validate_safe_external_url, CachedImageState, MarkdownRepoContext, MarkdownView,
     PreparedMarkdown,
 };
+pub use page_header::PageHeader;
 pub use segmented::{SegmentedControl, SegmentedOption, SegmentedSize, SegmentedVariant};
 pub use selectable_text::{is_plain_link_click, selectable_text, selectable_text_line};
 pub use status_tag::{

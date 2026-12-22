@@ -10,7 +10,9 @@ pub mod installed_row;
 pub mod manage_model;
 
 use crate::assets::YeziIcon;
-use crate::components::{CountLabel, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem};
+use crate::components::{
+    CountLabel, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem, PageHeader,
+};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
@@ -404,9 +406,7 @@ impl InstalledView {
         is_checking: bool,
         is_updating_all: bool,
         locale: Locale,
-        theme: &YeziTheme,
     ) -> AnyElement {
-        let palette = &theme.palette;
         let mut actions = h_flex().flex_shrink_0().items_center().gap(px(6.0));
         if has_updates {
             actions = actions
@@ -426,46 +426,8 @@ impl InstalledView {
         }
         actions = actions.child(self.render_header_overflow_menu(rules_count, share_ids, locale));
 
-        h_flex()
-            .w_full()
-            .items_start()
-            .justify_between()
-            .gap(px(16.0))
-            .pt(px(2.0))
-            .pb(px(12.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radii.sm)
-                            .bg(palette.bg_input)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .child(
-                                Icon::new(YeziIcon::Package)
-                                    .size(px(16.0))
-                                    .text_color(palette.text_secondary),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.lg)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "installed.title_label").to_string()),
-                    ),
-            )
-            .child(actions)
+        PageHeader::new(t(locale, "installed.title_label"))
+            .actions(actions)
             .into_any_element()
     }
 
@@ -1185,7 +1147,6 @@ impl Render for InstalledView {
             is_checking,
             is_updating_all,
             locale,
-            theme,
         );
         let progress_banner = is_checking.then(|| {
             render_check_progress_banner(library.update_check_progress.as_ref(), locale, theme)
@@ -1266,36 +1227,40 @@ impl Render for InstalledView {
             })
             .id("installed-view-root")
             .w_full()
-            .gap(px(12.0))
             .pb(px(24.0))
             .child(header)
-            .when_some(progress_banner, |this, banner| this.child(banner))
-            .when_some(filter_bar, |this, bar| this.child(bar))
-            .when_some(stale_error, |this, error| {
-                let store = self.app_store.clone();
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(crate::components::InlineNotice::new(
-                            crate::theme::NoticeTone::Warning,
-                            crate::i18n::t_args(
-                                locale,
-                                "installed.stale_inventory",
-                                &[("error", &error)],
-                            ),
-                        ))
-                        .child(
-                            Button::new("installed-retry-stale")
-                                .small()
-                                .secondary()
-                                .label(t(locale, "installed.retry_load"))
-                                .on_click(move |_, _, cx| {
-                                    store.update(cx, |s, cx| s.refresh_installed_apps(cx))
-                                }),
-                        ),
-                )
-            })
-            .child(body)
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .when_some(progress_banner, |this, banner| this.child(banner))
+                    .when_some(filter_bar, |this, bar| this.child(bar))
+                    .when_some(stale_error, |this, error| {
+                        let store = self.app_store.clone();
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .child(crate::components::InlineNotice::new(
+                                    crate::theme::NoticeTone::Warning,
+                                    crate::i18n::t_args(
+                                        locale,
+                                        "installed.stale_inventory",
+                                        &[("error", &error)],
+                                    ),
+                                ))
+                                .child(
+                                    Button::new("installed-retry-stale")
+                                        .small()
+                                        .secondary()
+                                        .label(t(locale, "installed.retry_load"))
+                                        .on_click(move |_, _, cx| {
+                                            store.update(cx, |s, cx| s.refresh_installed_apps(cx))
+                                        }),
+                                ),
+                        )
+                    })
+                    .child(body),
+            )
     }
 }
 

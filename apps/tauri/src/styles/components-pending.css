@@ -5,31 +5,6 @@
   overflow-x: hidden;
 }
 
-/* 页头与主操作 */
-.pending-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-}
-
-.pending-header-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.pending-header-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 4px;
-  font-size: calc(16px * var(--font-scale));
-  font-weight: var(--font-weight-semibold);
-  color: var(--text-primary);
-  letter-spacing: var(--letter-spacing-tight);
-}
-
 /* 左右分栏：宽屏列表（横向收窄至220~260px） + 编辑区并排；中小宽度上下堆叠。 */
 .pending-layout {
   display: grid;

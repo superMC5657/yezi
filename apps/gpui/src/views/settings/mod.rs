@@ -16,9 +16,10 @@ pub mod storage;
 pub mod updates_rules;
 
 use crate::assets::YeziIcon;
+use crate::components::PageHeader;
 use crate::i18n::{t, t_static, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewShell;
 use affinity_privacy::{matches_affinity_search, AffinityPrivacySection};
 use appearance::{matches_appearance_search, AppearanceSection};
@@ -419,110 +420,64 @@ impl Render for SettingsView {
             sections.push(self.data_backup.clone().into_any_element());
         }
 
+        let search_box = h_flex()
+            .w(px(200.0))
+            .h(theme.space(28.0))
+            .px(px(8.0))
+            .gap(px(6.0))
+            .items_center()
+            .rounded(theme.radii.sm)
+            .bg(palette.bg_fill_control)
+            .border_1()
+            .border_color(transparent_black())
+            .hover(|s| s.bg(palette.bg_fill_control_hover))
+            .child(
+                Icon::new(YeziIcon::Search)
+                    .size(px(12.0))
+                    .text_color(palette.text_tertiary),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(theme.typography.sm)
+                    .child(
+                        Input::new(&self.search_input)
+                            .appearance(false)
+                            .cleanable(false),
+                    ),
+            )
+            .when(!self.search_query.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id("settings-search-clear")
+                        .debug_selector(|| "settings-search-clear".into())
+                        .role(gpui::Role::Button)
+                        .aria_label(t(locale, "settings.search_clear"))
+                        .tab_index(0)
+                        .focus_visible(|style| {
+                            style.bg(palette.bg_hover).text_color(palette.text_primary)
+                        })
+                        .p(px(2.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radii.xs)
+                        .text_color(palette.text_tertiary)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_search(window, cx);
+                            window.focus(&this.search_input.read(cx).focus_handle(cx), cx);
+                        }))
+                        .child(Icon::new(YeziIcon::X).size(px(12.0))),
+                )
+            });
+
         v_flex()
             .id("settings-view")
             .w_full()
-            .child(
-                h_flex()
-                    .w_full()
-                    .mt(px(4.0))
-                    .mb(px(20.0))
-                    .pb(px(12.0))
-                    .border_b_1()
-                    .border_color(palette.border_subtle)
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(12.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.base)
-                                    .font_weight(FONT_WEIGHT_REGULAR)
-                                    .text_color(palette.text_tertiary)
-                                    .child(t_static(locale, "nav.items.settings")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.base)
-                                    .text_color(palette.text_tertiary)
-                                    .opacity(0.5)
-                                    .child("/"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(theme.typography.md)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(t_static(locale, "settings.general_preferences")),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w(px(200.0))
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .gap(px(6.0))
-                            .items_center()
-                            .rounded(theme.radii.sm)
-                            .bg(palette.bg_fill_control)
-                            .border_1()
-                            .border_color(transparent_black())
-                            .hover(|s| s.bg(palette.bg_fill_control_hover))
-                            .child(
-                                Icon::new(YeziIcon::Search)
-                                    .size(px(12.0))
-                                    .text_color(palette.text_tertiary),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(theme.typography.sm)
-                                    .child(
-                                        Input::new(&self.search_input)
-                                            .appearance(false)
-                                            .cleanable(false),
-                                    ),
-                            )
-                            .when(!self.search_query.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .id("settings-search-clear")
-                                        .debug_selector(|| "settings-search-clear".into())
-                                        .role(gpui::Role::Button)
-                                        .aria_label(t(locale, "settings.search_clear"))
-                                        .tab_index(0)
-                                        .focus_visible(|style| {
-                                            style
-                                                .bg(palette.bg_hover)
-                                                .text_color(palette.text_primary)
-                                        })
-                                        .p(px(2.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(theme.radii.xs)
-                                        .text_color(palette.text_tertiary)
-                                        .cursor_pointer()
-                                        .hover(|s| {
-                                            s.bg(palette.bg_hover).text_color(palette.text_primary)
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.clear_search(window, cx);
-                                            window.focus(
-                                                &this.search_input.read(cx).focus_handle(cx),
-                                                cx,
-                                            );
-                                        }))
-                                        .child(Icon::new(YeziIcon::X).size(px(12.0))),
-                                )
-                            }),
-                    ),
-            )
+            .child(PageHeader::new(t_static(locale, "nav.items.settings")).actions(search_box))
             .when(visible.any(), |this| {
                 this.child(v_flex().w_full().gap(px(24.0)).children(sections))
             })

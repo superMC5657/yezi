@@ -56,7 +56,7 @@ const MIGRATED_FILES = [
   '../views/pending/PendingListColumn.tsx',
   '../views/pending/PendingPreviewLane.tsx',
   '../views/pending/PendingRichCard.tsx',
-  '../views/manage/ManageHeader.tsx',
+  'PageHeader.tsx',
   '../views/manage/ManageFilterBar.tsx',
   '../views/manage/ManageMenuItem.tsx',
   '../views/InstalledView/InstalledItemActions.tsx',

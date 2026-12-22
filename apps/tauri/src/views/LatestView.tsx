@@ -5,11 +5,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import '../i18n';
-import { Clock, Calendar } from 'lucide-react';
+import { Calendar } from 'lucide-react';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { AppCard } from '../components/AppCard';
 import { SegmentedControl } from '../components/SegmentedControl';
-import { CountBadge } from '../components/CountBadge';
+import { PageHeader } from '../components/PageHeader';
 import {
   EMPTY_IDS,
   FilterEmptyState,
@@ -166,17 +166,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="latest-view">
-      <div className="section-header" style={{ marginBottom: '16px' }}>
-        <div>
-          <h3 className="section-title">
-            <Clock size={18} strokeWidth={1.5} />
-            <span>{t('latest.title')}</span>
-            {!loading && !error && totalCount !== null && (
-              <CountBadge value={totalCount} />
-            )}
-          </h3>
-        </div>
-      </div>
+      <PageHeader title={t('latest.title')} count={!loading && !error ? totalCount : null} />
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
         <SegmentedControl<LatestTimeWindow>

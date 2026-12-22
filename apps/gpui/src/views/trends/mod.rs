@@ -18,7 +18,7 @@ use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption, StatusBanner,
+    AppRowList, FilterEmptyState, PageHeader, SegmentedControl, SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::app_store::{AppStore, PlatformBackfillOutcome};
@@ -592,40 +592,14 @@ impl Render for TrendsView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        // Band 1: .section-header.trends-header
-        let title_band = div()
-            .w_full()
-            .mt(px(16.0))
-            .mb(px(8.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        Icon::new(YeziIcon::TrendingUp)
-                            .size(px(18.0))
-                            .text_color(palette.text_primary),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.typography.base)
-                            .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(t(locale, "trends.title")),
-                    )
-                    .when(count_ready, |this| {
-                        this.child(CountBadge::new(visible_count))
-                    }),
-            );
+        // Band 1: .page-header
+        let title_band =
+            PageHeader::new(t(locale, "trends.title")).count(count_ready.then_some(visible_count));
 
         // Band 2: .trends-toolbar (6-board segmented control)
         let toolbar_band = div()
             .w_full()
-            .my(px(8.0))
+            .mb(px(8.0))
             .flex()
             .items_center()
             .child(board_tabs);

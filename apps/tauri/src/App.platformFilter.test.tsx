@@ -583,7 +583,7 @@ async function expectLatest(expected: string[]): Promise<void> {
   await navigate('latest');
   await waitFor(() => {
     const root = viewRoot('latest-view');
-    expect(badgeText(root.querySelector('.section-title'))).toBe(String(expected.length));
+    expect(badgeText(root.querySelector('.page-title'))).toBe(String(expected.length));
     expect(cardNames(root)).toEqual([...expected].sort());
   });
 }
@@ -601,7 +601,7 @@ async function expectDevCategory(expected: string[]): Promise<void> {
   fireEvent.click(devCard);
   await waitFor(() => {
     const root = viewRoot('categories-view');
-    expect(badgeText(root.querySelector('.section-title'))).toBe(String(expected.length));
+    expect(badgeText(root.querySelector('.page-title'))).toBe(String(expected.length));
     expect(cardNames(root)).toEqual([...expected].sort());
   });
 }
@@ -697,11 +697,11 @@ describe('App cross-view counts match visible content', () => {
 
     await navigate('latest');
     await expectReset('latest-view');
-    expect(badgeText(viewRoot('latest-view').querySelector('.section-title'))).toBe('0');
+    expect(badgeText(viewRoot('latest-view').querySelector('.page-title'))).toBe('0');
 
     await navigate('categories');
     await expectReset('categories-view');
-    expect(badgeText(viewRoot('categories-view').querySelector('.section-title'))).toBe('0');
+    expect(badgeText(viewRoot('categories-view').querySelector('.page-title'))).toBe('0');
 
     await navigate('pending');
     await waitFor(() => {

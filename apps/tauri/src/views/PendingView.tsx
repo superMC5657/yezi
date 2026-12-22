@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CountLabel } from '../components/CountBadge';
+import { PageHeader } from '../components/PageHeader';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
@@ -472,14 +473,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="pending-view">
-      <div className="pending-header">
-        <div className="pending-header-info">
-          <h3 className="pending-header-title">
-            <Inbox size={18} strokeWidth={1.5} aria-hidden="true" />
-            <span>{t('pending.title')}</span>
-          </h3>
-        </div>
-      </div>
+      <PageHeader title={t('pending.title')} />
 
       <div className="segmented-group" role="tablist" aria-label={t('pending.title')} style={{ marginBottom: '12px' }}>
         {PENDING_GROUP_ORDER.map((id) => {

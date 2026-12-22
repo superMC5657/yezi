@@ -13,9 +13,9 @@ pub use palette::{
 pub use scale::{
     apply_window_rem_size, platform_mono_fonts, platform_ui_fonts, rem_size_for,
     resolve_mono_font_family, resolve_ui_font_family, ui_font_fallbacks, FontScale, UiScale,
-    YeziTypography, BASE_FONT_BASE, BASE_FONT_LG, BASE_FONT_MD, BASE_FONT_SM, BASE_FONT_XL,
-    BASE_FONT_XS, DEFAULT_REM_SIZE, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD,
-    LINUX_UI_FONTS, MACOS_UI_FONTS, MONO_FONTS, WINDOWS_UI_FONTS,
+    YeziTypography, BASE_FONT_2XL, BASE_FONT_BASE, BASE_FONT_LG, BASE_FONT_MD, BASE_FONT_SM,
+    BASE_FONT_XL, BASE_FONT_XS, DEFAULT_REM_SIZE, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR,
+    FONT_WEIGHT_SEMIBOLD, LINUX_UI_FONTS, MACOS_UI_FONTS, MONO_FONTS, WINDOWS_UI_FONTS,
 };
 
 use crate::app_runtime::YeziGlobal;

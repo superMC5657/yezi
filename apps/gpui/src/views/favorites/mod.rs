@@ -10,8 +10,8 @@ pub mod watch_releases_panel;
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppCard, AppCardVariant, EmptyState, FilterEmptyState, FilterEmptyVariant, SegmentedControl,
-    SegmentedOption, SegmentedSize,
+    AppCard, AppCardVariant, EmptyState, FilterEmptyState, FilterEmptyVariant, PageHeader,
+    SegmentedControl, SegmentedOption, SegmentedSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::selectors::count_platform_rows;
@@ -775,10 +775,11 @@ impl Render for FavoritesView {
         v_flex()
             .id("favorites-view")
             .w_full()
-            .gap(px(16.0))
+            .child(PageHeader::new(t(locale, "nav.items.favorites")))
             .child(
                 h_flex()
                     .w_full()
+                    .mb(px(16.0))
                     .items_center()
                     .justify_between()
                     .flex_wrap()

@@ -271,7 +271,7 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     );
     expect(devCard?.textContent).toContain('25 款可用');
     openCategory(container, '开发工具');
-    const badge = () => container.querySelector('.section-title .count-badge')?.textContent;
+    const badge = () => container.querySelector('.page-title .count-badge')?.textContent;
     expect(badge()).toBe('25');
     await act(async () => {
       resolvePage({ items: all.slice(0, 20), total: 25, has_more: true });
@@ -332,7 +332,7 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     expect(container.querySelectorAll('.category-bento-card.is-featured')).toHaveLength(2);
 
     // 标题角标总数仅计入 10 个预设分类（3，不含 external）。
-    expect(container.querySelector('.categories-hall-header .section-title .count-badge')?.textContent).toBe('3');
+    expect(container.querySelector('.page-title .count-badge')?.textContent).toBe('3');
 
     // 代表作图标坞：无图时铺中性底板，不使用数据里的 icon_bg 配色。
     const iconContainer = container.querySelector('.category-dock-item .app-icon-container') as HTMLElement | null;

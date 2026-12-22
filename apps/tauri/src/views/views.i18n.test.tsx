@@ -108,7 +108,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
       );
 
       expect(screen.getByText('我的应用')).toBeTruthy();
-      expect(document.querySelector('.manage-title .count-badge')).toBeNull();
+      expect(document.querySelector('.page-title .count-badge')).toBeNull();
       // 空列表态本身有一个「扫描本地」，顶栏工具收在「更多工具」菜单里
       expect(screen.getAllByRole('button', { name: '扫描本地' })).toHaveLength(1);
       expect(screen.getByText('暂无已安装应用')).toBeTruthy();
@@ -129,7 +129,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
       );
 
       expect(screen.getByText('My Apps')).toBeTruthy();
-      expect(document.querySelector('.manage-title .count-badge')).toBeNull();
+      expect(document.querySelector('.page-title .count-badge')).toBeNull();
       expect(screen.getAllByRole('button', { name: 'Scan Local' })).toHaveLength(1);
       expect(screen.getByText('No Installed Apps')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'More Tools' }));
@@ -376,7 +376,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
       );
 
       fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
-      const badge = container.querySelector('.manage-actions-cluster .count-badge');
+      const badge = container.querySelector('.page-header-actions .count-badge');
       expect(badge).toBeTruthy();
       expect(badge?.textContent).toBe('2');
     });

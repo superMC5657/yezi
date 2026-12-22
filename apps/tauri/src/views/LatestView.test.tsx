@@ -41,7 +41,7 @@ function makeSummary(id: string, name: string, addedAt?: string, stars: number =
 
 /** 标题上的数量角标文本（总数取后端 total，而非已加载页长） */
 function titleCount(): string | undefined {
-  return document.querySelector('.section-title .count-badge')?.textContent ?? undefined;
+  return document.querySelector('.page-title .count-badge')?.textContent ?? undefined;
 }
 
 describe('LatestView component', () => {

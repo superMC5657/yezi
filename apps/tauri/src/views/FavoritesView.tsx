@@ -9,6 +9,7 @@ import '../i18n';
 import { AppCard } from '../components/AppCard';
 import { EmptyState } from '../components/EmptyState';
 import { SegmentedControl } from '../components/SegmentedControl';
+import { PageHeader } from '../components/PageHeader';
 import { AppSummary, WatchUpdatedPayload } from '../types';
 import { EMPTY_IDS, FilterEmptyState, ViewAppActions, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
 import { libraryFields, useAppContextProps } from '../app/AppContext';
@@ -177,6 +178,8 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
   useQueueSearchIcons(watchedApps);
   return (
     <ViewShell viewClass="favorites-view">
+      <PageHeader title={t('nav.items.favorites')} />
+
       {/* 标签导航栏（Linear Segmented Control） */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
         <SegmentedControl

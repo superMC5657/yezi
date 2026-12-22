@@ -3,7 +3,7 @@
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    featured_grid_columns, AppCard, AppRowList, CountBadge, FeaturedGridVariant, FilterEmptyState,
+    featured_grid_columns, AppCard, AppRowList, FeaturedGridVariant, FilterEmptyState, PageHeader,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::selectors::count_platform_rows;

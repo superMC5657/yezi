@@ -62,7 +62,7 @@ import { lazyNamed } from '../lib/lazyNamed';
 import { queueAssembledRowIcons } from '../services/iconStore';
 import { normalizeId, parseCanonicalCoord } from '../services/normalizeId';
 import { AppIconFrame } from '../components/AppIconFrame';
-import { ManageHeader } from './manage/ManageHeader';
+import { PageHeader } from '../components/PageHeader';
 import { ManageFilterBar, type ManageFilterTab } from './manage/ManageFilterBar';
 import { ManageMenuItem } from './manage/ManageMenuItem';
 import { FlyoutMenu } from '../components/FlyoutMenu';
@@ -459,8 +459,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="installed-view manage-view">
-      <ManageHeader
-        icon={<Package size={16} strokeWidth={1.5} />}
+      <PageHeader
         title={t('installed.title_label')}
         actions={
           <>

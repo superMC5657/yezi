@@ -1,10 +1,10 @@
 //! 最新视图（`LatestView`）：7d / 30d / 90d 收录时间窗与「最近更新」、后端 `allowed_ids` 预过滤分页、
-//! `matched_ids` 侧栏平台分布上报、精确 `CountBadge` 与空态分流。
+//! `matched_ids` 侧栏平台分布上报、标题角标精确计数与空态分流。
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppCard, AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
+    AppCard, AppRowList, FilterEmptyState, PageHeader, SegmentedControl, SegmentedOption,
 };
 use crate::i18n::{t_args, t_static, Locale};
 use crate::stores::selectors::count_platform_rows;
@@ -414,32 +414,8 @@ impl Render for LatestView {
             .id("latest-view")
             .w_full()
             .child(
-                h_flex()
-                    .w_full()
-                    .mt(px(16.0))
-                    .mb(px(16.0))
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                Icon::new(YeziIcon::Clock)
-                                    .size(px(18.0))
-                                    .text_color(palette.text_primary),
-                            )
-                            .child(
-                                div()
-                                    .text_color(palette.text_primary)
-                                    .text_size(theme.typography.base)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .child(t_static(locale, "latest.title")),
-                            )
-                            .when(show_count_badge, |this| {
-                                this.child(CountBadge::new(badge_val))
-                            }),
-                    ),
+                PageHeader::new(t_static(locale, "latest.title"))
+                    .count(show_count_badge.then_some(badge_val)),
             )
             .child(
                 h_flex()
