@@ -14,12 +14,17 @@ members = [
     "apps/tauri/src-tauri",
     "xtask",
 ]
+exclude = ["apps/gpui/vendor"]
 default-members = ["apps/gpui", "apps/tauri/src-tauri"]
 
 [workspace.package]
 version = "0.3.2"
 edition = "2021"
 license = "GPL-3.0-only"
+
+# 带本地补丁的 GPUI Windows 平台层，补丁清单见 apps/gpui/vendor/README.md
+[patch.crates-io]
+gpui_platform_windows = { path = "apps/gpui/vendor/gpui_platform_windows" }
 
 [workspace.dependencies]
 yezi-model = { path = "crates/yezi-model" }

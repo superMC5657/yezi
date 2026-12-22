@@ -15,3 +15,7 @@ If you wish to integrate YeZi into a proprietary product, distribute a closed-so
 The `GPL-3.0-only` license applies only to copyright in the source code and does not grant any rights to the **YeZi** name, domain (`yezi-webx.pages.dev`), or official icons and visual assets (`assets/brand/app-icon.svg`, `assets/brand/app-icon-small.svg`, `assets/brand/icons/*`).
 
 Modified or forked distributions must replace the official `YeZi` name and icons with distinct branding so users are not misled about the origin or official integrity of the binaries.
+
+## Third-Party Source in This Repository
+
+`apps/gpui/vendor/gpui_platform_windows` is a modified copy of the `gpui_platform_windows` 0.3.0 crate, Copyright 2022 - 2025 Zed Industries, Inc., licensed under the Apache License, Version 2.0 (`apps/gpui/vendor/gpui_platform_windows/LICENSE-APACHE`). The changes are listed in `apps/gpui/vendor/README.md`.
