@@ -30,6 +30,7 @@ use windows::{
 
 use crate::direct_manipulation::DirectManipulationHandler;
 use crate::graphics::{GraphicsRenderer, GraphicsSession};
+use crate::wheel_glide::WheelGlide;
 use crate::*;
 use gpui::*;
 
@@ -66,6 +67,8 @@ pub struct WindowsWindowState {
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
     pub direct_manipulation: DirectManipulationHandler,
+    /// YeZi: mouse wheel notches still gliding in, with the modifiers they were turned with.
+    pub(crate) wheel_glide: Cell<Option<(WheelGlide, Modifiers)>>,
 
     pub(crate) renderer: RefCell<GraphicsRenderer>,
     /// Set when the next `draw_window` call must be treated as a forced
@@ -196,6 +199,7 @@ impl WindowsWindowState {
             hwnd,
             draw_coordinator,
             direct_manipulation,
+            wheel_glide: Cell::new(None),
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
         })

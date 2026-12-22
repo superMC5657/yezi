@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
+use std::{cell::Cell, rc::Rc, sync::atomic::Ordering, time::Instant};
 
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -19,6 +19,7 @@ use windows::{
 
 #[cfg(feature = "d3d11")]
 use crate::graphics::GraphicsSession;
+use crate::wheel_glide::WheelGlide;
 use crate::*;
 use gpui::*;
 
@@ -560,10 +561,6 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         let modifiers = current_modifiers();
-
-        let Some(mut func) = self.state.callbacks.input.take() else {
-            return Some(1);
-        };
         let scale_factor = self.state.scale_factor.get();
         let wheel_scroll_amount = match modifiers.shift {
             true => self
@@ -580,6 +577,16 @@ impl WindowsWindowInner {
 
         let wheel_distance =
             (wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_amount as f32;
+        let lines = match modifiers.shift {
+            true => [wheel_distance, 0.0],
+            false => [0.0, wheel_distance],
+        };
+        if self.glide_wheel(wparam.signed_hiword(), lines, modifiers) {
+            return Some(0);
+        }
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return Some(1);
+        };
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -587,16 +594,7 @@ impl WindowsWindowInner {
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
         let input = PlatformInput::Scroll(ScrollEvent {
             position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
-            delta: ScrollDelta::Lines(match modifiers.shift {
-                true => Point {
-                    x: wheel_distance,
-                    y: 0.0,
-                },
-                false => Point {
-                    y: wheel_distance,
-                    x: 0.0,
-                },
-            }),
+            delta: ScrollDelta::Lines(point(lines[0], lines[1])),
             modifiers,
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,
@@ -613,9 +611,7 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        let Some(mut func) = self.state.callbacks.input.take() else {
-            return Some(1);
-        };
+        let modifiers = current_modifiers();
         let scale_factor = self.state.scale_factor.get();
         let wheel_scroll_chars = self
             .system_settings()
@@ -625,6 +621,13 @@ impl WindowsWindowInner {
 
         let wheel_distance =
             (-wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_chars as f32;
+        let lines = [wheel_distance, 0.0];
+        if self.glide_wheel(wparam.signed_hiword(), lines, modifiers) {
+            return Some(0);
+        }
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return Some(1);
+        };
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -636,7 +639,7 @@ impl WindowsWindowInner {
                 x: wheel_distance,
                 y: 0.0,
             }),
-            modifiers: current_modifiers(),
+            modifiers,
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,
         });
@@ -644,6 +647,66 @@ impl WindowsWindowInner {
         self.state.callbacks.input.set(Some(func));
 
         if handled { Some(0) } else { Some(1) }
+    }
+
+    /// YeZi: takes a wheel message to scroll it smoothly over the next frames, and returns whether
+    /// it did. Precision touchpads and high-resolution wheels already send finer steps than a
+    /// notch, and Ctrl, Alt and Win give the wheel other meanings, so those scroll at once, as does
+    /// everything when the system turns animations off.
+    fn glide_wheel(&self, delta: i16, lines: [f32; 2], modifiers: Modifiers) -> bool {
+        let glides = delta % WHEEL_DELTA as i16 == 0
+            && !(modifiers.control || modifiers.alt || modifiers.platform)
+            && client_area_animation_enabled();
+        let now = Instant::now();
+        let mut gliding = self.state.wheel_glide.take();
+        if let Some((glide, turned_with)) = &mut gliding
+            && (!glides || *turned_with != modifiers)
+        {
+            self.scroll_lines(glide.finish(), *turned_with);
+            gliding = None;
+        }
+        if !glides {
+            return false;
+        }
+        let glide = match gliding {
+            Some((mut glide, _)) => {
+                glide.push(lines, now);
+                glide
+            }
+            None => WheelGlide::new(lines, now),
+        };
+        self.state.wheel_glide.set(Some((glide, modifiers)));
+        true
+    }
+
+    /// YeZi: scrolls this frame's part of the wheel's glide (see `glide_wheel`).
+    fn step_wheel_glide(&self) {
+        let Some((mut glide, modifiers)) = self.state.wheel_glide.take() else {
+            return;
+        };
+        let lines = glide.step(Instant::now());
+        if !glide.is_done() {
+            self.state.wheel_glide.set(Some((glide, modifiers)));
+        }
+        self.scroll_lines(lines, modifiers);
+    }
+
+    /// YeZi: scrolls whatever is under the pointer now, which may have moved during the glide.
+    fn scroll_lines(&self, lines: [f32; 2], modifiers: Modifiers) {
+        if lines == [0.0, 0.0] {
+            return;
+        }
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return;
+        };
+        func(PlatformInput::Scroll(ScrollEvent {
+            position: self.state.mouse_position.get(),
+            delta: ScrollDelta::Lines(point(lines[0], lines[1])),
+            modifiers,
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        }));
+        self.state.callbacks.input.set(Some(func));
     }
 
     fn retrieve_caret_position(&self) -> Option<POINT> {
@@ -1422,6 +1485,7 @@ impl WindowsWindowInner {
                 self.state.callbacks.input.set(Some(func));
             }
         }
+        self.step_wheel_glide();
 
         let force_render = force_render || self.state.force_render_pending.take();
         if force_render {
@@ -1832,6 +1896,21 @@ pub(crate) fn current_modifiers() -> Modifiers {
         platform: is_virtual_key_pressed(VK_LWIN) || is_virtual_key_pressed(VK_RWIN),
         function: false,
     }
+}
+
+/// YeZi: whether Windows' "Show animations" setting is on.
+fn client_area_animation_enabled() -> bool {
+    let mut enabled = windows::core::BOOL(1);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+    }
+    .log_err();
+    enabled.as_bool()
 }
 
 #[inline]
