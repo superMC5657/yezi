@@ -29,7 +29,9 @@ pub const TWO_COLUMN_MIN_WIDTH: f32 = 440.0;
 /// 主列表与视图内容区的最大宽度（`min(100%, 1600px)`）。
 pub const APP_ROW_LIST_MAX_WIDTH: f32 = 1600.0;
 /// 紧凑行列表行间距（4px）。
-pub const APP_ROW_GAP_PX: f32 = 4.0;
+pub const APP_ROW_GAP_PX: f32 = 2.0;
+/// 应用行的行高加行距（48 + 2px），供虚拟列表预估尚未测量的行。
+pub const APP_ROW_PITCH_PX: f32 = 50.0;
 
 /// 卡片和内部控件各自参与 Tab 顺序。GPUI 只把当前焦点的 Enter/Space 转为
 /// 一次 on_click；内描边不改变布局，也不会被父容器的裁剪区截掉。
@@ -1196,21 +1198,17 @@ impl RenderOnce for AppCard {
                 .w_full()
                 .min_w_0()
                 .min_h(theme.space(36.0))
-                .px(px(12.0))
-                .py(px(4.0))
+                // 平铺在页面底色上，悬停才填充；透明边框留给键盘焦点描边
+                .px(px(7.0))
+                .py(px(5.0))
                 .gap(px(10.0))
                 .items_center()
                 .justify_between()
-                .rounded(theme.radii.lg)
+                .rounded(theme.radii.xl)
                 .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.bg_card)
-                .when(!theme.is_dark(), |d| d.shadow_2xs())
+                .border_color(gpui::transparent_black())
                 .cursor_pointer()
-                .hover(|s| {
-                    s.bg(palette.bg_card_hover)
-                        .border_color(palette.border_highlight)
-                })
+                .hover(|s| s.bg(palette.bg_hover))
                 .on_click(move |_, window, cx| {
                     card_detail_cb(&click_app_id, window, cx);
                 })
@@ -1308,11 +1306,10 @@ impl RenderOnce for AppCard {
                 .min_w_0()
                 .p(px(16.0))
                 .gap(px(8.0))
-                .rounded(theme.radii.lg)
+                .rounded(theme.radii.xl)
                 .border_1()
                 .border_color(palette.border_subtle)
                 .bg(palette.bg_card)
-                .when(!theme.is_dark(), |d| d.shadow_2xs())
                 .cursor_pointer()
                 .hover(|s| {
                     s.bg(palette.bg_card_hover)
@@ -1487,7 +1484,7 @@ impl RenderOnce for AppRowList {
 
         if self.sizing_behavior == ListSizingBehavior::Infer && self.scroll_handle.is_none() {
             let theme = YeziTheme::global(_cx);
-            let pitch = theme.space(50.);
+            let pitch = theme.space(APP_ROW_PITCH_PX);
             let gap = theme.space(APP_ROW_GAP_PX);
             let list = crate::views::viewport::Viewport::new(
                 self.id,

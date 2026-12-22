@@ -166,11 +166,10 @@ impl Render for CategoriesView {
                         .min_w_0()
                         .p(px(card_pad))
                         .gap(px(12.0))
-                        .rounded(theme.radii.lg)
+                        .rounded(theme.radii.xl)
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
-                        .when(!theme.is_dark(), |d| d.shadow_2xs())
                         .when(count == 0, |this| this.opacity(0.58))
                         .cursor_pointer()
                         .hover(|s| {

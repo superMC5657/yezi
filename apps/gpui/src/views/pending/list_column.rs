@@ -155,47 +155,17 @@ pub fn render_pending_list_column(
 
             h_flex()
                 .id(SharedString::from(format!("pending-list-row-{ix}")))
-                .relative()
                 .w_full()
                 .items_start()
                 .gap(px(8.0))
-                .py(px(8.0))
-                .pl(px(12.0))
-                .pr(px(8.0))
-                .rounded(theme.radii.sm)
-                .border_1()
+                .p(px(9.0))
+                .rounded(theme.radii.lg)
                 .cursor_pointer()
-                .border_color(if is_selected {
-                    palette.border_highlight
-                } else {
-                    palette.border_subtle
-                })
-                .bg(if is_selected {
-                    palette.bg_nav_active
-                } else {
-                    palette.bg_card
-                })
-                .hover(|s| {
-                    if is_selected {
-                        s
-                    } else {
-                        s.bg(palette.bg_card_hover)
-                    }
-                })
+                // 与侧边栏导航同一套选中态：只用填充色区分
+                .when(is_selected, |this| this.bg(palette.bg_nav_active))
+                .when(!is_selected, |this| this.hover(|s| s.bg(palette.bg_hover)))
                 .on_click(move |_, window, cx| {
                     on_click(&entry_id, window, cx);
-                })
-                .when(is_selected, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .left(px(3.0))
-                            .top(px(8.0))
-                            .bottom(px(8.0))
-                            .w(px(2.5))
-                            .rounded(px(2.0))
-                            .bg(palette.text_primary),
-                    )
                 })
                 .child(div().mt(px(1.0)).flex_shrink_0().child(icon))
                 .child(
@@ -263,7 +233,7 @@ pub fn render_pending_list_column(
         .id("pending-list-column")
         .w(px(240.0))
         .flex_shrink_0()
-        .gap(px(6.0))
+        .gap(px(2.0))
         .children(rows)
         .into_any_element()
 }

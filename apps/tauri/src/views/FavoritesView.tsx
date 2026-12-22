@@ -180,7 +180,7 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
     <ViewShell viewClass="favorites-view">
       <PageHeader title={t('nav.items.favorites')} />
 
-      {/* 标签导航栏（Linear Segmented Control） */}
+      {/* 标签导航栏 */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
         <SegmentedControl
           value={activeTab}

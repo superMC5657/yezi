@@ -11,7 +11,7 @@ use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppCardVariant, EmptyState, FilterEmptyState, FilterEmptyVariant, PageHeader,
-    SegmentedControl, SegmentedOption, SegmentedSize,
+    SegmentedControl, SegmentedOption, SegmentedSize, APP_ROW_GAP_PX, APP_ROW_PITCH_PX,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::selectors::count_platform_rows;
@@ -566,6 +566,7 @@ fn summary_grid(
     key: impl Fn(usize) -> String + 'static,
 ) -> AnyElement {
     let theme = YeziTheme::global(cx);
+    let gap = theme.space(APP_ROW_GAP_PX);
     div()
         .w_full()
         .mb(px(20.0))
@@ -573,7 +574,7 @@ fn summary_grid(
             crate::views::viewport::Viewport::new(
                 prefix,
                 len,
-                theme.space(50.),
+                theme.space(APP_ROW_PITCH_PX),
                 move |ix, _, _, cx| {
                     let Some(app) = resolve(ix, cx) else {
                         return div().into_any_element();
@@ -590,7 +591,7 @@ fn summary_grid(
                     }
                     div()
                         .w_full()
-                        .when(ix + 1 < len, |this| this.pb(px(4.0)))
+                        .when(ix + 1 < len, |this| this.pb(gap))
                         .child(card)
                         .into_any_element()
                 },

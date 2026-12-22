@@ -10,6 +10,7 @@ pub mod flyout_menu;
 pub mod interest_chips;
 pub mod markdown_view;
 pub mod page_header;
+pub(crate) mod panel_row;
 pub mod segmented;
 pub mod selectable_text;
 pub mod status_tag;
@@ -19,7 +20,8 @@ pub use app_card::{
     is_placeholder_description, localized_category_label, resolve_install_action,
     resolve_move_in_state, AppCard, AppCardVariant, AppRowList, FeaturedCardGrid,
     FeaturedGridVariant, InstallActionButton, InstallActionKind, InstallStatus, MoveInState,
-    APP_ROW_GAP_PX, APP_ROW_LIST_MAX_WIDTH, FOUR_COLUMN_CONTENT_WIDTH, TWO_COLUMN_MIN_WIDTH,
+    APP_ROW_GAP_PX, APP_ROW_LIST_MAX_WIDTH, APP_ROW_PITCH_PX, FOUR_COLUMN_CONTENT_WIDTH,
+    TWO_COLUMN_MIN_WIDTH,
 };
 
 pub use app_icon::{

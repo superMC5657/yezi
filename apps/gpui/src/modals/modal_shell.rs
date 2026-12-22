@@ -1,4 +1,4 @@
-//! 标准模态弹窗卡片框（`ModalShell`）：遵循 Linear D4 表面层级、12px 对话框圆角、hairline 边框与统一 header / scrollable body / footer 结构。
+//! 标准模态弹窗卡片框（`ModalShell`）：遵循 D4 表面层级、12px 对话框圆角、hairline 边框与统一 header / scrollable body / footer 结构。
 
 use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};

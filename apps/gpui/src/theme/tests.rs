@@ -1,4 +1,4 @@
-//! Linear D4 主题令牌、排版缩放与静态硬编码色守卫测试。
+//! D4 主题令牌、排版缩放与静态硬编码色守卫测试。
 
 use super::*;
 use gpui::{px, AppContext as _, EmptyView, TestAppContext, WindowAppearance};

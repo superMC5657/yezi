@@ -1,4 +1,4 @@
-/* components-settings.css · Linear Design System Settings */
+/* components-settings.css · 设置页 */
 
 /* 页头右侧的设置项搜索框 */
 .settings-header-search {
@@ -81,23 +81,22 @@
 .settings-group {
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   margin-bottom: 16px;
   overflow: hidden;
-  box-shadow: var(--shadow-rest);
   position: relative;
   transition: border-color 0.1s var(--ease-smooth);
 }
 
 .settings-group .settings-row:first-child,
 #settings-account:first-child .settings-row {
-  border-top-left-radius: var(--radius-lg);
-  border-top-right-radius: var(--radius-lg);
+  border-top-left-radius: calc(var(--radius-xl) - 1px);
+  border-top-right-radius: calc(var(--radius-xl) - 1px);
 }
 
 .settings-group .settings-row:last-child {
-  border-bottom-left-radius: var(--radius-lg);
-  border-bottom-right-radius: var(--radius-lg);
+  border-bottom-left-radius: calc(var(--radius-xl) - 1px);
+  border-bottom-right-radius: calc(var(--radius-xl) - 1px);
   border-bottom: none;
 }
 

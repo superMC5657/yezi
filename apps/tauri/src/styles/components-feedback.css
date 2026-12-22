@@ -1,4 +1,4 @@
-/* components-feedback.css · Linear Design System Feedback Elements */
+/* components-feedback.css · 反馈与空状态 */
 @keyframes skeletonPulse {
   0% {
     opacity: 0.3;
@@ -73,7 +73,7 @@
   padding: 48px 24px;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   box-sizing: border-box;
 }
 

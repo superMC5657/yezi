@@ -6,6 +6,7 @@
 
 - [卸载、残留与恢复](guides/uninstall.md) 说明双端的单文件管理、用户 PATH、卸载与恢复。外部程序的授权例外见 [ADR-0039](adr/0039-external-single-file-consent.md)。
 - [数量显示](guides/count-display.md) 规定 Tauri 和 GPUI 如何展示计数。
+- [界面外观](adr/0040-neutral-flat-interface.md) 规定双端共用的层级、圆角、列表与页面标题规则。
 - [通知与操作反馈](guides/notifications.md) 说明如何选择提示方式和显示位置。
 - [日志](guides/logging.md) 说明日志级别、模块标签和输出规则。
 

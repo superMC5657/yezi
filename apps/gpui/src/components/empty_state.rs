@@ -119,7 +119,7 @@ impl RenderOnce for EmptyState {
             .bg(palette.bg_card)
             .border_1()
             .border_color(palette.border_subtle)
-            .rounded(theme.radii.lg)
+            .rounded(theme.radii.xl)
             .when_some(self.icon, |this, icon| {
                 this.child(
                     div()

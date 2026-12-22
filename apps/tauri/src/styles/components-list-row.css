@@ -1,10 +1,10 @@
-/* components-list-row.css · Linear Design System List Rows */
-/* Linear 标准行列表规范（精选 / 趋势 / 已安装 / 更新）：行 4px 12px / 间距 10px / 最小高 36px，列表 gap 4px */
+/* components-list-row.css · 列表行 */
+/* 行密度取 --list-row-* 变量，行距 2px；GPUI 端的对应值在 components/app_card.rs（CompactRow、APP_ROW_GAP_PX）。 */
 .fluent-list-container,
 .installed-list-container {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   width: 100%;
   min-width: 0;
   align-items: stretch;
@@ -13,18 +13,16 @@
 .fluent-list-row,
 .installed-list-row,
 .app-card.fluent-list-row {
-  background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg) !important;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xl);
   padding: var(--list-row-padding) !important;
   display: flex !important;
   flex-direction: row !important;
   align-items: center !important;
   justify-content: space-between !important;
   gap: var(--list-row-gap) !important;
-  box-shadow: var(--shadow-rest);
-  transition: background 0.12s var(--ease-smooth),
-              border-color 0.12s var(--ease-smooth);
+  transition: background 0.12s var(--ease-smooth);
   position: relative;
   box-sizing: border-box;
   min-height: var(--list-row-min-height);
@@ -37,8 +35,7 @@
 .fluent-list-row:hover,
 .installed-list-row:hover,
 .app-card.fluent-list-row:hover {
-  background: var(--bg-card-hover);
-  border-color: var(--border-highlight);
+  background: var(--bg-acrylic-hover);
 }
 
 /* 内容区块与行式网格布局 */
@@ -60,11 +57,10 @@
   letter-spacing: -0.015em;
 }
 
-/* Linear 紧凑行式列表 */
 .app-grid {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   margin-bottom: 20px;
   width: 100%;
   min-width: 0;

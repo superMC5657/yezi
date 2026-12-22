@@ -805,6 +805,20 @@
   gap: 8px;
 }
 
+/* 弹窗内的列表行带自己的卡面 */
+.fluent-list-row.import-row,
+.fluent-list-row.rules-row {
+  background: var(--bg-acrylic-card);
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.fluent-list-row.import-row:hover,
+.fluent-list-row.rules-row:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-highlight);
+}
+
 .fluent-list-row.import-row {
   padding: 12px 16px !important;
   justify-content: flex-start !important;
@@ -937,7 +951,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  box-shadow: var(--shadow-rest);
 }
 
 .install-action-left {
@@ -1066,6 +1079,12 @@
 
 /* 规则管理行：名称/ID 一行、状态标签+生效时间一行，操作区固定在右侧不换行；
    超长版本号与 ID 截断为省略号（悬停 title 显示全文），保证每行等高 */
+.rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .fluent-list-row.rules-row {
   padding: 12px !important;
   justify-content: flex-start !important;

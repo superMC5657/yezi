@@ -63,7 +63,7 @@ impl RenderOnce for InterestPicker {
             .px(px(20.0))
             .py(px(16.0))
             .gap(px(12.0))
-            .rounded(theme.radii.lg)
+            .rounded(theme.radii.xl)
             .border_1()
             .border_color(palette.border_subtle)
             .bg(palette.bg_hero_banner)

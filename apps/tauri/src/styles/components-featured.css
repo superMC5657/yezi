@@ -164,7 +164,7 @@
   padding: 16px;
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   cursor: pointer;
   transition: border-color 0.12s var(--ease-smooth), background 0.12s var(--ease-smooth);
 }
@@ -178,7 +178,7 @@
 
 .featured-shelf-card:hover {
   border-color: var(--border-highlight);
-  background: color-mix(in srgb, var(--text-primary) 3%, var(--bg-acrylic-card));
+  background: var(--bg-card-hover);
 }
 
 .featured-shelf-card:focus-visible {
@@ -251,7 +251,7 @@
   margin-bottom: 20px;
   background: var(--bg-hero-banner);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
 }
 
 .interest-picker-head {

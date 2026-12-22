@@ -1,4 +1,4 @@
-//! YeZi Linear D4 主题系统：`YeziTheme` 全局状态、`gpui_component::Theme` 同步覆写与系统外观监听。
+//! YeZi D4 主题系统：`YeziTheme` 全局状态、`gpui_component::Theme` 同步覆写与系统外观监听。
 
 pub mod palette;
 pub mod scale;
@@ -228,7 +228,7 @@ fn apply_state(
     sync_gpui_component_theme(&yezi, window, cx);
 }
 
-/// 初始化全局 `YeziTheme` 并把 Linear D4 设计令牌同步进 `gpui_component::Theme`。
+/// 初始化全局 `YeziTheme` 并把 D4 设计令牌同步进 `gpui_component::Theme`。
 pub fn init(cx: &mut App) {
     let (preference, ui_scale, font_scale) = read_initial_settings(cx);
     let appearance = cx.window_appearance();

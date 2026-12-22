@@ -28,7 +28,7 @@ pub(crate) fn tabular_nums() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
-/// 数量角标（18px 高、最小 18px 宽、左右 4px 内边距、`radius_xs`、`tabular-nums`）。
+/// 数量角标（18px 高、最小 18px 宽、左右 5px 内边距、`radius_xs`、`tabular-nums`）。
 #[derive(IntoElement)]
 pub struct CountBadge {
     value: usize,
@@ -79,18 +79,10 @@ impl RenderOnce for CountBadge {
 
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let (bg, border, text_color) = if self.active {
-            (
-                palette.brand_subtle,
-                palette.border_nav_active,
-                palette.color_nav_active,
-            )
+        let (bg, text_color) = if self.active {
+            (palette.bg_nav_active, palette.color_nav_active)
         } else {
-            (
-                palette.bg_hover,
-                palette.border_subtle,
-                palette.text_tertiary,
-            )
+            (palette.bg_hover, palette.text_tertiary)
         };
 
         h_flex()
@@ -100,10 +92,8 @@ impl RenderOnce for CountBadge {
             .debug_selector(|| format!("badge-{}", self.value))
             .h(theme.control(18.0))
             .min_w(theme.control(18.0))
-            .px(theme.space(4.0))
+            .px(theme.space(5.0))
             .rounded(theme.radii.xs)
-            .border_1()
-            .border_color(border)
             .bg(bg)
             .text_color(text_color)
             .text_size(theme.typography.xs)

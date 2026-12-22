@@ -118,11 +118,10 @@ pub(super) fn settings_section(
             v_flex()
                 .w_full()
                 .overflow_hidden()
-                .rounded(theme.radii.lg)
+                .rounded(theme.radii.xl)
                 .border_1()
                 .border_color(border)
                 .bg(palette.bg_card)
-                .when(!theme.is_dark(), |s| s.shadow_2xs())
                 .child(card_content),
         )
         .into_any_element()

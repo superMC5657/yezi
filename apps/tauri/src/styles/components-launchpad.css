@@ -53,6 +53,13 @@
   gap: 12px;
   padding: 16px;
   min-height: 0;
+  background: var(--bg-acrylic-card);
+  border-color: var(--border-subtle);
+}
+
+.app-card.launchpad-card:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-highlight);
 }
 
 /* Skip offscreen contents; never contain active controls or their flyouts. */

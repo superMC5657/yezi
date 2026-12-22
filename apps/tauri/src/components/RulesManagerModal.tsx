@@ -431,7 +431,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
             }
           />
         ) : (
-          <div className="fluent-list-container">
+          <div className="rules-list">
             {filteredRules.map(({ rule, iconInfo, displayName, showId }) => {
               const skipLabel = rule.skipped_version
                 ? t('rules.badge_skipped', { version: rule.skipped_version })

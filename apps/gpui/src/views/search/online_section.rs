@@ -4,6 +4,7 @@ use super::{trigger_online_search, PageIntent};
 use crate::assets::YeziIcon;
 use crate::components::{
     skeleton_box, AppCard, AppCardVariant, CountBadge, FilterEmptyState, StatusBanner,
+    APP_ROW_GAP_PX,
 };
 use crate::i18n::{t_args, t_static, Locale};
 use crate::stores::{AppStore, OnlineSearchErrorKind, ViewFocus, ViewType};
@@ -221,19 +222,16 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
         v_flex()
             .id("search-online-skeleton")
             .w_full()
-            .gap(px(4.0))
+            .gap(px(APP_ROW_GAP_PX))
             .children((0..4).map(|_| {
                 h_flex()
                     .key_context("skeleton")
                     .w_full()
-                    .p(px(12.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
                     .gap(px(12.0))
                     .items_center()
-                    .rounded(theme.radii.lg)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_card)
-                    .child(skeleton_box(px(40.0).into(), px(40.0).into(), cx))
+                    .child(skeleton_box(px(36.0).into(), px(36.0).into(), cx))
                     .child(
                         v_flex()
                             .flex_1()

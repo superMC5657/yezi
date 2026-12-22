@@ -1,6 +1,6 @@
 # CONTEXT.md: YeZi 领域模型与核心契约
 
-本项目为 **YeZi**，一个轻量级跨平台开源应用商店：同一套 Rust 分层核心（`crates/`，见 ADR-0037）之上并存两个桌面壳——稳定版 **Tauri 2 + React 19**（`apps/tauri/src-tauri/` + `apps/tauri/src/`）与原生预览版 **GPUI**（`apps/gpui`，见 ADR-0036）。界面以 Linear 去彩单色为主，Fluent 仅指矢量图标体系（React 壳为 `lucide-react`，GPUI 壳为内嵌单色 SVG `YeziAssets`），不要求 Acrylic/品牌蓝。
+本项目为 **YeZi**，一个轻量级跨平台开源应用商店：同一套 Rust 分层核心（`crates/`，见 ADR-0037）之上并存两个桌面壳——稳定版 **Tauri 2 + React 19**（`apps/tauri/src-tauri/` + `apps/tauri/src/`）与原生预览版 **GPUI**（`apps/gpui`，见 ADR-0036）。界面采用中性平铺单色（ADR-0040），Fluent 仅指矢量图标体系（React 壳为 `lucide-react`，GPUI 壳为内嵌单色 SVG `YeziAssets`），不要求 Acrylic/品牌蓝。
 
 ---
 
@@ -35,7 +35,7 @@
 | **存量应用管理** | `External App Management` | 多源扫描操作系统已安装软件、内置便携目录、自定义扫描目录与零子进程发现的 Node 全局包，经倒排索引与边界打分匹配并归并多来源候选，用户核对后一键纳入管理并接管桌面或包管理器全生命周期更新（ADR-0028、ADR-0033）。 | 软件扫描、外部导入、应用纳管 |
 | **自定义扫描路径** | `Custom Scan Paths` (`custom_scan_dirs`) | 用户添加的本地目录列表（至多 20 项，拒绝根目录、系统关键目录与网络路径），存量扫描按 Node 全局目录 / 单应用目录 / 多应用父目录 / 裸 CLI 目录四种摆放形态识别其中的应用；内置便携目录是独立扫描源，不计入其中（ADR-0033）。 | 自定义扫描目录、扫描范围、自定义路径 |
 | **Node 全局包** | `Node Global Package` | 由 npm / pnpm / yarn / bun 全局安装、经零子进程发现的包（`install_method` 为对应包管理器名）；纳管后由所属包管理器在其自身全局目录内升级与卸载，以终端启动其 CLI（ADR-0033）。 | npm 应用、全局 CLI、Node 包管理器应用 |
-| **Fluent 2 矢量图标体系** | `Fluent Vector Icon System` | 全站采用单色矢量图标并遵循 D4 Linear 去彩单色规范：React 壳为 `lucide-react` 与单色 SVG 配合 `currentColor` 自适应及标准 CSS 微动效，GPUI 壳为内嵌单色 SVG 资产 `YeziAssets`。 | 功能Emoji、彩色贴图、图标库 |
+| **Fluent 2 矢量图标体系** | `Fluent Vector Icon System` | 全站采用单色矢量图标并遵循 D4 中性平铺单色规范：React 壳为 `lucide-react` 与单色 SVG 配合 `currentColor` 自适应及标准 CSS 微动效，GPUI 壳为内嵌单色 SVG 资产 `YeziAssets`。 | 功能Emoji、彩色贴图、图标库 |
 | **主机配额指示器** | `Host Quota Indicator` | 后端解析限流头并广播 `yezi://quota-updated`。GitHub 配额按当前凭据会话分别显示 REST Core、REST Search 和 GraphQL。 | 配额胶囊、限流状态 |
 | **下载加速代理** | `Mirror Download Proxy` | 用于大文件下载提速的加速镜像重写：仅改写 GitHub 资产下载 URL 前缀并豁免该镜像 host，`direct` 档与非 GitHub 资产继承系统代理；API 与登录直接走系统代理（官方默认收录清单是唯一非安装包例外，见 ADR-0025）。 | 出站代理、镜像节点 |
 | **GitHub登录胶囊** | `Account Capsule` | 侧栏底部常驻账号入口：未登录显示快捷登录入口，已登录显示头像与用户名，点击直达设置中心账号卡片（`#settings-account`）。 | 侧边栏按钮、用户面板 |
@@ -58,7 +58,7 @@
 | **本地收录态** | `collected` / `local_collected` | 处于「本地收录」分组、尚未提交上游的本地收录状态（`collected` 为现行写入值，`local_collected` 为存储层同义值），是提交 Issue 与退回草稿的前置门禁状态。 | 已收录态、本地态 |
 | **本地库** | `Local Library` | 用户本地可搜可装的自维护条目集合：`custom_apps` 中未归档且处于收录态（`collected`/`local_collected`）或已提交（`submitted`）的行。 | 我的应用、本地列表 |
 | **已提交** | `Submitted` | 已提交 Issue 等待上游收录的本地库成员（`status=submitted` + `pr_url`）；仍可搜可装并带本地徽标，不可重复提交 Issue，可人工退回本地收录。 | 待合入、PR 中 |
-| **本地收录徽标** | `verified-badge-local` | 本地收录行的橘黄徽标变体：已验证蓝标优先，本地收录仅在未验证时叠加，属于 D4 去彩规范中的状态点缀例外。 | 黄标、本地标 |
+| **本地收录徽标** | `verified-badge-local` | 本地收录行的橘黄徽标变体：已验证蓝标优先，本地收录仅在未验证时叠加，属于 D4 单色规范中的状态点缀例外。 | 黄标、本地标 |
 | **确认图标** | `Confirmed Icon` | `app_icon_cycles` 表与本地 `icons/` 磁盘缓存已落定的可直显图标；列表挂起或重挂时经批量查询本地零网络回填（M2），失效时按 SWR 回退旧盘文件。 | 落定图标、本地回填 |
 | **收录时间** | `added_at` | 精选收录库与本地库条目正式收录的入库日期（ISO `YYYY-MM-DD`），本地库条目以创建时间投影回填。 | 入库时间、收录日期 |
 | **发布时间** | `released_at` | 最新正式 Release 的 UTC 发布日期（`YYYY-MM-DD`）。远端应用随清单同步，本地收录应用取 GitHub 发布缓存。没有正式版或日期未知时省略。 | 发版日期、更新时间 |
@@ -100,8 +100,8 @@
    - 后端命令注册表以 `apps/tauri/src-tauri/src/lib.rs` 为准；前端统一通过 CMD 表与 `tauriInvoke` 派发，视图层禁止直调 `invoke`，请求键命名遵守 `AGENTS.md`。
 3. **D3 零信任完整性防篡改 (Zero-Trust Anti-Tampering)**:
    - 下载的二进制安装包强制流式计算 SHA-256 哈希并与官方校验清单比对，不符立即阻断并销毁临时文件（ADR-0004）。
-4. **D4 Linear 去彩单色界面 (Monochrome Design System)**:
-   - 界面遵循 Linear 去彩单色体系：黑白灰画布、hairline 边框、系统级深浅色自适应；功能操作与状态统一采用单色矢量图标：React 壳为 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）；GPUI 壳为内嵌单色 SVG（`YeziAssets`），色值以 `apps/gpui/src/theme/palette.rs` 为唯一真源。
+4. **D4 中性平铺单色界面 (Neutral Flat Monochrome)**:
+   - 界面以三档中性灰（画布、侧边栏、卡片）区分层级，随系统切换深浅色；应用行平铺在画布上，悬停与选中靠填充区分，布局、圆角与标题规则见 ADR-0040。功能操作与状态统一采用单色矢量图标：React 壳为 `lucide-react` 与单色 SVG（`currentColor`）配合标准 CSS 微动效（`.icon-spin`）与状态原点（`.status-dot`）；GPUI 壳为内嵌单色 SVG（`YeziAssets`），色值以 `apps/gpui/src/theme/palette.rs` 为唯一真源。
    - 仅星级收藏、榜单排名、本地收录徽标（`verified-badge-local`，仅未验证时叠加）、开发者主页语言分布条与语言圆点（低饱和 GitHub 语言色映射）与告警/错误使用语义色点缀；文字型状态标记统一使用 `.status-tag`。
    - 侧栏账号胶囊与设置中心 6 组结构见词汇表与 ADR-0008。
 5. **D5 多池隔离与按代理签名复用 (Isolated Pooled Clients)**:

@@ -64,7 +64,6 @@
   /* 导航变量（浅色模式） */
   --bg-nav-active: rgba(0, 0, 0, 0.07);
   --border-nav-active: rgba(0, 0, 0, 0.08);
-  --shadow-nav-active: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --color-nav-active: var(--text-primary);
 
   /* 搜索框：无描边填充底 */
@@ -113,7 +112,7 @@
   --acrylic-blur-modal: 16px;
 
   /* 列表行密度（行距统一基线：各列表行共用，保证视觉像素一致） */
-  --list-row-padding: 4px 12px;
+  --list-row-padding: 5px 7px; /* 加上 1px 透明边框，合计 6px 8px */
   --list-row-gap: 10px;
   --list-row-min-height: 36px;
   --list-row-header-width: 232px;
@@ -211,7 +210,6 @@
   /* 导航项 */
   --bg-nav-active: rgba(255, 255, 255, 0.10);
   --border-nav-active: rgba(255, 255, 255, 0.10);
-  --shadow-nav-active: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --color-nav-active: var(--text-primary);
 
   /* 搜索框 */

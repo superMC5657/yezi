@@ -199,8 +199,7 @@
   min-width: 0;
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-rest);
+  border-radius: var(--radius-xl);
   position: relative;
 }
 
@@ -236,29 +235,21 @@
 .manage-row:first-child:not(.virtual-feed-row > *),
 .manage-view .installed-list-row.manage-row:first-child:not(.virtual-feed-row > *),
 .manage-view .virtual-feed-row[data-first] > .installed-list-row.manage-row {
-  border-top-left-radius: var(--radius-lg) !important;
-  border-top-right-radius: var(--radius-lg) !important;
+  border-top-left-radius: calc(var(--radius-xl) - 1px) !important;
+  border-top-right-radius: calc(var(--radius-xl) - 1px) !important;
 }
 
 .manage-row:last-child:not(.virtual-feed-row > *),
 .manage-view .installed-list-row.manage-row:last-child:not(.virtual-feed-row > *),
 .manage-view .virtual-feed-row[data-last] > .installed-list-row.manage-row {
   border-bottom: none !important;
-  border-bottom-left-radius: var(--radius-lg) !important;
-  border-bottom-right-radius: var(--radius-lg) !important;
+  border-bottom-left-radius: calc(var(--radius-xl) - 1px) !important;
+  border-bottom-right-radius: calc(var(--radius-xl) - 1px) !important;
 }
 
 .manage-row:hover,
 .manage-view .installed-list-row.manage-row:hover {
-  background: var(--bg-acrylic-hover) !important;
-  border-color: var(--border-subtle) !important;
-  box-shadow: none !important;
-}
-
-[data-theme="dark"] .manage-row:hover,
-[data-theme="dark"] .manage-view .installed-list-row.manage-row:hover {
-  background: rgba(255, 255, 255, 0.03) !important;
-  box-shadow: none !important;
+  background: var(--bg-card-hover) !important;
 }
 
 .manage-row.is-menu-open {
@@ -641,8 +632,8 @@
 }
 
 .manage-row:last-child .manage-changelog-drawer {
-  border-bottom-left-radius: var(--radius-lg);
-  border-bottom-right-radius: var(--radius-lg);
+  border-bottom-left-radius: calc(var(--radius-xl) - 1px);
+  border-bottom-right-radius: calc(var(--radius-xl) - 1px);
 }
 
 .manage-changelog-header {
@@ -678,7 +669,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 8px 12px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
@@ -723,7 +714,7 @@
 /* 收藏页「Star 同步」：查询横幅 + 按 Star 时间倒序的卡片流 */
 .starred-banner {
   padding: 20px 24px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);
   margin-bottom: 20px;

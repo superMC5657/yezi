@@ -1,6 +1,7 @@
 //! 关注应用的新版本提醒面板（`WatchReleasesPanel`）。
 
 use crate::assets::YeziIcon;
+use crate::components::panel_row::PanelRowCorners as _;
 use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
@@ -108,7 +109,7 @@ pub fn render_watch_releases_panel<'a>(
             .child(
                 v_flex()
                     .w_full()
-                    .rounded(theme.radii.lg)
+                    .rounded(theme.radii.xl)
                     .border_1()
                     .border_color(palette.border_subtle)
                     .bg(palette.bg_card)
@@ -148,6 +149,7 @@ pub fn render_watch_releases_panel<'a>(
                             })
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.bg_card_hover))
+                            .panel_row_corners(theme, ix == 0, ix + 1 == total)
                             .on_click(move |_, _, cx| {
                                 store_detail.update(cx, |s, cx| {
                                     s.open_modal(

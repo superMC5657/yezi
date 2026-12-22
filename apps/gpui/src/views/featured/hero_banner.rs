@@ -369,11 +369,10 @@ impl RenderOnce for HeroBanner {
             .card_focus(palette.brand_primary, self.app.core.name.clone())
             .debug_selector(|| format!("featured-hero-{}", self.app.core.id))
             .w_full()
-            .rounded(theme.radii.lg)
+            .rounded(theme.radii.xl)
             .border_1()
             .border_color(palette.border_subtle)
             .bg(palette.bg_hero_banner)
-            .when(!theme.is_dark(), |d| d.shadow_2xs())
             .cursor_pointer()
             .hover(|s| {
                 s.bg(palette.bg_card_hover)

@@ -1,12 +1,11 @@
-/* components-segmented.css · Linear Segmented Control Monochrome 去彩单色 */
+/* components-segmented.css · 分段控件：无描边轨道，选中项用填充区分 */
 .segmented-group {
   display: inline-flex;
   flex-wrap: nowrap;
   align-items: center;
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 2px;
+  background: var(--bg-fill-control);
+  border-radius: var(--radius-lg);
+  padding: 3px;
   gap: 2px;
   flex-shrink: 0;
   max-width: 100%;
@@ -44,7 +43,7 @@
   height: 30px;
   min-height: 30px;
   max-height: 30px;
-  padding: 1px;
+  padding: 2px;
 }
 
 .segmented-group.segmented-compact .segmented-item {
@@ -70,26 +69,14 @@
   box-shadow: var(--shadow-rest);
 }
 
-[data-theme="dark"] .segmented-group {
-  background: var(--bg-fill-control);
-}
-
+/* 深色下填充差已足够区分选中项，不加描边 */
 [data-theme="dark"] .segmented-item.active {
   background: var(--bg-fill-control-hover);
-  border-color: var(--border-subtle);
-  box-shadow: var(--shadow-nav-active);
-  color: var(--text-primary);
+  border-color: transparent;
 }
 
-[data-theme="dark"] .segmented-item:hover {
-  color: var(--text-primary);
-}
-
-/* Inset 变体：无描边浅色轨道，选中项取卡片底色呈凹陷感（设置页行内选择）；尺寸与默认档一致 */
+/* Inset 变体：选中项取卡片底色呈凹陷感（设置页行内选择）；尺寸与默认档一致 */
 .segmented-group.segmented-inset {
-  background: var(--bg-fill-control);
-  border: 0;
-  border-radius: var(--radius-lg);
   padding: 4px;
   gap: 0;
 }

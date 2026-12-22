@@ -274,7 +274,7 @@ pub fn render_launchpad_card(
         .w_full()
         .h_full()
         .p(px(16.0))
-        .rounded(theme.radii.lg)
+        .rounded(theme.radii.xl)
         .when(focused, |d| {
             d.border_2().border_color(palette.border_nav_active)
         })
@@ -282,7 +282,6 @@ pub fn render_launchpad_card(
             d.border_1().border_color(palette.border_subtle)
         })
         .bg(palette.bg_card)
-        .when(!theme.is_dark(), |d| d.shadow_2xs())
         .hover(|s| {
             s.bg(palette.bg_card_hover)
                 .border_color(palette.border_highlight)

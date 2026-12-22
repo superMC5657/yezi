@@ -23,7 +23,7 @@
    - 原 WebView `localStorage` 状态迁入 SQLite 独立表 `ui_prefs`（与业务配置 `user_settings` 及数据备份导入导出白名单物理隔离）。
 
 4. **纯 Rust 基础设施与系统能力**：
-   - **主题与矢量资产**：保留 D4 Linear 去彩单色设计体系，以 `crates/yezi-gpui/src/theme/palette.rs` 为色值唯一真源，全站使用嵌入式单色 SVG 资产（`YeziAssets`）；列表卡片图标框统一为 `AppIconFrameSize::Md`（36×36）。
+   - **主题与矢量资产**：外观遵循 D4 单色设计体系（现行规则见 [ADR-0040](0040-neutral-flat-interface.md)），以 `crates/yezi-gpui/src/theme/palette.rs` 为色值唯一真源，全站使用嵌入式单色 SVG 资产（`YeziAssets`）；列表卡片图标框统一为 `AppIconFrameSize::Md`（36×36）。
    - **日志与自更新**：采用独立纯 Rust 滚动脱敏日志（`yezi_core::z_log`，14 天 / 25MB 裁剪，单文件 5MB 滚动）与纯 Rust minisign 自更新引擎（`yezi_core::self_update`，沿用基线双清单 Schema 与公钥）。
    - **单实例与深链**：新增基于本地命名管道 / Unix Socket 的单实例互斥锁、热启动 `yezi://` 7 路由深链转发与 macOS `on_open_urls` 接收；文件与目录选择采用 GPUI 原生 `prompt_for_paths` / `prompt_for_new_path`。
 

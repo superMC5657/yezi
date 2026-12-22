@@ -1,8 +1,9 @@
-/* components-app-card.css · Linear Design System Compact Row Card */
+/* components-app-card.css · 应用行与图标框 */
+/* 应用行平铺在页面底色上，只在悬停时填充；带卡面的派生类（广场卡、分类卡、编辑卡）自行声明底色与边框。 */
 .app-card {
-  background: var(--bg-acrylic-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xl);
   padding: var(--list-row-padding);
   display: flex;
   flex-direction: row;
@@ -14,9 +15,7 @@
   min-width: 0;
   align-self: stretch;
   cursor: pointer;
-  box-shadow: var(--shadow-rest);
-  transition: background 0.12s var(--ease-smooth),
-              border-color 0.12s var(--ease-smooth);
+  transition: background 0.12s var(--ease-smooth);
   position: relative;
   box-sizing: border-box;
 }
@@ -25,12 +24,11 @@
 .app-card:not(.launchpad-card):not(.category-bento-card):not(:hover):not(:focus-within) {
   content-visibility: auto;
   contain: layout style;
-  contain-intrinsic-block-size: auto 32px;
+  contain-intrinsic-block-size: auto 36px;
 }
 
 .app-card:hover {
-  background: var(--bg-card-hover);
-  border-color: var(--border-highlight);
+  background: var(--bg-acrylic-hover);
 }
 
 .app-card:focus-visible {

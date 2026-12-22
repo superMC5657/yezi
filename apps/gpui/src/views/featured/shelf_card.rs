@@ -142,11 +142,10 @@ impl RenderOnce for ShelfCard {
             .min_w_0()
             .p(px(16.0))
             .gap(px(8.0))
-            .rounded(theme.radii.lg)
+            .rounded(theme.radii.xl)
             .border_1()
             .border_color(palette.border_subtle)
             .bg(palette.bg_card)
-            .when(!theme.is_dark(), |d| d.shadow_2xs())
             .cursor_pointer()
             .hover(|s| {
                 s.bg(palette.bg_card_hover)

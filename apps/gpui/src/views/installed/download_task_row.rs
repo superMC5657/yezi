@@ -1,6 +1,7 @@
 //! 在途下载 / 安装 / 仅下载任务行（`DownloadTaskRow`）。
 
 use crate::assets::YeziIcon;
+use crate::components::panel_row::PanelRowCorners as _;
 use crate::components::{AppIconFrame, AppIconFrameSize, StatusTag};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus, OpenModal};
@@ -52,6 +53,7 @@ fn failure_text(task: &DownloadTaskItem, locale: Locale) -> (&str, bool) {
 pub fn render_download_task_row(
     task: &DownloadTaskItem,
     catalog_icon: Option<&str>,
+    is_first: bool,
     is_last: bool,
     app_store: Entity<AppStore>,
     locale: Locale,
@@ -179,6 +181,7 @@ pub fn render_download_task_row(
             this.border_b_1().border_color(palette.border_subtle)
         })
         .hover(|s| s.bg(palette.bg_card_hover))
+        .panel_row_corners(theme, is_first, is_last)
         .on_click(move |_, _, cx| {
             store_detail.update(cx, |s, cx| {
                 s.open_modal(
@@ -595,6 +598,7 @@ mod tests {
                         &task(1, 2, None),
                         None,
                         true,
+                        true,
                         self.0.clone(),
                         Locale::current(cx),
                         YeziTheme::global(cx),
@@ -653,6 +657,7 @@ mod tests {
                 div().size_full().child(render_download_task_row(
                     &task,
                     None,
+                    true,
                     true,
                     self.0.clone(),
                     Locale::current(cx),

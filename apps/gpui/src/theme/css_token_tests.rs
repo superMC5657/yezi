@@ -213,17 +213,16 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         let expected = color(value).map_err(|e| format!("{name}.{token}: {e}"))?;
         assert_color(&format!("{name}.{token}"), actual, expected)?;
     }
-    for (token, actual) in [
-        ("--shadow-nav-active", p.shadow_nav_active),
-        ("--shadow-rest", p.shadow_rest),
-    ] {
-        checked.insert(token);
-        let mut values = shadow_colors(resolve(css, token)?)?;
-        if values.len() != 1 {
-            return Err(format!("{name}.{token}: expected one tint"));
-        }
-        assert_color(&format!("{name}.{token}"), actual, values.remove(0))?;
+    checked.insert("--shadow-rest");
+    let mut tints = shadow_colors(resolve(css, "--shadow-rest")?)?;
+    if tints.len() != 1 {
+        return Err(format!("{name}.--shadow-rest: expected one tint"));
     }
+    assert_color(
+        &format!("{name}.--shadow-rest"),
+        p.shadow_rest,
+        tints.remove(0),
+    )?;
     checked.insert("--shadow-focus");
     let focus = resolve(css, "--shadow-focus")?;
     let focus_color = if let Some(start) = focus.rfind("var(") {

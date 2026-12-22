@@ -53,7 +53,7 @@ pub fn render_check_progress_banner(
         .relative()
         .w_full()
         .overflow_hidden()
-        .rounded(theme.radii.lg)
+        .rounded(theme.radii.xl)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_card)

@@ -127,27 +127,13 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
             px(4.0)
         } else {
             match self.size {
-                SegmentedSize::Default => px(2.0),
-                SegmentedSize::Compact => px(1.0),
+                SegmentedSize::Default => px(3.0),
+                SegmentedSize::Compact => px(2.0),
             }
         };
         let (item_h, item_px) = match self.size {
             SegmentedSize::Default => (theme.space(28.0), px(12.0)),
             SegmentedSize::Compact => (theme.space(26.0), px(8.0)),
-        };
-        let (track_bg, track_border, track_radius) = match self.variant {
-            SegmentedVariant::Default => (
-                if theme.is_dark() {
-                    palette.bg_fill_control
-                } else {
-                    palette.bg_input
-                },
-                palette.border_subtle,
-                theme.radii.md,
-            ),
-            SegmentedVariant::Inset => {
-                (palette.bg_fill_control, transparent_black(), theme.radii.lg)
-            }
         };
 
         let on_change = self.on_change;
@@ -159,9 +145,8 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
             .flex_shrink_0()
             .p(track_pad)
             .gap(px(if is_inset { 0.0 } else { 2.0 }))
-            .rounded(track_radius)
-            .bg(track_bg)
-            .when(!is_inset, |this| this.border_1().border_color(track_border))
+            .rounded(theme.radii.lg)
+            .bg(palette.bg_fill_control)
             .children(self.options.into_iter().enumerate().map(|(idx, opt)| {
                 let is_active = opt.value == current_value;
                 let disabled = opt.disabled;
@@ -169,26 +154,17 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                 let value_for_click = opt.value.clone();
                 let on_change = Rc::clone(&on_change);
 
+                // 深色下填充差已足够区分选中项，不加描边与阴影
                 let (item_bg, item_border, item_text) = if is_active {
-                    match self.variant {
-                        SegmentedVariant::Default => (
-                            if theme.is_dark() {
-                                palette.bg_fill_control_hover
-                            } else {
-                                palette.bg_card
-                            },
-                            palette.border_subtle,
-                            palette.text_primary,
-                        ),
-                        SegmentedVariant::Inset => (
-                            palette.bg_card,
-                            if theme.is_dark() {
-                                transparent_black()
-                            } else {
-                                palette.border_subtle
-                            },
-                            palette.text_primary,
-                        ),
+                    if theme.is_dark() {
+                        let bg = if is_inset {
+                            palette.bg_card
+                        } else {
+                            palette.bg_fill_control_hover
+                        };
+                        (bg, transparent_black(), palette.text_primary)
+                    } else {
+                        (palette.bg_card, palette.border_subtle, palette.text_primary)
                     }
                 } else {
                     (
@@ -240,9 +216,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                     .text_size(theme.typography.sm)
                     .font_weight(FONT_WEIGHT_MEDIUM)
                     .whitespace_nowrap()
-                    .when(is_active && !(theme.is_dark() && is_inset), |this| {
-                        this.shadow_2xs()
-                    })
+                    .when(is_active && !theme.is_dark(), |this| this.shadow_2xs())
                     .when(disabled, |this| this.opacity(0.45))
                     .when(!disabled, |this| {
                         this.tab_index(0)

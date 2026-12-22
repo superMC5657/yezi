@@ -110,66 +110,29 @@
   height: 30px;
 }
 
-/* 左侧草稿列表（Linear 单色列表态：选中态走内敛单色高亮 + 左侧竖线指示，不引入彩色强描边） */
+/* 左侧条目列表：与侧边栏导航同一套选中态，只用填充色区分 */
 .pending-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   min-width: 0;
 }
 
-.pending-list-item,
 .app-card.pending-list-item {
   display: flex;
   flex-direction: row;
   align-items: flex-start;
   justify-content: flex-start;
   gap: 8px;
-  padding: 8px 8px 8px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-acrylic-card);
-  box-shadow: none;
-  cursor: pointer;
+  padding: 8px;
+  border-radius: var(--radius-lg);
   text-align: left;
   user-select: none;
-  position: relative;
   min-width: 0;
-  transition: background 0.15s var(--ease-smooth),
-              border-color 0.15s var(--ease-smooth),
-              box-shadow 0.15s var(--ease-smooth);
 }
 
-.pending-list-item::before {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 8px;
-  bottom: 8px;
-  width: 2.5px;
-  border-radius: 2px;
-  background: transparent;
-  transition: background 0.15s var(--ease-smooth);
-}
-
-.pending-list-item:hover,
-.app-card.pending-list-item:hover,
-[data-theme="dark"] .app-card.pending-list-item:hover {
-  background: var(--bg-acrylic-hover);
-  border-color: var(--border-color);
-  box-shadow: none;
-}
-
-.pending-list-item.selected,
-.app-card.pending-list-item.selected,
-[data-theme="dark"] .app-card.pending-list-item.selected {
-  border-color: var(--border-highlight);
+.app-card.pending-list-item.selected {
   background: var(--bg-nav-active);
-  box-shadow: var(--shadow-rest);
-}
-
-.pending-list-item.selected::before {
-  background: var(--text-primary);
 }
 
 .pending-item-icon {
@@ -256,7 +219,7 @@
 .app-card.pending-preview-lane {
   margin-bottom: 12px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-acrylic-card);
   overflow: hidden;
   display: flex;
@@ -267,7 +230,6 @@
   min-height: unset;
   padding: 0;
   cursor: default;
-  box-shadow: var(--shadow-rest);
 }
 
 .pending-preview-header {
@@ -478,22 +440,20 @@
   max-width: 100%;
   overflow-x: hidden;
   padding: 16px 20px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-rest);
   position: relative;
   cursor: default;
 }
 
-/* 防止表单外框继承 .app-card:hover 的整卡变灰与悬浮阴影 */
+/* 表单外框不可点击，不跟随 .app-card:hover 变色 */
 .pending-view .pending-editor-card:hover,
 .pending-view .app-card.pending-editor-card:hover,
 [data-theme="dark"] .pending-view .pending-editor-card:hover,
 [data-theme="dark"] .pending-view .app-card.pending-editor-card:hover {
   background: var(--bg-acrylic-card);
-  border-color: var(--border-color);
-  box-shadow: var(--shadow-rest);
+  border-color: var(--border-subtle);
 }
 
 .pending-editor-header {

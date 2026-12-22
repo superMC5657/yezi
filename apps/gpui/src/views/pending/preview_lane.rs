@@ -115,7 +115,7 @@ pub fn render_pending_preview_lane(
         })
         .w_full()
         .mb(px(12.0))
-        .rounded(theme.radii.lg)
+        .rounded(theme.radii.xl)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_card)

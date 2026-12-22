@@ -38,7 +38,7 @@ impl Render for StarredFeed {
                     .mb(px(20.0))
                     .px(px(24.0))
                     .py(px(20.0))
-                    .rounded(theme.radii.lg)
+                    .rounded(theme.radii.xl)
                     .border_1()
                     .border_color(palette.border_subtle)
                     .bg(palette.bg_card)

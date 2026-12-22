@@ -921,7 +921,15 @@ mod diagnostic_tests {
             let locale = Locale::current(cx);
             let theme = YeziTheme::global(cx);
             div().w_full().child(if self.row {
-                render_download_task_row(&self.task, None, true, self.app.clone(), locale, theme)
+                render_download_task_row(
+                    &self.task,
+                    None,
+                    true,
+                    true,
+                    self.app.clone(),
+                    locale,
+                    theme,
+                )
             } else {
                 render_progress_block(&self.task, locale, theme)
             })

@@ -28,7 +28,7 @@ interface VirtualFeedProps<T> {
 
 /** Rows stay in normal flow so flyouts, outline, width and the external page sentinel retain their layout. */
 export function VirtualFeed<T>({
-  items, rowKey, renderRow, className = 'app-grid', testId, estimateSize = 46, gap = 4, keepMountedKeys,
+  items, rowKey, renderRow, className = 'app-grid', testId, estimateSize = 48, gap = 2, keepMountedKeys,
 }: VirtualFeedProps<T>) {
   const list = useRef<HTMLDivElement>(null);
   const [geometry, setGeometry] = useState<{ root: HTMLElement | null; margin: number }>();

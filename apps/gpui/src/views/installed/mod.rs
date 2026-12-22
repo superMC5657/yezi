@@ -828,7 +828,7 @@ impl InstalledView {
         let palette = &theme.palette;
         v_flex()
             .w_full()
-            .rounded(theme.radii.lg)
+            .rounded(theme.radii.xl)
             .border_1()
             .border_color(palette.border_subtle)
             .bg(palette.bg_card)
@@ -854,6 +854,7 @@ impl InstalledView {
                         render_download_task_row(
                             task,
                             icon,
+                            ix == 0,
                             ix + 1 == ids.len(),
                             store.clone(),
                             locale,
@@ -965,7 +966,7 @@ impl InstalledView {
         let layout = self.layout;
         v_flex()
             .w_full()
-            .rounded(theme.radii.lg)
+            .rounded(theme.radii.xl)
             .border_1()
             .border_color(palette.border_subtle)
             .bg(palette.bg_card)
@@ -1007,6 +1008,7 @@ impl InstalledView {
                                     || library.is_updating_all,
                                 pending_confirm,
                                 active_editor: editor.as_ref(),
+                                is_first: ix == 0,
                                 is_last: ix + 1 == rows.visible.len(),
                             },
                             row_callbacks.clone(),

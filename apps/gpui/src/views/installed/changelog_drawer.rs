@@ -1,6 +1,7 @@
 //! 更新日志展开抽屉（`ChangelogDrawer`）。
 
 use crate::assets::YeziIcon;
+use crate::components::panel_row::PanelRowCorners as _;
 use crate::components::MarkdownView;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal};
@@ -15,6 +16,7 @@ use yezi_core::models::UpdateItem;
 pub fn render_changelog_drawer(
     update: &UpdateItem,
     body: super::MarkdownDocument,
+    is_last: bool,
     app_store: Entity<AppStore>,
     locale: Locale,
     theme: &YeziTheme,
@@ -41,6 +43,7 @@ pub fn render_changelog_drawer(
         .pr(px(16.0))
         .py(px(12.0))
         .bg(palette.bg_canvas)
+        .panel_row_corners(theme, false, is_last)
         .border_t_1()
         .border_color(palette.border_subtle)
         .child(

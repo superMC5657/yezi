@@ -1,11 +1,11 @@
-//! Linear D4 去彩单色主题色板、语义通知色与圆角常量（`yezi-gpui` 色值单一真源）。
+//! D4 中性单色主题色板、语义通知色与圆角常量（`yezi-gpui` 色值单一真源）。
 
 use gpui::{px, transparent_black, Hsla, Pixels, Rgba};
 use gpui_component::{ThemeColor, ThemeMode};
 
 pub use yezi_core::github::DEFAULT_ICON_BG;
 
-/// Linear D4 圆角常量（px）。
+/// D4 圆角常量（px）。
 pub const RADIUS_XS: f32 = 4.0;
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 6.0;
@@ -102,7 +102,7 @@ impl NoticeTone {
     }
 }
 
-/// Linear D4 全量语义色盘（Light / Dark 两套，界面色值唯一真源）。
+/// D4 全量语义色盘（Light / Dark 两套，界面色值唯一真源）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct YeziPalette {
     // 表面层
@@ -125,7 +125,6 @@ pub struct YeziPalette {
     pub border_default: Hsla,
     pub border_highlight: Hsla,
     pub border_nav_active: Hsla,
-    pub shadow_nav_active: Hsla,
 
     // 排版与导航文字层
     pub text_primary: Hsla,
@@ -195,7 +194,7 @@ fn rgba_bytes(r: u8, g: u8, b: u8, alpha: f32) -> Hsla {
 }
 
 impl YeziPalette {
-    /// Linear Light 色盘。
+    /// 浅色色盘。
     pub fn light() -> Self {
         let text_primary = hex(0x141414);
         let text_secondary = hex(0x5A5A5A);
@@ -221,7 +220,6 @@ impl YeziPalette {
             border_default: rgba_bytes(0, 0, 0, 0.10),
             border_highlight: rgba_bytes(0, 0, 0, 0.18),
             border_nav_active: rgba_bytes(0, 0, 0, 0.08),
-            shadow_nav_active: rgba_bytes(255, 255, 255, 0.90),
 
             text_primary,
             text_secondary,
@@ -272,7 +270,7 @@ impl YeziPalette {
         }
     }
 
-    /// Linear Dark 色盘。
+    /// 深色色盘。
     pub fn dark() -> Self {
         let bg_canvas = hex(0x0F0F0F);
         let bg_card = hex(0x1D1D1D);
@@ -299,7 +297,6 @@ impl YeziPalette {
             border_default: rgba_bytes(255, 255, 255, 0.10),
             border_highlight: rgba_bytes(255, 255, 255, 0.16),
             border_nav_active: rgba_bytes(255, 255, 255, 0.10),
-            shadow_nav_active: rgba_bytes(255, 255, 255, 0.06),
 
             text_primary,
             text_secondary,

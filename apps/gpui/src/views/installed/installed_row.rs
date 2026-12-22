@@ -1,6 +1,7 @@
 //! 已安装应用行组件（`InstalledRow`）：图标、名称、版本差异/内联编辑器、安装方式标签、路径省略与操作菜单。
 
 use crate::assets::YeziIcon;
+use crate::components::panel_row::PanelRowCorners as _;
 use crate::components::{AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, CatalogStore, OpenModal};
@@ -58,6 +59,7 @@ pub struct InstalledRowProps<'a> {
     pub is_checking_or_updating_all: bool,
     pub pending_confirm: Option<ConfirmActionKind>,
     pub active_editor: Option<&'a Entity<InlineVersionEditor>>,
+    pub is_first: bool,
     pub is_last: bool,
 }
 
@@ -247,6 +249,11 @@ pub fn render_installed_row(
                 .py(px(8.0))
                 .cursor_pointer()
                 .hover(|s| s.bg(palette.bg_card_hover))
+                .panel_row_corners(
+                    theme,
+                    props.is_first,
+                    props.is_last && props.changelog.is_none(),
+                )
                 .on_click(move |_, _, cx| {
                     store_detail.update(cx, |s, cx| {
                         s.open_modal(
@@ -453,6 +460,7 @@ pub fn render_installed_row(
                 this.child(render_changelog_drawer(
                     upd,
                     body.clone(),
+                    props.is_last,
                     app_store,
                     locale,
                     theme,

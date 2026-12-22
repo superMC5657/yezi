@@ -3,12 +3,11 @@
 .hero-banner {
   background: var(--bg-hero-banner);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   padding: 20px 24px;
   gap: 24px;
   position: relative;
   overflow: hidden;
-  box-shadow: var(--shadow-rest);
   margin-bottom: 20px;
   display: flex;
   align-items: center;
