@@ -508,7 +508,7 @@ impl Render for OAuthAccountCard {
                                                     .rounded_full()
                                                     .bg(palette.status_warning)
                                                     .border_2()
-                                                    .border_color(palette.bg_canvas),
+                                                    .border_color(palette.bg_card),
                                             )
                                         }),
                                 )

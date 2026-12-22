@@ -504,19 +504,6 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
       <React.Suspense fallback={null}>
         <ResizeHandles />
       </React.Suspense>
-      <TitleBar
-        searchQuery={searchQuery}
-        onSearchFocus={preloadSearchResults}
-        onSearchDraft={handleSearchDraft}
-        onSearchChange={handleSearchChange}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        language={settings.language}
-        onToggleLanguage={handleToggleLanguage}
-        isSidebarCollapsed={isSidebarCollapsed}
-        onToggleSidebar={toggleSidebar}
-      />
-
       <div className="app-body">
         <Sidebar
           oauthUser={oauthUser}
@@ -527,11 +514,24 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
           favoritesCount={platformFilteredFavoriteCount}
           onOpenAccount={handleOpenAccountSettings}
           isCollapsed={isSidebarCollapsed}
+          onToggleCollapsed={toggleSidebar}
           selectedPlatforms={selectedPlatforms}
           onTogglePlatform={platformFilter.togglePlatform}
           onResetPlatforms={platformFilter.resetPlatformFilter}
           platformCounts={sidebarPlatformCounts}
           pendingCount={pendingFilteredCount}
+        />
+
+        <div className="app-main">
+        <TitleBar
+          searchQuery={searchQuery}
+          onSearchFocus={preloadSearchResults}
+          onSearchDraft={handleSearchDraft}
+          onSearchChange={handleSearchChange}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          language={settings.language}
+          onToggleLanguage={handleToggleLanguage}
         />
 
         <CardTaskProvider store={myApps.downloadTasksStore}>
@@ -698,6 +698,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
           </main>
         </AppContextProvider>
         </CardTaskProvider>
+        </div>
       </div>
 
       {/* 深度链接安装确认弹窗（显式用户授权门禁） */}

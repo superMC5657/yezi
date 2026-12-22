@@ -5,6 +5,7 @@ use crate::components::ToastLayer;
 use crate::modals::ModalHost;
 use crate::shell::sidebar::Sidebar;
 use crate::shell::titlebar::{FocusSearch, TitleBar, TITLEBAR_HEIGHT};
+use crate::shell::window_controls::NativeControls;
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::scale::ui_font_with_fallbacks;
 use crate::theme::YeziTheme;
@@ -47,7 +48,7 @@ impl MainShellView {
         let sidebar = cx.new(|cx| Sidebar::new(app_store.clone(), cx));
         let titlebar = cx.new(|cx| TitleBar::new(app_store.clone(), window, cx));
 
-        titlebar.update(cx, |tb, cx| tb.bind_sidebar(&sidebar, cx));
+        titlebar.update(cx, |tb, _| tb.bind_sidebar(&sidebar));
 
         let router_for_shell = Rc::clone(&view_router);
         let store_for_shell = app_store.clone();
@@ -110,6 +111,21 @@ impl MainShellView {
         &self.modal_host
     }
 
+    #[cfg(test)]
+    pub(crate) fn window_control_at(
+        &self,
+        position: gpui::Point<gpui::Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::WindowControlArea> {
+        [
+            self.sidebar.read(cx).window_controls(),
+            self.titlebar.read(cx).window_controls(),
+        ]
+        .into_iter()
+        .find_map(|controls| controls.at(position, window))
+    }
+
     pub fn has_open_modal(&self, cx: &App) -> bool {
         let store = self.app_store.read(cx);
         store.navigation.has_open_modal() || !store.library.uninstall_reviews.is_empty()
@@ -161,20 +177,15 @@ impl Render for MainShellView {
                     gpui::canvas(|_, _, _| (), |_, _, _, _| crate::frame_trace::draw()).absolute(),
                 )
             })
-            .child(
-                self.titlebar.clone().cached(
-                    StyleRefinement::default()
-                        .w_full()
-                        .h(theme.space(TITLEBAR_HEIGHT))
-                        .flex_shrink_0(),
-                ),
-            )
-            .child(self.titlebar.read(cx).native_controls())
+            .child(NativeControls::layer(vec![
+                self.sidebar.read(cx).window_controls().clone(),
+                self.titlebar.read(cx).window_controls().clone(),
+            ]))
+            // 全高侧栏 + 右侧内容列（标题栏在上，视图在下）
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
+                    .size_full()
+                    .items_start()
                     .child(
                         self.sidebar.clone().cached(
                             StyleRefinement::default()
@@ -184,9 +195,23 @@ impl Render for MainShellView {
                         ),
                     )
                     .child(
-                        self.view_shell
-                            .clone()
-                            .cached(StyleRefinement::default().flex_1().min_w_0().h_full()),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                self.titlebar.clone().cached(
+                                    StyleRefinement::default()
+                                        .w_full()
+                                        .h(theme.space(TITLEBAR_HEIGHT))
+                                        .flex_shrink_0(),
+                                ),
+                            )
+                            .child(
+                                self.view_shell
+                                    .clone()
+                                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                            ),
                     ),
             )
             // Keep the host attached above content and below review/toasts. Its empty

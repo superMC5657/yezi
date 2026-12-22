@@ -42,6 +42,31 @@ describe('baseline: Sidebar nav groups (Sidebar.tsx slices)', () => {
   });
 });
 
+describe('Sidebar header', () => {
+  it('shows the brand and toggles the collapsed state', () => {
+    const onToggleCollapsed = vi.fn();
+    const { container, rerender } = renderSidebar({ onToggleCollapsed });
+    expect(container.querySelector('.sidebar-header .app-brand-badge')?.textContent).toBe('YeZi');
+
+    const collapse = screen.getByRole('button', { name: '折叠导航' });
+    expect(collapse.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(collapse);
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Sidebar
+        currentView="home"
+        onSelectView={() => {}}
+        onOpenAccount={() => {}}
+        onToggleCollapsed={onToggleCollapsed}
+        isCollapsed
+      />,
+    );
+    const expand = screen.getByRole('button', { name: '展开导航' });
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
 const EXPECTED_PLATFORMS: Array<{ id: string; label: string }> = [
   { id: 'windows', label: 'Windows' },
   { id: 'macos', label: 'macOS' },

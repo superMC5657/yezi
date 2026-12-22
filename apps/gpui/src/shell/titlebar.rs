@@ -1,14 +1,15 @@
-//! 自定义无边框标题栏：
-//! 窗口拖拽与三键控制、侧栏折叠按钮、品牌徽标、Linear `Cmd/Ctrl+K` 搜索框（250ms 防抖、IME 安全、历史浮层）、
-//! 语言与深浅色快速切换。
+//! 内容列顶部工具条：
+//! `Cmd/Ctrl+K` 搜索框（250ms 防抖、IME 安全、历史浮层）、语言与深浅色快速切换、窗口拖拽与三键控制。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
+use crate::shell::window_controls::NativeControls;
 use crate::stores::AppStore;
-use crate::theme::{ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM};
+use crate::views::content_gutter;
 use gpui::{
-    actions, anchored, deferred, div, img, prelude::FluentBuilder as _, px, relative, Anchor, App,
+    actions, anchored, deferred, div, prelude::FluentBuilder as _, px, relative, Anchor, App,
     AppContext as _, AsyncApp, BorrowAppContext as _, Context, Entity, Focusable as _, Global,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement as _, Point, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
@@ -16,19 +17,15 @@ use gpui::{
 };
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Icon, InteractiveElementExt as _};
-use std::cell::{Cell, RefCell};
+use gpui_component::{h_flex, v_flex, Icon};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// 标题栏固定高度。
+/// 标题栏固定高度；侧栏头部与它等高。
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
-/// 侧栏展开态对应的标题栏左区宽度（与 Tauri `layout-titlebar.css` 218px 对齐）。
-pub const TITLEBAR_LEFT_EXPANDED_WIDTH: f32 = 218.0;
-/// 侧栏折叠态对应的标题栏左区宽度（36px 居中 28px 按钮，与 60px 折叠侧栏对齐）。
-pub const TITLEBAR_LEFT_COLLAPSED_WIDTH: f32 = 36.0;
-/// macOS 交通灯避让占位宽度。
-pub const MACOS_TRAFFIC_LIGHT_SPACER_WIDTH: f32 = 68.0;
+/// 搜索框理想宽度（与 Tauri `layout-titlebar.css` 的 `flex: 0 1 480px` 对齐）。
+const SEARCH_BOX_WIDTH: f32 = 480.0;
 /// 搜索输入防抖延迟（毫秒）。
 pub const SEARCH_DEBOUNCE_MS: u64 = 250;
 
@@ -88,7 +85,6 @@ pub struct TitleBar {
     app_store: Entity<AppStore>,
     search_input: Entity<InputState>,
     focus_handle: gpui::FocusHandle,
-    is_sidebar_collapsed: bool,
     is_dropdown_open: bool,
     search_history: Vec<String>,
     draft_query: String,
@@ -165,7 +161,6 @@ impl TitleBar {
             app_store,
             search_input,
             focus_handle: cx.focus_handle(),
-            is_sidebar_collapsed: false,
             is_dropdown_open: false,
             search_history: Vec::new(),
             draft_query: initial_query.clone(),
@@ -190,54 +185,14 @@ impl TitleBar {
         bar
     }
 
-    #[cfg(test)]
-    pub(crate) fn window_control_at(
-        &self,
-        position: Point<gpui::Pixels>,
-        window: &Window,
-    ) -> Option<WindowControlArea> {
-        self.controls
-            .0
-            .borrow()
-            .iter()
-            .find_map(|(area, hitbox)| hitbox.is_hovered_at(position, window).then_some(*area))
+    /// 供主壳层每帧登记的原生控制区。
+    pub(super) fn window_controls(&self) -> &NativeControls {
+        &self.controls
     }
 
-    pub(super) fn native_controls(&self) -> impl IntoElement + use<> {
-        let controls = self.controls.clone();
-        gpui::canvas(
-            |_, _, _| (),
-            move |_, _, window, _| {
-                let hitboxes = controls.0.borrow();
-                if !hitboxes.is_empty() {
-                    crate::frame_trace::count("paint.window_controls");
-                }
-                for (area, hitbox) in hitboxes.iter() {
-                    window.insert_window_control_hitbox(*area, hitbox.clone());
-                }
-            },
-        )
-        .absolute()
-    }
-
-    pub(super) fn bind_sidebar(
-        &mut self,
-        sidebar: &Entity<super::Sidebar>,
-        cx: &mut Context<Self>,
-    ) {
+    /// 绑定侧栏：搜索框左沿要按内容列（窗口宽减侧栏宽）计算。
+    pub(super) fn bind_sidebar(&mut self, sidebar: &Entity<super::Sidebar>) {
         self.sidebar = Some(sidebar.downgrade());
-        self.is_sidebar_collapsed = sidebar.read(cx).is_collapsed();
-        self._subscriptions
-            .push(cx.observe(sidebar, |this, sidebar, cx| {
-                this.set_sidebar_collapsed(sidebar.read(cx).is_collapsed(), cx);
-            }));
-    }
-
-    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        if self.is_sidebar_collapsed != collapsed {
-            self.is_sidebar_collapsed = collapsed;
-            cx.notify();
-        }
     }
 
     pub fn search_input(&self) -> &Entity<InputState> {
@@ -510,8 +465,8 @@ impl TitleBar {
         let panel = v_flex()
             .id("search-history-popover")
             .debug_selector(|| "search-history-popover".into())
-            .w(theme.space(640.0))
-            .max_w(theme.space(640.0))
+            .w(theme.space(SEARCH_BOX_WIDTH))
+            .max_w(theme.space(SEARCH_BOX_WIDTH))
             .p(px(8.0))
             .gap(px(8.0))
             .rounded(theme.radii.lg)
@@ -587,64 +542,6 @@ impl TitleBar {
     }
 }
 
-// GPUI 复用普通 hitbox，但每帧清空原生窗口控制区。在实际控件内测量，由缓存外画布登记。
-#[derive(Default, Clone)]
-struct NativeControls(Rc<RefCell<Vec<(WindowControlArea, gpui::Hitbox)>>>);
-
-impl NativeControls {
-    fn area(&self, area: WindowControlArea) -> impl IntoElement + use<> {
-        let hitboxes = self.0.clone();
-        gpui::canvas(
-            move |bounds, window, _| {
-                let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-                hitboxes.borrow_mut().push((area, hitbox));
-            },
-            |_, _, _, _| (),
-        )
-        .absolute()
-        .inset_0()
-    }
-}
-
-/// 标记窗口拖拽区：Windows 依赖 `WindowControlArea::Drag` 命中测试；macOS / Linux 的命中测试为空实现，
-/// 需在按下后首次拖动时显式调用 `start_window_move()` 交给系统窗口管理器。
-fn window_drag_area<E: InteractiveElement + gpui::ParentElement>(
-    controls: &NativeControls,
-    element: E,
-) -> E {
-    let armed = Rc::new(Cell::new(false));
-    let on_down = Rc::clone(&armed);
-    let on_up = Rc::clone(&armed);
-    element
-        .child(controls.area(WindowControlArea::Drag))
-        .on_mouse_down(MouseButton::Left, move |ev, _, _| {
-            // 双击交给 `on_double_click` 处理（最大化 / 还原），不进入拖拽。
-            on_down.set(ev.click_count < 2);
-        })
-        .on_mouse_up(MouseButton::Left, move |_, _, _| on_up.set(false))
-        .on_mouse_move(move |ev, window, _| {
-            if armed.get() && ev.dragging() {
-                armed.set(false);
-                window.start_window_move();
-            }
-        })
-}
-
-fn drag_spacer(
-    controls: &NativeControls,
-    id: &'static str,
-    min_width: gpui::Pixels,
-) -> impl IntoElement + use<> {
-    window_drag_area(controls, div().id(id).h_full().flex_1().min_w(min_width)).on_double_click(
-        |_, window, _| {
-            #[cfg(target_os = "macos")]
-            window.titlebar_double_click();
-            #[cfg(not(target_os = "macos"))]
-            window.zoom_window();
-        },
-    )
-}
-
 /// 非 Windows 平台关闭按钮：`remove_window()` 不触发 `on_window_should_close`，需先显式保存窗口尺寸。
 fn close_main_window(window: &mut Window, cx: &mut App) {
     if let Some(global) = YeziGlobal::try_global(cx) {
@@ -672,13 +569,8 @@ impl Render for TitleBar {
         let is_macos = cfg!(target_os = "macos");
         let is_windows = cfg!(target_os = "windows");
         let is_maximized = window.is_maximized();
-        self.controls.0.borrow_mut().clear();
+        self.controls.clear();
 
-        let toggle_tip: SharedString = if self.is_sidebar_collapsed {
-            t(locale, "titlebar.nav_toggle_expand").into()
-        } else {
-            t(locale, "titlebar.nav_toggle_collapse").into()
-        };
         let shortcut_tip: SharedString = t(locale, "titlebar.search_shortcut_title").into();
         let lang_tip: SharedString = t(locale, "titlebar.lang_toggle_tooltip").into();
         let theme_tip: SharedString = t(locale, "titlebar.theme_toggle").into();
@@ -689,11 +581,19 @@ impl Render for TitleBar {
             "EN".into()
         };
 
-        let left_width = if self.is_sidebar_collapsed {
-            theme.space(TITLEBAR_LEFT_COLLAPSED_WIDTH)
-        } else {
-            theme.space(TITLEBAR_LEFT_EXPANDED_WIDTH)
-        };
+        let viewport_width = window.viewport_size().width;
+        let sidebar_width = self
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.upgrade())
+            .map_or(px(0.0), |sidebar| {
+                sidebar.read(cx).width() * theme.ui_scale.factor()
+            });
+        let left_gutter = content_gutter(
+            viewport_width,
+            viewport_width - sidebar_width,
+            theme.ui_scale.factor(),
+        );
 
         h_flex()
             .id("yezi-titlebar")
@@ -705,110 +605,27 @@ impl Render for TitleBar {
             .h(theme.space(TITLEBAR_HEIGHT))
             .min_h(theme.space(TITLEBAR_HEIGHT))
             .max_h(theme.space(TITLEBAR_HEIGHT))
-            .px(theme.space(12.0))
+            .pr(theme.space(12.0))
             .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
-            .when(is_macos, |this| {
-                this.child(window_drag_area(
-                    &self.controls,
-                    div()
-                        .id("macos-traffic-light-spacer")
-                        .w(px(MACOS_TRAFFIC_LIGHT_SPACER_WIDTH))
-                        .h_full()
-                        .flex_shrink_0(),
-                ))
-            })
-            // 左侧：侧栏折叠按钮 + 品牌徽标
+            .bg(palette.bg_canvas)
+            // 左边距也能拖动窗口
             .child(
-                h_flex()
-                    .id("titlebar-left")
-                    .w(left_width)
-                    .h_full()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(if self.is_sidebar_collapsed {
-                        px(0.0)
-                    } else {
-                        px(8.0)
-                    })
-                    .when(self.is_sidebar_collapsed, |this| this.justify_center())
-                    .child(
-                        div()
-                            .id("titlebar-sidebar-toggle")
-                            .debug_selector(|| "titlebar-sidebar-toggle".into())
-                            .size(theme.space(28.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radii.sm)
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .text_color(palette.text_secondary)
-                            .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(palette.bg_hover)
-                                    .border_color(palette.border_subtle)
-                                    .text_color(palette.text_primary)
-                            })
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(toggle_tip.clone()).build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(sidebar) = &this.sidebar {
-                                    let _ = sidebar.update(cx, |sb, cx| sb.toggle_collapsed(cx));
-                                }
-                            }))
-                            .child(Icon::new(YeziIcon::Menu).size(px(14.0))),
-                    )
-                    .when(!self.is_sidebar_collapsed, |this| {
-                        this.child(
-                            window_drag_area(
-                                &self.controls,
-                                h_flex()
-                                    .id("titlebar-brand-badge")
-                                    .flex_1()
-                                    .h_full()
-                                    .items_center()
-                                    .gap(px(8.0)),
-                            )
-                            .on_double_click(|_, window, _| {
-                                #[cfg(target_os = "macos")]
-                                window.titlebar_double_click();
-                                #[cfg(not(target_os = "macos"))]
-                                window.zoom_window();
-                            })
-                            .child(
-                                img(YeziIcon::BrandSprout.path())
-                                    .size(theme.space(22.0))
-                                    .flex_shrink_0(),
-                            )
-                            .child(
-                                div()
-                                    .text_color(palette.text_primary)
-                                    .text_size(theme.typography.base)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .child("YeZi"),
-                            ),
-                        )
-                    }),
+                self.controls.drag_area(
+                    div()
+                        .id("titlebar-drag-left")
+                        .h_full()
+                        .w(left_gutter)
+                        .flex_shrink_0(),
+                ),
             )
-            .child(drag_spacer(
-                &self.controls,
-                "titlebar-drag-left",
-                theme.space(16.0),
-            ))
-            // 中部：Linear Cmd+K 搜索框 + 历史浮层（flex-basis 640 + shrink 保证优先撑满 640px 且两端拖拽区互不遮挡）
+            // 搜索框 + 历史浮层：左沿与内容列对齐，窄窗口时收缩，右侧始终留出拖拽区
             .child(
                 div()
                     .id("titlebar-search-wrapper")
                     .relative()
-                    .flex_basis(theme.space(640.0))
+                    .flex_basis(theme.space(SEARCH_BOX_WIDTH))
                     .flex_shrink(1.0)
-                    .max_w(theme.space(640.0))
+                    .max_w(theme.space(SEARCH_BOX_WIDTH))
                     .min_w(theme.space(120.0))
                     .key_context("YeziSearchBox")
                     .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
@@ -842,14 +659,13 @@ impl Render for TitleBar {
                             .items_center()
                             .rounded(theme.radii.sm)
                             .bg(palette.bg_search_box)
-                            .when(!is_dark && !search_focused, |d| d.shadow_2xs())
                             .when(search_focused, |d| {
                                 d.border_2().border_color(palette.brand_primary)
                             })
                             .when(!search_focused, |d| {
                                 d.border_1()
-                                    .border_color(palette.border_default)
-                                    .hover(|s| s.border_color(palette.border_highlight))
+                                    .border_color(gpui::transparent_black())
+                                    .hover(|s| s.bg(palette.bg_fill_control_hover))
                             })
                             .child(Icon::new(YeziIcon::Search).size(px(14.0)).text_color(
                                 if search_focused {
@@ -900,11 +716,10 @@ impl Render for TitleBar {
                     )
                     .when_some(history_popover, |this, pop| this.child(pop)),
             )
-            .child(drag_spacer(
-                &self.controls,
-                "titlebar-drag-right",
-                theme.space(16.0),
-            ))
+            .child(
+                self.controls
+                    .drag_spacer("titlebar-drag-right", theme.space(16.0)),
+            )
             // 右侧：语言切换 + 主题切换 + Windows/Linux 窗口三键
             .child(
                 h_flex()
@@ -923,17 +738,11 @@ impl Render for TitleBar {
                             .items_center()
                             .justify_center()
                             .rounded(theme.radii.sm)
-                            .border_1()
-                            .border_color(gpui::transparent_black())
                             .text_color(palette.text_secondary)
                             .text_size(theme.typography.xs)
                             .font_weight(FONT_WEIGHT_MEDIUM)
                             .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(palette.bg_hover)
-                                    .text_color(palette.text_primary)
-                                    .border_color(palette.border_subtle)
-                            })
+                            .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(lang_tip.clone()).build(window, cx)
                             })
@@ -950,15 +759,9 @@ impl Render for TitleBar {
                             .items_center()
                             .justify_center()
                             .rounded(theme.radii.sm)
-                            .border_1()
-                            .border_color(gpui::transparent_black())
                             .text_color(palette.text_secondary)
                             .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(palette.bg_hover)
-                                    .border_color(palette.border_subtle)
-                                    .text_color(palette.text_primary)
-                            })
+                            .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(theme_tip.clone()).build(window, cx)
                             })

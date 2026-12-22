@@ -437,8 +437,8 @@ fn cached_view_shell_scroll_keeps_navigation_and_native_controls(cx: &mut TestAp
     let (mut window, store, shell) = main_window(cx, ViewType::Installed);
     let content = shell.read_with(&window, |s, _| s.view_shell().clone());
     let area = content.read_with(&window, |s, _| s.scroll_handle().bounds());
-    assert_eq!(area.origin, point(px(184.), px(40.)));
-    assert_eq!(area.size, size(px(1096.), px(820.)));
+    assert_eq!(area.origin, point(px(220.), px(40.)));
+    assert_eq!(area.size, size(px(1060.), px(820.)));
     frame_trace::enable_for_test();
     window.simulate_event(ScrollEvent {
         position: area.center(),
@@ -456,10 +456,16 @@ fn cached_view_shell_scroll_keeps_navigation_and_native_controls(cx: &mut TestAp
     );
     window.update(|window, cx| {
         use gpui::WindowControlArea::*;
-        let title = shell.read(cx).titlebar().read(cx);
-        let hit = |x| title.window_control_at(point(px(x), px(20.)), window);
-        assert_eq!(hit(160.), Some(Drag));
-        assert_eq!(hit(640.), None);
+        let hit = |x| {
+            shell
+                .read(cx)
+                .window_control_at(point(px(x), px(20.)), window, cx)
+        };
+        assert_eq!(hit(160.), Some(Drag), "sidebar header");
+        assert_eq!(hit(198.), None, "sidebar toggle");
+        assert_eq!(hit(240.), Some(Drag), "gutter left of the search box");
+        assert_eq!(hit(640.), None, "search box");
+        assert_eq!(hit(900.), Some(Drag), "blank titlebar");
         #[cfg(target_os = "windows")]
         assert_eq!(
             [hit(1188.), hit(1221.), hit(1254.)],
@@ -522,24 +528,23 @@ fn cached_shell_reacts_to_appearance_and_collapse_with_toast_visible(cx: &mut Te
     draw(&mut window);
     #[cfg(target_os = "windows")]
     window.update(|window, cx| {
-        let title = shell.read(cx).titlebar().read(cx);
-        assert_eq!(
-            title.window_control_at(point(px(1094.), px(20.)), window),
-            Some(gpui::WindowControlArea::Close)
-        );
-        assert_eq!(
-            title.window_control_at(point(px(1254.), px(20.)), window),
-            None
-        );
+        let hit = |x| {
+            shell
+                .read(cx)
+                .window_control_at(point(px(x), px(20.)), window, cx)
+        };
+        assert_eq!(hit(1094.), Some(gpui::WindowControlArea::Close));
+        assert_eq!(hit(1254.), None);
     });
-    let toggle_x = if cfg!(target_os = "macos") { 92. } else { 24. };
-    window.simulate_click(point(px(toggle_x), px(20.)), Modifiers::none());
+    let toggle = window.debug_bounds("sidebar-toggle").unwrap();
+    window.simulate_click(toggle.center(), Modifiers::none());
     draw(&mut window);
     shell.read_with(&window, |s, cx| {
         assert!(s.sidebar().read(cx).is_collapsed());
         let area = s.view_shell().read(cx).scroll_handle().bounds();
-        assert_eq!(area.origin, point(px(75.), px(50.)));
-        assert_eq!(area.size, size(px(1045.), px(750.)));
+        let sidebar = px(crate::shell::SIDEBAR_COLLAPSED_WIDTH * 1.25);
+        assert_eq!(area.origin, point(sidebar, px(50.)));
+        assert_eq!(area.size, size(px(1120.) - sidebar, px(750.)));
     });
 }
 
@@ -593,11 +598,12 @@ fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppCon
     });
     draw(&mut window);
     window.update(|window, cx| {
-        let title = shell.read(cx).titlebar().read(cx);
-        assert_eq!(
-            title.window_control_at(point(px(160.), px(20.)), window),
-            None
-        );
+        let hit = |x| {
+            shell
+                .read(cx)
+                .window_control_at(point(px(x), px(20.)), window, cx)
+        };
+        assert_eq!([hit(160.), hit(900.)], [None, None]);
     });
     for key in ["tab", "shift-tab", SEARCH] {
         window.simulate_keystrokes(key);
@@ -1795,7 +1801,7 @@ fn s5_scaled_controls(cx: &mut TestAppContext) {
             let badge = window.debug_bounds("badge-1000").unwrap();
             let search = window.debug_bounds("titlebar-search-box").unwrap();
             let lang = window.debug_bounds("titlebar-lang-toggle").unwrap();
-            let toggle = window.debug_bounds("titlebar-sidebar-toggle").unwrap();
+            let toggle = window.debug_bounds("sidebar-toggle").unwrap();
             assert!(search.size.width >= px(200.), "{search:?}");
             assert!(
                 toggle.right() < search.left()

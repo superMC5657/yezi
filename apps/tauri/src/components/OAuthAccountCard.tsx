@@ -257,7 +257,7 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
                     height: '8px',
                     borderRadius: '50%',
                     backgroundColor: 'var(--status-warning)',
-                    border: '2px solid var(--bg-canvas)',
+                    border: '2px solid var(--bg-card)',
                   }}
                   title={t('oauth.expired_tag')}
                 />

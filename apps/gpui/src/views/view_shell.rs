@@ -3,9 +3,10 @@
 use crate::stores::{AppStore, ViewType};
 use crate::theme::YeziTheme;
 use gpui::{
-    div, point, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, AnyElement,
+    App, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use std::cell::RefCell;
@@ -14,6 +15,21 @@ use std::rc::Rc;
 
 /// 内容区最大宽度（`min(100%, 1600px)`）。
 pub const CONTENT_MAX_WIDTH: f32 = 1600.0;
+
+/// 内容列左沿到内容区左边界的距离：边距取窗口宽的 3%（夹在 16–56px），
+/// 内容达到 [`CONTENT_MAX_WIDTH`] 后随居中一起变大。标题栏用它让搜索框与内容左对齐。
+pub(crate) fn content_gutter(viewport: Pixels, column: Pixels, scale: f32) -> Pixels {
+    let centered = (column - px(CONTENT_MAX_WIDTH)) / 2.0;
+    content_padding_x(viewport, scale).max(centered)
+}
+
+fn content_padding_x(viewport: Pixels, scale: f32) -> Pixels {
+    if viewport <= px(768.0 * scale) {
+        px(16.0 * scale)
+    } else {
+        (viewport * 0.03).clamp(px(16.0 * scale), px(56.0 * scale))
+    }
+}
 
 /// 距底部小于等于该像素值视为「接近底部」，触发 `AppEvent::ViewNearBottom`。
 pub const NEAR_BOTTOM_THRESHOLD: f32 = 320.0;
@@ -312,14 +328,14 @@ impl Render for ViewShell {
         let content = (self.content_builder)(&self.app_store, window, cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let viewport_w = f32::from(window.viewport_size().width);
+        let viewport_w = window.viewport_size().width;
         let scale = theme.ui_scale.factor();
-        let (pad_x, pad_y) = if viewport_w <= 768.0 * scale {
-            (theme.space(16.0), theme.space(12.0))
+        let pad_x = content_padding_x(viewport_w, scale);
+        let pad_y = theme.space(if viewport_w <= px(768.0 * scale) {
+            12.0
         } else {
-            let fluid_x = (viewport_w * 0.03).clamp(16.0 * scale, 56.0 * scale);
-            (px(fluid_x), theme.space(20.0))
-        };
+            20.0
+        });
         let handle_for_restore = self.scroll_handle.clone();
         let pending_target = self.memory.pending_restore();
         let pending_anchor = Rc::clone(&self.pending_anchor);
@@ -407,6 +423,20 @@ impl Render for ViewShell {
                             })
                             .child(content),
                     ),
+            )
+            // 内容滚到标题栏下方时渐隐，代替分隔线；静止时落在内容区的顶部留白里
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(theme.space(16.0))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(palette.bg_canvas, 0.0),
+                        linear_color_stop(palette.bg_canvas.alpha(0.0), 1.0),
+                    )),
             )
             .vertical_scrollbar(&self.scroll_handle)
     }

@@ -13,6 +13,7 @@ pub mod trends;
 pub mod view_shell;
 pub(crate) mod viewport;
 
+pub(crate) use view_shell::content_gutter;
 pub use view_shell::{ViewScrollMemory, ViewShell, CONTENT_MAX_WIDTH};
 
 use crate::stores::{AppStore, ViewType};

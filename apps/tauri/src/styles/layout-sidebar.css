@@ -1,5 +1,5 @@
-/* layout-sidebar.css · Linear Design System Sidebar */
-/* 应用主体区域（反 L 竖梁及内容区） */
+/* layout-sidebar.css · 全高侧栏 */
+/* 应用主体区域：侧栏与内容列并排，占满整个窗口高度 */
 .app-body {
   flex: 1;
   min-height: 0;
@@ -11,14 +11,14 @@
   container-name: app-body;
 }
 
-/* 侧边导航栏 - 展开态 184px / 折叠态 60px 极简 Icon 栏（Panel #1A1A1E / #FFFFFF） */
+/* 侧边导航栏：展开 220px / 折叠 60px 图标栏 */
 .sidebar {
-  width: 184px;
+  width: 220px;
   background: var(--bg-acrylic-thin);
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  padding: 8px 6px;
+  padding: 0 8px 8px;
   gap: 2px;
   flex-shrink: 0;
   transition: width 0.12s var(--ease-smooth), padding 0.12s var(--ease-smooth);
@@ -30,13 +30,49 @@
 
 .sidebar.collapsed {
   width: 60px;
-  padding: 8px 0;
+  padding: 0 0 8px;
   align-items: center;
 }
 
-/* 分组标题：12px 中灰，不用全大写 */
+/* 头部：品牌 + 折叠按钮，与内容列工具条等高；空白处可拖动窗口 */
+.sidebar-header {
+  -webkit-app-region: drag;
+  app-region: drag;
+  height: 40px;
+  min-height: 40px;
+  width: 100%;
+  padding-left: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.sidebar.collapsed .sidebar-header {
+  padding: 0;
+  justify-content: center;
+}
+
+.app-brand-badge {
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 590;
+  font-size: var(--font-base);
+  color: var(--text-primary);
+  letter-spacing: -0.015em;
+}
+
+.sidebar.collapsed .app-brand-badge {
+  display: none;
+}
+
+/* 分组标题：11px 弱灰，不用全大写 */
 .nav-group-title {
-  font-size: var(--font-sm);
+  font-size: var(--font-xs);
   text-transform: none;
   letter-spacing: -0.011em;
   color: var(--text-tertiary);
@@ -57,17 +93,14 @@
   display: none !important;
 }
 
-/* 极简精致分隔线：明确可见的 0.08~0.10 边框色阶 */
+/* 分组间隔：展开态由分组标题区分，只留白；折叠态没有标题，画一条短线 */
 .sidebar-divider {
-  height: 1px;
-  background: var(--border-color);
-  margin: 4px 6px;
-  width: calc(100% - 12px);
-  border: none;
+  height: 10px;
   flex-shrink: 0;
 }
 
 .sidebar.collapsed .sidebar-divider {
+  height: 1px;
   width: 32px;
   margin: 6px auto;
   background: var(--border-color);
@@ -86,15 +119,13 @@
   letter-spacing: -0.011em;
   color: var(--text-secondary);
   cursor: pointer;
-  border: 1px solid transparent;
+  border: none;
   background: transparent;
   width: 100%;
   text-align: left;
-  transition: background 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              opacity 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.15s var(--ease-smooth),
+              color 0.15s var(--ease-smooth),
+              transform 0.15s var(--ease-smooth);
   position: relative;
   box-sizing: border-box;
   overflow: hidden;
@@ -104,7 +135,6 @@
 .nav-item:hover {
   background: var(--bg-acrylic-hover);
   color: var(--text-primary);
-  border-color: transparent;
 }
 
 .nav-item:active {
@@ -126,13 +156,10 @@
   justify-content: center;
 }
 
-/* 导航项激活态（视图切换）：subtle 衬底 + inset 高光，内容位置与非激活项一致 */
+/* 导航项激活态（视图切换）：纯色衬底，无描边 */
 .nav-item.active {
   background: var(--bg-nav-active);
   color: var(--text-primary);
-  font-weight: 510;
-  border: 1px solid var(--border-nav-active);
-  box-shadow: var(--shadow-nav-active);
 }
 
 .nav-item.active svg {
@@ -191,11 +218,10 @@
 /* 底部 Account Capsule */
 .sidebar-footer {
   margin-top: auto;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-color);
+  padding-top: 8px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   width: 100%;
   box-sizing: border-box;
   flex-shrink: 0;
@@ -204,17 +230,18 @@
 .network-pill {
   display: flex;
   align-items: center;
-  padding: 0 8px;
+  padding: 0 7px;
   height: 30px;
   min-height: 30px;
   border-radius: var(--radius-sm);
-  background: var(--bg-acrylic-card);
-  font-size: var(--font-sm);
-  font-weight: 400;
+  /* 透明边框占位：授权过期时由组件换成警告色 */
+  background: transparent;
+  font-size: var(--font-base);
+  font-weight: 510;
   letter-spacing: -0.011em;
   color: var(--text-secondary);
   cursor: pointer;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid transparent;
   transition: background 0.1s var(--ease-smooth),
               border-color 0.1s var(--ease-smooth),
               color 0.1s var(--ease-smooth),
@@ -227,7 +254,6 @@
 
 .network-pill:hover {
   background: var(--bg-acrylic-hover);
-  border-color: var(--border-highlight);
   color: var(--text-primary);
 }
 
@@ -340,16 +366,15 @@
   gap: 1px;
   padding: 0;
   border-radius: var(--radius-sm);
-  border: 1px solid transparent;
+  border: none;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
   box-sizing: border-box;
-  transition: background 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              opacity 0.15s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.15s var(--ease-smooth),
+              color 0.15s var(--ease-smooth),
+              opacity 0.15s var(--ease-smooth),
+              transform 0.15s var(--ease-smooth);
 }
 
 .platform-chip:hover {
@@ -392,10 +417,12 @@
 }
 
 .platform-chip.active {
-  background: var(--bg-nav-active);
+  background: var(--bg-fill-control);
   color: var(--text-primary);
-  border: 1px solid var(--border-nav-active);
-  box-shadow: var(--shadow-nav-active);
+}
+
+.platform-chip.active:hover {
+  background: var(--bg-fill-control-hover);
 }
 
 .platform-chip.active .platform-chip-count {
@@ -433,15 +460,11 @@
   display: none !important;
 }
 
-/* 矮视口紧凑档：基于 .app-body 实际高度触发（兼顾 520px 演示视口与 --app-zoom 缩放），确保不滚动也不裁切底部账号入口 */
-@container app-body (max-height: 530px) {
+/* 矮视口紧凑档：基于 .app-body 实际高度触发（即整窗高度；兼顾 520px 演示视口与 --app-zoom 缩放），确保不滚动也不裁切底部账号入口 */
+@container app-body (max-height: 570px) {
   .sidebar {
-    padding: 6px 6px;
+    padding-bottom: 6px;
     gap: 1px;
-  }
-
-  .sidebar.collapsed {
-    padding: 6px 0;
   }
 
   .nav-group-title {
@@ -451,10 +474,11 @@
   }
 
   .sidebar-divider {
-    margin: 4px 6px;
+    height: 6px;
   }
 
   .sidebar.collapsed .sidebar-divider {
+    height: 1px;
     margin: 4px auto;
   }
 
@@ -501,19 +525,15 @@
   }
 }
 
-/* 极矮视口（如 720px 窗口开启 150% UI 缩放，有效侧栏高度 440px） */
-@container app-body (max-height: 460px) {
+/* 极矮视口（如 720px 窗口开启 150% UI 缩放，整窗有效高度 480px） */
+@container app-body (max-height: 500px) {
   .sidebar {
-    padding: 4px 6px;
+    padding-bottom: 4px;
     gap: 0;
   }
 
-  .sidebar.collapsed {
-    padding: 4px 0;
-  }
-
   .sidebar-divider {
-    margin: 2px 6px;
+    height: 2px;
   }
 
   .nav-item {

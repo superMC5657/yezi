@@ -8,8 +8,8 @@ use crate::{
     stores::AppStore,
     theme,
     views::{
-        favorites::uncataloged_join::make_favorite_placeholder_summary, ViewRoute, ViewRouter,
-        ViewShell,
+        content_gutter, favorites::uncataloged_join::make_favorite_placeholder_summary, ViewRoute,
+        ViewRouter, ViewShell,
     },
     window,
 };
@@ -162,10 +162,17 @@ async fn check_titlebar(
                     return None;
                 }
                 let shell = root.view().clone().downcast::<MainShellView>().unwrap();
-                let title = shell.read(cx).titlebar().read(cx);
-                let hit = |x| title.window_control_at(point(x, px(20.)), window);
+                let hit = |x| {
+                    shell
+                        .read(cx)
+                        .window_control_at(point(x, px(20.)), window, cx)
+                };
                 assert_eq!(hit(px(160.)), Some(Drag));
-                assert_eq!(hit(viewport.width / 2.), None);
+                // 搜索框左沿跟随居中的内容列，最大化后右移。
+                let sidebar_width = shell.read(cx).sidebar().read(cx).width();
+                let content_width = viewport.width - sidebar_width;
+                let search_left = sidebar_width + content_gutter(viewport.width, content_width, 1.);
+                assert_eq!(hit(search_left + px(100.)), None, "search box");
                 assert_eq!(hit(viewport.width - px(92.)), Some(Min));
                 assert_eq!(hit(viewport.width - px(59.)), Some(Max));
                 assert_eq!(hit(viewport.width - px(26.)), Some(Close));

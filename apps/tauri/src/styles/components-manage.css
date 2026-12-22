@@ -180,19 +180,18 @@
   min-width: 120px;
   box-sizing: border-box;
   border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  border: 1px solid var(--border-color);
+  background: var(--bg-search-box);
+  border: 1px solid transparent;
   color: var(--text-tertiary);
   transition: border-color 0.12s var(--ease-smooth), background 0.12s var(--ease-smooth);
 }
 
 .manage-search-box:hover {
-  border-color: var(--border-highlight);
+  background: var(--bg-fill-control-hover);
 }
 
 .manage-search-box:focus-within {
   border-color: var(--brand-primary);
-  background: var(--bg-acrylic-card);
 }
 
 .manage-search-box input {

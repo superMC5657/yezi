@@ -533,7 +533,7 @@ impl Render for ReviewLayer {
                     .p_5()
                     .gap_4()
                     .rounded_xl()
-                    .bg(palette.bg_panel)
+                    .bg(palette.bg_card)
                     .text_color(palette.text_primary)
                     .child(div().text_lg().child(review.name.clone()))
                     .child(body)

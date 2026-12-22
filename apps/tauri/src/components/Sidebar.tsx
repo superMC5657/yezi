@@ -1,11 +1,13 @@
 import React from 'react';
 import { CountBadge } from './CountBadge';
+import { PanelLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { OAuthUser, VIEW_TYPES, ViewType } from '../types';
 import { GitHubIcon, PlatformIcon } from './icons/PlatformIcons';
 import { PLATFORM_IDS, PLATFORM_META, type PlatformId } from '../lib/platformFilter';
 import { CachedAvatar } from './CachedAvatar';
+import { BrandLogo } from './BrandLogo';
 
 interface SidebarProps {
   oauthUser?: OAuthUser | null;
@@ -18,6 +20,8 @@ interface SidebarProps {
   favoritesCount?: number;
   onOpenAccount: () => void;
   isCollapsed?: boolean;
+  /** 展开 / 折叠侧栏；缺席时头部不渲染切换按钮。 */
+  onToggleCollapsed?: () => void;
   /** 多选设备平台过滤器。空集合为有效状态（渲染空筛选提示界面）。 */
   selectedPlatforms?: Set<PlatformId>;
   /** 仅负责触发切换回调——切换运算逻辑统筹于 lib/platformFilter。 */
@@ -152,6 +156,7 @@ export const Sidebar = React.memo(function Sidebar({
   favoritesCount = 0,
   onOpenAccount,
   isCollapsed = false,
+  onToggleCollapsed,
   selectedPlatforms = new Set<PlatformId>(PLATFORM_IDS),
   onTogglePlatform = () => {},
   onResetPlatforms,
@@ -187,6 +192,8 @@ export const Sidebar = React.memo(function Sidebar({
     badge: badgeOf(id),
   }));
 
+  const toggleLabel = isCollapsed ? t('titlebar.nav_toggle_expand') : t('titlebar.nav_toggle_collapse');
+
   const renderNavItem = (item: NavItemConfig) => {
     const isSelected = currentView === item.id;
     return (
@@ -218,6 +225,27 @@ export const Sidebar = React.memo(function Sidebar({
       role="navigation"
       aria-label={t('sidebar.main_nav_aria')}
     >
+      {/* 头部与右侧工具条等高，空白处可拖动窗口 */}
+      <div className="sidebar-header" data-tauri-drag-region>
+        <div className="app-brand-badge">
+          <BrandLogo size={22} />
+          <span>YeZi</span>
+        </div>
+        {onToggleCollapsed && (
+          <button
+            type="button"
+            className="nav-toggle-btn"
+            data-tauri-drag-region="false"
+            onClick={onToggleCollapsed}
+            title={toggleLabel}
+            aria-label={toggleLabel}
+            aria-expanded={!isCollapsed}
+          >
+            <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
       {NAV_GROUPS.map((group, groupIndex) => (
         <React.Fragment key={group.id}>
           {groupIndex > 0 && <div className="sidebar-divider" />}
@@ -309,7 +337,7 @@ export const Sidebar = React.memo(function Sidebar({
         >
           {oauthUser ? (
             <>
-              <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+              <span className="nav-icon">
                 {oauthUser.avatar_url ? (
                   <CachedAvatar
                     src={oauthUser.avatar_url}
@@ -330,12 +358,12 @@ export const Sidebar = React.memo(function Sidebar({
                       height: '7px',
                       borderRadius: '50%',
                       backgroundColor: 'var(--status-warning)',
-                      border: '1.5px solid var(--bg-canvas)',
+                      border: '1.5px solid var(--bg-acrylic-thin)',
                     }}
                     title={t('sidebar.account_expired_tag')}
                   />
                 )}
-              </div>
+              </span>
               {!isCollapsed && (
                 <span
                   className="network-pill-text"
@@ -351,7 +379,9 @@ export const Sidebar = React.memo(function Sidebar({
             </>
           ) : (
             <>
-              <GitHubIcon size={14} />
+              <span className="nav-icon">
+                <GitHubIcon size={16} />
+              </span>
               {!isCollapsed && <span className="network-pill-text">{t('sidebar.account_login_btn')}</span>}
             </>
           )}

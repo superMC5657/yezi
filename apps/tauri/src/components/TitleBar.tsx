@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Clock, Moon, Sun, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { BrandLogo } from './BrandLogo';
 import { tauriApi } from '../services/api';
 import { closeWindow, minimizeWindow, toggleMaximizeWindow, watchWindowMaximized } from '../services/desktop';
 
@@ -14,10 +13,9 @@ interface TitleBarProps {
   onToggleTheme: () => void;
   language?: string;
   onToggleLanguage?: () => void;
-  isSidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void;
 }
 
+/** 内容列顶部工具条：搜索、语言与主题切换、窗口按钮；空白处可拖动窗口。 */
 export const TitleBar = React.memo(function TitleBar({
   searchQuery,
   onSearchFocus,
@@ -27,8 +25,6 @@ export const TitleBar = React.memo(function TitleBar({
   onToggleTheme,
   language,
   onToggleLanguage,
-  isSidebarCollapsed = false,
-  onToggleSidebar,
 }: TitleBarProps) {
   const { t, i18n } = useTranslation();
   const currentLang = language || i18n.language || 'zh-CN';
@@ -222,7 +218,6 @@ export const TitleBar = React.memo(function TitleBar({
       target.closest('.win-controls') ||
       target.closest('.win-btn') ||
       target.closest('.theme-toggle-btn') ||
-      target.closest('.nav-toggle-btn') ||
       target.closest('.search-kbd') ||
       target.closest('a')
     ) {
@@ -237,31 +232,7 @@ export const TitleBar = React.memo(function TitleBar({
       data-tauri-drag-region
       onDoubleClick={handleHeaderDoubleClick}
     >
-      <div className={`titlebar-left ${isSidebarCollapsed ? 'collapsed' : ''}`} data-tauri-drag-region>
-        {onToggleSidebar && (
-          <button
-            type="button"
-            className="nav-toggle-btn"
-            data-tauri-drag-region="false"
-            onDoubleClick={(e) => e.stopPropagation()}
-            onClick={onToggleSidebar}
-            title={isSidebarCollapsed ? t('titlebar.nav_toggle_expand') : t('titlebar.nav_toggle_collapse')}
-            aria-label={isSidebarCollapsed ? t('titlebar.nav_toggle_expand') : t('titlebar.nav_toggle_collapse')}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <line x1="3" y1="6" x2="21" y2="6" />
-              <line x1="3" y1="12" x2="21" y2="12" />
-              <line x1="3" y1="18" x2="21" y2="18" />
-            </svg>
-          </button>
-        )}
-        <div className="app-brand-badge" data-tauri-drag-region>
-          <BrandLogo size={22} />
-          <span data-tauri-drag-region>YeZi</span>
-        </div>
-      </div>
-
-      <div className="titlebar-center" data-tauri-drag-region>
+      <div className="titlebar-search" data-tauri-drag-region>
         <div
           className="search-box fluent-input-search"
           ref={searchBoxRef}
