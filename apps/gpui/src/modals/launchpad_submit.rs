@@ -36,6 +36,10 @@ pub struct LaunchpadSubmitModal {
     app_name_input: Entity<InputState>,
     note_input: Entity<TextareaState>,
     note_en_input: Entity<InputState>,
+    discord_input: Entity<InputState>,
+    qq_input: Entity<InputState>,
+    discord_text: String,
+    qq_text: String,
     custom_icon_input: Entity<InputState>,
     repo_text: String,
     app_name_text: String,
@@ -61,6 +65,19 @@ impl Focusable for LaunchpadSubmitModal {
 }
 
 impl LaunchpadSubmitModal {
+    fn subscribe_text(
+        input: &Entity<InputState>,
+        set: fn(&mut Self, String),
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(input, move |this, _, ev: &InputEditsEvent, cx| {
+            if let Some((_, text)) = ev.edits().last() {
+                set(this, text.to_string());
+                cx.notify();
+            }
+        })
+    }
+
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = Locale::current(cx);
         let repo_input = cx.new(|cx| {
@@ -84,12 +101,14 @@ impl LaunchpadSubmitModal {
                 .placeholder(t(locale, "launchpad.wizard.custom_icon_placeholder"))
         });
 
-        let sub_repo = cx.subscribe(&repo_input, |this, _, ev: &InputEditsEvent, cx| {
-            if let Some((_, text)) = ev.edits().last() {
-                this.set_repo_text(text.to_string());
-                cx.notify();
-            }
-        });
+        let discord_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://discord.gg/…"));
+        let qq_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://qm.qq.com/q/…"));
+        let sub_discord = Self::subscribe_text(&discord_input, |m, text| m.discord_text = text, cx);
+        let sub_qq = Self::subscribe_text(&qq_input, |m, text| m.qq_text = text, cx);
+        let sub_repo = Self::subscribe_text(&repo_input, Self::set_repo_text, cx);
+        let sub_icon = Self::subscribe_text(&custom_icon_input, Self::set_icon_text, cx);
         let sub_name = cx.subscribe_in(
             &app_name_input,
             window,
@@ -116,12 +135,6 @@ impl LaunchpadSubmitModal {
                 }
             },
         );
-        let sub_icon = cx.subscribe(&custom_icon_input, |this, _, ev: &InputEditsEvent, cx| {
-            if let Some((_, text)) = ev.edits().last() {
-                this.set_icon_text(text.to_string());
-                cx.notify();
-            }
-        });
 
         Self {
             app_store,
@@ -129,6 +142,10 @@ impl LaunchpadSubmitModal {
             app_name_input,
             note_input,
             note_en_input,
+            discord_input,
+            qq_input,
+            discord_text: String::new(),
+            qq_text: String::new(),
             custom_icon_input,
             repo_text: String::new(),
             app_name_text: String::new(),
@@ -144,7 +161,15 @@ impl LaunchpadSubmitModal {
             open_failed: false,
             preflight_error: None,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![sub_repo, sub_name, sub_note, sub_note_en, sub_icon],
+            _subscriptions: vec![
+                sub_repo,
+                sub_name,
+                sub_note,
+                sub_note_en,
+                sub_icon,
+                sub_discord,
+                sub_qq,
+            ],
         }
     }
 
@@ -270,12 +295,18 @@ impl LaunchpadSubmitModal {
             maker_note: self.note_text.clone(),
             maker_note_en: self.note_en_text.clone(),
             launch_tier: self.launch_tier,
+            discord_invite_url: self.discord_text.clone(),
+            qq_group_url: self.qq_text.clone(),
             custom_icon_url: self.custom_icon_text.clone(),
         }
     }
 
+    fn preflight_passed(&self) -> bool {
+        !self.checking && self.preflight.as_ref().is_some_and(|pf| pf.ok)
+    }
+
     pub fn can_submit(&self) -> bool {
-        !self.checking && self.preflight.as_ref().is_some_and(|pf| pf.ok) && self.form().is_valid()
+        self.preflight_passed() && self.form().is_valid()
     }
 
     pub fn submit_to_github(&mut self, cx: &mut Context<Self>) {
@@ -344,7 +375,9 @@ impl Render for LaunchpadSubmitModal {
         let icon_val = validate_custom_icon_url(&self.custom_icon_text);
         let current = self.preflight.as_ref();
         let is_stale = self.preflight_stale;
-        let can_submit = self.can_submit();
+        let form = self.form();
+        let (valid, invites) = form.validation();
+        let can_submit = self.preflight_passed() && valid;
 
         let weak_entity = cx.weak_entity();
         let active_cat_label = format!(
@@ -585,6 +618,36 @@ impl Render for LaunchpadSubmitModal {
                     )
                     .child(Input::new(&self.custom_icon_input).h(px(30.0)))
                     .when_some(icon_err, |col, err| col.child(field_error(err))),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(field_label("launchpad.wizard.discord_label", false))
+                    .child(
+                        div()
+                            .text_size(theme.typography.xs)
+                            .text_color(palette.text_tertiary)
+                            .child(t(locale, "launchpad.wizard.invite_hint")),
+                    )
+                    .child(Input::new(&self.discord_input).h(px(30.0)))
+                    .when(!invites.discord_valid, |col| {
+                        col.child(field_error(
+                            t(locale, "launchpad.wizard.err_discord").to_string(),
+                        ))
+                    }),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(4.0))
+                    .child(field_label("launchpad.wizard.qq_label", false))
+                    .child(Input::new(&self.qq_input).h(px(30.0)))
+                    .when(!invites.qq_valid, |col| {
+                        col.child(field_error(
+                            t(locale, "launchpad.wizard.err_qq").to_string(),
+                        ))
+                    }),
             );
 
         let err_colors = NoticeTone::Error.colors(palette);
@@ -646,7 +709,7 @@ impl Render for LaunchpadSubmitModal {
             })
             .unwrap_or_default();
 
-        let preview_entry = build_preview_launchpad_entry(&self.form(), current, oauth.as_ref());
+        let preview_entry = build_preview_launchpad_entry(&form, current, oauth.as_ref());
         let noop_handler = LaunchpadCardHandlers {
             on_toggle_upvote: Rc::new(|_, _| {}),
             on_toggle_star: Rc::new(|_, _| {}),
@@ -998,6 +1061,12 @@ mod tests {
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         vcx.update(|window, cx| {
             modal.update(cx, |m, cx| {
+                m.discord_input.update(cx, |s, cx| {
+                    s.replace_all("https://discord.gg/CaSe", window, cx)
+                });
+                m.qq_input.update(cx, |s, cx| {
+                    s.replace_all("https://qm.qq.com/q/Q_1", window, cx)
+                });
                 m.run_preflight(window, cx);
                 assert!(m.repo_input.read(cx).focus_handle(cx).is_focused(window));
                 m.repo_input
@@ -1049,8 +1118,13 @@ mod tests {
             let mut fresh = passing_result();
             fresh.resolved_icon_url = "https://fallback.test/logo.png".into();
             m.preflight = Some(fresh);
+            let original = std::mem::replace(&mut m.qq_text, "https://qm.qq.com/q/x?bad".into());
+            assert!(!m.can_submit());
+            m.qq_text = original;
             m.submit_with(cx, |url, _| {
                 assert!(url.contains("custom_icon_url=https%3A%2F%2Ffallback.test%2Flogo.png"));
+                assert!(url.contains("discord_invite_url=https%3A%2F%2Fdiscord.gg%2FCaSe"));
+                assert!(url.contains("qq_group_url=https%3A%2F%2Fqm.qq.com%2Fq%2FQ_1"));
                 assert!(!url.contains("bad.test"));
                 assert!(url.contains("maker_note=Great+tool"));
                 assert!(url.contains("app_name=Demo+%2B+"));

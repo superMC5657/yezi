@@ -1331,6 +1331,16 @@ pub async fn toggle_launchpad_reaction(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub fn validate_launchpad_invites(
+    rt: Rt<'_>,
+    discord_invite_url: String,
+    qq_group_url: String,
+) -> yezi_core::services::LaunchpadInviteValidation {
+    rt.launchpad()
+        .validate_launchpad_invites(&discord_invite_url, &qq_group_url)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub fn build_launchpad_issue_url(
     rt: Rt<'_>,
     base_issue_url: Option<String>,

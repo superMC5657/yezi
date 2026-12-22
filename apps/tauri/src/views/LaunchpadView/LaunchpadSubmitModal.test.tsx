@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import fixture from '../../../../../tests/fixtures/launchpad-submission.json';
 import i18n from '../../i18n';
 import * as client from '../../services/api/client';
-import { handleBuildLaunchpadIssueUrl } from '../../demo/handlers/launchpad';
+import { handleBuildLaunchpadIssueUrl, handleValidateLaunchpadInvites } from '../../demo/handlers/launchpad';
 import type { LaunchpadPreflightResult, OAuthUser } from '../../types';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
@@ -76,6 +76,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   api.preflightLaunchpadSubmission.mockReset();
   vi.spyOn(client, 'tauriInvoke').mockImplementation(async (cmd, args = {}) => {
+    if (cmd === 'validate_launchpad_invites') return handleValidateLaunchpadInvites(args) as never;
     if (cmd !== 'build_launchpad_issue_url') throw new Error('unexpected: ' + cmd);
     return handleBuildLaunchpadIssueUrl(args) as never;
   });
@@ -282,6 +283,14 @@ describe('Launchpad submission lifecycle', () => {
     fireEvent.change(screen.getByLabelText(/自定义图标/), { target: { value: form.customIconUrl } });
     await act(async () => { fireEvent.click(screen.getByTestId('launchpad-preflight-run')); });
     expect(api.preflightLaunchpadSubmission).toHaveBeenCalledWith(form.repoUrl, form.customIconUrl);
+    const discord = screen.getByLabelText(/Discord/);
+    const qq = screen.getByLabelText(/QQ 群/);
+    fireEvent.change(discord, { target: { value: 'https://discord.gg/bad?query' } });
+    await screen.findByText(/请使用 discord.gg/);
+    expect((screen.getByTestId('launchpad-submit-confirm') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(discord, { target: { value: form.discordInviteUrl } });
+    fireEvent.change(qq, { target: { value: form.qqGroupUrl } });
+    await waitFor(() => expect((screen.getByTestId('launchpad-submit-confirm') as HTMLButtonElement).disabled).toBe(false));
     await act(async () => { fireEvent.click(screen.getByTestId('launchpad-submit-confirm')); });
     expect(client.tauriInvoke).toHaveBeenCalledWith('build_launchpad_issue_url', {
       baseIssueUrl, form: { ...form, makerNoteEn: '' }, target,
@@ -290,6 +299,44 @@ describe('Launchpad submission lifecycle', () => {
     for (const [key, values] of Object.entries(query)) expect(url.searchParams.getAll(key)).toEqual(values);
     expect(url.hash).toBe('#submit');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('only accepts the latest core invite verdict and skips validation when cleared', async () => {
+    api.preflightLaunchpadSubmission.mockResolvedValueOnce(PASS_RESULT);
+    const { run, submit } = wizard();
+    await act(async () => { fireEvent.click(run); });
+    const qq = screen.getByLabelText(/QQ 群/);
+    let finish!: () => void;
+    vi.mocked(client.tauriInvoke).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ discord_valid: true, qq_valid: true });
+    })).mockResolvedValueOnce({ discord_valid: true, qq_valid: false });
+    fireEvent.change(qq, { target: { value: 'https://qm.qq.com/q/A' } });
+    expect(submit.disabled).toBe(true);
+    await waitFor(() => expect(client.tauriInvoke).toHaveBeenCalledWith('validate_launchpad_invites', {
+      discordInviteUrl: '', qqGroupUrl: 'https://qm.qq.com/q/A',
+    }));
+    fireEvent.change(qq, { target: { value: 'https://qm.qq.com/q/B' } });
+    await screen.findByText(/请使用 https:\/\/qm.qq.com/);
+    await act(async () => { finish(); });
+    expect(qq.getAttribute('aria-invalid')).toBe('true');
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(qq, { target: { value: '' } });
+    expect(submit.disabled).toBe(false);
+    expect(client.tauriInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks submission on invite IPC failure and retries without another preflight', async () => {
+    api.preflightLaunchpadSubmission.mockResolvedValueOnce(PASS_RESULT);
+    const { run, submit } = wizard();
+    await act(async () => { fireEvent.click(run); });
+    vi.mocked(client.tauriInvoke).mockRejectedValueOnce(new Error('busy'));
+    fireEvent.change(screen.getByLabelText(/Discord/), { target: { value: fixture.form.discordInviteUrl } });
+    const notice = await screen.findByRole('alert');
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(within(notice).getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    expect(api.preflightLaunchpadSubmission).toHaveBeenCalledTimes(1);
+    expect(api.openUrl).not.toHaveBeenCalled();
   });
 
   it('discards a successful result before a same-key retry even when IPC rejects', async () => {

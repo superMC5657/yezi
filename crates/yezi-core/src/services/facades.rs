@@ -962,6 +962,14 @@ pub struct LaunchpadFacade {
 }
 
 impl LaunchpadFacade {
+    pub fn validate_launchpad_invites(
+        &self,
+        discord_invite_url: &str,
+        qq_group_url: &str,
+    ) -> super::launchpad::LaunchpadInviteValidation {
+        super::launchpad::validate_launchpad_invites(discord_invite_url, qq_group_url)
+    }
+
     pub fn build_launchpad_issue_url(
         &self,
         base_issue_url: Option<&str>,

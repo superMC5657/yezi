@@ -139,6 +139,18 @@ export async function preflightLaunchpadSubmission(
   });
 }
 
+export interface LaunchpadInviteValidation {
+  discord_valid: boolean;
+  qq_valid: boolean;
+}
+
+export function validateLaunchpadInvites(discordInviteUrl: string, qqGroupUrl: string) {
+  return tauriInvoke<LaunchpadInviteValidation>(CMD.validateLaunchpadInvites, {
+    discordInviteUrl,
+    qqGroupUrl,
+  });
+}
+
 /** 只在确认时调用；原始表单与匹配的预检快照交由核心校验并生成链接。 */
 export async function buildLaunchpadIssueUrl(
   baseIssueUrl: string | undefined,

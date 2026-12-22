@@ -31,6 +31,7 @@
 
 ### 2.3 零重授权的 GitHub Discussions 混合通道
 
+- 投稿人可在两端向导和 GitHub Issue 表单中选填 Discord 和 QQ 群邀请链接。数据仓校验后生成 PR，维护者审核合并。重复投稿时，留空保留原链接，填写新值可申请替换。
 - 维护者可在 `yezi-launchpad` 的 `launches/<owner>/<repo>.json` 中为推广项目单独配置 `qq_group_url`、`discord_invite_url`，由数据仓生成 `launchpad.json` 的 `items[]` 字段。只接受 `https://qm.qq.com/q/<code>`、`https://discord.gg/<code>` 或 `https://discord.com/invite/<code>`；邀请码非空，仅含英文字母、数字、`_` 和 `-`，可带一个尾斜杠，去掉首尾普通空格后链接不超过 512 字节。
 - 两端只在绑定讨论的广场项目弹窗头部显示对应按钮；缺省或非法链接分别隐藏，不依赖 GitHub 登录和讨论加载结果。点击经系统浏览器打开，不在广场卡片、应用详情或投稿预览中添加入口，不从 README 提取地址。
 - 现行 `OAUTH_SCOPE = "public_repo user read:org"`（广场自身仅依赖其中的 `public_repo user`）已覆盖公开仓库 Discussions 的读写与 `PUT/DELETE /user/starred`，存量登录用户无需重新授权。
@@ -51,6 +52,6 @@ ADR-0025 仅允许 `catalog.default_source_url` 经镜像回退。`launchpad.def
 ## 3. 后果
 
 - 新品曝光、社区互动与精选目录完全解耦，广场故障不影响主应用其他视图。
-- 数据仓以 Issue Form + Actions 完成投稿体检、打标上架、Discussion 创建与每日保鲜，维护者只需打标签；所有写清单的工作流共享 `launchpad-json-write` 并发组串行执行。
+- 数据仓以 Issue Form + Actions 完成投稿体检、生成待审核的 PR、合并上架、Discussion 创建与每日保鲜。所有写清单的工作流共享 `launchpad-json-write` 并发组串行执行。
 - 卡片在未登录时可浏览、不可写；顶帖在受限令牌或分类未开投票时以 👍 Reaction 计数，展示口径与 GitHub 网页一致。
 - 置顶赞助的对账在仓库外由维护者线下完成，Issue 中只出现订单号或交易尾号。

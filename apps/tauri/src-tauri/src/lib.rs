@@ -72,6 +72,7 @@ pub fn run() {
             commands::toggle_launchpad_comment_upvote,
             commands::toggle_launchpad_reaction,
             commands::build_launchpad_issue_url,
+            commands::validate_launchpad_invites,
             commands::preflight_launchpad_submission,
             commands::get_featured_page,
             commands::get_affinity_profile_summary,

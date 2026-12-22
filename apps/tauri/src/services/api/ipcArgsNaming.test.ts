@@ -603,6 +603,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(launchpad.preflightLaunchpadSubmission('o/r', 'https://example.com/icon.png'));
 
     const form = { ...issue.form, category: 'ops', launchTier: 'spotlight-14d' } as const;
+    await swallow(launchpad.validateLaunchpadInvites(form.discordInviteUrl, form.qqGroupUrl));
     await swallow(launchpad.buildLaunchpadIssueUrl(issue.baseIssueUrl, form, {
       ok: issue.target.ok,
       forge_host: issue.target.forgeHost,
@@ -622,6 +623,7 @@ describe('ipc args naming (camelCase)', () => {
       'toggle_launchpad_reaction',
       'preflight_launchpad_submission',
       'preflight_launchpad_submission',
+      'validate_launchpad_invites',
       'build_launchpad_issue_url',
     ]);
     expect(captured[0].args).toEqual({ forceRefresh: true });
@@ -640,7 +642,8 @@ describe('ipc args naming (camelCase)', () => {
     });
     expect(captured[8].args).toEqual({ repoUrl: 'o/r' });
     expect(captured[9].args).toEqual({ repoUrl: 'o/r', customIconUrl: 'https://example.com/icon.png' });
-    expect(captured[10].args).toEqual({ baseIssueUrl: issue.baseIssueUrl, form: issue.form, target: issue.target });
+    expect(captured[10].args).toEqual({ discordInviteUrl: form.discordInviteUrl, qqGroupUrl: form.qqGroupUrl });
+    expect(captured[11].args).toEqual({ baseIssueUrl: issue.baseIssueUrl, form: issue.form, target: issue.target });
     expectAllCamel();
   });
 

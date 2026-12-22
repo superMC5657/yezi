@@ -1,5 +1,5 @@
 {
-  "baseIssueUrl": "https://github.com/acme/forms/issues/new?template=custom.yml&title=old&title=dupe&source=a%2Bb&source=two&maker_note_en=obsolete&custom_icon_url=old#submit",
+  "baseIssueUrl": "https://github.com/acme/forms/issues/new?template=custom.yml&title=old&title=dupe&source=a%2Bb&source=two&maker_note_en=obsolete&custom_icon_url=old&discord_invite_url=old&qq_group_url=old#submit",
   "form": {
     "repoUrl": "cb:acme/demo",
     "appName": "  A + B & 中文  ",
@@ -7,6 +7,8 @@
     "makerNote": "  工具   +  A & B  ",
     "makerNoteEn": "  ",
     "launchTier": "spotlight-14d",
+    "discordInviteUrl": "HTTPS://DISCORD.COM/invite/Ab-1/",
+    "qqGroupUrl": "https://qm.qq.com/q/Test_2/",
     "customIconUrl": "https://broken.test/icon.png"
   },
   "target": {
@@ -25,6 +27,8 @@
     "category": ["ops — 运维部署 / DevOps"],
     "maker_note": ["工具 + A & B"],
     "launch_tier": ["spotlight-14d — 申请顶部「置顶推荐」14 天赞助位 / Spotlight for 14 days"],
+    "discord_invite_url": ["https://discord.com/invite/Ab-1"],
+    "qq_group_url": ["https://qm.qq.com/q/Test_2"],
     "custom_icon_url": ["https://fallback.test/icon.png?a=1&b=2"]
   }
 }

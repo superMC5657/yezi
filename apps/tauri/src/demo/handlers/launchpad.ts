@@ -610,6 +610,24 @@ const LAUNCHPAD_ISSUE_TIER_OPTIONS: Readonly<Record<LaunchpadTier, string>> = {
   'spotlight-30d': 'spotlight-30d — 申请顶部「置顶推荐」30 天赞助位 / Spotlight for 30 days',
 };
 
+function normalizeInvite(kind: 'discord' | 'qq', value = ''): string | null {
+  if (/[^ -~]/.test(value)) return null;
+  const url = value.trim().replace(/^https:\/\/[a-z.]+\//i, prefix => prefix.toLowerCase());
+  if (!url) return '';
+  const pattern = kind === 'discord'
+    ? /^https:\/\/(?:discord\.gg\/|discord\.com\/invite\/)[A-Za-z0-9_-]+\/?$/
+    : /^https:\/\/qm\.qq\.com\/q\/[A-Za-z0-9_-]+\/?$/;
+  return url.length <= 512 && pattern.test(url) ? url.replace(/\/$/, '') : null;
+}
+
+export function handleValidateLaunchpadInvites(a: InvokeArgs) {
+  warnUnknownArgs(['discordInviteUrl', 'qqGroupUrl'], a, 'validate_launchpad_invites');
+  return {
+    discord_valid: normalizeInvite('discord', argStr(a, 'discordInviteUrl')) !== null,
+    qq_valid: normalizeInvite('qq', argStr(a, 'qqGroupUrl')) !== null,
+  };
+}
+
 /** Demo 无 Rust 宿主；按相同的预检快照模拟纯链接构造，不调用浏览器。 */
 export function handleBuildLaunchpadIssueUrl(a: InvokeArgs): string {
   warnUnknownArgs(['baseIssueUrl', 'form', 'target'], a, 'build_launchpad_issue_url');
@@ -625,6 +643,9 @@ export function handleBuildLaunchpadIssueUrl(a: InvokeArgs): string {
   const name = form.appName.trim();
   const note = validateMakerNote(form.makerNote);
   const en = validateMakerNoteEn(form.makerNoteEn);
+  const discord = normalizeInvite('discord', form.discordInviteUrl);
+  const qq = normalizeInvite('qq', form.qqGroupUrl);
+  if (discord === null || qq === null) throw new Error('invalid_submission');
   const icon = validateCustomIconUrl(target.resolvedIconUrl);
   const category = LAUNCHPAD_ISSUE_CATEGORY_OPTIONS[form.category];
   const tier = LAUNCHPAD_ISSUE_TIER_OPTIONS[form.launchTier];
@@ -644,6 +665,10 @@ export function handleBuildLaunchpadIssueUrl(a: InvokeArgs): string {
   params.set('launch_tier', tier);
   if (en.sanitized) params.set('maker_note_en', en.sanitized);
   else params.delete('maker_note_en');
+  if (discord) params.set('discord_invite_url', discord);
+  else params.delete('discord_invite_url');
+  if (qq) params.set('qq_group_url', qq);
+  else params.delete('qq_group_url');
   if (icon.clean) params.set('custom_icon_url', icon.clean);
   else params.delete('custom_icon_url');
   return url.toString();

@@ -14,6 +14,7 @@ import { InlineNotice } from '../../components/InlineNotice';
 import { ModalShell } from '../../components/ModalShell';
 import { ModalHeader } from '../../components/ModalHeader';
 import { tauriApi } from '../../services/api';
+import type { LaunchpadInviteValidation } from '../../services/api/launchpad';
 import { notifyToast } from '../../useToasts';
 import { LaunchpadCard } from './LaunchpadCard';
 import {
@@ -38,6 +39,42 @@ interface LaunchpadSubmitModalProps {
 }
 
 type FieldKey = 'repoUrl' | 'appName' | 'makerNote' | 'makerNoteEn' | 'customIconUrl';
+
+function useInviteValidation(discordInviteUrl: string, qqGroupUrl: string) {
+  const [attempt, retry] = React.useReducer(n => n + 1, 0);
+  const input = useMemo(
+    () => ({ discordInviteUrl, qqGroupUrl, attempt }),
+    [discordInviteUrl, qqGroupUrl, attempt],
+  );
+  const [check, setCheck] = useState<{
+    input: typeof input;
+    result: LaunchpadInviteValidation | null;
+  }>();
+  const empty = !discordInviteUrl && !qqGroupUrl;
+
+  useEffect(() => {
+    if (empty) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      const result = await tauriApi.validateLaunchpadInvites(input.discordInviteUrl, input.qqGroupUrl)
+        .catch(() => null);
+      if (active) setCheck({ input, result });
+    }, 120);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [input, empty]);
+
+  const result = check?.input === input ? check.result : undefined;
+  return {
+    valid: empty || (result?.discord_valid === true && result.qq_valid),
+    discordInvalid: result?.discord_valid === false,
+    qqInvalid: result?.qq_valid === false,
+    failed: result === null,
+    retry,
+  };
+}
 
 export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
   submitIssueUrl,
@@ -68,6 +105,8 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
   const [makerNote, setMakerNote] = useState('');
   const [makerNoteEn, setMakerNoteEn] = useState('');
   const [launchTier, setLaunchTier] = useState<LaunchpadTier>('free');
+  const [discordInviteUrl, setDiscordInviteUrl] = useState('');
+  const [qqGroupUrl, setQqGroupUrl] = useState('');
   const [customIconUrl, setCustomIconUrl] = useState('');
 
   const [touched, setTouched] = useState<Record<FieldKey, boolean>>({
@@ -140,6 +179,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
     Boolean(noteEnError);
   const showIconError = touched.customIconUrl && Boolean(customIconError);
 
+  const invites = useInviteValidation(discordInviteUrl, qqGroupUrl);
   const canSubmit =
     !checking &&
     !submitting &&
@@ -148,6 +188,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
     !appNameError &&
     noteValidation.ok &&
     noteEnValidation.ok &&
+    invites.valid &&
     iconValidation.ok;
 
   const markTouched = (field: FieldKey) => {
@@ -197,8 +238,8 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
   };
 
   const form = useMemo(
-    () => ({ repoUrl, appName, category, makerNote, makerNoteEn, launchTier, customIconUrl }),
-    [repoUrl, appName, category, makerNote, makerNoteEn, launchTier, customIconUrl],
+    () => ({ repoUrl, appName, category, makerNote, makerNoteEn, launchTier, customIconUrl, discordInviteUrl, qqGroupUrl }),
+    [repoUrl, appName, category, makerNote, makerNoteEn, launchTier, customIconUrl, discordInviteUrl, qqGroupUrl],
   );
   const previewEntry = useMemo(
     () => buildPreviewLaunchpadEntry(form, preflight, oauthUser),
@@ -496,6 +537,51 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
                 </div>
               )}
             </div>
+            {[
+              {
+                name: 'discord_invite_url', label: t('launchpad.wizard.discord_label'),
+                value: discordInviteUrl, setValue: setDiscordInviteUrl, placeholder: 'https://discord.gg/…',
+                error: invites.discordInvalid && t('launchpad.wizard.err_discord'),
+              },
+              {
+                name: 'qq_group_url', label: t('launchpad.wizard.qq_label'),
+                value: qqGroupUrl, setValue: setQqGroupUrl, placeholder: 'https://qm.qq.com/q/…',
+                error: invites.qqInvalid && t('launchpad.wizard.err_qq'),
+              },
+            ].map(({ name, label, value, setValue, placeholder, error }) => (
+              <div className="launchpad-field" key={name}>
+                <label htmlFor={baseId + name}>{label}</label>
+                {name === 'discord_invite_url' && (
+                  <span className="launchpad-field-hint" id={baseId + '-invite-hint'}>
+                    {t('launchpad.wizard.invite_hint')}
+                  </span>
+                )}
+                <input
+                  id={baseId + name}
+                  name={name}
+                  className="launchpad-input"
+                  inputMode="url"
+                  value={value}
+                  onChange={e => setValue(e.target.value)}
+                  placeholder={placeholder}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? baseId + name + '-error' : baseId + '-invite-hint'}
+                />
+                {error && <div className="launchpad-field-error" id={baseId + name + '-error'}>{error}</div>}
+              </div>
+            ))}
+            {invites.failed && (
+              <InlineNotice tone="error" role="alert" action={
+                <button type="button" className="btn-fluent btn-secondary btn-sm" onClick={invites.retry}>
+                  {t('launchpad.retry')}
+                </button>
+              }>
+                {t('launchpad.wizard.err_invite_check')}
+              </InlineNotice>
+            )}
           </div>
 
           <div className="launchpad-submit-col">

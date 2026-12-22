@@ -2,6 +2,7 @@
 
 use super::{sanitize_icon, LaunchpadPreflightResult};
 use serde::Deserialize;
+use yezi_model::launchpad_models::{normalize_discord_invite_url, normalize_qq_group_url};
 
 pub const MAKER_NOTE_MAX_LENGTH: usize = 140;
 
@@ -175,15 +176,70 @@ pub struct LaunchpadSubmitForm {
     pub maker_note_en: String,
     pub launch_tier: LaunchpadTier,
     pub custom_icon_url: String,
+    #[serde(default)]
+    pub discord_invite_url: String,
+    #[serde(default)]
+    pub qq_group_url: String,
+}
+
+type OptionalInvite = Result<Option<String>, &'static str>;
+
+fn optional_invite(raw: &str, normalize: fn(&str) -> Option<String>) -> OptionalInvite {
+    if raw.trim_matches(' ').is_empty() {
+        Ok(None)
+    } else {
+        normalize(raw).map(Some).ok_or("invalid_submission")
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct LaunchpadInviteValidation {
+    pub discord_valid: bool,
+    pub qq_valid: bool,
+}
+
+struct SubmissionInvites {
+    discord: OptionalInvite,
+    qq: OptionalInvite,
+}
+
+impl SubmissionInvites {
+    fn parse(discord: &str, qq: &str) -> Self {
+        Self {
+            discord: optional_invite(discord, normalize_discord_invite_url),
+            qq: optional_invite(qq, normalize_qq_group_url),
+        }
+    }
+
+    fn validation(&self) -> LaunchpadInviteValidation {
+        LaunchpadInviteValidation {
+            discord_valid: self.discord.is_ok(),
+            qq_valid: self.qq.is_ok(),
+        }
+    }
+}
+
+pub fn validate_launchpad_invites(discord: &str, qq: &str) -> LaunchpadInviteValidation {
+    SubmissionInvites::parse(discord, qq).validation()
 }
 
 impl LaunchpadSubmitForm {
-    pub fn is_valid(&self) -> bool {
+    fn other_fields_valid(&self) -> bool {
         !self.repo_url.trim().is_empty()
             && !self.app_name.trim().is_empty()
             && validate_maker_note(&self.maker_note).ok
             && validate_maker_note_en(&self.maker_note_en).ok
             && validate_custom_icon_url(&self.custom_icon_url).is_ok()
+    }
+
+    pub fn validation(&self) -> (bool, LaunchpadInviteValidation) {
+        let invites = validate_launchpad_invites(&self.discord_invite_url, &self.qq_group_url);
+        let valid = self.other_fields_valid() && invites.discord_valid && invites.qq_valid;
+        (valid, invites)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.validation().0
     }
 }
 
@@ -230,9 +286,12 @@ pub fn build_issue_url(
     if !target.ok || target.owner.trim().is_empty() || target.repo.trim().is_empty() {
         return Err("preflight_required");
     }
-    if !form.is_valid() {
+    if !form.other_fields_valid() {
         return Err("invalid_submission");
     }
+    let invites = SubmissionInvites::parse(&form.discord_invite_url, &form.qq_group_url);
+    let discord = invites.discord?;
+    let qq = invites.qq?;
     let icon = validate_custom_icon_url(&target.resolved_icon_url)?;
     let mut url = reqwest::Url::parse(base.trim()).map_err(|_| "invalid_issue_url")?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -252,6 +311,8 @@ pub fn build_issue_url(
                     | "maker_note_en"
                     | "launch_tier"
                     | "custom_icon_url"
+                    | "discord_invite_url"
+                    | "qq_group_url"
             )
         })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -273,6 +334,12 @@ pub fn build_issue_url(
             .append_pair("launch_tier", form.launch_tier.issue_option_label());
         if !en.is_empty() {
             pairs.append_pair("maker_note_en", &en);
+        }
+        if let Some(url) = discord {
+            pairs.append_pair("discord_invite_url", &url);
+        }
+        if let Some(url) = qq {
+            pairs.append_pair("qq_group_url", &url);
         }
         if !icon.is_empty() {
             pairs.append_pair("custom_icon_url", &icon);
@@ -315,6 +382,62 @@ mod tests {
                 .push(v.into_owned());
         }
         assert_eq!(actual, f.query);
+    }
+
+    #[test]
+    fn launchpad_invite_validation_matches_submission_for_each_field() {
+        let Fixture {
+            mut form,
+            target,
+            base_issue_url,
+            ..
+        } = fixture();
+        for (discord, qq, expected) in [
+            ("", "  ", (true, true)),
+            (" HTTPS://DISCORD.GG/Ab-1/ ", "", (true, true)),
+            ("", "https://qm.qq.com/q/Q_1", (true, true)),
+            ("https://discord.com/invite/Case", "\t", (true, false)),
+            (
+                "https://qm.qq.com/q/a",
+                "https://qm.qq.com/q/b",
+                (false, true),
+            ),
+            (
+                "https://discord.gg/",
+                "https://qm.qq.com/q/x?y",
+                (false, false),
+            ),
+        ] {
+            form.discord_invite_url = discord.into();
+            form.qq_group_url = qq.into();
+            let result = validate_launchpad_invites(discord, qq);
+            assert_eq!((result.discord_valid, result.qq_valid), expected);
+            assert_eq!(form.is_valid(), expected.0 && expected.1);
+            let issue = build_issue_url(&base_issue_url, &form, &target);
+            assert_eq!(issue.is_ok(), form.is_valid());
+            if let Ok(issue) = issue {
+                assert_eq!(issue.contains("discord_invite_url="), !discord.is_empty());
+                assert_eq!(issue.contains("qq_group_url="), !qq.trim().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn launchpad_submit_optional_invites() {
+        let Fixture {
+            mut form,
+            target,
+            base_issue_url,
+            ..
+        } = fixture();
+        form.discord_invite_url = "https://discord.gg/code?redirect=bad".into();
+        assert!(build_issue_url(&base_issue_url, &form, &target).is_err());
+        form.discord_invite_url.clear();
+        form.qq_group_url = "https://discord.gg/other".into();
+        assert!(build_issue_url(&base_issue_url, &form, &target).is_err());
+        form.qq_group_url = "  ".into();
+        let issue = build_issue_url(&base_issue_url, &form, &target).unwrap();
+        assert!(!issue.contains("discord_invite_url") && !issue.contains("qq_group_url"));
     }
 
     #[test]

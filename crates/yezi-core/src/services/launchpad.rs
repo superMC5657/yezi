@@ -1,6 +1,7 @@
 //! 广场（Launchpad）服务门面：参数透传至 `crate::launchpad` 领域接口。
 
 use crate::launchpad::discussion::LaunchpadDiscussions;
+pub use crate::launchpad::submission::{validate_launchpad_invites, LaunchpadInviteValidation};
 use crate::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
     LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionResult, LaunchpadUpvoteResult,

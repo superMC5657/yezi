@@ -41,8 +41,8 @@ pub struct LaunchpadMaker {
 }
 
 // 只接受完整邀请路径；不做 URL 宽松纠错，避免主机混淆、路径归一或重定向参数。
-fn invite_url(value: serde_json::Value, routes: &[(&str, &str)]) -> Option<String> {
-    let raw = value.as_str()?.trim_matches(' ');
+fn invite_url(value: &str, routes: &[(&str, &str)]) -> Option<String> {
+    let raw = value.trim_matches(' ');
     if raw.len() > 512 {
         return None;
     }
@@ -66,18 +66,24 @@ fn invite_url(value: serde_json::Value, routes: &[(&str, &str)]) -> Option<Strin
     Some(format!("https://{domain}/{prefix}{code}"))
 }
 
+pub fn normalize_qq_group_url(value: &str) -> Option<String> {
+    invite_url(value, &[("qm.qq.com", "q/")])
+}
+
+pub fn normalize_discord_invite_url(value: &str) -> Option<String> {
+    invite_url(value, &[("discord.gg", ""), ("discord.com", "invite/")])
+}
+
 fn qq_group_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
-    Ok(invite_url(
-        serde_json::Value::deserialize(de)?,
-        &[("qm.qq.com", "q/")],
-    ))
+    Ok(serde_json::Value::deserialize(de)?
+        .as_str()
+        .and_then(normalize_qq_group_url))
 }
 
 fn discord_invite_url<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
-    Ok(invite_url(
-        serde_json::Value::deserialize(de)?,
-        &[("discord.gg", ""), ("discord.com", "invite/")],
-    ))
+    Ok(serde_json::Value::deserialize(de)?
+        .as_str()
+        .and_then(normalize_discord_invite_url))
 }
 
 /// 远端单条新品元数据；缺省字段宽松回落，单条脏数据不拖垮整页。

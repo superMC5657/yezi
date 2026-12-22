@@ -130,6 +130,8 @@ describe('launchpadSubmit helpers', () => {
     })).not.toThrow();
     for (const invalid of [
       { makerNote: '🍃'.repeat(141) }, { makerNote: 'a\r\nb' }, { makerNoteEn: 'a\r\nb' },
+      { discordInviteUrl: 'https://discord.gg/code?bad' },
+      { qqGroupUrl: 'https://discord.gg/code' },
       { customIconUrl: 'http://invalid.test/icon.png' },
     ]) {
       expect(() => handleBuildLaunchpadIssueUrl({ ...args, form: { ...form, ...invalid } })).toThrow();

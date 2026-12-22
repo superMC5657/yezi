@@ -121,6 +121,8 @@ export interface LaunchpadSubmitFormInput {
   makerNoteEn?: string;
   launchTier: LaunchpadTier;
   customIconUrl?: string;
+  discordInviteUrl?: string;
+  qqGroupUrl?: string;
 }
 
 /** 将预检结果与当前表单状态实时组装为用于 `<LaunchpadCard>` 所见即所得预览的 `LaunchpadEntry`。 */
