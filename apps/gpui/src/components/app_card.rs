@@ -1376,6 +1376,7 @@ impl RenderOnce for AppCard {
                         .text_size(theme.typography.sm)
                         .line_height(relative(1.4))
                         .line_clamp(2)
+                        .text_ellipsis()
                         .child(display_desc),
                 )
                 .child(
@@ -1643,6 +1644,10 @@ impl RenderOnce for FeaturedCardGrid {
             },
             |_, _, _, _| {},
         )
+        // 脱离文档流，否则会占掉首行之前的一个行距
+        .absolute()
+        .top_0()
+        .left_0()
         .w_full()
         .h(px(0.0));
 
@@ -1662,6 +1667,7 @@ impl RenderOnce for FeaturedCardGrid {
         let gap = self.gap;
         v_flex()
             .id(self.id)
+            .relative()
             .w_full()
             .max_w(px(APP_ROW_LIST_MAX_WIDTH))
             .mx_auto()

@@ -242,7 +242,6 @@ impl RenderOnce for ModalShell {
         let close_tip: SharedString = self
             .close_tooltip
             .unwrap_or_else(|| t(locale, "titlebar.close").into());
-        let is_dark = theme.is_dark();
 
         let viewport = window.viewport_size();
         let avail_w = (f32::from(viewport.width) - 40.0).max(320.0);
@@ -287,14 +286,6 @@ impl RenderOnce for ModalShell {
             })
         });
 
-        let top_highlight = is_dark.then(|| {
-            div()
-                .h(px(1.0))
-                .w_full()
-                .flex_shrink_0()
-                .bg(palette.shadow_modal_ring)
-        });
-
         let body_id = body_scroll_id(&self.id);
         let pad = self.padding.unwrap_or(px(20.0));
         v_flex()
@@ -314,13 +305,12 @@ impl RenderOnce for ModalShell {
             .on_click(|_, _, cx| {
                 cx.stop_propagation();
             })
-            .when_some(top_highlight, |this, bar| this.child(bar))
+            // 页眉与页脚不铺底色：GPUI 只按矩形裁剪，带底色的子元素会盖住外壳的圆角。
             .when_some(self.custom_header, |this, header| {
                 this.child(
                     div()
                         .w_full()
                         .flex_shrink_0()
-                        .bg(palette.bg_card)
                         .border_b_1()
                         .border_color(palette.border_subtle)
                         .child(header),
@@ -336,7 +326,6 @@ impl RenderOnce for ModalShell {
                         .gap(px(12.0))
                         .items_start()
                         .justify_between()
-                        .bg(palette.bg_card)
                         .border_b_1()
                         .border_color(palette.border_subtle)
                         .child(
@@ -406,7 +395,6 @@ impl RenderOnce for ModalShell {
                         .justify_between()
                         .border_t_1()
                         .border_color(palette.border_subtle)
-                        .bg(palette.bg_card)
                         .when_some(self.footer_notice, |row, notice| {
                             row.child(div().flex_1().min_w_0().child(notice))
                         })

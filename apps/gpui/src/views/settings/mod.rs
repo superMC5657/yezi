@@ -19,7 +19,7 @@ use crate::assets::YeziIcon;
 use crate::components::PageHeader;
 use crate::i18n::{t, t_static, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use crate::views::ViewShell;
 use affinity_privacy::{matches_affinity_search, AffinityPrivacySection};
 use appearance::{matches_appearance_search, AppearanceSection};
@@ -110,7 +110,7 @@ pub(super) fn settings_section(
             div()
                 .pl(px(2.0))
                 .text_size(theme.typography.xs)
-                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                .font_weight(FONT_WEIGHT_MEDIUM)
                 .text_color(palette.text_tertiary)
                 .child(eyebrow.into()),
         )

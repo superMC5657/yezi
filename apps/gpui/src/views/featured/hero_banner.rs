@@ -545,6 +545,7 @@ impl RenderOnce for HeroBanner {
                                     .text_size(theme.typography.base)
                                     .line_height(relative(1.5))
                                     .line_clamp(2)
+                                    .text_ellipsis()
                                     .child(desc),
                             )
                             .when_some(self.reason_text, |this, reason| {

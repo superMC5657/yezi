@@ -45,7 +45,10 @@ fn radii_weights_fonts_and_ui_scale_match_spec_and_core() {
     assert_eq!(radii.pill, px(9999.0));
 
     assert_eq!(FONT_WEIGHT_REGULAR.0, 400.0);
-    assert_eq!(FONT_WEIGHT_MEDIUM.0, 510.0);
+    assert_eq!(
+        FONT_WEIGHT_MEDIUM.0,
+        if cfg!(windows) { 400.0 } else { 510.0 }
+    );
     assert_eq!(FONT_WEIGHT_SEMIBOLD.0, 590.0);
     const {
         assert!(FONT_WEIGHT_SEMIBOLD.0 < 700.0);

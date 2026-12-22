@@ -1,8 +1,8 @@
 //! Parity against declarations read from the shipped stylesheet, not test copies.
 use crate::theme::{
     FontScale, YeziPalette, YeziRadii, BASE_FONT_2XL, BASE_FONT_BASE, BASE_FONT_LG, BASE_FONT_MD,
-    BASE_FONT_SM, BASE_FONT_XL, BASE_FONT_XS, DEFAULT_ICON_BG, FONT_WEIGHT_MEDIUM,
-    FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD,
+    BASE_FONT_SM, BASE_FONT_XL, BASE_FONT_XS, DEFAULT_ICON_BG, FONT_WEIGHT_REGULAR,
+    FONT_WEIGHT_SEMIBOLD,
 };
 use gpui::{Hsla, Rgba};
 use std::collections::{BTreeMap, BTreeSet};
@@ -284,7 +284,6 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
     }
     for (token, actual) in [
         ("--font-weight-regular", FONT_WEIGHT_REGULAR.0),
-        ("--font-weight-medium", FONT_WEIGHT_MEDIUM.0),
         ("--font-weight-semibold", FONT_WEIGHT_SEMIBOLD.0),
         ("--font-scale", FontScale::Standard.factor()),
     ] {
@@ -321,6 +320,8 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         "--ease-smooth",
         "--font-mono",
         "--font-sans",
+        // GPUI 的中等字重按平台取值，见 `FONT_WEIGHT_MEDIUM`
+        "--font-weight-medium",
         "--letter-spacing-tight",
         "--letter-spacing-title",
         "--list-row-gap",

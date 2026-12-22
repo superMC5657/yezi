@@ -279,6 +279,7 @@ pub fn render_pending_preview_lane(
                 .w_full()
                 .text_size(theme.typography.xs)
                 .line_clamp(2)
+                .text_ellipsis()
                 .when(has_desc, |s| s.text_color(palette.text_secondary))
                 .when(!has_desc, |s| s.text_color(palette.text_tertiary).italic())
                 .child(desc_text),

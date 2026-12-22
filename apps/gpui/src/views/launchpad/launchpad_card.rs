@@ -434,6 +434,7 @@ pub fn render_launchpad_card(
                     .text_size(theme.typography.sm)
                     .line_height(relative(1.45))
                     .line_clamp(2)
+                    .text_ellipsis()
                     .overflow_hidden()
                     .text_color(palette.text_primary)
                     .id(SharedString::from(format!("lp-note-{section}-{lower_id}")))

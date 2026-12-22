@@ -721,7 +721,6 @@ impl Render for LaunchpadDiscussionModal {
             .py(px(16.0))
             .gap(px(16.0))
             .items_start()
-            .bg(palette.bg_card)
             .child(hero_icon)
             .child(
                 v_flex()
@@ -801,6 +800,7 @@ impl Render for LaunchpadDiscussionModal {
                                 .text_size(theme.typography.sm)
                                 .line_height(relative(1.5))
                                 .line_clamp(2)
+                                .text_ellipsis()
                                 .overflow_hidden()
                                 .text_color(palette.text_secondary)
                                 .child(note),

@@ -209,6 +209,7 @@ impl RenderOnce for ShelfCard {
                     .text_size(theme.typography.sm)
                     .line_height(relative(1.4))
                     .line_clamp(2)
+                    .text_ellipsis()
                     .child(desc),
             )
             .when_some(self.reason_text, |this, reason| {

@@ -292,6 +292,7 @@ pub fn render_profile_header(
                                         .text_size(theme.typography.base)
                                         .line_height(relative(1.5))
                                         .line_clamp(2)
+                                        .text_ellipsis()
                                         .overflow_hidden()
                                         .child(bio.to_string()),
                                 )

@@ -1,11 +1,13 @@
-//! 排版字体家族、字重标准（400/510/590）、字阶与 `ui_scale` / `font_size` 缩放体系。
+//! 排版字体家族、字重标准、字阶与 `ui_scale` / `font_size` 缩放体系。
 
 use gpui::{font, px, App, Font, FontFallbacks, FontWeight, Pixels, SharedString, Window};
 use yezi_core::window_size::ui_zoom_factor;
 
-/// 字重标准：仅使用 400 / 510 / 590，禁止 700+ 粗体（与 `tokens.css` 完全同值）。
+/// 字重标准：仅使用常规、中等、半粗三档，禁止 700+ 粗体。
 pub const FONT_WEIGHT_REGULAR: FontWeight = FontWeight(400.0);
-pub const FONT_WEIGHT_MEDIUM: FontWeight = FontWeight(510.0);
+/// 控件与标签的字重。Windows 用常规体：中文回退到微软雅黑，它只有常规与粗体，
+/// 系统会把两者之间的字重一律匹配成粗体，使所有标签都像标题。
+pub const FONT_WEIGHT_MEDIUM: FontWeight = FontWeight(if cfg!(windows) { 400.0 } else { 510.0 });
 pub const FONT_WEIGHT_SEMIBOLD: FontWeight = FontWeight(590.0);
 
 /// Windows 平台无衬线主字体与中文回退栈。

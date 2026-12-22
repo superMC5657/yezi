@@ -184,6 +184,7 @@ pub fn render_cataloged_apps_grid(
                         .text_size(theme.typography.sm)
                         .line_height(relative(1.45))
                         .line_clamp(2)
+                        .text_ellipsis()
                         .overflow_hidden()
                         .child(desc_text),
                 )

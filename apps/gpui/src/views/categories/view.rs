@@ -271,6 +271,7 @@ impl Render for CategoriesView {
                                 .text_size(theme.typography.sm)
                                 .line_height(relative(1.5))
                                 .line_clamp(2)
+                                .text_ellipsis()
                                 .child(t_static(locale, meta.desc_key)),
                         )
                         .child(

@@ -1021,7 +1021,7 @@ impl Render for PendingView {
             .w_full()
             .child(header)
             .child(
-                div().mb(px(12.0)).child(
+                h_flex().mb(px(12.0)).child(
                     SegmentedControl::new(
                         "pending-group-tabs",
                         match self.active_bucket {

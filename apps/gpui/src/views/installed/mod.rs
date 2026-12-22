@@ -15,7 +15,7 @@ use crate::components::{
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use check_progress_banner::render_check_progress_banner;
 use download_task_row::render_download_task_row;
 use gpui::Focusable as _;
@@ -475,7 +475,7 @@ impl InstalledView {
             Button::new("installed-header-more-btn")
                 .ghost()
                 .xsmall()
-                .compact()
+                .size_7()
                 .icon(Icon::new(YeziIcon::MoreHorizontal).size(px(14.0)))
                 .tooltip(t(locale, "installed.header_more_options")),
         )
@@ -495,7 +495,8 @@ impl InstalledView {
         Button::new("installed-check-updates-btn")
             .primary()
             .xsmall()
-            .compact()
+            .h_7()
+            .px(px(10.0))
             .disabled(is_checking || is_updating_all)
             .icon(Icon::new(YeziIcon::RotateCcw).size(px(13.0)))
             .when(!self.layout.compact_header, |button| {
@@ -524,7 +525,7 @@ impl InstalledView {
         Button::new("installed-check-updates-btn")
             .ghost()
             .xsmall()
-            .compact()
+            .size_7()
             .disabled(is_checking || is_updating_all)
             .icon(Icon::new(YeziIcon::RotateCcw).size(px(14.0)))
             .tooltip(t(locale, "installed.check_tooltip"))
@@ -548,7 +549,8 @@ impl InstalledView {
             .debug_selector(|| "installed-update-all-btn".into())
             .primary()
             .xsmall()
-            .compact()
+            .h_7()
+            .px(px(10.0))
             .disabled(is_updating_all || is_checking)
             .icon(Icon::new(YeziIcon::DownloadCloud).size(px(13.0)))
             .when(!self.layout.compact_header, |button| {
@@ -625,14 +627,12 @@ impl InstalledView {
                     .items_center()
                     .rounded(theme.radii.xs)
                     .text_size(px(12.5))
+                    // 选中只换颜色，字重不变，切换时标签宽度不会跳动
+                    .font_weight(FONT_WEIGHT_MEDIUM)
                     .cursor_pointer()
-                    .when(active, |s| {
-                        s.font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                    })
+                    .when(active, |s| s.text_color(palette.text_primary))
                     .when(!active, |s| {
-                        s.font_weight(FONT_WEIGHT_MEDIUM)
-                            .text_color(palette.text_tertiary)
+                        s.text_color(palette.text_tertiary)
                             .hover(|h| h.bg(palette.bg_hover).text_color(palette.text_primary))
                     })
                     .on_click(move |_, _, cx| {
