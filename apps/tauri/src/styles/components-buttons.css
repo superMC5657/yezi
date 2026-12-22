@@ -105,14 +105,14 @@
   padding: 0;
 }
 
-/* 主按钮：去彩单色（Light: #08090A 白字 / Dark: #EDEDF1 黑字）；
-   使用 padding-box + 纯内高光（无外扩阴影）消除并列剪影高差与辐射膨胀 */
+/* 主按钮：去彩单色平面实底（浅色近黑底白字 / 深色浅灰底黑字）；
+   使用 padding-box 且无阴影，消除并列剪影高差与辐射膨胀 */
 .btn-primary {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-text);
   border: 1px solid var(--btn-primary-border);
   background-clip: padding-box;
-  box-shadow: var(--btn-primary-inset);
+  box-shadow: none;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -131,7 +131,7 @@
   background: var(--btn-secondary-bg);
   color: var(--btn-secondary-text);
   border: 1px solid var(--btn-secondary-border);
-  box-shadow: var(--shadow-rest);
+  box-shadow: none;
 }
 
 .btn-secondary:hover:not(:disabled) {
@@ -143,23 +143,6 @@
 .btn-secondary:active:not(:disabled) {
   background: var(--btn-secondary-active);
   transform: scale(0.97);
-}
-
-[data-theme="dark"] .btn-secondary {
-  background: var(--btn-secondary-bg);
-  color: var(--btn-secondary-text);
-  border: 1px solid var(--btn-secondary-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-[data-theme="dark"] .btn-secondary:hover:not(:disabled) {
-  background: var(--btn-secondary-hover);
-  color: var(--btn-secondary-hover-text);
-  border-color: var(--btn-secondary-hover-border);
-}
-
-[data-theme="dark"] .btn-secondary:active:not(:disabled) {
-  background: var(--btn-secondary-active);
 }
 
 /* 危险与警告语义按钮：subtle 描边与高对比实底确认态（严格遵循同排盒高与 1px 边框） */
@@ -186,7 +169,7 @@
   color: #ffffff;
   border: 1px solid rgba(0, 0, 0, 0.12);
   background-clip: padding-box;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  box-shadow: none;
 }
 
 .btn-danger-solid:hover:not(:disabled) {
@@ -308,9 +291,8 @@
   display: none;
 }
 
-/* 已安装态：低对比中性灰，弱于未安装应用「获取」按钮；深色主题选择器与 .btn-secondary 的同名规则同权重，靠源码顺序覆盖 */
-.btn-fluent.btn-installed,
-[data-theme="dark"] .btn-fluent.btn-installed {
+/* 已安装态：低对比中性灰，弱于未安装应用「获取」按钮 */
+.btn-fluent.btn-installed {
   background: transparent;
   color: var(--text-tertiary);
   border-color: var(--border-subtle);
@@ -318,16 +300,13 @@
 }
 
 .btn-fluent.btn-installed:hover:not(:disabled),
-.btn-fluent.btn-installed:focus-visible:not(:disabled),
-[data-theme="dark"] .btn-fluent.btn-installed:hover:not(:disabled),
-[data-theme="dark"] .btn-fluent.btn-installed:focus-visible:not(:disabled) {
+.btn-fluent.btn-installed:focus-visible:not(:disabled) {
   background: var(--btn-secondary-hover);
   border-color: var(--btn-secondary-border);
   color: var(--text-secondary);
 }
 
-.btn-fluent.btn-installed:active:not(:disabled),
-[data-theme="dark"] .btn-fluent.btn-installed:active:not(:disabled) {
+.btn-fluent.btn-installed:active:not(:disabled) {
   background: var(--btn-secondary-active);
   border-color: var(--btn-secondary-border);
   color: var(--text-secondary);

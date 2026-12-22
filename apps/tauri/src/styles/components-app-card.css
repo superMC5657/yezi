@@ -15,9 +15,8 @@
   align-self: stretch;
   cursor: pointer;
   box-shadow: var(--shadow-rest);
-  transition: background 0.12s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.12s cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.12s var(--ease-smooth),
+              border-color 0.12s var(--ease-smooth);
   position: relative;
   box-sizing: border-box;
 }
@@ -30,26 +29,13 @@
 }
 
 .app-card:hover {
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-card-hover);
   border-color: var(--border-highlight);
-  box-shadow: var(--shadow-hover);
 }
 
 .app-card:focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 1px;
-}
-
-[data-theme="dark"] .app-card {
-  background: var(--bg-acrylic-card);
-  border-color: var(--border-subtle);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-[data-theme="dark"] .app-card:hover {
-  background: color-mix(in srgb, #FFFFFF 4%, var(--bg-acrylic-card));
-  border-color: var(--border-highlight);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .app-card-header {

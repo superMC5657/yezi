@@ -23,9 +23,8 @@
   justify-content: space-between !important;
   gap: var(--list-row-gap) !important;
   box-shadow: var(--shadow-rest);
-  transition: background 0.12s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.12s cubic-bezier(0.16, 1, 0.3, 1),
-              box-shadow 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background 0.12s var(--ease-smooth),
+              border-color 0.12s var(--ease-smooth);
   position: relative;
   box-sizing: border-box;
   min-height: var(--list-row-min-height);
@@ -38,25 +37,8 @@
 .fluent-list-row:hover,
 .installed-list-row:hover,
 .app-card.fluent-list-row:hover {
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-card-hover);
   border-color: var(--border-highlight);
-  box-shadow: var(--shadow-hover);
-}
-
-[data-theme="dark"] .fluent-list-row,
-[data-theme="dark"] .installed-list-row,
-[data-theme="dark"] .app-card.fluent-list-row {
-  background: var(--bg-acrylic-card);
-  border-color: var(--border-subtle);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-[data-theme="dark"] .fluent-list-row:hover,
-[data-theme="dark"] .installed-list-row:hover,
-[data-theme="dark"] .app-card.fluent-list-row:hover {
-  background: color-mix(in srgb, #FFFFFF 4%, var(--bg-acrylic-card));
-  border-color: var(--border-highlight);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 /* 内容区块与行式网格布局 */

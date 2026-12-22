@@ -40,7 +40,7 @@ fn radii_weights_fonts_and_ui_scale_match_spec_and_core() {
     assert_eq!(radii.sm, px(6.0));
     assert_eq!(radii.md, px(6.0));
     assert_eq!(radii.lg, px(8.0));
-    assert_eq!(radii.xl, px(8.0));
+    assert_eq!(radii.xl, px(12.0));
     assert_eq!(radii.dialog, px(12.0));
     assert_eq!(radii.pill, px(9999.0));
 

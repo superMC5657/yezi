@@ -940,10 +940,6 @@
   box-shadow: var(--shadow-rest);
 }
 
-[data-theme="dark"] .install-action-bar {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
 .install-action-left {
   flex: 1;
   min-width: 0;

@@ -209,10 +209,6 @@
   background: var(--bg-acrylic-hover);
 }
 
-.launchpad-preview-stage .app-card.launchpad-card:hover {
-  transform: none;
-}
-
 @media (max-width: 780px) {
   .launchpad-submit-body {
     grid-template-columns: 1fr;

@@ -307,28 +307,17 @@
   box-shadow: var(--shadow-rest);
   transition:
     background 0.14s var(--ease-smooth),
-    border-color 0.14s var(--ease-smooth),
-    box-shadow 0.14s var(--ease-smooth);
+    border-color 0.14s var(--ease-smooth);
 }
 
 .dev-cataloged-card:hover {
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-card-hover);
   border-color: var(--border-highlight);
-  box-shadow: var(--shadow-hover);
 }
 
 .dev-cataloged-card:focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 1px;
-}
-
-[data-theme="dark"] .dev-cataloged-card {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-[data-theme="dark"] .dev-cataloged-card:hover {
-  background: color-mix(in srgb, #FFFFFF 4%, var(--bg-acrylic-card));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .dev-cataloged-top {
@@ -513,10 +502,6 @@
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--shadow-rest);
-}
-
-[data-theme="dark"] .dev-repo-panel {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .dev-repo-row {

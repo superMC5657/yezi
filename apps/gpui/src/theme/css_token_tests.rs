@@ -163,6 +163,7 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         ("--bg-acrylic-thin", p.bg_panel),
         ("--bg-acrylic-card", p.bg_card),
         ("--bg-card", p.bg_card),
+        ("--bg-card-hover", p.bg_card_hover),
         ("--bg-surface-flyout", p.bg_card),
         ("--bg-acrylic-dialog", p.bg_card),
         ("--bg-acrylic-hover", p.bg_hover),
@@ -213,10 +214,8 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         assert_color(&format!("{name}.{token}"), actual, expected)?;
     }
     for (token, actual) in [
-        ("--btn-primary-inset", p.btn_primary_inset),
         ("--shadow-nav-active", p.shadow_nav_active),
         ("--shadow-rest", p.shadow_rest),
-        ("--shadow-hover", p.shadow_hover),
     ] {
         checked.insert(token);
         let mut values = shadow_colors(resolve(css, token)?)?;

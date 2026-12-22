@@ -10,7 +10,7 @@ pub const RADIUS_XS: f32 = 4.0;
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 6.0;
 pub const RADIUS_LG: f32 = 8.0;
-pub const RADIUS_XL: f32 = 8.0;
+pub const RADIUS_XL: f32 = 12.0;
 pub const RADIUS_DIALOG: f32 = 12.0;
 pub const RADIUS_PILL: f32 = 9999.0;
 
@@ -140,7 +140,6 @@ pub struct YeziPalette {
     pub btn_primary_border: Hsla,
     pub btn_primary_hover: Hsla,
     pub btn_primary_active: Hsla,
-    pub btn_primary_inset: Hsla,
     pub btn_secondary_bg: Hsla,
     pub btn_secondary_text: Hsla,
     pub btn_secondary_border: Hsla,
@@ -166,7 +165,6 @@ pub struct YeziPalette {
 
     // 阴影与缺省图标渐变层
     pub shadow_rest: Hsla,
-    pub shadow_hover: Hsla,
     pub shadow_modal: Hsla,
     pub shadow_modal_ring: Hsla,
     pub default_icon_bg_start: Hsla,
@@ -199,30 +197,30 @@ fn rgba_bytes(r: u8, g: u8, b: u8, alpha: f32) -> Hsla {
 impl YeziPalette {
     /// Linear Light 色盘。
     pub fn light() -> Self {
-        let text_primary = hex(0x08090A);
-        let text_secondary = hex(0x565A62);
-        let text_tertiary = hex(0x8A8F98);
+        let text_primary = hex(0x141414);
+        let text_secondary = hex(0x5A5A5A);
+        let text_tertiary = hex(0x808080);
         let bg_card = hex(0xFFFFFF);
 
         Self {
-            bg_canvas: hex(0xF7F8F8),
-            bg_panel: hex(0xFFFFFF),
+            bg_canvas: hex(0xFAFAFA),
+            bg_panel: hex(0xF1F1F1),
             bg_card,
-            bg_card_hover: rgba_bytes(0, 0, 0, 0.035),
-            bg_hover: rgba_bytes(0, 0, 0, 0.035),
+            bg_card_hover: hex(0xF5F5F5),
+            bg_hover: rgba_bytes(0, 0, 0, 0.04),
             bg_input: rgba_bytes(0, 0, 0, 0.02),
             bg_fill_control: rgba_bytes(0, 0, 0, 0.045),
             bg_fill_control_hover: rgba_bytes(0, 0, 0, 0.07),
-            bg_nav_active: rgba_bytes(0, 0, 0, 0.05),
-            card_bg_subtle: hex(0xF7F8F8),
-            bg_search_box: hex(0xFFFFFF),
+            bg_nav_active: rgba_bytes(0, 0, 0, 0.07),
+            card_bg_subtle: hex(0xF7F7F7),
+            bg_search_box: rgba_bytes(0, 0, 0, 0.05),
             bg_hero_banner: hex(0xFFFFFF),
             overlay_bg: rgba_bytes(0, 0, 0, 0.50),
 
             border_subtle: rgba_bytes(0, 0, 0, 0.06),
             border_default: rgba_bytes(0, 0, 0, 0.10),
             border_highlight: rgba_bytes(0, 0, 0, 0.18),
-            border_nav_active: rgba_bytes(0, 0, 0, 0.06),
+            border_nav_active: rgba_bytes(0, 0, 0, 0.08),
             shadow_nav_active: rgba_bytes(255, 255, 255, 0.90),
 
             text_primary,
@@ -231,12 +229,11 @@ impl YeziPalette {
             color_nav_active: text_primary,
             placeholder_search: text_tertiary,
 
-            btn_primary_bg: hex(0x08090A),
+            btn_primary_bg: hex(0x141414),
             btn_primary_text: hex(0xFFFFFF),
             btn_primary_border: rgba_bytes(0, 0, 0, 0.12),
-            btn_primary_hover: hex(0x1A1D21),
+            btn_primary_hover: hex(0x2A2A2A),
             btn_primary_active: hex(0x000000),
-            btn_primary_inset: rgba_bytes(255, 255, 255, 0.15),
             btn_secondary_bg: transparent_black(),
             btn_secondary_text: text_secondary,
             btn_secondary_border: rgba_bytes(0, 0, 0, 0.08),
@@ -260,7 +257,6 @@ impl YeziPalette {
             verified_local_amber: hex(0xB7791F),
 
             shadow_rest: rgba_bytes(0, 0, 0, 0.04),
-            shadow_hover: rgba_bytes(0, 0, 0, 0.06),
             shadow_modal: rgba_bytes(0, 0, 0, 0.15),
             shadow_modal_ring: rgba_bytes(0, 0, 0, 0.08),
             default_icon_bg_start: hex(0x475569),
@@ -278,31 +274,31 @@ impl YeziPalette {
 
     /// Linear Dark 色盘。
     pub fn dark() -> Self {
-        let bg_canvas = hex(0x1A1A1E);
-        let bg_card = hex(0x232327);
-        let text_primary = hex(0xEDEDF1);
-        let text_secondary = hex(0xA8A8B0);
-        let text_tertiary = hex(0x6E6E77);
+        let bg_canvas = hex(0x0F0F0F);
+        let bg_card = hex(0x1D1D1D);
+        let text_primary = hex(0xD8D8D8);
+        let text_secondary = hex(0xA0A0A0);
+        let text_tertiary = hex(0x808080);
 
         Self {
             bg_canvas,
-            bg_panel: bg_canvas,
+            bg_panel: hex(0x181818),
             bg_card,
-            bg_card_hover: hex(0x2C2C30),
-            bg_hover: rgba_bytes(255, 255, 255, 0.04),
-            bg_input: rgba_bytes(255, 255, 255, 0.03),
-            bg_fill_control: rgba_bytes(255, 255, 255, 0.045),
-            bg_fill_control_hover: rgba_bytes(255, 255, 255, 0.075),
-            bg_nav_active: rgba_bytes(255, 255, 255, 0.07),
+            bg_card_hover: hex(0x262626),
+            bg_hover: rgba_bytes(255, 255, 255, 0.05),
+            bg_input: rgba_bytes(255, 255, 255, 0.04),
+            bg_fill_control: rgba_bytes(255, 255, 255, 0.06),
+            bg_fill_control_hover: rgba_bytes(255, 255, 255, 0.10),
+            bg_nav_active: rgba_bytes(255, 255, 255, 0.10),
             card_bg_subtle: rgba_bytes(255, 255, 255, 0.02),
-            bg_search_box: rgba_bytes(255, 255, 255, 0.04),
+            bg_search_box: rgba_bytes(255, 255, 255, 0.06),
             bg_hero_banner: bg_card,
-            overlay_bg: rgba_bytes(10, 10, 12, 0.60),
+            overlay_bg: rgba_bytes(0, 0, 0, 0.60),
 
             border_subtle: rgba_bytes(255, 255, 255, 0.07),
             border_default: rgba_bytes(255, 255, 255, 0.10),
             border_highlight: rgba_bytes(255, 255, 255, 0.16),
-            border_nav_active: rgba_bytes(255, 255, 255, 0.06),
+            border_nav_active: rgba_bytes(255, 255, 255, 0.10),
             shadow_nav_active: rgba_bytes(255, 255, 255, 0.06),
 
             text_primary,
@@ -311,12 +307,11 @@ impl YeziPalette {
             color_nav_active: text_primary,
             placeholder_search: text_tertiary,
 
-            btn_primary_bg: hex(0xEDEDF1),
+            btn_primary_bg: hex(0xE4E4E4),
             btn_primary_text: bg_canvas,
             btn_primary_border: rgba_bytes(255, 255, 255, 0.08),
-            btn_primary_hover: hex(0xF7F7F9),
-            btn_primary_active: hex(0xDCDCE2),
-            btn_primary_inset: rgba_bytes(255, 255, 255, 0.50),
+            btn_primary_hover: hex(0xF2F2F2),
+            btn_primary_active: hex(0xCFCFCF),
             btn_secondary_bg: transparent_black(),
             btn_secondary_text: text_secondary,
             btn_secondary_border: rgba_bytes(255, 255, 255, 0.08),
@@ -340,7 +335,6 @@ impl YeziPalette {
             verified_local_amber: hex(0xD9A441),
 
             shadow_rest: transparent_black(),
-            shadow_hover: rgba_bytes(0, 0, 0, 0.35),
             shadow_modal: rgba_bytes(0, 0, 0, 0.70),
             shadow_modal_ring: rgba_bytes(255, 255, 255, 0.08),
             default_icon_bg_start: hex(0x475569),

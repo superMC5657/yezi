@@ -113,7 +113,7 @@
   user-select: none;
 }
 
-/* 设置面板分组 - 8px 圆角纯粹面板（Elevated #232327 / #FFFFFF） */
+/* 设置面板分组：卡片底色、8px 圆角、1px 描边的平面面板 */
 .settings-group {
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);
