@@ -1,13 +1,14 @@
 //! 空状态原语（`EmptyState`、`FilterEmptyState`）。
 
 use crate::assets::YeziIcon;
+use crate::components::status_icon;
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, App, ClickEvent, ElementId,
     IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{v_flex, Icon};
+use gpui_component::v_flex;
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -127,7 +128,7 @@ impl RenderOnce for EmptyState {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(icon).size(self.icon_size).text_color(icon_color)),
+                        .child(status_icon(icon, self.icon_size, Some(icon_color))),
                 )
             })
             .when_some(self.title, |this, title| {

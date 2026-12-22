@@ -5,7 +5,8 @@ use crate::assets::YeziIcon;
 use crate::components::{
     format_stars, is_app_cataloged, is_plain_link_click, localized_category_label,
     resolve_move_in_state, resolve_verified_badge_variant, selectable_text, selectable_text_line,
-    skeleton_box, AppIconFrame, AppIconFrameSize, MoveInState, VerifiedBadge, VerifiedBadgeSize,
+    skeleton_box, status_icon, AppIconFrame, AppIconFrameSize, MoveInState, VerifiedBadge,
+    VerifiedBadgeSize,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
@@ -834,15 +835,15 @@ pub fn render_detail_header(
                                             this.cycle_icon(cx);
                                         }
                                     }))
-                                    .child(
-                                        Icon::new(if is_cycling_icon {
+                                    .child(status_icon(
+                                        if is_cycling_icon {
                                             YeziIcon::LoaderCircle
                                         } else {
                                             YeziIcon::RefreshCw
-                                        })
-                                        .size(px(11.0))
-                                        .text_color(palette.text_secondary),
-                                    ),
+                                        },
+                                        px(11.0),
+                                        Some(palette.text_secondary),
+                                    )),
                             )
                         }),
                 )
@@ -1076,11 +1077,11 @@ pub fn render_detail_header(
                                     modal_tag()
                                         .bg(colors.background)
                                         .text_color(colors.text)
-                                        .child(
-                                            Icon::new(YeziIcon::LoaderCircle)
-                                                .size(px(11.0))
-                                                .text_color(colors.icon),
-                                        )
+                                        .child(status_icon(
+                                            YeziIcon::LoaderCircle,
+                                            px(11.0),
+                                            Some(colors.icon),
+                                        ))
                                         .child(
                                             selectable_text(
                                                 "detail-header-syncing",

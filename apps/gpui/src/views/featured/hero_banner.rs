@@ -3,8 +3,8 @@
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    card_description, skeleton_box, AppIcon, AppIconFrame, AppIconFrameSize, InstallActionKind,
-    StarTag, VerifiedBadge, VerifiedBadgeSize,
+    card_description, skeleton_box, status_icon, AppIcon, AppIconFrame, AppIconFrameSize,
+    InstallActionKind, StarTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
@@ -345,7 +345,7 @@ impl RenderOnce for HeroBanner {
                     .text_size(theme.typography.base)
                     .font_weight(FONT_WEIGHT_MEDIUM)
                     .cursor_default()
-                    .child(Icon::new(YeziIcon::LoaderCircle).size(px(12.0)))
+                    .child(status_icon(YeziIcon::LoaderCircle, px(12.0), None))
                     .child(lbl)
                     .into_any_element()
             }

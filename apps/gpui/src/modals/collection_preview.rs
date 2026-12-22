@@ -5,7 +5,9 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusTag};
+use crate::components::{
+    status_icon, AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusTag,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::{modal_icon_button, ModalShell, ModalSize};
 use crate::stores::{AppStore, OpenModal, PlatformId};
@@ -398,11 +400,11 @@ impl Render for CollectionPreviewModal {
                 .gap(px(8.0))
                 .text_size(theme.typography.sm)
                 .text_color(palette.text_secondary)
-                .child(
-                    Icon::new(YeziIcon::LoaderCircle)
-                        .size(px(16.0))
-                        .text_color(palette.text_tertiary),
-                )
+                .child(status_icon(
+                    YeziIcon::LoaderCircle,
+                    px(16.0),
+                    Some(palette.text_tertiary),
+                ))
                 .child(t(locale, "collection.preview.loading"))
                 .into_any_element()
         } else if let Some(err) = self.load_error.clone() {

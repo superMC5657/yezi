@@ -826,8 +826,8 @@ impl Render for Sidebar {
             .h_full()
             .flex_shrink_0()
             .bg(palette.bg_panel)
-            .border_r_1()
-            .border_color(palette.border_subtle)
+            // 右侧分隔线由主壳层绘制，随外框一起滑动
+            .pr(px(1.0))
             .child(header)
             .child(nav)
     }

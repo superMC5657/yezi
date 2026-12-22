@@ -1,6 +1,7 @@
 //! `AppImportModal` 的渲染层（1:1 对齐 Tauri `AppImportModal.tsx`）。
 
 use super::*;
+use crate::components::status_icon;
 
 impl Render for AppImportModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -217,11 +218,11 @@ impl Render for AppImportModal {
                 .items_center()
                 .justify_center()
                 .gap(px(16.0))
-                .child(
-                    Icon::new(YeziIcon::LoaderCircle)
-                        .size(px(32.0))
-                        .text_color(palette.text_tertiary),
-                )
+                .child(status_icon(
+                    YeziIcon::LoaderCircle,
+                    px(32.0),
+                    Some(palette.text_tertiary),
+                ))
                 .child(
                     v_flex()
                         .items_center()

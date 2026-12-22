@@ -11,7 +11,8 @@ pub mod manage_model;
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    CountLabel, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem, PageHeader,
+    loading_button_icon, CountLabel, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem,
+    PageHeader,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
@@ -498,7 +499,13 @@ impl InstalledView {
             .h_7()
             .px(px(10.0))
             .disabled(is_checking || is_updating_all)
-            .icon(Icon::new(YeziIcon::RotateCcw).size(px(13.0)))
+            .map(|button| {
+                if is_checking {
+                    button.icon(loading_button_icon(px(13.0)))
+                } else {
+                    button.icon(Icon::new(YeziIcon::RotateCcw).size(px(13.0)))
+                }
+            })
             .when(!self.layout.compact_header, |button| {
                 button.label(if is_checking {
                     t(locale, "installed.checking")
@@ -527,7 +534,13 @@ impl InstalledView {
             .xsmall()
             .size_7()
             .disabled(is_checking || is_updating_all)
-            .icon(Icon::new(YeziIcon::RotateCcw).size(px(14.0)))
+            .map(|button| {
+                if is_checking {
+                    button.icon(loading_button_icon(px(14.0)))
+                } else {
+                    button.icon(Icon::new(YeziIcon::RotateCcw).size(px(14.0)))
+                }
+            })
             .tooltip(t(locale, "installed.check_tooltip"))
             .on_click(move |_, _, cx| {
                 store.update(cx, |s, cx| {
@@ -552,7 +565,13 @@ impl InstalledView {
             .h_7()
             .px(px(10.0))
             .disabled(is_updating_all || is_checking)
-            .icon(Icon::new(YeziIcon::DownloadCloud).size(px(13.0)))
+            .map(|button| {
+                if is_updating_all {
+                    button.icon(loading_button_icon(px(13.0)))
+                } else {
+                    button.icon(Icon::new(YeziIcon::DownloadCloud).size(px(13.0)))
+                }
+            })
             .when(!self.layout.compact_header, |button| {
                 button.label(if is_updating_all {
                     t(locale, "installed.updating_all")

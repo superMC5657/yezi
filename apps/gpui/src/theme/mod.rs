@@ -1,5 +1,6 @@
 //! YeZi D4 主题系统：`YeziTheme` 全局状态、`gpui_component::Theme` 同步覆写与系统外观监听。
 
+pub mod motion;
 pub mod palette;
 pub mod scale;
 
@@ -233,6 +234,7 @@ pub fn init(cx: &mut App) {
     let (preference, ui_scale, font_scale) = read_initial_settings(cx);
     let appearance = cx.window_appearance();
     apply_state(preference, ui_scale, font_scale, appearance, None, cx);
+    motion::sync_with_system(cx);
 }
 
 /// 切换 `ThemePreference`（`Light` / `Dark` / `System`）并即时同步 `gpui_component::Theme`。

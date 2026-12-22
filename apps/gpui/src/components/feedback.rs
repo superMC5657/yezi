@@ -8,13 +8,16 @@
 
 use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
+use crate::theme::motion::{self, EnterExt as _, ENTER_LAYER};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, relative, AnyElement, App, AsyncApp, ClickEvent, Context,
-    ElementId, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, Task, WeakEntity, Window,
+    div, percentage, prelude::FluentBuilder as _, px, relative, AnimationExt as _, AnyElement, App,
+    AsyncApp, ClickEvent, Context, ElementId, Entity, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Task,
+    Transformation, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::spinner::Spinner;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -369,7 +372,8 @@ impl gpui::Render for ToastLayer {
                                         }),
                                     ),
                             ),
-                    ),
+                    )
+                    .slide_in(("yezi-toast-enter", toast_id), ENTER_LAYER, px(8.0)),
             )
             .into_any_element()
     }
@@ -963,14 +967,40 @@ impl RenderOnce for InlineConfirmButton {
     }
 }
 
-/// 辅助占位骨架条（沿用 `bg_hover` 与 `radius_xs`，零硬编码色）。
-pub fn skeleton_box(width: gpui::Length, height: gpui::Length, cx: &App) -> gpui::Div {
+/// 辅助占位骨架条（沿用 `bg_hover` 与 `radius_xs`，零硬编码色），整页同步明暗呼吸。
+pub fn skeleton_box(width: gpui::Length, height: gpui::Length, cx: &App) -> impl IntoElement {
     let theme = YeziTheme::global(cx);
     v_flex()
         .w(width)
         .h(height)
         .rounded(theme.radii.xs)
         .bg(theme.palette.bg_hover)
+        .with_animation("skeleton-pulse", motion::pulse(), |bar, t| {
+            bar.opacity(motion::pulse_opacity(t))
+        })
+}
+
+/// `Button` 图标位使用的加载图标；它只接受 `Icon` 或 `Spinner`，放不下 [`status_icon`]。
+pub fn loading_button_icon(size: Pixels) -> Spinner {
+    Spinner::new()
+        .icon(Icon::new(YeziIcon::LoaderCircle))
+        .ease(gpui::linear)
+        .with_size(size)
+}
+
+/// 状态图标：`LoaderCircle` 持续旋转，其余静止。不指定颜色时继承文字颜色。
+pub fn status_icon(icon: YeziIcon, size: Pixels, color: Option<Hsla>) -> AnyElement {
+    let glyph = Icon::new(icon)
+        .size(size)
+        .when_some(color, |glyph, color| glyph.text_color(color));
+    if icon != YeziIcon::LoaderCircle {
+        return glyph.into_any_element();
+    }
+    glyph
+        .with_animation("status-icon-spin", motion::spin(), |glyph, t| {
+            glyph.transform(Transformation::rotate(percentage(t)))
+        })
+        .into_any_element()
 }
 
 #[cfg(test)]

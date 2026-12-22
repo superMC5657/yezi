@@ -15,7 +15,7 @@
 
 - 18px 高、最小 18px 宽、左右 5px 内边距、4px 圆角（`--radius-xs`）
 - 底色 `--bg-acrylic-hover`，无描边，文字 `--text-tertiary`
-- `--font-xs`、字重 510、`tabular-nums`（正文字体，不用等宽字体）
+- `--font-xs`、中等字重、`tabular-nums`（正文字体，不用等宽字体）
 - 选中态 `active`：所属导航项 / tab 被选中时，文字换为 `--color-nav-active`，底色换为 `--bg-nav-active`
 
 位置：

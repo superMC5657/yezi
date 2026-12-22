@@ -2,7 +2,9 @@
 //! 骨架加载、失败重试与复用 [`MarkdownView`] 零直连图片渲染。
 
 use crate::assets::YeziIcon;
-use crate::components::{selectable_text, skeleton_box, MarkdownRepoContext, MarkdownView};
+use crate::components::{
+    selectable_text, skeleton_box, status_icon, MarkdownRepoContext, MarkdownView,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::AssetImageCache;
@@ -267,11 +269,11 @@ pub fn render_readme_section(
                         .mt(px(12.0))
                         .text_size(theme.typography.base)
                         .text_color(palette.text_tertiary)
-                        .child(
-                            Icon::new(YeziIcon::LoaderCircle)
-                                .size(px(13.0))
-                                .text_color(palette.text_tertiary),
-                        )
+                        .child(status_icon(
+                            YeziIcon::LoaderCircle,
+                            px(13.0),
+                            Some(palette.text_tertiary),
+                        ))
                         .child(t(locale, "detail.readme.loading_doc")),
                 )
                 .into_any_element()

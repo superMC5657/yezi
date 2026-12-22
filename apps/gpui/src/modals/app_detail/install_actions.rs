@@ -4,7 +4,8 @@
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{
-    selectable_text, selectable_text_line, skeleton_box, CountBadge, FlyoutMenu, FlyoutMenuItem,
+    loading_button_icon, selectable_text, selectable_text_line, skeleton_box, status_icon,
+    CountBadge, FlyoutMenu, FlyoutMenuItem,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
@@ -252,7 +253,7 @@ fn render_progress_block(task: &DownloadTaskItem, locale: Locale, theme: &YeziTh
                         .gap(px(5.0))
                         .text_color(fg_color)
                         .when_some(icon_opt, |row, ic| {
-                            row.child(Icon::new(ic).size(px(12.0)).text_color(fg_color))
+                            row.child(status_icon(ic, px(12.0), Some(fg_color)))
                         })
                         .child(
                             div()
@@ -821,9 +822,7 @@ pub fn render_install_actions(
                     .label(primary_label);
 
                     if is_loading && !has_asset {
-                        primary_btn = primary_btn
-                            .secondary()
-                            .icon(Icon::new(YeziIcon::LoaderCircle).size(px(12.0)));
+                        primary_btn = primary_btn.secondary().icon(loading_button_icon(px(12.0)));
                     } else if is_unavailable {
                         primary_btn = primary_btn.secondary().opacity(0.6);
                     } else {

@@ -1,6 +1,7 @@
 //! 标准模态弹窗卡片框（`ModalShell`）：遵循 D4 表面层级、12px 对话框圆角、hairline 边框与统一 header / scrollable body / footer 结构。
 
 use crate::assets::YeziIcon;
+use crate::components::status_icon;
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
@@ -11,7 +12,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Icon};
+use gpui_component::{h_flex, v_flex};
 use std::rc::Rc;
 
 /// 弹窗叠放层级（`sub < base < confirm < top`）。
@@ -74,7 +75,7 @@ pub fn modal_icon_button(
                     .text_color(palette.text_primary)
             })
         })
-        .child(Icon::new(icon).size(px(14.0)))
+        .child(status_icon(icon, px(14.0), None))
 }
 
 type CloseCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

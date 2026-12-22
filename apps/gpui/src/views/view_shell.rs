@@ -1,6 +1,7 @@
 //! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆。
 
 use crate::stores::{AppStore, ViewType};
+use crate::theme::motion::{EnterExt as _, ENTER_VIEW};
 use crate::theme::YeziTheme;
 use gpui::{
     div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, AnyElement,
@@ -341,6 +342,8 @@ impl Render for ViewShell {
         let pending_anchor = Rc::clone(&self.pending_anchor);
         let has_pending_anchor = self.has_pending_anchor();
         let shell_entity = cx.entity().clone();
+        let (view, is_searching) = self.memory.active_key();
+        let view_key = (view.as_str(), usize::from(is_searching));
 
         div()
             .id("yezi-view-shell-scroll-root")
@@ -421,7 +424,9 @@ impl Render for ViewShell {
                                     }
                                 })
                             })
-                            .child(content),
+                            .child(content)
+                            // 只变透明度：位移会让滚动锚点量到动画中的位置
+                            .fade_in(view_key, ENTER_VIEW),
                     ),
             )
             // 内容滚到标题栏下方时渐隐，代替分隔线；静止时落在内容区的顶部留白里

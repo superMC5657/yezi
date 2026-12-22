@@ -6,6 +6,7 @@ use crate::assets::YeziIcon;
 use crate::i18n::{t, Locale};
 use crate::shell::window_controls::NativeControls;
 use crate::stores::AppStore;
+use crate::theme::motion::{EnterExt as _, ENTER_MENU};
 use crate::theme::{ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM};
 use crate::views::content_gutter;
 use gpui::{
@@ -535,7 +536,7 @@ impl TitleBar {
                 anchored()
                     .anchor(Anchor::TopLeft)
                     .offset(Point::new(px(0.0), theme.space(34.0)))
-                    .child(panel),
+                    .child(panel.slide_in("search-history-enter", ENTER_MENU, px(-4.0))),
             )
             .with_priority(2),
         )

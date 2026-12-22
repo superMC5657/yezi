@@ -1,13 +1,14 @@
 //! 流式更新检查进度横幅（`CheckProgressBanner`）。
 
 use crate::assets::YeziIcon;
+use crate::components::status_icon;
 use crate::i18n::{t, t_args, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, InteractiveElement as _,
     IntoElement, ParentElement as _, Styled as _,
 };
-use gpui_component::{h_flex, Icon};
+use gpui_component::h_flex;
 use yezi_core::events::UpdateCheckProgress;
 
 /// 渲染流式检查更新横幅（含已检查数 / 总数、当前正在检查的应用名与百分比进度条）。
@@ -71,11 +72,11 @@ pub fn render_check_progress_banner(
                         .min_w_0()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            Icon::new(YeziIcon::LoaderCircle)
-                                .size(px(12.0))
-                                .text_color(palette.brand_primary),
-                        )
+                        .child(status_icon(
+                            YeziIcon::LoaderCircle,
+                            px(12.0),
+                            Some(palette.brand_primary),
+                        ))
                         .child(
                             div()
                                 .text_size(theme.typography.sm)

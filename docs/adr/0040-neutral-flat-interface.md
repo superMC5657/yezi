@@ -15,12 +15,17 @@
 5. **页面标题统一由 `PageHeader` 渲染**：22px，一级页面不带图标，数量走 `CountBadge`，页内动作靠右。
 6. **品牌色只作大面积点缀一次**：精选页主推横幅左侧用 `--hero-glow` 淡染，配三道圆环和取自当页货架的陪衬图标。这部分是装饰，不可单独点击，内容区窄于 600px 时隐藏。
 7. **窗口保持不透明**。Mica 只有 Windows 11 支持，Windows 10 与 Linux 没有等价效果，不为部分系统维护第二套底色。
+8. **动效短且不回弹**。进场 140–180ms，先快后慢；侧边栏宽度与分段控件滑块用临界阻尼弹簧，约 0.2 秒到位，中途改变目标时从当前位置继续。等待中的图标持续旋转，骨架屏明暗呼吸。系统关闭动画时直接呈现结果。
 
-## 双壳约束
+## 两个客户端的关系
 
-- `apps/tauri/src/styles/tokens.css` 与 `apps/gpui/src/theme/palette.rs`、`scale.rs` 逐项同值，由 `css_token_tests.rs` 校验；新增共享令牌要两边同时加。
-- GPUI 只按矩形裁剪子元素。带底色的行贴着圆角面板时，首尾行用 `PanelRowCorners` 自己补圆角。
-- GPUI 的线性渐变只有两个色标，也没有径向渐变和背景模糊，共享视觉只使用两端都能实现的效果。
+项目持续迁移到 GPUI。功能与行为两端保持一致；外观和动效以 GPUI 为先，可以与 Tauri 不同，不为了一致而舍弃 GPUI 能做到的效果。
+
+- `apps/tauri/src/styles/tokens.css` 与 `apps/gpui/src/theme/palette.rs`、`scale.rs` 的共享令牌同值，由 `css_token_tests.rs` 校验；只属于一端的取值列入该测试的例外清单。
+- 标签与控件用中等字重。GPUI 在 Windows 上改取常规体：微软雅黑只有常规与粗体，中等字重会被系统匹配成粗体。
+- GPUI 只按矩形裁剪子元素。带底色的行贴着圆角面板时，首尾行用 `PanelRowCorners` 自己补圆角；弹窗的页眉与页脚不铺底色。
+- GPUI 的线性渐变只有两个色标，也没有径向渐变和背景模糊，视觉设计以此为界。
+- GPUI 的动效时长与写法集中在 `apps/gpui/src/theme/motion.rs`。`gpui-component` 的菜单没有进场动画，由 `FlyoutMenu` 补上。
 
 ## 影响
 

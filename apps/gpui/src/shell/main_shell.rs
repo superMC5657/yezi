@@ -7,13 +7,14 @@ use crate::shell::sidebar::Sidebar;
 use crate::shell::titlebar::{FocusSearch, TitleBar, TITLEBAR_HEIGHT};
 use crate::shell::window_controls::NativeControls;
 use crate::stores::{AppStore, OpenModal};
+use crate::theme::motion::slide_to;
 use crate::theme::scale::ui_font_with_fallbacks;
 use crate::theme::YeziTheme;
 use crate::views::{ViewRoute, ViewRouter, ViewShell};
 use gpui::{
-    prelude::FluentBuilder as _, relative, AnyElement, App, AppContext as _, Context, Entity,
-    FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render, StyleRefinement,
-    Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, relative, AnimationExt as _, AnyElement, App,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StyleRefinement, Styled as _, Window,
 };
 use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
@@ -149,8 +150,8 @@ impl MainShellView {
 impl Render for MainShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.shell");
-        let sidebar_width = self.sidebar.read(cx).width();
         let theme = YeziTheme::global(cx);
+        let sidebar_width = self.sidebar.read(cx).width() * theme.ui_scale.factor();
         let palette = &theme.palette;
 
         v_flex()
@@ -186,13 +187,35 @@ impl Render for MainShellView {
                 h_flex()
                     .size_full()
                     .items_start()
+                    // 侧栏内容立即按目标宽度布局，外框滑动到位并裁切多出的部分
                     .child(
-                        self.sidebar.clone().cached(
-                            StyleRefinement::default()
-                                .w(sidebar_width * theme.ui_scale.factor())
-                                .h_full()
-                                .flex_shrink_0(),
-                        ),
+                        div()
+                            .h_full()
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .bg(palette.bg_panel)
+                            .child(
+                                self.sidebar.clone().cached(
+                                    StyleRefinement::default()
+                                        .w(sidebar_width)
+                                        .h_full()
+                                        .flex_shrink_0(),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .w(px(1.0))
+                                    .bg(palette.border_subtle),
+                            )
+                            .with_spring(
+                                "yezi-sidebar-width",
+                                slide_to(sidebar_width),
+                                |frame, width| frame.w(width),
+                            ),
                     )
                     .child(
                         v_flex()

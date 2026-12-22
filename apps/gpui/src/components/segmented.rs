@@ -2,11 +2,12 @@
 
 use crate::assets::YeziIcon;
 use crate::components::CountLabel;
+use crate::theme::motion::slide_to;
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, transparent_black, App, ElementId,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, transparent_black, AnimationExt as _, App, Bounds, Div,
+    ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, Icon};
@@ -76,6 +77,41 @@ impl<T> SegmentedOption<T> {
     }
 }
 
+/// 选中滑块的跨帧记录。滑块要在布局前就知道目标位置，因此用上一帧量到的各项位置。
+#[derive(Default)]
+struct SegmentTrack {
+    /// 各项相对首项左沿的偏移与宽度；首帧绘制前为空。
+    spans: Vec<(Pixels, Pixels)>,
+    /// 上一帧的选中项，滑块首次出现时从这里出发。
+    active: Option<usize>,
+}
+
+impl SegmentTrack {
+    /// 记录量到的各项位置；返回是否替换了旧值（忽略不足 1px 的取整误差）。
+    fn measure(&mut self, items: &[Bounds<Pixels>]) -> bool {
+        let Some(first) = items.first().map(|item| item.left()) else {
+            return false;
+        };
+        let spans: Vec<_> = items
+            .iter()
+            .map(|item| (item.left() - first, item.size.width))
+            .collect();
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < px(1.0);
+        if self.spans.len() == spans.len()
+            && self
+                .spans
+                .iter()
+                .zip(&spans)
+                .all(|(old, new)| near(old.0, new.0) && near(old.1, new.1))
+        {
+            return false;
+        }
+        let replaced = !self.spans.is_empty();
+        self.spans = spans;
+        replaced
+    }
+}
+
 type SegmentedChangeCallback<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
 /// 分段切换控件。
@@ -118,7 +154,25 @@ impl<T: PartialEq + Clone + 'static> SegmentedControl<T> {
 }
 
 impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let active_ix = self.options.iter().position(|opt| opt.value == self.value);
+        let track = window.use_keyed_state(
+            SharedString::from(format!("{}-track", self.id)),
+            cx,
+            |_, _| SegmentTrack::default(),
+        );
+        // 滑块的目标与出发位置；尚未量到各项位置时为空，由选中项自己画底色。
+        let thumb = track.update(cx, |track, _| {
+            let previous = std::mem::replace(&mut track.active, active_ix);
+            if track.spans.len() != self.options.len() {
+                return None;
+            }
+            let target = track.spans[active_ix?];
+            let from = previous.and_then(|ix| track.spans.get(ix).copied());
+            Some((target, from.unwrap_or(target)))
+        });
+        let has_thumb = thumb.is_some();
+
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
@@ -136,10 +190,35 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
             SegmentedSize::Compact => (theme.space(26.0), px(8.0)),
         };
 
+        // 深色下填充差已足够区分选中项，不加描边与阴影
+        let (active_bg, active_border) = if !theme.is_dark() {
+            (palette.bg_card, palette.border_subtle)
+        } else if is_inset {
+            (palette.bg_card, transparent_black())
+        } else {
+            (palette.bg_fill_control_hover, transparent_black())
+        };
+        let radius = theme.radii.sm;
+        let raised = !theme.is_dark();
+        let paint_active = move |surface: Div| {
+            surface
+                .bg(active_bg)
+                .border_color(active_border)
+                .when(raised, |surface| surface.shadow_2xs())
+        };
+
         let on_change = self.on_change;
         let current_value = self.value;
 
         h_flex()
+            .on_children_prepainted(move |children, _, cx| {
+                let items = &children[usize::from(has_thumb)..];
+                track.update(cx, |track, cx| {
+                    if track.measure(items) {
+                        cx.notify();
+                    }
+                });
+            })
             .id(self.id.clone())
             .items_center()
             .flex_shrink_0()
@@ -147,6 +226,27 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
             .gap(px(if is_inset { 0.0 } else { 2.0 }))
             .rounded(theme.radii.lg)
             .bg(palette.bg_fill_control)
+            .when_some(thumb, |this, ((x, width), (from_x, from_width))| {
+                this.child(
+                    paint_active(div())
+                        .debug_selector(|| "segment-thumb".into())
+                        // 不设上下偏移，与各项一样由轨道垂直居中
+                        .absolute()
+                        .h(item_h)
+                        .rounded(radius)
+                        .border_1()
+                        .with_spring(
+                            "segment-thumb-x",
+                            slide_to(track_pad + x).from(track_pad + from_x),
+                            |thumb, left| thumb.left(left),
+                        )
+                        .with_spring(
+                            "segment-thumb-width",
+                            slide_to(width).from(from_width),
+                            |thumb, width| thumb.map_element(|thumb| thumb.w(width)),
+                        ),
+                )
+            })
             .children(self.options.into_iter().enumerate().map(|(idx, opt)| {
                 let is_active = opt.value == current_value;
                 let disabled = opt.disabled;
@@ -154,29 +254,14 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                 let value_for_click = opt.value.clone();
                 let on_change = Rc::clone(&on_change);
 
-                // 深色下填充差已足够区分选中项，不加描边与阴影
-                let (item_bg, item_border, item_text) = if is_active {
-                    if theme.is_dark() {
-                        let bg = if is_inset {
-                            palette.bg_card
-                        } else {
-                            palette.bg_fill_control_hover
-                        };
-                        (bg, transparent_black(), palette.text_primary)
-                    } else {
-                        (palette.bg_card, palette.border_subtle, palette.text_primary)
-                    }
+                let item_text = if is_active {
+                    palette.text_primary
                 } else {
-                    (
-                        transparent_black(),
-                        transparent_black(),
-                        palette.text_secondary,
-                    )
+                    palette.text_secondary
                 };
-
-                let hover_bg = if is_active || disabled {
-                    item_bg
-                } else if is_inset {
+                let hover_bg = if is_active && !has_thumb {
+                    active_bg
+                } else if is_active || is_inset {
                     transparent_black()
                 } else {
                     palette.bg_hover
@@ -200,7 +285,10 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                 };
 
                 h_flex()
+                    .border_color(transparent_black())
+                    .when(is_active && !has_thumb, paint_active)
                     .id((SharedString::from(format!("{}-item", self.id)), idx))
+                    .debug_selector(|| format!("segment-item-{idx}"))
                     .role(gpui::Role::Tab)
                     .aria_selected(is_active)
                     .aria_label(accessible_label)
@@ -208,15 +296,12 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                     .justify_center()
                     .h(item_h)
                     .px(item_px)
-                    .rounded(theme.radii.sm)
+                    .rounded(radius)
                     .border_1()
-                    .border_color(item_border)
-                    .bg(item_bg)
                     .text_color(item_text)
                     .text_size(theme.typography.sm)
                     .font_weight(FONT_WEIGHT_MEDIUM)
                     .whitespace_nowrap()
-                    .when(is_active && !theme.is_dark(), |this| this.shadow_2xs())
                     .when(disabled, |this| this.opacity(0.45))
                     .when(!disabled, |this| {
                         this.tab_index(0)
@@ -281,5 +366,57 @@ mod tests {
             press_card_key(&mut window, key);
         }
         assert_eq!(*events.borrow(), ["system", "dark", "system"]);
+    }
+
+    struct Tabs(usize);
+
+    impl Render for Tabs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let options = ["All", "Updates available", "Ignored"];
+            SegmentedControl::new(
+                "thumb-test",
+                self.0,
+                (0..3)
+                    .map(|ix| SegmentedOption::new(ix, options[ix]))
+                    .collect(),
+                |_, _, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_thumb_slides_between_items_and_covers_the_active_one(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx);
+            cx.set_reduce_motion(false);
+        });
+        let (tabs, cx) = cx.add_window_view(|_, _| Tabs(0));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("segment-thumb")
+        };
+        // 首帧还没有量到各项位置，由选中项自己画底色。
+        assert!(cx.debug_bounds("segment-thumb").is_none());
+
+        tabs.update(cx, |tabs, cx| {
+            tabs.0 = 1;
+            cx.notify();
+        });
+        let thumb = draw(cx).expect("thumb is drawn once the items are measured");
+        let first = cx.debug_bounds("segment-item-0").unwrap();
+        let second = cx.debug_bounds("segment-item-1").unwrap();
+        assert_eq!(thumb, first, "starts from the previously active item");
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        let moving = draw(cx).unwrap();
+        assert!(moving.left() > first.left() && moving.left() < second.left());
+        assert!(moving.size.width > first.size.width && moving.size.width < second.size.width);
+
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        draw(cx);
+        assert_eq!(draw(cx), Some(second));
     }
 }

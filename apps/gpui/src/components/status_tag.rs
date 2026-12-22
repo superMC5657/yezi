@@ -1,6 +1,7 @@
 //! 状态标签与认证/星标标记（`StatusTag`、`VerifiedBadge`、`StarTag`）。
 
 use crate::assets::YeziIcon;
+use crate::components::status_icon;
 use crate::i18n::{t, Locale};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
@@ -118,11 +119,7 @@ impl RenderOnce for StatusTag {
             .line_height(relative(1.0))
             .whitespace_nowrap()
             .when_some(self.icon, |el, icon| {
-                el.child(
-                    Icon::new(icon)
-                        .size(theme.space(10.0))
-                        .text_color(icon_color),
-                )
+                el.child(status_icon(icon, theme.space(10.0), Some(icon_color)))
             })
             .child(self.label)
     }

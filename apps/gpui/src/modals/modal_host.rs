@@ -15,6 +15,7 @@ use crate::modals::share_badge::ShareBadgeModal;
 use crate::modals::single_install::SingleInstallDialog;
 use crate::modals::tool_options::ToolOptionsDialog;
 use crate::stores::{AppStore, OpenModal};
+use crate::theme::motion::{EnterExt as _, ENTER_LAYER};
 use crate::theme::YeziTheme;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -699,18 +700,19 @@ impl Render for ModalHost {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.handle_backdrop_click(window, cx);
-                            })),
+                            }))
+                            .fade_in("yezi-modal-backdrop-enter", ENTER_LAYER),
                     )
                     .child(
                         div()
-                            .relative()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, _| {
                                     this.backdrop_press_origin = BackdropPressOrigin::Content;
                                 }),
                             )
-                            .child(content),
+                            .child(content)
+                            .slide_in("yezi-modal-enter", ENTER_LAYER, px(8.0)),
                     )
                     .into_any_element()
             } else {
@@ -724,8 +726,19 @@ impl Render for ModalHost {
                     .items_center()
                     .justify_center()
                     .p(px(20.0))
-                    .bg(backdrop_bg)
-                    .child(content)
+                    // 与最前层同名的进场动画：层级变化时沿用已播完的状态，返回时不会重播。
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(backdrop_bg)
+                            .fade_in("yezi-modal-backdrop-enter", ENTER_LAYER),
+                    )
+                    .child(
+                        div()
+                            .child(content)
+                            .slide_in("yezi-modal-enter", ENTER_LAYER, px(8.0)),
+                    )
                     .into_any_element()
             };
             layers.push(layer_el);
@@ -789,6 +802,40 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+    }
+
+    #[gpui::test]
+    fn closing_an_upper_modal_does_not_replay_the_lower_entrance(cx: &mut TestAppContext) {
+        let (store, _, mut vcx) = modal_window(cx);
+        vcx.update(|_, cx| cx.set_reduce_motion(false));
+        // 弹窗内容自身的加载动画按定时器重绘，不在“下一帧”里计数。
+        let frames = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx)
+            })
+        };
+        let open = |vcx: &mut VisualTestContext, app: &str| {
+            store.update(vcx, |s, cx| {
+                s.open_modal(
+                    OpenModal::AppDetail {
+                        app_id: app.into(),
+                        force_refresh: false,
+                    },
+                    cx,
+                )
+            });
+        };
+        for app in ["acme/lower", "acme/upper"] {
+            open(&mut vcx, app);
+            assert!(frames(&mut vcx) > 0, "{app} did not animate in");
+            vcx.executor().advance_clock(theme::motion::ENTER_LAYER * 2);
+            frames(&mut vcx);
+            assert_eq!(frames(&mut vcx), 0, "{app} kept animating");
+        }
+        store.update(&mut vcx, |s, cx| s.close_top_modal(cx));
+        assert_eq!(frames(&mut vcx), 0, "the lower modal animated in again");
     }
 
     #[gpui::test]

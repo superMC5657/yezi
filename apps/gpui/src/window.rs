@@ -128,6 +128,12 @@ pub fn open_main_window(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<Ro
     };
 
     open_main_window_with(cx, move |window, cx| {
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                theme::motion::sync_with_system(cx);
+            }
+        })
+        .detach();
         MainShellView::new(app_store, window, cx)
     })
 }

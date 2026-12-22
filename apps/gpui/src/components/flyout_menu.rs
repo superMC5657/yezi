@@ -1,16 +1,16 @@
-//! 浮出菜单与右键菜单原语（封装 `gpui-component` `DropdownMenu` / `Popover` / `ContextMenuExt`）。
+//! 浮出菜单与右键菜单原语（封装 `gpui-component` `PopupMenu` / `Popover` / `ContextMenuExt`）。
 
 use crate::assets::YeziIcon;
 use crate::components::CountBadge;
+use crate::theme::motion::{EnterExt as _, ENTER_MENU};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, px, Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, ClickEvent, Context,
+    DismissEvent, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
 };
 use gpui_component::button::Button;
-use gpui_component::menu::{
-    ContextMenu, ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem,
-};
+use gpui_component::menu::{ContextMenu, ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::popover::{Popover, PopoverState};
 use gpui_component::{h_flex, Icon, Selectable};
 use std::rc::Rc;
@@ -179,7 +179,10 @@ pub fn apply_flyout_items(mut menu: PopupMenu, items: &[FlyoutMenuItem]) -> Popu
     menu
 }
 
-/// 基于 `gpui-component` `DropdownMenu` 的浮出式菜单（由 `Button` 触发，ESC/点外自动关闭）。
+/// 浮出式菜单（由 `Button` 触发，ESC/点外自动关闭），打开时淡入并滑出。
+///
+/// 与 `gpui-component` 的 `DropdownMenu` 行为一致；它不提供进场动画，也不能从外部包裹菜单面板，
+/// 因此这里直接组合 `Popover` 与 `PopupMenu`。
 #[derive(IntoElement)]
 pub struct FlyoutMenu {
     trigger: Button,
@@ -240,29 +243,60 @@ impl FlyoutMenu {
 }
 
 impl RenderOnce for FlyoutMenu {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let trigger_id = self.trigger.interactivity().element_id.clone();
+        let id = SharedString::from(format!("flyout-menu:{trigger_id:?}"));
         let items = self.items;
         let min_width = self.min_width;
         let custom_builder = self.custom_builder;
+        let open_menu: Entity<Option<Entity<PopupMenu>>> =
+            window.use_keyed_state(id.clone(), cx, |_, _| None);
+        // 从触发按钮一侧滑出
+        let from = match self.anchor {
+            Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => px(4.0),
+            _ => px(-4.0),
+        };
 
-        let popover =
-            self.trigger
-                .dropdown_menu_with_anchor(self.anchor, move |mut menu, window, cx| {
-                    if let Some(w) = min_width {
-                        menu = menu.min_w(w);
-                    }
-                    if let Some(builder) = &custom_builder {
-                        builder(menu, window, cx)
-                    } else {
-                        apply_flyout_items(menu, &items)
-                    }
+        Popover::new(SharedString::from(format!("{id}:popover")))
+            .appearance(false)
+            // 点外关闭由 PopupMenu 处理，子菜单里的点击不算点外
+            .overlay_closable(false)
+            .trigger(self.trigger)
+            .anchor(self.anchor)
+            .when_some(self.on_open_change, |this, on_open_change| {
+                this.on_open_change(move |open, window, cx| on_open_change(open, window, cx))
+            })
+            .content(move |_, window, cx| {
+                // 打开期间每次渲染都会走到这里；菜单只在打开时构建一次。
+                let menu = open_menu.read(cx).clone().unwrap_or_else(|| {
+                    let menu = PopupMenu::build(window, cx, |mut menu, window, cx| {
+                        if let Some(w) = min_width {
+                            menu = menu.min_w(w);
+                        }
+                        if let Some(builder) = &custom_builder {
+                            builder(menu, window, cx)
+                        } else {
+                            apply_flyout_items(menu, &items)
+                        }
+                    });
+                    menu.focus_handle(cx).focus(window, cx);
+                    // 订阅随菜单存活，两端都用弱引用，避免与 `open_menu` 成环。
+                    let popover = cx.entity().downgrade();
+                    let slot = open_menu.downgrade();
+                    window
+                        .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+                            let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                            let _ = slot.update(cx, |slot, _| *slot = None);
+                        })
+                        .detach();
+                    open_menu.update(cx, |slot, _| *slot = Some(menu.clone()));
+                    menu
                 });
 
-        if let Some(on_open_change) = self.on_open_change {
-            popover.on_open_change(move |open, window, cx| on_open_change(open, window, cx))
-        } else {
-            popover
-        }
+                div()
+                    .child(menu)
+                    .slide_in("flyout-menu-enter", ENTER_MENU, from)
+            })
     }
 }
 
@@ -352,3 +386,69 @@ pub trait FlyoutContextMenuExt: InteractiveElement + ParentElement + Styled + Si
 }
 
 impl<E: InteractiveElement + ParentElement + Styled + Sized> FlyoutContextMenuExt for E {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        point, AppContext as _, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+    };
+    use gpui_component::Root;
+    use std::cell::RefCell;
+
+    struct Host(Rc<RefCell<Vec<String>>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (picked, opened) = (self.0.clone(), self.0.clone());
+            div().size_full().child(
+                FlyoutMenu::new(Button::new("menu-trigger").label("Menu").w(px(80.0)))
+                    .item(FlyoutMenuItem::action("First", move |_, _, _| {
+                        picked.borrow_mut().push("first".into())
+                    }))
+                    .on_open_change(move |open, _, _| {
+                        opened.borrow_mut().push(format!("open={open}"))
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_menu_reopens_after_a_choice_and_closes_on_an_outside_click(cx: &mut TestAppContext) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let host_events = events.clone();
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            crate::theme::init(cx);
+            let host = cx.new(|_| Host(host_events));
+            Root::new(host, window, cx)
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        let press = |cx: &mut VisualTestContext, x: f32, y: f32| {
+            cx.simulate_mouse_down(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+        };
+        draw(&mut cx);
+
+        // 打开后焦点进入菜单，方向键与回车可选
+        press(&mut cx, 10.0, 10.0);
+        draw(&mut cx);
+        cx.simulate_keystrokes("down enter");
+        draw(&mut cx);
+        assert_eq!(*events.borrow(), ["open=true", "first", "open=false"]);
+
+        events.borrow_mut().clear();
+        press(&mut cx, 10.0, 10.0);
+        draw(&mut cx);
+        press(&mut cx, 600.0, 500.0);
+        draw(&mut cx);
+        assert_eq!(*events.borrow(), ["open=true", "open=false"]);
+    }
+}

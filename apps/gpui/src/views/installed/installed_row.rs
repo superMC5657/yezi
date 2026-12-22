@@ -2,7 +2,9 @@
 
 use crate::assets::YeziIcon;
 use crate::components::panel_row::PanelRowCorners as _;
-use crate::components::{AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag};
+use crate::components::{
+    status_icon, AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag,
+};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, CatalogStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
@@ -502,7 +504,7 @@ fn render_row_actions(
             .text_size(theme.typography.sm)
             .font_weight(FONT_WEIGHT_MEDIUM)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Icon::new(YeziIcon::LoaderCircle).size(px(13.0)))
+            .child(status_icon(YeziIcon::LoaderCircle, px(13.0), None))
             .child(t(locale, "installed.uninstalling").to_string())
             .into_any_element();
     }

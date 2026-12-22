@@ -3,8 +3,8 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    resolve_verified_badge_variant, skeleton_box, AppIconFrame, AppIconFrameSize, StarTag,
-    StatusTag, VerifiedBadge, VerifiedBadgeSize,
+    resolve_verified_badge_variant, skeleton_box, status_icon, AppIconFrame, AppIconFrameSize,
+    StarTag, StatusTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{get_app_description, t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformId};
@@ -392,7 +392,7 @@ impl RenderOnce for InstallActionButton {
             })
             .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
             .when(!hide_icon, |this| {
-                this.child(Icon::new(icon).size(theme.space(13.0)))
+                this.child(status_icon(icon, theme.space(13.0), None))
             })
             .child(div().child(label_text))
             .into_any_element()
