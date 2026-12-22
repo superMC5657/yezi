@@ -786,6 +786,12 @@ impl WindowsWindowInner {
             return None;
         }
 
+        // YeZi: no frame at all on Windows 10 (see `WindowsWindow::new`). A maximized window
+        // still overhangs the screen by the frame, which the code below takes off.
+        if self.frameless && !self.state.is_maximized() {
+            return Some(0);
+        }
+
         unsafe {
             let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
             let saved_top = (*params).rgrc[0].top;
@@ -1018,6 +1024,23 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        // YeZi: a frameless window (Windows 10) has no resize border outside the client area,
+        // so its edges are strips just inside it.
+        if self.frameless && !self.state.is_maximized() {
+            let mut rect = RECT::default();
+            unsafe { GetClientRect(handle, &mut rect) }.log_err();
+            let thin = frameless_thin_edge(dpi);
+            let edge = frameless_edge(
+                cursor_point.x,
+                cursor_point.y,
+                rect.right,
+                rect.bottom,
+                frame_x,
+                frame_y,
+                thin,
+            );
+            return edge.map(|edge| edge as _).or(drag_area);
+        }
         if self.is_resizable
             && !self.state.is_maximized()
             && 0 <= cursor_point.y
@@ -1815,6 +1838,48 @@ pub(crate) fn current_modifiers() -> Modifiers {
 pub(crate) fn current_capslock() -> Capslock {
     let on = unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 } > 0;
     Capslock { on }
+}
+
+/// YeZi: thickness of a frameless window's right and bottom resize edges, in device pixels
+/// (3 logical pixels). Scrollbars run along these edges; a frame-wide strip would cover them.
+fn frameless_thin_edge(dpi: u32) -> i32 {
+    ((3 * dpi as i32 + 48) / 96).max(2)
+}
+
+/// YeZi: the resize edge at `(x, y)` in a frameless window's `w` x `h` client area. The top and
+/// left strips are as wide as the frame, the right and bottom ones `thin`; each corner reaches
+/// the frame's width along both of its edges.
+fn frameless_edge(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    frame_x: i32,
+    frame_y: i32,
+    thin: i32,
+) -> Option<u32> {
+    let (left, top) = (x < frame_x, y < frame_y);
+    let (right, bottom) = (x >= w - thin, y >= h - thin);
+    let (near_right, near_bottom) = (x >= w - frame_x, y >= h - frame_y);
+    if left && top {
+        Some(HTTOPLEFT)
+    } else if near_right && top || right && y < frame_y * 2 {
+        Some(HTTOPRIGHT)
+    } else if left && near_bottom || bottom && x < frame_x * 2 {
+        Some(HTBOTTOMLEFT)
+    } else if right && near_bottom || bottom && near_right {
+        Some(HTBOTTOMRIGHT)
+    } else if left {
+        Some(HTLEFT)
+    } else if right {
+        Some(HTRIGHT)
+    } else if top {
+        Some(HTTOP)
+    } else if bottom {
+        Some(HTBOTTOM)
+    } else {
+        None
+    }
 }
 
 // there is some additional non-visible space when talking about window

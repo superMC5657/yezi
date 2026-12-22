@@ -103,6 +103,9 @@ pub(crate) struct WindowsWindowInner {
     system_settings: WindowsSystemSettings,
     pub(crate) handle: AnyWindowHandle,
     pub(crate) hide_title_bar: bool,
+    /// YeZi: a Windows 10 window without a system title bar, whose client area covers the whole
+    /// window (see `WindowsWindow::new`).
+    pub(crate) frameless: bool,
     pub(crate) is_movable: bool,
     pub(crate) is_resizable: bool,
     pub(crate) is_minimizable: bool,
@@ -297,6 +300,7 @@ impl WindowsWindowInner {
             state,
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,
+            frameless: context.frameless,
             is_movable: context.is_movable,
             is_resizable: context.is_resizable,
             is_minimizable: context.is_minimizable,
@@ -423,6 +427,7 @@ struct WindowCreateContext {
     inner: Option<Result<Rc<WindowsWindowInner>>>,
     handle: AnyWindowHandle,
     hide_title_bar: bool,
+    frameless: bool,
     display: WindowsDisplay,
     is_movable: bool,
     is_resizable: bool,
@@ -532,10 +537,22 @@ impl WindowsWindow {
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
         let appearance = system_appearance().unwrap_or_default();
+        // YeZi: Windows 10 draws its 1px border around the non-client frame. A window that takes
+        // back only the caption keeps that frame on the left, right and bottom, so the border
+        // shows on three edges and not on top. Give the client area the whole window instead:
+        // the shadow comes from a DWM frame extended into it, and the resize edges are hit-tested
+        // inside it. Windows 11 lays its border over the content and keeps the frame.
+        // From quiet-md's patch 0092 (MIT, Copyright (c) 2026 s1dashu).
+        let frameless = hide_title_bar
+            && params.is_resizable
+            && params.kind != WindowKind::PopUp
+            && params.kind != WindowKind::Dialog
+            && windows_build_number < 22000;
         let mut context = WindowCreateContext {
             inner: None,
             handle,
             hide_title_bar,
+            frameless,
             display,
             is_movable: params.is_movable,
             is_resizable: params.is_resizable,
@@ -579,6 +596,16 @@ impl WindowsWindow {
         let this = this.unwrap();
 
         register_drag_drop(&this)?;
+        if frameless {
+            // YeZi: a one-pixel glass ring keeps the DWM shadow; the content hides the ring.
+            let margins = MARGINS {
+                cxLeftWidth: 1,
+                cxRightWidth: 1,
+                cyTopHeight: 1,
+                cyBottomHeight: 1,
+            };
+            unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }.log_err();
+        }
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
         if params.kind == WindowKind::PopUp {
