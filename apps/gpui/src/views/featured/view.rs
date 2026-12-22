@@ -174,10 +174,10 @@ impl Render for FeaturedView {
             v_flex()
                 .id("featured-skeleton")
                 .w_full()
-                .min_h(px(132.0))
+                .min_h(theme.space(super::hero_banner::HERO_MIN_HEIGHT))
                 .justify_center()
-                .px(px(24.0))
-                .py(px(20.0))
+                .px(px(28.0))
+                .py(px(24.0))
                 .rounded(theme.radii.xl)
                 .border_1()
                 .border_color(palette.border_subtle)
@@ -232,6 +232,18 @@ impl Render for FeaturedView {
                 )
         });
 
+        // 每个货架出两款，让陪衬图标来自不同分类。
+        let hero_companions: Vec<_> = visible_shelves
+            .iter()
+            .flat_map(|shelf| {
+                shelf
+                    .items
+                    .iter()
+                    .filter(|p| self.is_pick_visible(p))
+                    .take(2)
+            })
+            .map(|pick| self.pick_display(pick, locale, cx).0)
+            .collect();
         let main_hero_el = main_hero.map(|pick| {
             let (row, reason) = self.pick_display(pick, locale, cx);
             let view_dismiss = cx.entity().downgrade();
@@ -242,6 +254,7 @@ impl Render for FeaturedView {
                 self.app_store.clone(),
             )
             .reason_text(reason)
+            .companions(hero_companions)
             .on_dismiss(move |app, scope, _, cx| {
                 let _ = view_dismiss.update(cx, |this, cx| {
                     this.dismiss_pick(app, scope, cx);

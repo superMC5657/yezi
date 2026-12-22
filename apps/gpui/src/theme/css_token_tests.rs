@@ -174,6 +174,7 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         ("--card-bg-subtle", p.card_bg_subtle),
         ("--bg-search-box", p.bg_search_box),
         ("--bg-hero-banner", p.bg_hero_banner),
+        ("--hero-glow", p.hero_glow),
         ("--overlay-bg", p.overlay_bg),
         ("--border-subtle", p.border_subtle),
         ("--border-color", p.border_default),

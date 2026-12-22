@@ -72,6 +72,7 @@
 
   /* 置顶横幅（Hero Banner） */
   --bg-hero-banner: #FFFFFF;
+  --hero-glow: rgba(94, 106, 210, 0.16);
 
   /* 排版文字层级（浅色模式）：中性灰三档 */
   --text-primary: #141414;
@@ -218,6 +219,7 @@
 
   /* 置顶横幅 */
   --bg-hero-banner: var(--bg-acrylic-card);
+  --hero-glow: rgba(94, 106, 210, 0.28);
 
   /* 排版文字层级（深色模式）：中性灰三档，正文低于纯白以减轻长时间阅读的眩光 */
   --text-primary: #D8D8D8;

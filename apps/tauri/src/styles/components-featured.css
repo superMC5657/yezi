@@ -45,22 +45,6 @@
   margin-bottom: 16px;
 }
 
-/* hero 补充：左侧文字列等距排布，描述最多两行 */
-.featured-hero {
-  margin-bottom: 16px;
-}
-
-.featured-hero .hero-content {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.featured-hero .hero-content > * {
-  margin: 0;
-}
-
 .featured-hero-eyebrow {
   display: inline-flex;
   align-items: center;
@@ -68,25 +52,6 @@
   font-size: var(--font-sm);
   font-weight: var(--font-weight-medium);
   color: var(--text-secondary);
-}
-
-.featured-hero .hero-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.featured-hero .hero-desc {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-
-.featured-hero .hero-actions {
-  flex-wrap: wrap;
 }
 
 .featured-hero-category {
@@ -103,7 +68,7 @@
 }
 
 .featured-hero-skeleton {
-  min-height: 132px;
+  padding: 24px 28px;
   cursor: default;
 }
 
@@ -146,13 +111,6 @@
   .featured-card-grid,
   .featured-card-grid-pair {
     --featured-cols: 1;
-  }
-}
-
-/* 内容区过窄时顶部大卡只保留左侧文字与操作 */
-@container content (max-width: 599px) {
-  .featured-hero .hero-visual {
-    display: none;
   }
 }
 

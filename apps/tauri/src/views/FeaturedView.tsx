@@ -134,6 +134,11 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
   useRowIconBackfill(iconRows);
 
   const mainHeroRow = mainHero ? toRow(mainHero) : undefined;
+  // 每个货架出两款，让陪衬图标来自不同分类。
+  const heroCompanions = useMemo(
+    () => shelves.flatMap((s) => s.items.slice(0, 2)).map(toRow),
+    [shelves, toRow],
+  );
   const heroTitle = personalized ? t('featured.hero_title') : t('featured.hero_title_editorial');
 
   const handleDismiss = useCallback(
@@ -315,6 +320,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
               app={mainHeroRow}
               eyebrow={heroTitle}
               reasonText={formatReasons(t, mainHero.reasons, appById)}
+              companions={heroCompanions}
               install={installStatus(mainHeroRow.id)}
               actions={appActions}
               onDismiss={handleDismiss}

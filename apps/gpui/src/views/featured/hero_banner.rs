@@ -1,19 +1,20 @@
-//! 精选页顶部主推横幅（`HeroBanner`）：左文右图；内容区 `< 600px` 时自动隐藏右侧配图。
+//! 精选页顶部主推横幅（`HeroBanner`）：左侧图标与圆环，右侧文字与操作；内容区 `< 600px` 时隐藏左侧视觉区。
 
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    card_description, skeleton_box, AppIcon, InstallActionKind, StarTag, VerifiedBadge,
-    VerifiedBadgeSize,
+    card_description, skeleton_box, AppIcon, AppIconFrame, AppIconFrameSize, InstallActionKind,
+    StarTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::views::featured::reasons::category_name;
 use gpui::{
-    canvas, div, prelude::FluentBuilder as _, px, relative, App, ElementId, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, relative,
+    App, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon};
@@ -21,8 +22,29 @@ use std::rc::Rc;
 use yezi_core::db::FeedbackScope;
 use yezi_core::models::AppSummary;
 
-/// 隐藏右侧配图的内容区宽度阈值（容器宽度低于该值时隐藏）。
+/// 隐藏视觉区的内容区宽度阈值（容器宽度低于该值时隐藏）。
 pub const HERO_VISUAL_MIN_WIDTH: f32 = 600.0;
+
+/// 横幅最小高度（px）；加载骨架取同值，避免首屏跳动。
+pub(crate) const HERO_MIN_HEIGHT: f32 = 208.0;
+
+/// 视觉区占横幅宽度的比例。
+const HERO_VISUAL_RATIO: f32 = 0.44;
+
+/// 主图标卡边长（px）。
+const HERO_ICON_CARD: f32 = 96.0;
+
+/// 圆环直径（px）；与 Tauri 端 `HeroBanner.tsx` 的 `HERO_RINGS` 一致。
+const HERO_RINGS: [f32; 3] = [152.0, 232.0, 316.0];
+
+/// 陪衬图标的中心坐标（占视觉区的比例）与档位；与 Tauri 端的 `HERO_SATELLITES` 一致。
+const HERO_SATELLITES: [(f32, f32, AppIconFrameSize); 5] = [
+    (0.79, 0.27, AppIconFrameSize::Lg),
+    (0.20, 0.27, AppIconFrameSize::Sm),
+    (0.83, 0.74, AppIconFrameSize::Md),
+    (0.21, 0.77, AppIconFrameSize::Lg),
+    (0.07, 0.50, AppIconFrameSize::Sm),
+];
 
 pub(crate) fn should_show_hero_visual(width: f32) -> bool {
     width >= HERO_VISUAL_MIN_WIDTH
@@ -46,6 +68,7 @@ pub struct HeroBanner {
     app: AppSummary,
     eyebrow: SharedString,
     reason_text: Option<SharedString>,
+    companions: Vec<AppSummary>,
     app_store: Entity<AppStore>,
     on_dismiss: Option<DismissCallback>,
     #[cfg(test)]
@@ -64,6 +87,7 @@ impl HeroBanner {
             app,
             eyebrow: eyebrow.into(),
             reason_text: None,
+            companions: Vec::new(),
             app_store,
             on_dismiss: None,
             #[cfg(test)]
@@ -82,6 +106,12 @@ impl HeroBanner {
 
     pub fn reason_text(mut self, reason: Option<String>) -> Self {
         self.reason_text = reason.map(SharedString::from);
+        self
+    }
+
+    /// 主图标周围的陪衬图标，取自当页货架；纯装饰，不可单独点击。
+    pub fn companions(mut self, companions: Vec<AppSummary>) -> Self {
+        self.companions = companions;
         self
     }
 
@@ -344,10 +374,10 @@ impl RenderOnce for HeroBanner {
         let icon_src = self.app.core.icon.trim();
         let mut hero_icon = AppIcon::new(self.app.core.name.clone())
             .app_id(self.app.core.id.clone())
-            .size(theme.space(96.0))
+            .size(theme.space(78.0))
             .fit(ObjectFit::Contain)
-            .radius(px(16.0))
-            .badge_font_size(px(36.0
+            .radius(px(14.0))
+            .badge_font_size(px(32.0
                 * theme.ui_scale.factor()
                 * theme.font_scale.factor()));
         if crate::stores::is_remote_http_url(icon_src) {
@@ -362,7 +392,71 @@ impl RenderOnce for HeroBanner {
         let reason_snapshot = self.reason_text.as_ref().map(|r| r.to_string());
         #[cfg(test)]
         let test_snapshot = self.test_snapshot;
-        let mut visual_rendered = false;
+        let visual = show_visual.then(|| {
+            // 内容遮罩只裁矩形，渐变底要自己贴合横幅内侧圆角。
+            let radius = theme.radii.xl - px(1.0);
+            let centered = |size: Pixels| {
+                div()
+                    .absolute()
+                    .left(relative(0.5))
+                    .top(relative(0.5))
+                    .ml(-size / 2.0)
+                    .mt(-size / 2.0)
+                    .size(size)
+            };
+            div()
+                .id("featured-hero-visual")
+                .relative()
+                .w(relative(HERO_VISUAL_RATIO))
+                .flex_shrink_0()
+                .self_stretch()
+                .overflow_hidden()
+                .rounded_l(radius)
+                .bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(palette.hero_glow, 0.0),
+                    linear_color_stop(palette.hero_glow.opacity(0.0), 1.0),
+                ))
+                .children(HERO_RINGS.iter().enumerate().map(|(i, diameter)| {
+                    centered(theme.space(*diameter))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(palette.border_default)
+                        .opacity(1.0 - i as f32 * 0.3)
+                }))
+                .children(self.companions.iter().zip(HERO_SATELLITES).map(
+                    |(companion, (left, top, frame))| {
+                        let size = theme.space(frame.frame_px());
+                        div()
+                            .absolute()
+                            .left(relative(left))
+                            .top(relative(top))
+                            .ml(-size / 2.0)
+                            .mt(-size / 2.0)
+                            .rounded(theme.radii.lg)
+                            .bg(palette.bg_card)
+                            .child(
+                                AppIconFrame::new(companion.core.name.clone())
+                                    .app_id(companion.core.id.clone())
+                                    .size(frame)
+                                    .icon_source(&companion.core.icon),
+                            )
+                    },
+                ))
+                .child(
+                    centered(theme.space(HERO_ICON_CARD))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(22.0))
+                        .border_1()
+                        .border_color(palette.border_default)
+                        .bg(palette.bg_card)
+                        .child(hero_icon),
+                )
+        });
+        #[cfg(test)]
+        let visual_rendered = visual.is_some();
 
         let root = v_flex()
             .id(self.id)
@@ -391,17 +485,18 @@ impl RenderOnce for HeroBanner {
             })
             .child(width_probe)
             .child(
-                h_flex()
+                div()
                     .w_full()
-                    .px(px(24.0))
-                    .py(px(20.0))
-                    .gap(px(24.0))
-                    .items_center()
-                    .justify_between()
+                    .min_h(theme.space(HERO_MIN_HEIGHT))
+                    .flex()
+                    .when_some(visual, |this, visual| this.child(visual))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .justify_center()
+                            .px(px(28.0))
+                            .py(px(24.0))
                             .gap(px(8.0))
                             .child(
                                 h_flex()
@@ -429,14 +524,14 @@ impl RenderOnce for HeroBanner {
                                             .min_w_0()
                                             .truncate()
                                             .text_color(palette.text_primary)
-                                            .text_size(theme.typography.xl)
+                                            .text_size(theme.typography.xxl)
                                             .font_weight(FONT_WEIGHT_SEMIBOLD)
                                             .child(self.app.core.name.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_color(palette.text_secondary)
-                                            .text_size(theme.typography.xl)
+                                            .text_size(theme.typography.xxl)
                                             .font_weight(FONT_WEIGHT_MEDIUM)
                                             .whitespace_nowrap()
                                             .child(format!("· {category}")),
@@ -472,30 +567,12 @@ impl RenderOnce for HeroBanner {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(px(8.0))
+                                    .mt(px(4.0))
                                     .child(hero_action_btn)
                                     .when_some(dismiss_btn, |this, btn| this.child(btn))
                                     .child(StarTag::new(self.app.core.stars)),
                             ),
-                    )
-                    .when(show_visual, |this| {
-                        visual_rendered = true;
-                        this.child(
-                            div().px(px(8.0)).flex_shrink_0().child(
-                                div()
-                                    .id("featured-hero-visual")
-                                    .size(theme.space(112.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .p(theme.space(8.0))
-                                    .rounded(px(24.0))
-                                    .border_1()
-                                    .border_color(palette.border_subtle)
-                                    .bg(palette.bg_input)
-                                    .child(hero_icon),
-                            ),
-                        )
-                    }),
+                    ),
             );
 
         #[cfg(test)]
@@ -515,7 +592,30 @@ impl RenderOnce for HeroBanner {
 
 #[cfg(test)]
 mod tests {
-    use super::should_show_hero_visual;
+    use super::*;
+
+    /// 视觉区最窄、横幅最矮时，陪衬图标仍完整显示，且不压住主图标。
+    #[test]
+    fn hero_satellites_fit_the_smallest_visual() {
+        let (w, h) = (HERO_VISUAL_MIN_WIDTH * HERO_VISUAL_RATIO, HERO_MIN_HEIGHT);
+        let clearance = |center: f32, mid: f32, half: f32| (center - mid).abs() - half;
+        for (left, top, frame) in HERO_SATELLITES {
+            let (x, y, half) = (left * w, top * h, frame.frame_px() / 2.0);
+            assert!(
+                x - half >= 0.0 && x + half <= w,
+                "{left} overflows horizontally"
+            );
+            assert!(
+                y - half >= 0.0 && y + half <= h,
+                "{top} overflows vertically"
+            );
+            let reach = half + HERO_ICON_CARD / 2.0;
+            assert!(
+                clearance(x, w / 2.0, reach) >= 0.0 || clearance(y, h / 2.0, reach) >= 0.0,
+                "({left}, {top}) overlaps the main icon"
+            );
+        }
+    }
 
     #[test]
     fn hero_visual_threshold_respects_600px_boundary() {

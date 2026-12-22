@@ -118,6 +118,7 @@ pub struct YeziPalette {
     pub card_bg_subtle: Hsla,
     pub bg_search_box: Hsla,
     pub bg_hero_banner: Hsla,
+    pub hero_glow: Hsla,
     pub overlay_bg: Hsla,
 
     // 边框层
@@ -214,6 +215,7 @@ impl YeziPalette {
             card_bg_subtle: hex(0xF7F7F7),
             bg_search_box: rgba_bytes(0, 0, 0, 0.05),
             bg_hero_banner: hex(0xFFFFFF),
+            hero_glow: rgba_bytes(94, 106, 210, 0.16),
             overlay_bg: rgba_bytes(0, 0, 0, 0.50),
 
             border_subtle: rgba_bytes(0, 0, 0, 0.06),
@@ -291,6 +293,7 @@ impl YeziPalette {
             card_bg_subtle: rgba_bytes(255, 255, 255, 0.02),
             bg_search_box: rgba_bytes(255, 255, 255, 0.06),
             bg_hero_banner: bg_card,
+            hero_glow: rgba_bytes(94, 106, 210, 0.28),
             overlay_bg: rgba_bytes(0, 0, 0, 0.60),
 
             border_subtle: rgba_bytes(255, 255, 255, 0.07),

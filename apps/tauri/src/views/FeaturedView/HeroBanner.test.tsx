@@ -73,6 +73,27 @@ describe('HeroBanner primary action', () => {
   });
 });
 
+it('companion icons are capped, decorative and optional', () => {
+  const companions = Array.from({ length: 8 }, (_, i) =>
+    makeApp({ id: `octo/c${i}`, name: `C${i}`, category: 'dev', platforms: ['windows'] }));
+  const banner = (list?: typeof companions) => (
+    <HeroBanner
+      app={HERO}
+      eyebrow="今日为你"
+      companions={list}
+      install={{ isInstalled: false, isManaged: null }}
+      actions={{ onOpenDetail: vi.fn(), onQuickInstall: vi.fn() }}
+    />
+  );
+  const { container, rerender } = render(banner(companions));
+  const visual = container.querySelector('.hero-visual')!;
+  expect(visual.getAttribute('aria-hidden')).toBe('true');
+  expect(visual.querySelectorAll('.hero-satellite')).toHaveLength(5);
+  expect(visual.querySelector('button, a')).toBeNull();
+  rerender(banner());
+  expect(container.querySelectorAll('.hero-satellite')).toHaveLength(0);
+});
+
 it('cards and hero render shared byte/phase receipts and inspect terminal failures instead of quick installing', async () => {
   const language = i18n.language;
   await i18n.changeLanguage('en-US');
