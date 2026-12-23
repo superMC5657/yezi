@@ -26,7 +26,7 @@ use yezi_core::runtime::CoreRuntime;
 use yezi_core::scanner::scan_dirs::CustomScanDirEntry;
 use yezi_core::scanner::{AppMatchResult, ImportAppRequest};
 use yezi_core::services::{
-    self, AffinityProfileSummary, ClientUpdateCheck, ClientUpdateProgress, FeedPage,
+    self, AffinityProfileSummary, CheckReport, ClientUpdateCheck, ClientUpdateProgress, FeedPage,
     InstallOutcome, LatestWindow, LicenseAllowlist, OnlineSearchResult, ProxyTestResult,
     ReactionContent, RecentlyViewedApp, RuntimeConfigPayload, SelfUpdateError, SimilarAppsResponse,
     TrendEnrichRequest, TrendEnrichedCard,
@@ -1729,7 +1729,7 @@ pub async fn check_for_updates<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     force_refresh: Option<bool>,
     from_inventory: Option<bool>,
-) -> AppResult<Vec<UpdateItem>> {
+) -> AppResult<CheckReport<UpdateItem>> {
     let report = if from_inventory.unwrap_or(false) {
         rt.updates()
             .check_inventory_updates(force_refresh.unwrap_or(false))
@@ -1739,8 +1739,8 @@ pub async fn check_for_updates<R: tauri::Runtime>(
             .check_for_updates(force_refresh.unwrap_or(false))
             .await?
     };
-    with_icons(AssetPresenter::for_app(&app, &rt), report.items, |items, dir| {
-        icon_codec::adapt_update_items(items, dir)
+    with_icons(AssetPresenter::for_app(&app, &rt), report, |report, dir| {
+        icon_codec::adapt_update_items(&mut report.items, dir)
     })
     .await
 }
@@ -1749,11 +1749,10 @@ pub async fn check_for_updates<R: tauri::Runtime>(
 pub async fn check_watched_updates(
     rt: Rt<'_>,
     force_refresh: Option<bool>,
-) -> AppResult<Vec<WatchUpdatedPayload>> {
+) -> AppResult<CheckReport<WatchUpdatedPayload>> {
     rt.social()
-        .check_watched_updates(force_refresh.unwrap_or(true))
+        .check_watched_updates(force_refresh.unwrap_or(false))
         .await
-        .map(|report| report.items)
 }
 
 // Only the release compatibility switch lives here; network, verified

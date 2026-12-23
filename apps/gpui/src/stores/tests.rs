@@ -619,6 +619,12 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
         revision: 0,
         rate_limit_reset: Some(1_700_000_999),
     }));
+    // 核心先提交公开提醒再推送事件，凭据失效后可从数据库恢复。
+    core.state
+        .db()
+        .unwrap()
+        .set_watch_notified("acme/watched", "v2.1.0", 1_700_000_001)
+        .unwrap();
     core.events
         .emit(CoreEvent::WatchUpdated(WatchUpdatedPayload {
             app_id: "acme/watched".to_string(),
@@ -663,6 +669,10 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
     wait_until(cx, |cx| {
         let s = store.read(cx);
         s.library.is_checking_updates
+            && s.library
+                .watch_notifications
+                .iter()
+                .any(|row| row.app_id == "acme/watched" && row.version == "v2.1.0")
             && s.library.host_quotas.contains_key("github.com")
             && s.downloads.get("acme/dl-app").is_some()
             && s.library

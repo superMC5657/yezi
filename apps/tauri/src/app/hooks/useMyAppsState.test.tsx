@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   installApp: vi.fn(),
   previewFileConsent: vi.fn(async (): Promise<import('../../services/api/installer').ActionPreview | null> => null),
   uninstallApp: vi.fn(async (): Promise<import('../../services/api/installer').UninstallOutcome> => ({ kind: 'done' as const, candidates: [], items: [], warning: null, token: '' })),
-  checkForUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
+  checkForUpdates: vi.fn(async (..._args: boolean[]): Promise<UpdateItem[]> => []),
   listen: vi.fn(async () => () => {}),
   hydrateCardsByIds: vi.fn(async () => ({ byId: new Map() })),
 }));
@@ -36,7 +36,7 @@ vi.mock('../../services/api', async () => {
       target: 'win.exe', package: null, purge: false, app_id: id,
     }),
     uninstallApp: mocks.uninstallApp,
-    checkForUpdates: mocks.checkForUpdates,
+    checkForUpdates: async (...args: boolean[]) => ({ items: await mocks.checkForUpdates(...args), unconfirmed: 0, rate_limited: false }),
     onUpdateItemFound: mocks.listen,
     onUpdateCheckProgress: mocks.listen,
     onUpdateCheckFinished: mocks.listen,

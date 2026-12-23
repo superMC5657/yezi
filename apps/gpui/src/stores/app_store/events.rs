@@ -100,6 +100,7 @@ impl AppStore {
             }
             // Recovery has already applied (or deliberately omitted) the identity.
             CoreEvent::OAuthExpired if covered => {
+                self.reload_session_notifications(cx);
                 self.platform_filter.clear_failed_platforms();
                 self.platform_filter.advance_backfill_seq();
                 self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
@@ -112,6 +113,7 @@ impl AppStore {
                 cx.emit(AppEvent::OAuthChanged);
             }
             CoreEvent::OAuthExpired => {
+                self.reload_session_notifications(cx);
                 self.platform_filter.clear_failed_platforms();
                 self.platform_filter.advance_backfill_seq();
                 changes.structural = true;
@@ -244,6 +246,7 @@ impl AppStore {
                 self.reload_after_data_import(cx);
             }
             AppEvent::OAuthChanged => {
+                self.reload_session_notifications(cx);
                 self.platform_filter.clear_failed_platforms();
                 self.platform_filter.advance_backfill_seq();
                 self.repository_stars.reset();

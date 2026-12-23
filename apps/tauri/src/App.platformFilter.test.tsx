@@ -513,7 +513,7 @@ vi.mock('./services/api', () => {
           return { rows: [], sid: 'explicit', has_more: false };
         };
         if (prop === 'downloadAsset' && activity.downloadResult) return () => activity.downloadResult;
-        if (prop === 'checkForUpdates' && activity.updateResult) return () => activity.updateResult;
+        if (prop === 'checkForUpdates' && activity.updateResult) return async () => ({ items: await activity.updateResult, unconfirmed: 0, rate_limited: false });
         if (['onDownloadProgress', 'onUpdateCheckProgress', 'onIconReady'].includes(prop)) {
           return async (listener: (payload: unknown) => void) => {
             activity.events.set(prop, listener);

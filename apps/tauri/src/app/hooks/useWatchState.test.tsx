@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   getDismissedWatchNotifications: vi.fn(async () => [] as WatchDismissedEntry[]),
   watchApp: vi.fn(async () => {}),
   unwatchApp: vi.fn(async () => {}),
-  checkWatchedUpdates: vi.fn(async () => [] as WatchUpdatedPayload[]),
+  checkWatchedUpdates: vi.fn(async () => ({ items: [] as WatchUpdatedPayload[], unconfirmed: 0, rate_limited: false })),
   dismissWatchNotification: vi.fn(async () => true),
   restoreWatchNotification: vi.fn(async () => true),
 }));
@@ -80,7 +80,7 @@ function renderWatch(isRulesModalOpen = false) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.checkWatchedUpdates.mockReset().mockResolvedValue([]);
+  mocks.checkWatchedUpdates.mockReset().mockResolvedValue({ items: [], unconfirmed: 0, rate_limited: false });
   subs.clear();
   mocks.getWatchedApps.mockResolvedValue([]);
   mocks.getWatchNotifications.mockResolvedValue([]);
@@ -145,8 +145,9 @@ describe('useWatchState：关注集与提醒流', () => {
 
 function delayed<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 describe('useWatchState：关注检查快照', () => {
@@ -160,8 +161,46 @@ describe('useWatchState：关注检查快照', () => {
     mocks.getWatchNotifications.mockResolvedValue([a, b]);
   });
 
+  it('进入关注页时用本地快照移除撤版提醒，保留其他仓库', async () => {
+    const { rendered: { result }, showToast } = renderWatch();
+    await flush();
+    expect(result.current.watchNotifications).toEqual([a, b]);
+    mocks.checkWatchedUpdates.mockResolvedValue({ items: [b], unconfirmed: 0, rate_limited: false });
+    await act(async () => { await result.current.handleEnterWatchedTab(); });
+    expect(mocks.checkWatchedUpdates).toHaveBeenCalledWith(false);
+    expect(result.current.watchNotifications).toEqual([b]);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('手动检查部分限流仍应用成功的提醒，自动检查静默', async () => {
+    mocks.checkWatchedUpdates.mockResolvedValue({ items: [c], unconfirmed: 1, rate_limited: true });
+    const { rendered: { result }, showToast } = renderWatch();
+    await flush();
+    await act(async () => { await result.current.handleEnterWatchedTab(); });
+    expect(showToast).not.toHaveBeenCalled();
+    await act(async () => { await result.current.handleCheckWatched(); });
+    expect(result.current.watchNotifications).toEqual([c]);
+    expect(showToast).toHaveBeenCalledWith('toast.check_limited {"count":1}', 'warning');
+  });
+
+  it('手动检查失败可重试，重复点击不并发发送', async () => {
+    const check = delayed<Awaited<ReturnType<typeof mocks.checkWatchedUpdates>>>();
+    mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    await act(async () => {
+      const pending = result.current.handleCheckWatched();
+      await result.current.handleCheckWatched();
+      check.reject(new Error('offline'));
+      await pending;
+    });
+    expect(result.current.checkingWatched).toBe(false);
+    await act(async () => { await result.current.handleCheckWatched(); });
+    expect(mocks.checkWatchedUpdates.mock.calls).toEqual([[true], [true]]);
+  });
+
   it('检查只触发一次；保留已读和新版本，未修改项仍从快照补齐', async () => {
-    const check = delayed<WatchUpdatedPayload[]>();
+    const check = delayed<Awaited<ReturnType<typeof mocks.checkWatchedUpdates>>>();
     mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
     const { rendered: { result } } = renderWatch();
     await flush();
@@ -172,18 +211,18 @@ describe('useWatchState：关注检查快照', () => {
     await act(async () => {
       await result.current.handleDismissWatchNotification(a.app_id, a.version);
       subs.emit(newer);
-      check.resolve([a, b, c]);
+      check.resolve({ items: [a, b, c], unconfirmed: 0, rate_limited: false });
       await request;
     });
     expect(result.current.watchNotifications).toEqual([newer, c]);
     expect(result.current.activeDismissedWatches).toEqual([read]);
     await result.current.handleEnterWatchedTab();
-    expect(mocks.checkWatchedUpdates).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mocks.checkWatchedUpdates).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   it('检查期间取消关注和恢复提醒均生效；延迟的初始加载不能复活旧项', async () => {
     const initial = delayed<WatchUpdatedPayload[]>();
-    const check = delayed<WatchUpdatedPayload[]>();
+    const check = delayed<Awaited<ReturnType<typeof mocks.checkWatchedUpdates>>>();
     mocks.getWatchNotifications.mockReturnValueOnce(initial.promise).mockResolvedValueOnce([b]);
     mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
     const { rendered: { result } } = renderWatch();
@@ -192,7 +231,7 @@ describe('useWatchState：关注检查快照', () => {
     await act(async () => {
       await result.current.handleToggleWatch(a.app_id);
       await result.current.handleRestoreWatchNotification(b.app_id);
-      check.resolve([a, c]);
+      check.resolve({ items: [a, c], unconfirmed: 0, rate_limited: false });
       await request;
       initial.resolve([a]);
     });
@@ -201,7 +240,7 @@ describe('useWatchState：关注检查快照', () => {
 
   it('恢复回读晚于检查返回时，不回滚检查补齐的其他仓库', async () => {
     const restore = delayed<WatchUpdatedPayload[]>();
-    const check = delayed<WatchUpdatedPayload[]>();
+    const check = delayed<Awaited<ReturnType<typeof mocks.checkWatchedUpdates>>>();
     mocks.getWatchNotifications.mockResolvedValueOnce([]).mockReturnValueOnce(restore.promise);
     mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
     const { rendered: { result } } = renderWatch();
@@ -210,7 +249,7 @@ describe('useWatchState：关注检查快照', () => {
     await act(async () => {
       const restoring = result.current.handleRestoreWatchNotification(a.app_id);
       await Promise.resolve();
-      check.resolve([c]);
+      check.resolve({ items: [c], unconfirmed: 0, rate_limited: false });
       await request;
       restore.resolve([a, b]);
       await restoring;
@@ -219,7 +258,7 @@ describe('useWatchState：关注检查快照', () => {
   });
 
   it('先结束的较新恢复回读保护不同仓库的新标签，旧检查仍可补齐其他仓库', async () => {
-    const check = delayed<WatchUpdatedPayload[]>();
+    const check = delayed<Awaited<ReturnType<typeof mocks.checkWatchedUpdates>>>();
     mocks.checkWatchedUpdates.mockReturnValueOnce(check.promise);
     mocks.getWatchNotifications.mockResolvedValueOnce([b]).mockResolvedValueOnce([a, newer]);
     const { rendered: { result } } = renderWatch();
@@ -227,21 +266,39 @@ describe('useWatchState：关注检查快照', () => {
     const request = result.current.handleEnterWatchedTab();
     await act(async () => {
       await result.current.handleRestoreWatchNotification(a.app_id);
-      check.resolve([b, c]);
+      check.resolve({ items: [b, c], unconfirmed: 0, rate_limited: false });
       await request;
     });
     expect(result.current.watchNotifications).toEqual([a, newer, c]);
   });
 
+  it('恢复已撤版的已读项时只采纳核心回读结果', async () => {
+    mocks.getWatchNotifications.mockResolvedValue([b]);
+    mocks.restoreWatchNotification.mockResolvedValueOnce(false);
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    await act(async () => { await result.current.handleRestoreWatchNotification(a.app_id); });
+    expect(result.current.watchNotifications).toEqual([b]);
+  });
+
+  it('切换账号时清除旧提醒并重新读取公开项', async () => {
+    const { rendered: { result } } = renderWatch();
+    await flush();
+    expect(result.current.watchNotifications).toEqual([a, b]);
+    mocks.getWatchNotifications.mockResolvedValue([b]);
+    await act(async () => { window.dispatchEvent(new CustomEvent('yezi:oauth-changed')); });
+    expect(result.current.watchNotifications).toEqual([b]);
+  });
+
   it('OAuth 变更后保留已显示的公开关注，丢弃旧检查并允许重新进入', async () => {
-    const oldCheck = delayed<WatchUpdatedPayload[]>();
-    mocks.checkWatchedUpdates.mockReturnValueOnce(oldCheck.promise).mockResolvedValueOnce([c]);
+    const oldCheck = delayed<Awaited<ReturnType<typeof mocks.checkWatchedUpdates>>>();
+    mocks.checkWatchedUpdates.mockReturnValueOnce(oldCheck.promise).mockResolvedValueOnce({ items: [c], unconfirmed: 0, rate_limited: false });
     const { rendered: { result } } = renderWatch();
     await flush();
     const request = result.current.handleEnterWatchedTab();
     await act(async () => {
       window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
-      oldCheck.resolve([{ app_id: 'org/private', version: '1' }]);
+      oldCheck.resolve({ items: [{ app_id: 'org/private', version: '1' }], unconfirmed: 0, rate_limited: false });
       await request;
     });
     expect(result.current.watchedIds).toEqual(new Set([a.app_id, b.app_id, c.app_id]));
@@ -290,7 +347,7 @@ describe('useWatchState：关注检查快照', () => {
   it('关注集未加载时也接收推送；失败检查可重试，失败操作不阻止快照替换', async () => {
     const apps = delayed<{ app_id: string }[]>();
     mocks.getWatchedApps.mockReturnValueOnce(apps.promise);
-    mocks.checkWatchedUpdates.mockRejectedValueOnce(new Error('check')).mockResolvedValueOnce([c]);
+    mocks.checkWatchedUpdates.mockRejectedValueOnce(new Error('check')).mockResolvedValueOnce({ items: [c], unconfirmed: 0, rate_limited: false });
     mocks.dismissWatchNotification.mockRejectedValueOnce(new Error('dismiss'));
     const { rendered: { result }, showToast } = renderWatch();
     act(() => subs.emit(newer));

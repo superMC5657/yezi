@@ -24,6 +24,8 @@ impl DraftReceipt {
 
 #[derive(Default)]
 pub(super) struct WatchCheck {
+    generation: u64,
+    revision: u64,
     active_with_apps: bool,
     checked: bool,
     in_flight: bool,
@@ -36,15 +38,29 @@ impl WatchCheck {
         let ready = active && has_apps;
         let entered = ready && !self.active_with_apps;
         self.active_with_apps = ready;
-        if !entered || self.checked || self.in_flight {
+        if !entered || self.checked {
             return false;
         }
+        self.begin()
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.finish(false);
+    }
+
+    fn begin(&mut self) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        self.revision = self.revision.wrapping_add(1);
         self.checked = true;
         self.in_flight = true;
         true
     }
 
     pub(super) fn note_change(&mut self, app_id: &str) {
+        self.revision = self.revision.wrapping_add(1);
         if self.in_flight {
             self.changed_ids.insert(canonical_lookup_id(app_id));
         }
@@ -182,6 +198,14 @@ impl AppStore {
     }
 
     pub fn refresh_cached_updates(&mut self, cx: &mut Context<Self>) {
+        self.load_update_snapshot(false, cx);
+    }
+
+    pub(crate) fn refresh_updates_after_rule(&mut self, cx: &mut Context<Self>) {
+        self.load_update_snapshot(true, cx);
+    }
+
+    fn load_update_snapshot(&mut self, recompute: bool, cx: &mut Context<Self>) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
@@ -191,7 +215,16 @@ impl AppStore {
         let revision = self.updates_revision;
         spawn_core(
             cx,
-            async move { core.blocking(move || updates.get_cached_updates()).await },
+            async move {
+                if recompute {
+                    updates
+                        .check_inventory_updates(false)
+                        .await
+                        .map(|report| report.items)
+                } else {
+                    core.blocking(move || updates.get_cached_updates()).await
+                }
+            },
             move |store, result, cx| {
                 if store.updates_revision == revision {
                     if let Ok(rows) = result {
@@ -237,6 +270,7 @@ impl AppStore {
             .is_some_and(|prev| current.is_none_or(|login| !prev.eq_ignore_ascii_case(login)));
         self.starred_session.note_login(current);
         if changed || (previous.is_none() && current.is_some()) {
+            self.reload_session_notifications(cx);
             self.platform_filter.clear_failed_platforms();
         }
         if changed {
@@ -600,17 +634,15 @@ impl AppStore {
             cx,
             async move {
                 core.updates().set_app_hidden(&id_owned, is_hidden)?;
-                let rules = core.updates().get_update_rules()?;
-                let updates = core.updates().get_cached_updates()?;
                 let custom = core.custom().list_custom_apps(true)?;
                 let catalog = core.catalog().search_apps("", None, None).await?;
-                Ok::<_, yezi_core::AppError>((id_owned, rules, updates, custom, catalog))
+                Ok::<_, yezi_core::AppError>((id_owned, custom, catalog))
             },
             move |this, res, cx| {
                 match res {
-                    Ok((id, rules, updates, custom, catalog)) => {
-                        this.library.update_rules = rules;
-                        this.library.replace_updates(updates);
+                    Ok((id, custom, catalog)) => {
+                        this.refresh_update_rules(cx);
+                        this.refresh_updates_after_rule(cx);
                         this.library.set_custom_app_entries(custom.clone());
                         this.catalog.sync_local_library_from_entries(&custom);
                         this.catalog.set_full_catalog_apps(catalog);
@@ -845,20 +877,53 @@ impl AppStore {
         .detach();
     }
 
-    pub fn watch_alert_restored(&mut self, app_id: &str) {
+    pub(crate) fn watch_snapshot_revision(&self) -> (u64, u64) {
+        (self.watch_check.generation, self.watch_check.revision)
+    }
+
+    pub fn watch_alert_restored(&mut self, app_id: &str, current: Option<WatchUpdatedPayload>) {
         self.watch_check.note_change(app_id);
         let key = canonical_lookup_id(app_id);
-        if let Some(entry) = self
-            .library
-            .dismissed_watches
-            .iter()
-            .find(|d| canonical_lookup_id(&d.app_id) == key)
-        {
-            self.library.push_watch_notification(WatchUpdatedPayload {
-                app_id: entry.app_id.clone(),
-                version: entry.version.clone(),
-            });
+        self.library
+            .watch_notifications
+            .retain(|n| canonical_lookup_id(&n.app_id) != key);
+        if let Some(entry) = current {
+            self.library.push_watch_notification(entry);
         }
+    }
+
+    pub(super) fn reload_session_notifications(&mut self, cx: &mut Context<Self>) {
+        self.watch_check.invalidate();
+        self.library.watch_notifications.clear();
+        self.library.dismissed_watches.clear();
+        let Some(global) = YeziGlobal::try_global(cx) else {
+            return;
+        };
+        let core = Arc::clone(&global.core);
+        let revision = self.watch_snapshot_revision();
+        spawn_core(
+            cx,
+            async move {
+                let social = core.social();
+                core.blocking(move || {
+                    Ok((
+                        social.get_watch_notifications()?,
+                        social.get_dismissed_watch_notifications()?,
+                    ))
+                })
+                .await
+            },
+            move |store, result, cx| {
+                if revision == store.watch_snapshot_revision() {
+                    if let Ok((pending, dismissed)) = result {
+                        store.library.watch_notifications = pending;
+                        store.library.dismissed_watches = dismissed;
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
     }
 
     pub fn sync_watched_tab(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -868,26 +933,85 @@ impl AppStore {
         {
             return;
         }
+        self.run_watch_check(false, cx);
+    }
+
+    pub(super) fn warn_incomplete_check<T>(
+        &mut self,
+        report: &yezi_core::services::CheckReport<T>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if report.unconfirmed == 0 {
+            return false;
+        }
+        let key = if report.rate_limited {
+            "toast.check_limited"
+        } else {
+            "toast.check_partial"
+        };
+        self.push_toast_internal(
+            t_args(
+                Locale::current(cx),
+                key,
+                &[("count", &report.unconfirmed.to_string())],
+            ),
+            NoticeTone::Warning,
+            cx,
+        );
+        true
+    }
+
+    pub fn checking_watched(&self) -> bool {
+        self.watch_check.in_flight
+    }
+
+    pub fn check_watched_manually(&mut self, cx: &mut Context<Self>) {
+        if !self.library.watched_ids.is_empty() && self.watch_check.begin() {
+            self.run_watch_check(true, cx);
+        }
+    }
+
+    fn run_watch_check(&mut self, manual: bool, cx: &mut Context<Self>) {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             self.watch_check.finish(false);
             return;
         };
 
+        let generation = self.watch_check.generation;
+        cx.notify();
         spawn_core(
             cx,
             async move {
-                let pending = core.social().check_watched_updates(true).await?.items;
+                let pending = core.social().check_watched_updates(manual).await?;
                 let dismissed = core.social().get_dismissed_watch_notifications().ok();
                 Ok::<_, yezi_core::AppError>((pending, dismissed))
             },
-            |this, res, cx| {
+            move |this, res, cx| {
+                if this.watch_check.generation != generation {
+                    return;
+                }
                 let success = res.is_ok();
-                if let Ok((pending, dismissed)) = res {
-                    this.watch_check
-                        .apply_snapshot(&mut this.library, pending, dismissed);
-                    cx.notify();
+                match res {
+                    Ok((pending, dismissed)) => {
+                        if manual {
+                            this.warn_incomplete_check(&pending, cx);
+                        }
+                        this.watch_check
+                            .apply_snapshot(&mut this.library, pending.items, dismissed)
+                    }
+                    Err(err) if manual => this.push_toast_internal(
+                        t_args(
+                            Locale::current(cx),
+                            "toast.check_failed",
+                            &[("error", &err.to_string())],
+                        ),
+                        NoticeTone::Error,
+                        cx,
+                    ),
+                    Err(_) => {}
                 }
                 this.watch_check.finish(success);
+                cx.notify();
             },
         )
         .detach();
@@ -994,6 +1118,18 @@ mod tests {
         check.finish(true);
         assert!(!check.enter(false, true));
         assert!(!check.enter(true, true));
+    }
+
+    #[test]
+    fn manual_watch_check_can_repeat_after_local_entry_or_failure_but_never_overlap() {
+        let mut check = WatchCheck::default();
+        assert!(check.enter(true, true));
+        assert!(!check.begin());
+        check.finish(true);
+        assert!(check.begin());
+        assert!(!check.begin());
+        check.finish(false);
+        assert!(check.begin());
     }
 
     #[test]

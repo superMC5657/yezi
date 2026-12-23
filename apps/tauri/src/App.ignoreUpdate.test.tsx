@@ -62,7 +62,7 @@ vi.mock('./services/api', () => {
     {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
-        if (prop === 'checkForUpdates') return (f?: boolean) => hooks.checkForUpdates(f);
+        if (prop === 'checkForUpdates') return async (f?: boolean) => ({ items: await hooks.checkForUpdates(f), unconfirmed: 0, rate_limited: false });
         if (prop === 'setAppSkipVersion') return (id: string, v: string | null) => hooks.setAppSkipVersion(id, v);
         if (prop === 'getUpdateRules') return () => hooks.getUpdateRules();
         if (prop === 'getInstalledApps') return async () => [{ ...INSTALLED_FIXTURE }];

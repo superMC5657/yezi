@@ -29,7 +29,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use starred_feed::StarredFeed;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -798,6 +798,35 @@ impl Render for FavoritesView {
                         h_flex()
                             .items_center()
                             .gap(px(8.0))
+                            .when(
+                                self.active_tab == FavoritesTab::Watched
+                                    && !store.library.watched_ids.is_empty(),
+                                |this| {
+                                    let store_handle = self.app_store.clone();
+                                    let checking = store.checking_watched();
+                                    this.child(
+                                        Button::new("watch-check-updates")
+                                            .secondary()
+                                            .xsmall()
+                                            .compact()
+                                            .disabled(checking)
+                                            .icon(Icon::new(YeziIcon::RotateCcw).size(px(13.0)))
+                                            .label(t(
+                                                locale,
+                                                if checking {
+                                                    "installed.checking"
+                                                } else {
+                                                    "installed.check_updates"
+                                                },
+                                            ))
+                                            .on_click(move |_, _, cx| {
+                                                store_handle.update(cx, |s, cx| {
+                                                    s.check_watched_manually(cx)
+                                                });
+                                            }),
+                                    )
+                                },
+                            )
                             .when(!share_rows.is_empty(), |this| {
                                 this.child(
                                     Button::new("fav-share-collection")

@@ -1229,6 +1229,8 @@
     "batch_with_pending": "Batch: {{success}} succeeded · {{pending}} pending verification · {{failed}} failed · {{skipped}} skipped or cancelled",
     "batch_update_success": "All {{count}} apps updated",
     "batch_update_partial": "Batch update: {{success}} succeeded · {{failed}} failed · {{skipped}} skipped or cancelled",
+    "check_partial": "Could not verify updates for {{count}} apps. Try again later.",
+    "check_limited": "GitHub rate limit reached. Could not verify updates for {{count}} apps. Try again later.",
     "all_latest": "All apps are up to date",
     "updates_found": "Found {{count}} updates",
     "check_failed": "Failed to check for updates: {{error}}",

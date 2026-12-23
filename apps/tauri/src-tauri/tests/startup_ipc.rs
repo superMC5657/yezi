@@ -34,6 +34,8 @@ fn grouped_startup_and_platform_batch_use_actual_mock_webview_handlers() {
         .manage(core)
         .invoke_handler(tauri::generate_handler![
             yezi_lib::commands::get_startup_snapshot,
+            yezi_lib::commands::check_for_updates,
+            yezi_lib::commands::check_watched_updates,
             yezi_lib::commands::get_platforms_lite_batch,
             yezi_lib::commands::get_startup_catalog_sync_token,
             yezi_lib::commands::acknowledge_startup_catalog_sync,
@@ -80,6 +82,16 @@ fn grouped_startup_and_platform_batch_use_actual_mock_webview_handlers() {
     assert_eq!(
         invoke("acknowledge_startup_catalog_sync", json!({"token": 3})),
         false
+    );
+
+    let empty_report = json!({"items":[],"unconfirmed":0,"rate_limited":false});
+    assert_eq!(invoke("check_watched_updates", json!({})), empty_report);
+    assert_eq!(
+        invoke(
+            "check_for_updates",
+            json!({"forceRefresh":false,"fromInventory":true})
+        ),
+        empty_report
     );
 
     let mut input = ids.clone();

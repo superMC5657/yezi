@@ -281,7 +281,7 @@ beforeEach(() => {
   mocks.getFavoriteEntries.mockResolvedValue([]);
   mocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, update_frequency: 'manual' });
   mocks.getOAuthUser.mockResolvedValue(null);
-  mocks.checkForUpdates.mockResolvedValue([]);
+  mocks.checkForUpdates.mockResolvedValue({ items: [], unconfirmed: 0, rate_limited: false });
   mocks.syncCatalog.mockResolvedValue({ updated: false, count: 0, message: '' });
   mocks.consumeStartupCatalogSynced.mockResolvedValue(false);
   mocks.getStartupCatalogSyncToken.mockResolvedValue(null);
@@ -313,7 +313,7 @@ describe('useAppSubscriptions：初始加载扇出', () => {
   it('资产区门禁：startup 频率也不自动检查', async () => {
     // 资产区网络仅经检查更新按钮手动触发。
     mocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, update_frequency: 'startup' });
-    mocks.checkForUpdates.mockResolvedValue([]);
+    mocks.checkForUpdates.mockResolvedValue({ items: [], unconfirmed: 0, rate_limited: false });
     renderSubs();
     await flush();
     expect(mocks.checkForUpdates).not.toHaveBeenCalled();

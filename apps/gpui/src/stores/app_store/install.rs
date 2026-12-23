@@ -258,28 +258,37 @@ impl AppStore {
         core: Arc<CoreRuntime>,
         cx: &mut Context<Self>,
     ) {
+        let session = self.watch_snapshot_revision().0;
         spawn_core(
             cx,
             async move {
                 let updates = core.updates();
-                let check_res = updates
-                    .check_inventory_updates(true)
-                    .await
-                    .map(|report| report.items);
-                let cached = updates.get_cached_updates().ok();
+                let check_res = updates.check_inventory_updates(true).await;
+                let cached = match &check_res {
+                    Ok(report) if report.unconfirmed == 0 => updates.get_cached_updates().ok(),
+                    _ => None,
+                };
                 let rules = updates.get_update_rules().ok();
                 (check_res, cached, rules)
             },
-            |this, (check_res, cached_opt, rules_opt), cx| {
+            move |this, (check_res, cached_opt, rules_opt), cx| {
                 this.library.is_checking_updates = false;
                 this.library.update_check_progress = None;
+                if session != this.watch_snapshot_revision().0 {
+                    this.refresh_cached_updates(cx);
+                    cx.notify();
+                    return;
+                }
                 if let Some(rules) = rules_opt {
                     this.library.update_rules = rules;
                 }
                 let locale = Locale::current(cx);
                 match check_res {
                     Ok(fresh) => {
-                        this.library.replace_updates(cached_opt.unwrap_or(fresh));
+                        if this.apply_update_report(fresh, cached_opt, cx) {
+                            cx.notify();
+                            return;
+                        }
                         let visible_count = this.sidebar_updates_count();
                         if visible_count == 0 {
                             this.push_toast_internal(
@@ -312,6 +321,18 @@ impl AppStore {
             },
         )
         .detach();
+    }
+
+    pub(super) fn apply_update_report(
+        &mut self,
+        report: yezi_core::services::CheckReport<UpdateItem>,
+        cached: Option<Vec<UpdateItem>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let incomplete = self.warn_incomplete_check(&report, cx);
+        self.updates_revision = self.updates_revision.wrapping_add(1);
+        self.library.replace_updates(cached.unwrap_or(report.items));
+        incomplete
     }
 
     /// 单个已装应用执行升级（复用 `InstallConfirm` 无校验资产门禁）。
@@ -1062,7 +1083,7 @@ impl AppStore {
             if result.is_ok() {
                 let _ = this.update(cx, |store, cx| {
                     store.refresh_update_rules(cx);
-                    store.refresh_cached_updates(cx);
+                    store.refresh_updates_after_rule(cx);
                 });
             }
             let _ = ack.send(result);

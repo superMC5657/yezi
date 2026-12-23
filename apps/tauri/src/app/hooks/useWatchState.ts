@@ -1,3 +1,4 @@
+import { checkWarning } from '../../services/api/checkReport';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { WatchDismissedEntry, WatchUpdatedPayload } from '../../types';
@@ -45,6 +46,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot 
     return removedWatches.current.has(key) || dismissedVersions.current.get(key)?.has(row.version);
   }, []);
 
+  const [checkingWatched, setCheckingWatched] = useState(false);
   const checkingWatchedRef = useRef(false);
   const watchAutoCheckedRef = useRef(false);
 
@@ -112,6 +114,7 @@ export function useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot 
     pendingReads.current.clear();
     dismissedRead.current++;
     checkingWatchedRef.current = false;
+    setCheckingWatched(false);
     watchAutoCheckedRef.current = false;
   }, []);
 
@@ -168,7 +171,14 @@ export function useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot 
       }
     };
     listenWindowEvent(ctx, 'yezi:data-imported', handleDataImported);
-    listenWindowEvent(ctx, 'yezi:oauth-changed', invalidateReads);
+    listenWindowEvent(ctx, 'yezi:oauth-changed', () => {
+      invalidateReads();
+      dismissedVersions.current.clear();
+      commitPending([]);
+      setDismissedWatches([]);
+      void readPending(() => tauriApi.getWatchNotifications(), 'initial').catch(() => {});
+      void refreshDismissedWatches();
+    });
     void refreshDismissedWatches();
 
     return () => {
@@ -217,20 +227,35 @@ export function useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot 
     [commitPending, noteChange, refreshDismissedWatches],
   );
 
-  const handleEnterWatchedTab = useCallback(async () => {
-    if (checkingWatchedRef.current || watchAutoCheckedRef.current || watchedRef.current.size === 0) return;
+  const checkWatched = useCallback(async (manual: boolean) => {
+    if (checkingWatchedRef.current || (!manual && watchAutoCheckedRef.current) || watchedRef.current.size === 0) return;
     watchAutoCheckedRef.current = true;
     checkingWatchedRef.current = true;
+    setCheckingWatched(true);
     const generation = session.current;
     try {
-      await readPending(() => tauriApi.checkWatchedUpdates(true), 'check');
+      await readPending(async () => {
+        const report = await tauriApi.checkWatchedUpdates(manual);
+        if (manual && generation === session.current) {
+          const warning = checkWarning(report, tRef.current);
+          if (warning) showToastRef.current(warning, 'warning');
+        }
+        return report.items;
+      }, 'check');
       if (generation === session.current) void refreshDismissedWatches();
-    } catch {
-      if (generation === session.current) watchAutoCheckedRef.current = false;
+    } catch (error) {
+      if (generation !== session.current) return;
+      watchAutoCheckedRef.current = false;
+      if (manual) showToastRef.current(tRef.current('toast.check_failed', { error: String(error) }), 'error');
     } finally {
-      if (generation === session.current) checkingWatchedRef.current = false;
+      if (generation === session.current) {
+        checkingWatchedRef.current = false;
+        setCheckingWatched(false);
+      }
     }
   }, [readPending, refreshDismissedWatches]);
+  const handleEnterWatchedTab = useCallback(() => checkWatched(false), [checkWatched]);
+  const handleCheckWatched = useCallback(() => checkWatched(true), [checkWatched]);
 
   const handleDismissWatchNotification = useCallback(
     async (appId: string, version: string) => {
@@ -289,6 +314,8 @@ export function useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot 
     activeDismissedWatches,
     handleToggleWatch,
     handleEnterWatchedTab,
+    handleCheckWatched,
+    checkingWatched,
     handleDismissWatchNotification,
     handleRestoreWatchNotification,
   };

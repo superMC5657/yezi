@@ -39,7 +39,7 @@ const mocks = vi.hoisted(() => ({
   setAppFrozen: vi.fn(async () => {}),
   setAppHidden: vi.fn(async () => {}),
   getUpdateRules: vi.fn(async (): Promise<UpdateRule[]> => []),
-  checkForUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
+  checkForUpdates: vi.fn(async () => ({ items: [] as UpdateItem[], unconfirmed: 0, rate_limited: false })),
   getCachedUpdates: vi.fn(async (): Promise<UpdateItem[]> => []),
   searchApps: vi.fn(async (_q: string): Promise<unknown[]> => []),
 }));
@@ -132,7 +132,7 @@ beforeEach(() => {
   subs.clearAll();
   mocks.getUpdateRules.mockResolvedValue([]);
   mocks.getCachedUpdates.mockResolvedValue([]);
-  mocks.checkForUpdates.mockResolvedValue([]);
+  mocks.checkForUpdates.mockResolvedValue({ items: [], unconfirmed: 0, rate_limited: false });
   mocks.searchApps.mockResolvedValue([]);
 });
 
@@ -250,21 +250,33 @@ describe('useUpdatesState：单项与规则动作', () => {
     expect(mocks.getUpdateRules).toHaveBeenCalled();
   });
 
-  it('清除跳过：重读规则 + checkForUpdates 网络刷新', async () => {
+  it('清除跳过后本地重算同版本重构建提醒', async () => {
     const { rendered } = renderUpdates([makeUpdate('acme/atlas')]);
     await flush();
-    mocks.checkForUpdates.mockResolvedValue([makeUpdate('beta/bravo')]);
+    const rebuilt = makeUpdate('acme/atlas', { current_version: '2.0.0', latest_version: '2.0.0' });
+    mocks.checkForUpdates.mockResolvedValue({ items: [rebuilt], unconfirmed: 0, rate_limited: false });
     await act(async () => {
       await rendered.result.current.handleClearRuleSkip('acme/atlas');
     });
     expect(mocks.setAppSkipVersion).toHaveBeenCalledWith('acme/atlas', null);
-    expect(rendered.result.current.updates).toEqual([makeUpdate('beta/bravo')]);
+    expect(mocks.checkForUpdates).toHaveBeenCalledWith(false, true);
+    expect(rendered.result.current.updates).toEqual([rebuilt]);
+  });
+
+  it('无更新判定行时解冻仍显示共享发布和本地日志', async () => {
+    const { rendered } = renderUpdates();
+    await flush();
+    const item = makeUpdate('acme/atlas', { changelog: 'local notes' });
+    mocks.checkForUpdates.mockResolvedValue({ items: [item], unconfirmed: 0, rate_limited: false });
+    await act(async () => { await rendered.result.current.handleToggleRuleFrozen('acme/atlas', false); });
+    expect(mocks.checkForUpdates).toHaveBeenCalledWith(false, true);
+    expect(rendered.result.current.updates).toEqual([item]);
   });
 
   it('toggle 冻结/隐藏：按入参写', async () => {
     const { rendered } = renderUpdates();
     await flush();
-    mocks.checkForUpdates.mockResolvedValue([]);
+    mocks.checkForUpdates.mockResolvedValue({ items: [], unconfirmed: 0, rate_limited: false });
     await act(async () => {
       await rendered.result.current.handleToggleRuleFrozen('acme/atlas', true);
     });
@@ -312,7 +324,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
     await flush();
     const visible = makeUpdate('acme/atlas');
     const hidden = makeUpdate('Yetone/Magpie');
-    mocks.checkForUpdates.mockResolvedValue([makeUpdate('net/only')]);
+    mocks.checkForUpdates.mockResolvedValue({ items: [makeUpdate('net/only')], unconfirmed: 0, rate_limited: false });
     mocks.getCachedUpdates.mockResolvedValue([visible, hidden]);
     mocks.getUpdateRules.mockResolvedValueOnce([
       { app_id: 'yetone/magpie', skipped_version: null, is_frozen: false, is_hidden: true, updated_at: 1 } as UpdateRule,
@@ -337,17 +349,49 @@ describe('useUpdatesState：批量升级与手动检查', () => {
     expect(deps.showToast).toHaveBeenCalledWith('toast.updates_found {"count":2}', 'info');
   });
 
+  it('账号切换后忽略在途的旧部分结果', async () => {
+    const { rendered, deps } = renderUpdates();
+    await flush();
+    let finish!: (report: Awaited<ReturnType<typeof mocks.checkForUpdates>>) => void;
+    mocks.checkForUpdates.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const current = makeUpdate('org/public');
+    mocks.getCachedUpdates.mockResolvedValue([current]);
+    await act(async () => {
+      const request = rendered.result.current.handleCheckUpdates();
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+      finish({ items: [makeUpdate('org/private')], unconfirmed: 1, rate_limited: false });
+      await request;
+    });
+    expect(rendered.result.current.updates).toEqual([current]);
+    expect(deps.showToast).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('部分检查失败时保留快照并提示未确认数量，限流 %s', async (limited) => {
+    const { rendered, deps } = renderUpdates();
+    await flush();
+    const items = [makeUpdate('acme/retained'), makeUpdate('acme/fresh')];
+    mocks.checkForUpdates.mockResolvedValue({ items, unconfirmed: 2, rate_limited: limited });
+    mocks.getCachedUpdates.mockClear().mockRejectedValue(new Error('no db'));
+    await act(async () => { await rendered.result.current.handleCheckUpdates(); });
+    expect(rendered.result.current.updates).toEqual(items);
+    expect(mocks.getCachedUpdates).not.toHaveBeenCalled();
+    expect(deps.showToast).toHaveBeenCalledWith(
+      `toast.check_${limited ? 'limited' : 'partial'} {"count":2}`, 'warning',
+    );
+    expect(deps.showToast).not.toHaveBeenCalledWith('toast.all_latest', 'success');
+  });
+
   it('空结果 all_latest；快照缺席回退网络回包；检查失败 finally 复位进度', async () => {
     const { rendered, deps } = renderUpdates();
     await flush();
-    mocks.checkForUpdates.mockResolvedValue([]);
+    mocks.checkForUpdates.mockResolvedValue({ items: [], unconfirmed: 0, rate_limited: false });
     mocks.getCachedUpdates.mockResolvedValue([]);
     await act(async () => {
       await rendered.result.current.handleCheckUpdates();
     });
     expect(deps.showToast).toHaveBeenCalledWith(expect.any(String), 'success');
 
-    mocks.checkForUpdates.mockResolvedValue([makeUpdate('net/fallback')]);
+    mocks.checkForUpdates.mockResolvedValue({ items: [makeUpdate('net/fallback')], unconfirmed: 0, rate_limited: false });
     mocks.getCachedUpdates.mockRejectedValue(new Error('no db'));
     await act(async () => {
       await rendered.result.current.handleCheckUpdates();
@@ -467,7 +511,7 @@ describe('useUpdatesState：大小写归一与隐藏目录同步', () => {
       expect(events).toContainEqual(['acme/atlas']);
 
       events.length = 0;
-      mocks.checkForUpdates.mockResolvedValue([makeUpdate('acme/atlas', { latest_version: 'v0.2.3' })]);
+      mocks.checkForUpdates.mockResolvedValue({ items: [makeUpdate('acme/atlas', { latest_version: 'v0.2.3' })], unconfirmed: 0, rate_limited: false });
       mocks.getCachedUpdates.mockResolvedValue([
         makeUpdate('acme/atlas', { latest_version: 'v0.2.3' }),
         makeUpdate('beta/bravo', { latest_version: 'v2.0.0' }),

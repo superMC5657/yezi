@@ -169,16 +169,19 @@ describe('watched release check is triggered from the Watched tab', () => {
     onToggleFavorite: () => {},
   };
 
-  it('reports each entry into the Watched tab, without a manual check button', async () => {
+  it('keeps local tab entry separate from manual update checks', async () => {
     await i18n.changeLanguage('zh-CN');
     const onEnterWatchedTab = vi.fn();
-    render(<FavoritesView {...props} onEnterWatchedTab={onEnterWatchedTab} />);
+    const manual = vi.fn();
+    render(<FavoritesView {...props} onEnterWatchedTab={onEnterWatchedTab} onCheckWatched={manual} />);
     // 默认落在「收藏」签：不触发
     expect(onEnterWatchedTab).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('tab', { name: /^关注/ }));
     expect(onEnterWatchedTab).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('button', { name: /检查/ })).toBeNull();
+    expect(manual).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /检查/ }));
+    expect(manual).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('tab', { name: /^收藏/ }));
     fireEvent.click(screen.getByRole('tab', { name: /^关注/ }));

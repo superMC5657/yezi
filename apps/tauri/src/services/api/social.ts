@@ -1,3 +1,4 @@
+import type { CheckReport } from './checkReport';
 import type { HostQuota } from './settings';
 import { listen } from '@tauri-apps/api/event';
 import type {
@@ -128,10 +129,9 @@ export async function getWatchNotifications(): Promise<WatchUpdatedPayload[]> {
 }
 
 // 检查关注应用的新版本，返回待处理提醒列表。
-export async function checkWatchedUpdates(forceRefresh = true): Promise<WatchUpdatedPayload[]> {
-  return sanitizeWatchNotifications(
-    await tauriInvoke<WatchUpdatedPayload[]>(CMD.checkWatchedUpdates, { forceRefresh }),
-  );
+export async function checkWatchedUpdates(forceRefresh = false): Promise<CheckReport<WatchUpdatedPayload>> {
+  const report = await tauriInvoke<CheckReport<WatchUpdatedPayload>>(CMD.checkWatchedUpdates, { forceRefresh });
+  return { ...report, items: sanitizeWatchNotifications(report.items) };
 }
 
 export async function dismissWatchNotification(appId: string, expectedVersion?: string): Promise<boolean> {

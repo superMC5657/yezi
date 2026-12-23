@@ -434,7 +434,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'client_update_restart':
       return handleClientUpdate(cmd, a);
     case 'check_for_updates':
-      return handleCheckForUpdates();
+      return { items: handleCheckForUpdates(), unconfirmed: 0, rate_limited: false };
     case 'get_cached_updates':
       return handleGetCachedUpdates();
     case 'get_update_rules':
@@ -540,7 +540,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'get_watch_notifications':
       return handleGetWatchNotifications();
     case 'check_watched_updates':
-      return handleCheckWatchedUpdates(a);
+      return { items: handleCheckWatchedUpdates(a), unconfirmed: 0, rate_limited: false };
     case 'get_dismissed_watch_notifications':
       return handleGetDismissedWatchNotifications();
     case 'dismiss_watch_notification':

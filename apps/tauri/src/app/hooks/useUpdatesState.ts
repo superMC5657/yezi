@@ -1,3 +1,4 @@
+import { checkWarning } from '../../services/api/checkReport';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createUpdateProgressStore } from '../../services/updateProgressStore';
 import type { StartupSnapshot } from '../../services/api/settings';
@@ -62,6 +63,7 @@ export function useUpdatesState({
   }, [inventory, rows]);
   const ownsInventory = inventory !== undefined;
   const snapshotSeq = useRef(0);
+  const session = useRef(0);
   const rulesSeq = useRef(0);
   const [updateRules, setUpdateRules] = useState<UpdateRule[]>([]);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
@@ -154,7 +156,12 @@ export function useUpdatesState({
       setUpdates(rows);
     });
     listenWindowEvent(ctx, 'yezi:oauth-changed', (event) => {
-      if (!(event as CustomEvent).detail?.recovered) refreshUpdatesSnapshotFromDb();
+      ++session.current;
+      ++rulesSeq.current;
+      if (!(event as CustomEvent).detail?.recovered) {
+        setUpdates([]);
+        refreshUpdatesSnapshotFromDb();
+      }
     });
 
     return () => {
@@ -202,8 +209,8 @@ export function useUpdatesState({
       const rules = await tauriApi.getUpdateRules();
       if (revision === rulesSeq.current) setUpdateRules(rules);
       if (opts.refreshUpdates) {
-        const freshUpdates = await tauriApi.checkForUpdates();
-        setUpdates(freshUpdates);
+        const { items: freshUpdates } = await tauriApi.checkForUpdates(false, true);
+        if (revision === rulesSeq.current) setUpdates(freshUpdates);
       }
       if (opts.refreshCatalog) {
         const fullCatalog = await tauriApi.searchApps('');
@@ -357,19 +364,26 @@ export function useUpdatesState({
   ) => {
     ++snapshotSeq.current;
     const ruleRead = ++rulesSeq.current;
+    const generation = session.current;
     setIsCheckingUpdates(true);
     setUpdateCheckProgress({ checked: 0, total: 0, app_id: '', app_name: '' });
     try {
-      const freshUpdates = fromInventory
+      const report = fromInventory
         ? await tauriApi.checkForUpdates(true, true)
         : await tauriApi.checkForUpdates(true);
+      if (generation !== session.current) return;
+      const freshUpdates = report.items;
       let displayed = freshUpdates;
-      try {
-        const cached = await tauriApi.getCachedUpdates();
-        if (Array.isArray(cached)) displayed = cached;
-      } catch {
-        // 快照缺席时回退网络回包
+      // 部分失败时核心已在提交事务内合并保留项。
+      if (!report.unconfirmed) {
+        try {
+          const cached = await tauriApi.getCachedUpdates();
+          if (Array.isArray(cached)) displayed = cached;
+        } catch {
+          // 缓存不可用时保留检查结果
+        }
       }
+      if (generation !== session.current) return;
       snapshotSeq.current += 1;
       setUpdates(displayed);
       invalidateDetailMemoryCache([
@@ -383,6 +397,7 @@ export function useUpdatesState({
       } catch {
         // 规则读取失败时按无规则计数
       }
+      if (generation !== session.current) return;
       let visibleCount: number;
       if (countVisibleUpdatable) {
         visibleCount = countVisibleUpdatable(displayed, rules);
@@ -390,12 +405,16 @@ export function useUpdatesState({
         const hiddenIds = normalizeIdLowerSet(rules.filter((r) => r.is_hidden).map((r) => r.app_id));
         visibleCount = displayed.filter((u) => !hiddenIds.has(normalizeId(u.app_id))).length;
       }
-      if (visibleCount === 0) {
+      const warning = checkWarning(report, tRef.current);
+      if (warning) {
+        showToastRef.current(warning, 'warning');
+      } else if (visibleCount === 0) {
         showToastRef.current(tRef.current('toast.all_latest'), 'success');
       } else {
         showToastRef.current(tRef.current('toast.updates_found', { count: visibleCount }), 'info');
       }
     } catch (e) {
+      if (generation !== session.current) return;
       showToastRef.current(tRef.current('toast.check_failed', { error: String(e) }), 'error');
     } finally {
       setIsCheckingUpdates(false);

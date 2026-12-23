@@ -73,7 +73,7 @@ vi.mock('./services/api', () => {
         if (prop === 'then') return undefined;
         if (prop === 'getWatchNotifications') return () => hooks.getWatchNotifications();
         if (prop === 'getWatchedApps') return () => hooks.getWatchedApps();
-        if (prop === 'checkWatchedUpdates') return (f?: boolean) => hooks.checkWatchedUpdates(f);
+        if (prop === 'checkWatchedUpdates') return async (f?: boolean) => ({ items: await hooks.checkWatchedUpdates(f), unconfirmed: 0, rate_limited: false });
         if (prop === 'dismissWatchNotification') return (id: string, version?: string) => hooks.dismissWatchNotification(id, version);
         if (prop === 'getDismissedWatchNotifications') return () => hooks.getDismissedWatchNotifications();
         if (prop === 'restoreWatchNotification') return (id: string) => hooks.restoreWatchNotification(id);
@@ -130,7 +130,8 @@ const RELEASE_V2 = '你关注的 owner/watched-app 发布了 v2.0.0';
 /** 进入收藏页「关注」签（签名带关注总数角标）。 */
 async function openWatchedTab() {
   fireEvent.click(screen.getByRole('button', { name: /^星标/ }));
-  fireEvent.click(await screen.findByRole('tab', { name: /^关注/ }));
+  const watchedTab = await screen.findByRole('tab', { name: /^关注/ });
+  await act(async () => { fireEvent.click(watchedTab); });
 }
 
 /** 进入「我的应用」，规则入口在顶栏「更多工具」菜单里。 */
@@ -273,17 +274,16 @@ describe('watch notifications persistence (real App path)', () => {
 });
 
 describe('watched release check (real App path)', () => {
-  it('checks watched apps once per session on entering the Watched tab, independent of My Apps', async () => {
+  it('checks locally on entering the Watched tab and remotely only on click', async () => {
     hooks.watched.push('owner/watched-app');
-    hooks.found.push({ app_id: 'owner/watched-app', version: 'v2.0.0' });
     render(<App />);
 
     await openWatchedTab();
-    await waitFor(() => {
-      expect(hooks.checkWatchedUpdates).toHaveBeenCalledTimes(1);
-    });
-    expect(hooks.checkWatchedUpdates).toHaveBeenCalledWith(true);
-    // 新提醒同时出现在 Toast 与「有新版本」分节
+    const manual = await screen.findByRole('button', { name: '检查更新' });
+    expect(hooks.checkWatchedUpdates).toHaveBeenCalledExactlyOnceWith(false);
+    hooks.found.push({ app_id: 'owner/watched-app', version: 'v2.0.0' });
+    await act(async () => { fireEvent.click(manual); });
+    expect(hooks.checkWatchedUpdates).toHaveBeenLastCalledWith(true);
     expect((await screen.findAllByText(RELEASE_V2)).length).toBeGreaterThan(0);
     await findWatchReleasesPanel('owner/watched-app', 'v2.0.0');
 
@@ -291,7 +291,7 @@ describe('watched release check (real App path)', () => {
     fireEvent.click(screen.getByRole('tab', { name: /^收藏/ }));
     fireEvent.click(screen.getByRole('tab', { name: /^关注/ }));
     await act(async () => {});
-    expect(hooks.checkWatchedUpdates).toHaveBeenCalledTimes(1);
+    expect(hooks.checkWatchedUpdates).toHaveBeenCalledTimes(2);
   });
 
   it('retries on the next entry when the check failed', async () => {
@@ -345,7 +345,7 @@ describe('watched release check (real App path)', () => {
     await waitFor(() => {
       expect(hooks.checkWatchedUpdates).toHaveBeenCalledTimes(1);
     });
-    expect(hooks.checkWatchedUpdates).toHaveBeenCalledWith(true);
+    expect(hooks.checkWatchedUpdates).toHaveBeenCalledWith(false);
     expect((await screen.findAllByText(RELEASE_V2)).length).toBeGreaterThan(0);
   });
 });

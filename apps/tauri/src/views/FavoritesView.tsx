@@ -3,7 +3,7 @@ import '../styles/components-manage.css';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { CountLabel } from '../components/CountBadge';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
-import { Bookmark, Eye, Star, Search, Share2 } from 'lucide-react';
+import { Bookmark, Eye, Star, Search, Share2, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { AppCard } from '../components/AppCard';
@@ -39,6 +39,8 @@ interface FavoritesViewProps extends ViewAppActions {
   onDismissWatch?: (appId: string, version: string) => void;
   /** 每次进入「关注」签时调用；是否真正检查关注应用新版本由上层节流（每会话一次）。 */
   onEnterWatchedTab?: () => void;
+  onCheckWatched?: () => void;
+  checkingWatched?: boolean;
 }
 
 const appRowKey = (app: AppSummary) => app.id;
@@ -81,6 +83,8 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
     watchNotifications = NO_NOTIFICATIONS,
     onDismissWatch,
     onEnterWatchedTab,
+    onCheckWatched,
+    checkingWatched,
   } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   type FavoritesTab = 'local' | 'watched' | 'starred';
@@ -215,6 +219,17 @@ export const FavoritesView: React.FC<FavoritesViewProps> = (props) => {
         />
         {activeTab !== 'starred' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {activeTab === 'watched' && hasWatched && onCheckWatched && (
+              <button
+                type="button"
+                className="btn-fluent btn-secondary btn-compact"
+                onClick={onCheckWatched}
+                disabled={checkingWatched}
+              >
+                <RotateCcw size={13} strokeWidth={1.5} />
+                {t(checkingWatched ? 'installed.checking' : 'installed.check_updates')}
+              </button>
+            )}
             {activeShareApps.length > 0 && (
               <button
                 type="button"

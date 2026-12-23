@@ -157,6 +157,8 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
     activeDismissedWatches,
     handleToggleWatch,
     handleEnterWatchedTab,
+    handleCheckWatched,
+    checkingWatched,
     handleDismissWatchNotification,
     handleRestoreWatchNotification,
   } = useWatchState({ isRulesModalOpen, showToast, t, startupSnapshot });
@@ -660,6 +662,8 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
                 watchNotifications={watchNotifications}
                 onDismissWatch={handleDismissWatchNotification}
                 onEnterWatchedTab={handleEnterWatchedTab}
+                onCheckWatched={handleCheckWatched}
+                checkingWatched={checkingWatched}
               />
             )}
 

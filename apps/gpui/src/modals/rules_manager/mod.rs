@@ -326,7 +326,7 @@ impl RulesManagerModal {
                     Ok((id, custom, catalog)) => {
                         this.app_store.update(cx, |s, cx| {
                             s.refresh_update_rules(cx);
-                            s.refresh_cached_updates(cx);
+                            s.refresh_updates_after_rule(cx);
                             s.library.set_custom_app_entries(custom.clone());
                             s.catalog.sync_local_library_from_entries(&custom);
                             s.catalog.set_full_catalog_apps(catalog);
@@ -390,12 +390,16 @@ impl RulesManagerModal {
         let social = core.social();
         let app_id = app_id.to_owned();
         let requested = app_id.clone();
+        let revision = self.app_store.read(cx).watch_snapshot_revision();
         spawn_core(
             cx,
             async move {
                 core.blocking(move || {
-                    let restored = social.restore_watch_notification(&requested)?;
-                    Ok((restored, social.get_dismissed_watch_notifications().ok()))
+                    social.restore_watch_notification(&requested)?;
+                    let current = social.get_watch_notifications()?.into_iter().find(|row| {
+                        canonical_lookup_id(&row.app_id) == canonical_lookup_id(&requested)
+                    });
+                    Ok((current, social.get_dismissed_watch_notifications().ok()))
                 })
                 .await
             },
@@ -403,10 +407,11 @@ impl RulesManagerModal {
                 let locale = Locale::current(cx);
                 match result {
                     Ok((restored, dismissed)) => {
+                        if revision != modal.app_store.read(cx).watch_snapshot_revision() {
+                            return;
+                        }
                         modal.app_store.update(cx, |store, cx| {
-                            if restored {
-                                store.watch_alert_restored(&app_id);
-                            }
+                            store.watch_alert_restored(&app_id, restored);
                             if let Some(dismissed) = dismissed {
                                 store.library.dismissed_watches = dismissed;
                             }
