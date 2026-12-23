@@ -563,16 +563,6 @@ impl Database {
         )
     }
 
-    /// 本地库 payload 列表：`list_local_library_apps` 的 `CatalogItem` 投影
-    /// （`CatalogService::sync_collected_from_db` 的输入）。
-    pub fn list_local_library_items(&self) -> Result<Vec<CatalogItem>> {
-        Ok(self
-            .list_local_library_apps()?
-            .into_iter()
-            .map(|e| e.item)
-            .collect())
-    }
-
     /// 按 id 取本地库行（测试专用）：仅未归档的 collected 系/`submitted` 命中，
     /// on-disk residual `local_collected` 字面同匹配。
     #[cfg(test)]

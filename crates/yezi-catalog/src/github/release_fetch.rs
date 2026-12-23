@@ -290,16 +290,17 @@ pub(crate) fn apply_release_cache_effects(
     touch: bool,
     cache_to_save: Option<(String, String)>,
     now_secs: i64,
-) {
+) -> rusqlite::Result<()> {
     if let Some(tag) = resolved_tag.map(str::trim).filter(|t| !t.is_empty()) {
-        let _ = db.expire_app_detail_if_version_differs(app_id, tag);
+        db.expire_app_detail_if_version_differs(app_id, tag)?;
         if touch {
-            let _ = db.touch_app_detail_if_version_matches(app_id, tag, now_secs);
+            db.touch_app_detail_if_version_matches(app_id, tag, now_secs)?;
         }
     }
     if let Some((etag, payload)) = cache_to_save {
-        let _ = db.save_etag(release_endpoint, &etag, &payload, now_secs);
+        db.save_etag(release_endpoint, &etag, &payload, now_secs)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -535,14 +536,15 @@ mod tests {
             true,
             Some(("W/\"e\"".to_string(), "{\"tag_name\":\"v1\"}".to_string())),
             1700000000,
-        );
+        )
+        .unwrap();
         assert_eq!(db.get_etag(ep).unwrap().as_deref(), Some("W/\"e\""));
         assert_eq!(
             db.get_cached_payload(ep).unwrap().as_deref(),
             Some("{\"tag_name\":\"v1\"}")
         );
         // 全空调用同样不炸（stale 穿透 touch=false + 无落库形状）。
-        super::apply_release_cache_effects(&db, ep, "o/r", None, false, None, 1700000000);
+        super::apply_release_cache_effects(&db, ep, "o/r", None, false, None, 1700000000).unwrap();
         assert_eq!(db.get_etag(ep).unwrap().as_deref(), Some("W/\"e\""));
     }
 
@@ -556,7 +558,8 @@ mod tests {
         db.touch_app_detail("o/r", 1_000).unwrap();
 
         // 1. 不同版本：即使 touch=true 也必须使旧详情 TTL 失效（cached_at = 0），绝不续命。
-        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), true, None, 2_000);
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), true, None, 2_000)
+            .unwrap();
         assert_eq!(
             db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
             Some(0)
@@ -566,24 +569,26 @@ mod tests {
         row.core.latest_version = "v0.2.3".to_string();
         db.save_app_detail("o/r", &row).unwrap();
         db.touch_app_detail("o/r", 1_000).unwrap();
-        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), false, None, 2_000);
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), false, None, 2_000)
+            .unwrap();
         assert_eq!(
             db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
             Some(1_000)
         );
-        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), true, None, 2_500);
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("v0.2.3"), true, None, 2_500)
+            .unwrap();
         assert_eq!(
             db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
             Some(2_500)
         );
 
         // 3. resolved_tag 为 None 或空白时，即使 touch=true 也不得延长 cached_at。
-        super::apply_release_cache_effects(&db, ep, "o/r", None, true, None, 3_000);
+        super::apply_release_cache_effects(&db, ep, "o/r", None, true, None, 3_000).unwrap();
         assert_eq!(
             db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
             Some(2_500)
         );
-        super::apply_release_cache_effects(&db, ep, "o/r", Some("   "), true, None, 3_500);
+        super::apply_release_cache_effects(&db, ep, "o/r", Some("   "), true, None, 3_500).unwrap();
         assert_eq!(
             db.get_app_detail("o/r", None).unwrap().unwrap().cached_at,
             Some(2_500)

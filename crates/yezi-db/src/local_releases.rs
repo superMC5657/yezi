@@ -1,0 +1,185 @@
+//! 本地库发布信息只叠加在目录投影上，不改变草稿、备份或用户编辑时间。
+use crate::Database;
+use rusqlite::{params, Result};
+use std::collections::HashMap;
+use yezi_model::{catalog_models::CatalogItem, date_utils};
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalRelease {
+    pub id: String,
+    pub stars: u64,
+    pub forks: u64,
+    pub tag: Option<String>,
+    pub released_at: Option<String>,
+}
+
+impl Database {
+    pub fn pending_local_releases(&self, cycle: &str) -> Result<Vec<String>> {
+        self.query_vec(
+            "SELECT a.id FROM custom_apps a LEFT JOIN local_release_cache c ON a.id = c.app_id
+             WHERE a.archived=0 AND a.status IN ('collected','local_collected','submitted')
+               AND (c.cycle_day IS NULL OR c.cycle_day < ?1) ORDER BY a.id",
+            [cycle],
+            |row| row.get(0),
+        )
+    }
+
+    /// 同一仓库每个同步日只写一次，日期用于识别详情请求期间提交的发布快照。
+    pub fn local_release_snapshot(&self, id: &str) -> Result<Option<(String, Option<String>)>> {
+        self.query_row_opt_cached(
+            "SELECT cycle_day,tag FROM local_release_cache WHERE app_id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// 只更新发布信息，不推进目录版本：收录成员没有变化，进行中的详情请求不必作废。
+    /// 调用方在同一事务内核对目录版本。
+    pub fn save_local_releases_in_tx(
+        &self,
+        rows: &[LocalRelease],
+        day: &str,
+        checked_at: i64,
+    ) -> Result<bool> {
+        let mut saved = Vec::new();
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO local_release_cache(app_id,cycle_day,checked_at,stars,forks,tag,released_at)
+             SELECT id,?2,?3,?4,?5,?6,?7 FROM custom_apps WHERE id=?1 AND archived=0
+                AND status IN ('collected','local_collected','submitted')
+             ON CONFLICT(app_id) DO UPDATE SET cycle_day=excluded.cycle_day,checked_at=excluded.checked_at,
+                stars=excluded.stars,forks=excluded.forks,tag=excluded.tag,released_at=excluded.released_at
+             WHERE local_release_cache.cycle_day < excluded.cycle_day")?;
+        for row in rows {
+            if stmt.execute(params![
+                row.id,
+                day,
+                checked_at,
+                row.stars,
+                row.forks,
+                row.tag,
+                row.released_at
+            ])? > 0
+            {
+                saved.push(row);
+            }
+        }
+        if saved.is_empty() {
+            return Ok(false);
+        }
+        let ids: Vec<_> = saved.iter().map(|r| r.id.clone()).collect();
+        let rest = self.newer_local_rest_releases(&ids)?;
+        for row in saved {
+            let tag = rest
+                .get(&row.id)
+                .map(|(tag, _)| tag.as_str())
+                .or(row.tag.as_deref());
+            if let Some(tag) = tag {
+                self.expire_app_detail_if_version_differs(&row.id, tag)?;
+            } else {
+                // 撤版后只允许离线兜底，不能再把旧安装资产当作有效详情。
+                self.exec_write(
+                    "UPDATE app_details SET cached_at=0 WHERE app_id=?1",
+                    [&row.id],
+                )?;
+            }
+        }
+        Ok(true)
+    }
+
+    // 同一仓库的原始大小写和小写 URL 可同时存在。按时间升序收集，最后一份有效载荷胜出。
+    fn newer_local_rest_releases(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, (String, String)>> {
+        let rows = self.query_in_chunks(
+            ids,
+            |keys| {
+                format!(
+                    "SELECT e.repo_id, e.payload_json, e.endpoint_url FROM api_etag_cache e
+             LEFT JOIN local_release_cache c ON c.app_id=e.repo_id
+             WHERE e.repo_id IN ({keys})
+               AND e.endpoint_url LIKE '%/releases/latest'
+               AND (c.checked_at IS NULL OR e.last_checked_at>c.checked_at)
+             ORDER BY e.last_checked_at, e.endpoint_url"
+                )
+            },
+            |r| {
+                let id: String = r.get(0)?;
+                let Some((owner, repo)) = id.split_once('/') else {
+                    return Ok(None);
+                };
+                let url = yezi_model::github_meta::github_latest_release_endpoint(owner, repo);
+                if !url.eq_ignore_ascii_case(&r.get::<_, String>(2)?) {
+                    return Ok(None);
+                }
+                Ok(cached_release(&r.get::<_, String>(1)?).map(|release| (id, release)))
+            },
+        )?;
+        Ok(rows.into_iter().flatten().collect())
+    }
+
+    pub fn list_local_library_items(&self) -> Result<Vec<CatalogItem>> {
+        let entries = self.list_local_library_apps()?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<_> = entries.iter().map(|e| e.item.id.clone()).collect();
+        let mut rest = self.newer_local_rest_releases(&ids)?;
+        let mut cache: std::collections::HashMap<_, _> = self
+            .query_vec(
+                "SELECT app_id,stars,forks,tag,released_at FROM local_release_cache",
+                [],
+                |r| {
+                    let row = LocalRelease {
+                        id: r.get(0)?,
+                        stars: r.get(1)?,
+                        forks: r.get(2)?,
+                        tag: r.get(3)?,
+                        released_at: r.get(4)?,
+                    };
+                    Ok((row.id.clone(), row))
+                },
+            )?
+            .into_iter()
+            .collect();
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let mut item = entry.item;
+            if let Some(snapshot) = cache.remove(&item.id) {
+                item.stars = snapshot.stars;
+                item.forks = snapshot.forks;
+                if let Some(tag) = snapshot.tag {
+                    item.default_version = tag;
+                }
+                item.released_at = snapshot.released_at;
+            }
+            if let Some((tag, date)) = rest.remove(&item.id) {
+                item.default_version = tag;
+                item.released_at = Some(date);
+            }
+            items.push(item);
+        }
+        Ok(items)
+    }
+}
+
+pub fn cached_release(payload: &str) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Release {
+        tag_name: String,
+        published_at: String,
+        #[serde(default)]
+        prerelease: bool,
+        #[serde(default)]
+        draft: bool,
+    }
+    let r: Release = serde_json::from_str(payload).ok()?;
+    if r.draft || r.prerelease || r.tag_name.trim().is_empty() {
+        return None;
+    }
+    let ms = date_utils::parse_iso_timestamp_ms(&r.published_at)?;
+    Some((
+        r.tag_name.trim().to_owned(),
+        date_utils::format_epoch_secs_ymd(ms.div_euclid(1000)),
+    ))
+}

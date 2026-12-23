@@ -632,6 +632,25 @@ impl CatalogService {
             auth_attempt.check_401(401, &format!("op=detail-release id={id}"));
         }
 
+        // 完整请求的 CAS 保护同一份缓存。304 续期及无验证器的 200 也参与本地库日期投影。
+        if self.is_local_only(id) {
+            let confirmed = match &release_outcome {
+                EtagGetOutcome::NotModified => prefetch
+                    .release_etag
+                    .as_deref()
+                    .zip(prefetch.release_payload.as_deref()),
+                EtagGetOutcome::Fresh { etag: None, text } => Some(("", text.as_str())),
+                _ => None,
+            };
+            if let Some((etag, payload)) = confirmed {
+                etag_writes.push(EtagWrite {
+                    url: release_url.clone(),
+                    etag: etag.to_owned(),
+                    payload: payload.to_owned(),
+                    timestamp: crate::now_secs(),
+                });
+            }
+        }
         if matches!(release_outcome, EtagGetOutcome::NotModified) {
             if let Some(mut detail) = reuse_304_cached(
                 cached_detail.as_ref(),

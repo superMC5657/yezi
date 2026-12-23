@@ -393,7 +393,7 @@ export function useDetailCacheSync({
       const isTarget =
         app.id.toLowerCase() === idClean ||
         (detail.id && app.id.toLowerCase() === detail.id.toLowerCase());
-      if (!isTarget) return app;
+      if (!isTarget || (isStaleDetail && app.source === 'local')) return app;
       const nextIcon = patchedIcon ? patchedIcon : app.icon;
       const nextPlatforms = detailPlatforms
         ? (arePlatformsEqual(app.platforms, detailPlatforms) ? app.platforms : detailPlatforms)
@@ -549,18 +549,19 @@ export function useDetailCacheSync({
     const isCurrent = () => inflight.get(requestKey) === reqSeq;
     const finish = () => { if (isCurrent()) inflight.delete(requestKey); };
 
+    const curatedCatalogHit = findCuratedEntry(
+      idClean, fullCatalogAppsRef?.current, appsRef.current, localAppsRef.current,
+    );
     if (!forceRefresh) {
       const cached = appDetailMemoryCache.current.get(idClean);
-      if (cached) {
+      const releaseChanged = cached && curatedCatalogHit?.source === 'local' &&
+        (cached.released_at !== curatedCatalogHit.released_at ||
+          (curatedCatalogHit.released_at && cached.latest_version !== curatedCatalogHit.latest_version));
+      if (releaseChanged) appDetailMemoryCache.current.delete(idClean);
+      if (cached && !releaseChanged) {
         // 缓存简介/主页仍为占位或空白时，以共享富卡池实质值先行治愈
         let cachedForShow = healSummaryPlaceholders(cached, { extraKeys: [idClean] });
         // 收录库行优先；未收录再回退在线/最近/搜缓存
-        const curatedCatalogHit = findCuratedEntry(
-          idClean,
-          fullCatalogAppsRef?.current,
-          appsRef.current,
-          localAppsRef.current,
-        );
         const catalogHit =
           curatedCatalogHit ??
           onlineAppsRef.current.find((a) => a.id.toLowerCase() === idClean) ??
@@ -667,7 +668,7 @@ export function useDetailCacheSync({
 
     // 内存未命中或强制刷新：先用现有卡片或富卡快照即时渲染初始态，再请求完整详情
     const existing =
-      findCuratedEntry(idClean, fullCatalogAppsRef?.current, appsRef.current, localAppsRef.current) ||
+      curatedCatalogHit ||
       onlineAppsRef.current.find((a) => a.id.toLowerCase() === idClean) ||
       recentsRef.current.find((a) => a.id.toLowerCase() === idClean) ||
       findInSearchListCache(idClean);

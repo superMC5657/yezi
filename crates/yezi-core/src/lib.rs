@@ -38,6 +38,8 @@ pub struct AppState {
     pub github_token: Mutex<Option<String>>,
     /// 清单同步串行互斥锁：防止启动后台增量同步与设置页手动同步并发交叉写库。
     pub sync_lock: tokio::sync::Mutex<()>,
+    /// 登录成功后唤醒本地库刷新；尚无等待者时保留一次。
+    pub(crate) login_notice: tokio::sync::Notify,
     /// 盘点串行化，不在文件探测或网络检查期间持有数据库锁。
     pub(crate) inventory_scan: tokio::sync::Mutex<()>,
     /// Unacknowledged startup catalog synchronization for this runtime.
@@ -78,6 +80,7 @@ impl AppState {
             social_clock: Mutex::default(),
             github_token: Mutex::new(None),
             sync_lock: tokio::sync::Mutex::new(()),
+            login_notice: Default::default(),
             startup_catalog_synced: Default::default(),
             platform_lite_slots: tokio::sync::Semaphore::new(services::PLATFORM_LITE_CONCURRENCY),
             downloads: crate::installer::DownloadRegistry::new(),

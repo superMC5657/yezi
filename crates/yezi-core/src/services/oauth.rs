@@ -159,6 +159,7 @@ pub(crate) fn store_oauth_login(
     if let Ok(mut token) = state.github_token.lock() {
         *token = Some(clean_token.to_owned());
     }
+    state.login_notice.notify_one();
     Ok(())
 }
 

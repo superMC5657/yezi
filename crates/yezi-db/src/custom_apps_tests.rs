@@ -488,6 +488,90 @@ fn collect_strict_matches_submit_strict() {
 }
 
 #[test]
+fn local_release_membership_covers_selection_write_and_eviction() {
+    let db = Database::open_in_memory().unwrap();
+    let id = "o/r";
+    db.upsert_custom_app_payload(&draft_item(id, "o", "r"))
+        .unwrap();
+    let snapshot = crate::local_releases::LocalRelease {
+        id: id.into(),
+        stars: 10,
+        forks: 1,
+        tag: None,
+        released_at: None,
+    };
+    for status in ["collected", "local_collected", "submitted", "draft"] {
+        db.exec_write("UPDATE custom_apps SET status=?1, archived=0", [status])
+            .unwrap();
+        let active = is_local_library_status(status);
+        assert_eq!(
+            !db.pending_local_releases("2026-11-11").unwrap().is_empty(),
+            active
+        );
+        assert_eq!(
+            db.with_immediate_transaction(|| db.save_local_releases_in_tx(
+                std::slice::from_ref(&snapshot),
+                "2026-11-11",
+                100
+            ))
+            .unwrap(),
+            active
+        );
+        if active {
+            db.exec_write("UPDATE custom_apps SET status='submitted'", [])
+                .unwrap();
+            assert!(db.pending_local_releases("2026-11-11").unwrap().is_empty());
+        }
+        db.exec_write("UPDATE custom_apps SET archived=1", [])
+            .unwrap();
+        assert!(db.pending_local_releases("2026-11-12").unwrap().is_empty());
+        assert!(!db
+            .record_exists("SELECT 1 FROM local_release_cache", [])
+            .unwrap());
+    }
+}
+
+#[test]
+fn local_release_is_projected_only_from_observed_data_and_cleared_on_exit() {
+    let db = Database::open_in_memory().unwrap();
+    let mut item = draft_item("o/r", "o", "r");
+    item.released_at = Some("2026-12-21".into());
+    let saved = db.upsert_custom_app_payload(&item).unwrap();
+    assert_eq!(saved.item.released_at, None);
+    assert!(db.pending_local_releases("2026-12-21").unwrap().is_empty());
+    db.mark_custom_app_collected("o/r").unwrap();
+    assert_eq!(db.list_local_library_items().unwrap()[0].released_at, None);
+    let url = yezi_model::github_meta::github_latest_release_endpoint("o", "r");
+    db.save_etag(
+        &url,
+        "e",
+        r#"{"tag_name":"v2","published_at":"2026-12-21T02:00:00+08:00"}"#,
+        11,
+    )
+    .unwrap();
+    let projected = db.list_local_library_items().unwrap().remove(0);
+    assert_eq!(projected.default_version, "v2");
+    assert_eq!(projected.released_at.as_deref(), Some("2026-12-20"));
+    let no_release = crate::local_releases::LocalRelease {
+        id: "o/r".into(),
+        stars: 42,
+        forks: 2,
+        tag: None,
+        released_at: None,
+    };
+    db.with_immediate_transaction(|| db.save_local_releases_in_tx(&[no_release], "2026-12-21", 12))
+        .unwrap();
+    let projected = db.list_local_library_items().unwrap().remove(0);
+    assert_eq!(projected.released_at, None);
+    assert_eq!(projected.stars, 42);
+    assert_eq!(db.get_custom_app("o/r").unwrap().unwrap().item.stars, 0);
+    assert!(db.pending_local_releases("2026-12-21").unwrap().is_empty());
+    db.revert_collected_to_draft("o/r").unwrap();
+    db.mark_custom_app_collected("o/r").unwrap();
+    assert_eq!(db.pending_local_releases("2026-12-21").unwrap(), ["o/r"]);
+}
+
+#[test]
 fn mark_custom_app_collected_sets_status_and_keeps_verified_false() {
     let db = Database::open_in_memory().unwrap();
     let mut item = draft_item("o/r", "o", "r");

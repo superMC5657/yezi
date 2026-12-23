@@ -2242,3 +2242,126 @@ fn old_cache_hint_cannot_apply_after_same_tag_replaces_platform_inputs_or_librar
         .platforms
         .is_empty());
 }
+
+#[test]
+fn local_release_snapshot_expires_only_conflicting_details_and_keeps_offline_assets() {
+    let db = Database::open_in_memory().unwrap();
+    let id = "acme/tool";
+    let mut item = catalog_item(id, &["windows"]);
+    item.homepage = Some("https://example.com".into());
+    item.owner = "Acme".into();
+    item.repo = "Tool".into();
+    db.upsert_custom_app_payload(&item).unwrap();
+    db.mark_custom_app_collected(id).unwrap();
+    let save = |day: &str, at: i64, tag: Option<&str>| {
+        let snapshot = crate::db::local_releases::LocalRelease {
+            id: id.into(),
+            stars: 4,
+            forks: 2,
+            tag: tag.map(str::to_owned),
+            released_at: tag.map(|_| day.to_string()),
+        };
+        db.with_immediate_transaction(|| db.save_local_releases_in_tx(&[snapshot], day, at))
+            .unwrap()
+    };
+    let old = detail(id, "Acme", "Tool");
+    db.save_app_detail(id, &old).unwrap();
+    let fresh = || db.get_app_detail(id, Some(3600)).unwrap().is_some();
+    assert!(save("2026-11-11", 100, Some("v1.0.0")));
+    assert!(fresh());
+    assert!(save("2026-11-12", 101, Some("v2")));
+    assert!(!fresh());
+    let catalog = CatalogService::new_empty();
+    catalog.sync_from_db(&db).unwrap();
+    let stale = DetailRepository::project_detail(&db, &catalog, id, None, true).unwrap();
+    assert_eq!(stale.core.released_at, None);
+    assert_eq!(
+        db.get_app_detail(id, None).unwrap().unwrap().releases,
+        old.releases
+    );
+    db.save_app_detail(id, &old).unwrap();
+    let url = crate::github::github_latest_release_endpoint("acme", "tool");
+    db.save_etag(&url, "v1", &release_json("v1.0.0", "tool.exe"), 104)
+        .unwrap();
+    assert!(save("2026-11-13", 102, Some("v3")));
+    assert!(fresh());
+    assert_eq!(
+        db.list_local_library_items().unwrap()[0].default_version,
+        "v1.0.0"
+    );
+    assert!(save("2026-11-14", 105, None));
+    assert!(!fresh());
+    assert!(db.list_local_library_items().unwrap()[0]
+        .released_at
+        .is_none());
+}
+
+#[tokio::test]
+async fn confirmed_rest_release_updates_local_feed_and_notifies_only_on_change() {
+    for mode in ["detail", "lightweight", "platforms"] {
+        let mut state = test_state();
+        let hub = std::sync::Arc::new(crate::events::EventHub::default());
+        state.signals = crate::RuntimeSignals::with_hub(hub.clone());
+        let mut events = hub.subscribe();
+        let id = "acme/tool";
+        {
+            let db = state.db().unwrap();
+            let mut item = catalog_item(id, &[]);
+            item.homepage = Some("https://example.org".into());
+            db.upsert_custom_app_payload(&item).unwrap();
+            db.mark_custom_app_collected(id).unwrap();
+            state.catalog.sync_from_db(&db).unwrap();
+        }
+        let srv = serve(move |req| {
+            if req.contains("/releases/latest") {
+                if req.to_ascii_lowercase().contains("if-none-match") {
+                    return Reply::status("304 Not Modified");
+                }
+                let reply = Reply::ok(release_json("v10", "tool-setup.exe"));
+                if mode == "platforms" {
+                    return reply;
+                }
+                return reply.header("etag", "r10");
+            }
+            Reply::status("404 Not Found")
+        })
+        .await;
+        let source = github(&srv.base);
+        match mode {
+            "detail" => {
+                let d = resolve_app_detail(&state, source, id, false).await.unwrap();
+                assert_eq!(d.core.released_at.as_deref(), Some("2026-11-13"));
+            }
+            "platforms" => {
+                resolve_platforms_lite(&state, source, id, true)
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                resolve_latest_release_lightweight(&state, source, id, true)
+                    .await
+                    .unwrap();
+            }
+        }
+        let item = state.catalog.get_catalog_item(id).unwrap();
+        assert_eq!(item.default_version, "v10", "{mode}");
+        assert_eq!(item.released_at.as_deref(), Some("2026-11-13"), "{mode}");
+        assert!(
+            matches!(
+                events.try_recv(),
+                Ok(crate::events::CoreEvent::CatalogSynced)
+            ),
+            "{mode}"
+        );
+        resolve_latest_release_lightweight(&state, source, id, true)
+            .await
+            .unwrap();
+        assert!(events.try_recv().is_err(), "{mode}");
+        let db = state.db().unwrap();
+        state.catalog.sync_from_db(&db).unwrap();
+        assert_eq!(
+            state.catalog.get_catalog_item(id).unwrap().released_at,
+            item.released_at
+        );
+    }
+}

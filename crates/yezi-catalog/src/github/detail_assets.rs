@@ -37,6 +37,11 @@ pub fn heal_cached_detail(
     }
     if let Some(item) = catalog_item {
         item.overlay_detail_core(&mut detail.core);
+        if detail.is_stale == Some(true)
+            && detail.core.latest_version.trim() != item.default_version.trim()
+        {
+            detail.core.released_at = None;
+        }
     }
 }
 

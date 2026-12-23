@@ -393,6 +393,51 @@ impl CatalogService {
         self.read_store().get(&key).map(f)
     }
 
+    pub(crate) fn is_local_only(&self, id: &str) -> bool {
+        let store = self.read_store();
+        !store.remote.contains(id) && store.collected.contains(id)
+    }
+
+    /// 仅修改本地条目的动态字段，避免打断其他仓库并发中的更新检查。
+    pub(crate) fn apply_local_release(&self, id: &str, tag: String, date: String) -> bool {
+        let mut store = self.write_store();
+        if store.remote.contains(id) {
+            return false;
+        }
+        let Some(item) = store.collected.get_mut(id) else {
+            return false;
+        };
+        if item.default_version == tag && item.released_at.as_ref() == Some(&date) {
+            return false;
+        }
+        item.default_version = tag;
+        item.released_at = Some(date);
+        true
+    }
+
+    /// 把本地库每日刷新后的发布信息写入内存条目，返回可见字段是否有变化。目录版本保持不变。
+    pub(crate) fn apply_local_releases(&self, refreshed: Vec<CatalogItem>) -> bool {
+        let mut store = self.write_store();
+        let mut changed = false;
+        for new in refreshed {
+            if store.remote.contains(&new.id) {
+                continue;
+            }
+            let Some(item) = store.collected.get_mut(&new.id) else {
+                continue;
+            };
+            changed |= item.stars != new.stars
+                || item.forks != new.forks
+                || item.default_version != new.default_version
+                || item.released_at != new.released_at;
+            item.stars = new.stars;
+            item.forks = new.forks;
+            item.default_version = new.default_version;
+            item.released_at = new.released_at;
+        }
+        changed
+    }
+
     /// 收录成员判定唯一口（写时标记/启动回填/图标分流共用）：远端或本地收录均视为已收录。
     pub fn is_cataloged(&self, id: &str) -> bool {
         let Some(key) = crate::forge::canonical_app_id(id) else {

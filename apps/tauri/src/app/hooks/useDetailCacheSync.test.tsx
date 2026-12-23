@@ -832,7 +832,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
         platforms: ['linux'],
         is_verified: false,
         added_at: '2025-01-01',
-        released_at: '2026-11-11',
+        released_at: undefined,
         stars: 9999,
         latest_version: 'v3.2.1',
       }),
@@ -858,6 +858,31 @@ describe('useDetailCacheSync：官方主页同步', () => {
         isLoading: false,
       }),
     );
+  });
+
+  it('离线旧详情不能回滚本地收录已确认的版本和日期', () => {
+    const id = 'acme/atlas';
+    const current = makeApp({ id, source: 'local', latest_version: 'v2', released_at: '2026-11-13' });
+    const { result, params } = renderSync({ appsRef: { current: [current] } });
+    act(() => result.current.patchDetailMemoryAndLists(
+      id, makeDetail({ id, latest_version: 'v1', is_stale: true }),
+    ));
+    expect(applyListSetter(params.setApps, [current])[0]).toBe(current);
+  });
+
+  it.each(['2026-11-15', undefined])('本地发版更新或撤回后不预览旧资产 %s', async (released_at) => {
+    const id = 'acme/atlas';
+    const app = makeApp({ id, source: 'local', latest_version: 'v2', released_at });
+    const { result, params } = renderSync({ fullCatalogAppsRef: { current: [app] } });
+    result.current.appDetailMemoryCache.current.set(id, makeDetail({
+      id, latest_version: 'v1', released_at: '2026-11-11',
+    }));
+    mocks.getAppDetails.mockReturnValue(new Promise(() => {}));
+    await act(async () => { void result.current.handleOpenDetail(id); });
+    expect(params.setSelectedApp).toHaveBeenCalledWith(expect.objectContaining({
+      latest_version: 'v2', released_at, isLoading: true,
+    }));
+    expect(result.current.appDetailMemoryCache.current.get(id)).toBeUndefined();
   });
 
   it('内存未命中首帧：继承收录库 added_at 与 is_verified', async () => {

@@ -333,6 +333,10 @@ impl RuntimeSignals {
             .unwrap_or_else(|| self.auth_generation())
     }
 
+    pub fn notify_catalog_synced(&self) {
+        self.events.emit(CoreEvent::CatalogSynced);
+    }
+
     pub fn notify_affinity_updated(&self) {
         self.events.emit(CoreEvent::AffinityUpdated);
     }

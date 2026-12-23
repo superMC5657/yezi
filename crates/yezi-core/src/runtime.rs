@@ -440,6 +440,7 @@ impl CoreRuntime {
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
             startup_catalog_synced: Default::default(),
+            login_notice: Default::default(),
             platform_lite_slots: tokio::sync::Semaphore::new(
                 crate::services::PLATFORM_LITE_CONCURRENCY,
             ),
@@ -570,12 +571,24 @@ impl CoreRuntime {
             let sync_hub = Arc::clone(&events);
             let state_for_sync = Arc::clone(&state);
             signals.spawn_managed(&opts.tokio, async move {
-                if let Ok(res) = crate::services::run_sync_catalog(&state_for_sync, false).await {
-                    if res.updated {
-                        state_for_sync.startup_catalog_synced.mark();
-                        sync_hub.emit(CoreEvent::CatalogSynced);
-                    }
+                let notify = || {
+                    state_for_sync.startup_catalog_synced.mark();
+                    sync_hub.emit(CoreEvent::CatalogSynced);
+                };
+                if crate::services::run_sync_catalog(&state_for_sync, false)
+                    .await
+                    .is_ok_and(|r| r.updated)
+                {
+                    notify();
                 }
+                // 先发布清单并完成转正，再查询仍在本地库中的仓库。
+                crate::services::keep_local_releases_fresh(
+                    &state_for_sync,
+                    crate::github::GITHUB_API_BASE,
+                    crate::services::LOCAL_RELEASE_CHECK_PERIOD,
+                    notify,
+                )
+                .await;
             });
 
             let init_token = saved_token;

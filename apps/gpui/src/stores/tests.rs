@@ -2788,3 +2788,33 @@ async fn actual_quota_store_recovers_a_missed_logout_without_reviving_startup(
     });
     assert!(tokio.block_on(core.shutdown()));
 }
+
+#[gpui::test]
+fn stale_detail_preserves_confirmed_local_release(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = AppStore::init(cx);
+        store.update(cx, |s, cx| {
+            let id = "acme/widget";
+            let mut current = make_summary(id, &["windows"]);
+            current.core.latest_version = "v2".into();
+            current.core.released_at = Some("2026-11-13".into());
+            current.core.source = Some("local".into());
+            s.catalog.set_full_catalog_apps(vec![current]);
+            let stale = yezi_core::models::AppDetail {
+                core: make_summary(id, &["linux"]).core,
+                readme_markdown: String::new(),
+                readme_variants: None,
+                changelog: String::new(),
+                releases: vec![],
+                cached_at: Some(0),
+                is_stale: Some(true),
+                is_private: false,
+            };
+            s.apply_detail_write_through(&stale, cx);
+            let row = &s.catalog.merged_by_key(id).unwrap().core;
+            assert_eq!(row.latest_version, "v2");
+            assert_eq!(row.released_at.as_deref(), Some("2026-11-13"));
+            assert_eq!(row.platforms, ["windows"]);
+        });
+    });
+}

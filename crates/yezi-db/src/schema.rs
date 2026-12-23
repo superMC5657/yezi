@@ -403,6 +403,27 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_custom_apps_status ON custom_apps(status);
 
+            -- 本地库的公开 GitHub 元数据独立于草稿与备份，仅在库内有效。
+            CREATE TABLE IF NOT EXISTS local_release_cache (
+                app_id TEXT PRIMARY KEY,
+                cycle_day TEXT NOT NULL,
+                checked_at INTEGER NOT NULL,
+                stars INTEGER NOT NULL,
+                forks INTEGER NOT NULL,
+                tag TEXT,
+                released_at TEXT
+            );
+            CREATE TRIGGER IF NOT EXISTS drop_local_release_on_delete
+            AFTER DELETE ON custom_apps BEGIN
+                DELETE FROM local_release_cache WHERE app_id = OLD.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS drop_local_release_on_leave
+            AFTER UPDATE OF status, archived ON custom_apps
+            WHEN NEW.archived <> 0 OR NEW.status NOT IN ('collected', 'local_collected', 'submitted')
+            BEGIN
+                DELETE FROM local_release_cache WHERE app_id = OLD.id;
+            END;
+
             -- 更新中心持久化（update-results cache）：一次手动刷新对每个已安装应用的判定快照。
             -- has_update=1 行即 UpdatesView 列表；installed_version 供读取时与当前安装版本比对过期；
             -- changelog/icon/icon_bg 透存远端回包，get_cached_updates 零网络直显。
@@ -469,6 +490,11 @@ impl Database {
             "ALTER TABLE catalog_apps ADD COLUMN alternatives_json TEXT NOT NULL DEFAULT '[]'",
         )?;
         self.ensure_column(
+            "catalog_apps",
+            "released_at",
+            "ALTER TABLE catalog_apps ADD COLUMN released_at TEXT",
+        )?;
+        self.ensure_column(
             "user_favorites",
             "is_cataloged",
             "ALTER TABLE user_favorites ADD COLUMN is_cataloged INTEGER NOT NULL DEFAULT 0",
@@ -487,11 +513,6 @@ impl Database {
             "watched_apps",
             "dismissed_at",
             "ALTER TABLE watched_apps ADD COLUMN dismissed_at INTEGER",
-        )?;
-        self.ensure_column(
-            "catalog_apps",
-            "released_at",
-            "ALTER TABLE catalog_apps ADD COLUMN released_at TEXT",
         )?;
         self.ensure_column(
             "installed_apps",

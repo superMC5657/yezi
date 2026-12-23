@@ -17,6 +17,9 @@ pub const SETTING_CATALOG_LAST_SYNCED_DAY: &str = "catalog_last_synced_day";
 /// 设置项键：最近一次全部成功同步的清单源有序指纹（切换源后立即允许新源首次同步）。
 pub const SETTING_CATALOG_LAST_SYNCED_URL: &str = "catalog_last_synced_url";
 const LAST_SYNCED_VERSION: &str = "catalog_last_synced_version";
+/// 运行期间检查本地库是否跨过同步日的间隔。同步日未变且没有失败的仓库时不发请求。
+pub(crate) const LOCAL_RELEASE_CHECK_PERIOD: std::time::Duration =
+    std::time::Duration::from_secs(3600);
 
 fn utc_now() -> time::OffsetDateTime {
     time::OffsetDateTime::now_utc()
@@ -95,7 +98,43 @@ fn record_catalog_sync_cycle(
 
 /// 收录清单同步：`force=true` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
 pub async fn sync_catalog(state: &AppState, force: bool) -> crate::AppResult<SyncCatalogResult> {
-    state.scope(run_sync_catalog(state, force)).await
+    state
+        .scope(async {
+            let mut result = run_sync_catalog(state, force).await?;
+            result.updated |= sync_local_releases(state, crate::github::GITHUB_API_BASE).await;
+            Ok(result)
+        })
+        .await
+}
+
+/// 本地库按仓库独立计日，清单跳过、304 或单源失败都不阻止补齐。
+async fn sync_local_releases(state: &AppState, api_base: &str) -> bool {
+    let _guard = state.sync_lock.lock().await;
+    let day = catalog_sync_cycle_day(utc_now());
+    crate::github::local_releases::refresh_local_releases(state, &day, api_base)
+        .await
+        .unwrap_or_else(|_| {
+            log::warn!("本地库发布信息刷新失败，沿用缓存");
+            false
+        })
+}
+
+/// 启动后、登录后以及运行中跨过同步日时补齐本地库，随后台任务一起取消。
+pub(crate) async fn keep_local_releases_fresh(
+    state: &AppState,
+    api_base: &str,
+    period: std::time::Duration,
+    on_change: impl Fn(),
+) {
+    loop {
+        if sync_local_releases(state, api_base).await {
+            on_change();
+        }
+        tokio::select! {
+            _ = state.login_notice.notified() => {}
+            _ = tokio::time::sleep(period) => {}
+        }
+    }
 }
 
 /// 消费并清零启动后台清单同步待刷新标记（供 UI 订阅就绪后补齐订阅前已完成的更新通知）。
@@ -618,5 +657,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod local_release_tests;
 #[cfg(test)]
 mod multisource_tests;

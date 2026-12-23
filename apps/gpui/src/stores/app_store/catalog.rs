@@ -248,6 +248,15 @@ impl AppStore {
         if key.is_empty() {
             return;
         }
+        // 离线详情仅供弹窗展示，不能回滚本地库已确认的版本和发版日期。
+        if detail.is_stale == Some(true)
+            && self
+                .catalog
+                .merged_by_key(&key)
+                .is_some_and(|row| row.core.source.as_deref() == Some("local"))
+        {
+            return;
+        }
         self.catalog.patch_detail_summary(detail);
         if let Some(hydrated) = self.library.installed_hydrated_by_id.get_mut(&key) {
             hydrated.core = detail.core.clone();
